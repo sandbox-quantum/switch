@@ -445,7 +445,12 @@ async def create_managed_agent(
 
     try:
         created = await management.create_managed_agent(
-            session, require_tenant_id(), user.id, body, protocol
+            session,
+            require_tenant_id(),
+            user.id,
+            body,
+            protocol,
+            created_by_agent_id=None,
         )
     except ManagementError as exc:
         emit_create_refused(exc.code, from_template=False, by_buddy=False)

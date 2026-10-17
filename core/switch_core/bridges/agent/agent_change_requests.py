@@ -223,6 +223,7 @@ def _serialize_new_agent(spec: NewManagedAgent) -> dict[str, Any]:
         "start": spec.start,
         "skills": [dict(s) for s in spec.skills],
         "from_template": spec.from_template,
+        "created_by_agent_id": spec.created_by_agent_id,
     }
 
 
@@ -244,6 +245,7 @@ def _deserialize_new_agent(data: Mapping[str, Any]) -> NewManagedAgent:
         start=bool(data.get("start", True)),
         skills=tuple(dict(s) for s in (data.get("skills") or ())),
         from_template=bool(data.get("from_template", False)),
+        created_by_agent_id=data.get("created_by_agent_id"),
     )
 
 

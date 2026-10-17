@@ -2674,11 +2674,13 @@ class ManagementService:
         request: CreateManagedAgentRequest,
         protocol: AgentCore,
         *,
+        created_by_agent_id: str | None,
         from_template: bool = False,
     ) -> dict[str, Any]:
         """Register a new agent through the known-agent spec for its provider,
         and place it. Placement is checked before anything is registered, so a
-        refusal leaves nothing behind."""
+        refusal leaves nothing behind. `created_by_agent_id` is the agent that
+        asked for it on its owner's behalf; None when a person did."""
         await self._refuse_archived(session, tenant_id)
         self._require_offered(request.definition.provider)
         controller = await self._check_target(
@@ -2729,6 +2731,7 @@ class ManagementService:
             controller_id=request.controller_id,
             desired_state=request.desired_state,
             definition=definition.model_dump(),
+            created_by_agent_id=created_by_agent_id,
         )
         if definition.auto_approve:
             await self._record_auto_approve(
@@ -2951,6 +2954,7 @@ class ManagementService:
                 controller_id=target.controller_id,
                 desired_state=target.desired_state,
                 definition=target.definition,
+                created_by_agent_id=None,
             )
             affected: set[str | None] = {target.controller_id}
         else:

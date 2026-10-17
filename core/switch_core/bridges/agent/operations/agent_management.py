@@ -129,8 +129,13 @@ def _management() -> AgentManagementPort:
 
 @dataclass(frozen=True)
 class Permitted:
+    """`templates` is the saved templates the agent is limited to running,
+    None when its capability is not narrowed."""
+
     tenant_id: str
     owner: User
+    agent_id: str
+    templates: list[str] | None
 
 
 async def management_permission() -> Permitted | str:
@@ -160,10 +165,16 @@ async def management_permission() -> Permitted | str:
                 f"Agent {agent.name}'s owner no longer exists, so it cannot "
                 "manage agents."
             )
+        templates = agent.manage_agents_templates
     tenant_id = require_tenant_id()
     if not _workspace_allowed(tenant_id):
         return WORKSPACE_NOT_ENABLED_MESSAGE
-    return Permitted(tenant_id=tenant_id, owner=owner)
+    return Permitted(
+        tenant_id=tenant_id,
+        owner=owner,
+        agent_id=agent_id,
+        templates=None if templates is None else [str(t) for t in templates],
+    )
 
 
 def refuse_managing_self(agent_id: str) -> None:
@@ -364,6 +375,7 @@ async def create_agent(
         ),
         isolation="shared",
         start=start,
+        created_by_agent_id=permitted.agent_id,
     )
     placement = await port.check_new_agent(
         permitted.tenant_id, permitted.owner.id, spec

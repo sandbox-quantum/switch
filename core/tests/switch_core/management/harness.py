@@ -232,6 +232,8 @@ def build_harness(
     workspace_restricted: bool = False,
     deployment_kind: DeploymentKind = "self_hosted",
     telemetry: TelemetryService | None = None,
+    agent_created_agents_max: int | None = None,
+    agent_created_agents_per_day: int | None = None,
 ) -> Harness:
     """The controller-token cache is on, as it is by default in production,
     so every management test runs through it."""
@@ -252,6 +254,8 @@ def build_harness(
         third_party_avatars=third_party_avatars,
         feature_flags={ADDITIONAL_AGENT_PROVIDERS: additional_agent_providers},
         controller_release=controller_release,
+        agent_created_agents_max=agent_created_agents_max,
+        agent_created_agents_per_day=agent_created_agents_per_day,
         session_factory=session_factory,
         presence=protocol.connections.controllers,
         auth_cache=controller_auth_cache,
