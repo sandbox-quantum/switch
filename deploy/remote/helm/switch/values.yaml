@@ -608,6 +608,13 @@ switchCore:
     # How often a controller must report; one silent for three of these is
     # shown as unknown and gets no new placements.
     statusIntervalSeconds: 60
+    # Caps on the managed agents agents create for their owner (with
+    # create_agent, or by running a template or document), per owner: how
+    # many may exist at once, and how many may be created in any 24 hours.
+    # Unset is no cap. Agents a person creates are not counted.
+    agentCreatedAgents:
+      max: null
+      perDay: null
   # Follow the conversation: a person's message that names nobody can reach the
   # agent they are talking to (a thread it owns, their next message in a
   # channel exchange with it that nobody interrupted, a room's assigned agent).
