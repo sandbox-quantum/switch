@@ -85,7 +85,12 @@ def test_discord_adapter_registers_with_expected_required_fields() -> None:
     # under Discord's 250-role cap, so a connection stays valid without it.
     # event_delivery is hidden (SkipJsonSchema): it is written by the install
     # flow, not chosen on the form.
-    assert set(schema["properties"]) == {"bot_token", "guild_id", "agent_roles"}
+    assert set(schema["properties"]) == {
+        "bot_token",
+        "guild_id",
+        "agent_roles",
+        "in_room_commands",
+    }
     # bot_token is required on the form, which only creates a self-registered
     # bridge: it opens its own connection and receives nothing without one.
     # The model still accepts it absent for a shared-connection bridge (the
