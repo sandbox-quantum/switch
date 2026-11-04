@@ -252,6 +252,7 @@ class TestResults:
             "asana",
             "atlassian",
             "bigquery",
+            "cloudflare",
             "datadog",
             "github",
             "gitlab",

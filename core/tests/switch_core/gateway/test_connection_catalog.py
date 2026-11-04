@@ -92,6 +92,7 @@ async def test_catalog_lists_the_enabled_services_and_placeholders(catalog_app):
     assert result.pop("asana") == "not_connected"
     assert result.pop("atlassian") == "not_connected"
     assert result.pop("bigquery") == "not_connected"
+    assert result.pop("cloudflare") == "not_connected"
     assert result.pop("google-workspace") == "not_connected"
     assert result.pop("datadog") == "not_connected"
     assert result.pop("gitlab") == "not_connected"
@@ -99,7 +100,7 @@ async def test_catalog_lists_the_enabled_services_and_placeholders(catalog_app):
     assert result.pop("sentry") == "not_connected"
     assert result.pop("linear") == "not_connected"
     assert result.pop("salesforce") == "not_connected"
-    assert len(result) == 28
+    assert len(result) == 27
     assert set(result.values()) == {"coming_soon"}
     github = next(
         entry for entry in response.json()["connections"] if entry["slug"] == "github"
