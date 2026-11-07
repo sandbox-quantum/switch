@@ -42,7 +42,6 @@ PLACEHOLDERS = {
     "servicenow",
     "shopify",
     "snowflake",
-    "stripe",
     "supabase",
     "trello",
     "vercel",
@@ -62,6 +61,7 @@ def test_shipped_catalog_enables_its_live_connectors():
         "notion",
         "sentry",
         "linear",
+        "stripe",
     }
     assert [slug for slug, entry in CATALOG.items() if entry.definition.enabled] == [
         "airtable",
@@ -73,6 +73,7 @@ def test_shipped_catalog_enables_its_live_connectors():
         "linear",
         "notion",
         "sentry",
+        "stripe",
     ]
     assert all(not CATALOG[slug].skill_files for slug in PLACEHOLDERS)
     assert "SKILL.md" in CATALOG["github"].skill_files
@@ -84,6 +85,7 @@ def test_shipped_catalog_enables_its_live_connectors():
     assert "SKILL.md" in CATALOG["notion"].skill_files
     assert "SKILL.md" in CATALOG["sentry"].skill_files
     assert "SKILL.md" in CATALOG["linear"].skill_files
+    assert "SKILL.md" in CATALOG["stripe"].skill_files
 
 
 def test_every_shipped_entry_that_can_be_connected_names_its_publisher_and_pages():
@@ -568,6 +570,36 @@ def test_the_shipped_gitlab_entry_signs_in_as_the_spike_found_it_must():
     assert definition.auth.identity.account_id == "id"
     assert definition.auth.identity.label == "username"
 
+
+def test_the_shipped_stripe_entry_configures_oauth_and_mcp_servers():
+    definition = CATALOG["stripe"].definition
+    oauth = definition.auth.oauth
+    assert oauth is not None
+    assert (definition.adapter, oauth.registration, oauth.redirect) == (
+        "oauth",
+        "dynamic",
+        ["loopback"],
+    )
+    assert oauth.loopback_ports == [39261, 39262, 39263, 39264, 39265]
+    assert oauth.prompt == "consent"
+    assert oauth.revocation_discovered is True
+    assert definition.auth.refresh == "rotating"
+    assert definition.token is not None
+    assert (definition.token.kind, definition.token.max_lifetime) == (
+        "pass_through",
+        3600,
+    )
+    assert definition.mcp is not None
+    assert [(s.name, s.url) for s in definition.mcp.servers] == [
+        ("stripe", "https://mcp.stripe.com")
+    ]
+    assert definition.access is not None and definition.access.write is not None
+    assert definition.access.read.scopes == ["read_only"]
+    assert definition.access.write.scopes == ["read_write"]
+    assert definition.auth.identity is not None
+    assert definition.auth.identity.url == "https://api.stripe.com/v1/account"
+    assert definition.auth.identity.account_id == "id"
+    assert definition.auth.identity.label == "email"
 
 @pytest.fixture
 def catalog_copy(tmp_path):
