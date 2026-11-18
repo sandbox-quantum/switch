@@ -71,6 +71,7 @@ _SLACK_DESCRIPTIONS: dict[str, str] = {
     "agent-change": "Confirm or drop a change an agent asked for",
     "assign-agent": "Set routing to One agent",
     "unassign-agent": "Return routing to the workspace default",
+    "work-threads": "Put agent steps in a thread of their own",
     "add-room-admin": "Make someone a room admin",
     "remove-room-admin": "Remove a room admin",
     "list-room-admins": "Show the room's owner and admins",
