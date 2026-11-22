@@ -158,6 +158,10 @@ class AdminMessageType(StrEnum):
     # A file a person posted that never reached the room (too large, or the
     # platform would not hand it over), told to them.
     ATTACHMENT_NOT_RELAYED = "attachment_not_relayed"
+    # An agent added on the platform by someone its policy does not admit.
+    INVITE_REFUSED = "invite_refused"
+    # An agent added on the platform without the platform saying by whom.
+    INVITE_UNVERIFIED = "invite_unverified"
 
 
 def admin_extra_content(message_type: AdminMessageType | None) -> dict[str, object]:
