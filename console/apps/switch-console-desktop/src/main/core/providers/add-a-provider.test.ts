@@ -50,6 +50,12 @@ beforeAll(() => {
     label: 'Dummy',
     defaultBinary: 'dummy-agent',
     loginCommand: 'dummy-agent login',
+    readSubscriptionUsage: async () => ({
+      providerId: 'dummy',
+      status: 'ok',
+      windows: [],
+      updatedAt: null,
+    }),
   });
   setAgentProviderCatalogue(
     buildAgentProviderCatalogue(pluginRegistry.getAll(), [...PROVIDER_RUNTIMES, dummyRuntime])
@@ -85,6 +91,7 @@ describe('a provider added as a plugin and a runtime', () => {
         browserSignIn: null,
         cloud: null,
       },
+      supportsSubscriptionUsage: true,
     });
     expect(knownAgentTypeForProvider('dummy')).toBe('dummy');
   });
