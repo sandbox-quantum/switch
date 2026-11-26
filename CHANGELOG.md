@@ -315,6 +315,19 @@ version of their own to them without also giving them a release of their own.
   sets Auto-route (replacing One agent rather than being refused), off sets
   Follow-ups.
 
+#### Added
+- **`switch.retention.last_success_age` and `switch.retention.failures`.**
+  Data retention and erasure caught and logged their failures, so a sweep
+  failing every pass looked like one with nothing to do. Each process running
+  the sweeps now reports, by `job` (`messages`, `media`, `leftovers`,
+  `audit_history`, `erasure`), the seconds since the job last completed a pass
+  with no failure, and counts the passes that failed. Read the age with `max`.
+- **`switch.bridge.errors` has a `kind` attribute**: `auth`, `rate_limited`,
+  `not_found`, `network`, `platform_error` or `other`, read from what Slack,
+  Microsoft Teams, Discord, Mattermost and Telegram raise and from HTTP
+  statuses and transport failures on any platform. A revoked token and a rate
+  limit are no longer the same series.
+
 #### Fixed
 - **Resetting a test account that waits on a cloud machine's teardown says it's
   waiting, not refused.** `POST /gateway/auth/me/reset-test-account` answers
