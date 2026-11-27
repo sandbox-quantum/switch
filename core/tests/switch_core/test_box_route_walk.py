@@ -107,6 +107,18 @@ NEW_ROUTES = {
     ("gateway", "POST", "/shared-cloud/users/{user_keyed_id}/resume"),
     ("gateway", "PUT", "/tenants/{tenant_id}/hosted-people/{user_id}"),
 }
+# Routes upstream lacks that are not box routes: the browser sign-in on a
+# machine. A person's own machine signs in through a browser with no box
+# cluster too, so these carry no gate.
+NOT_BOX_ROUTES = {
+    ("agent_bridge", "PUT", "/v1/management/operations/{operation_id}/provider-login"),
+    (
+        "gateway",
+        "POST",
+        "/management/controllers/{controller_id}/provider-logins/{provider}/browser",
+    ),
+    ("gateway", "POST", "/management/operations/{operation_id}/sign-in-code"),
+}
 
 
 def _walk(routes: list[Any], prefix: str = "") -> Iterator[tuple[str, str, Any]]:
@@ -177,8 +189,9 @@ def _new_routes() -> list[tuple[str, str, str, Any]]:
 
 
 def _box_routes() -> list[tuple[str, str, str, Any]]:
-    """Every route behind the box cluster gate: the new ones."""
-    return _new_routes()
+    """Every route behind the box cluster gate: the new ones that aren't
+    `NOT_BOX_ROUTES`."""
+    return [r for r in _new_routes() if r[:3] not in NOT_BOX_ROUTES]
 
 
 def _shared_routes() -> list[tuple[str, str, str, Any]]:
@@ -191,7 +204,13 @@ def _shared_routes() -> list[tuple[str, str, str, Any]]:
 
 
 def test_every_box_route_carries_the_box_cluster_gate() -> None:
-    assert {(n, m, p) for n, m, p, _ in _new_routes()} == NEW_ROUTES
+    new = _new_routes()
+    assert {(n, m, p) for n, m, p, _ in new} == NEW_ROUTES | NOT_BOX_ROUTES
+    assert [
+        (n, m, p)
+        for n, m, p, r in new
+        if (n, m, p) in NOT_BOX_ROUTES and _gated(getattr(r, "dependant", None))
+    ] == []
     box = _box_routes()
     ungated = [
         (name, method, path)
