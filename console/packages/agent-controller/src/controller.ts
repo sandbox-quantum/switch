@@ -784,7 +784,8 @@ export async function runController(
           },
           checkLogin: (provider, sealed) => providers.checkCandidate(provider, sealed),
           takeUpLogin,
-          signInWithBrowser: (operationId, provider) =>
+          signInWithBrowser: async (operationId, provider) =>
+            boxed?.browserSignInRefusal(provider) ??
             signInWithBrowser(operationId, provider, {
               client,
               keys,
