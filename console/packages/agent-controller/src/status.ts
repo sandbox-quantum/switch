@@ -620,7 +620,7 @@ export class ProviderStatuses {
           message: 'This machine checks logins only once they are given to it.',
         },
       };
-    const opened = this.deps.sealed.open(provider, sealed, 'unsaved');
+    const opened = this.deps.sealed.open(provider, sealed, 'unsaved', null);
     if ('problem' in opened)
       return {
         problem: {
