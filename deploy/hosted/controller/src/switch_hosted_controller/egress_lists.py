@@ -72,7 +72,8 @@ PARTS: dict[str, tuple[str, ...]] = {
     # Off and opt-in on its own: both serve files straight to a shell.
     "github-downloads": ("raw.githubusercontent.com", "objects.githubusercontent.com"),
     # The hosts the controller's provider gateway forwards to (`provider-gateway.ts`: Anthropic, OpenAI and Vertex,
-    # with Google's token host for Vertex). On a split box only the controller's login may reach them, so every AI
+    # with Google's token host for Vertex, and Codex's ChatGPT backend with OpenAI's sign-in, where a ChatGPT
+    # sign-in's refresh token is renewed). On a split box only the controller's login may reach them, so every AI
     # call goes through the gateway, which holds the key, so the key never reaches the agents. A provider the gateway
     # doesn't forward stays off this list.
     "ai-providers": (
@@ -80,6 +81,8 @@ PARTS: dict[str, tuple[str, ...]] = {
         "api.anthropic.com",
         "api.openai.com",
         "oauth2.googleapis.com",
+        "chatgpt.com",
+        "auth.openai.com",
     ),
 }
 OPTIONAL_PARTS = frozenset(PARTS) - {
