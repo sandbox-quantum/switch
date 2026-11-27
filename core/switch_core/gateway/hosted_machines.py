@@ -3,6 +3,7 @@ from datetime import UTC, datetime
 from typing import Annotated, Literal, cast
 
 from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -22,6 +23,8 @@ from switch_core.db.stores.hosted_machine_store import (
     MACHINE_PAUSED,
     MACHINE_STOPPED_BY_ADMIN,
     MACHINE_TURNED_OFF,
+    BoxRetired,
+    BoxServesAnotherWorkspace,
     CloudMachineConflict,
     CloudMachineStore,
     admin_stopped,
@@ -459,14 +462,15 @@ async def owned_machines(
     }
 
 
-@router.post("/ensure")
+# `response_model=None`: it answers a JSON body, or the refusal's own (`BoxServesAnotherWorkspace`).
+@router.post("/ensure", response_model=None)
 async def ensure(
     user: Annotated[User, Depends(get_current_user)],
     session: Annotated[AsyncSession, Depends(get_session)],
     factory: Annotated[async_sessionmaker[AsyncSession], Depends(get_session_factory)],
     config: Annotated[SwitchConfig, Depends(get_config)],
     settings: Annotated[HostedControllerSettings | None, Depends(hosted_settings)],
-) -> dict:
+) -> dict | JSONResponse:
     return await _ensure_for(session, factory, user, config, settings)
 
 
@@ -476,7 +480,7 @@ async def _ensure_for(
     user: User,
     config: SwitchConfig,
     settings: HostedControllerSettings | None,
-) -> dict:
+) -> dict | JSONResponse:
     """The owner's claim, as `/ensure` makes it: every gate of a claim (the
     owner's own machine only, pause and suspension, the launch capacity, the
     per-workspace limit, the box ceiling), then the box asked for. A retained
@@ -487,6 +491,26 @@ async def _ensure_for(
         )
     except MachineUnavailable as error:
         raise refusal("ensure", "unavailable", 503, str(error)) from None
+    except BoxServesAnotherWorkspace as error:
+        # A box serves one workspace: Console says which, by name only, to its
+        # own member (the claim names it only then).
+        record_route_refusal("ensure", error.code)
+        return JSONResponse(
+            status_code=409,
+            content={
+                "detail": str(error),
+                "code": error.code,
+                **(
+                    {"workspace_name": error.workspace_name}
+                    if error.workspace_name
+                    else {}
+                ),
+            },
+        )
+    except BoxRetired as error:
+        # The claim retired the owner's box: that stands, the claim doesn't.
+        await session.commit()
+        raise refusal("ensure", "box_retired", 409, str(error)) from None
     except CloudMachineConflict as error:
         raise refusal("ensure", "conflict", 409, str(error)) from None
     # The person opening hosted agents starts a box start's clock.
@@ -521,7 +545,7 @@ class MachineLifecycleRequest(BaseModel):
     revision: int = Field(ge=1)
 
 
-@router.post("/{machine_id}/lifecycle")
+@router.post("/{machine_id}/lifecycle", response_model=None)
 async def lifecycle(
     machine_id: str,
     body: MachineLifecycleRequest,
@@ -530,7 +554,7 @@ async def lifecycle(
     factory: Annotated[async_sessionmaker[AsyncSession], Depends(get_session_factory)],
     config: Annotated[SwitchConfig, Depends(get_config)],
     settings: Annotated[HostedControllerSettings | None, Depends(hosted_settings)],
-) -> dict:
+) -> dict | JSONResponse:
     machines = CloudMachineStore()
     route = body.action
     try:
@@ -549,7 +573,10 @@ async def lifecycle(
         # refusing it. A v1 machine, and a box in error (Retry's), are as
         # before. Before taking the machine's lock: a claim takes the
         # claims lock first, then the machine's.
-        return {"machine": await _ensure_for(session, factory, user, config, settings)}
+        ensured = await _ensure_for(session, factory, user, config, settings)
+        if isinstance(ensured, JSONResponse):
+            return ensured
+        return {"machine": ensured}
     machine = await machines.locked(session, machine_id)
     assert machine is not None
     if admin_stopped(machine):
