@@ -16,6 +16,8 @@ from __future__ import annotations
 import html
 
 import markdown
+from markdown import Markdown
+from markdown.extensions import Extension
 
 from switch_core.attachments import ATTACHMENT_GROUP_KEY
 from switch_core.transport.types import MessageFormat
@@ -137,18 +139,22 @@ def _rendered(body: str, mentions: list[str] | None) -> str:
     still wants the id there for exactly that reason, so the form is shared
     rather than being made Matrix-only.
     """
-    renderer = markdown.Markdown()
-    renderer.preprocessors.deregister("html_block")
-    renderer.inlinePatterns.deregister("html")
-    html_text: str = renderer.convert(body)
+    rendered: str = markdown.markdown(body, extensions=[_NoRawHtml()])
     for user_id in mentions or ():
-        local = user_id.split(":")[0].lstrip("@")
-        if not local:
-            continue
-        safe_user_id = html.escape(user_id, quote=True)
-        safe_local = html.escape(local, quote=False)
-        html_text = html_text.replace(
-            f"@{safe_local}",
-            f'<a href="https://matrix.to/#/{safe_user_id}">{safe_local}</a>',
+        local = html.escape(user_id.split(":")[0].lstrip("@"), quote=False)
+        rendered = rendered.replace(
+            f"@{local}",
+            f'<a href="https://matrix.to/#/{html.escape(user_id)}">{local}</a>',
         )
-    return html_text
+    return rendered
+
+
+class _NoRawHtml(Extension):
+    """Markdown with raw HTML shown as text rather than passed through.
+
+    A body is whatever a person or an agent typed, so a `<script>` in it has
+    to reach a client as the characters, not as markup."""
+
+    def extendMarkdown(self, md: Markdown) -> None:
+        md.preprocessors.deregister("html_block")
+        md.inlinePatterns.deregister("html")
