@@ -327,6 +327,12 @@ version of their own to them without also giving them a release of their own.
   Microsoft Teams, Discord, Mattermost and Telegram raise and from HTTP
   statuses and transport failures on any platform. A revoked token and a rate
   limit are no longer the same series.
+#### Changed
+- **`get_my_context` shows machines only to an agent that may manage
+  agents.** An agent without "can manage agents" now gets the rest of its
+  owner's context without `machines` or each agent's `managed` entry, the same
+  machine and managed-agent data `list_machines` and `list_managed_agents`
+  already refuse it.
 
 #### Fixed
 - **A controller that hangs up before its connection is refused no longer logs
