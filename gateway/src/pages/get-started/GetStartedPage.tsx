@@ -588,11 +588,11 @@ type ProviderCard = {
   tone: "ready" | "checking" | "plain";
   disabled: boolean;
   logins: LoginKindOption[];
-  /** Codex on Switch Cloud: it takes an OpenAI API key, which the card offers in place of a sign-in. */
+  /** Codex on Switch Cloud: an OpenAI API key goes through the key panel, which has the box check it first. */
   apiKeyOnly: boolean;
 };
 
-/** Codex on a cloud box takes only an OpenAI API key: Codex's own sign-in can't work there. */
+/** Codex on a cloud box: a ChatGPT sign-in in a browser, or an OpenAI API key the box checks before it is saved. */
 function codexOnCloud(id: string, cloud: boolean): boolean {
   return cloud && id === "codex";
 }
@@ -635,7 +635,7 @@ function providerCards(
     const apiKeyOnly = codexOnCloud(id, cloud);
     const card = { id, name, logins, apiKeyOnly };
     if (ready && apiKeyOnly && givenThroughSwitch(controller, id))
-      return { ...card, tag: "Connected · API key", tone: "ready", disabled: false };
+      return { ...card, tag: "Connected", tone: "ready", disabled: false };
     if (ready) return { ...card, tag: `Signed in on ${deviceName}`, tone: "ready", disabled: false };
     if (problem === "not installed")
       return { ...card, tag: `Not installed on ${deviceName}`, tone: "plain", disabled: true };
@@ -654,7 +654,7 @@ function providerCards(
       };
     return {
       ...card,
-      tag: apiKeyOnly ? "Uses an OpenAI API key" : "Not signed in",
+      tag: apiKeyOnly ? "ChatGPT or an OpenAI API key" : "Not signed in",
       tone: "plain",
       disabled: false,
     };
@@ -778,7 +778,6 @@ function ProviderPage({
                   ? null
                   : () => setSelectedId(card.id)
               }
-              signInLabel={card.apiKeyOnly ? "Add API key" : undefined}
               menu={
                 card.apiKeyOnly && card.tone === "ready" && !signingIn && controller ? (
                   <OpenAiKeyMenu
@@ -826,32 +825,41 @@ function ProviderPage({
         {selected && (
           <ProviderActionPanel providerId={selected.id}>
             {selected.apiKeyOnly && controller && (replacing || !signedIn(controller, selected.id)) ? (
-              <OpenAiKeyPanel
-                key={replacing ? "replace" : "add"}
-                mode={replacing ? "replace" : "add"}
-                connect={(key) => {
-                  setNotShown(null);
-                  return connectOpenAiKey(controller, key, { replacing });
-                }}
-                onConnected={() => {
-                  refresh();
-                  if (replacing) {
-                    setReplacing(false);
-                    setKeySaved(true);
-                  } else setStartOnceReady(selected.id);
-                }}
-                onCancel={() => {
-                  if (replacing) setReplacing(false);
-                  else setSelectedId(null);
-                }}
-              />
+              <>
+                {!replacing && selected.logins.some((each) => each.value === "browser") && (
+                  <LoginForm
+                    key="browser"
+                    provider={selected.id}
+                    name={selected.name}
+                    kinds={selected.logins.filter((each) => each.value === "browser")}
+                    onStart={(login) => onStart(selected.id, login)}
+                  />
+                )}
+                <OpenAiKeyPanel
+                  key={replacing ? "replace" : "add"}
+                  mode={replacing ? "replace" : "add"}
+                  connect={(key) => {
+                    setNotShown(null);
+                    return connectOpenAiKey(controller, key, { replacing });
+                  }}
+                  onConnected={() => {
+                    refresh();
+                    if (replacing) {
+                      setReplacing(false);
+                      setKeySaved(true);
+                    } else setStartOnceReady(selected.id);
+                  }}
+                  onCancel={() => {
+                    if (replacing) setReplacing(false);
+                    else setSelectedId(null);
+                  }}
+                />
+              </>
             ) : signedIn(controller, selected.id) ? (
               <>
                 <div className="space-y-1">
                   <p className="text-sm font-medium text-foreground">
-                    {selected.apiKeyOnly
-                      ? `Use the OpenAI API key ${selected.name} already has`
-                      : `Use the ${selected.name} sign-in it already has`}
+                    Use the {selected.name} sign-in it already has
                   </p>
                   <p className="text-xs text-foreground-muted">
                     switch-buddy runs on {deviceName} with the {selected.name} login given to it

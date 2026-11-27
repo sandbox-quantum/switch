@@ -336,11 +336,15 @@ describe("GetStartedPage", () => {
     expect(screen.queryByText(/Waiting for Switch Cloud to start…/)).toBeNull();
   });
 
-  it("offers no browser sign-in on Switch Cloud for any provider but Claude Code", async () => {
+  it("offers no browser sign-in on Switch Cloud for any provider but Claude Code and Codex", async () => {
     device.snapshot = snapshot({ controller: reporting(["codex", "opencode", "cursor", "antigravity"]) });
     renderPage();
     fireEvent.click(await screen.findByRole("button", { name: "Set up AI provider" }));
-    for (const name of [/Codex/, /OpenCode/, /Cursor CLI/, /Antigravity/]) {
+    fireEvent.click(await screen.findByRole("button", { name: /Codex/, pressed: false }));
+    expect(screen.getByRole("button", { name: "Start with Codex" })).toBeTruthy();
+    expect(screen.getByText("Connect Codex with an API key")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Choose another provider" }));
+    for (const name of [/OpenCode/, /Cursor CLI/, /Antigravity/]) {
       fireEvent.click(await screen.findByRole("button", { name, pressed: false }));
       expect(screen.queryByLabelText("Sign in with browser")).toBeNull();
       fireEvent.click(screen.getByRole("button", { name: "Choose another provider" }));
@@ -464,17 +468,17 @@ describe("GetStartedPage", () => {
     });
   });
 
-  it("never offers Codex's own sign-in on Switch Cloud: it asks for an OpenAI API key up front", async () => {
+  it("offers Codex on Switch Cloud a ChatGPT sign-in in a browser or an OpenAI API key, and no sign-in file", async () => {
     device.snapshot = snapshot({ controller: reporting(["claude", "codex"]) });
     renderPage();
     fireEvent.click(await screen.findByRole("button", { name: "Set up AI provider" }));
     const card = screen.getByRole("button", { name: /Codex/, pressed: false });
-    expect(card.textContent).toMatch(/Uses an OpenAI API key/);
-    fireEvent.click(screen.getByRole("button", { name: "Add API key for Codex" }));
+    expect(card.textContent).toMatch(/ChatGPT or an OpenAI API key/);
+    fireEvent.click(screen.getByRole("button", { name: "Sign in to Codex" }));
     expect(screen.getByText("Connect Codex with an API key")).toBeTruthy();
     expect(
       screen.getByText(
-        "Codex on Switch Cloud uses an OpenAI API key. Your ChatGPT sign-in can’t be used here.",
+        "Or give Codex on Switch Cloud an OpenAI API key. Switch Cloud checks it with OpenAI before it is saved.",
       ),
     ).toBeTruthy();
     expect(screen.getByText(/Switch keeps your key encrypted so only your cloud box can use it/)).toBeTruthy();
@@ -483,7 +487,8 @@ describe("GetStartedPage", () => {
     expect(link.getAttribute("href")).toBe("https://platform.openai.com/api-keys");
     expect(link.getAttribute("target")).toBe("_blank");
     expect(link.getAttribute("rel")).toContain("noopener");
-    // No sign-in of any kind, and no choice of login.
+    // A browser sign-in above the key, and no sign-in file or choice of login.
+    expect(screen.getByRole("button", { name: "Start with Codex" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Sign-in file" })).toBeNull();
     expect(screen.queryByText(/This computer/)).toBeNull();
     const field = screen.getByLabelText("OpenAI API key") as HTMLInputElement;
@@ -503,7 +508,7 @@ describe("GetStartedPage", () => {
     device.snapshot = snapshot({ controller: reporting(["claude", "codex"]) });
     renderPage();
     fireEvent.click(await screen.findByRole("button", { name: "Set up AI provider" }));
-    fireEvent.click(screen.getByRole("button", { name: "Add API key for Codex" }));
+    fireEvent.click(screen.getByRole("button", { name: "Sign in to Codex" }));
     const field = screen.getByLabelText("OpenAI API key") as HTMLInputElement;
     fireEvent.change(field, { target: { value: "not-a-key" } });
     fireEvent.click(screen.getByRole("button", { name: "Connect Codex" }));
@@ -522,7 +527,7 @@ describe("GetStartedPage", () => {
     device.snapshot = snapshot({ controller: reporting(["claude", "codex"]) });
     renderPage();
     fireEvent.click(await screen.findByRole("button", { name: "Set up AI provider" }));
-    fireEvent.click(screen.getByRole("button", { name: "Add API key for Codex" }));
+    fireEvent.click(screen.getByRole("button", { name: "Sign in to Codex" }));
     const field = screen.getByLabelText("OpenAI API key") as HTMLInputElement;
     fireEvent.change(field, { target: { value: "  sk-proj-KEYMARKER0001 \n" } });
     fireEvent.click(screen.getByRole("button", { name: "Connect Codex" }));
@@ -555,7 +560,7 @@ describe("GetStartedPage", () => {
     device.snapshot = snapshot({ controller: reporting(["claude", "codex"]) });
     renderPage();
     fireEvent.click(await screen.findByRole("button", { name: "Set up AI provider" }));
-    fireEvent.click(screen.getByRole("button", { name: "Add API key for Codex" }));
+    fireEvent.click(screen.getByRole("button", { name: "Sign in to Codex" }));
     fireEvent.change(screen.getByLabelText("OpenAI API key"), {
       target: { value: "sk-test-key-0001" },
     });
@@ -574,7 +579,7 @@ describe("GetStartedPage", () => {
     device.snapshot = snapshot({ controller: reporting(["claude", "codex"]) });
     renderPage();
     fireEvent.click(await screen.findByRole("button", { name: "Set up AI provider" }));
-    fireEvent.click(screen.getByRole("button", { name: "Add API key for Codex" }));
+    fireEvent.click(screen.getByRole("button", { name: "Sign in to Codex" }));
     fireEvent.change(screen.getByLabelText("OpenAI API key"), {
       target: { value: "sk-test-key-0001" },
     });
@@ -597,7 +602,7 @@ describe("GetStartedPage", () => {
     renderPage();
     fireEvent.click(await screen.findByRole("button", { name: "use other providers" }));
     const card = await screen.findByRole("button", { name: /^Codex/, pressed: false });
-    expect(card.textContent).toMatch(/Connected · API key/);
+    expect(card.textContent).toMatch(/Connected/);
 
     await user.click(screen.getByRole("button", { name: "OpenAI API key actions" }));
     await user.click(await screen.findByRole("menuitem", { name: "Replace key" }));
@@ -734,9 +739,8 @@ describe("GetStartedPage", () => {
     await screen.findByRole("button", { name: /^Antigravity/, pressed: false });
     expect(screen.queryByRole("button", { name: "Sign in to Claude Code" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Sign in to OpenCode" })).toBeNull();
-    // Codex on Switch Cloud takes an OpenAI API key, never a sign-in.
-    expect(screen.queryByRole("button", { name: "Sign in to Codex" })).toBeNull();
-    expect(screen.getByRole("button", { name: "Add API key for Codex" })).toBeTruthy();
+    // Codex on Switch Cloud signs in with ChatGPT or takes an OpenAI API key.
+    expect(screen.getByRole("button", { name: "Sign in to Codex" })).toBeTruthy();
 
     fireEvent.click(screen.getByRole("button", { name: "Sign in to Antigravity" }));
     expect(screen.getByRole("button", { name: /^Antigravity/, pressed: true })).toBeTruthy();

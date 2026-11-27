@@ -26,8 +26,9 @@ import { Input } from '../primitives/input';
 import { Spinner } from '../primitives/spinner';
 
 /**
- * Codex on Switch Cloud takes an OpenAI API key, never Codex's own sign-in:
- * the panel a person types it into, to connect Codex or replace its key.
+ * Codex on Switch Cloud takes an OpenAI API key, or a ChatGPT sign-in made in
+ * a browser: the panel a person types the key into, to connect Codex or
+ * replace its key.
  *
  * `connect` seals the key to the box, has the box check it with OpenAI, and
  * makes it the box's login only once that passes, so a key OpenAI turns down
@@ -89,7 +90,8 @@ export function OpenAiKeyPanel({
           {mode === 'add' ? 'Connect Codex with an API key' : 'Replace your OpenAI API key'}
         </p>
         <p className="text-xs text-foreground-muted">
-          Codex on Switch Cloud uses an OpenAI API key. Your ChatGPT sign-in can’t be used here.
+          Or give Codex on Switch Cloud an OpenAI API key. Switch Cloud checks it with OpenAI before
+          it is saved.
         </p>
       </div>
       <div className="space-y-1">
