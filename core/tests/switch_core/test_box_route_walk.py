@@ -77,6 +77,11 @@ NEW_ROUTES = {
         "POST",
         "/v1/management/controllers/{controller_id}/agents/{agent_id}/restart-notice",
     ),
+    (
+        "agent_bridge",
+        "PUT",
+        "/v1/management/controllers/{controller_id}/provider-credentials/{provider}",
+    ),
     ("gateway", "GET", "/hosted-controller/actions"),
     (
         "gateway",
