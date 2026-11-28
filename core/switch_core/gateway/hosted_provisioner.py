@@ -57,6 +57,7 @@ from switch_core.visibility.box_removal import (
     RemovalRefused,
     claim_removal,
     confirmed_gone_among,
+    named_box_ids,
     record_removal_gone,
     removal_verdict,
     unjustified_entries,
@@ -487,10 +488,13 @@ async def _box_generations(
 
 
 async def _alert_unjustified(
-    factory: async_sessionmaker[AsyncSession], machine_ids: list[str]
+    factory: async_sessionmaker[AsyncSession],
+    entries: list[tuple[str | None, str]],
 ) -> None:
-    """A12 for each box Core doesn't back, after the caller's commit. An alert
-    that fails is logged; the answer stands."""
+    """A12 for each box Core doesn't back, after the caller's commit, named
+    by the box its namespace was recorded for where there is one, else the
+    machine's current box. `entries` are (namespace or None, machine id). An
+    alert that fails is logged; the answer stands."""
     from switch_core.visibility.alerts import Condition, Verdict, apply_alert
     from switch_core.visibility.box_identity import box_keyed_id_at
     from switch_core.visibility.dependencies import process_keyed_id_key
@@ -498,21 +502,33 @@ async def _alert_unjustified(
     key = process_keyed_id_key()
     if key is None:
         return
+    machine_ids = [machine_id for _, machine_id in entries]
     generations = await _box_generations(factory, machine_ids)
-    for machine_id in machine_ids:
+    named = await _named_boxes(factory, entries)
+    for namespace, machine_id in entries:
+        box = named.get((namespace, machine_id)) if namespace is not None else None
+        if box is None:
+            # A machine Core has no row for is named as a first box.
+            box = box_keyed_id_at(key, machine_id, generations.get(machine_id, 0))
         try:
             await apply_alert(
                 factory,
-                Verdict(
-                    Condition.BOX_REMOVAL_UNJUSTIFIED,
-                    # A machine Core has no row for is named as a first box.
-                    box_keyed_id_at(key, machine_id, generations.get(machine_id, 0)),
-                    True,
-                    None,
-                ),
+                Verdict(Condition.BOX_REMOVAL_UNJUSTIFIED, box, True, None),
             )
         except Exception:  # noqa: BLE001 -- the refusal stands without it
             logger.exception("Could not raise a box removal alert")
+
+
+async def _named_boxes(
+    factory: async_sessionmaker[AsyncSession],
+    entries: list[tuple[str | None, str]],
+) -> dict[tuple[str, str], str]:
+    pairs = [(ns, mid) for ns, mid in entries if ns is not None]
+    if not pairs:
+        return {}
+    with no_tenant():
+        async with factory() as session:
+            return await named_box_ids(session, pairs)
 
 
 @router.post("/removals/claim", response_model=None)
@@ -552,7 +568,7 @@ async def removal_gone(
         await session.rollback()
         logger.error("A box removal confirmation was refused: %s", refused)
         record_box_removal("refused")
-        await _alert_unjustified(factory, [machine_id])
+        await _alert_unjustified(factory, [(None, machine_id)])
         raise HTTPException(refused.status, str(refused)) from None
     await session.commit()
     if wrote:
@@ -579,7 +595,7 @@ async def removal_check(
             verdict.state,
         )
         record_box_removal("refused")
-        await _alert_unjustified(factory, [machine_id])
+        await _alert_unjustified(factory, [(namespace, machine_id)])
     return RemovalCheck(removable=verdict.removable, state=verdict.state)
 
 
@@ -599,5 +615,5 @@ async def removals_listed(
     if unbacked:
         logger.error("%d box-removals entries have no claim from Core.", len(unbacked))
         record_box_removal("unjustified", len(unbacked))
-        await _alert_unjustified(factory, [machine_id for _, machine_id in unbacked])
+        await _alert_unjustified(factory, list(unbacked))
     return ListedAnswer(unjustified=len(unbacked), confirmed_gone=gone)

@@ -20,13 +20,18 @@ from switch_core.db.stores.hosted_machine_store import (
     lock_claims,
 )
 from switch_core.visibility.alerts import Condition, open_alerts
+from switch_core.visibility.box_identity import box_keyed_id_at
 from switch_core.visibility.box_provision import (
     box_namespace_for,
     claim_provision,
     namespace_for,
     removal_pending,
 )
-from switch_core.visibility.box_removal import removal_state, stuck_removals
+from switch_core.visibility.box_removal import (
+    named_box_ids,
+    removal_state,
+    stuck_removals,
+)
 from switch_core.visibility.keyed_id import KeyedIdKind
 from tests.switch_core.gateway.test_hosted_controller import TOKEN
 from tests.switch_core.gateway.test_hosted_provisioner import (  # noqa: F401
@@ -630,3 +635,35 @@ async def test_a_retried_moves_second_box_is_claimed_and_removed_too(app) -> Non
         "/hosted-provisioner/removals/claim", headers=_bearer(PROVISIONER)
     )
     assert again.status_code == 204
+
+
+async def test_an_earlier_boxs_name_is_alerted_as_that_box(app) -> None:
+    """The remover asks about the first box's namespace while the machine's
+    second box (generation 1) is named: the alert names the box that
+    namespace was recorded for, not the machine's current one."""
+    first_box = KEY.keyed_id(KeyedIdKind.BOX, app.machine_id)
+    first_namespace = box_namespace_for(first_box)
+    await _rolled_back_naming(app, first_namespace)
+    first = await _claim(app)
+    assert (await _gone(app, first["claim_token"])).status_code == 204
+    async with app.factory() as session:
+        machine = await session.get(CloudMachine, app.machine_id)
+        assert machine is not None
+        machine.box_generation = 1
+        await session.commit()
+    second_box = box_keyed_id_at(KEY, app.machine_id, 1)
+    await _rolled_back_naming(app, box_namespace_for(second_box))
+
+    # The first box's own name, asked about again in the second round.
+    check = await _check(app, first_namespace)
+    assert check.json()["removable"] is False
+    assert await _alerted(app) == {first_box}
+    async with app.factory() as session:
+        entry = (first_namespace, app.machine_id)
+        assert await named_box_ids(session, [entry]) == {entry: first_box}
+    # A namespace never named for the machine: its current box.
+    stale = box_namespace_for(KEY.keyed_id(KeyedIdKind.BOX, "never-named"))
+    assert (await _check(app, stale)).json()["removable"] is False
+    assert await _alerted(app) == {first_box, second_box}
+    second = await _claim(app)
+    assert second["box_keyed_id"] == second_box

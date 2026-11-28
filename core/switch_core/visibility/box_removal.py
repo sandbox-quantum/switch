@@ -491,6 +491,27 @@ async def unjustified_entries(
     return unbacked
 
 
+async def named_box_ids(
+    session: AsyncSession, entries: Collection[tuple[str, str]]
+) -> dict[tuple[str, str], str]:
+    """For each (namespace, machine id), the keyed id of the box a naming or
+    claim of the machine recorded under that namespace, the newest, where
+    there is one: an earlier box's namespace names that box, not the
+    machine's current one. One query."""
+    entries_of = await _entries_of(session, {mid for _, mid in entries})
+    found: dict[tuple[str, str], str] = {}
+    for namespace, machine_id in entries:
+        for entry in reversed(entries_of[machine_id]):
+            if (
+                entry.action in (TO_REMOVE, CLAIMED)
+                and (entry.details or {}).get("namespace") == namespace
+                and entry.target_id
+            ):
+                found[(namespace, machine_id)] = entry.target_id
+                break
+    return found
+
+
 async def person_name_retired(session: AsyncSession, namespace: str) -> bool:
     """Whether a namespace has a removal claimed or confirmed: it's in (or
     about to be in) `box-removals`, so it's never issued to a box again."""
