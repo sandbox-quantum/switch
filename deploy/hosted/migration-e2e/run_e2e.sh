@@ -8,7 +8,8 @@
 #   ./run_e2e.sh --cluster k3d          # k3d instead (it enforces NetworkPolicy)
 #   ./run_e2e.sh --trap swapped-indexes # one wrong-seat case: the copy must refuse
 #   ./run_e2e.sh --cap-trap depth       # past a cap: the copy must fail cleanly
-#   ./run_e2e.sh --net-trap             # default-deny removed: the copy must refuse (network_open)
+#   ./run_e2e.sh --net-trap open        # default-deny removed: the copy must refuse (network_open)
+#   ./run_e2e.sh --net-trap egress      # an agent-egress-shaped policy (DNS, server, proxy): refuse too
 #   ./run_e2e.sh --rollback-from copied # then roll back from that step
 #   ./run_e2e.sh --core-only            # no cluster: Core's side, the copy run locally
 #   ./run_e2e.sh --keep                 # leave the cluster and volumes for a look
@@ -50,7 +51,7 @@ keep=0
 gvisor=auto
 copy_module=switch_hosted_controller.migration_copy
 cap_trap=""
-net_trap=0
+net_trap=""
 #: The "restored volume" id the copy reports: made up, never the v1 disk's.
 restored_volume=vol-0e2e5e2e5e2e5e2e5
 image=switch-hosted-controller:migration-e2e
@@ -69,7 +70,7 @@ while [ $# -gt 0 ]; do
     --workspaces) workspaces=$2; shift 2 ;;
     --trap) trap_name=$2; shift 2 ;;
     --cap-trap) cap_trap=$2; shift 2 ;;
-    --net-trap) net_trap=1; shift ;;
+    --net-trap) net_trap=$2; shift 2 ;;
     --rollback-from) rollback_from=$2; shift 2 ;;
     --gvisor) gvisor=$2; shift 2 ;;
     --core-only) core_only=1; shift ;;
@@ -79,7 +80,8 @@ while [ $# -gt 0 ]; do
   esac
 done
 case "$cluster_kind" in kind|k3d) ;; *) echo "--cluster is kind or k3d" >&2; exit 2 ;; esac
-if [ "$net_trap" = 1 ] && { [ "$core_only" = 1 ] || [ -n "$trap_name$cap_trap" ]; }; then
+case "$net_trap" in ""|open|egress) ;; *) echo "--net-trap is open or egress" >&2; exit 2 ;; esac
+if [ -n "$net_trap" ] && { [ "$core_only" = 1 ] || [ -n "$trap_name$cap_trap" ]; }; then
   echo "--net-trap needs a cluster, and runs on its own (no --trap or --cap-trap)" >&2; exit 2
 fi
 case "$rollback_from" in ""|frozen|snapshot|flipped|held|copy_failed|copied|released|done) ;;
@@ -118,6 +120,9 @@ cleanup() {
       if [ "$cluster_kind" = kind ]; then kind delete cluster --name "$cluster_name" >/dev/null 2>&1 || true
       else k3d cluster delete "$cluster_name" >/dev/null 2>&1 || true; fi
     elif [ "$core_only" = 0 ] && [ -n "${node:-}" ]; then
+      # A cluster this run didn't make: take out only what it added.
+      kctl delete namespace e2e-core e2e-seed e2e-egress ${namespace:-} --ignore-not-found --wait=false >/dev/null 2>&1 || true
+      kctl delete pv e2e-box-data-agents e2e-restored-v1 --ignore-not-found --wait=false >/dev/null 2>&1 || true
       docker exec "$node" sh -c 'umount /var/e2e/v1 /var/e2e/box 2>/dev/null; rm -rf /var/e2e' || true
     fi
     rm -rf "$work"
@@ -438,8 +443,38 @@ spec:
   volumeName: e2e-restored-v1
   resources: {requests: {storage: ${disk_gb}Gi}}
 YAML
+  # Stand-ins for what the box's agent-egress lets through, so the copy's
+  # network probes have something real to reach: a "Switch server" on 8443
+  # and a "proxy" Service on 3128, both answering TCP, in their own namespace.
+  kctl apply -f - >>"$log" <<'YAML'
+apiVersion: v1
+kind: Namespace
+metadata: {name: e2e-egress}
+---
+apiVersion: v1
+kind: Pod
+metadata: {name: standin, namespace: e2e-egress, labels: {app: e2e-standin}}
+spec:
+  containers:
+    - {name: server, image: python:3.12-slim, command: ["python", "-m", "http.server", "8443"], ports: [{containerPort: 8443}]}
+    - {name: proxy, image: python:3.12-slim, command: ["python", "-m", "http.server", "3128"], ports: [{containerPort: 3128}]}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: proxy, namespace: e2e-egress}
+spec:
+  selector: {app: e2e-standin}
+  ports: [{port: 3128, targetPort: 3128}]
+YAML
+  kctl -n e2e-egress wait --for=condition=Ready pod/standin --timeout=180s >>"$log"
+  server_ip=$(kctl -n e2e-egress get pod standin -o jsonpath='{.status.podIP}')
+  proxy_ip=$(kctl -n e2e-egress get service proxy -o jsonpath='{.spec.clusterIP}')
+  # The copy's probes file (engineer-3's 62c4c032): the runner writes it from
+  # the box's agent-egress; here, the stand-ins.
+  printf '{"version": 1, "server": {"cidrs": ["%s/32"], "port": 8443}, "proxy": {"ip": "%s", "port": 3128}}\n' \
+    "$server_ip" "$proxy_ip" > "$work/network-probes.json"
   kctl -n "$namespace" create configmap migration-manifest --from-file=manifest.json="$work/manifest.json" \
-    --dry-run=client -o yaml | kctl apply -f - >>"$log"
+    --from-file=network-probes.json="$work/network-probes.json" --dry-run=client -o yaml | kctl apply -f - >>"$log"
 
   # What engineer-4's runner does around the Job (decisions of 28 Nov), done
   # here until the runner is wired in: the namespace to baseline for the copy
@@ -447,9 +482,26 @@ YAML
   pss() { kctl label namespace "$namespace" --overwrite \
             "pod-security.kubernetes.io/enforce=$1" >>"$log"; }
   pss baseline
-  if [ "$net_trap" = 1 ]; then
+  if [ "$net_trap" = open ]; then
     say "net trap: default-deny removed before the Job; the copy must refuse with network_open"
     kctl -n "$namespace" delete networkpolicy default-deny >>"$log"
+  elif [ "$net_trap" = egress ]; then
+    # The runner failed to set agent-egress aside: DNS, the server and the
+    # proxy are reachable, the open internet isn't.
+    say "net trap: an agent-egress-shaped policy left in place; the copy must refuse with network_open"
+    kctl -n "$namespace" apply -f - >>"$log" <<YAML
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: agent-egress, namespace: $namespace}
+spec:
+  podSelector: {}
+  policyTypes: [Egress]
+  egress:
+    - to: [{namespaceSelector: {}, podSelector: {matchLabels: {k8s-app: kube-dns}}}]
+      ports: [{protocol: UDP, port: 53}, {protocol: TCP, port: 53}]
+    - to: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: e2e-egress}}, podSelector: {matchLabels: {app: e2e-standin}}}]
+      ports: [{protocol: TCP, port: 8443}, {protocol: TCP, port: 3128}]
+YAML
   fi
 
   # The Job as decided: JOB_SHAPE=split (the default) is a root reader with only
@@ -480,6 +532,7 @@ YAML
           resources: {requests: {cpu: 250m, memory: 128Mi}, limits: {cpu: "1", memory: 512Mi}}
           volumeMounts:
             - {name: manifest, mountPath: /manifest, readOnly: true}
+            - {name: probes, mountPath: /etc/switch-migration, readOnly: true}
             - {name: source, mountPath: /source, readOnly: true}
             - {name: stream, mountPath: /shared}
         - name: write
@@ -497,6 +550,7 @@ YAML
           resources: {requests: {cpu: 250m, memory: 128Mi}, limits: {cpu: "1", memory: 512Mi}}
           volumeMounts:
             - {name: manifest, mountPath: /manifest, readOnly: true}
+            - {name: probes, mountPath: /etc/switch-migration, readOnly: true}
             - {name: stream, mountPath: /shared}
             - {name: target, mountPath: /target}
 C
@@ -520,6 +574,7 @@ C
           resources: {requests: {cpu: 500m, memory: 256Mi}, limits: {cpu: "2", memory: 1Gi}}
           volumeMounts:
             - {name: manifest, mountPath: /manifest, readOnly: true}
+            - {name: probes, mountPath: /etc/switch-migration, readOnly: true}
             - {name: source, mountPath: /source, readOnly: true}
             - {name: target, mountPath: /target}
 C
@@ -546,7 +601,8 @@ spec:
       containers:
 $containers
       volumes:
-        - {name: manifest, configMap: {name: migration-manifest}}
+        - {name: manifest, configMap: {name: migration-manifest, items: [{key: manifest.json, path: manifest.json}]}}
+        - {name: probes, configMap: {name: migration-manifest, items: [{key: network-probes.json, path: network-probes.json}]}}
         - {name: source, persistentVolumeClaim: {claimName: migration-source, readOnly: true}}
         - {name: target, persistentVolumeClaim: {claimName: data-agents}}
         - {name: stream, emptyDir: {medium: Memory, sizeLimit: 16Mi}}
@@ -558,7 +614,8 @@ YAML
     sleep 2
   done
   pss restricted
-  if [ "$net_trap" = 1 ]; then
+  kctl -n "$namespace" delete networkpolicy agent-egress --ignore-not-found >>"$log"
+  if [ "$net_trap" = open ]; then
     kctl -n "$namespace" apply -f - >>"$log" <<YAML
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
@@ -642,7 +699,7 @@ record_time copy "$t0" "$(now)"
 
 # ── 6. checks on the copy ────────────────────────────────────────────────
 expect=$(jget expect < "$work/expect.json")
-if [ "$net_trap" = 1 ]; then
+if [ -n "$net_trap" ]; then
   expect=refused
   [ "$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1])).get("refused", ""))' "$work/report.json" 2>/dev/null)" = network_open ] \
     || fail "net trap: the copy didn't refuse with network_open (report: $(cat "$work/report.json" 2>/dev/null))"
@@ -760,7 +817,7 @@ fi
 pass "the box's disk holds only what should move"
 
 # No network for the copy job: a pod with its label can reach nothing.
-if [ "$core_only" = 0 ] && [ "$net_trap" = 0 ]; then
+if [ "$core_only" = 0 ] && [ -z "$net_trap" ]; then
   kctl -n "$namespace" delete pod e2e-netprobe --ignore-not-found >>"$log"
   kctl -n "$namespace" apply -f - >>"$log" <<'YAML'
 apiVersion: v1
