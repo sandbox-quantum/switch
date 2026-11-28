@@ -569,6 +569,7 @@ def _main_write(disk: dict, raw: bytes, monkeypatch: pytest.MonkeyPatch) -> tupl
         box_uid=ME,
         free_bytes=lambda _fd: 1 << 50,
         check_identity=False,
+        check_network=lambda _extra: None,
     )
     return code, log
 
@@ -639,6 +640,7 @@ def test_the_two_containers_meet_through_a_fifo(disk: dict) -> None:
             box_uid=ME,
             free_bytes=lambda _fd: 1 << 50,
             check_identity=False,
+            check_network=lambda _extra: None,
         )
 
     thread = threading.Thread(target=writer)
@@ -656,6 +658,7 @@ def test_the_two_containers_meet_through_a_fifo(disk: dict) -> None:
         termination_log=reader_log,
         owners=OWNERS,
         check_identity=False,
+        check_network=lambda _extra: None,
     )
     thread.join(timeout=30)
     assert results == {"read": 0, "write": 0}
@@ -733,3 +736,254 @@ def test_a_store_row_whose_slot_folder_is_missing_refuses_the_copy(disk: dict) -
     path.unlink()
     _store(path, "ctl-a", [(1, "a1"), (7, "a2")])
     _refused(disk, "slot_mismatch")
+
+
+# ---------------------------------------------------------------- no network, checked from inside the pod
+
+
+class _Clock:
+    def __init__(self) -> None:
+        self.now = 0.0
+
+    def __call__(self) -> float:
+        return self.now
+
+    def sleep(self, seconds: float) -> None:
+        self.now += seconds
+
+
+PROBES = [
+    migration_copy.Probe("api server", "10.43.0.1", 443),
+    migration_copy.Probe("public", "1.1.1.1", 443),
+    migration_copy.Probe("dns", "10.43.0.10", 53),
+]
+
+
+def test_a_closed_network_lets_the_copy_go_ahead_at_once() -> None:
+    clock = _Clock()
+    migration_copy.check_network_closed(
+        PROBES, connects=lambda _p, _t: False, clock=clock, sleep=clock.sleep
+    )
+    assert clock.now == 0.0
+
+
+def test_a_network_that_closes_within_the_window_lets_the_copy_go_ahead() -> None:
+    clock = _Clock()
+    migration_copy.check_network_closed(
+        PROBES,
+        connects=lambda p, _t: p.kind == "dns" and clock.now < 10,
+        clock=clock,
+        sleep=clock.sleep,
+    )
+    assert 10 <= clock.now < 30
+
+
+def test_a_network_that_never_closes_refuses_the_copy_naming_only_what_it_reached() -> None:
+    clock = _Clock()
+    with pytest.raises(CopyRefused) as refused:
+        migration_copy.check_network_closed(
+            PROBES, connects=lambda p, _t: p.kind == "api server", clock=clock, sleep=clock.sleep
+        )
+    assert refused.value.code == "network_open"
+    assert "api server" in refused.value.detail and "10.43" not in refused.value.detail
+    assert clock.now >= 30
+
+
+EGRESS = {
+    "version": 1,
+    "server": {"cidrs": ["192.0.2.0/29", "192.0.2.16/29"], "port": 443},
+    "proxy": {"ip": "198.51.100.7", "port": 3128},
+}
+ENV = {"KUBERNETES_SERVICE_HOST": "10.43.0.1", "KUBERNETES_SERVICE_PORT": "443"}
+
+
+def _resolv(tmp_path: Path) -> Path:
+    resolv = tmp_path / "resolv.conf"
+    resolv.write_text("search svc.cluster.local\nnameserver 10.43.0.10\noptions ndots:5\n")
+    return resolv
+
+
+def test_the_probes_cover_the_api_server_the_internet_dns_and_the_boxs_egress(
+    tmp_path: Path,
+) -> None:
+    probes = migration_copy.network_probes(ENV, _resolv(tmp_path), json.dumps(EGRESS).encode())
+    kinds = [p.kind for p in probes]
+    assert kinds[:3] == ["api server", "public", "dns"]
+    assert kinds.count("server") == 16 and kinds[-1] == "proxy"
+    assert {p.port for p in probes if p.kind == "server"} == {443}
+    assert (probes[-1].host, probes[-1].port) == ("198.51.100.7", 3128)
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        lambda e: None,  # no file at all
+        lambda e: {**e, "extra": 1},
+        lambda e: {**e, "version": 2},
+        lambda e: {**e, "server": {"cidrs": ["192.0.2.0/27"], "port": 443}},  # wider than /28
+        lambda e: {
+            **e,
+            "server": {"cidrs": ["192.0.2.0/28", "192.0.2.16/29"], "port": 443},
+        },  # > 16 addresses
+        lambda e: {
+            **e,
+            "server": {"cidrs": ["192.0.2.0/29", "192.0.2.0/29"], "port": 443},
+        },  # overlapping
+        lambda e: {
+            **e,
+            "server": {"cidrs": ["192.0.2.1/29"], "port": 443},
+        },  # not a network address
+        lambda e: {**e, "server": {"cidrs": [], "port": 443}},
+        lambda e: {
+            **e,
+            "proxy": {"ip": "squid.egress-proxy.svc", "port": 3128},
+        },  # a name, not an address
+        lambda e: {**e, "proxy": {"ip": "198.51.100.7", "port": "3128"}},
+    ],
+)
+def test_a_missing_or_malformed_probes_file_refuses_the_copy(tmp_path: Path, change) -> None:  # noqa: ANN001
+    body = change(json.loads(json.dumps(EGRESS)))
+    raw = None if body is None else json.dumps(body).encode()
+    with pytest.raises(CopyRefused) as refused:
+        migration_copy.network_probes(ENV, _resolv(tmp_path), raw)
+    assert refused.value.code == "network_open"
+
+
+def test_a_pod_with_no_api_server_address_or_no_dns_server_refuses_the_copy(tmp_path: Path) -> None:
+    raw = json.dumps(EGRESS).encode()
+    with pytest.raises(CopyRefused) as refused:
+        migration_copy.network_probes({}, _resolv(tmp_path), raw)
+    assert refused.value.code == "network_open"
+    with pytest.raises(CopyRefused) as refused:
+        migration_copy.network_probes(ENV, tmp_path / "no-resolv.conf", raw)
+    assert refused.value.code == "network_open"
+
+
+@pytest.mark.parametrize("open_kind", ["proxy", "server"])
+def test_a_pod_that_reaches_only_one_egress_destination_refuses_the_copy(
+    tmp_path: Path, open_kind: str
+) -> None:
+    """The box's own egress allows the proxy and the server, not the internet: a left-over `agent-egress` must still
+    be caught, even if only one server address answers."""
+    clock = _Clock()
+    probes = migration_copy.network_probes(ENV, _resolv(tmp_path), json.dumps(EGRESS).encode())
+    target = next(p for p in reversed(probes) if p.kind == open_kind)
+    with pytest.raises(CopyRefused) as refused:
+        migration_copy.check_network_closed(
+            probes, connects=lambda p, _t: p == target, clock=clock, sleep=clock.sleep
+        )
+    assert refused.value.code == "network_open"
+    assert open_kind in refused.value.detail and target.host not in refused.value.detail
+
+
+def test_the_entry_point_reads_the_runners_probes_file(disk: dict) -> None:
+    manifest = disk["tmp"] / "manifest.json"
+    manifest.write_text(json.dumps(disk["manifest"]))
+    probes = disk["tmp"] / "network-probes.json"
+    probes.write_text(json.dumps(EGRESS))
+    seen: list = []
+
+    def checking(raw: bytes | None) -> None:
+        seen.append(raw)
+        raise CopyRefused("network_open", "stop here")
+
+    code = migration_copy.main(
+        [
+            "write",
+            "--manifest",
+            str(manifest),
+            "--target",
+            str(disk["target"]),
+            "--stream",
+            str(disk["tmp"] / "stream"),
+            "--step",
+            "held",
+            "--network-probes",
+            str(probes),
+        ],
+        termination_log=disk["tmp"] / "log",
+        box_uid=ME,
+        check_identity=False,
+        check_network=checking,
+    )
+    assert code == 1
+    assert seen == [probes.read_bytes()]
+
+
+def test_a_writer_that_can_reach_the_network_writes_nothing(disk: dict) -> None:
+    manifest = disk["tmp"] / "manifest.json"
+    manifest.write_text(json.dumps(disk["manifest"]))
+    log = disk["tmp"] / "termination-log"
+
+    def open_network(_extra: list) -> None:
+        raise CopyRefused("network_open", "the copy pod can still reach: public")
+
+    code = migration_copy.main(
+        [
+            "write",
+            "--manifest",
+            str(manifest),
+            "--target",
+            str(disk["target"]),
+            "--stream",
+            str(disk["tmp"] / "stream"),
+            "--step",
+            "held",
+        ],
+        termination_log=log,
+        box_uid=ME,
+        free_bytes=lambda _fd: 1 << 50,
+        check_identity=False,
+        check_network=open_network,
+    )
+    assert code == 1
+    assert json.loads(log.read_text()) == {"refused": "network_open"}
+    assert list(disk["target"].iterdir()) == []
+    assert not (disk["tmp"] / "stream").exists()
+
+
+def test_a_reader_that_can_reach_the_network_reads_nothing_and_tells_the_writer(disk: dict) -> None:
+    import threading
+
+    manifest = disk["tmp"] / "manifest.json"
+    manifest.write_text(json.dumps(disk["manifest"]))
+    stream = disk["tmp"] / "stream"
+    os.mkfifo(stream, 0o600)
+    received: list[dict] = []
+
+    def writer() -> None:
+        with open(stream, "rb") as raw:
+            received.append(migration_copy._receive(raw))
+
+    thread = threading.Thread(target=writer)
+    thread.start()
+
+    def open_network(_extra: list) -> None:
+        raise CopyRefused("network_open", "the copy pod can still reach: dns")
+
+    def no_reads(*_args, **_kwargs):  # noqa: ANN202
+        raise AssertionError("the source was read")
+
+    original = migration_copy.read
+    migration_copy.read = no_reads  # type: ignore[assignment]
+    try:
+        code = migration_copy.main(
+            [
+                "read",
+                "--manifest",
+                str(manifest),
+                "--source",
+                str(disk["source"]),
+                "--stream",
+                str(stream),
+            ],
+            termination_log=disk["tmp"] / "reader-log",
+            owners=OWNERS,
+            check_identity=False,
+            check_network=open_network,
+        )
+    finally:
+        migration_copy.read = original  # type: ignore[assignment]
+    thread.join(timeout=10)
+    assert code == 1
+    assert received == [{"t": "refused", "code": "network_open"}]

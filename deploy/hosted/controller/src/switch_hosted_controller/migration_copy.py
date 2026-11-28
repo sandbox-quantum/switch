@@ -33,15 +33,18 @@ from __future__ import annotations
 import argparse
 import errno
 import hashlib
+import ipaddress
 import json
 import os
 import re
 import shutil
+import socket
 import sqlite3
 import stat
 import sys
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -1009,6 +1012,152 @@ def check_writer_identity(box_uid: int = BOX_UID) -> None:
         )
 
 
+# ---------------------------------------------------------------- no network, checked from inside the pod
+
+#: A public address the pod must not reach (a well-known anycast resolver, on 443).
+PUBLIC_PROBE = ("1.1.1.1", 443)
+RESOLV_CONF = Path("/etc/resolv.conf")
+#: How long each attempt waits, and how long the whole check waits for the deny-all policy to take hold.
+PROBE_TIMEOUT_S = 2.0
+NETWORK_WINDOW_S = 30.0
+
+
+@dataclass(frozen=True)
+class Probe:
+    kind: str  # "api server", "public", "dns": the only thing a refusal names
+    host: str
+    port: int
+
+
+def network_probes(
+    env: Mapping[str, str] | None = None,
+    resolv_conf: Path = RESOLV_CONF,
+    egress: bytes | None = None,
+) -> list[Probe]:
+    """What the pod must not reach: the API server's ClusterIP (`KUBERNETES_SERVICE_HOST`), a public address on 443
+    (anything else), the cluster's DNS (the first `nameserver` in `/etc/resolv.conf`, on 53), and every destination
+    the box's own `agent-egress` allows, from the runner's `network-probes.json` (`egress`). Any expected probe missing refuses the copy as
+    `network_open`: a check that can't name what to try proves nothing."""
+    env = os.environ if env is None else env
+    host = env.get("KUBERNETES_SERVICE_HOST", "").strip()
+    if not host:
+        raise CopyRefused("network_open", "the pod has no API server address to probe")
+    port = env.get("KUBERNETES_SERVICE_PORT", "443").strip()
+    probes = [
+        Probe("api server", host, int(port) if port.isdigit() else 443),
+        Probe("public", *PUBLIC_PROBE),
+    ]
+    nameserver = None
+    try:
+        for line in resolv_conf.read_text().splitlines():
+            parts = line.split()
+            if len(parts) >= 2 and parts[0] == "nameserver":
+                nameserver = parts[1]
+                break
+    except OSError:
+        pass
+    if nameserver is None:
+        raise CopyRefused("network_open", "the pod has no DNS server to probe")
+    probes.append(Probe("dns", nameserver, 53))
+    return probes + egress_probes(egress)
+
+
+#: Where the runner mounts the box's `agent-egress` destinations, beside the manifest (its own ConfigMap key).
+NETWORK_PROBES = Path("/etc/switch-migration/network-probes.json")
+MAX_NETWORK_PROBES_BYTES = 16 * 1024
+#: The narrowest prefix probed address by address, and the most addresses in all.
+MAX_SERVER_PREFIX = 28
+MAX_SERVER_ADDRESSES = 16
+MAX_PARALLEL_PROBES = 16
+
+
+def _port(value: Any) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or not 0 < value < 65536:
+        raise CopyRefused("network_open", "a port in the network probes isn't a port")
+    return value
+
+
+def egress_probes(raw: bytes | None) -> list[Probe]:
+    """The box's `agent-egress` destinations, from the runner's `network-probes.json`:
+    `{"version": 1, "server": {"cidrs": [...], "port": 443}, "proxy": {"ip": ..., "port": 3128}}`, exact keys only.
+    Every address of every server range (each /28 or narrower, 16 addresses at most in all) on the server port, and the
+    proxy's Service address (a literal IPv4: the pod has no DNS, so a name would look closed when it isn't). A missing
+    file, or anything out of form, refuses the copy as `network_open`."""
+    if raw is None or len(raw) > MAX_NETWORK_PROBES_BYTES:
+        raise CopyRefused("network_open", "the network probes file is missing or too large")
+    try:
+        body = json.loads(raw)
+    except ValueError:
+        raise CopyRefused("network_open", "the network probes file isn't JSON") from None
+    if (
+        not isinstance(body, dict)
+        or set(body) != {"version", "server", "proxy"}
+        or body["version"] != 1
+        or not isinstance(body["server"], dict)
+        or set(body["server"]) != {"cidrs", "port"}
+        or not isinstance(body["proxy"], dict)
+        or set(body["proxy"]) != {"ip", "port"}
+    ):
+        raise CopyRefused("network_open", "the network probes file isn't version 1's exact shape")
+    cidrs = body["server"]["cidrs"]
+    if not isinstance(cidrs, list) or not cidrs:
+        raise CopyRefused("network_open", "the network probes name no server range")
+    server_port = _port(body["server"]["port"])
+    addresses: list[str] = []
+    for value in cidrs:
+        try:
+            cidr = ipaddress.IPv4Network(value, strict=True)
+        except (ValueError, TypeError):
+            raise CopyRefused("network_open", "a server range isn't an IPv4 range") from None
+        if cidr.prefixlen < MAX_SERVER_PREFIX:
+            raise CopyRefused("network_open", "a server range is wider than can be probed")
+        addresses.extend(str(address) for address in cidr)
+    if len(addresses) > MAX_SERVER_ADDRESSES or len(set(addresses)) != len(addresses):
+        raise CopyRefused("network_open", "the server ranges are too many addresses, or overlap")
+    try:
+        proxy = ipaddress.IPv4Address(body["proxy"]["ip"])
+    except (ValueError, TypeError):
+        raise CopyRefused("network_open", "the proxy isn't an IPv4 address") from None
+    probes = [Probe("server", address, server_port) for address in addresses]
+    return probes + [Probe("proxy", str(proxy), _port(body["proxy"]["port"]))]
+
+
+def _connects(probe: Probe, timeout: float) -> bool:
+    try:
+        with socket.create_connection((probe.host, probe.port), timeout=timeout):
+            return True
+    except OSError:
+        return False
+
+
+def check_network_closed(
+    probes: list[Probe],
+    *,
+    timeout: float = PROBE_TIMEOUT_S,
+    window: float = NETWORK_WINDOW_S,
+    connects: Callable[[Probe, float], bool] = _connects,
+    clock: Callable[[], float] = time.monotonic,
+    sleep: Callable[[float], None] = time.sleep,
+) -> None:
+    """Until every probe is refused, or `window` seconds pass: a pod that can still reach the API server, the
+    internet or DNS refuses the copy (`network_open`) before it reads or writes anything. The retry covers a deny-all
+    policy that takes a moment to hold."""
+    started = clock()
+    while True:
+        with ThreadPoolExecutor(max_workers=MAX_PARALLEL_PROBES) as pool:
+            answers = list(pool.map(lambda probe: connects(probe, timeout), probes))
+        reachable = [
+            probe.kind for probe, answered in zip(probes, answers, strict=True) if answered
+        ]
+        if not reachable:
+            return
+        if clock() - started >= window:
+            raise CopyRefused(
+                "network_open", f"the copy pod can still reach: {', '.join(sorted(set(reachable)))}"
+            )
+        sleep(1.0)
+
+
 def _wait_for(path: Path, timeout: float = 300.0) -> None:
     deadline = time.monotonic() + timeout
     while not path.exists():
@@ -1025,7 +1174,13 @@ def main(
     box_uid: int = BOX_UID,
     free_bytes: Callable[[int], int] = _free_bytes,
     check_identity: bool = True,
+    check_network: Callable[[bytes | None], None] | None = None,
 ) -> int:
+    if check_network is None:
+
+        def check_network(egress: bytes | None) -> None:
+            check_network_closed(network_probes(egress=egress))
+
     parser = argparse.ArgumentParser(prog="switch-migration-copy")
     roles = parser.add_subparsers(dest="role", required=True)
     reader = roles.add_parser("read", help="the reader container: root, DAC_OVERRIDE only")
@@ -1034,12 +1189,14 @@ def main(
         "--source", type=Path, required=True, help="the restored volume, mounted read-only"
     )
     reader.add_argument("--stream", type=Path, required=True, help="the FIFO the writer makes")
+    reader.add_argument("--network-probes", type=Path, default=NETWORK_PROBES)
     writer = roles.add_parser(
         "write", help="the writer container: the box's agents user, no capabilities"
     )
     writer.add_argument("--manifest", type=Path, required=True)
     writer.add_argument("--target", type=Path, required=True, help="the box's data-agents disk")
     writer.add_argument("--stream", type=Path, required=True, help="the FIFO to make and read")
+    writer.add_argument("--network-probes", type=Path, default=NETWORK_PROBES)
     writer.add_argument(
         "--step",
         choices=("held", "copy_failed"),
@@ -1055,6 +1212,14 @@ def main(
         if args.role == "read":
             if check_identity:
                 check_reader_identity()
+            try:
+                check_network(_read_optional(args.network_probes))
+            except CopyRefused as refused:
+                # Tell the writer, so its report says why; nothing has been read.
+                _wait_for(args.stream)
+                with open(args.stream, "wb") as out:
+                    _send(out, {"t": "refused", "code": refused.code})
+                raise
             _wait_for(args.stream)
             with open(args.stream, "wb") as out:
                 skipped = read(manifest, args.source, out, owners=owners)
@@ -1062,6 +1227,7 @@ def main(
             return 0
         if check_identity:
             check_writer_identity(box_uid)
+        check_network(_read_optional(args.network_probes))
         if not args.stream.exists():
             os.mkfifo(args.stream, 0o600)
         with open(args.stream, "rb") as stream:
@@ -1089,6 +1255,13 @@ def main(
     _report(termination_log, report)
     print(json.dumps(report))
     return 0
+
+
+def _read_optional(path: Path) -> bytes | None:
+    try:
+        return path.read_bytes()[: MAX_NETWORK_PROBES_BYTES + 1]
+    except OSError:
+        return None
 
 
 #: A pod's termination message holds 4 KB; the reader's keeps well inside it.
