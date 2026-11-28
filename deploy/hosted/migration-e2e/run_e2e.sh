@@ -753,9 +753,22 @@ spec:
                   pass
           print("no network")
 YAML
-  kctl -n "$namespace" wait --for=jsonpath='{.status.phase}'=Succeeded pod/e2e-netprobe --timeout=120s >>"$log" 2>&1 \
-    || fail "a pod with the copy job's label reached the network"
-  pass "the copy job's label has no network"
+  # Wait for the probe to finish either way, then say which it was: a reach
+  # (exit 1, "reached …" in its log), or a probe that never ran (pull, admission).
+  probe_phase=""
+  for _ in $(seq 1 90); do
+    probe_phase=$(kctl -n "$namespace" get pod e2e-netprobe -o jsonpath='{.status.phase}' 2>/dev/null || true)
+    case "$probe_phase" in Succeeded|Failed) break ;; esac
+    sleep 2
+  done
+  probe_log=$(kctl -n "$namespace" logs e2e-netprobe 2>&1 || true)
+  say "network probe: phase ${probe_phase:-none}; log: ${probe_log:-none}"
+  case "$probe_phase" in
+    Succeeded) pass "the copy job's label has no network" ;;
+    Failed) fail "a pod with the copy job's label reached the network: $probe_log" ;;
+    *) kctl -n "$namespace" describe pod e2e-netprobe >>"$log" 2>&1 || true
+       fail "the network probe never finished (phase ${probe_phase:-none}): see the pod's events in $log" ;;
+  esac
 fi
 
 # ── 7. back to Core: the report, then release ─────────────────────────────
