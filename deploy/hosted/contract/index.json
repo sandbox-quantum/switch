@@ -126,7 +126,7 @@
     },
     {
       "path": "admission/bad/m6-a-host-path.json",
-      "sha256": "0f4687d18e61dac3771e3e6aec113d126de4b49b93417a42b73c96d4dd8d4551"
+      "sha256": "098311be35e72712d05c6851258c65cf5f30f924bbc4e0a62fc0a9679dc0be18"
     },
     {
       "path": "admission/bad/m6-another-image.json",
@@ -134,11 +134,11 @@
     },
     {
       "path": "admission/bad/m6-delete-another-pod.json",
-      "sha256": "6b03fb614ca42ad14b8019465d3d30b635050f5092dc437f77f74dc76f8540bd"
+      "sha256": "de308f908cc3d5f8815cb10c4d3316993a75463477e6f4ee04c08e4851e41aa0"
     },
     {
       "path": "admission/bad/m6-outside-the-window.json",
-      "sha256": "44131914ce588c7fd3c1cc58c3c14565a287805171d6df245b1ef97311ae492d"
+      "sha256": "b7bbc007b20d7e0ede9daea505b60746901d93d7111d913e2e7d888a45e5059c"
     },
     {
       "path": "admission/bad/m6-reader-can-chown.json",

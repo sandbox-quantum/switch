@@ -1308,6 +1308,13 @@ def _added_volume(s: dict) -> None:
     )
 
 
+def _delete_the_box_pod(s: dict) -> None:
+    """The runner deleting the box's own pod: it exists (in the setup), so the delete reaches admission."""
+    namespace = parse_path(s["request"]["path"]).namespace
+    s["request"]["path"] = s["request"]["path"].replace("migration-copy-contract", "box-0")
+    _add_setup(s, f"/api/v1/namespaces/{namespace}/pods/box-0", _box_pod(namespace))
+
+
 def _another_machines_content(s: dict) -> None:
     _body(s)["spec"]["source"]["volumeSnapshotContentName"] = (
         "migration-copy-00000007-0000-4000-8000-000000000007"
@@ -1601,11 +1608,11 @@ BAD: list[Bad] = [
     Bad("m5-job-retries", M_JOB, _set(("spec", "backoffLimit"), 3), (M2,), "the copy Job never retries"),
     Bad("m6-reader-can-chown", M_POD, lambda s: _pod_container(s, "read")["securityContext"]["capabilities"].__setitem__("add", ["DAC_OVERRIDE", "CHOWN"]), (M6,), "the reader adds DAC_OVERRIDE only"),
     Bad("m6-writer-as-root", M_POD, lambda s: _pod_container(s, "write")["securityContext"].update({"runAsUser": 0, "runAsNonRoot": False}), (M6,), "the writer runs as 2000 with no capabilities"),
-    Bad("m6-a-host-path", M_POD, _added_volume, (M6,), "the copy pod's volumes are exactly source, target, manifest and stream"),
+    Bad("m6-a-host-path", M_POD, _added_volume, (M6, "pod-security"), "the copy pod's volumes are exactly source, target, manifest and stream"),
     Bad("m6-with-a-token", M_POD, lambda s: _body(s)["spec"].__setitem__("automountServiceAccountToken", True), (M6,), "the copy pod mounts no token"),
     Bad("m6-another-image", M_POD, lambda s: _pod_container(s, "write").__setitem__("image", IMAGE["box_previous_3"]), (M6,), "the copier image is one of the allowed digests"),
-    Bad("m6-outside-the-window", M_POD, _window("restricted"), (M6,), "the copy pod runs only inside the copy window"),
-    Bad("m6-delete-another-pod", M_POD_DEL, lambda s: s["request"].__setitem__("path", s["request"]["path"].replace("migration-copy-contract", "box-0")), (M2,), "the migration runner deletes copy pods only"),
+    Bad("m6-outside-the-window", M_POD, _window("restricted"), (M6, "pod-security"), "the copy pod runs only inside the copy window"),
+    Bad("m6-delete-another-pod", M_POD_DEL, _delete_the_box_pod, (M2,), "the migration runner deletes copy pods only"),
     Bad("m7-box-started-inside-the-window", SCALE, _window("baseline"), (M7,), "no box starts while its namespace is in the copy window"),
     Bad("m8-runner-patches-kube-system", M_BASELINE, _elsewhere("kube-system"), (M8, M1), "the migration runner writes in box namespaces only"),
     Bad("m8-runner-configmap-in-default", M_CONFIGMAP, _elsewhere("default"), (M8, M2), "the migration runner writes in box namespaces only"),

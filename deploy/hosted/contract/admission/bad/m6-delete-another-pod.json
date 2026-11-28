@@ -29,6 +29,30 @@
     {
       "object": {
         "apiVersion": "v1",
+        "kind": "Pod",
+        "metadata": {
+          "labels": {
+            "app": "switch-box"
+          },
+          "name": "box-0",
+          "namespace": "agents-user-k1-6666666666666666",
+          "uid": "00000000-0000-4000-8000-00000000000b"
+        },
+        "spec": {
+          "containers": [
+            {
+              "image": "registry.example/hosted-agents-box@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "name": "agents"
+            }
+          ],
+          "runtimeClassName": "gvisor"
+        }
+      },
+      "path": "/api/v1/namespaces/agents-user-k1-6666666666666666/pods/box-0"
+    },
+    {
+      "object": {
+        "apiVersion": "v1",
         "kind": "Namespace",
         "metadata": {
           "name": "switch-hosted"

@@ -209,7 +209,8 @@
   },
   "operation": "CREATE",
   "policies": [
-    "switch-migration-m6-copy-pod"
+    "switch-migration-m6-copy-pod",
+    "pod-security"
   ],
   "refused_by": "admission",
   "request": {
