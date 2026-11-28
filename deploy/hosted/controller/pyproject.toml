@@ -24,6 +24,7 @@ switch-hosted-reaper = "switch_hosted_controller.reaper_main:main"
 switch-hosted-remover = "switch_hosted_controller.remover_main:main"
 switch-hosted-migration-cloud = "switch_hosted_controller.migration_cloud:main"
 switch-migration-copy = "switch_hosted_controller.migration_copy:main"
+switch-hosted-migration-runner = "switch_hosted_controller.migration_runner:main"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/switch_hosted_controller"]
