@@ -36,8 +36,8 @@ On Switch Cloud they usually have two machines: their own computer and their
 cloud machine (`kind` "ec2" in `list_machines`).
 
 - **The cloud machine shows `offline`:** it sleeps when unused. You can still create the
-  agent there: that wakes it, and the agent starts once it is up, in a few minutes. Say so
-  in the proposal, and give it up to ten minutes before saying it did not come up. If creating it is refused as offline,
+  agent there: that wakes it, and the agent starts once it is up, which can take up to ten minutes. Say so
+  in the proposal, and give it the full ten minutes before saying it did not come up. If creating it is refused as offline,
   they stopped the machine themselves: ask them to press **Start** on its card under
   [your agents](switchdash://open/agents), then try again.
 - **No cloud machine is listed:** a workspace that never used one has none yet. Ask them to
@@ -82,6 +82,17 @@ Starting, stopping, restarting or updating the server:
 `switchdash://open/server`. Only for a server their Switch Console runs
 (`get_my_context` says which); anyone else's is run by whoever set it up, so
 send them there.
+
+## Adding another server to Switch Console
+
+For someone who set Switch up on their own computer but meant to join their team's
+server, or wants to add one: Switch Console has no link to the Add server screen
+(links only open pages of a server Console is already connected to), so never make one
+up. Give them the steps instead: open the workspace menu at the top of Switch
+Console's left sidebar and choose **Add server…**, then **Connect to an existing
+server** and enter the address their team gave them. With no server yet, the sidebar
+shows **Add a server** in that place. The other choices there run a server on their
+computer or on a remote host, or set up Switch Cloud.
 
 ## Their own messaging app
 

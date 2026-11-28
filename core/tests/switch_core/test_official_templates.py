@@ -521,6 +521,47 @@ def test_switch_buddy_does_not_promise_a_built_in_messaging_app():
     assert "work in rooms in Switch Console straight away" in playbook
 
 
+def test_switch_buddy_sends_people_to_rooms_for_a_console_group_chat():
+    """Switch Console lists a group chat among rooms and opens it on the room
+    page, so "in their chats" sent people to the wrong place."""
+    agent = " ".join((_PACKAGED / "switch-buddy" / "AGENT.md").read_text().split())
+    assert "in their chats" not in agent
+    assert "It is in their rooms in Switch Console" in agent
+
+
+def test_switch_buddy_quotes_one_cloud_machine_wake_time():
+    """Buddy quotes whichever line it reads, so every place that times a
+    sleeping cloud machine says ten minutes: the server's connect timeout."""
+    skill = (
+        _REPO / "console" / "packages" / "plugins" / "src" / "switch-skill" / "SKILL.md"
+    )
+    texts = {
+        path.name: " ".join(path.read_text().split())
+        for path in (_PACKAGED / "switch-buddy" / "AGENT.md", _PLAYBOOK, skill)
+    }
+    for name, text in texts.items():
+        assert "up to ten minutes" in text, name
+        for stale in (
+            "in a few minutes. Say so",
+            "this takes a few minutes",
+            "allow up to ten.",
+        ):
+            assert stale not in text, (name, stale)
+    assert "creating an agent, waking a cloud machine" not in texts["AGENT.md"]
+    assert "up to ten minutes for a cloud machine that was asleep" in texts["SKILL.md"]
+
+
+def test_switch_buddy_gives_steps_not_a_link_for_adding_a_server():
+    """Console has no deep link to its Add server screen, so buddy must give
+    the menu steps rather than invent a switchdash:// URL Console rejects."""
+    playbook = " ".join(_PLAYBOOK.read_text().split())
+    assert "## Adding another server to Switch Console" in playbook
+    assert "never make one up" in playbook
+    assert "**Add server…**" in playbook
+    assert "**Connect to an existing server**" in playbook
+    assert not re.search(r"switchdash://open/[\w/-]*add[-_]?server", playbook, re.I)
+
+
 def test_switch_buddy_names_only_choices_the_connect_dialog_offers():
     """The connect dialog shows "Use your own app instead" only beside an
     official app to install; where people bring their own app, the form opens
