@@ -163,12 +163,13 @@ def _machine(backend: str):
     [(on, backend) for on in (False, True) for backend in ("vm", "box")],
 )
 def test_a_machine_row_names_its_backend(v2, on: bool, backend: str) -> None:
-    """With or without a box cluster, so the v1 operator leaves a box alone."""
+    """A box's row always says `box`, so the v1 operator leaves it alone; a v1
+    machine's carries no key without a box cluster, as before boxes."""
     from switch_core.gateway.hosted_controller import machine_item
 
     v2(on)
     item = machine_item(_machine(backend))  # type: ignore[arg-type]
-    assert item["backend"] == backend
+    assert item.get("backend") == (backend if on or backend == "box" else None)
 
 
 _OBSERVATIONS = [
@@ -402,7 +403,7 @@ async def test_unset_allow_lists_add_no_403_on_the_paths_that_check_them(
     from switch_core.providers.hosted import load_hosted_settings, tenant_allowed
 
     path = None if lists is None else _hosted_config(tmp_path, **lists)
-    tenant_ids = _management_tenant_ids(path)
+    tenant_ids = _management_tenant_ids(path, True)
     principal = ControllerPrincipal(
         controller_id="c", owner_id="u", tenant_id="t-2", key_id=None
     )

@@ -120,16 +120,27 @@ class HostedControllerSettings(BaseModel):
             return None
         return value
 
-    @field_validator("allowed_tenant_ids", "allowed_user_ids", mode="before")
+    @model_validator(mode="before")
     @classmethod
-    def everyone_alone(cls, value: object) -> object:
-        """`"*"` is the explicit everyone, as itself or alone in the list;
-        beside names it would hide a mistake, so it's refused."""
-        if value == EVERYONE:
-            return [EVERYONE]
-        if isinstance(value, list) and EVERYONE in value and len(value) > 1:
-            raise ValueError('"*" means everyone, so it must stand alone')
-        return value
+    def everyone_alone(cls, data: object) -> object:
+        """For a config that names a box operator, `"*"` is the explicit
+        everyone, as itself or alone in a cloud-machine list; beside names it
+        would hide a mistake, so it's refused. Any other config's lists load
+        exactly as before boxes, where `"*"` was just a name. Decided from the
+        file itself: it loads before the server records whether it has a box
+        cluster."""
+        if not isinstance(data, dict) or not _names_box_operator(
+            data.get("provisioner_token")
+        ):
+            return data
+        data = dict(data)
+        for key in ("allowed_tenant_ids", "allowed_user_ids"):
+            value = data.get(key)
+            if value == EVERYONE:
+                data[key] = [EVERYONE]
+            elif isinstance(value, list) and EVERYONE in value and len(value) > 1:
+                raise ValueError(f'{key}: "*" means everyone, so it must stand alone')
+        return data
 
     @model_validator(mode="after")
     def separate_identities(self) -> "HostedControllerSettings":
@@ -220,11 +231,20 @@ class HostedControllerSettings(BaseModel):
         return value.rstrip("/")
 
 
+def _names_box_operator(token: object) -> bool:
+    """A provisioner token the config would keep (`unusable_provisioner_token_is_none`)."""
+    return isinstance(token, str) and len(token.strip()) >= MIN_BEARER_LENGTH
+
+
 def _admits(ids: list[str] | None, member: str, *, for_v1: bool) -> bool:
-    """The cloud-machine list rule: `"*"` admits everyone and a list whom it
-    names. Unset admits nobody to a box, and everyone to their existing v1
-    machine, as it did before boxes, so a server's v1 users aren't shut out
-    when it gains a box cluster."""
+    """The cloud-machine list rule. Without a box cluster, exactly as before
+    boxes: unset admits everyone and a list whom it names (`"*"` is just a
+    name). With one: `"*"` admits everyone and a list whom it names; unset
+    admits nobody to a box, and everyone to their existing v1 machine, as it
+    did before boxes, so a server's v1 users aren't shut out when it gains a
+    box cluster."""
+    if not box_cluster_on():
+        return ids is None or member in ids
     if ids is None:
         return for_v1
     return EVERYONE in ids or member in ids
@@ -259,16 +279,17 @@ def open_to_all(settings: HostedControllerSettings | None, capacity: int) -> boo
 
 
 def _everyone(ids: list[str] | None) -> bool:
-    """For boxes when the server has a box cluster, else for v1 machines."""
-    return ids == [EVERYONE] or (ids is None and not box_cluster_on())
+    """With a box cluster, `"*"`; without one, unset, as before boxes."""
+    return ids == [EVERYONE] if box_cluster_on() else ids is None
 
 
 def warn_if_open_to_all(
     settings: HostedControllerSettings | None, capacity: int
 ) -> bool:
-    """Logs one WARN at start when `open_to_all`, and one when an unset list
-    shuts everyone out; returns whether it warned that it's open to all."""
-    if settings is not None and capacity > 0:
+    """Logs one WARN at start when `open_to_all`, and, with a box cluster, one
+    when an unset list shuts everyone out of boxes; returns whether it warned
+    that it's open to all."""
+    if settings is not None and capacity > 0 and box_cluster_on():
         unset = [
             name
             for name in ("allowed_tenant_ids", "allowed_user_ids")

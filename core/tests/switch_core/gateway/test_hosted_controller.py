@@ -1771,6 +1771,57 @@ async def test_v2_off_a_v1_code_is_reused_as_before(controller_app, v2_off):
     assert app.enrollment.retired == []
 
 
+async def test_without_a_box_cluster_the_listing_is_as_before_boxes(
+    controller_app, v2_off
+):
+    """Production today: a v1 machine's row carries no `backend`, and the list
+    never says it's open to all, whatever the lists say."""
+    app = controller_app
+    fastapi_app = app.client._transport.app
+    for lists in (
+        {"allowed_tenant_ids": None, "allowed_user_ids": None},
+        {"allowed_tenant_ids": ["*"], "allowed_user_ids": ["*"]},
+    ):
+        fastapi_app.state.hosted_controller_settings = app.settings.model_copy(
+            update=lists
+        )
+        body = (
+            await app.client.get("/hosted-controller/machines", headers=HEADERS)
+        ).json()
+        assert "open_to_all" not in body
+        (row,) = [m for m in body["machines"] if m["machine_id"] == app.machine_id]
+        assert "backend" not in row and "box_expected" not in row
+
+
+async def test_without_a_box_cluster_the_owners_summary_is_as_before_boxes(
+    controller_app, v2_off
+):
+    app = controller_app
+    owned = await app.client.get("/hosted-machines")
+    assert owned.status_code == 200, owned.text
+    (machine,) = owned.json()["machines"]
+    for key in ("backend", "start", "room", "awake"):
+        assert key not in machine
+
+
+async def test_without_a_box_cluster_a_wrong_token_is_refused_but_never_locked_out(
+    controller_app, v2_off, monkeypatch
+):
+    """As before boxes: every wrong token gets a 401, counted, with no WARN and
+    no lockout, however many come from one address."""
+    from switch_core.bridges.agent import refusals
+
+    monkeypatch.setattr(refusals, "_DEFAULT", None)
+    app = controller_app
+    wrong = {"Authorization": "Bearer " + "w" * 40}
+    for _ in range(refusals.LOCKOUT_AFTER + 5):
+        refused = await app.client.get("/hosted-controller/machines", headers=wrong)
+        assert refused.status_code == 401
+    ok = await app.client.get("/hosted-controller/machines", headers=HEADERS)
+    assert ok.status_code == 200
+    assert refusals._DEFAULT is None  # the guard was never touched
+
+
 @pytest.mark.usefixtures("hosted_v2_on")
 async def test_v2_on_the_owners_summary_names_the_backend(controller_app):
     """Console tells a v2 box by it (`backend`), not by guessing."""

@@ -21,11 +21,13 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
+    ModelWrapValidatorHandler,
     StrictBool,
     field_validator,
     model_validator,
 )
 
+from switch_core.box_cluster import box_cluster_on
 from switch_core.config import ControllerRelease
 from switch_core.db.models import (
     Agent,
@@ -387,6 +389,61 @@ class StatusReport(_StatusBody):
     providers: list[ProviderStatus]
     tools: list[ToolStatus]
     agents: list[AgentStatus]
+
+    @model_validator(mode="wrap")
+    @classmethod
+    def _as_before_boxes_without_a_box_cluster(
+        cls, data: Any, handler: ModelWrapValidatorHandler[Self]
+    ) -> Self:
+        """Without a box cluster, a report is read as it was before boxes: the
+        fields boxes declared are kept as sent, as `extra="allow"` keeps any
+        undeclared one, nothing is dropped, and none of them can refuse it."""
+        if cls is StatusReport and not box_cluster_on():
+            return _BeforeBoxesStatusReport.model_validate(data)  # type: ignore[return-value]
+        return handler(data)
+
+
+class _BeforeBoxesMachineStatus(MachineStatus):
+    mem_anon_bytes: Any = None
+    mem_cached_bytes: Any = None
+    valve_memory: Any = None
+    disk_scope: Any = None
+    valve_hosts: Any = None
+    valve_hosts_joined: Any = None
+    gateway_agents: Any = None
+    gateway_refused: Any = None
+    valve_parks: Any = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def _drop_retired_fields(cls, data: Any) -> Any:
+        # As before boxes: kept as sent, never dropped.
+        return data
+
+    @field_validator("disk_scope", mode="before")
+    @classmethod
+    def _disk_scope_or_unknown(cls, value: object) -> Any:
+        # As before boxes: any value, kept as sent.
+        return value
+
+
+class _BeforeBoxesAgentStatus(AgentStatus):
+    session: Any = None
+    let_go: Any = None
+    busy: Any = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def _drop_retired_fields(cls, data: Any) -> Any:
+        # As before boxes: kept as sent, never dropped.
+        return data
+
+
+class _BeforeBoxesStatusReport(StatusReport):
+    machine: _BeforeBoxesMachineStatus
+    # The narrower element type is the point, so list's invariance check
+    # doesn't apply here.
+    agents: list[_BeforeBoxesAgentStatus]  # type: ignore[assignment]
 
 
 class ProgressRequest(_ControllerBody):

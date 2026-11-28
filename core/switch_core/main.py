@@ -1241,6 +1241,7 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
         signal_bus,
         process_lease,
         user_change_publisher,
+        box_cluster=box_cluster,
     )
 
     # ── FastAPI apps ─────────────────────────────────────────────────────────

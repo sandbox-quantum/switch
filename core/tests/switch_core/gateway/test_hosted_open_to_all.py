@@ -44,14 +44,16 @@ def _settings(
     ("settings", "capacity", "without_cluster", "with_cluster"),
     [
         # Can run machines, nobody narrowed: v1's default; boxes are closed.
+        # Without a box cluster, as before boxes: only both unset is open, and
+        # "*" is just a name.
         (_settings(None, None), 2, True, False),
         (_settings(None, None), 0, False, False),  # can't run machines at all
         (_settings(["t1"], None), 2, False, False),  # workspaces narrowed
         (_settings(None, ["u1"]), 2, False, False),  # accounts narrowed
         (_settings([], None), 2, False, False),  # an empty list allows nobody
-        (_settings(["*"], ["*"]), 2, True, True),  # everyone, said explicitly
-        (_settings(["*"], None), 2, True, False),  # accounts unset: boxes closed
-        (_settings(None, ["*"]), 2, True, False),  # workspaces unset: boxes closed
+        (_settings(["*"], ["*"]), 2, False, True),  # everyone, said explicitly
+        (_settings(["*"], None), 2, False, False),  # accounts unset: boxes closed
+        (_settings(None, ["*"]), 2, False, False),  # workspaces unset: boxes closed
         (_settings(["*"], ["u1"]), 2, False, False),
         (None, 2, False, False),  # no hosted config (Core refuses this at start)
     ],
@@ -88,6 +90,30 @@ def test_who_the_lists_admit_to_a_v1_machine_and_to_a_box(tenants, users, v1, bo
             settings, "t1", for_v1=for_v1
         ) and machines_user_allowed(settings, "u1", for_v1=for_v1)
         assert admitted is expected, (tenants, users, for_v1)
+
+
+@pytest.mark.parametrize(
+    ("tenants", "users", "admitted"),
+    [
+        (None, None, True),  # unset admits everyone, as before boxes
+        (["t1"], ["u1"], True),  # named: whom it names
+        (["t2"], ["u1"], False),
+        (["t1"], None, True),
+        ([], None, False),
+        (["*"], ["*"], False),  # "*" is just a name, as before boxes
+        (["*", "t1"], ["u1"], True),  # a mixed list loads and names t1
+    ],
+)
+def test_without_a_box_cluster_the_lists_read_as_before_boxes(
+    monkeypatch, tenants, users, admitted
+):
+    monkeypatch.setattr(box_cluster, "_process_on", False)
+    settings = _settings(tenants, users)
+    for for_v1 in (True, False):
+        assert (
+            machines_tenant_allowed(settings, "t1", for_v1=for_v1)
+            and machines_user_allowed(settings, "u1", for_v1=for_v1)
+        ) is admitted
 
 
 def test_the_warning_is_logged_once_and_only_when_open(caplog):
@@ -173,25 +199,26 @@ def test_core_stays_quiet_at_start_when_both_lists_are_named_or_it_runs_no_machi
     assert _start(tmp_path, caplog, {**BASE, "allowed_tenant_ids": None}, 0) == []
 
 
-def test_without_a_box_cluster_core_says_nothing_about_the_lists(tmp_path, caplog):
-    """No box can be made, and v1 machines read unset as everyone."""
-    assert (
-        _start(
-            tmp_path,
-            caplog,
-            {**BASE, "allowed_tenant_ids": None},
-            capacity=2,
-            cluster=False,
-        )
-        == []
-    )
+def test_without_a_box_cluster_core_warns_as_before_boxes(tmp_path, caplog):
+    """No box can be made, so nothing is said about boxes; unset lists open v1
+    machines to everyone, said once, as production says it today."""
+    assert _start(
+        tmp_path,
+        caplog,
+        {**BASE, "allowed_tenant_ids": None},
+        capacity=2,
+        cluster=False,
+    ) == [OPEN_TO_ALL_WARNING]
+    caplog.clear()
+    named = {**BASE, "allowed_tenant_ids": ["t1"], "allowed_user_ids": ["u1"]}
+    assert _start(tmp_path, caplog, named, capacity=2, cluster=False) == []
 
 
 @pytest.mark.parametrize("field", ["allowed_tenant_ids", "allowed_user_ids"])
 def test_how_a_star_loads(field: str) -> None:
-    """`"*"` or `["*"]` loads as everyone, and `"*"` beside other entries is
-    refused."""
-    base = {**BASE, "allowed_tenant_ids": ["t1"]}
+    """For a config naming a box operator, `"*"` or `["*"]` loads as everyone,
+    and `"*"` beside other entries is refused."""
+    base = {**BASE, "allowed_tenant_ids": ["t1"], "provisioner_token": "p" * 32}
 
     def load(value: object) -> HostedControllerSettings:
         return HostedControllerSettings.model_validate_json(
@@ -205,6 +232,24 @@ def test_how_a_star_loads(field: str) -> None:
             load(mixed)
 
 
+@pytest.mark.parametrize("field", ["allowed_tenant_ids", "allowed_user_ids"])
+def test_without_a_box_operator_a_list_loads_as_before_boxes(field: str) -> None:
+    """A config naming no box operator, as production's: a mixed list loads as
+    written, `["*"]` is kept as a name, and a bare `"*"` is refused as a list
+    always was."""
+    base = {**BASE, "allowed_tenant_ids": ["t1"]}
+
+    def load(value: object) -> HostedControllerSettings:
+        return HostedControllerSettings.model_validate_json(
+            json.dumps({**base, field: value})
+        )
+
+    assert getattr(load(["*", "t2"]), field) == ["*", "t2"]
+    assert getattr(load(["*"]), field) == ["*"]
+    with pytest.raises(ValueError):
+        load("*")
+
+
 def test_a_star_beside_names_stops_the_server_at_start(tmp_path, caplog):
     with pytest.raises(ValueError, match="stand alone"):
         _start(tmp_path, caplog, {**BASE, "allowed_tenant_ids": ["*", "t1"]}, 2)
@@ -214,7 +259,7 @@ def test_a_bare_star_loads_as_everyone_at_start(tmp_path, caplog):
     _start(tmp_path, caplog, {**BASE, "allowed_tenant_ids": "*"}, capacity=2)
     # The same config, read as the gateway read it.
     settings = HostedControllerSettings.model_validate_json(
-        json.dumps({**BASE, "allowed_tenant_ids": "*"})
+        json.dumps({**BASE, "allowed_tenant_ids": "*", "provisioner_token": "p" * 32})
     )
     assert settings.allowed_tenant_ids == ["*"]
     assert machines_tenant_allowed(settings, "any-workspace", for_v1=False)

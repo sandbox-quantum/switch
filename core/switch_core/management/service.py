@@ -864,28 +864,33 @@ class ManagementService:
         """
         status = report.model_dump(mode="json", exclude_unset=True)
         seen_at = self.now()
-        # A session state is kept only for agents bound to this controller,
-        # so a box can't set "Resting" or "Running" on anyone else's agent.
-        # (Each agent's view reads only its own controller's report anyway.)
-        bound_clients = {
-            agent.id: agent.client_id
-            for _row, agent in await self.definitions.list_for_controller(
+        bound_clients: dict[str, str] = {}
+        previous_seen_at: datetime | None = None
+        # Without a box cluster, the report is stored as before boxes: no read of
+        # the bound agents, no lock on the previous report, every field as sent.
+        if box_cluster_on():
+            # A session state is kept only for agents bound to this controller,
+            # so a box can't set "Resting" or "Running" on anyone else's agent.
+            # (Each agent's view reads only its own controller's report anyway.)
+            bound_clients = {
+                agent.id: agent.client_id
+                for _row, agent in await self.definitions.list_for_controller(
+                    session, principal.tenant_id, principal.controller_id
+                )
+            }
+            for entry in status.get("agents", []):
+                if entry.get("agent_id") not in bound_clients and "session" in entry:
+                    entry.pop("session")
+                    # Not an error a box can cause by accident: worth a look.
+                    logger.warning(
+                        "Controller %s reported a session state for agent %s, "
+                        "which is not bound to it; the state was dropped",
+                        principal.controller_id,
+                        entry.get("agent_id"),
+                    )
+            previous_seen_at, _ = await self.controllers.lock_previous_report(
                 session, principal.tenant_id, principal.controller_id
             )
-        }
-        for entry in status.get("agents", []):
-            if entry.get("agent_id") not in bound_clients and "session" in entry:
-                entry.pop("session")
-                # Not an error a box can cause by accident: worth a look.
-                logger.warning(
-                    "Controller %s reported a session state for agent %s, "
-                    "which is not bound to it; the state was dropped",
-                    principal.controller_id,
-                    entry.get("agent_id"),
-                )
-        previous_seen_at, _ = await self.controllers.lock_previous_report(
-            session, principal.tenant_id, principal.controller_id
-        )
         controller = await self._principal_controller(session, principal)
         before = _status_signature(controller.status)
         new_status = status
@@ -1785,7 +1790,8 @@ class ManagementService:
                     controllers[controller.id] = controller
         if templates is None:
             templates = await _INSTALLS.templates_of_agents(session, [agent.id])
-        if signals is None:
+        on = box_cluster_on()
+        if signals is None and on:
             signals = await load_reason_signals(
                 session,
                 tenant_id,
@@ -1800,6 +1806,9 @@ class ManagementService:
             self.state_of(controller, leases) if controller is not None else None,
             templates.get(agent.id),
         )
+        if not on or signals is None:
+            # Without a box cluster, no reason and nothing read for it, as before.
+            return view
         # Why it stopped: a fixed code and times, worked out by Core.
         provider = (row.definition or {}).get("provider")
         view["stop_reason"] = agent_stop_reason(
@@ -1827,13 +1836,17 @@ class ManagementService:
             session, [agent.id for _, agent in rows]
         )
         # The reasons' signals for every agent at once: four queries, not four
-        # per agent.
-        signals = await load_reason_signals(
-            session,
-            tenant_id,
-            [agent.id for _, agent in rows],
-            controller_ids=list(controllers),
-            owner_ids=[owner_id],
+        # per agent. None without a box cluster: no reasons then.
+        signals = (
+            await load_reason_signals(
+                session,
+                tenant_id,
+                [agent.id for _, agent in rows],
+                controller_ids=list(controllers),
+                owner_ids=[owner_id],
+            )
+            if box_cluster_on()
+            else None
         )
         return [
             await self._view(

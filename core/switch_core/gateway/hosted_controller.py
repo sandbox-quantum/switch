@@ -65,6 +65,7 @@ from switch_core.observability.hosted import (
     reconciler_heard,
     record_cloud_error,
     record_controller_errors,
+    record_credential_refusal,
     record_evictions,
     record_machine_event,
 )
@@ -259,7 +260,13 @@ def _refuse(
     keeps being refused gets a 429 at once instead. The correct token is
     checked first, by the caller, so it is served even from a locked address:
     the operator and the scaler can share one cluster address with anything
-    else."""
+    else. Without a box cluster, as before boxes: counted, no lockout, no log
+    line."""
+    if not box_cluster_on():
+        record_credential_refusal(
+            reason or ("missing" if not supplied else "wrong"), route
+        )
+        raise HTTPException(401, "Invalid cloud controller credential.")
     guard = refusal_guard()
     address = client_address(request.scope)
     method = method_of(request.scope)
@@ -293,8 +300,10 @@ def machine_item(machine: CloudMachine) -> dict:
         "bundle_revision": machine.revision,
     }
     # `vm` or `box`: the v1 controller acts only on `vm`, the box side only
-    # on `box`.
-    item["backend"] = machine.backend
+    # on `box`. Without a box cluster, a v1 machine's row has no key, as
+    # before boxes; a box's still says `box`, so the v1 controller leaves it.
+    if box_cluster_on() or machine.backend == "box":
+        item["backend"] = machine.backend
     if machine.backend == "box":
         # Whether the box may keep its proxy login: not while it's in error or
         # being deleted, except a start given up on that's still within the
@@ -735,7 +744,7 @@ async def machines(
     # For the operator only (this route takes the controller's token): the
     # server lets every workspace and account claim a machine. Absent when
     # either list narrows it; owners' routes never carry it.
-    if open_to_all(settings, config.hosted_launch_capacity):
+    if box_cluster_on() and open_to_all(settings, config.hosted_launch_capacity):
         response["open_to_all"] = True
     await session.commit()
     return response

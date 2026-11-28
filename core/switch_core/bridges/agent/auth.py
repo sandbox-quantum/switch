@@ -25,6 +25,7 @@ from switch_core.accounts.suspension import (
     agent_suspended_message,
 )
 from switch_core.archived_workspace import WORKSPACE_ARCHIVED, is_archived
+from switch_core.box_cluster import box_cluster_on
 from switch_core.bridges.agent.api_key_cache import ApiKeyCache
 from switch_core.bridges.agent.controller_auth_cache import ControllerAuthCache
 from switch_core.bridges.agent.protocol.controller_presence import (
@@ -584,7 +585,9 @@ class BearerAuthMiddleware:
         body: served as before, and a 401 from either logs one WARN.
         They are never locked out: their secrets are long and random, so a
         lockout would add nothing against guessing, and behind a shared proxy
-        it would let one client's bad secret block everyone's enrollment."""
+        it would let one client's bad secret block everyone's enrollment.
+        Without a box cluster, served as before (no WARN); a 401 is still
+        counted, by the management routes' error envelope."""
         status: list[int] = []
 
         async def watching_send(message: MutableMapping[str, Any]) -> None:
@@ -604,9 +607,12 @@ class BearerAuthMiddleware:
     def _record_refusal(self, reason: str, path: str, scope: Scope) -> None:
         """One WARN for a refused controller credential: the reason
         code, the kind of route, the method and the address the server saw.
-        Never the token, and never text the client chose. Not counted here: the
+        Never the token, and never text the client chose. Without a box
+        cluster, no log line and no lockout, as before. Not counted here: the
         401 that follows is counted where it is sent (`_controller_refusal`,
         or the management routes' error envelope)."""
+        if not box_cluster_on():
+            return
         self._refusals.refused(
             client_address(scope),
             reason=reason,
@@ -628,7 +634,10 @@ class BearerAuthMiddleware:
         it carries a token whose signature and expiry check out: that one is
         served as usual, so controllers sharing an address behind a proxy are
         never locked out by another client's bad credential. True when the
-        request has been answered here."""
+        request has been answered here. Without a box cluster, never: as
+        before, no lockout."""
+        if not box_cluster_on():
+            return False
         address = client_address(scope)
         if not self._refusals.locked(address):
             return False

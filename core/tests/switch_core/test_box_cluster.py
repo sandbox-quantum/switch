@@ -184,8 +184,9 @@ async def test_a_v1_machine_is_listed_prepared_and_observed_as_today(
     cluster: bool,
 ) -> None:  # type: ignore[no-untyped-def]
     """The v1 controller still manages its machines, with a box cluster or
-    without one (today's production): listed with its backend, a code to enrol
-    with, and its observations taken."""
+    without one (today's production): listed (with its backend where there's a
+    box cluster, without the key as before boxes where there isn't), a code to
+    enrol with, and its observations taken."""
     monkeypatch.setattr(box_cluster, "_process_on", cluster)
     app = controller_app
     await _make_vm(app, state="queued")
@@ -194,7 +195,8 @@ async def test_a_v1_machine_is_listed_prepared_and_observed_as_today(
     (item,) = [
         m for m in listed.json()["machines"] if m["machine_id"] == app.machine_id
     ]
-    assert item["backend"] == "vm" and "box_expected" not in item
+    assert item.get("backend") == ("vm" if cluster else None)
+    assert "box_expected" not in item
     prepared = await app.client.post(
         f"/hosted-controller/machines/{app.machine_id}/prepare",
         headers=HEADERS,

@@ -252,11 +252,20 @@ def mount_gateway_routes(gateway_app: FastAPI) -> None:
     gateway_app.include_router(organization_devices_router)
 
 
-def _management_tenant_ids(path: str | None) -> list[str] | None:
+def _management_tenant_ids(path: str | None, boxes: bool) -> list[str] | None:
     """The workspaces agent management serves, from the hosted config's
-    `management_tenant_ids`, or None for every workspace."""
+    `management_tenant_ids`, or None for every workspace. It belongs to hosted
+    agents, so without a box cluster it has no effect: said once at start, so
+    an operator who set it isn't left expecting a restriction."""
     settings = load_hosted_settings(path)
-    return None if settings is None else settings.management_tenant_ids
+    tenant_ids = None if settings is None else settings.management_tenant_ids
+    if tenant_ids is not None and not boxes:
+        logger.warning(
+            "management_tenant_ids is set but no box cluster is configured; it has "
+            "no effect"
+        )
+        return None
+    return tenant_ids
 
 
 def create_management(
@@ -266,12 +275,16 @@ def create_management(
     signal_bus: SignalBus,
     lease: ProcessLease,
     user_changes: UserChangePublisher,
+    *,
+    box_cluster: bool,
 ) -> Management:
     if config.controller_token_secret is None:
         raise RuntimeError(
             "CONTROLLER_TOKEN_SECRET is not set; the config validator should have refused this"
         )
-    tenant_ids = _management_tenant_ids(config.hosted_controller_config_path)
+    tenant_ids = _management_tenant_ids(
+        config.hosted_controller_config_path, box_cluster
+    )
     return build_management(
         token_secret=config.controller_token_secret,
         status_interval_seconds=config.controller_status_interval_seconds,

@@ -26,6 +26,7 @@ from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.responses import Response
 
+from switch_core.box_cluster import box_cluster_on
 from switch_core.bridges.agent.api.schemas import (
     BulkRegisterResult,
     ConnectionPlacementsRequest,
@@ -97,6 +98,7 @@ from switch_core.content_disposition import untrusted_file_headers
 from switch_core.db.models import Agent
 from switch_core.db.stores.api_key_store import ApiKeyStore
 from switch_core.delivery.send_limits import MessageTooLong, SendRateLimited
+from switch_core.feature_flags import BOX_CLUSTER_ONLY_FLAGS
 from switch_core.gateway.known_agents import known_agent
 from switch_core.observability.catalogue import AGENT_CONNECTIONS_REFUSED
 from switch_core.observability.metrics import metrics
@@ -1771,9 +1773,14 @@ async def list_feature_flags(
 
     Any authenticated agent may read them. Flags are set at deploy time
     (`FEATURE_FLAGS_ENABLED`); nothing can change them through the API.
+    Without a box cluster, hosted agents' own flags are left out, so the list
+    is as before boxes, as the gateway's is.
     """
+    boxes = box_cluster_on()
     return FeatureFlagListResponse(
         flags=[
-            FeatureFlagInfo(key=k, enabled=v) for k, v in config.feature_flags.items()
+            FeatureFlagInfo(key=k, enabled=v)
+            for k, v in config.feature_flags.items()
+            if boxes or k not in BOX_CLUSTER_ONLY_FLAGS
         ]
     )

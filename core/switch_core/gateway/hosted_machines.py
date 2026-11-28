@@ -191,9 +191,11 @@ async def machine_summary(
     the workspace's managed agents placed on the controller the machine
     enrolled as here, `controller_id` (null until it has)."""
     now = datetime.now(UTC)
+    # Without a box cluster, the summary is exactly as before boxes.
+    boxes = box_cluster_on()
     controller = (
         None
-        if workspace.controller_id is None
+        if not boxes or workspace.controller_id is None
         else await session.get(
             AgentController, workspace.controller_id, populate_existing=True
         )
@@ -202,14 +204,14 @@ async def machine_summary(
     # While an operator moves the machine to a box, the agents stay on the v1
     # controller until the copy is verified: the box isn't ready for them,
     # whatever its first start reports.
-    held_on = workspace.moving_from_controller_id
+    held_on = workspace.moving_from_controller_id if boxes else None
     if held_on is not None and state == "ready":
         state = "provisioning"
     return {
         "machine_id": machine.id,
         "state": state,
         "desired_state": machine.desired_state,
-        "stop_reason": _wire_stop_reason(machine),
+        "stop_reason": _wire_stop_reason(machine, boxes),
         "stopped_by_admin": admin_stopped(machine),
         "sleeping": idle_sleeping(machine),
         "revision": machine.revision,
@@ -229,15 +231,21 @@ async def machine_summary(
         ),
         "controller_id": workspace.controller_id,
         # `vm` or `box`: Console shows the box card and states only for a box.
-        "backend": machine.backend,
-        # A box still starting: `{kind, since}`, else null.
-        "start": start_summary(machine, state),
+        # Without a box cluster, absent, as before boxes.
+        **({"backend": machine.backend} if boxes else {}),
+        # A box still starting: `{kind, since}`, else null. Without a box
+        # cluster, absent.
+        **({"start": start_summary(machine, state)} if boxes else {}),
         # Your cloud: from this workspace's controller only.
-        **your_cloud(None if controller is None else controller.status),
+        **(
+            your_cloud(None if controller is None else controller.status)
+            if boxes
+            else {}
+        ),
     }
 
 
-def _wire_stop_reason(machine: CloudMachine) -> str | None:
+def _wire_stop_reason(machine: CloudMachine, boxes: bool) -> str | None:
     """`stop_reason` as Console reads it, which takes only `idle` or `owner`:
     an administrator's stop shows there as the owner's, for builds that predate
     `stopped_by_admin`, and so do a pause, a turn-off and a move's hold:
@@ -245,7 +253,12 @@ def _wire_stop_reason(machine: CloudMachine) -> str | None:
     reason codes."""
     if admin_stopped(machine):
         return "owner" if machine.desired_state == "stopped" else None
-    if machine.stop_reason in ("paused", "turned_off", "migration", "suspended"):
+    if boxes and machine.stop_reason in (
+        "paused",
+        "turned_off",
+        "migration",
+        "suspended",
+    ):
         return "owner"
     return machine.stop_reason
 

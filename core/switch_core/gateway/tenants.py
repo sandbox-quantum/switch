@@ -30,6 +30,7 @@ from switch_core.authz import (
     can_delete_workspace,
     effective_tenant_role,
 )
+from switch_core.box_cluster import box_cluster_on
 from switch_core.bridges.agent.protocol.agent_core import AgentCore
 from switch_core.bridges.agent.registration_bootstrap import (
     SERVICE_ACCOUNT_ADMIN_REFUSAL,
@@ -982,7 +983,10 @@ async def _audit_budget(
 ) -> None:
     """Every budget change is recorded in the workspace's Activity, in the
     change's own transaction, so a change that doesn't
-    commit leaves no entry and one that does always has one."""
+    commit leaves no entry and one that does always has one. Without a box
+    cluster, none, as before boxes."""
+    if not box_cluster_on():
+        return
     await record_audit_event(
         session,
         tenant_id=tenant_id,
@@ -1090,8 +1094,11 @@ async def update_budget(
     """Change a budget's limit and period. Admins only. What it
     covers is fixed; to cover something else, add another budget."""
     _require_bound_tenant(tenant_id)
-    # The row before the change, for its audit entry.
-    before = await _budget_row(session, tenant_id, budget_id)
+    # The row before the change, for its audit entry. Without a box cluster,
+    # no extra read, as before boxes.
+    before = (
+        await _budget_row(session, tenant_id, budget_id) if box_cluster_on() else None
+    )
     before_terms = None if before is None else _budget_terms(before)
     try:
         updated = await budget_store.update(
@@ -1125,8 +1132,11 @@ async def delete_budget(
 ) -> Response:
     """Remove a budget. Admins only."""
     _require_bound_tenant(tenant_id)
-    # The row before the change, for its audit entry.
-    before = await _budget_row(session, tenant_id, budget_id)
+    # The row before the change, for its audit entry. Without a box cluster,
+    # no extra read, as before boxes.
+    before = (
+        await _budget_row(session, tenant_id, budget_id) if box_cluster_on() else None
+    )
     before_terms = None if before is None else _budget_terms(before)
     try:
         await budget_store.delete(session, tenant_id=tenant_id, budget_id=budget_id)
@@ -1631,6 +1641,9 @@ async def list_tenant_audit_events(
             details=event.details,
         )
 
+    if not box_cluster_on():
+        # Without a box cluster, the entries as before, with no names looked up.
+        return [_entry(event) for event in events]
     # Names for the workspace's own members, whom its admins already see.
     names = names_for(
         events,

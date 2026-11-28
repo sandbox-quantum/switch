@@ -223,10 +223,10 @@ def create_gateway_app(
     box_cluster = set_box_cluster(
         app.state.hosted_controller_settings, app.state.keyed_id_key
     )
+    warn_if_open_to_all(
+        app.state.hosted_controller_settings, config.hosted_launch_capacity
+    )
     if box_cluster:
-        warn_if_open_to_all(
-            app.state.hosted_controller_settings, config.hosted_launch_capacity
-        )
         warn_if_no_per_workspace_limit(
             config.hosted_launch_capacity, config.hosted_launch_capacity_per_workspace
         )

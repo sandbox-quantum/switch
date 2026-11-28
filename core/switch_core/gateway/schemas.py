@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import datetime
+from enum import StrEnum
 from typing import Annotated, Any, Literal
 from urllib.parse import urlsplit
 
@@ -11,12 +12,15 @@ from pydantic import (
     ConfigDict,
     Field,
     StringConstraints,
+    TypeAdapter,
+    ValidationError,
     field_validator,
     model_validator,
 )
 from pydantic_core import PydanticCustomError
 
 from switch_core.addressing import AddressingKind, AddressingPolicy
+from switch_core.box_cluster import box_cluster_on
 from switch_core.bridges.agent.protocol.types import SUBAGENTS_MAX, OverallStatus
 from switch_core.bridges.collaboration.models import (
     BridgeInstallLink,
@@ -2539,6 +2543,18 @@ class TemplateValidateResponse(BaseModel):
     warnings: list[TemplateFinding]
 
 
+#: The metrics a server with no box cluster offers: hosted agents' own aren't
+#: among them, so their budgets are refused there exactly as before boxes.
+_V1Metric = StrEnum(  # type: ignore[misc]
+    "UsageMetric",
+    {
+        m.name: m.value
+        for m in UsageMetric
+        if m not in (UsageMetric.AWAKE_MINUTES, UsageMetric.HOSTED_AI_CALLS)
+    },
+)
+
+
 class BudgetCreateRequest(BaseModel):
     """A new budget. `agent_id` null covers every agent in the workspace;
     `model` empty covers every model."""
@@ -2548,6 +2564,23 @@ class BudgetCreateRequest(BaseModel):
     model: str
     amount_limit: int = Field(gt=0, le=MAX_BUDGET_AMOUNT)
     period_hours: int = Field(gt=0, le=MAX_BUDGET_PERIOD_HOURS)
+
+    @field_validator("metric", mode="before")
+    @classmethod
+    def _no_hosted_metrics_without_a_box_cluster(cls, value: Any) -> Any:
+        """Without a box cluster, hosted agents' metrics don't exist. Refused as
+        a field error, so the 422 lists the same errors, in the same order and
+        before the handler runs, as before boxes."""
+        if box_cluster_on():
+            return value
+        try:
+            TypeAdapter(_V1Metric).validate_python(value)
+        except ValidationError as error:
+            first = error.errors()[0]
+            raise PydanticCustomError(
+                first["type"], first["msg"], first.get("ctx")
+            ) from None
+        return value
 
     @model_validator(mode="after")
     def _model_only_on_token_metrics(self) -> BudgetCreateRequest:

@@ -804,6 +804,31 @@ class TestManagedAgents:
             entry["stop_reason"]
         )  # never the box's own text
 
+    @pytest.mark.usefixtures("box_cluster_off")
+    async def test_without_a_box_cluster_the_view_has_no_stop_reason(
+        self, harness: Harness
+    ) -> None:
+        """A server with no box cluster, as production is today: a managed
+        agent on a person's own computer reads as before, in the single view
+        and the list, with no reason worked out."""
+        owner = await add_member(harness.session_factory, "ada")
+        async with harness.client() as client:
+            controller = await enroll_console(harness, client, owner)
+            await report_status(client, controller, 1, providers=[provider("claude")])
+            created = await create_managed_agent(
+                client, owner, name="reviewer", controller_id=controller.controller_id
+            )
+            agent_id = created.json()["agent_id"]
+            one = await client.get(
+                f"/gateway/management/agents/{agent_id}", cookies=cookies_for(owner)
+            )
+            listed = await client.get(
+                "/gateway/management/agents", cookies=cookies_for(owner)
+            )
+        assert one.status_code == 200, one.text
+        assert "stop_reason" not in one.json()
+        assert all("stop_reason" not in a for a in listed.json())
+
     @pytest.mark.usefixtures("hosted_v2_on")
     async def test_busy_is_accepted_only_as_a_real_boolean(
         self, harness: Harness

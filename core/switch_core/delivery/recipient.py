@@ -32,6 +32,7 @@ from sqlalchemy import select
 
 from switch_core.attachments import parse_attachment_group
 from switch_core.authz import ORGANIZATION_ADMIN_TENANT_ROLE, TENANT_ADMIN_ROLES
+from switch_core.box_cluster import box_cluster_on
 from switch_core.bridges.agent.commands import (
     AGENT_GREETING_KEY,
     AGENT_GREETINGS,
@@ -1005,9 +1006,12 @@ class AgentRecipient:
                     unavailable = await self._reply_when_unavailable_here(
                         session, agent, meta, self._sender_handle(event)
                     )
-            elif self._connections.controllers.is_bound(self.agent.id):
+            elif box_cluster_on() and self._connections.controllers.is_bound(
+                self.agent.id
+            ):
                 # Connected is not the same as able to answer: the
-                # controller may have given up on this agent's host.
+                # controller may have given up on this agent's host. Only
+                # where hosted agents run: without a box cluster, as before.
                 async with self.session_factory() as session:
                     unavailable = await self._controller_host_failed_reply(
                         session, agent, meta

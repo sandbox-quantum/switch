@@ -574,7 +574,11 @@ async def test_every_workspace_may_use_machines_when_none_is_listed(
     fastapi_app.state.hosted_controller_settings = (
         HostedControllerSettings.model_validate(
             {**app.settings.model_dump(), "allowed_tenant_ids": listed}
-            | {"token": app.settings.token.get_secret_value()},
+            # A box cluster's config names its box operator.
+            | {
+                "token": app.settings.token.get_secret_value(),
+                "provisioner_token": "p" * 32,
+            },
         )
     )
     async with app.factory() as session:
