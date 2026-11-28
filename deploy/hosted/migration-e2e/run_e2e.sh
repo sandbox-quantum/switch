@@ -605,6 +605,10 @@ uid = os.getuid()
 owners = m.Owners() if uid == 0 else m.Owners(seat_map=uid, seat_base=uid, seat_step=0)
 stream = work / "copy.fifo"
 def role(argv, log, **extra):
+    # Identity and network checks off: not root here, and this machine has a
+    # network (the in-pod network check is the cluster run's, and --net-trap's).
+    if "check_network" in m.main.__code__.co_varnames:
+        extra["check_network"] = lambda: None
     sys.exit(m.main(argv, termination_log=log, check_identity=False, **extra))
 writer = multiprocessing.Process(target=role, args=(
     ["write", "--manifest", str(work / "manifest.json"), "--target", str(work / "box"),
