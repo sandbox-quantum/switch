@@ -917,11 +917,16 @@ def _migration_copy(cluster: Cluster, core: _Core, op: box_operator.BoxOperator)
         f"/api/v1/namespaces/{namespace}/persistentvolumeclaims/{migration_runner.BOX_CLAIM}"
     )
     claim = cluster.objects[claim_path]
-    claim["spec"]["volumeName"] = "pv-contract-box"
+    claim["spec"]["volumeName"] = "pvc-00000000-0000-4000-8000-0000000000b1"
     claim["status"] = {"phase": "Bound"}
     cluster.put(
-        "/api/v1/persistentvolumes/pv-contract-box",
-        _pv("pv-contract-box", MIGRATION_BOX_DISK, namespace, migration_runner.BOX_CLAIM),
+        "/api/v1/persistentvolumes/pvc-00000000-0000-4000-8000-0000000000b1",
+        _pv(
+            "pvc-00000000-0000-4000-8000-0000000000b1",
+            MIGRATION_BOX_DISK,
+            namespace,
+            migration_runner.BOX_CLAIM,
+        ),
     )
     cluster.put(
         f"/apis/storage.k8s.io/v1/storageclasses/{STORAGE_CLASS}",
@@ -971,11 +976,13 @@ def _migration_copy(cluster: Cluster, core: _Core, op: box_operator.BoxOperator)
                 "succeeded": 1
             }
             source = f"/api/v1/namespaces/{namespace}/persistentvolumeclaims/{migration_runner.SOURCE_CLAIM}"
-            cluster.objects[source]["spec"]["volumeName"] = "pv-contract-restored"
+            cluster.objects[source]["spec"]["volumeName"] = (
+                "pvc-00000000-0000-4000-8000-0000000000b2"
+            )
             cluster.put(
-                "/api/v1/persistentvolumes/pv-contract-restored",
+                "/api/v1/persistentvolumes/pvc-00000000-0000-4000-8000-0000000000b2",
                 _pv(
-                    "pv-contract-restored",
+                    "pvc-00000000-0000-4000-8000-0000000000b2",
                     MIGRATION_RESTORED,
                     namespace,
                     migration_runner.SOURCE_CLAIM,
@@ -1601,7 +1608,7 @@ BAD: list[Bad] = [
     Bad("m3-content-another-machine-label", M_CONTENT, _set(("metadata", "labels", "switch.dev/machine-id"), "00000007-0000-4000-8000-000000000007"), (M3,), "the content's machine label is its name's"),
     Bad("m3-content-points-outside-a-box", M_CONTENT, _set(("spec", "volumeSnapshotRef"), {"name": "migration-copy", "namespace": "kube-system"}), (M3,), "a migration snapshot import points into a box namespace"),
     Bad("m3-snapshot-another-machines-content", M_SNAPSHOT, _another_machines_content, (M2,), "a migration snapshot names its own machine's import"),
-    Bad("m4-claim-names-a-volume", M_CLAIM, _set(("spec", "volumeName"), "pv-contract-box"), (M2,), "the source claim binds only through the CSI provisioner"),
+    Bad("m4-claim-names-a-volume", M_CLAIM, _set(("spec", "volumeName"), "pvc-00000000-0000-4000-8000-0000000000b1"), (M2,), "the source claim binds only through the CSI provisioner"),
     Bad("m4-claim-clones-the-box-disk", M_CLAIM, _set(("spec", "dataSource"), {"kind": "PersistentVolumeClaim", "name": "data-agents"}), (M2,), "the source claim is restored from migration-copy only"),
     Bad("m4-delete-the-box-disk", M_CLAIM_DEL, _delete_other_claim, (M2,), "the migration runner deletes migration-source only"),
     Bad("m5-job-outside-the-window", M_JOB, _window("restricted"), (M2,), "the copy Job runs only inside the copy window"),
@@ -1758,6 +1765,11 @@ UNRECORDED = [
 VARYING_NAMES = {
     "(node)": ("nodes", r"[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*"),
     "(drain-room)": ("pods", r"drain-room-[a-z0-9]{1,20}"),
+    # A volume's name, chosen by the CSI provisioner when its claim binds.
+    "(pv)": (
+        "persistentvolumes",
+        r"pvc-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}",
+    ),
 }
 
 

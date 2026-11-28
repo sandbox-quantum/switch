@@ -143,15 +143,7 @@
       },
       {
         "group": "",
-        "name": "pv-contract-box",
-        "namespace": "",
-        "resource": "persistentvolumes",
-        "subresource": "",
-        "verb": "get"
-      },
-      {
-        "group": "",
-        "name": "pv-contract-restored",
+        "name": "(pv)",
         "namespace": "",
         "resource": "persistentvolumes",
         "subresource": "",
@@ -852,7 +844,8 @@
   },
   "names": {
     "(drain-room)": "drain-room-[a-z0-9]{1,20}",
-    "(node)": "[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*"
+    "(node)": "[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*",
+    "(pv)": "pvc-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
   },
   "unrecorded": [
     "system:serviceaccount:__PLACER_NS__:switch-placer",

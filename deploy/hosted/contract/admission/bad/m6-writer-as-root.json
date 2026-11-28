@@ -710,7 +710,7 @@
             }
           },
           "storageClassName": "gp3",
-          "volumeName": "pv-contract-box"
+          "volumeName": "pvc-00000000-0000-4000-8000-0000000000b1"
         }
       },
       "path": "/api/v1/namespaces/agents-user-k1-6666666666666666/persistentvolumeclaims/data-agents"
