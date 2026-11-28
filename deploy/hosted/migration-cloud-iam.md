@@ -21,10 +21,12 @@ The tags the role relies on:
 |---|---|
 | v1 data disk | `switch:installation-id`, `switch:machine-id`, `switch:purpose=data`, `switch:managed-by=switch-hosted-controller` |
 | v1 instance | the same, with `switch:purpose=worker` |
-| migration snapshot (made by this tool) | `switch:installation-id`, `switch:machine-id`, `switch:owner-keyed-id`, `switch:source-volume-id`, `switch:purpose=migration-copy`, `switch:managed-by=switch-hosted-migration` |
+| migration snapshot (made by this tool) | `switch:installation-id`, `switch:machine-id`, `switch:owner-keyed-id`, `switch:source-volume-id`, `switch:migration-attempt`, `switch:purpose=migration-copy`, `switch:managed-by=switch-hosted-migration` |
 
 `switch:owner-keyed-id` is the person's keyed id from Core, never their user id
-or name.
+or name. `switch:migration-attempt` is which try of the move made it (0, then 1
+and 2 after retries): each attempt takes its own snapshot, and clean-up deletes
+every one of them.
 
 ## Policy
 
@@ -74,7 +76,8 @@ read-only `Describe*` calls, which EC2 can't scope by resource.
         "Null": {
           "aws:RequestTag/switch:machine-id": "false",
           "aws:RequestTag/switch:owner-keyed-id": "false",
-          "aws:RequestTag/switch:source-volume-id": "false"
+          "aws:RequestTag/switch:source-volume-id": "false",
+          "aws:RequestTag/switch:migration-attempt": "false"
         }
       }
     },
@@ -153,6 +156,10 @@ What each part rules out:
 - **No volumes or starts.** Restoring the snapshot as a volume for the copy is
   the copy runner's job, through the EBS CSI driver's own role
   (`migration-copy-design`). This role can't create, attach or start anything.
+- **Tag keys.** The policy pins the values of the tags it relies on and requires
+  the rest to be present; it doesn't limit the set of keys (`aws:TagKeys`). A
+  deployment that adds such a limit must list all seven keys above, or
+  `CreateSnapshot` is refused.
 - **One environment.** Every condition pins `switch:installation-id`, and the
   tool requires the same value as `--installation-id`.
 

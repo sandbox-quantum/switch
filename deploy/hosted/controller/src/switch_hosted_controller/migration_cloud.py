@@ -7,13 +7,14 @@ in fresh at run time with `--record -`, or saved as a file:
 
 - `snapshot --record FILE --installation-id ID [--execute]`: once the move is
   `frozen`, snapshot the v1 machine's data disk, tagged as this person's
-  migration copy, wait until the snapshot is complete, read it back and print
+  migration copy for this attempt of the move (a retry's disk has moved on
+  since an earlier attempt's snapshot, so each takes its own), wait until the snapshot is complete, read it back and print
   its id for `switch-hosted-migration run PERSON --snapshot-id`.
 - `clean-up --record FILE --installation-id ID [--execute]`: once Core records
   the move `cleaned` and the record's own `done_at` is more than the rollback
   window ago, terminate the v1
-  instance, delete its data disk and the migration snapshot, and read back that
-  each is gone.
+  instance, delete its data disk and every migration snapshot of the machine
+  (one per attempt), and read back that each is gone.
 
 Every command is a dry run unless `--execute` is given: it reads and checks
 everything and says what it would do. Before touching a resource, its own EC2
@@ -50,6 +51,9 @@ TAG_PURPOSE = "switch:purpose"
 TAG_MANAGED_BY = "switch:managed-by"
 TAG_OWNER = "switch:owner-keyed-id"
 TAG_SOURCE_VOLUME = "switch:source-volume-id"
+TAG_ATTEMPT = "switch:migration-attempt"
+#: The most attempts a move has: the first and two retries (Core's limit).
+MAX_ATTEMPT = 2
 
 SNAPSHOT_ID = re.compile(r"^snap-[0-9a-f]{8,17}$")
 VOLUME_ID = re.compile(r"^vol-[0-9a-f]{8,17}$")
@@ -68,6 +72,7 @@ RECORD_KEYS = frozenset(
         "v1_data_volume_id",
         "snapshot_id",
         "done_at",
+        "attempt",
     }
 )
 MAX_RECORD_BYTES = 4096
@@ -93,6 +98,8 @@ class Record:
     v1_data_volume_id: str | None
     snapshot_id: str | None
     done_at: datetime | None
+    #: Which try of the move this is: 0 for the first, then 1 and 2 after retries.
+    attempt: int
 
 
 def read_record(path: Path) -> Record:
@@ -107,7 +114,10 @@ def read_record(path: Path) -> Record:
         raise Refused("The record isn't JSON.") from None
     if not isinstance(body, dict) or set(body) != RECORD_KEYS:
         raise Refused(f"The record must have exactly {sorted(RECORD_KEYS)}.")
-    for key in RECORD_KEYS:
+    attempt = body["attempt"]
+    if not isinstance(attempt, int) or isinstance(attempt, bool) or not 0 <= attempt <= MAX_ATTEMPT:
+        raise Refused(f"The record's attempt isn't a number from 0 to {MAX_ATTEMPT}.")
+    for key in RECORD_KEYS - {"attempt"}:
         if body[key] is not None and not isinstance(body[key], str):
             raise Refused(f"The record's {key} isn't text.")
     if not body["machine_id"]:
@@ -137,6 +147,7 @@ def read_record(path: Path) -> Record:
         v1_data_volume_id=body["v1_data_volume_id"],
         snapshot_id=body["snapshot_id"],
         done_at=done_at,
+        attempt=attempt,
     )
 
 
@@ -194,7 +205,9 @@ class MigrationCloud:
             TAG_MANAGED_BY: V1_MANAGED_BY,
         }
 
-    def _snapshot_tags(self, record: Record) -> dict[str, str]:
+    def _machine_snapshot_tags(self, record: Record) -> dict[str, str]:
+        """What every migration snapshot of this machine carries, whatever
+        its attempt."""
         assert record.owner_keyed_id is not None and record.v1_data_volume_id is not None
         return {
             TAG_INSTALLATION: self._installation,
@@ -204,6 +217,11 @@ class MigrationCloud:
             TAG_MANAGED_BY: MIGRATION_MANAGED_BY,
             TAG_SOURCE_VOLUME: record.v1_data_volume_id,
         }
+
+    def _snapshot_tags(self, record: Record) -> dict[str, str]:
+        """This attempt's snapshot's tags: a retry's disk has moved on since an
+        earlier attempt's snapshot, so each attempt takes its own."""
+        return {**self._machine_snapshot_tags(record), TAG_ATTEMPT: str(record.attempt)}
 
     # ── reads ────────────────────────────────────────────────────────────
 
@@ -250,6 +268,35 @@ class MigrationCloud:
         filters.append({"Name": "volume-id", "Values": [record.v1_data_volume_id]})
         snapshots = self._ec2.describe_snapshots(OwnerIds=["self"], Filters=filters)["Snapshots"]
         return [s for s in snapshots if s.get("State") != "error"]
+
+    def _machine_snapshots(self, record: Record) -> list[dict[str, Any]]:
+        """Every migration snapshot of this machine, any attempt, any state:
+        what clean-up deletes. Found by the four tags that name the machine's
+        migration copies, so a wrong one among them is seen and refused rather
+        than missed."""
+        filters = [
+            {"Name": f"tag:{key}", "Values": [value]}
+            for key, value in self._machine_snapshot_tags(record).items()
+            if key in (TAG_INSTALLATION, TAG_MACHINE, TAG_PURPOSE, TAG_MANAGED_BY)
+        ]
+        return self._ec2.describe_snapshots(OwnerIds=["self"], Filters=filters)["Snapshots"]
+
+    def _check_machine_snapshot(self, snapshot: dict[str, Any], record: Record) -> None:
+        """A migration snapshot of this machine from any attempt up to this one."""
+        if snapshot.get("VolumeId") != record.v1_data_volume_id:
+            raise Refused(
+                f"The snapshot {snapshot.get('SnapshotId')} isn't of the v1 disk Core "
+                "recorded; refusing."
+            )
+        if snapshot.get("Encrypted") is not True:
+            raise Refused(f"The snapshot {snapshot.get('SnapshotId')} isn't encrypted; refusing.")
+        require_tags(snapshot, self._machine_snapshot_tags(record), "snapshot")
+        attempt = _tags(snapshot).get(TAG_ATTEMPT)
+        if attempt not in {str(n) for n in range(record.attempt + 1)}:
+            raise Refused(
+                f"The snapshot {snapshot.get('SnapshotId')} has no {TAG_ATTEMPT} tag of "
+                "this move's attempts; refusing to touch it."
+            )
 
     def _check_snapshot(self, snapshot: dict[str, Any], record: Record) -> None:
         if snapshot.get("VolumeId") != record.v1_data_volume_id:
@@ -363,8 +410,9 @@ class MigrationCloud:
 
     def clean_up(self, record: Record, *, execute: bool) -> list[str]:
         """After Core records the move `cleaned`: terminate the v1 instance,
-        delete its data disk and the migration snapshot, each read back as gone.
-        Returns what's left over that it wouldn't delete (none if clean)."""
+        delete its data disk and every migration snapshot of the machine (one
+        per attempt), each read back as gone. Returns what's left over that it
+        wouldn't delete (none if clean)."""
         if record.step != "cleaned":
             raise Refused(
                 f"The move is at {record.step or 'not started'}, not cleaned: the v1 "
@@ -399,9 +447,16 @@ class MigrationCloud:
         volume = self._volume(record.v1_data_volume_id)
         if volume is not None:
             require_tags(volume, self._v1_tags(record, "data"), "v1 disk")
-        snapshot = self._snapshot(record.snapshot_id)
-        if snapshot is not None:
-            self._check_snapshot(snapshot, record)
+        snapshots = self._machine_snapshots(record)
+        for snapshot in snapshots:
+            self._check_machine_snapshot(snapshot, record)
+        snapshot_ids = sorted(s["SnapshotId"] for s in snapshots)
+        if record.snapshot_id not in snapshot_ids and self._snapshot(record.snapshot_id):
+            # The recorded one exists but isn't tagged as this machine's copy.
+            raise Refused(
+                f"The recorded snapshot {record.snapshot_id} isn't tagged as this "
+                "machine's migration copy; refusing."
+            )
 
         plan = [
             (
@@ -414,12 +469,10 @@ class MigrationCloud:
                 if volume is not None
                 else f"disk {record.v1_data_volume_id}: already gone"
             ),
-            (
-                f"delete snapshot {record.snapshot_id}"
-                if snapshot is not None
-                else f"snapshot {record.snapshot_id}: already gone"
-            ),
+            *(f"delete snapshot {snapshot_id}" for snapshot_id in snapshot_ids),
         ]
+        if not snapshot_ids:
+            plan.append("migration snapshots of this machine: already gone")
         if not execute:
             for line in plan:
                 self._say(f"would {line}" if "already gone" not in line else line)
@@ -437,11 +490,14 @@ class MigrationCloud:
                 raise Refused(f"The disk {record.v1_data_volume_id} is still there.")
         self._say(f"disk {record.v1_data_volume_id}: deleted (read back)")
 
-        if snapshot is not None:
-            self._ec2.delete_snapshot(SnapshotId=record.snapshot_id)
-            if self._snapshot(record.snapshot_id) is not None:
-                raise Refused(f"The snapshot {record.snapshot_id} is still there.")
-        self._say(f"snapshot {record.snapshot_id}: deleted (read back)")
+        for snapshot_id in snapshot_ids:
+            self._ec2.delete_snapshot(SnapshotId=snapshot_id)
+            if self._snapshot(snapshot_id) is not None:
+                raise Refused(f"The snapshot {snapshot_id} is still there.")
+            self._say(f"snapshot {snapshot_id}: deleted (read back)")
+        left = sorted(s["SnapshotId"] for s in self._machine_snapshots(record))
+        if left:
+            raise Refused("Migration snapshots of this machine are still there: " + ", ".join(left))
 
         # The instance's other disks (its root) go with it when EC2 says so;
         # one that stayed is reported, never deleted here: it isn't tagged ours.

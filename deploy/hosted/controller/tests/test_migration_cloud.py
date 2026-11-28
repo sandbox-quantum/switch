@@ -43,7 +43,9 @@ def v1_tags(purpose: str, machine: str = MACHINE, installation: str = INSTALLATI
     )
 
 
-def snapshot_tags(machine: str = MACHINE, owner: str = OWNER) -> list[dict[str, str]]:
+def snapshot_tags(
+    machine: str = MACHINE, owner: str = OWNER, attempt: int = 0
+) -> list[dict[str, str]]:
     return _tags(
         **{
             mc.TAG_INSTALLATION: INSTALLATION,
@@ -52,6 +54,7 @@ def snapshot_tags(machine: str = MACHINE, owner: str = OWNER) -> list[dict[str, 
             mc.TAG_PURPOSE: mc.MIGRATION_PURPOSE,
             mc.TAG_MANAGED_BY: mc.MIGRATION_MANAGED_BY,
             mc.TAG_SOURCE_VOLUME: VOLUME,
+            mc.TAG_ATTEMPT: str(attempt),
         }
     )
 
@@ -187,6 +190,7 @@ def record(**overrides: Any) -> mc.Record:
         "v1_data_volume_id": VOLUME,
         "snapshot_id": None,
         "done_at": None,
+        "attempt": 0,
     }
     fields.update(overrides)
     return mc.Record(**fields)
@@ -226,6 +230,7 @@ def _body(**overrides: Any) -> dict[str, Any]:
         "v1_data_volume_id": VOLUME,
         "snapshot_id": None,
         "done_at": None,
+        "attempt": 0,
     }
     body.update(overrides)
     return body
@@ -245,6 +250,11 @@ def test_the_record_is_read_exactly_as_core_prints_it(tmp_path: Path) -> None:
         _body(snapshot_id="snapshot"),
         _body(v1_instance_id=7),
         _body(done_at="yesterday"),
+        _body(attempt=None),
+        _body(attempt=3),
+        _body(attempt=-1),
+        _body(attempt=True),
+        _body(attempt="1"),
         _body(done_at="2026-11-20T12:00:00"),
         ["m-1"],
     ],
@@ -557,3 +567,84 @@ def test_the_parser_requires_the_record_and_installation() -> None:
         ["clean-up", "--record", "r.json", "--installation-id", INSTALLATION]
     )
     assert not arguments.execute
+
+
+# ── retries: one snapshot per attempt, every one of them cleaned up ───────
+
+
+def test_a_retry_takes_a_fresh_snapshot_whatever_an_earlier_attempt_left() -> None:
+    """The v1 disk ran again after the rollback, so attempt 0's snapshot is
+    stale: attempt 1 makes its own, tagged with its attempt."""
+    ec2 = FakeEc2()
+    ec2.add_snapshot()  # attempt 0, completed
+    snapshot_id = cloud(ec2).snapshot(record(attempt=1), execute=True)
+
+    assert snapshot_id != SNAPSHOT
+    [(call, args)] = ec2.calls
+    assert call == "create_snapshot"
+    tags = {t["Key"]: t["Value"] for t in args["TagSpecifications"][0]["Tags"]}
+    assert tags[mc.TAG_ATTEMPT] == "1"
+
+
+def test_a_second_run_of_a_retry_carries_on_with_that_attempts_snapshot() -> None:
+    ec2 = FakeEc2()
+    ec2.add_snapshot()  # attempt 0
+    ec2.add_snapshot("snap-0aaaaaaaaaaaaaaa1", State="pending", Tags=snapshot_tags(attempt=1))
+    assert cloud(ec2).snapshot(record(attempt=1), execute=True) == "snap-0aaaaaaaaaaaaaaa1"
+    assert ec2.calls == []
+
+
+def test_clean_up_deletes_every_attempts_snapshot_and_reads_back_none_left() -> None:
+    ec2 = FakeEc2()
+    ec2.add_snapshot()  # attempt 0
+    ec2.add_snapshot("snap-0aaaaaaaaaaaaaaa1", Tags=snapshot_tags(attempt=1))
+    ec2.add_snapshot("snap-0aaaaaaaaaaaaaaa2", Tags=snapshot_tags(attempt=2))
+    retried = cleaned(attempt=2, snapshot_id="snap-0aaaaaaaaaaaaaaa2")
+
+    said: list[str] = []
+    assert cloud(ec2, said).clean_up(retried, execute=False) == []
+    assert [line for line in said if "snapshot" in line] == [
+        "would delete snapshot snap-0123456789abcdef0",
+        "would delete snapshot snap-0aaaaaaaaaaaaaaa1",
+        "would delete snapshot snap-0aaaaaaaaaaaaaaa2",
+    ]
+    assert cloud(ec2).clean_up(retried, execute=True) == []
+    assert ec2.snapshots == {}
+    deleted = [args["SnapshotId"] for call, args in ec2.calls if call == "delete_snapshot"]
+    assert sorted(deleted) == [SNAPSHOT, "snap-0aaaaaaaaaaaaaaa1", "snap-0aaaaaaaaaaaaaaa2"]
+
+
+def test_another_machines_snapshots_are_never_touched() -> None:
+    ec2 = FakeEc2()
+    ec2.add_snapshot()
+    ec2.add_snapshot("snap-0bbbbbbbbbbbbbbb1", Tags=snapshot_tags(machine=OTHER_MACHINE))
+    cloud(ec2).clean_up(cleaned(), execute=True)
+    assert list(ec2.snapshots) == ["snap-0bbbbbbbbbbbbbbb1"]
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"Tags": snapshot_tags(attempt=2)},  # a later attempt than Core recorded
+        {"Tags": snapshot_tags()[:-1]},  # no attempt tag
+        {"VolumeId": "vol-0fedcba9876543210"},  # tagged for the machine, wrong disk
+        {"Tags": snapshot_tags(owner="k1.user.someone-else", attempt=1)},
+    ],
+)
+def test_one_wrong_snapshot_of_the_machine_stops_the_clean_up_before_any_delete(
+    overrides: dict[str, Any],
+) -> None:
+    ec2 = FakeEc2()
+    ec2.add_snapshot()
+    ec2.add_snapshot("snap-0aaaaaaaaaaaaaaa1", **overrides)
+    with pytest.raises(mc.Refused):
+        cloud(ec2).clean_up(cleaned(attempt=1), execute=True)
+    assert ec2.calls == []
+
+
+def test_a_recorded_snapshot_not_tagged_as_the_machines_copy_is_refused() -> None:
+    ec2 = FakeEc2()
+    ec2.add_snapshot(Tags=[])
+    with pytest.raises(mc.Refused, match="isn't tagged"):
+        cloud(ec2).clean_up(cleaned(), execute=True)
+    assert ec2.calls == []
