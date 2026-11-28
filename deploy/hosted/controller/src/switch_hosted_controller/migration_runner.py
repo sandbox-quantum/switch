@@ -33,6 +33,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import http.client
+import ipaddress
 import json
 import re
 import shutil
@@ -300,6 +301,7 @@ _RESOURCES: dict[str, tuple[str, str, bool]] = {
     "namespace": ("/api/v1", "namespaces", False),
     "pod": ("/api/v1", "pods", True),
     "configmap": ("/api/v1", "configmaps", True),
+    "service": ("/api/v1", "services", True),
     "persistentvolumeclaim": ("/api/v1", "persistentvolumeclaims", True),
     "persistentvolume": ("/api/v1", "persistentvolumes", False),
     "statefulset": ("/apis/apps/v1", "statefulsets", True),
@@ -546,6 +548,68 @@ def check_box(kube: Kube, manifest: Manifest) -> Box:
     return Box(zone=zone, storage_class=storage_class)
 
 
+PROXY_NAMESPACE = "egress-proxy"
+PROXY_SERVICE = "squid"
+PROXY_PORT = 3128
+SERVER_PORT = 443
+# The copier probes every address it's given, so they're kept few.
+PROBE_PREFIX_MIN = 28
+PROBE_ADDRESSES_MAX = 16
+PROBES_FILE = "network-probes.json"
+
+
+def network_probes(egress: dict, squid: dict | None) -> dict:
+    """What the copier probes to prove it has no network (`network-probes.json` beside its manifest): every Core
+    range the box's egress rule allows, on 443, and the egress proxy's Service address. Literal addresses only,
+    since the copy pod has no DNS. Refused unless both are there, exact and small: each range IPv4 and /28 or
+    narrower, 16 addresses at most in all, and the proxy a Service address on 3128, never headless."""
+    blocks = [
+        to["ipBlock"]
+        for rule in egress.get("spec", {}).get("egress") or []
+        for to in rule.get("to") or []
+        if isinstance(to, dict) and "ipBlock" in to
+    ]
+    if not blocks:
+        raise Refused("bad_probes", "The box's egress rule names no Core range.")
+    cidrs: list[str] = []
+    addresses = 0
+    for block in blocks:
+        if not isinstance(block, dict) or block.get("except"):
+            raise Refused("bad_probes", "The box's egress rule's Core range isn't a plain range.")
+        try:
+            network = ipaddress.ip_network(str(block.get("cidr")), strict=False)
+        except ValueError:
+            raise Refused(
+                "bad_probes", "The box's egress rule's Core range isn't an address range."
+            ) from None
+        if network.version != 4 or network.prefixlen < PROBE_PREFIX_MIN:
+            raise Refused(
+                "bad_probes", f"Each Core range must be IPv4 and /{PROBE_PREFIX_MIN} or narrower."
+            )
+        if str(network) not in cidrs:
+            cidrs.append(str(network))
+            addresses += network.num_addresses
+    if addresses > PROBE_ADDRESSES_MAX:
+        raise Refused(
+            "bad_probes", f"The Core ranges hold more than {PROBE_ADDRESSES_MAX} addresses."
+        )
+    spec = (squid or {}).get("spec") or {}
+    try:
+        cluster_ip = ipaddress.ip_address(str(spec.get("clusterIP")))
+    except ValueError:
+        raise Refused(
+            "bad_probes", "The egress proxy's Service has no address (missing or headless)."
+        ) from None
+    ports = [p for p in spec.get("ports") or [] if p.get("port") == PROXY_PORT]
+    if cluster_ip.version != 4 or len(ports) != 1:
+        raise Refused("bad_probes", f"The egress proxy's Service isn't IPv4 on port {PROXY_PORT}.")
+    return {
+        "version": 1,
+        "server": {"cidrs": cidrs, "port": SERVER_PORT},
+        "proxy": {"ip": str(cluster_ip), "port": PROXY_PORT},
+    }
+
+
 def _zone_of(pv: dict | None) -> str | None:
     """The zone a PV is pinned to, from its node affinity (the EBS CSI driver writes it)."""
     if pv is None:
@@ -573,7 +637,9 @@ def content_name(machine_id: str) -> str:
     return f"migration-copy-{machine_id}"
 
 
-def snapshot_objects(manifest: Manifest, size_gib: int, storage_class: str) -> list[dict]:
+def snapshot_objects(
+    manifest: Manifest, size_gib: int, storage_class: str, probes: dict
+) -> list[dict]:
     """The snapshot import, read-only claim and the manifest, in the order they must exist.
 
     `deletionPolicy: Retain`: deleting the import never deletes the snapshot, which stays until the rollback window
@@ -604,7 +670,7 @@ def snapshot_objects(manifest: Manifest, size_gib: int, storage_class: str) -> l
             "apiVersion": "v1",
             "kind": "ConfigMap",
             "metadata": {"name": MANIFEST_CONFIGMAP, "namespace": ns, "labels": labels},
-            "data": {"manifest.json": manifest.text},
+            "data": {"manifest.json": manifest.text, PROBES_FILE: json.dumps(probes)},
         },
         {
             "apiVersion": "v1",
@@ -818,6 +884,7 @@ class CopyRunner:
             raise Refused(
                 "box_missing", "The box has no default-deny rule: the copy would have network."
             )
+        probes = network_probes(egress, self._kube.get("service", PROXY_SERVICE, PROXY_NAMESPACE))
         self.egress_sha256 = egress_sha256(egress)
         self._clear_own(manifest)
         try:
@@ -831,7 +898,7 @@ class CopyRunner:
             self._say(
                 "The box's egress is set aside and its namespace is at baseline for the copy."
             )
-            for obj in snapshot_objects(manifest, size, box.storage_class):
+            for obj in snapshot_objects(manifest, size, box.storage_class, probes):
                 self._kube.create(obj)
             _wait(self._clock, SNAPSHOT_READY_S, "the snapshot import", self._snapshot_ready(ns))
             self._kube.create(copy_job(manifest, box, image, record.step))

@@ -841,7 +841,8 @@
       "object": {
         "apiVersion": "v1",
         "data": {
-          "manifest.json": "{\"machine_id\": \"00000006-0000-4000-8000-000000000006\", \"person\": \"k1-6666666666666666\", \"namespace\": \"agents-user-k1-6666666666666666\", \"snapshot_id\": \"snap-0aaaaaaaaaaaaaaaa\", \"workspaces\": [{\"tenant_id\": \"contract-workspace\", \"agents\": []}]}"
+          "manifest.json": "{\"machine_id\": \"00000006-0000-4000-8000-000000000006\", \"person\": \"k1-6666666666666666\", \"namespace\": \"agents-user-k1-6666666666666666\", \"snapshot_id\": \"snap-0aaaaaaaaaaaaaaaa\", \"workspaces\": [{\"tenant_id\": \"contract-workspace\", \"agents\": []}]}",
+          "network-probes.json": "{\"version\": 1, \"server\": {\"cidrs\": [\"192.0.2.0/28\"], \"port\": 443}, \"proxy\": {\"ip\": \"203.0.113.10\", \"port\": 3128}}"
         },
         "kind": "ConfigMap",
         "metadata": {

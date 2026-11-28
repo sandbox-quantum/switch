@@ -113,8 +113,16 @@ EGRESS = {
     "apiVersion": "networking.k8s.io/v1",
     "kind": "NetworkPolicy",
     "metadata": {"name": BOX_EGRESS, "namespace": NS},
-    "spec": {"podSelector": {}, "policyTypes": ["Egress"], "egress": [{"ports": [{"port": 443}]}]},
+    "spec": {
+        "podSelector": {},
+        "policyTypes": ["Egress"],
+        "egress": [
+            {"to": [{"namespaceSelector": {}, "podSelector": {}}], "ports": [{"port": 53}]},
+            {"to": [{"ipBlock": {"cidr": "192.0.2.0/28"}}], "ports": [{"port": 443}]},
+        ],
+    },
 }
+SQUID = {"spec": {"clusterIP": "203.0.113.10", "ports": [{"port": 3128, "protocol": "TCP"}]}}
 
 
 class FakeKube:
@@ -171,6 +179,7 @@ class FakeKube:
         )
         self.put("networkpolicy", NS, BOX_EGRESS, copy.deepcopy(EGRESS))
         self.put("networkpolicy", NS, DEFAULT_DENY, {"spec": {"podSelector": {}}})
+        self.put("service", "egress-proxy", "squid", copy.deepcopy(SQUID))
 
     @staticmethod
     def pv(handle: str) -> dict:
@@ -377,6 +386,11 @@ def test_the_snapshot_import_keeps_the_snapshot_and_points_only_into_the_box(kub
     assert claim["spec"]["dataSource"]["name"] == SNAPSHOT
     assert claim["spec"]["resources"]["requests"]["storage"] == "200Gi"
     assert made["ConfigMap"]["data"]["manifest.json"] == json.dumps(manifest())
+    assert json.loads(made["ConfigMap"]["data"]["network-probes.json"]) == {
+        "version": 1,
+        "server": {"cidrs": ["192.0.2.0/28"], "port": 443},
+        "proxy": {"ip": "203.0.113.10", "port": 3128},
+    }
 
 
 def test_the_job_is_exactly_the_sandboxed_shape():
@@ -426,6 +440,69 @@ def test_an_image_not_pinned_by_digest_is_refused():
             load_manifest(json.dumps(manifest())), box, "registry.example.com/copier:latest", "held"
         )
     assert refused.value.code == "bad_image"
+
+
+# ── the network probes ───────────────────────────────────────────────────
+
+
+def _egress_with(*cidrs: str) -> dict:
+    return {
+        "spec": {
+            "egress": [{"to": [{"ipBlock": {"cidr": c}} for c in cidrs], "ports": [{"port": 443}]}]
+        }
+    }
+
+
+def test_probes_take_every_core_range_normalised_and_the_proxy_address():
+    probes = mr.network_probes(_egress_with("192.0.2.5/29", "198.51.100.0/30"), SQUID)
+    assert probes == {
+        "version": 1,
+        "server": {"cidrs": ["192.0.2.0/29", "198.51.100.0/30"], "port": 443},
+        "proxy": {"ip": "203.0.113.10", "port": 3128},
+    }
+
+
+@pytest.mark.parametrize(
+    ("egress", "squid"),
+    [
+        (_egress_with(), SQUID),  # no Core range
+        (_egress_with("192.0.2.0/27"), SQUID),  # wider than /28
+        (_egress_with("192.0.2.0/28", "198.51.100.0/28"), SQUID),  # 32 addresses
+        (_egress_with("2001:db8::/124"), SQUID),  # not IPv4
+        (_egress_with("not-a-range"), SQUID),
+        (
+            {
+                "spec": {
+                    "egress": [
+                        {"to": [{"ipBlock": {"cidr": "192.0.2.0/28", "except": ["192.0.2.1/32"]}}]}
+                    ]
+                }
+            },
+            SQUID,
+        ),
+        (_egress_with("192.0.2.0/28"), None),  # no proxy Service
+        (
+            _egress_with("192.0.2.0/28"),
+            {"spec": {"clusterIP": "None", "ports": [{"port": 3128}]}},
+        ),  # headless
+        (
+            _egress_with("192.0.2.0/28"),
+            {"spec": {"clusterIP": "203.0.113.10", "ports": [{"port": 8080}]}},
+        ),
+    ],
+)
+def test_probes_are_refused_unless_exact_and_small(egress, squid):
+    with pytest.raises(Refused) as refused:
+        mr.network_probes(egress, squid)
+    assert refused.value.code == "bad_probes"
+
+
+def test_a_box_whose_probes_cant_be_made_is_refused_before_anything_changes(kube, ec2, tmp_path):
+    kube.objects.pop(("service", "egress-proxy", "squid"))
+    with pytest.raises(Refused) as refused:
+        run(kube, ec2, tmp_path)
+    assert refused.value.code == "bad_probes"
+    assert not [entry for entry in kube.log if entry[0] in ("create", "label")]
 
 
 # ── refused before anything is made ──────────────────────────────────────

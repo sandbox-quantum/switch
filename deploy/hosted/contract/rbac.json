@@ -150,6 +150,14 @@
         "verb": "get"
       },
       {
+        "group": "",
+        "name": "squid",
+        "namespace": "egress-proxy",
+        "resource": "services",
+        "subresource": "",
+        "verb": "get"
+      },
+      {
         "group": "apps",
         "name": "box",
         "namespace": "(box)",

@@ -91,6 +91,7 @@ AGENTS_SUBNET = "198.51.100.0/24"
 CLUSTER_VPC_CIDR = "198.51.100.0/22"
 CLUSTER_SERVICE_CIDR = "203.0.113.0/24"
 KUBERNETES_SERVICE_IP = "203.0.113.1"
+PROXY_SERVICE_IP = "203.0.113.10"
 ZONE = "xx-example-1a"
 PROXY_HOST = "squid.egress-proxy.svc"
 PROXY_PORT = 3128
@@ -202,6 +203,7 @@ _RESOURCE_KIND = {
     "namespaces": ("", "v1", "Namespace"),
     "secrets": ("", "v1", "Secret"),
     "configmaps": ("", "v1", "ConfigMap"),
+    "services": ("", "v1", "Service"),
     "serviceaccounts": ("", "v1", "ServiceAccount"),
     "resourcequotas": ("", "v1", "ResourceQuota"),
     "persistentvolumeclaims": ("", "v1", "PersistentVolumeClaim"),
@@ -927,6 +929,27 @@ def _migration_copy(cluster: Cluster, core: _Core, op: box_operator.BoxOperator)
             namespace,
             migration_runner.BOX_CLAIM,
         ),
+    )
+    # The egress proxy's Service, whose address the copier probes (`network-probes.json`).
+    if f"/api/v1/namespaces/{migration_runner.PROXY_NAMESPACE}" not in cluster.objects:
+        cluster.put(
+            f"/api/v1/namespaces/{migration_runner.PROXY_NAMESPACE}",
+            _ns_obj(migration_runner.PROXY_NAMESPACE),
+        )
+    cluster.put(
+        f"/api/v1/namespaces/{migration_runner.PROXY_NAMESPACE}/services/{migration_runner.PROXY_SERVICE}",
+        {
+            "apiVersion": "v1",
+            "kind": "Service",
+            "metadata": {
+                "name": migration_runner.PROXY_SERVICE,
+                "namespace": migration_runner.PROXY_NAMESPACE,
+            },
+            "spec": {
+                "clusterIP": PROXY_SERVICE_IP,
+                "ports": [{"port": migration_runner.PROXY_PORT, "protocol": "TCP"}],
+            },
+        },
     )
     cluster.put(
         f"/apis/storage.k8s.io/v1/storageclasses/{STORAGE_CLASS}",
