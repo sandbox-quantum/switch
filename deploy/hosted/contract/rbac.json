@@ -95,7 +95,7 @@
       },
       {
         "group": "snapshot.storage.k8s.io",
-        "name": "migration-copy-00000006-0000-4000-8000-000000000006",
+        "name": "(migration-content)",
         "namespace": "",
         "resource": "volumesnapshotcontents",
         "subresource": "",
@@ -191,7 +191,7 @@
       },
       {
         "group": "snapshot.storage.k8s.io",
-        "name": "migration-copy-00000006-0000-4000-8000-000000000006",
+        "name": "(migration-content)",
         "namespace": "",
         "resource": "volumesnapshotcontents",
         "subresource": "",
@@ -852,6 +852,7 @@
   },
   "names": {
     "(drain-room)": "drain-room-[a-z0-9]{1,20}",
+    "(migration-content)": "migration-copy-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}",
     "(node)": "[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*",
     "(pv)": "pvc-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
   },

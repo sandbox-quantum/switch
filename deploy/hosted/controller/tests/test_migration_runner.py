@@ -33,6 +33,8 @@ MACHINE = "11111111-2222-4333-8444-555555555555"
 OTHER_MACHINE = "99999999-2222-4333-8444-555555555555"
 PERSON = "k1-0123456789abcdef"
 NS = f"agents-user-{PERSON}"
+# A retry's box (after a rollback): box-keyed, named by Core for this move.
+BOX_NS = "agents-box-k1-fedcba9876543210"
 SNAP = "snap-0123456789abcdef0"
 V1_DISK = "vol-0aaaaaaaaaaaaaaa1"
 RESTORED = "vol-0bbbbbbbbbbbbbbb2"
@@ -129,7 +131,8 @@ class FakeKube:
     """The parts of a box cluster the runner touches, with the controllers' answers: a snapshot import becomes
     ready, a Job runs to its end, a claim binds to a volume."""
 
-    def __init__(self) -> None:
+    def __init__(self, namespace: str = NS) -> None:
+        self.ns = namespace
         self.objects: dict[tuple[str, str | None, str], dict] = {}
         self.log: list[tuple[str, ...]] = []
         self.report: dict | None = good_report()
@@ -145,19 +148,21 @@ class FakeKube:
         self.put(
             "namespace",
             None,
-            NS,
+            self.ns,
             {
                 "metadata": {
-                    "name": NS,
+                    "name": self.ns,
                     "labels": {PSS_ENFORCE: "restricted"},
                     "annotations": {"switch.dev/machine-id": MACHINE},
                 }
             },
         )
-        self.put("statefulset", NS, "box", {"spec": {"replicas": 0}, "status": {"replicas": 0}})
+        self.put(
+            "statefulset", self.ns, "box", {"spec": {"replicas": 0}, "status": {"replicas": 0}}
+        )
         self.put(
             "persistentvolumeclaim",
-            NS,
+            self.ns,
             BOX_CLAIM,
             {
                 "spec": {"storageClassName": "box-disk", "volumeName": "pv-box"},
@@ -177,8 +182,13 @@ class FakeKube:
                 }
             },
         )
-        self.put("networkpolicy", NS, BOX_EGRESS, copy.deepcopy(EGRESS))
-        self.put("networkpolicy", NS, DEFAULT_DENY, {"spec": {"podSelector": {}}})
+        self.put(
+            "networkpolicy",
+            self.ns,
+            BOX_EGRESS,
+            {**copy.deepcopy(EGRESS), "metadata": {"name": BOX_EGRESS, "namespace": self.ns}},
+        )
+        self.put("networkpolicy", self.ns, DEFAULT_DENY, {"spec": {"podSelector": {}}})
         self.put("service", "egress-proxy", "squid", copy.deepcopy(SQUID))
 
     @staticmethod
@@ -236,17 +246,17 @@ class FakeKube:
         if kind == "volumesnapshot":
             stored["status"] = {"readyToUse": True}
         if kind == "job":
-            ns_labels = self.objects[("namespace", None, NS)]["metadata"]["labels"]
+            ns_labels = self.objects[("namespace", None, self.ns)]["metadata"]["labels"]
             self.pss_during_job = ns_labels.get(PSS_ENFORCE)
-            self.egress_during_job = ("networkpolicy", NS, BOX_EGRESS) in self.objects
-            self.objects[("persistentvolumeclaim", NS, SOURCE_CLAIM)]["spec"]["volumeName"] = (
+            self.egress_during_job = ("networkpolicy", self.ns, BOX_EGRESS) in self.objects
+            self.objects[("persistentvolumeclaim", self.ns, SOURCE_CLAIM)]["spec"]["volumeName"] = (
                 "pv-restored"
             )
             self.put("persistentvolume", None, "pv-restored", self.pv(RESTORED))
             message = self.message if self.message is not None else json.dumps(self.report)
             self.put(
                 "pod",
-                NS,
+                self.ns,
                 "migration-copy-abcde",
                 {
                     "metadata": {"name": "migration-copy-abcde", "labels": dict(mr.JOB_LABEL)},
@@ -442,6 +452,49 @@ def test_an_image_not_pinned_by_digest_is_refused():
     assert refused.value.code == "bad_image"
 
 
+# ── a retry's box-keyed namespace ────────────────────────────────────────
+
+
+def test_a_retry_into_a_box_keyed_namespace_copies_and_puts_that_box_back(ec2, tmp_path):
+    kube = FakeKube(BOX_NS)
+    report, _said = run(kube, ec2, tmp_path, man=manifest(namespace=BOX_NS))
+    assert report == good_report(source_volume_id=RESTORED)
+    assert kube.pss_during_job == "baseline" and kube.egress_during_job is False
+    assert kube.objects[("networkpolicy", BOX_NS, BOX_EGRESS)]["spec"] == EGRESS["spec"]
+    assert (
+        kube.objects[("namespace", None, BOX_NS)]["metadata"]["labels"][PSS_ENFORCE] == "restricted"
+    )
+    assert not [k for k in kube.objects if k[1] == BOX_NS and k[0] in ("job", "pod", "configmap")]
+
+
+def test_a_box_keyed_namespace_belonging_to_another_machine_is_refused(ec2, tmp_path):
+    """The name alone proves nothing: the namespace's machine annotation is what binds the move to this box."""
+    kube = FakeKube(BOX_NS)
+    kube.objects[("namespace", None, BOX_NS)]["metadata"]["annotations"][
+        "switch.dev/machine-id"
+    ] = OTHER_MACHINE
+    with pytest.raises(Refused) as refused:
+        run(kube, ec2, tmp_path, man=manifest(namespace=BOX_NS))
+    assert refused.value.code == "target_mismatch"
+    assert not [entry for entry in kube.log if entry[0] in ("create", "delete", "label")]
+
+
+def test_verify_holds_a_box_keyed_namespace_to_its_machine_too(ec2, tmp_path):
+    kube = FakeKube(BOX_NS)
+    kube.objects[("namespace", None, BOX_NS)]["metadata"]["labels"][
+        "pod-security.kubernetes.io/warn"
+    ] = "restricted"
+    run(kube, ec2, tmp_path, man=manifest(namespace=BOX_NS))
+    man = load_manifest(json.dumps(manifest(namespace=BOX_NS)))
+    mr.verify(kube, man, mr.egress_sha256(EGRESS))
+    kube.objects[("namespace", None, BOX_NS)]["metadata"]["annotations"][
+        "switch.dev/machine-id"
+    ] = OTHER_MACHINE
+    with pytest.raises(Refused) as refused:
+        mr.verify(kube, man, mr.egress_sha256(EGRESS))
+    assert refused.value.code == "target_mismatch"
+
+
 # ── the network probes ───────────────────────────────────────────────────
 
 
@@ -539,6 +592,9 @@ def test_a_record_not_at_the_copy_step_is_refused(changes, code):
     [
         ({"namespace": "agents-user-k1-ffffffffffffffff"}, "bad_manifest"),
         ({"namespace": "kube-system"}, "bad_manifest"),
+        ({"namespace": "agents-box-k1-not-a-keyed-id"}, "bad_manifest"),
+        ({"namespace": "agents-box-k1-fedcba98765432100"}, "bad_manifest"),
+        ({"namespace": "agents-pool-k1-fedcba9876543210"}, "bad_manifest"),
         ({"workspaces": []}, "bad_manifest"),
         ({"workspaces": [{"tenant_id": "t-1"}, {"tenant_id": "t-1"}]}, "bad_manifest"),
         ({"snapshot_id": None}, "bad_manifest"),

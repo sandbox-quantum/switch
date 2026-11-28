@@ -765,7 +765,8 @@ def run_services() -> Cluster:
     with cluster.acting(ACCOUNT["controller"], "restart worker: a box's pod restarted"):
         restart.delete_box_pod(base, "00000000-0000-4000-8000-00000000000b")
 
-    _migration_copy(cluster, core, op)
+    _migration_copy(cluster, 6, box_keyed=False)
+    _migration_copy(cluster, 7, box_keyed=True)
     return cluster
 
 
@@ -894,14 +895,19 @@ def _job_pod(job: dict) -> dict:
     }
 
 
-def _migration_copy(cluster: Cluster, core: _Core, op: box_operator.BoxOperator) -> None:
+def _migration_copy(cluster: Cluster, n: int, box_keyed: bool) -> None:
     """The migration copy runner's requests: one person's copy into their held box, then `verify`. The runner's own
     code and client (`CopyRunner`, `KubeHttp`), with the cluster's controllers played here as an administrator:
     the snapshot import becomes ready, the job controller makes the copy pod (its request recorded as the job
-    controller's), the pod ends with its two notes, and the claim binds to a restored volume."""
-    n = 6
+    controller's), the pod ends with its two notes, and the claim binds to a restored volume. `box_keyed`: a retry's
+    box, which Core names box-keyed after a rollback past the flip."""
     person, machine_id = _keyed(n), _machine(n)
-    namespace = user_namespace(person)
+    box_keyed_id = _keyed(n + 32)
+    namespace = box_namespace(box_keyed_id) if box_keyed else user_namespace(person)
+    shape = ", box-keyed" if box_keyed else ""
+    volume = "c" if box_keyed else "b"
+    box_pv = f"pvc-00000000-0000-4000-8000-0000000000{volume}1"
+    restored_pv = f"pvc-00000000-0000-4000-8000-0000000000{volume}2"
     # The held box, made earlier: laid in as an administrator from the operator's own objects, so the operator's
     # requests aren't recorded twice.
     action = box_operator.ProvisionAction.parse(
@@ -911,6 +917,7 @@ def _migration_copy(cluster: Cluster, core: _Core, op: box_operator.BoxOperator)
             "user_keyed_id": person,
             "size": "base",
             "claim_token": TOKEN,
+            **({"box_keyed_id": box_keyed_id, "namespace": namespace} if box_keyed else {}),
         }
     )
     for _step, obj in box_operator.box_objects(action, operator_config()):
@@ -919,12 +926,12 @@ def _migration_copy(cluster: Cluster, core: _Core, op: box_operator.BoxOperator)
         f"/api/v1/namespaces/{namespace}/persistentvolumeclaims/{migration_runner.BOX_CLAIM}"
     )
     claim = cluster.objects[claim_path]
-    claim["spec"]["volumeName"] = "pvc-00000000-0000-4000-8000-0000000000b1"
+    claim["spec"]["volumeName"] = box_pv
     claim["status"] = {"phase": "Bound"}
     cluster.put(
-        "/api/v1/persistentvolumes/pvc-00000000-0000-4000-8000-0000000000b1",
+        f"/api/v1/persistentvolumes/{box_pv}",
         _pv(
-            "pvc-00000000-0000-4000-8000-0000000000b1",
+            box_pv,
             MIGRATION_BOX_DISK,
             namespace,
             migration_runner.BOX_CLAIM,
@@ -983,7 +990,7 @@ def _migration_copy(cluster: Cluster, core: _Core, op: box_operator.BoxOperator)
             snap["status"] = {"readyToUse": True}
         if method == "POST" and target.resource == "jobs":
             pod = _job_pod(body)
-            with cluster.acting(JOB_CONTROLLER, "job controller: the migration copy pod"):
+            with cluster.acting(JOB_CONTROLLER, f"job controller: the migration copy pod{shape}"):
                 cluster.call("POST", f"/api/v1/namespaces/{namespace}/pods", pod)
             stored = cluster.objects[
                 f"/api/v1/namespaces/{namespace}/pods/{pod['metadata']['name']}"
@@ -999,13 +1006,11 @@ def _migration_copy(cluster: Cluster, core: _Core, op: box_operator.BoxOperator)
                 "succeeded": 1
             }
             source = f"/api/v1/namespaces/{namespace}/persistentvolumeclaims/{migration_runner.SOURCE_CLAIM}"
-            cluster.objects[source]["spec"]["volumeName"] = (
-                "pvc-00000000-0000-4000-8000-0000000000b2"
-            )
+            cluster.objects[source]["spec"]["volumeName"] = restored_pv
             cluster.put(
-                "/api/v1/persistentvolumes/pvc-00000000-0000-4000-8000-0000000000b2",
+                f"/api/v1/persistentvolumes/{restored_pv}",
                 _pv(
-                    "pvc-00000000-0000-4000-8000-0000000000b2",
+                    restored_pv,
                     MIGRATION_RESTORED,
                     namespace,
                     migration_runner.SOURCE_CLAIM,
@@ -1049,7 +1054,9 @@ def _migration_copy(cluster: Cluster, core: _Core, op: box_operator.BoxOperator)
         kube, _MigrationEc2(machine_id, person), _StillClock(), lambda _l: None
     )
     with tempfile.TemporaryDirectory() as folder:
-        with cluster.acting(MIGRATION_OPERATOR, "migration runner: the copy", MIGRATION_GROUPS):
+        with cluster.acting(
+            MIGRATION_OPERATOR, f"migration runner: the copy{shape}", MIGRATION_GROUPS
+        ):
             runner.run(
                 record,
                 manifest,
@@ -1058,7 +1065,9 @@ def _migration_copy(cluster: Cluster, core: _Core, op: box_operator.BoxOperator)
                 saved_egress=Path(folder) / "egress.json",
             )
         assert runner.egress_sha256 is not None
-        with cluster.acting(MIGRATION_OPERATOR, "migration runner: verify", MIGRATION_GROUPS):
+        with cluster.acting(
+            MIGRATION_OPERATOR, f"migration runner: verify{shape}", MIGRATION_GROUPS
+        ):
             migration_runner.verify(kube, manifest, runner.egress_sha256)
 
 
@@ -1788,6 +1797,11 @@ UNRECORDED = [
 VARYING_NAMES = {
     "(node)": ("nodes", r"[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*"),
     "(drain-room)": ("pods", r"drain-room-[a-z0-9]{1,20}"),
+    # A move's snapshot import, named for the machine being moved.
+    "(migration-content)": (
+        "volumesnapshotcontents",
+        r"migration-copy-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}",
+    ),
     # A volume's name, chosen by the CSI provisioner when its claim binds.
     "(pv)": (
         "persistentvolumes",

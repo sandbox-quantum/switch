@@ -50,6 +50,7 @@ from urllib.parse import quote
 
 import boto3
 
+from .box_names import BOX_KEYED_NAMESPACE_RE
 from .box_operator import MACHINE_ANNOTATION
 from .node_gate_jobs import DIGEST_IMAGE_RE
 
@@ -201,8 +202,15 @@ def load_manifest(text: str) -> Manifest:
         raise Refused("bad_manifest", "The manifest's machine_id isn't valid.")
     if not (isinstance(person, str) and KEYED_ID_RE.fullmatch(person)):
         raise Refused("bad_manifest", "The manifest's person isn't a keyed id.")
-    if namespace != f"{NAMESPACE_PREFIX}{person}":
-        raise Refused("bad_manifest", "The manifest's namespace isn't its person's box namespace.")
+    # The person's own box namespace, or (a retry after a rollback) a box-keyed one Core named for this move. Either
+    # way `check_box` holds it to the machine: its `switch.dev/machine-id` annotation must be the record's machine.
+    if namespace != f"{NAMESPACE_PREFIX}{person}" and not (
+        isinstance(namespace, str) and BOX_KEYED_NAMESPACE_RE.fullmatch(namespace)
+    ):
+        raise Refused(
+            "bad_manifest",
+            "The manifest's namespace isn't its person's or a box-keyed box namespace.",
+        )
     if not (isinstance(snapshot_id, str) and SNAPSHOT_ID_RE.fullmatch(snapshot_id)):
         raise Refused("bad_manifest", "The manifest names no valid snapshot.")
     workspaces = raw.get("workspaces")
