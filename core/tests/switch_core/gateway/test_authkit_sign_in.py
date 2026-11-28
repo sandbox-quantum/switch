@@ -28,18 +28,25 @@ from switch_core.db.models import (
     OidcIdentity,
     Organization,
     OrganizationMember,
+    Tenant,
+    TenantMember,
     User,
 )
 from switch_core.db.stores.identity_session_store import IdentitySessionStore
 from switch_core.db.stores.user_store import UserStore
 from switch_core.gateway import dependencies as gw_deps
 from switch_core.gateway.auth import decode_jwt
+from switch_core.observability.metrics import MetricsRegistry, install, uninstall
 from switch_core.organization_directory import (
     DirectoryMembership,
     DirectoryUnavailable,
     LocalDirectory,
 )
 from switch_core.workos_authkit import AuthKit
+from tests.switch_core.gateway.test_organization_directory_routes import (
+    _FailingLifecycle,
+)
+from tests.switch_core.gateway.test_organization_routes import _FakeClientLifecycle
 
 API = "https://api.workos.example.test"
 CLIENT_ID = "client_SWITCH"
@@ -116,6 +123,7 @@ def _app(
     workos: _WorkOS,
     config: SwitchConfig,
     directory: object = None,
+    lifecycle: object = None,
 ) -> FastAPI:
     async def _session_dep():
         async with session_factory() as session:
@@ -127,6 +135,9 @@ def _app(
     gateway.dependency_overrides[gw_deps.get_system_session] = _session_dep
     gateway.dependency_overrides[gw_deps.get_session_factory] = lambda: session_factory
     gateway.dependency_overrides[gw_deps.get_user_store] = lambda: UserStore()
+    gateway.dependency_overrides[gw_deps.get_client_lifecycle] = lambda: (
+        _FakeClientLifecycle(session_factory) if lifecycle is None else lifecycle
+    )
     gateway.dependency_overrides[gw_deps.get_organization_directory] = (
         LocalDirectory if directory is None else (lambda: directory)
     )
@@ -595,6 +606,147 @@ class TestBringingInOrganizations:
         assert "switch_auth" in response.cookies
         [record] = [r for r in caplog.records if "may be behind" in r.message]
         assert record.levelname == "ERROR"
+
+    async def _linked(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        *,
+        workspace: bool,
+    ) -> tuple[str, str, str | None]:
+        linked = f"org_workos_{uuid.uuid4().hex[:8]}"
+        organization_id = f"org-{uuid.uuid4().hex[:8]}"
+        tenant_id = str(uuid.uuid4()) if workspace else None
+        async with session_factory() as session:
+            session.add(
+                Organization(
+                    id=organization_id,
+                    slug=organization_id,
+                    name="Acme",
+                    workos_organization_id=linked,
+                )
+            )
+            await session.flush()
+            if tenant_id is not None:
+                session.add(
+                    Tenant(
+                        id=tenant_id,
+                        name="Acme",
+                        slug=tenant_id,
+                        organization_id=organization_id,
+                    )
+                )
+            await session.commit()
+        return linked, organization_id, tenant_id
+
+    async def test_a_viewer_lands_in_the_default_workspace_it_makes(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        """The first member to sign in, whatever their role, has somewhere
+        to go, and is not its admin."""
+        linked, organization_id, _ = await self._linked(
+            session_factory, workspace=False
+        )
+        directory = _Directory([DirectoryMembership(linked, "member")])
+        app = _app(session_factory, _WorkOS(), self._config(), directory)
+        async with _client(app) as client:
+            response = await _come_back(client, await _start(client))
+        user, _ = await _signed_in_as(session_factory, response)
+
+        async with session_factory() as session:
+            [workspace] = await session.scalars(
+                select(Tenant).where(Tenant.organization_id == organization_id)
+            )
+            membership = await session.get(TenantMember, (workspace.id, user.id))
+        assert workspace.name == "Default"
+        assert workspace.directory_workspace_id is None
+        assert membership is not None and membership.role == "member"
+        claims = decode_jwt(response.cookies["switch_auth"], _config().keyring)
+        assert claims["tenant_id"] == workspace.id
+
+    async def test_a_member_with_no_workspace_row_gets_one(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        linked, organization_id, tenant_id = await self._linked(
+            session_factory, workspace=True
+        )
+        directory = _Directory([DirectoryMembership(linked, "org_admin")])
+        app = _app(session_factory, _WorkOS(), self._config(), directory)
+        async with _client(app) as client:
+            response = await _come_back(client, await _start(client))
+        user, _ = await _signed_in_as(session_factory, response)
+
+        async with session_factory() as session:
+            workspaces = list(
+                await session.scalars(
+                    select(Tenant.id).where(Tenant.organization_id == organization_id)
+                )
+            )
+            assert tenant_id is not None
+            membership = await session.get(TenantMember, (tenant_id, user.id))
+        assert workspaces == [tenant_id]
+        assert membership is not None and membership.role == "member"
+
+    async def test_a_failure_making_the_workspace_does_not_stop_the_sign_in(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        linked, organization_id, _ = await self._linked(
+            session_factory, workspace=False
+        )
+        directory = _Directory([DirectoryMembership(linked, "member")])
+        app = _app(
+            session_factory, _WorkOS(), self._config(), directory, _FailingLifecycle()
+        )
+        registry = MetricsRegistry()
+        install(registry)
+        try:
+            async with _client(app) as client:
+                response = await _come_back(client, await _start(client))
+            counted = sum(
+                number.value
+                for payload in registry.collect()
+                if payload.name == "switch.workos.link_failed"
+                for number in payload.numbers
+            )
+        finally:
+            uninstall()
+
+        user, _ = await _signed_in_as(session_factory, response)
+        assert counted == 1
+        [record] = [r for r in caplog.records if "Workspace setup failed" in r.message]
+        assert record.levelname == "ERROR"
+        async with session_factory() as session:
+            member = await session.get(OrganizationMember, (organization_id, user.id))
+        assert member is not None
+
+    async def test_an_organization_the_directory_no_longer_lists_is_left_alone(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        """Switch still has them in it; taking that away is the mirror's."""
+        _, organization_id, _ = await self._linked(session_factory, workspace=False)
+        app = _app(session_factory, _WorkOS(), self._config(), _Directory([]))
+        async with _client(app) as client:
+            response = await _come_back(client, await _start(client))
+        user, _ = await _signed_in_as(session_factory, response)
+        async with session_factory() as session:
+            session.add(
+                OrganizationMember(
+                    organization_id=organization_id, user_id=user.id, role="member"
+                )
+            )
+            await session.commit()
+
+        async with _client(app) as client:
+            await _come_back(client, await _start(client))
+
+        async with session_factory() as session:
+            workspaces = list(
+                await session.scalars(
+                    select(Tenant).where(Tenant.organization_id == organization_id)
+                )
+            )
+        assert workspaces == []
 
 
 class TestHandingTheSignInBackToConsole:

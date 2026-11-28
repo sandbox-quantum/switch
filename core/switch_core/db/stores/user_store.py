@@ -5,7 +5,7 @@ from collections.abc import Collection
 from datetime import UTC, datetime, timedelta
 from typing import Any, NamedTuple
 
-from sqlalchemy import case, func, select, update
+from sqlalchemy import case, func, literal, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -643,6 +643,39 @@ class UserStore:
             session, tenant_id=tenant_id, user_id=user_id, role=organization_role
         )
         return membership
+
+    async def add_organization_members(
+        self,
+        session: AsyncSession,
+        *,
+        tenant_id: str,
+        organization_id: str,
+        user_ids: Collection[str] | None,
+    ) -> list[str]:
+        """Add a `member` row in `tenant_id` for each of `user_ids` still in
+        `organization_id`, and return the IDs added. `None` means everyone.
+
+        Reads the organization rows `FOR SHARE`, so it waits for a removal in
+        progress and does not undo it."""
+        members = (
+            select(
+                literal(tenant_id, TenantMember.tenant_id.type),
+                OrganizationMember.user_id,
+                literal("member", TenantMember.role.type),
+            )
+            .where(OrganizationMember.organization_id == organization_id)
+            .order_by(OrganizationMember.user_id)
+            .with_for_update(read=True, of=OrganizationMember)
+        )
+        if user_ids is not None:
+            members = members.where(OrganizationMember.user_id.in_(user_ids))
+        added = await session.execute(
+            insert(TenantMember)
+            .from_select(["tenant_id", "user_id", "role"], members)
+            .on_conflict_do_nothing(index_elements=["tenant_id", "user_id"])
+            .returning(TenantMember.user_id)
+        )
+        return sorted(added.scalars())
 
     async def _join_organization(
         self, session: AsyncSession, *, tenant_id: str, user_id: str, role: str

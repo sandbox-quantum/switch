@@ -22,6 +22,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from starlette.responses import JSONResponse, RedirectResponse
 
+from switch_core.clients.client_lifecycle_service import ClientLifecycleService
 from switch_core.config import WORKOS_IDENTITY_ISSUER, SwitchConfig
 from switch_core.db.models import TENANT_ZERO_ID, User
 from switch_core.db.stores.identity_session_store import (
@@ -44,6 +45,7 @@ from switch_core.gateway.auth import (
 from switch_core.gateway.browser_handoff import checked_next
 from switch_core.gateway.dependencies import (
     current_telemetry,
+    get_client_lifecycle,
     get_config,
     get_organization_directory,
     get_session_factory,
@@ -53,12 +55,19 @@ from switch_core.gateway.dependencies import (
 from switch_core.gateway.hosted_machines import hosted_settings, warm_after_sign_in
 from switch_core.gateway.login_limits import client_address
 from switch_core.gateway.sign_in_events import record_sign_in, sign_in_failed
+from switch_core.gateway.workspace_creation import ensure_default_workspace
 from switch_core.keys import Keyring
+from switch_core.observability.catalogue import WORKOS_LINK_FAILED
+from switch_core.observability.metrics import metrics
 from switch_core.organization_directory import (
     DirectoryUnavailable,
     OrganizationDirectory,
 )
-from switch_core.organization_mirror import bring_in_memberships
+from switch_core.organization_mirror import (
+    SIGN_IN,
+    bring_in_memberships,
+    ensure_workspace_memberships,
+)
 from switch_core.providers.hosted import HostedControllerSettings
 from switch_core.telemetry import emit_safely
 from switch_core.tenant_context import tenant_scope
@@ -206,6 +215,8 @@ def _challenge_of(verifier: str) -> str:
 async def _bring_in_organizations(
     session_factory: async_sessionmaker[AsyncSession],
     organization_directory: OrganizationDirectory,
+    client_lifecycle: ClientLifecycleService,
+    user_store: UserStore,
     user: User,
     subject: str,
 ) -> None:
@@ -214,7 +225,8 @@ async def _bring_in_organizations(
     can't be read nor a failure writing Switch's rows stops the sign-in:
     authorization reads Switch's rows, each organization's change commits on
     its own, and an organization left behind is caught up at the next
-    sign-in. Both are logged."""
+    sign-in. Both are logged. Then each linked organization's workspace is set
+    up (`_ensure_workspace`)."""
     try:
         memberships = await organization_directory.memberships_at_sign_in(subject)
     except DirectoryUnavailable as error:
@@ -228,13 +240,53 @@ async def _bring_in_organizations(
     if memberships is None:
         return
     try:
-        await bring_in_memberships(session_factory, user.id, memberships)
+        listed = await bring_in_memberships(session_factory, user.id, memberships)
     except SQLAlchemyError:
         logger.exception(
             "Could not bring user %s's organizations up to date at sign-in; "
             "some of Switch's may be behind the directory",
             user.id,
         )
+        return
+    for organization_id in listed:
+        await _ensure_workspace(
+            session_factory, client_lifecycle, user_store, user, organization_id
+        )
+
+
+async def _ensure_workspace(
+    session_factory: async_sessionmaker[AsyncSession],
+    client_lifecycle: ClientLifecycleService,
+    user_store: UserStore,
+    user: User,
+    organization_id: str,
+) -> None:
+    """Make the linked organization's workspace if needed, and add the person.
+    A failure is logged and counted, and the next sign-in tries again."""
+    try:
+        made = await ensure_default_workspace(
+            session_factory,
+            client_lifecycle,
+            user_store,
+            organization_id,
+            source=SIGN_IN,
+        )
+        if made is None:
+            await ensure_workspace_memberships(
+                session_factory,
+                user_store,
+                organization_id,
+                user_ids=[user.id],
+                source=SIGN_IN,
+            )
+    except Exception:
+        # Whatever fails here, the sign-in must still go ahead.
+        logger.exception(
+            "Workspace setup failed for user %s in organization %s",
+            user.id,
+            organization_id,
+        )
+        metrics().increment(WORKOS_LINK_FAILED, {})
 
 
 # ── Where a sign-in lands ────────────────────────────────────────────────────
@@ -790,6 +842,7 @@ async def oidc_callback(
         OrganizationDirectory, Depends(get_organization_directory)
     ],
     hosted: Annotated[HostedControllerSettings | None, Depends(hosted_settings)],
+    client_lifecycle: Annotated[ClientLifecycleService, Depends(get_client_lifecycle)],
 ) -> RedirectResponse:
     """A sign-in coming back from the identity provider. A sign-in that does
     not finish lands on the dashboard's sign-in page, saying why
@@ -820,7 +873,12 @@ async def oidc_callback(
         )
         return _sign_in_failed(config, error)
     await _bring_in_organizations(
-        session_factory, organization_directory, user, identity.sub
+        session_factory,
+        organization_directory,
+        client_lifecycle,
+        user_store,
+        user,
+        identity.sub,
     )
     await record_sign_in(
         session,

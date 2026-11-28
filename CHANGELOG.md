@@ -52,6 +52,18 @@ version of their own to them without also giving them a release of their own.
 
 ### [Unreleased]
 
+#### Added
+- **An organization linked to WorkOS gets its workspace when a member signs
+  in.** Under `ORGANIZATION_DIRECTORY=workos`, Switch makes a workspace named
+  "Default" for a linked organization that has none. It counts against
+  nobody's workspace allowance and has no admin membership, because the
+  organization's Org Admins administer it. Every member of a linked
+  organization is added to its workspaces at sign-in, when the WorkOS mirror
+  adds them, and at the daily check. Removing someone from a linked
+  organization in Switch now removes them from its workspaces in the same
+  step. A sign-in that cannot set up the workspace still goes ahead and counts
+  `switch.workos.link_failed`.
+
 #### Changed
 - **Hosted agents v1 is frozen: every new cloud machine is a box.** There's no
   longer a setting to choose between v1 and boxes. A person who already has a
@@ -484,9 +496,8 @@ version of their own to them without also giving them a release of their own.
 - **Org Admins invite people to a linked organization through WorkOS.**
   `/organizations/current/invitations` creates, lists, resends and revokes
   invitations through the members service with the admin's own token, and
-  WorkOS sends them; each is in the organization's audit log. Joining a linked
-  organization with one workspace, by accepting or by signing in as a member
-  there, joins its workspace too, and leaving the organization leaves it.
+  WorkOS sends them; each is in the organization's audit log. Someone who
+  accepts joins the organization's workspaces as every member does.
 - **Onboarding sets up an organization the way Switch Trust does.** Where
   organizations are created in WorkOS, someone in none yet is asked to accept
   the license, then what the organization is called, under Trust's name

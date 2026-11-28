@@ -5,6 +5,9 @@ workspace for anyone signed in, and `POST /organizations/current/workspaces`
 adds a workspace to an organization its `org_admin` is in. `POST /tenants` is
 the first of those under its old name, kept for one release. What they share
 is here: the per-person allowance, slugs, and the provisioning itself.
+
+Switch makes a "Default" workspace for each organization linked to a
+directory (`ensure_default_workspace`).
 """
 
 from __future__ import annotations
@@ -41,6 +44,7 @@ from switch_core.db.stores.organization_store import (
 )
 from switch_core.db.stores.tenant_store import TenantSlugTaken
 from switch_core.db.stores.user_store import UserStore
+from switch_core.db.tenant_lookup import tenants_of_organization
 from switch_core.gateway.auth import (
     AuthenticatedCaller,
     SignedIn,
@@ -64,7 +68,9 @@ from switch_core.organization_directory import (
     DirectorySignInRequired,
     OrganizationDirectory,
 )
+from switch_core.organization_mirror import ensure_workspace_memberships
 from switch_core.telemetry import emit_safely
+from switch_core.tenant_context import no_tenant
 
 logger = logging.getLogger(__name__)
 
@@ -166,7 +172,10 @@ def _slugs_for(name: str, *, directory_named: bool) -> list[str]:
 
 
 def _slugs(name: str) -> list[str]:
-    base = _derive_slug(name)
+    return _slug_candidates(_derive_slug(name))
+
+
+def _slug_candidates(base: str) -> list[str]:
     return [base] + [
         f"{base}-{secrets.token_hex(2)}" for _ in range(_SLUG_ATTEMPTS - 1)
     ]
@@ -673,6 +682,92 @@ async def create_workspace(
         new_organization=None,
     )
     return tenant
+
+
+async def ensure_default_workspace(
+    session_factory: async_sessionmaker[AsyncSession],
+    client_lifecycle: ClientLifecycleService,
+    user_store: UserStore,
+    organization_id: str,
+    *,
+    source: str,
+) -> Tenant | None:
+    """Make the "Default" workspace for a linked organization that has none,
+    with every member in it. Returns it, or None if nothing was made.
+
+    Nothing is made for an unlinked organization, one with any workspace
+    (archived counts), or while another sign-in holds the lock. It has no
+    admin row because the Org Admins administer it. `SKIP LOCKED` stops
+    waiting sign-ins from holding pooled connections. `NO KEY UPDATE` lets
+    the new workspace's foreign key take its key share on the row.
+    """
+    if await tenants_of_organization(session_factory, organization_id):
+        return None
+    async with organization_session(session_factory, organization_id) as session:
+        organization = await session.scalar(
+            select(Organization)
+            .where(Organization.id == organization_id)
+            .with_for_update(key_share=True, skip_locked=True)
+        )
+        if organization is None or organization.workos_organization_id is None:
+            return None
+        # Sessions opened under the lock must not inherit its organization binding.
+        with no_tenant():
+            if await tenants_of_organization(session_factory, organization_id):
+                return None
+            # The directory's id for its workspace is known only where Switch
+            # created the organization there (`create_recorded_organization`).
+            tenant = await _create_tenant(
+                client_lifecycle,
+                organization_id,
+                DEFAULT_WORKSPACE_NAME,
+                _slug_candidates(f"{organization.slug}-default"),
+                None,
+            )
+            await _record_default_workspace(
+                session_factory, tenant, organization_id, source
+            )
+            await ensure_workspace_memberships(
+                session_factory,
+                user_store,
+                organization_id,
+                user_ids=None,
+                source=source,
+            )
+        await session.commit()
+    logger.info(
+        "Made Default workspace %s for organization %s", tenant.id, organization_id
+    )
+    return tenant
+
+
+async def _record_default_workspace(
+    session_factory: async_sessionmaker[AsyncSession],
+    tenant: Tenant,
+    organization_id: str,
+    source: str,
+) -> None:
+    details = {"name": tenant.name, "slug": tenant.slug, "source": source}
+    async with tenant_session(session_factory, tenant.id) as session:
+        await record_audit_event(
+            session,
+            tenant_id=tenant.id,
+            actor_user_id=None,
+            action=AuditAction.TENANT_CREATED,
+            target_type="tenant",
+            target_id=tenant.id,
+            details={**details, "organization_id": organization_id},
+        )
+        await record_organization_audit_event(
+            session,
+            organization_id=organization_id,
+            actor_user_id=None,
+            action=OrganizationAuditAction.WORKSPACE_CREATED,
+            target_type="workspace",
+            target_id=tenant.id,
+            details=details,
+        )
+        await session.commit()
 
 
 async def _create_tenant(

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 from types import SimpleNamespace
+from typing import cast
 from urllib.parse import parse_qs, urlsplit
 
 import httpx
@@ -15,6 +16,7 @@ from starlette.responses import RedirectResponse
 from starlette.testclient import TestClient
 
 import switch_core.gateway.oidc_routes as oidc_routes
+from switch_core.clients.client_lifecycle_service import ClientLifecycleService
 from switch_core.config import SwitchConfig
 from switch_core.db.models import (
     TENANT_ZERO_ID,
@@ -45,6 +47,21 @@ def _sign_in_error(response: RedirectResponse) -> str | None:
     if location.path != "/login":
         return None
     return parse_qs(location.query).get("sign_in_error", [None])[0]
+
+
+class _Unused:
+    """A dependency the sign-in under test never reaches."""
+
+    def __getattr__(self, name: str) -> object:
+        raise AssertionError(f"{name} was not expected to be used")
+
+
+def _as_lifecycle(fake: object) -> ClientLifecycleService:
+    """Type a test double as the dependency it stands in for."""
+    return cast(ClientLifecycleService, fake)
+
+
+_NO_LIFECYCLE = _as_lifecycle(_Unused())
 
 
 def _config(**overrides: object) -> SwitchConfig:
@@ -117,6 +134,7 @@ class TestOidcCallback:
                 user_store=UserStore(),
                 organization_directory=LocalDirectory(),
                 hosted=None,
+                client_lifecycle=_NO_LIFECYCLE,
             )
 
             assert response.status_code == 303
@@ -168,6 +186,7 @@ class TestOidcCallback:
                 user_store=UserStore(),
                 organization_directory=LocalDirectory(),
                 hosted=None,
+                client_lifecycle=_NO_LIFECYCLE,
             )
             assert _sign_in_error(exc) == "email_unverified"
 
@@ -202,6 +221,7 @@ class TestOidcCallback:
                 user_store=UserStore(),
                 organization_directory=LocalDirectory(),
                 hosted=None,
+                client_lifecycle=_NO_LIFECYCLE,
             )
 
             assert response.status_code == 303
@@ -231,6 +251,7 @@ class TestOidcCallback:
                 user_store=UserStore(),
                 organization_directory=LocalDirectory(),
                 hosted=None,
+                client_lifecycle=_NO_LIFECYCLE,
             )
             assert _sign_in_error(exc) == "misconfigured"
 
@@ -272,6 +293,7 @@ class TestOidcCallback:
                 user_store=UserStore(),
                 organization_directory=LocalDirectory(),
                 hosted=None,
+                client_lifecycle=_NO_LIFECYCLE,
             )
             assert _sign_in_error(exc) == "account_conflict"
 
@@ -315,6 +337,7 @@ class TestOidcCallback:
                 user_store=UserStore(),
                 organization_directory=LocalDirectory(),
                 hosted=None,
+                client_lifecycle=_NO_LIFECYCLE,
             )
             assert response.status_code == 303
 
@@ -360,6 +383,7 @@ class TestOidcCallback:
                 user_store=UserStore(),
                 organization_directory=LocalDirectory(),
                 hosted=None,
+                client_lifecycle=_NO_LIFECYCLE,
             )
             assert first.status_code == 303
             carol = await UserStore().get_by_email(session, "carol@example.com")
@@ -388,6 +412,7 @@ class TestOidcCallback:
                 user_store=UserStore(),
                 organization_directory=LocalDirectory(),
                 hosted=None,
+                client_lifecycle=_NO_LIFECYCLE,
             )
             assert response.status_code == 303
             linked = await UserStore().get_by_oidc_identity(
@@ -440,6 +465,7 @@ class TestOidcCallback:
                 user_store=UserStore(),
                 organization_directory=LocalDirectory(),
                 hosted=None,
+                client_lifecycle=_NO_LIFECYCLE,
             )
             assert response.status_code == 303
 
@@ -481,6 +507,7 @@ class TestOidcCallback:
                 user_store=_AlwaysRacingStore(),  # type: ignore[arg-type]
                 organization_directory=LocalDirectory(),
                 hosted=None,
+                client_lifecycle=_NO_LIFECYCLE,
             )
             assert _sign_in_error(exc) == "unavailable"
 
@@ -515,6 +542,7 @@ class TestOidcCallback:
                 user_store=UserStore(),
                 organization_directory=LocalDirectory(),
                 hosted=None,
+                client_lifecycle=_NO_LIFECYCLE,
             )
             assert not session.in_transaction()
             stored = await UserStore().get_by_email(session, "far.away@example.com")
@@ -571,6 +599,7 @@ class TestOidcCallback:
                 user_store=UserStore(),
                 organization_directory=LocalDirectory(),
                 hosted=None,
+                client_lifecycle=_NO_LIFECYCLE,
             )
             assert response.status_code == 303
             linked = await UserStore().get_by_oidc_identity(
@@ -607,6 +636,7 @@ class TestOidcCallback:
                 user_store=UserStore(),
                 organization_directory=LocalDirectory(),
                 hosted=None,
+                client_lifecycle=_NO_LIFECYCLE,
             )
             assert first.status_code == 303
             again = await oidc_routes.oidc_callback(
@@ -622,6 +652,7 @@ class TestOidcCallback:
                 user_store=UserStore(),
                 organization_directory=LocalDirectory(),
                 hosted=None,
+                client_lifecycle=_NO_LIFECYCLE,
             )
             assert again.status_code == 303
 
@@ -643,6 +674,7 @@ class TestOidcCallback:
                 user_store=UserStore(),
                 organization_directory=LocalDirectory(),
                 hosted=None,
+                client_lifecycle=_NO_LIFECYCLE,
             )
             assert _sign_in_error(exc) == "misconfigured"
 
@@ -672,6 +704,7 @@ class TestOidcCallback:
                 user_store=UserStore(),
                 organization_directory=LocalDirectory(),
                 hosted=None,
+                client_lifecycle=_NO_LIFECYCLE,
             )
             assert _sign_in_error(exc) == "unavailable"
 
@@ -701,6 +734,7 @@ class TestOidcCallback:
                 user_store=UserStore(),
                 organization_directory=LocalDirectory(),
                 hosted=None,
+                client_lifecycle=_NO_LIFECYCLE,
             )
             assert _sign_in_error(exc) == "unavailable"
 
@@ -732,6 +766,7 @@ class TestOidcCallback:
                 user_store=UserStore(),
                 organization_directory=LocalDirectory(),
                 hosted=None,
+                client_lifecycle=_NO_LIFECYCLE,
             )
             assert _sign_in_error(exc) == "misconfigured"
 
@@ -768,6 +803,7 @@ class TestOidcCallback:
                 user_store=UserStore(),
                 organization_directory=LocalDirectory(),
                 hosted=None,
+                client_lifecycle=_NO_LIFECYCLE,
             )
 
         assert response.status_code == 303
@@ -826,6 +862,7 @@ class TestTheCallbackPlacesTheUserInATenant:
                 user_store=UserStore(),
                 organization_directory=LocalDirectory(),
                 hosted=None,
+                client_lifecycle=_NO_LIFECYCLE,
             )
             user = await UserStore().get_by_email(session, "jit@example.com")
             assert user is not None
@@ -873,6 +910,7 @@ class TestTheCallbackPlacesTheUserInATenant:
                 user_store=UserStore(),
                 organization_directory=LocalDirectory(),
                 hosted=None,
+                client_lifecycle=_NO_LIFECYCLE,
             )
             memberships = await self._memberships(session, user_id)
 
@@ -915,6 +953,7 @@ class TestTheCallbackPlacesTheUserInATenant:
                 user_store=UserStore(),
                 organization_directory=LocalDirectory(),
                 hosted=None,
+                client_lifecycle=_NO_LIFECYCLE,
             )
             memberships = await self._memberships(session, user_id)
 
@@ -965,6 +1004,7 @@ class TestSignUpWithoutADefaultTenant:
                 user_store=UserStore(),
                 organization_directory=LocalDirectory(),
                 hosted=None,
+                client_lifecycle=_NO_LIFECYCLE,
             )
             user = await UserStore().get_by_email(session, email)
             assert user is not None
@@ -1005,6 +1045,7 @@ class TestSignUpWithoutADefaultTenant:
                 user_store=UserStore(),
                 organization_directory=LocalDirectory(),
                 hosted=None,
+                client_lifecycle=_NO_LIFECYCLE,
             )
             identity = (
                 await session.execute(
@@ -1054,6 +1095,7 @@ class TestSignUpWithoutADefaultTenant:
                 user_store=UserStore(),
                 organization_directory=LocalDirectory(),
                 hosted=None,
+                client_lifecycle=_NO_LIFECYCLE,
             )
 
         set_cookie = response.headers.get("set-cookie")
@@ -1346,6 +1388,7 @@ class TestLoginOptionsAndHandoff:
                 user_store=UserStore(),
                 organization_directory=LocalDirectory(),
                 hosted=None,
+                client_lifecycle=_NO_LIFECYCLE,
             )
             # No cookie in the browser: the code goes back to the app.
             assert response.headers.get("set-cookie") is None
@@ -1414,6 +1457,7 @@ class TestWhereAGenericSignInLands:
                 user_store=UserStore(),
                 organization_directory=LocalDirectory(),
                 hosted=None,
+                client_lifecycle=_NO_LIFECYCLE,
             )
         assert response.headers["location"] == "https://ui.example.com/rooms?tab=all"
 
@@ -1468,6 +1512,7 @@ class TestWhereAGenericSignInLands:
                 user_store=UserStore(),
                 organization_directory=LocalDirectory(),
                 hosted=None,
+                client_lifecycle=_NO_LIFECYCLE,
             )
         assert _sign_in_error(response) == code
         assert response.headers.get("set-cookie") is None
