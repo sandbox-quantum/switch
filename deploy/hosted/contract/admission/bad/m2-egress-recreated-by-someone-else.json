@@ -90,7 +90,7 @@
   },
   "operation": "CREATE",
   "policies": [
-    "switch-migration-egress-window"
+    "switch-migration-m2b-window-network"
   ],
   "refused_by": "admission",
   "request": {

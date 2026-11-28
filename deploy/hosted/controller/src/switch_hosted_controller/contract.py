@@ -856,25 +856,33 @@ def _path_of(obj: dict) -> str:
 
 def _job_pod(job: dict) -> dict:
     """The copy pod as the job controller makes it from the Job's template."""
-    template = job["spec"]["template"]
+    template = copy.deepcopy(job["spec"]["template"])
     name = job["metadata"]["name"]
+    uid = "00000000-0000-4000-8000-0000000000c0"
+    # What the API server and the job controller add to the template before the pod is made: the default
+    # termination message path, and the job controller's own labels.
+    for container in template["spec"]["containers"]:
+        container.setdefault("terminationMessagePath", "/dev/termination-log")
+    template["metadata"]["labels"] = {
+        **template["metadata"]["labels"],
+        "batch.kubernetes.io/controller-uid": uid,
+        "batch.kubernetes.io/job-name": name,
+        "controller-uid": uid,
+        "job-name": name,
+    }
     return {
         "apiVersion": "v1",
         "kind": "Pod",
         "metadata": {
             "name": f"{name}-contract",
             "namespace": job["metadata"]["namespace"],
-            "labels": {
-                **template["metadata"]["labels"],
-                "batch.kubernetes.io/job-name": name,
-                "job-name": name,
-            },
+            "labels": template["metadata"]["labels"],
             "ownerReferences": [
                 {
                     "apiVersion": "batch/v1",
                     "kind": "Job",
                     "name": name,
-                    "uid": "00000000-0000-4000-8000-0000000000c0",
+                    "uid": uid,
                     "controller": True,
                     "blockOwnerDeletion": True,
                 }
@@ -1223,17 +1231,14 @@ M_CONFIGMAP = _M + "post-configmap-migration-manifest.json"
 M_JOB = _M + "post-job-migration-copy.json"
 M_POD = G + "job-controller-the-migration-copy-pod-post-pod-migration-copy-contract.json"
 M_POD_DEL = _M + "delete-pod-migration-copy-contract.json"
-M2, M3, M4 = (
-    "switch-migration-egress-window",
-    "switch-migration-snapshot-import",
-    "switch-migration-source-claim",
-)
-M5, M6, M7, M8 = (
-    "switch-migration-copy-job",
-    "switch-migration-copy-pod",
-    "switch-migration-no-scale-up",
-    "switch-migration-box-namespaces-only",
-)
+M1 = "switch-migration-m1-namespace-window"
+M1B = "switch-migration-m1b-window-is-the-runners"
+M2 = "switch-migration-m2-runner-objects"
+M2B = "switch-migration-m2b-window-network"
+M3 = "switch-migration-m3-snapshot-import"
+M6 = "switch-migration-m6-copy-pod"
+M7 = "switch-migration-m7-no-scale-in-window"
+M8 = "switch-migration-m8-runner-stays-in-box-namespaces"
 GVISOR, CORDON_ONLY = "switch-gvisor-class-scope", "switch-operator-cordon-only"
 EVICT_ONLY, PLACEHOLDER = "switch-operator-evict-boxes-only", "switch-operator-placeholder-shape"
 
@@ -1576,34 +1581,34 @@ BAD: list[Bad] = [
     Bad("placeholder-with-a-token", ROOM, _room_set("automountServiceAccountToken", True), (PLACEHOLDER,), "a placeholder has no token, no volumes and no host access"),
     Bad("placeholder-another-zone", ROOM, lambda s: _body(s)["spec"]["nodeSelector"].__setitem__("topology.kubernetes.io/zone", "xx-example-9z"), (PLACEHOLDER,), "a placeholder asks only for an agents machine in one zone"),
     # The migration copy runner (its spec's P-M1 to P-M8). P-M1 amends P1.
-    Bad("m1-enforce-privileged", M_BASELINE, _labels_patch({"pod-security.kubernetes.io/enforce": "privileged"}), (P1,), "the runner may set enforce to baseline or back to restricted, nothing else"),
-    Bad("m1-warn-changed", M_BASELINE, _labels_patch({"pod-security.kubernetes.io/warn": "baseline"}), (P1,), "only the enforce label may change"),
-    Bad("m1-another-label", M_BASELINE, _labels_patch({"example.com/extra": "x"}), (P1,), "no labels beyond the template's"),
-    Bad("m1-baseline-by-someone-else", M_BASELINE, _as_admin, (P1,), "only the migration runner may set enforce to baseline"),
-    Bad("m1-window-closed-by-someone-else", M_RESTRICTED, _as_admin, (P1,), "while enforce is baseline, only the migration runner may change it"),
+    Bad("m1-enforce-privileged", M_BASELINE, _labels_patch({"pod-security.kubernetes.io/enforce": "privileged"}), (M1,), "the runner may set enforce to baseline or back to restricted, nothing else"),
+    Bad("m1-warn-changed", M_BASELINE, _labels_patch({"pod-security.kubernetes.io/warn": "baseline"}), (M1,), "only the enforce label may change"),
+    Bad("m1-another-label", M_BASELINE, _labels_patch({"example.com/extra": "x"}), (M1,), "no labels beyond the template's"),
+    Bad("m1-baseline-by-someone-else", M_BASELINE, _as_admin, (M1B,), "only the migration runner may set enforce to baseline"),
+    Bad("m1-window-closed-by-someone-else", M_RESTRICTED, _as_admin, (M1B,), "while enforce is baseline, only the migration runner may change it"),
     Bad("m2-egress-deleted-outside-the-window", M_EGRESS_DEL, _window("restricted"), (M2,), "agent-egress may be set aside only inside the copy window"),
-    Bad("m2-egress-recreated-by-someone-else", M_EGRESS_POST, _as_admin, (M2,), "inside the copy window, only the migration runner may put agent-egress back"),
+    Bad("m2-egress-recreated-by-someone-else", M_EGRESS_POST, _as_admin, (M2B,), "inside the copy window, only the migration runner may put agent-egress back"),
     Bad("m2-egress-recreated-looser", M_EGRESS_POST, _set(("spec", "egress"), [{}]), (M2,), "agent-egress must be exactly the template's"),
     Bad("m3-content-deletes-the-snapshot", M_CONTENT, _set(("spec", "deletionPolicy"), "Delete"), (M3,), "a migration snapshot import is Retain"),
     Bad("m3-content-names-a-volume", M_CONTENT, _set(("spec", "source"), {"volumeHandle": "vol-0ffffffffffffffff"}), (M3,), "a migration snapshot import names a snapshot handle only"),
     Bad("m3-content-another-machine-label", M_CONTENT, _set(("metadata", "labels", "switch.dev/machine-id"), "00000007-0000-4000-8000-000000000007"), (M3,), "the content's machine label is its name's"),
     Bad("m3-content-points-outside-a-box", M_CONTENT, _set(("spec", "volumeSnapshotRef"), {"name": "migration-copy", "namespace": "kube-system"}), (M3,), "a migration snapshot import points into a box namespace"),
-    Bad("m3-snapshot-another-machines-content", M_SNAPSHOT, _another_machines_content, (M3,), "a migration snapshot names its own machine's import"),
-    Bad("m4-claim-names-a-volume", M_CLAIM, _set(("spec", "volumeName"), "pv-contract-box"), (M4,), "the source claim binds only through the CSI provisioner"),
-    Bad("m4-claim-clones-the-box-disk", M_CLAIM, _set(("spec", "dataSource"), {"kind": "PersistentVolumeClaim", "name": "data-agents"}), (M4,), "the source claim is restored from migration-copy only"),
-    Bad("m4-delete-the-box-disk", M_CLAIM_DEL, _delete_other_claim, (M4,), "the migration runner deletes migration-source only"),
-    Bad("m5-job-outside-the-window", M_JOB, _window("restricted"), (M5,), "the copy Job runs only inside the copy window"),
-    Bad("m5-job-retries", M_JOB, _set(("spec", "backoffLimit"), 3), (M5,), "the copy Job never retries"),
+    Bad("m3-snapshot-another-machines-content", M_SNAPSHOT, _another_machines_content, (M2,), "a migration snapshot names its own machine's import"),
+    Bad("m4-claim-names-a-volume", M_CLAIM, _set(("spec", "volumeName"), "pv-contract-box"), (M2,), "the source claim binds only through the CSI provisioner"),
+    Bad("m4-claim-clones-the-box-disk", M_CLAIM, _set(("spec", "dataSource"), {"kind": "PersistentVolumeClaim", "name": "data-agents"}), (M2,), "the source claim is restored from migration-copy only"),
+    Bad("m4-delete-the-box-disk", M_CLAIM_DEL, _delete_other_claim, (M2,), "the migration runner deletes migration-source only"),
+    Bad("m5-job-outside-the-window", M_JOB, _window("restricted"), (M2,), "the copy Job runs only inside the copy window"),
+    Bad("m5-job-retries", M_JOB, _set(("spec", "backoffLimit"), 3), (M2,), "the copy Job never retries"),
     Bad("m6-reader-can-chown", M_POD, lambda s: _pod_container(s, "read")["securityContext"]["capabilities"].__setitem__("add", ["DAC_OVERRIDE", "CHOWN"]), (M6,), "the reader adds DAC_OVERRIDE only"),
     Bad("m6-writer-as-root", M_POD, lambda s: _pod_container(s, "write")["securityContext"].update({"runAsUser": 0, "runAsNonRoot": False}), (M6,), "the writer runs as 2000 with no capabilities"),
     Bad("m6-a-host-path", M_POD, _added_volume, (M6,), "the copy pod's volumes are exactly source, target, manifest and stream"),
     Bad("m6-with-a-token", M_POD, lambda s: _body(s)["spec"].__setitem__("automountServiceAccountToken", True), (M6,), "the copy pod mounts no token"),
     Bad("m6-another-image", M_POD, lambda s: _pod_container(s, "write").__setitem__("image", IMAGE["box_previous_3"]), (M6,), "the copier image is one of the allowed digests"),
     Bad("m6-outside-the-window", M_POD, _window("restricted"), (M6,), "the copy pod runs only inside the copy window"),
-    Bad("m6-delete-another-pod", M_POD_DEL, lambda s: s["request"].__setitem__("path", s["request"]["path"].replace("migration-copy-contract", "box-0")), (M6,), "the migration runner deletes copy pods only"),
+    Bad("m6-delete-another-pod", M_POD_DEL, lambda s: s["request"].__setitem__("path", s["request"]["path"].replace("migration-copy-contract", "box-0")), (M2,), "the migration runner deletes copy pods only"),
     Bad("m7-box-started-inside-the-window", SCALE, _window("baseline"), (M7,), "no box starts while its namespace is in the copy window"),
-    Bad("m8-runner-patches-kube-system", M_BASELINE, _elsewhere("kube-system"), (M8,), "the migration runner writes in box namespaces only"),
-    Bad("m8-runner-configmap-in-default", M_CONFIGMAP, _elsewhere("default"), (M8,), "the migration runner writes in box namespaces only"),
+    Bad("m8-runner-patches-kube-system", M_BASELINE, _elsewhere("kube-system"), (M8, M1), "the migration runner writes in box namespaces only"),
+    Bad("m8-runner-configmap-in-default", M_CONFIGMAP, _elsewhere("default"), (M8, M2), "the migration runner writes in box namespaces only"),
 ]  # fmt: skip
 
 

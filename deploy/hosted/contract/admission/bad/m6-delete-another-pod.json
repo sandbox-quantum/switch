@@ -12,7 +12,7 @@
   "object": null,
   "operation": "DELETE",
   "policies": [
-    "switch-migration-copy-pod"
+    "switch-migration-m2-runner-objects"
   ],
   "refused_by": "admission",
   "request": {
@@ -894,7 +894,9 @@
         "metadata": {
           "labels": {
             "app.kubernetes.io/name": "switch-migration-copy",
+            "batch.kubernetes.io/controller-uid": "00000000-0000-4000-8000-0000000000c0",
             "batch.kubernetes.io/job-name": "migration-copy",
+            "controller-uid": "00000000-0000-4000-8000-0000000000c0",
             "job-name": "migration-copy"
           },
           "name": "migration-copy-contract",
@@ -955,6 +957,7 @@
                 "runAsNonRoot": false,
                 "runAsUser": 0
               },
+              "terminationMessagePath": "/dev/termination-log",
               "terminationMessagePolicy": "File",
               "volumeMounts": [
                 {
@@ -1024,6 +1027,7 @@
                 "runAsNonRoot": true,
                 "runAsUser": 2000
               },
+              "terminationMessagePath": "/dev/termination-log",
               "terminationMessagePolicy": "File",
               "volumeMounts": [
                 {

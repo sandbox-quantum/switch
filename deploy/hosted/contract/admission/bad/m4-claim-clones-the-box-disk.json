@@ -38,7 +38,7 @@
   },
   "operation": "CREATE",
   "policies": [
-    "switch-migration-source-claim"
+    "switch-migration-m2-runner-objects"
   ],
   "refused_by": "admission",
   "request": {

@@ -12,7 +12,8 @@
   "object": null,
   "operation": "UPDATE",
   "policies": [
-    "switch-migration-box-namespaces-only"
+    "switch-migration-m8-runner-stays-in-box-namespaces",
+    "switch-migration-m1-namespace-window"
   ],
   "refused_by": "admission",
   "request": {

@@ -9,7 +9,7 @@
   "object": null,
   "operation": "UPDATE",
   "policies": [
-    "switch-migration-no-scale-up"
+    "switch-migration-m7-no-scale-in-window"
   ],
   "refused_by": "admission",
   "request": {

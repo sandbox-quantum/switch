@@ -33,7 +33,7 @@
   },
   "operation": "CREATE",
   "policies": [
-    "switch-migration-snapshot-import"
+    "switch-migration-m3-snapshot-import"
   ],
   "refused_by": "admission",
   "request": {

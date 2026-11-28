@@ -12,7 +12,7 @@
   "object": null,
   "operation": "UPDATE",
   "policies": [
-    "switch-v0-p1-namespaces"
+    "switch-migration-m1b-window-is-the-runners"
   ],
   "refused_by": "admission",
   "request": {

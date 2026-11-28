@@ -54,115 +54,115 @@
     },
     {
       "path": "admission/bad/m1-another-label.json",
-      "sha256": "555f693101a6b4158d726427b7a400a43172c22279b12c21de45cbf46724ece2"
+      "sha256": "b2e1f12454938b45bd96069d5755e4008f0c9bbc5ad7d0b616458c1132196397"
     },
     {
       "path": "admission/bad/m1-baseline-by-someone-else.json",
-      "sha256": "1b91fa183bdc4c1334a55b3efd522ec32bfceccf45526d3feb8d3d18aeb224ef"
+      "sha256": "489ef8fd550b54b91cd10aa405381e485ef18b4bdc04762122c18cbe5f4be4ad"
     },
     {
       "path": "admission/bad/m1-enforce-privileged.json",
-      "sha256": "9be4595c1cf063ce5f46c6c77a250b9e853da685d1dd1e2a4e425be330e09393"
+      "sha256": "c9cf04e0011b9ed217b79d66d47a612478b493a4e581579b62540342bc06df96"
     },
     {
       "path": "admission/bad/m1-warn-changed.json",
-      "sha256": "3154703a506ae0d9039fe59e4ce321dda1f1dfaee1da7b669817fecad99ebec5"
+      "sha256": "093f41928109959b2260596a68cd453e01c7fde285daa00a5e8fc6ebed3cbd15"
     },
     {
       "path": "admission/bad/m1-window-closed-by-someone-else.json",
-      "sha256": "03f0991444f679a9274716d468e7c94940aeb2dbdfd3858f9c05e87576725701"
+      "sha256": "11590b913400d1a37b80be2381ef0d813433d312a1b4fdd06cce5bdaad6dcf73"
     },
     {
       "path": "admission/bad/m2-egress-deleted-outside-the-window.json",
-      "sha256": "69d4f8bcd049764a2f1c0af59d26ad36aa13e1021573fb47fbe5b3d25c4dbbef"
+      "sha256": "932f7674f8491827883585b417fab8dc844df4d47e83aac9669f26be5f12de63"
     },
     {
       "path": "admission/bad/m2-egress-recreated-by-someone-else.json",
-      "sha256": "31016e15fd5e6819087be80b6610dc18ee75f3c9010e94f06911e12a6177432d"
+      "sha256": "5fe0166843446bec2cd506c43128891524b7cbd509a12fde527aba9d904e8537"
     },
     {
       "path": "admission/bad/m2-egress-recreated-looser.json",
-      "sha256": "7c972cf66ae37fed4e8088267a0f1a62608b000189d0e4e4cd0f4cdbf97cdf12"
+      "sha256": "4bc7b9bb194255b152897393a0e972dffeeb01a2bb6a29079fad7b64d5fcbdd9"
     },
     {
       "path": "admission/bad/m3-content-another-machine-label.json",
-      "sha256": "c1450f31aca276e128496d138cbc0e2d7b7cfd65bc95939f9fa59315923fe9f6"
+      "sha256": "c4241b283a81fa9baf29374b7e26a1cb9c9070a7b66fdc519118bcdb466f599f"
     },
     {
       "path": "admission/bad/m3-content-deletes-the-snapshot.json",
-      "sha256": "88d1ea60dcecb0f3ec12231291465b4ea7b9b6901194c9704d017fcd7942b7f8"
+      "sha256": "a4cd9c7115c99b76aad8151aaf85b7317d4d97a82a31fe63f092be0a43125af2"
     },
     {
       "path": "admission/bad/m3-content-names-a-volume.json",
-      "sha256": "3749890cde2207a1a5b1c2b9242ed24624066707ef157e41821402b69fc98003"
+      "sha256": "db75589b0ec3aefacf2dd245fa97654988e6787dbf9678019801bd7528499db7"
     },
     {
       "path": "admission/bad/m3-content-points-outside-a-box.json",
-      "sha256": "e30089d00695ef2753a99959bf3ef2d977159395e4002bd5be1d7136577bc30b"
+      "sha256": "242ddfedef0fa856989254da7bf7e404930e36860a02b61b1ff7bc80e6904786"
     },
     {
       "path": "admission/bad/m3-snapshot-another-machines-content.json",
-      "sha256": "8ca98cb7f7d4242ed3b33d9f52d46e30fdfcb158b7a071a857c9e25d6bb5ade7"
+      "sha256": "277e3de727df3c86810b990ab2fb5377c2dd691991a05917b2ff5b3294a5e988"
     },
     {
       "path": "admission/bad/m4-claim-clones-the-box-disk.json",
-      "sha256": "3bba6820f634f908e61ad4c5774525aef1d50572b88cd05ac483a676bb29f19d"
+      "sha256": "232a2e7c1326f6e447676172982d9405e223ecba7acb9cec9db7acd281919228"
     },
     {
       "path": "admission/bad/m4-claim-names-a-volume.json",
-      "sha256": "581cf3740fd6f0cae9943aa406ef4be6ea0e7520ebc211559b4cec9a3b225bc8"
+      "sha256": "71b81b1ff2f623aa6872ab3998924f9863168badfe9c937ba58d200148bb87c9"
     },
     {
       "path": "admission/bad/m4-delete-the-box-disk.json",
-      "sha256": "e3fe9a4af21093165709e4f681fb8d12dd44b49f0ff929b94afa75537457e0bf"
+      "sha256": "891b5829986562575d791068e926862323a8c994ae8d94d14275c5b75ac18420"
     },
     {
       "path": "admission/bad/m5-job-outside-the-window.json",
-      "sha256": "e02517ee63f10a0177bd4280c163bf4f791f99f1c3d3edf9cb4e84559a93869c"
+      "sha256": "09252e83b02ed64a89f3fe6a53a834d344baa9d48213c03989b0e89038186b11"
     },
     {
       "path": "admission/bad/m5-job-retries.json",
-      "sha256": "ffce00cfa9e0aa4843d179b83467ee46c2807f5e7ed46d59a142ebb4179a1e7f"
+      "sha256": "216483c2118b5b801aa13cac055691aa4efac3eeb8898919f744f2560795f8b5"
     },
     {
       "path": "admission/bad/m6-a-host-path.json",
-      "sha256": "15c88a939db835965eafb36574885657480f9b7da0daea7ffd8e4b8277d514e1"
+      "sha256": "0f4687d18e61dac3771e3e6aec113d126de4b49b93417a42b73c96d4dd8d4551"
     },
     {
       "path": "admission/bad/m6-another-image.json",
-      "sha256": "b885580819f5f23b88a75ec510da4f2cc7d5f42d5ca2a4214ca3f4464e1209d3"
+      "sha256": "1d1438dfd3156a0dab4d4e5f05230fc69e153286d17806a90351a021991da513"
     },
     {
       "path": "admission/bad/m6-delete-another-pod.json",
-      "sha256": "bb343ac3321b1d67f377f6a94007eb6eda9bd6c9573f9ff50c023baf8ba011b8"
+      "sha256": "6b03fb614ca42ad14b8019465d3d30b635050f5092dc437f77f74dc76f8540bd"
     },
     {
       "path": "admission/bad/m6-outside-the-window.json",
-      "sha256": "6739211986a5899a23218d7a057d5f692738399417d096048055cb8d662ab3ba"
+      "sha256": "44131914ce588c7fd3c1cc58c3c14565a287805171d6df245b1ef97311ae492d"
     },
     {
       "path": "admission/bad/m6-reader-can-chown.json",
-      "sha256": "68ec72fb7b617835f1c74c310c5248ad43b67dff376b8e8435e136cfee707062"
+      "sha256": "4674d47e62110812853c5e8b87155248c428d5486714846c85b1832ea184e1a5"
     },
     {
       "path": "admission/bad/m6-with-a-token.json",
-      "sha256": "4275f9c5a5e30aa64c3c3f9661836185e10d8db4d1e172ed0872c01492916093"
+      "sha256": "9ccabd134b612c049bcd757012911e94bd27798d8bd343535c00b3e7638a6f27"
     },
     {
       "path": "admission/bad/m6-writer-as-root.json",
-      "sha256": "9ed5595386db087038f826d62a424b0cc97e4846b9683449445226cb30855c83"
+      "sha256": "b75483d7aeb54d876495b7e8ba87b4388e568623b5ed3434c7906089845b9fda"
     },
     {
       "path": "admission/bad/m7-box-started-inside-the-window.json",
-      "sha256": "c1d7afa02134888d284bed57053ba77e3d5f3b806364bb8587238ab506b2b348"
+      "sha256": "681dd4bde6e3b3a40c9a68d49538b20716356bd19cc1adb7abe618149d198581"
     },
     {
       "path": "admission/bad/m8-runner-configmap-in-default.json",
-      "sha256": "8ed172d48845c3460695449a1cdb45bd0b59cda5f227a2c3ab6d433bb437997a"
+      "sha256": "c178cdaf9d16ad5a6328d858d105a2e577f61c66fa72f83e92a63ee6c38ebee6"
     },
     {
       "path": "admission/bad/m8-runner-patches-kube-system.json",
-      "sha256": "9abedf09912adbf4de9ee238d1bda6c6d14464d4c536ab7cbc0b0d6b0ce6d223"
+      "sha256": "ffe7fcbf467a14fea73a8436ed24a695dbe107ab59bf0314d7d33a0cc4461b31"
     },
     {
       "path": "admission/bad/p1-a-finalizer.json",
@@ -538,7 +538,7 @@
     },
     {
       "path": "admission/good/job-controller-the-migration-copy-pod-post-pod-migration-copy-contract.json",
-      "sha256": "dd3227ddbd4832655f2f4e7abf19b023ac9a23d1881d1c6d2aced07bf750717a"
+      "sha256": "f798640c82001ac7eb17c20203b188a403e6807ff81e7aa8dfc8d33dd76498a3"
     },
     {
       "path": "admission/good/migration-runner-the-copy-delete-configmap-migration-manifest.json",
@@ -546,7 +546,7 @@
     },
     {
       "path": "admission/good/migration-runner-the-copy-delete-job-migration-copy.json",
-      "sha256": "c66c1cbbddf34b711026583369a366628116c59a9cdbbfa62a85469ccec80e46"
+      "sha256": "156dfd3148a08cce04441ec3e9c02ca5c60a8bc8e36706220435b779483029ea"
     },
     {
       "path": "admission/good/migration-runner-the-copy-delete-networkpolicy-agent-egress.json",
@@ -558,7 +558,7 @@
     },
     {
       "path": "admission/good/migration-runner-the-copy-delete-pod-migration-copy-contract.json",
-      "sha256": "7a87b95ac36bd2e7744162ee5c12f86fe0a5e59c1f9d8a1ce79b49471887fab4"
+      "sha256": "7cac3abe72cab14808a48f1b407874b0eb2f2c3ff03f149ed7ae8aa4e7f57e30"
     },
     {
       "path": "admission/good/migration-runner-the-copy-delete-volumesnapshot-migration-copy.json",

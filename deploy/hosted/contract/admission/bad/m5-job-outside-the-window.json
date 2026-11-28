@@ -208,7 +208,7 @@
   },
   "operation": "CREATE",
   "policies": [
-    "switch-migration-copy-job"
+    "switch-migration-m2-runner-objects"
   ],
   "refused_by": "admission",
   "request": {
