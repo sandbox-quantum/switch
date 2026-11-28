@@ -586,9 +586,12 @@ def network_probes(egress: dict, squid: dict | None) -> dict:
             raise Refused(
                 "bad_probes", f"Each Core range must be IPv4 and /{PROBE_PREFIX_MIN} or narrower."
             )
-        if str(network) not in cidrs:
-            cidrs.append(str(network))
-            addresses += network.num_addresses
+        if str(network) in cidrs:
+            continue
+        if any(network.overlaps(ipaddress.ip_network(c)) for c in cidrs):
+            raise Refused("bad_probes", "The box's Core ranges overlap.")
+        cidrs.append(str(network))
+        addresses += network.num_addresses
     if addresses > PROBE_ADDRESSES_MAX:
         raise Refused(
             "bad_probes", f"The Core ranges hold more than {PROBE_ADDRESSES_MAX} addresses."

@@ -469,6 +469,7 @@ def test_probes_take_every_core_range_normalised_and_the_proxy_address():
         (_egress_with("192.0.2.0/27"), SQUID),  # wider than /28
         (_egress_with("192.0.2.0/28", "198.51.100.0/28"), SQUID),  # 32 addresses
         (_egress_with("2001:db8::/124"), SQUID),  # not IPv4
+        (_egress_with("192.0.2.0/28", "192.0.2.8/29"), SQUID),  # overlapping
         (_egress_with("not-a-range"), SQUID),
         (
             {
