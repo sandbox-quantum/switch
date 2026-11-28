@@ -744,17 +744,30 @@ spec:
         - -I
         - -c
         - |
-          import socket, sys
-          for host, port in (("kubernetes.default.svc", 443), ("10.43.0.1", 443), ("1.1.1.1", 53)):
-              try:
-                  socket.create_connection((host, port), timeout=3).close()
-                  print("reached", host); sys.exit(1)
-              except OSError:
-                  pass
-          print("no network")
+          import socket, sys, time
+          TARGETS = (("kubernetes.default.svc", 443), ("10.43.0.1", 443), ("1.1.1.1", 53))
+          def reached():
+              found = []
+              for host, port in TARGETS:
+                  try:
+                      socket.create_connection((host, port), timeout=3).close()
+                      found.append(host)
+                  except OSError:
+                      pass
+              return found
+          # At start: recorded, not failed on. A network policy engine applies a
+          # new pod's rules a moment after it starts (EKS's agent too, unless in
+          # strict mode), so this shows that window instead of hiding it.
+          first = reached()
+          print("at start:", ("reached " + ", ".join(first)) if first else "no network")
+          time.sleep(15)
+          later = reached()
+          print("after 15s:", ("reached " + ", ".join(later)) if later else "no network")
+          sys.exit(1 if later else 0)
 YAML
   # Wait for the probe to finish either way, then say which it was: a reach
-  # (exit 1, "reached …" in its log), or a probe that never ran (pull, admission).
+  # after its policy applied (exit 1), or a probe that never ran (pull,
+  # admission). A reach in its first moments is shown, not failed on.
   probe_phase=""
   for _ in $(seq 1 90); do
     probe_phase=$(kctl -n "$namespace" get pod e2e-netprobe -o jsonpath='{.status.phase}' 2>/dev/null || true)
@@ -763,8 +776,11 @@ YAML
   done
   probe_log=$(kctl -n "$namespace" logs e2e-netprobe 2>&1 || true)
   say "network probe: phase ${probe_phase:-none}; log: ${probe_log:-none}"
+  case "$probe_log" in
+    *"at start: reached"*) say "NOTE: the probe reached the network in its first moments, before the policy applied (the start-up window)" ;;
+  esac
   case "$probe_phase" in
-    Succeeded) pass "the copy job's label has no network" ;;
+    Succeeded) pass "the copy job's label has no network once its policy applies" ;;
     Failed) fail "a pod with the copy job's label reached the network: $probe_log" ;;
     *) kctl -n "$namespace" describe pod e2e-netprobe >>"$log" 2>&1 || true
        fail "the network probe never finished (phase ${probe_phase:-none}): see the pod's events in $log" ;;
