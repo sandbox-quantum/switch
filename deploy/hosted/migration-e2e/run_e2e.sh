@@ -96,7 +96,7 @@ say() { printf '%s %s\n' "$(date -u +%H:%M:%S)" "$*" | tee -a "$log" >&2; }
 fail() { say "FAIL: $*"; exit 1; }
 pass() { say "PASS: $*"; }
 need() { command -v "$1" >/dev/null 2>&1 || fail "needs $1 on PATH"; }
-now() { date +%s.%N; }
+now() { python3 -I -c 'import time; print(time.time())'; }  # macOS date has no %N
 record_time() { # name start end
   python3 -I -c 'import json,sys; p,k,a,b=sys.argv[1:]; d=json.load(open(p)); d[k]=round(float(b)-float(a),2); json.dump(d,open(p,"w"))' "$timings" "$1" "$2" "$3"
 }
@@ -305,7 +305,7 @@ namespace=$(jget namespace < "$work/manifest.json")
 trap_args=()
 [ -n "$trap_name" ] && trap_args=(--trap "$trap_name")
 [ -n "$cap_trap" ] && trap_args+=(--cap-trap "$cap_trap")
-seed_args=(--spec /e2e/disk-spec.json --bulk-bytes "$used_bytes" --tiny-files "$tiny_files" "${trap_args[@]}")
+seed_args=(--spec /e2e/disk-spec.json --bulk-bytes "$used_bytes" --tiny-files "$tiny_files" ${trap_args[@]+"${trap_args[@]}"})
 
 if [ "$core_only" = 0 ]; then
   say "fake v1 disk: a ${disk_gb} GB sparse image, ext4, loop-mounted in $node"
@@ -352,7 +352,7 @@ else
   mkdir -p "$work/v1" "$work/box"
   cp "$work/disk-spec.json" "$work/disk-spec.local.json"
   python3 -I "$here/seed_fake_v1_disk.py" "$work/v1" --spec "$work/disk-spec.local.json" \
-    --bulk-bytes "$used_bytes" --tiny-files "$tiny_files" "${trap_args[@]}" > "$work/expect.json" 2>>"$log" \
+    --bulk-bytes "$used_bytes" --tiny-files "$tiny_files" ${trap_args[@]+"${trap_args[@]}"} > "$work/expect.json" 2>>"$log" \
     || fail "seeding failed: $(tail -1 "$log")"
 fi
 pass "fake v1 disk seeded ($(jget expect < "$work/expect.json") expected)"

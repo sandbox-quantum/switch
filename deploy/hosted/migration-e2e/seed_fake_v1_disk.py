@@ -177,9 +177,9 @@ def _controller_db(
     path.chmod(0o600)
 
 
-def _own(path: Path, uid: int, as_root: bool) -> None:
+def _own(path: Path, uid: int, as_root: bool, gid: int | None = None) -> None:
     if as_root:
-        os.lchown(path, uid, uid)
+        os.lchown(path, uid, uid if gid is None else gid)
 
 
 def seed(
@@ -294,23 +294,27 @@ def seed(
                 str((home / "watcher" / "login.json").relative_to(root)),
             ]
             not_copied.append(str((home / "home" / "sessions" / "s1.jsonl").relative_to(root)))
-            # As a v1 machine has them: each slot private to its agent user.
-            for path in [home, *home.rglob("*")]:
+            # As the v1 controller makes them (`systemd-runtime.ts`): the slot,
+            # its watcher, home and workspace folders are the controller's, in
+            # the agents' group (seat uid + 1); the slot and watcher 1770, home
+            # and workspace 0770. What's inside home and workspace is the agent
+            # user's; inside watcher, the controller's.
+            agents_gid = controller_uid + 1
+            for path in home.rglob("*"):
                 if path.is_symlink():
                     continue
-                if path.parent.name == "watcher" or path.name == "watcher":
-                    _own(path, controller_uid, as_root)
-                else:
-                    _own(path, agent_uid, as_root)
-            for path in (home, home / "home", home / "watcher"):
-                path.chmod(0o700)
+                inside_watcher = path.relative_to(home).parts[0] == "watcher"
+                _own(path, controller_uid if inside_watcher else agent_uid, as_root, agents_gid)
+            for path, mode in ((home, 0o1770), (home / "watcher", 0o1770), (home / "home", 0o770), (home / "workspace", 0o770)):
+                _own(path, controller_uid, as_root, agents_gid)
+                path.chmod(mode)
             # The slot's agent-id marker, as the controller writes it.
             marker = home / AGENT_ID_MARKER
             # two-slots-one-agent: slot 02's marker names the agent of slot 01.
             two = trap == "two-slots-one-agent" and moves and index == in_manifest[0] and slot == 2
             marker.write_text(agents[0]["id"] if two else agent["id"])
             marker.chmod(0o640)
-            _own(marker, controller_uid, as_root)
+            _own(marker, controller_uid, as_root, controller_uid + 1)
         # An agent no longer on the controller: set aside, never copied.
         released = agents_dir / "released" / str(uuid.uuid4()) / "workspace" / "old.txt"
         _write(released, b"released agent\n")
@@ -389,10 +393,10 @@ def seed(
     copied.files += tiny_files
     copied.bytes += tiny_files
     # What was added to the first moving slot belongs to its agent user too.
-    first_uid = FIRST_CONTROLLER_UID + UID_STRIDE * in_manifest[0] + 101
+    first_controller = FIRST_CONTROLLER_UID + UID_STRIDE * in_manifest[0]
     for path in first_slot.joinpath("workspace").rglob("*"):
         if path != outside:
-            _own(path, first_uid, as_root)
+            _own(path, first_controller + 101, as_root, first_controller + 1)
 
     return {
         "seat_map": SEAT_MAP,
