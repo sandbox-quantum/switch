@@ -47,6 +47,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from switch_core.db.audit import ServerAuditAction, record_server_audit_event
 from switch_core.db.models import CloudMachine, HostedMigration, ServerAuditEvent
 from switch_core.db.stores.hosted_machine_store import lock_machine
+from switch_core.visibility.box_identity import box_keyed_id
 from switch_core.visibility.dependencies import process_keyed_id_key
 from switch_core.visibility.keyed_id import KeyedIdKind
 
@@ -192,6 +193,12 @@ def _named_namespace(entries: list[ServerAuditEvent]) -> str | None:
     return found if isinstance(found, str) and found else None
 
 
+def _named_box(entries: list[ServerAuditEvent]) -> str | None:
+    """The box the newest naming named, by its keyed id, fixed at naming."""
+    marks = [e for e in entries if e.action == TO_REMOVE]
+    return marks[-1].target_id if marks and marks[-1].target_id else None
+
+
 def _row_removable(machine: CloudMachine | None, rolled_back: bool) -> bool:
     """Whether the machine row stands for a box Core no longer runs: a deleted
     box, or the box of a move rolled back, whose row is the person's `vm`
@@ -248,12 +255,14 @@ async def removal_namespace(session: AsyncSession, machine: CloudMachine) -> str
         namespace_for,
     )
 
-    recorded = await _recorded_namespace(session, machine.id)
-    if recorded is not None:
-        return recorded
     key = process_keyed_id_key()
     if key is None:
         return None
+    recorded = await _recorded_namespace(
+        session, machine.id, box_keyed_id(key, machine)
+    )
+    if recorded is not None:
+        return recorded
     return namespace_for(key.keyed_id(KeyedIdKind.USER, machine.owner_id))
 
 
@@ -356,7 +365,7 @@ async def claim_removal(session: AsyncSession, now: datetime) -> ClaimedRemoval 
                 continue
             namespace = found
         token = secrets.token_urlsafe(24)
-        box_keyed = key.keyed_id(KeyedIdKind.BOX, machine.id)
+        box_keyed = _named_box(entries) or box_keyed_id(key, machine)
         await record_server_audit_event(
             session,
             actor_user_id=None,

@@ -592,6 +592,8 @@ class MachineRow:
     heartbeat: Mapping[str, Any] | None
     heartbeat_at: datetime | None
     backend: str = V1_BACKEND
+    # Which of the machine's boxes is current (`visibility/box_identity`).
+    box_generation: int = 0
 
 
 def _fresh(at: Any, now: datetime) -> bool:
@@ -753,8 +755,8 @@ def _rise(previous: int | None, current: int | None) -> int:
 
 
 _MACHINES = text(
-    "SELECT id, state, desired_state, heartbeat, heartbeat_at, backend "
-    "FROM cloud_machines WHERE state <> 'deleted'"
+    "SELECT id, state, desired_state, heartbeat, heartbeat_at, backend, "
+    "box_generation FROM cloud_machines WHERE state <> 'deleted'"
 )
 _POOL = text("SELECT state, count(*) AS boxes FROM hosted_pool_boxes GROUP BY state")
 _OPERATOR = text("SELECT boxes_live, box_ceiling FROM hosted_operator_reports LIMIT 1")
@@ -882,6 +884,7 @@ class HostedSampler:
                 heartbeat=row.heartbeat if isinstance(row.heartbeat, Mapping) else None,
                 heartbeat_at=row.heartbeat_at,
                 backend=str(row.backend),
+                box_generation=int(row.box_generation),
             )
             for row in result
         ]

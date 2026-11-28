@@ -31,6 +31,7 @@ from typing import Annotated, Literal
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi import Path as PathParam
 from pydantic import BaseModel, ConfigDict, Field
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.box_cluster import box_cluster_on
@@ -469,25 +470,43 @@ class ListedAnswer(BaseModel):
     confirmed_gone: list[str]
 
 
+async def _box_generations(
+    factory: async_sessionmaker[AsyncSession], machine_ids: list[str]
+) -> dict[str, int]:
+    """Each machine's current box generation, for those Core has a row for."""
+    if not machine_ids:
+        return {}
+    with no_tenant():
+        async with factory() as session:
+            rows = await session.execute(
+                select(CloudMachine.id, CloudMachine.box_generation).where(
+                    CloudMachine.id.in_(machine_ids)
+                )
+            )
+            return {machine_id: generation for machine_id, generation in rows.all()}
+
+
 async def _alert_unjustified(
     factory: async_sessionmaker[AsyncSession], machine_ids: list[str]
 ) -> None:
     """A12 for each box Core doesn't back, after the caller's commit. An alert
     that fails is logged; the answer stands."""
     from switch_core.visibility.alerts import Condition, Verdict, apply_alert
+    from switch_core.visibility.box_identity import box_keyed_id_at
     from switch_core.visibility.dependencies import process_keyed_id_key
-    from switch_core.visibility.keyed_id import KeyedIdKind
 
     key = process_keyed_id_key()
     if key is None:
         return
+    generations = await _box_generations(factory, machine_ids)
     for machine_id in machine_ids:
         try:
             await apply_alert(
                 factory,
                 Verdict(
                     Condition.BOX_REMOVAL_UNJUSTIFIED,
-                    key.keyed_id(KeyedIdKind.BOX, machine_id),
+                    # A machine Core has no row for is named as a first box.
+                    box_keyed_id_at(key, machine_id, generations.get(machine_id, 0)),
                     True,
                     None,
                 ),

@@ -46,6 +46,7 @@ from switch_core.config import SwitchConfig
 from switch_core.db.audit import ServerAuditAction, record_server_audit_event
 from switch_core.db.models import (
     CloudMachine,
+    HostedMigration,
     HostedPoolBox,
     ServerAuditEvent,
     require_tenant_id,
@@ -72,6 +73,11 @@ from switch_core.providers.hosted import (
 )
 from switch_core.tenant_context import no_tenant
 from switch_core.visibility.alerts import Condition, Verdict, apply_alert
+from switch_core.visibility.box_identity import (
+    box_keyed_id,
+    box_keyed_id_at,
+    pool_box_keyed_id,
+)
 from switch_core.visibility.dependencies import process_keyed_id_key
 from switch_core.visibility.hosted_access import block_reason, block_reason_in
 from switch_core.visibility.keyed_id import KeyedIdKey, KeyedIdKind
@@ -155,20 +161,43 @@ def box_namespace_for(box_keyed_id: str) -> str:
     return f"{BOX_NAMESPACE_PREFIX}{box_keyed_id}"
 
 
+async def migration_box_namespaces(session: AsyncSession) -> frozenset[str]:
+    """The namespaces of every retried move's boxes, past and current: each
+    held for its person's machine alone, never a pool box's."""
+    key = process_keyed_id_key()
+    if key is None:
+        return frozenset()
+    rows = await session.execute(
+        select(HostedMigration.machine_id, HostedMigration.attempt).where(
+            HostedMigration.attempt > 0
+        )
+    )
+    return frozenset(
+        box_namespace_for(box_keyed_id_at(key, machine_id, generation))
+        for machine_id, attempt in rows.all()
+        for generation in range(1, attempt + 1)
+    )
+
+
 def kind_of(request: ServerAuditEvent) -> Kind:
     """A request's kind; one from before kinds is a `provision`."""
     kind = (request.details or {}).get("kind")
     return kind if kind in KINDS else "provision"  # type: ignore[return-value]
 
 
-async def _recorded_namespace(session: AsyncSession, machine_id: str) -> str | None:
-    """The namespace an earlier claim of this machine's provisions fixed, the
-    latest one, if any: a namespace, once handed out, never changes."""
+async def _recorded_namespace(
+    session: AsyncSession, machine_id: str, box_keyed: str
+) -> str | None:
+    """The namespace an earlier claim of this box's provisions fixed, the
+    latest one, if any: a namespace, once handed out, never changes. Only the
+    machine's box `box_keyed`: a retried move's box doesn't inherit the name
+    of the box before it (`box_identity`)."""
     requests = await session.scalars(
         select(ServerAuditEvent.id).where(
             ServerAuditEvent.action == ACTION,
             ServerAuditEvent.details["phase"].astext == "requested",
             ServerAuditEvent.details["machine_id"].astext == machine_id,
+            ServerAuditEvent.target_id == box_keyed,
         )
     )
     ids = list(requests.all())
@@ -227,12 +256,25 @@ async def _namespace_to_issue(
     can't make box-keyed names is handed nothing for this action."""
     details = request.details or {}
     machine_id = str(details.get("machine_id"))
-    recorded = await _recorded_namespace(session, machine_id)
+    recorded = await _recorded_namespace(session, machine_id, str(request.target_id))
     if recorded is not None:
         return recorded
     kind = kind_of(request)
     if kind in ("pool", "bind"):
-        return box_namespace_for(str(request.target_id))
+        namespace = box_namespace_for(str(request.target_id))
+        if namespace in await migration_box_namespaces(session):
+            # Never a box a retried move named: that namespace is the
+            # person's own, held for their box alone.
+            logger.error("A pool action named a retried move's box; nothing issued")
+            return None
+        return namespace
+    machine = await session.get(CloudMachine, machine_id)
+    if machine is not None and machine.box_generation > 0:
+        # A retried move's box: named by its own keyed id, which only an
+        # operator that makes box-keyed names can carry out.
+        if "box_keyed_names" in capabilities:
+            return box_namespace_for(str(request.target_id))
+        return None
     if "box_keyed_names" in capabilities and not await _had_a_box_before(
         session, machine_id, request.id
     ):
@@ -694,7 +736,7 @@ async def request_box_if_needed(
             since = max(
                 (at for at in (revived, missing) if at is not None), default=None
             )
-            box_keyed = key.keyed_id(KeyedIdKind.BOX, machine.id)
+            box_keyed = box_keyed_id(key, machine)
             if await _box_state(session, box_keyed, now, since) != "none":
                 await session.commit()
                 return None
@@ -1013,7 +1055,7 @@ async def refill_pool(
                     actor_user_id=None,
                     action=ServerAuditAction.HOSTED_BOX_PROVISION,
                     target_type="box",
-                    target_id=key.keyed_id(KeyedIdKind.BOX, box_id),
+                    target_id=pool_box_keyed_id(key, box_id),
                     details={
                         "phase": "requested",
                         "by": "core",
@@ -1095,9 +1137,17 @@ async def claim_pool_box(
     if await _requests_in_window(session, now) >= config.hosted_provisions_per_minute:
         return None
     box = await hosted_pool_store.pick_waiting(session, operator.template_revision, now)
-    if box is None or not await hosted_pool_store.mark_claimed(session, box.id, now):
+    if box is None:
         return None
-    box_keyed = key.keyed_id(KeyedIdKind.BOX, box.id)
+    if box.namespace is not None and box.namespace in await migration_box_namespaces(
+        session
+    ):
+        # Never hand a person a pool box under a retried move's name.
+        logger.error("A waiting pool box carries a retried move's name; not claimed")
+        return None
+    if not await hosted_pool_store.mark_claimed(session, box.id, now):
+        return None
+    box_keyed = pool_box_keyed_id(key, box.id)
     user_keyed = key.keyed_id(KeyedIdKind.USER, owner_id)
     await record_server_audit_event(
         session,
@@ -1503,7 +1553,7 @@ async def record_pool_box_gone(
 
 def _keyed_box_id(box_id: str) -> str | None:
     key = process_keyed_id_key()
-    return None if key is None else key.keyed_id(KeyedIdKind.BOX, box_id)
+    return None if key is None else pool_box_keyed_id(key, box_id)
 
 
 def _box_not_made(session: AsyncSession, machine: CloudMachine, now: datetime) -> None:
