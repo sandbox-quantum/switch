@@ -21,6 +21,11 @@ The remover also reports every `box-removals` entry it reads
 is claimed, the machine is never revived (`hosted_machine_store`), and its
 person-keyed name is never issued again (`box_provision`).
 
+A machine can have more than one removal over its life: a move rolled back
+past its flip, retried under a fresh namespace and rolled back again names a
+second box. Each naming after a confirmed removal starts a new round
+(`_round`), and the state, claims and verdicts read the current round only.
+
 Every function takes the caller's session and opens none; the callers own
 the transactions. Ids and namespaces only: never a person's name or email.
 """
@@ -123,7 +128,8 @@ async def _entries_of(
 
 
 async def _entries(session: AsyncSession, machine_id: str) -> list[ServerAuditEvent]:
-    return (await _entries_of(session, [machine_id]))[machine_id]
+    """The machine's current removal round, oldest first."""
+    return _round((await _entries_of(session, [machine_id]))[machine_id])
 
 
 async def _machines(
@@ -137,6 +143,21 @@ async def _machines(
         .execution_options(populate_existing=True)
     )
     return {machine.id: machine for machine in rows.all()}
+
+
+def _round(entries: list[ServerAuditEvent]) -> list[ServerAuditEvent]:
+    """The machine's current removal round: its entries after the last
+    confirmed removal, when the box was named again since; otherwise all of
+    them (a removal confirmed and not named again stays gone)."""
+    last_removed = max(
+        (i for i, e in enumerate(entries) if e.action == REMOVED), default=None
+    )
+    if last_removed is None:
+        return entries
+    later = entries[last_removed + 1 :]
+    if any(e.action == TO_REMOVE for e in later):
+        return later
+    return entries
 
 
 def _named_and_not_cancelled(entries: list[ServerAuditEvent]) -> bool:
@@ -256,14 +277,21 @@ async def claim_removal(session: AsyncSession, now: datetime) -> ClaimedRemoval 
         select(
             _MACHINE.label("machine_id"),
             func.min(ServerAuditEvent.occurred_at).label("at"),
+            func.max(ServerAuditEvent.occurred_at).label("last"),
         )
         .where(ServerAuditEvent.action == TO_REMOVE)
         .group_by(_MACHINE)
         .subquery()
     )
+    # Confirmed gone since its latest naming: a removal of an earlier box
+    # doesn't stand for this one.
     removed = (
         select(ServerAuditEvent.id)
-        .where(ServerAuditEvent.action == REMOVED, _MACHINE == CloudMachine.id)
+        .where(
+            ServerAuditEvent.action == REMOVED,
+            _MACHINE == CloudMachine.id,
+            ServerAuditEvent.occurred_at > named.c.last,
+        )
         .exists()
     )
     rolled_back = (
@@ -296,7 +324,7 @@ async def claim_removal(session: AsyncSession, now: datetime) -> ClaimedRemoval 
     )
     entries_of = await _entries_of(session, candidates)
     for machine_id in candidates:
-        entries = entries_of[machine_id]
+        entries = _round(entries_of[machine_id])
         if not _named_and_not_cancelled(entries) or _leased(entries, now):
             continue
         await _lock(session, f"box-removal:{machine_id}")
@@ -432,7 +460,14 @@ async def unjustified_entries(
     machines = await _machines(session, ids)
     unbacked = []
     for namespace, machine_id in entries:
-        found = entries_of[machine_id]
+        history = entries_of[machine_id]
+        if any(
+            e.action == REMOVED and (e.details or {}).get("namespace") == namespace
+            for e in history
+        ):
+            # Confirmed gone under that namespace, in this round or an earlier one.
+            continue
+        found = _round(history)
         if _state(found) == "gone":
             if any(
                 (c.details or {}).get("namespace") == namespace for c in _claims(found)
@@ -486,7 +521,9 @@ async def stuck_removals(session: AsyncSession, now: datetime) -> list[str]:
     )
     ids = [machine_id for machine_id in named.all() if isinstance(machine_id, str)]
     entries_of = await _entries_of(session, ids)
-    return [mid for mid in ids if _state(entries_of[mid]) in ("pending", "claimed")]
+    return [
+        mid for mid in ids if _state(_round(entries_of[mid])) in ("pending", "claimed")
+    ]
 
 
 async def confirmed_gone_among(
