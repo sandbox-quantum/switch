@@ -98,6 +98,16 @@ type Pending =
   | { kind: "change"; member: OrganizationMemberEntry }
   | { kind: "remove-workspace"; member: OrganizationMemberEntry };
 
+/** The workspaces a person also leaves when they leave a linked organization. */
+function workspacesLeft(member: OrganizationMemberEntry, self: boolean): string {
+  if (member.workspaces.length === 0) return "";
+  const names = member.workspaces.map((w) => w.name).join(", ");
+  if (self) {
+    return ` You also leave its workspaces and lose your API keys there: ${names}.`;
+  }
+  return ` They also leave its workspaces and lose their API keys there: ${names}.`;
+}
+
 /** The workspaces someone is in, each with their role there; an org admin in
  * none is in the organization as a whole. */
 function WorkspacesCell({ row }: { row: OrganizationMemberEntry }) {
@@ -291,7 +301,8 @@ export default function OrganizationUsersSettings({
           destructive: true,
           disabledReason:
             row.remove_blocked_reason ??
-            (row.workspaces.length > 0
+            // Removing someone from a linked organization also removes them from its workspaces.
+            (row.workspaces.length > 0 && !organization.members_from_directory
               ? `Remove ${self ? "yourself" : "them"} from the organization's workspaces first: ${names}.`
               : null),
         });
@@ -506,6 +517,9 @@ export default function OrganizationUsersSettings({
             (pending.member.user_id === selfId
               ? `You'll no longer be part of ${organization.name}.`
               : `${pending.member.name} is no longer part of ${organization.name}.`) +
+            (organization.members_from_directory
+              ? workspacesLeft(pending.member, pending.member.user_id === selfId)
+              : "") +
             (toTrust ? trustNote("remove", pending.member.user_id === selfId) : "")
           }
           confirmLabel={pending.member.user_id === selfId ? "Leave" : "Remove"}

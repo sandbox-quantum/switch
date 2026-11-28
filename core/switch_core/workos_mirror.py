@@ -19,7 +19,9 @@ in WorkOS to a linked organization's members, applied in Switch
   from before the mirror ran. One member or organization failing doesn't
   stop the rest; an organization with a failure is re-checked on every pass.
   A Switch member with no WorkOS identity can't be compared, and is logged
-  and left.
+  and left. Then every member is added to any of the organization's
+  workspaces they are missing from
+  (`organization_mirror.ensure_workspace_memberships`).
 - **A deleted WorkOS organization.** Removes nobody: that is too much to take
   away on one event. It is recorded as a directory conflict, which shows the
   organization's admins a notice and counts
@@ -90,7 +92,11 @@ from switch_core.observability.catalogue import (
 )
 from switch_core.observability.metrics import GaugeReading, metrics
 from switch_core.organization_issues import workos_organization_deleted
-from switch_core.organization_mirror import MirrorDependencies, apply_from_directory
+from switch_core.organization_mirror import (
+    MirrorDependencies,
+    apply_from_directory,
+    ensure_workspace_memberships,
+)
 from switch_core.ownership import Fence, OwnedKind, Ownership
 from switch_core.tenant_context import no_tenant
 from switch_core.workos_directory import EventCursorRejected, WorkOSDirectory
@@ -438,6 +444,21 @@ class WorkOSMirror:
                     organization_id,
                 )
                 complete = False
+        await self._ensure_held(fence)
+        try:
+            await ensure_workspace_memberships(
+                self._session_factory,
+                self._dependencies.user_store,
+                organization_id,
+                user_ids=None,
+                source=FROM_CHECK,
+            )
+        except Exception:
+            logger.exception(
+                "Adding organization %s's members to its workspaces failed",
+                organization_id,
+            )
+            complete = False
         return complete
 
     async def _organization_deleted(

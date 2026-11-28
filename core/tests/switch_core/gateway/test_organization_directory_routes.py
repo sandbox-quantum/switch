@@ -37,6 +37,7 @@ from switch_core.organization_directory import (
     MemberChange,
 )
 from tests.switch_core.gateway.test_organization_routes import (
+    _agent,
     _app,
     _client,
     _key_exists,
@@ -47,6 +48,7 @@ from tests.switch_core.gateway.test_organization_routes import (
     _workspace,
     _workspaces_created,
 )
+from tests.switch_core.test_workspace_creation import _add_is_blocked_by_lock
 from tests.telemetry_records import recording_telemetry
 
 UNREACHABLE = "The organization directory could not be reached."
@@ -111,6 +113,60 @@ class _Directory:
         self, organization: Organization, user_id: str, change: MemberChange
     ) -> None:
         self._answer("remove", organization.id, user_id)
+
+
+class _SignInWhileRemoving(_Directory):
+    """When asked to remove someone, checks whether a sign-in at that moment
+    would be blocked. This runs after their workspaces are left and before
+    their organization row is deleted."""
+
+    def __init__(
+        self, session_factory: async_sessionmaker[AsyncSession], tenant_id: str
+    ) -> None:
+        super().__init__(None)
+        self._session_factory = session_factory
+        self._tenant_id = tenant_id
+        self.sign_in_blocked: bool | None = None
+
+    async def remove(
+        self, organization: Organization, user_id: str, change: MemberChange
+    ) -> None:
+        self.sign_in_blocked = await _add_is_blocked_by_lock(
+            self._session_factory, self._tenant_id, organization.id, user_id
+        )
+        await super().remove(organization, user_id, change)
+
+
+class _JoinWhilePreparing(_Directory):
+    """Adds `user_id` to `tenant_id` while the change is prepared. This runs
+    after the first list of workspaces and before the removal takes its lock."""
+
+    def __init__(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        tenant_id: str,
+        user_id: str,
+    ) -> None:
+        super().__init__(None)
+        self._session_factory = session_factory
+        self._tenant_id = tenant_id
+        self._user_id = user_id
+
+    async def prepare_change(
+        self,
+        organization: Organization,
+        subject: str | None,
+        role: str | None,
+        access_token: str | None,
+    ) -> MemberChange:
+        async with tenant_session(self._session_factory, self._tenant_id) as session:
+            session.add(
+                TenantMember(
+                    tenant_id=self._tenant_id, user_id=self._user_id, role="member"
+                )
+            )
+            await session.commit()
+        return NO_DIRECTORY_CHANGE
 
 
 @pytest.fixture
@@ -409,9 +465,8 @@ class TestChangingRoles:
 
         _unavailable(
             response,
-            "They keep their place in the organization, but what they held in "
-            "workspaces they reached only as an organization admin has already "
-            "been taken away.",
+            "They're still in the organization, but their access to workspaces "
+            "as an organization admin has already ended.",
         )
         assert await _role(session_factory, first, bob) == "org_admin"
         assert not await _key_exists(session_factory, key)
@@ -496,9 +551,11 @@ class TestRemoving:
         _unavailable(response)
         assert await _role(session_factory, tenant_id, bob) == "member"
 
-    async def test_someone_still_in_a_workspace_is_refused_before_asking(
+    async def test_their_workspace_memberships_go_with_them(
         self, session_factory, directory: _Directory
     ) -> None:
+        """Each member of a linked organization is in its workspace because
+        they are in the organization, so leaving one leaves the other."""
         ada, bob = _name("ada"), _name("bob")
         tenant_id = await _workspace(
             session_factory, {ada: ("admin", "org_admin"), bob: ("member", "member")}
@@ -507,7 +564,101 @@ class TestRemoving:
         async with _client(_with(session_factory, directory), ada, tenant_id) as client:
             response = await client.delete(f"/organizations/current/members/{bob}")
 
+        assert response.status_code == 200, response.text
+        organization_id = await _organization_of(session_factory, tenant_id)
+        assert directory.asked == [("remove", organization_id, bob)]
+        assert await _role(session_factory, tenant_id, bob) is None
+        async with tenant_session(session_factory, tenant_id) as session:
+            assert await session.get(TenantMember, (tenant_id, bob)) is None
+
+    async def test_a_failed_removal_says_their_workspaces_were_already_left(
+        self, session_factory, unavailable: _Directory
+    ) -> None:
+        ada, bob = _name("ada"), _name("bob")
+        tenant_id = await _workspace(
+            session_factory, {ada: ("admin", "org_admin"), bob: ("member", "member")}
+        )
+
+        async with _client(
+            _with(session_factory, unavailable), ada, tenant_id
+        ) as client:
+            response = await client.delete(f"/organizations/current/members/{bob}")
+
+        _unavailable(
+            response,
+            "They're still in the organization, but they have already been "
+            "removed from its workspaces.",
+        )
+        assert await _role(session_factory, tenant_id, bob) == "member"
+
+    async def test_a_sign_in_during_the_removal_gives_no_workspace_back(
+        self, session_factory
+    ) -> None:
+        ada, bob = _name("ada"), _name("bob")
+        tenant_id = await _workspace(
+            session_factory, {ada: ("admin", "org_admin"), bob: ("member", "member")}
+        )
+        directory = _SignInWhileRemoving(session_factory, tenant_id)
+
+        async with _client(_with(session_factory, directory), ada, tenant_id) as client:
+            response = await client.delete(f"/organizations/current/members/{bob}")
+
+        assert response.status_code == 200, response.text
+        assert directory.sign_in_blocked is True
+        async with tenant_session(session_factory, tenant_id) as session:
+            assert await session.get(TenantMember, (tenant_id, bob)) is None
+
+    async def test_a_workspace_joined_after_the_first_list_is_left_too(
+        self, session_factory
+    ) -> None:
+        ada, bob = _name("ada"), _name("bob")
+        tenant_id = await _workspace(
+            session_factory, {ada: ("admin", "org_admin"), bob: ("member", "member")}
+        )
+        second = await _second_workspace(session_factory, tenant_id)
+        directory = _JoinWhilePreparing(session_factory, second, bob)
+
+        async with _client(_with(session_factory, directory), ada, tenant_id) as client:
+            response = await client.delete(f"/organizations/current/members/{bob}")
+
+        assert response.status_code == 200, response.text
+        for workspace in (tenant_id, second):
+            async with tenant_session(session_factory, workspace) as session:
+                assert await session.get(TenantMember, (workspace, bob)) is None
+
+    async def test_someone_owning_agents_in_a_workspace_is_refused_before_asking(
+        self, session_factory, directory: _Directory
+    ) -> None:
+        ada, bob = _name("ada"), _name("bob")
+        tenant_id = await _workspace(
+            session_factory, {ada: ("admin", "org_admin"), bob: ("member", "member")}
+        )
+        await _agent(session_factory, tenant_id, bob)
+
+        async with _client(_with(session_factory, directory), ada, tenant_id) as client:
+            response = await client.delete(f"/organizations/current/members/{bob}")
+
         assert response.status_code == 409
+        assert response.json()["detail"] == (
+            "Unable to remove user with active workspace agents"
+        )
+        assert directory.asked == []
+        async with tenant_session(session_factory, tenant_id) as session:
+            assert await session.get(TenantMember, (tenant_id, bob)) is not None
+
+    async def test_the_last_admin_of_a_workspace_is_refused_before_asking(
+        self, session_factory, directory: _Directory
+    ) -> None:
+        ada, bob = _name("ada"), _name("bob")
+        tenant_id = await _workspace(
+            session_factory, {ada: ("member", "org_admin"), bob: ("admin", "member")}
+        )
+
+        async with _client(_with(session_factory, directory), ada, tenant_id) as client:
+            response = await client.delete(f"/organizations/current/members/{bob}")
+
+        assert response.status_code == 409
+        assert "last admin" in response.json()["detail"]
         assert directory.asked == []
 
 

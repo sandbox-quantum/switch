@@ -230,6 +230,8 @@ _ALLOWED_MODULES = {
     # that workspace bound (`tenant_session`). Reached only from the operator's
     # command, run where switch-core runs.
     "switch_core.visibility.hosted_migration",
+    # Making the first workspace asks whether the organization has any, before one is bound.
+    "switch_core.gateway.workspace_creation",
 }
 
 # Every module allowed to open a session straight from the factory. Not short,

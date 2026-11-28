@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import uuid
 from types import SimpleNamespace
+from typing import cast
 from urllib.parse import parse_qs, urlsplit
 
 import httpx
@@ -16,6 +17,7 @@ from starlette.responses import RedirectResponse
 from starlette.testclient import TestClient
 
 import switch_core.gateway.oidc_routes as oidc_routes
+from switch_core.clients.client_lifecycle_service import ClientLifecycleService
 from switch_core.config import SwitchConfig
 from switch_core.db.models import (
     TENANT_ZERO_ID,
@@ -30,11 +32,16 @@ from switch_core.db.stores.user_store import OidcIdentityRaceError, UserStore
 from switch_core.gateway.auth import decode_jwt, hash_password
 from switch_core.gateway.auth_routes import auth_config
 from switch_core.gateway.dependencies import get_config
+from switch_core.observability.metrics import MetricsRegistry, install, uninstall
 from switch_core.organization_directory import (
     DirectoryMembership,
     DirectoryUnavailable,
     LocalDirectory,
 )
+from tests.switch_core.gateway.test_organization_directory_routes import (
+    _FailingLifecycle,
+)
+from tests.switch_core.gateway.test_organization_routes import _FakeClientLifecycle
 
 
 def _tenant_claim(set_cookie: str) -> str | None:
@@ -101,6 +108,32 @@ class _Directory:
         return self.memberships
 
 
+class _Unused:
+    """A dependency the sign-in under test never reaches."""
+
+    def __getattr__(self, name: str) -> object:
+        raise AssertionError(f"{name} was not expected to be used")
+
+
+def _as_lifecycle(fake: object) -> ClientLifecycleService:
+    """Type a test double as the dependency it stands in for."""
+    return cast(ClientLifecycleService, fake)
+
+
+_NO_LIFECYCLE = _as_lifecycle(_Unused())
+
+
+class _Recording:
+    """A provisioning service that records each workspace it is asked for."""
+
+    def __init__(self) -> None:
+        self.asked: list[str] = []
+
+    async def create_tenant(self, name: str, slug: str, organization_id: str) -> Tenant:
+        self.asked.append(organization_id)
+        raise RuntimeError("not expected")
+
+
 class TestSigningInWithADirectory:
     """Under the WorkOS directory the sign-in's subject names the person
     there; their organizations are brought into Switch, and an email match
@@ -152,6 +185,7 @@ class TestSigningInWithADirectory:
                 user_store=UserStore(),
                 organization_directory=directory,  # type: ignore[arg-type]
                 hosted=None,
+                client_lifecycle=_as_lifecycle(_FakeClientLifecycle(session_factory)),
             )
             user = await UserStore().get_by_email(session, "dana@example.com")
 
@@ -161,6 +195,209 @@ class TestSigningInWithADirectory:
         async with session_factory() as session:
             member = await session.get(OrganizationMember, (organization_id, user.id))
         assert member is not None and member.role == "org_admin"
+
+    async def _linked(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        *,
+        workspace: bool = False,
+    ) -> tuple[str, str, str | None]:
+        linked = f"org_workos_{uuid.uuid4().hex[:8]}"
+        organization_id = f"org-{uuid.uuid4().hex[:8]}"
+        tenant_id = str(uuid.uuid4()) if workspace else None
+        async with session_factory() as session:
+            session.add(
+                Organization(
+                    id=organization_id,
+                    slug=organization_id,
+                    name="Acme",
+                    workos_organization_id=linked,
+                )
+            )
+            await session.flush()
+            if tenant_id is not None:
+                session.add(
+                    Tenant(
+                        id=tenant_id,
+                        name="Acme",
+                        slug=tenant_id,
+                        organization_id=organization_id,
+                    )
+                )
+            await session.commit()
+        return linked, organization_id, tenant_id
+
+    async def _sign_in(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        directory: _Directory,
+        lifecycle: object,
+    ) -> tuple[RedirectResponse, User]:
+        async with session_factory() as session:
+            response = await oidc_routes.oidc_callback(
+                request=SimpleNamespace(session={}, client=None),  # type: ignore[arg-type]
+                background=BackgroundTasks(),
+                config=self._config(),
+                session=session,
+                session_factory=session_factory,
+                user_store=UserStore(),
+                organization_directory=directory,  # type: ignore[arg-type]
+                hosted=None,
+                client_lifecycle=_as_lifecycle(lifecycle),
+            )
+            user = await UserStore().get_by_email(session, "dana@example.com")
+        assert user is not None
+        return response, user
+
+    async def test_a_viewer_lands_in_the_default_workspace_it_makes(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """The first member to sign in, whatever their role, has somewhere
+        to go, and is not its admin."""
+        linked, organization_id, _ = await self._linked(session_factory)
+        monkeypatch.setattr(oidc_routes, "_client", lambda: _FakeClient(self._TOKEN))
+
+        response, user = await self._sign_in(
+            session_factory,
+            _Directory([DirectoryMembership(linked, "member")]),
+            _FakeClientLifecycle(session_factory),
+        )
+
+        async with session_factory() as session:
+            [workspace] = await session.scalars(
+                select(Tenant).where(Tenant.organization_id == organization_id)
+            )
+            membership = await session.get(TenantMember, (workspace.id, user.id))
+        assert workspace.name == "Default"
+        assert membership is not None and membership.role == "member"
+        assert _tenant_claim(response.headers["set-cookie"]) == workspace.id
+
+    async def test_a_member_with_no_workspace_row_gets_one(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        linked, organization_id, tenant_id = await self._linked(
+            session_factory, workspace=True
+        )
+        monkeypatch.setattr(oidc_routes, "_client", lambda: _FakeClient(self._TOKEN))
+
+        response, user = await self._sign_in(
+            session_factory,
+            _Directory([DirectoryMembership(linked, "org_admin")]),
+            _FakeClientLifecycle(session_factory),
+        )
+
+        async with session_factory() as session:
+            workspaces = list(
+                await session.scalars(
+                    select(Tenant.id).where(Tenant.organization_id == organization_id)
+                )
+            )
+            assert tenant_id is not None
+            membership = await session.get(TenantMember, (tenant_id, user.id))
+        assert workspaces == [tenant_id]
+        assert membership is not None and membership.role == "member"
+        assert _tenant_claim(response.headers["set-cookie"]) == tenant_id
+
+    async def test_a_failure_making_the_workspace_does_not_stop_the_sign_in(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        linked, organization_id, _ = await self._linked(session_factory)
+        monkeypatch.setattr(oidc_routes, "_client", lambda: _FakeClient(self._TOKEN))
+        registry = MetricsRegistry()
+        install(registry)
+        try:
+            response, user = await self._sign_in(
+                session_factory,
+                _Directory([DirectoryMembership(linked, "member")]),
+                _FailingLifecycle(),
+            )
+            counted = sum(
+                number.value
+                for payload in registry.collect()
+                if payload.name == "switch.workos.link_failed"
+                for number in payload.numbers
+            )
+        finally:
+            uninstall()
+
+        assert response.status_code == 303
+        assert counted == 1
+        [record] = [r for r in caplog.records if "Workspace setup failed" in r.message]
+        assert record.levelname == "ERROR"
+        assert _tenant_claim(response.headers["set-cookie"]) is None
+        async with session_factory() as session:
+            member = await session.get(OrganizationMember, (organization_id, user.id))
+        assert member is not None
+
+    async def test_an_organization_the_directory_no_longer_lists_is_left_alone(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Switch still has them in it; taking that away is the mirror's."""
+        _, organization_id, _ = await self._linked(session_factory)
+        monkeypatch.setattr(oidc_routes, "_client", lambda: _FakeClient(self._TOKEN))
+        response, user = await self._sign_in(
+            session_factory, _Directory([]), _FakeClientLifecycle(session_factory)
+        )
+        async with session_factory() as session:
+            session.add(
+                OrganizationMember(
+                    organization_id=organization_id, user_id=user.id, role="member"
+                )
+            )
+            await session.commit()
+
+        await self._sign_in(
+            session_factory, _Directory([]), _FakeClientLifecycle(session_factory)
+        )
+
+        async with session_factory() as session:
+            workspaces = list(
+                await session.scalars(
+                    select(Tenant).where(Tenant.organization_id == organization_id)
+                )
+            )
+        assert workspaces == []
+
+    async def test_switchs_own_directory_makes_no_workspace(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Under the local directory, sign-in stops before any linked
+        organization is looked at, even one that has no workspace."""
+        _, organization_id, _ = await self._linked(session_factory)
+        lifecycle = _Recording()
+        monkeypatch.setattr(oidc_routes, "_client", lambda: _FakeClient(self._TOKEN))
+
+        async with session_factory() as session:
+            response = await oidc_routes.oidc_callback(
+                request=SimpleNamespace(session={}, client=None),  # type: ignore[arg-type]
+                background=BackgroundTasks(),
+                config=_config(),
+                session=session,
+                session_factory=session_factory,
+                user_store=UserStore(),
+                organization_directory=LocalDirectory(),
+                hosted=None,
+                client_lifecycle=_as_lifecycle(lifecycle),
+            )
+
+        assert response.status_code == 303
+        assert lifecycle.asked == []
+        async with session_factory() as session:
+            made = await session.scalar(
+                select(Tenant.id).where(Tenant.organization_id == organization_id)
+            )
+        assert made is None
 
     async def test_an_unreachable_directory_does_not_stop_the_sign_in(
         self,
@@ -181,6 +418,7 @@ class TestSigningInWithADirectory:
                 user_store=UserStore(),
                 organization_directory=directory,  # type: ignore[arg-type]
                 hosted=None,
+                client_lifecycle=_as_lifecycle(_FakeClientLifecycle(session_factory)),
             )
 
         assert response.status_code == 303
@@ -208,6 +446,7 @@ class TestSigningInWithADirectory:
                 user_store=UserStore(),
                 organization_directory=_Directory([]),  # type: ignore[arg-type]
                 hosted=None,
+                client_lifecycle=_as_lifecycle(_FakeClientLifecycle(session_factory)),
             )
 
         assert response.status_code == 303
@@ -235,6 +474,9 @@ class TestSigningInWithADirectory:
                     user_store=UserStore(),
                     organization_directory=_Directory([]),  # type: ignore[arg-type]
                     hosted=None,
+                    client_lifecycle=_as_lifecycle(
+                        _FakeClientLifecycle(session_factory)
+                    ),
                 )
 
         assert refused.value.status_code == 409
@@ -261,6 +503,9 @@ class TestSigningInWithADirectory:
                     user_store=UserStore(),
                     organization_directory=_Directory([]),  # type: ignore[arg-type]
                     hosted=None,
+                    client_lifecycle=_as_lifecycle(
+                        _FakeClientLifecycle(session_factory)
+                    ),
                 )
             stored = await UserStore().get_by_email(session, "dana@example.com")
 
@@ -294,6 +539,7 @@ class TestOidcCallback:
                 user_store=UserStore(),
                 organization_directory=LocalDirectory(),
                 hosted=None,
+                client_lifecycle=_NO_LIFECYCLE,
             )
 
             assert response.status_code == 303
@@ -346,6 +592,7 @@ class TestOidcCallback:
                     user_store=UserStore(),
                     organization_directory=LocalDirectory(),
                     hosted=None,
+                    client_lifecycle=_NO_LIFECYCLE,
                 )
             assert exc.value.status_code == 401
 
@@ -380,6 +627,7 @@ class TestOidcCallback:
                 user_store=UserStore(),
                 organization_directory=LocalDirectory(),
                 hosted=None,
+                client_lifecycle=_NO_LIFECYCLE,
             )
 
             assert response.status_code == 303
@@ -410,6 +658,7 @@ class TestOidcCallback:
                     user_store=UserStore(),
                     organization_directory=LocalDirectory(),
                     hosted=None,
+                    client_lifecycle=_NO_LIFECYCLE,
                 )
             assert exc.value.status_code == 401
 
@@ -452,6 +701,7 @@ class TestOidcCallback:
                     user_store=UserStore(),
                     organization_directory=LocalDirectory(),
                     hosted=None,
+                    client_lifecycle=_NO_LIFECYCLE,
                 )
             assert exc.value.status_code == 409
 
@@ -495,6 +745,7 @@ class TestOidcCallback:
                 user_store=UserStore(),
                 organization_directory=LocalDirectory(),
                 hosted=None,
+                client_lifecycle=_NO_LIFECYCLE,
             )
             assert response.status_code == 303
 
@@ -537,6 +788,7 @@ class TestOidcCallback:
                 user_store=UserStore(),
                 organization_directory=LocalDirectory(),
                 hosted=None,
+                client_lifecycle=_NO_LIFECYCLE,
             )
             assert first.status_code == 303
             carol = await UserStore().get_by_email(session, "carol@example.com")
@@ -565,6 +817,7 @@ class TestOidcCallback:
                 user_store=UserStore(),
                 organization_directory=LocalDirectory(),
                 hosted=None,
+                client_lifecycle=_NO_LIFECYCLE,
             )
             assert response.status_code == 303
             linked = await UserStore().get_by_oidc_identity(
@@ -617,6 +870,7 @@ class TestOidcCallback:
                 user_store=UserStore(),
                 organization_directory=LocalDirectory(),
                 hosted=None,
+                client_lifecycle=_NO_LIFECYCLE,
             )
             assert response.status_code == 303
 
@@ -659,6 +913,7 @@ class TestOidcCallback:
                     user_store=_AlwaysRacingStore(),  # type: ignore[arg-type]
                     organization_directory=LocalDirectory(),
                     hosted=None,
+                    client_lifecycle=_NO_LIFECYCLE,
                 )
             assert exc.value.status_code == 503
             assert exc.value.headers is not None
@@ -696,6 +951,7 @@ class TestOidcCallback:
                     user_store=UserStore(),
                     organization_directory=LocalDirectory(),
                     hosted=None,
+                    client_lifecycle=_NO_LIFECYCLE,
                 )
             assert not session.in_transaction()
             stored = await UserStore().get_by_email(session, "far.away@example.com")
@@ -752,6 +1008,7 @@ class TestOidcCallback:
                 user_store=UserStore(),
                 organization_directory=LocalDirectory(),
                 hosted=None,
+                client_lifecycle=_NO_LIFECYCLE,
             )
             assert response.status_code == 303
             linked = await UserStore().get_by_oidc_identity(
@@ -785,6 +1042,7 @@ class TestOidcCallback:
                 user_store=UserStore(),
                 organization_directory=LocalDirectory(),
                 hosted=None,
+                client_lifecycle=_NO_LIFECYCLE,
             )
             assert first.status_code == 303
             again = await oidc_routes.oidc_callback(
@@ -800,6 +1058,7 @@ class TestOidcCallback:
                 user_store=UserStore(),
                 organization_directory=LocalDirectory(),
                 hosted=None,
+                client_lifecycle=_NO_LIFECYCLE,
             )
             assert again.status_code == 303
 
@@ -822,6 +1081,7 @@ class TestOidcCallback:
                     user_store=UserStore(),
                     organization_directory=LocalDirectory(),
                     hosted=None,
+                    client_lifecycle=_NO_LIFECYCLE,
                 )
             assert exc.value.status_code == 401
 
@@ -852,6 +1112,7 @@ class TestOidcCallback:
                     user_store=UserStore(),
                     organization_directory=LocalDirectory(),
                     hosted=None,
+                    client_lifecycle=_NO_LIFECYCLE,
                 )
             assert exc.value.status_code == 502
             assert exc.value.detail == "OIDC provider did not respond"
@@ -883,6 +1144,7 @@ class TestOidcCallback:
                     user_store=UserStore(),
                     organization_directory=LocalDirectory(),
                     hosted=None,
+                    client_lifecycle=_NO_LIFECYCLE,
                 )
             assert exc.value.status_code == 502
             assert exc.value.detail == "OIDC provider did not respond"
@@ -916,6 +1178,7 @@ class TestOidcCallback:
                     user_store=UserStore(),
                     organization_directory=LocalDirectory(),
                     hosted=None,
+                    client_lifecycle=_NO_LIFECYCLE,
                 )
             assert exc.value.status_code == 503
             assert exc.value.detail == (
@@ -956,6 +1219,7 @@ class TestOidcCallback:
                 user_store=UserStore(),
                 organization_directory=LocalDirectory(),
                 hosted=None,
+                client_lifecycle=_NO_LIFECYCLE,
             )
 
         assert response.status_code == 303
@@ -1014,6 +1278,7 @@ class TestTheCallbackPlacesTheUserInATenant:
                 user_store=UserStore(),
                 organization_directory=LocalDirectory(),
                 hosted=None,
+                client_lifecycle=_NO_LIFECYCLE,
             )
             user = await UserStore().get_by_email(session, "jit@example.com")
             assert user is not None
@@ -1061,6 +1326,7 @@ class TestTheCallbackPlacesTheUserInATenant:
                 user_store=UserStore(),
                 organization_directory=LocalDirectory(),
                 hosted=None,
+                client_lifecycle=_NO_LIFECYCLE,
             )
             memberships = await self._memberships(session, user_id)
 
@@ -1103,6 +1369,7 @@ class TestTheCallbackPlacesTheUserInATenant:
                 user_store=UserStore(),
                 organization_directory=LocalDirectory(),
                 hosted=None,
+                client_lifecycle=_NO_LIFECYCLE,
             )
             memberships = await self._memberships(session, user_id)
 
@@ -1153,6 +1420,7 @@ class TestSignUpWithoutADefaultTenant:
                 user_store=UserStore(),
                 organization_directory=LocalDirectory(),
                 hosted=None,
+                client_lifecycle=_NO_LIFECYCLE,
             )
             user = await UserStore().get_by_email(session, email)
             assert user is not None
@@ -1193,6 +1461,7 @@ class TestSignUpWithoutADefaultTenant:
                 user_store=UserStore(),
                 organization_directory=LocalDirectory(),
                 hosted=None,
+                client_lifecycle=_NO_LIFECYCLE,
             )
             identity = (
                 await session.execute(
@@ -1242,6 +1511,7 @@ class TestSignUpWithoutADefaultTenant:
                 user_store=UserStore(),
                 organization_directory=LocalDirectory(),
                 hosted=None,
+                client_lifecycle=_NO_LIFECYCLE,
             )
 
         set_cookie = response.headers.get("set-cookie")
@@ -1534,6 +1804,7 @@ class TestLoginOptionsAndHandoff:
                 user_store=UserStore(),
                 organization_directory=LocalDirectory(),
                 hosted=None,
+                client_lifecycle=_NO_LIFECYCLE,
             )
             # No cookie in the browser: the code goes back to the app.
             assert response.headers.get("set-cookie") is None

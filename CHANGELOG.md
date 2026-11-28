@@ -52,6 +52,18 @@ version of their own to them without also giving them a release of their own.
 
 ### [Unreleased]
 
+#### Added
+- **An organization linked to WorkOS gets its workspace when a member signs
+  in.** Under `ORGANIZATION_DIRECTORY=workos`, Switch makes a workspace named
+  "Default" for a linked organization that has none. It counts against
+  nobody's workspace allowance and has no admin membership, because the
+  organization's Org Admins administer it. Every member of a linked
+  organization is added to its workspaces at sign-in, when the WorkOS mirror
+  adds them, and at the daily check. Removing someone from a linked
+  organization in Switch now removes them from its workspaces in the same
+  step. A sign-in that cannot set up the workspace still goes ahead and counts
+  `switch.workos.link_failed`.
+
 #### Changed
 - **Hosted agents v1 is frozen: every new cloud machine is a box.** There's no
   longer a setting to choose between v1 and boxes. A person who already has a

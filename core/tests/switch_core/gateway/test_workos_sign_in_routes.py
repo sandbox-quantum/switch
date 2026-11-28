@@ -36,6 +36,7 @@ from switch_core.workos_directory import WorkOSDirectory
 from switch_core.workos_sign_in import WorkOSOrganizationSignIn
 from tests.switch_core.gateway.test_organization_routes import (
     _KEYRING,
+    _agent,
     _app,
     _client,
     _name,
@@ -328,13 +329,16 @@ class TestChangingMembers:
         tenant_id, _ = await _linked(
             session_factory, {ada: ("admin", "org_admin"), bob: ("member", "member")}
         )
+        await _agent(session_factory, tenant_id, bob)
         workos = _WorkOS({f"user_{bob}": ("om_bob", "viewer")})
 
         async with _client(_with(session_factory, workos), ada, tenant_id) as client:
             refused = await client.delete(f"/organizations/current/members/{bob}")
 
         assert refused.status_code == 409
-        assert "workspaces first" in refused.json()["detail"]
+        assert refused.json()["detail"] == (
+            "Unable to remove user with active workspace agents"
+        )
 
     async def test_a_token_not_accepted_after_access_was_ended_says_so(
         self, session_factory
@@ -357,7 +361,7 @@ class TestChangingMembers:
         assert refused.status_code == 503
         detail = refused.json()["detail"]
         assert "doesn't accept member changes from Switch" in detail
-        assert "already been taken away" in detail
+        assert "has already ended" in detail
         assert await _role(session_factory, organization_id, cy) == "org_admin"
 
 

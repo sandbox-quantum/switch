@@ -208,6 +208,7 @@ from switch_core.gateway.workspace_creation import (
 from switch_core.invitation_revocation import revoke_invitations_made_by
 from switch_core.organization_access import (
     AccessRevocation,
+    lock_membership_for_removal,
     removal_heir,
     remove_membership,
 )
@@ -2691,18 +2692,8 @@ async def remove_member_from_workspace(
     workspace's own route and its organization's
     (`gateway/organization_workspaces.py`). Raises `ServiceError` when a
     revocation is refused."""
-    # The admins' rows first, then the member's: every removal takes them in
-    # that order, so two admins removing themselves at once queue on the
-    # first lock rather than each holding one the other waits on. The
-    # member's row is locked until the removal commits, as handing the member
-    # something locks it (`accounts/transfer.py`), so no agent reaches them
-    # after the check below finds none.
-    admins = await user_store.lock_admins(session)
-    membership = await session.get(
-        TenantMember,
-        (tenant_id, user_id),
-        with_for_update=True,
-        populate_existing=True,
+    admins, membership = await lock_membership_for_removal(
+        session, user_store, tenant_id, user_id
     )
     if membership is None:
         raise HTTPException(status_code=404, detail="Not a member of this workspace")

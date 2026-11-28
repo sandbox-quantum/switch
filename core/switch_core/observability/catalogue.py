@@ -893,6 +893,12 @@ WORKOS_ORGANIZATION_DELETED = _spec(
     "The Switch organization keeps its members, rooms and agents, and is left "
     "for an operator to remove.",
 )
+WORKOS_LINK_FAILED = _spec(
+    "switch.workos.link_failed",
+    "sum",
+    "{failure}",
+    "Linked organizations whose workspace setup failed at sign-in.",
+)
 
 
 # ── Health ───────────────────────────────────────────────────────────────────
@@ -1376,6 +1382,7 @@ CATALOGUE: dict[str, MetricSpec] = {
         WORKOS_RECHECK_OLDEST_AGE,
         WORKOS_FULL_CHECK_AGE,
         WORKOS_ORGANIZATION_DELETED,
+        WORKOS_LINK_FAILED,
         HEALTH_CHECK,
         HOSTED_AGENTS,
         HOSTED_AGENTS_STOPPED,

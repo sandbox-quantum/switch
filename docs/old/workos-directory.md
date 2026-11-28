@@ -71,8 +71,41 @@ linked organization:
 
 Both are recorded in the organization's audit log. If WorkOS cannot be read,
 or Switch's rows cannot be written, the sign-in goes ahead with Switch's rows
-as they were, and the failure is logged. A sign-in never takes anything away;
-the mirror does.
+as they were, and the failure is logged. A sign-in never takes anything
+away; the mirror does.
+
+Then each linked organization that lists them gets its workspace if it has
+none, and they get a membership in it (see "First workspace"). If that
+fails, the sign-in still goes ahead. The failure is logged at `error` and
+counted in `switch.workos.link_failed`, and their next sign-in tries again.
+
+## First workspace
+
+Switch makes a workspace named "Default" when a member of a linked
+organization signs in and the organization has no workspace. An archived
+workspace counts, because an Org Admin can restore it.
+
+Switch makes Default, not the person signing in. It does not count against
+anyone's `GATEWAY_MAX_WORKSPACES_PER_USER`. Nobody has an admin membership
+in it, because the organization's Org Admins administer all of its
+workspaces. Its URL slug is the organization's slug followed by `-default`.
+If two members sign in at once, only one Default is made. The second sign-in
+does not wait. That person gets their membership from the first sign-in, or
+at their next sign-in or the daily check.
+
+Every member of a linked organization is a Member of each of its open
+workspaces. Switch adds missing memberships when a member signs in, when the
+mirror adds someone, and at the daily check. Existing memberships, including
+admin ones, are not changed. Each added membership is recorded in the
+workspace's audit log and the organization's as made by Switch.
+
+Removing someone from a linked organization in Switch also removes them from
+its workspaces, with their personal API keys and service connections there.
+The removal is refused if they own agents in one of the workspaces or are
+the last admin of one. A sign-in or daily check during the removal cannot
+add a workspace back. If WorkOS refuses the removal, they stay in the
+organization and the admin is told so. Their next sign-in or the daily check
+gives the workspaces back as a Member, but not their keys or connections.
 
 ## Roles
 
@@ -113,8 +146,12 @@ are collected (`docs/old/observability.md`):
   was last checked in full.
 
 Only that process reports them, so no reading means no process is running
-the mirror. `deploy/observability/monitors.json` alerts on each; import those
-monitors with `WORKOS_DIRECTORY=1` (see its README).
+the mirror. Any process that signs people in counts
+`switch.workos.link_failed`: linked organizations whose workspace setup
+failed at sign-in.
+`deploy/observability/monitors.json` alerts on the mirror's metrics, not on
+`switch.workos.link_failed`; import those monitors with `WORKOS_DIRECTORY=1`
+(see its README).
 
 For each person it matches (by the WorkOS user their account signs in as):
 
@@ -125,7 +162,8 @@ For each person it matches (by the WorkOS user their account signs in as):
   sign-ins under way) is removed.
 - **Removed:** removed from the organization and from each of its workspaces,
   with their personal API keys, service connections and sign-ins under way
-  there.
+  there. Their organization row stays locked until it is deleted, so a
+  sign-in or the daily check cannot add them back to a workspace meanwhile.
 
 Each change is recorded in the organization's audit log, and each workspace
 change in that workspace's. WorkOS is the record, so a change is applied even

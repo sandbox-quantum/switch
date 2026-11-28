@@ -3542,6 +3542,25 @@
     },
     {
       "definition": {
+        "type": "timeseries",
+        "title": "Linked organizations whose workspace setup failed at sign-in",
+        "show_legend": true,
+        "requests": [
+          {
+            "q": "sum:switch.workos.link_failed{$service,$flint_env,$version,!version:0.27.0}.as_count()",
+            "display_type": "bars"
+          }
+        ]
+      },
+      "layout": {
+        "x": 4,
+        "y": 137,
+        "width": 4,
+        "height": 4
+      }
+    },
+    {
+      "definition": {
         "type": "note",
         "content": "**Hosted agents v2 (boxes).** Empty unless `HOSTED_BOX_PROVISIONING` is on. What only a box reports, beside the v1 panels above, which cover boxes too under `backend:box`: the operator's open alerts, sessions waiting for room, restarts and evictions, the valve, the provider gateway, and box memory. Counts and fixed words only.",
         "background_color": "gray",
