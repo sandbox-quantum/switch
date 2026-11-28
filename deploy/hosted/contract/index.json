@@ -385,6 +385,22 @@
       "sha256": "ba9954ebefa841edd556206ff5a9090210f41fdac3c7d7067a16ed4b791560b2"
     },
     {
+      "path": "admission/bad/p5-re-map-of-a-live-entry.json",
+      "sha256": "ab32415941911c811530dd8c6a02843f357960e691490a7be634d33a7fdcdeb0"
+    },
+    {
+      "path": "admission/bad/p5-re-map-of-a-second-entry.json",
+      "sha256": "5b89e5abb67f434d4dc9aeb4e36d507574b5dbc3372f39a23595228ce60372e5"
+    },
+    {
+      "path": "admission/bad/p5-re-map-onto-a-name-in-the-map.json",
+      "sha256": "de603f1014797c9ea542dc0d8bd001b3a3d4ccb032b0d2f54d651088ddd8b5c4"
+    },
+    {
+      "path": "admission/bad/p5-re-map-onto-a-retired-name.json",
+      "sha256": "e8a929abc379d25c0284cbaea5d614de0446be328c554513f61f05315e4d1d23"
+    },
+    {
       "path": "admission/bad/p6-a-configmap-outside-a-box.json",
       "sha256": "fd8f43acb141461741f453b55f2f1b34bf69537c96271102ad1a82d025ee680d"
     },
@@ -855,6 +871,14 @@
     {
       "path": "admission/good/provisioner-a-max-box-box-keyed-put-secret-box-owners.json",
       "sha256": "9c567f79c1b8149d614bd7e735329504baba25bc017f581167427535d5755400"
+    },
+    {
+      "path": "admission/good/provisioner-a-migration-retry-s-box-takes-over-its-machine-put-secret-box-map.json",
+      "sha256": "c94e8a3b32db0880b83363feeda2131099dcf93424ccbbc97e32f656b5c8e292"
+    },
+    {
+      "path": "admission/good/provisioner-a-migration-retry-s-box-takes-over-its-machine-put-secret-box-owners.json",
+      "sha256": "ad0fc76c38bff3d15e3054a49bbcfca20953a9d40170f4f8c45939eabfd1851e"
     },
     {
       "path": "admission/good/provisioner-a-plus-box-box-keyed-post-configmap-claude-managed-settings.json",

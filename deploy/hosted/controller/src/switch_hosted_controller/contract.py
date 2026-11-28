@@ -767,7 +767,44 @@ def run_services() -> Cluster:
 
     _migration_copy(cluster, 6, box_keyed=False)
     _migration_copy(cluster, 7, box_keyed=True)
+    # Last: it adds entries to the home lists, which every later sample's setup would carry.
+    _retry_takes_over_box_map(cluster, core, op)
     return cluster
+
+
+def _edit_list(cluster: Cluster, name: str, add: dict[str, str]) -> None:
+    """An add-only list with entries added, as an administrator (the state the request finds)."""
+    path = f"/api/v1/namespaces/{HOME}/secrets/{name}"
+    data = cluster.objects[path].setdefault("data", {})
+    for key, value in add.items():
+        data[key] = base64.b64encode(value.encode()).decode()
+
+
+def _retry_takes_over_box_map(cluster: Cluster, core: _Core, op: box_operator.BoxOperator) -> None:
+    """A migration retry after a rollback: the machine's box map entry still names its old person-keyed box,
+    which is retired (`box-removals`) and already removed from the cluster. The retry's box-keyed box (laid in as
+    an administrator, so only the operator's list writes are recorded) takes over the machine's entry."""
+    n = 9
+    machine_id, person = _machine(n), _keyed(n)
+    old = user_namespace(person)
+    _edit_list(cluster, BOX_MAP_SECRET, {machine_id: old})
+    _edit_list(cluster, REMOVALS_SECRET, {old: machine_id})
+    raw = {
+        "action_id": f"contract-{n}",
+        "machine_id": machine_id,
+        "user_keyed_id": person,
+        "size": "base",
+        "claim_token": TOKEN,
+        "box_keyed_id": _keyed(n + 32),
+        "namespace": box_namespace(_keyed(n + 32)),
+    }
+    action = box_operator.ProvisionAction.parse(raw)
+    for _step, obj in box_operator.box_objects(action, operator_config()):
+        cluster.put(_path_of(obj), obj)
+    with cluster.acting(
+        ACCOUNT["provisioner"], "provisioner: a migration retry's box takes over its machine"
+    ):
+        op.provision(action)
 
 
 # ---------------------------------------------------------------- the migration copy runner
@@ -1234,6 +1271,7 @@ LOGIN = G + "egress-lists-a-box-s-proxy-login-written-patch-secret-switch-proxy-
 CORDON = G + "drain-worker-an-agents-node-cordoned-patch-node-contract-agents-node-1.json"
 EVICT = G + "drain-worker-a-box-evicted-post-pod-eviction-box-0.json"
 ROOM = G + "drain-worker-a-placeholder-made-post-pod-drain-room-contract1.json"
+RETRY_MAP = G + "provisioner-a-migration-retry-s-box-takes-over-its-machine-put-secret-box-map.json"
 
 P1, P2, P3C, P3N = (
     "switch-v0-p1-namespaces",
@@ -1358,6 +1396,25 @@ def _another_machines_content(s: dict) -> None:
     _body(s)["spec"]["source"]["volumeSnapshotContentName"] = (
         "migration-copy-00000007-0000-4000-8000-000000000007"
     )
+
+
+def _re_map_of_a_live_entry(s: dict) -> None:
+    """The retry's re-map, but the machine's old box was never retired: no `box-removals` entry for it."""
+    removals = next(
+        o["object"] for o in s["setup"] if o["path"].endswith(f"/secrets/{REMOVALS_SECRET}")
+    )
+    removals["data"].pop(user_namespace(_keyed(9)))
+
+
+def _re_map_onto(namespace: str) -> Callable[[dict], None]:
+    def apply(s: dict) -> None:
+        _body(s)["data"][_machine(9)] = base64.b64encode(namespace.encode()).decode()
+
+    return apply
+
+
+def _re_map_a_second_entry(s: dict) -> None:
+    _body(s)["data"][_machine(15)] = base64.b64encode(box_namespace(_keyed(10)).encode()).decode()
 
 
 def _set(path: tuple[str, ...], value: Any) -> Callable[[dict], None]:
@@ -1574,6 +1631,10 @@ BAD: list[Bad] = [
     Bad("p5-box-owners-entry-out-of-form", OWNERS, lambda s: _secret_data(s, box_namespace(_keyed(8)), "not-a-keyed-id"), (P5O,), "a new entry is a box-keyed namespace to its owner's keyed id"),
     Bad("p5-box-owners-label-changed", OWNERS, _label("example.com/extra", "x"), (P5O,), "the box-owners's labels, annotations and mutability"),
     Bad("p5-box-map-entry-value-changed", BOX_MAP, _change_old_entry(box_namespace(_keyed(10))), (P5,), "an existing box map entry may never change or go"),
+    Bad("p5-re-map-of-a-live-entry", RETRY_MAP, _re_map_of_a_live_entry, (P5,), "an existing box map entry may change only from a namespace in box-removals"),
+    Bad("p5-re-map-onto-a-retired-name", RETRY_MAP, _re_map_onto(box_namespace(_keyed(12))), (P5,), "a re-mapped entry's new namespace is in neither the box map nor box-removals"),
+    Bad("p5-re-map-onto-a-name-in-the-map", RETRY_MAP, _re_map_onto(box_namespace(_keyed(15))), (P5,), "a re-mapped entry's new namespace is in neither the box map nor box-removals"),
+    Bad("p5-re-map-of-a-second-entry", RETRY_MAP, _re_map_a_second_entry, (P5,), "a re-map changes exactly one entry"),
     Bad("p5-pool-map-entry-value-changed", POOL_MAP, _change_old_entry(box_namespace(_keyed(10))), (P5P, ADD_ONLY), "an existing pool-map entry may never change or go"),
     Bad("p5-box-owners-entry-value-changed", OWNERS, _change_old_entry(_keyed(10)), (P5O, ADD_ONLY), "an existing box-owners entry may never change or go"),
     Bad("add-only-a-removal-entry-value-changed", REMOVALS, _change_old_entry(_machine(10)), (ADD_ONLY,), "an entry in pool-map, box-owners or box-removals never changes or goes"),
