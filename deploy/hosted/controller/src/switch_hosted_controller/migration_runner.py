@@ -553,16 +553,16 @@ PROXY_SERVICE = "squid"
 PROXY_PORT = 3128
 SERVER_PORT = 443
 # The copier probes every address it's given, so they're kept few.
-PROBE_PREFIX_MIN = 28
-PROBE_ADDRESSES_MAX = 16
+PROBE_PREFIX_MIN = 27
+PROBE_ADDRESSES_MAX = 32
 PROBES_FILE = "network-probes.json"
 
 
 def network_probes(egress: dict, squid: dict | None) -> dict:
     """What the copier probes to prove it has no network (`network-probes.json` beside its manifest): every Core
     range the box's egress rule allows, on 443, and the egress proxy's Service address. Literal addresses only,
-    since the copy pod has no DNS. Refused unless both are there, exact and small: each range IPv4 and /28 or
-    narrower, 16 addresses at most in all, and the proxy a Service address on 3128, never headless."""
+    since the copy pod has no DNS. Refused unless both are there, exact and small: each range IPv4 and /27 or
+    narrower, 32 addresses at most in all, and the proxy a Service address on 3128, never headless."""
     blocks = [
         to["ipBlock"]
         for rule in egress.get("spec", {}).get("egress") or []

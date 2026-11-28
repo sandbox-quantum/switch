@@ -462,12 +462,18 @@ def test_probes_take_every_core_range_normalised_and_the_proxy_address():
     }
 
 
+def test_a_whole_slash_27_is_probed_every_address():
+    """A Core range as wide as pilot's: all 32 addresses, never a subset."""
+    probes = mr.network_probes(_egress_with("192.0.2.0/27"), SQUID)
+    assert probes["server"]["cidrs"] == ["192.0.2.0/27"]
+
+
 @pytest.mark.parametrize(
     ("egress", "squid"),
     [
         (_egress_with(), SQUID),  # no Core range
-        (_egress_with("192.0.2.0/27"), SQUID),  # wider than /28
-        (_egress_with("192.0.2.0/28", "198.51.100.0/28"), SQUID),  # 32 addresses
+        (_egress_with("192.0.2.0/26"), SQUID),  # wider than /27
+        (_egress_with("192.0.2.0/27", "198.51.100.0/30"), SQUID),  # 36 addresses
         (_egress_with("2001:db8::/124"), SQUID),  # not IPv4
         (_egress_with("192.0.2.0/28", "192.0.2.8/29"), SQUID),  # overlapping
         (_egress_with("not-a-range"), SQUID),
