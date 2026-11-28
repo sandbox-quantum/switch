@@ -8,6 +8,7 @@
 #   ./run_e2e.sh --cluster k3d          # k3d instead (it enforces NetworkPolicy)
 #   ./run_e2e.sh --trap swapped-indexes # one wrong-seat case: the copy must refuse
 #   ./run_e2e.sh --cap-trap depth       # past a cap: the copy must fail cleanly
+#   ./run_e2e.sh --net-trap             # default-deny removed: the copy must refuse (network_open)
 #   ./run_e2e.sh --rollback-from copied # then roll back from that step
 #   ./run_e2e.sh --core-only            # no cluster: Core's side, the copy run locally
 #   ./run_e2e.sh --keep                 # leave the cluster and volumes for a look
@@ -49,6 +50,7 @@ keep=0
 gvisor=auto
 copy_module=switch_hosted_controller.migration_copy
 cap_trap=""
+net_trap=0
 #: The "restored volume" id the copy reports: made up, never the v1 disk's.
 restored_volume=vol-0e2e5e2e5e2e5e2e5
 image=switch-hosted-controller:migration-e2e
@@ -67,6 +69,7 @@ while [ $# -gt 0 ]; do
     --workspaces) workspaces=$2; shift 2 ;;
     --trap) trap_name=$2; shift 2 ;;
     --cap-trap) cap_trap=$2; shift 2 ;;
+    --net-trap) net_trap=1; shift ;;
     --rollback-from) rollback_from=$2; shift 2 ;;
     --gvisor) gvisor=$2; shift 2 ;;
     --core-only) core_only=1; shift ;;
@@ -76,6 +79,9 @@ while [ $# -gt 0 ]; do
   esac
 done
 case "$cluster_kind" in kind|k3d) ;; *) echo "--cluster is kind or k3d" >&2; exit 2 ;; esac
+if [ "$net_trap" = 1 ] && { [ "$core_only" = 1 ] || [ -n "$trap_name$cap_trap" ]; }; then
+  echo "--net-trap needs a cluster, and runs on its own (no --trap or --cap-trap)" >&2; exit 2
+fi
 case "$rollback_from" in ""|frozen|snapshot|flipped|held|copy_failed|copied|released|done) ;;
   *) echo "--rollback-from: frozen, snapshot, flipped, held, copy_failed, copied, released or done" >&2; exit 2 ;; esac
 
@@ -157,8 +163,10 @@ if [ "$core_only" = 0 ]; then
   esac
   docker inspect "$node" >/dev/null 2>&1 || fail "no node container $node"
   say "cluster: $context ($server), node $node"
+  # The copy program refuses (network_open) where NetworkPolicy isn't
+  # enforced; kind enforces it only from v0.24 (kindnet), k3s always does.
   if [ "$cluster_kind" = kind ]; then
-    say "NOTE: kind's default network (kindnet) doesn't enforce NetworkPolicy: the no-network check is skipped. Use --cluster k3d for it."
+    say "kind $(kind version 2>/dev/null | awk '{print $2}'): it must be v0.24 or later, whose kindnet enforces NetworkPolicy, or the copy refuses with network_open"
   fi
 fi
 
@@ -439,6 +447,10 @@ YAML
   pss() { kctl label namespace "$namespace" --overwrite \
             "pod-security.kubernetes.io/enforce=$1" >>"$log"; }
   pss baseline
+  if [ "$net_trap" = 1 ]; then
+    say "net trap: default-deny removed before the Job; the copy must refuse with network_open"
+    kctl -n "$namespace" delete networkpolicy default-deny >>"$log"
+  fi
 
   # The Job as decided: JOB_SHAPE=split (the default) is a root reader with only
   # DAC_OVERRIDE (read-only source, the FIFO) and a uid-2000 writer with no
@@ -546,6 +558,16 @@ YAML
     sleep 2
   done
   pss restricted
+  if [ "$net_trap" = 1 ]; then
+    kctl -n "$namespace" apply -f - >>"$log" <<YAML
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: default-deny, namespace: $namespace}
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+YAML
+  fi
   [ "$(kctl get namespace "$namespace" -o jsonpath='{.metadata.labels.pod-security\.kubernetes\.io/enforce}')" = restricted ] \
     || fail "the box namespace isn't back to restricted after the copy"
   pass "the box namespace is back to restricted"
@@ -616,8 +638,17 @@ record_time copy "$t0" "$(now)"
 
 # ── 6. checks on the copy ────────────────────────────────────────────────
 expect=$(jget expect < "$work/expect.json")
+if [ "$net_trap" = 1 ]; then
+  expect=refused
+  [ "$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1])).get("refused", ""))' "$work/report.json" 2>/dev/null)" = network_open ] \
+    || fail "net trap: the copy didn't refuse with network_open (report: $(cat "$work/report.json" 2>/dev/null))"
+  python3 -I - "$work/expect.json" <<'PY'
+import json, sys
+e = json.load(open(sys.argv[1])); e["expect"] = "refused"; json.dump(e, open(sys.argv[1], "w"))
+PY
+fi
 if [ "$expect" != copied ]; then
-  [ "$copy_ok" = 0 ] || fail "trap ${trap_name:-$cap_trap}: the copy job succeeded; it must $expect"
+  [ "$copy_ok" = 0 ] || fail "trap ${trap_name:-${cap_trap:-network}}: the copy job succeeded; it must $expect"
   if [ -s "$work/report.json" ]; then
     python3 -I - "$work/report.json" <<'PY' || fail "a failed copy's report must be just its refusal code"
 import json, sys
@@ -626,7 +657,7 @@ assert set(r) == {"refused"} and isinstance(r["refused"], str) and len(r["refuse
 print("refused:", r["refused"])
 PY
   fi
-  pass "trap ${trap_name:-$cap_trap}: the copy job refused, as it must"
+  pass "trap ${trap_name:-${cap_trap:-network}}: the copy job refused, as it must"
 else
   [ "$copy_ok" = 1 ] || fail "the copy job failed (see $log)"
   python3 -I - "$work/report.json" "$work/expect.json" "$work/manifest.json" <<'PY' || fail "the report isn't what a correct copy gives"
@@ -725,7 +756,7 @@ fi
 pass "the box's disk holds only what should move"
 
 # No network for the copy job: a pod with its label can reach nothing.
-if [ "$core_only" = 0 ] && [ "$cluster_kind" = k3d ]; then
+if [ "$core_only" = 0 ] && [ "$net_trap" = 0 ]; then
   kctl -n "$namespace" delete pod e2e-netprobe --ignore-not-found >>"$log"
   kctl -n "$namespace" apply -f - >>"$log" <<'YAML'
 apiVersion: v1
