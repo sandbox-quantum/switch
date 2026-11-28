@@ -1066,8 +1066,8 @@ def network_probes(
 NETWORK_PROBES = Path("/etc/switch-migration/network-probes.json")
 MAX_NETWORK_PROBES_BYTES = 16 * 1024
 #: The narrowest prefix probed address by address, and the most addresses in all.
-MAX_SERVER_PREFIX = 28
-MAX_SERVER_ADDRESSES = 16
+MAX_SERVER_PREFIX = 27
+MAX_SERVER_ADDRESSES = 32
 MAX_PARALLEL_PROBES = 16
 
 
@@ -1080,7 +1080,7 @@ def _port(value: Any) -> int:
 def egress_probes(raw: bytes | None) -> list[Probe]:
     """The box's `agent-egress` destinations, from the runner's `network-probes.json`:
     `{"version": 1, "server": {"cidrs": [...], "port": 443}, "proxy": {"ip": ..., "port": 3128}}`, exact keys only.
-    Every address of every server range (each /28 or narrower, 16 addresses at most in all) on the server port, and the
+    Every address of every server range (each /27 or narrower, 32 addresses at most in all) on the server port, and the
     proxy's Service address (a literal IPv4: the pod has no DNS, so a name would look closed when it isn't). A missing
     file, or anything out of form, refuses the copy as `network_open`."""
     if raw is None or len(raw) > MAX_NETWORK_PROBES_BYTES:

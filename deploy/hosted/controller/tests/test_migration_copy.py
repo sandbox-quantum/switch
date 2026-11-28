@@ -820,11 +820,11 @@ def test_the_probes_cover_the_api_server_the_internet_dns_and_the_boxs_egress(
         lambda e: None,  # no file at all
         lambda e: {**e, "extra": 1},
         lambda e: {**e, "version": 2},
-        lambda e: {**e, "server": {"cidrs": ["192.0.2.0/27"], "port": 443}},  # wider than /28
+        lambda e: {**e, "server": {"cidrs": ["192.0.2.0/26"], "port": 443}},  # wider than /27
         lambda e: {
             **e,
-            "server": {"cidrs": ["192.0.2.0/28", "192.0.2.16/29"], "port": 443},
-        },  # > 16 addresses
+            "server": {"cidrs": ["192.0.2.0/27", "192.0.2.32/29"], "port": 443},
+        },  # > 32 addresses
         lambda e: {
             **e,
             "server": {"cidrs": ["192.0.2.0/29", "192.0.2.0/29"], "port": 443},
@@ -987,3 +987,9 @@ def test_a_reader_that_can_reach_the_network_reads_nothing_and_tells_the_writer(
     thread.join(timeout=10)
     assert code == 1
     assert received == [{"t": "refused", "code": "network_open"}]
+
+
+def test_a_slash_27_like_pilots_is_probed_address_by_address(tmp_path: Path) -> None:
+    egress = {**EGRESS, "server": {"cidrs": ["192.0.2.0/27"], "port": 443}}
+    probes = migration_copy.network_probes(ENV, _resolv(tmp_path), json.dumps(egress).encode())
+    assert sum(p.kind == "server" for p in probes) == 32
