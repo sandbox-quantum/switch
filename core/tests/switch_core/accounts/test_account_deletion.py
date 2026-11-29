@@ -31,6 +31,7 @@ from switch_core.db.audit import OrganizationAuditAction
 from switch_core.db.models import (
     TENANT_ZERO_ID,
     Agent,
+    AgentControllerEnrollmentCode,
     AgentEventRow,
     ApiKey,
     AuditEvent,
@@ -38,6 +39,7 @@ from switch_core.db.models import (
     ClientRoom,
     CloudMachine,
     Invitation,
+    MachineWorkspace,
     Message,
     MessagingInstall,
     OidcIdentity,
@@ -1344,3 +1346,63 @@ async def test_invitations_addressed_to_a_deleted_account_go_everywhere(
                 ).scalars()
             )
     assert left == ["someone@example.test"]
+
+
+async def test_leaving_with_a_seat_and_its_unused_enrollment_code_deletes_both(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """A cloud machine's seat in a workspace the account leaves goes with the
+    account, and so does the one-time enrollment code made for it, which
+    names the seat: the code first. Seen when a test-account reset, its
+    machine torn down, went on to delete the account."""
+    deletion, _, _ = _deletion(session_factory)
+    async with session_factory() as session:
+        admin = await _user(session, "admin")
+        leaving = await _user(session, "leaving")
+        await _member(session, TENANT_ZERO_ID, admin, "admin")
+        await _member(session, TENANT_ZERO_ID, leaving, "member")
+        now = datetime.now(UTC)
+        machine = CloudMachine(
+            id=str(uuid.uuid4()),
+            owner_id=leaving.id,
+            state="deleted",
+            desired_state="deleted",
+            stop_reason=None,
+            revision=1,
+            active_at=now,
+            created_at=now,
+            updated_at=now,
+        )
+        session.add(machine)
+        await session.flush()
+        seat = MachineWorkspace(
+            id=str(uuid.uuid4()),
+            machine_id=machine.id,
+            owner_id=leaving.id,
+            created_at=now,
+        )
+        session.add(seat)
+        await session.flush()
+        code = AgentControllerEnrollmentCode(
+            owner_id=leaving.id,
+            expires_at=now + timedelta(hours=1),
+            machine_workspace_id=seat.id,
+        )
+        session.add(code)
+        await session.commit()
+        user_id, seat_id, code_id = leaving.id, seat.id, code.id
+
+    workspaces = [Workspace(TENANT_ZERO_ID, "Default", "member")]
+    async with session_factory() as session:
+        user = await session.get(User, user_id)
+        assert user is not None
+        await deletion.delete(session, user, workspaces, actor_id=user.id)
+
+    async with session_factory() as session:
+        assert await session.get(User, user_id) is None
+        assert (
+            await session.scalar(
+                select(MachineWorkspace.id).where(MachineWorkspace.id == seat_id)
+            )
+        ) is None
+        assert await session.get(AgentControllerEnrollmentCode, code_id) is None
