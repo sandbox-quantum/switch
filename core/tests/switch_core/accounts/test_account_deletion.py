@@ -831,7 +831,7 @@ async def test_a_workspace_that_gains_something_meanwhile_stays_and_the_account_
         )
         await session.commit()
 
-    async def found_empty(*_args: Any) -> None:
+    async def found_empty(*_args: Any, members_block_deletion: bool) -> None:
         return None
 
     monkeypatch.setattr(deletion_module, "workspace_refusal", found_empty)

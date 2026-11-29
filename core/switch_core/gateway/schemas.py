@@ -1493,11 +1493,15 @@ class CurrentTenantResponse(TenantMembershipResponse):
     `can_manage_data_protection` is whether they may set its messages to be
     deleted, list the people seen in it and erase them: by their own admin
     membership too (`authz.admin_by_own_membership`); reading and clearing
-    its retention window takes `administers` only."""
+    its retention window takes `administers` only. `members_from_directory`
+    says whether its organization's members come from a directory
+    (`OrganizationDirectory.keeps_members_of`). Then its workspaces and their
+    members are not changed here."""
 
     administers: bool
     can_delete: bool
     can_manage_data_protection: bool
+    members_from_directory: bool
 
 
 class TenantCreateRequest(BaseModel):
@@ -1652,7 +1656,8 @@ class SessionStateResponse(BaseModel):
     can_create_workspace: bool
     # Whether the caller may add a workspace to the bound workspace's
     # organization (`POST /organizations/current/workspaces`): its
-    # `org_admin`, within their allowance. False with no workspace bound.
+    # `org_admin`, within their allowance. False with no workspace bound, in a
+    # linked organization, or under `one_organization_one_workspace`.
     can_add_workspace: bool
     # Whether no organization may get another workspace from the caller
     # (`GATEWAY_ONE_ORGANIZATION_ONE_WORKSPACE`), whichever organization they

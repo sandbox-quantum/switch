@@ -203,9 +203,9 @@ def _counted(count: int, names: tuple[str, str]) -> str:
     return f"{count} {names[0] if count == 1 else names[1]}"
 
 
-async def remaining(session: AsyncSession, tenant_id: str, owner_id: str) -> list[str]:
-    """What still has to go before the workspace can be deleted, by kind and
-    count, in words; empty when nothing does. `session` is bound to it."""
+async def blocking_content(session: AsyncSession, tenant_id: str) -> list[str]:
+    """What content still blocks deleting the workspace, by kind and count, in
+    words. Empty when none does. `session` is bound to the workspace."""
     left: list[str] = []
     for name, names in REFUSED.items():
         table = _table(name)
@@ -240,15 +240,21 @@ async def remaining(session: AsyncSession, tenant_id: str, owner_id: str) -> lis
                 ),
             )
         )
+    return left
+
+
+async def blocking_members(
+    session: AsyncSession, tenant_id: str, owner_id: str
+) -> list[str]:
+    """One entry counting the members other than `owner_id`, in words. Empty
+    when there are none. `session` is bound to the workspace."""
     members = _table("tenant_members")
     others = await session.scalar(
         select(func.count())
         .select_from(members)
         .where(members.c.tenant_id == tenant_id, members.c.user_id != owner_id)
     )
-    if others:
-        left.append(_counted(others, ("other user", "other users")))
-    return left
+    return [_counted(others, ("other user", "other users"))] if others else []
 
 
 async def live_service_tokens(session: AsyncSession, tenant_id: str) -> int:
@@ -268,14 +274,24 @@ async def live_service_tokens(session: AsyncSession, tenant_id: str) -> int:
     )
 
 
-async def refusal(session: AsyncSession, tenant_id: str, owner_id: str) -> str | None:
-    """Why the workspace cannot be deleted now, or None when it can."""
+async def refusal(
+    session: AsyncSession,
+    tenant_id: str,
+    owner_id: str,
+    *,
+    members_block_deletion: bool,
+) -> str | None:
+    """Why the workspace cannot be deleted now, or None when it can. Other
+    members block it unless `members_block_deletion` is false. Then each is
+    also in another open workspace, and their rows go with this one."""
     if tenant_id == TENANT_ZERO_ID:
         return (
             "This is Switch's default workspace, where new accounts start. "
             "It can't be deleted."
         )
-    left = await remaining(session, tenant_id, owner_id)
+    left = await blocking_content(session, tenant_id)
+    if members_block_deletion:
+        left += await blocking_members(session, tenant_id, owner_id)
     if left:
         return (
             "Empty the workspace before deleting it. Still in it: "
@@ -286,20 +302,27 @@ async def refusal(session: AsyncSession, tenant_id: str, owner_id: str) -> str |
 
 
 async def delete_workspace(
-    session: AsyncSession, tenant_id: str, owner_id: str, actor_user_id: str | None
+    session: AsyncSession,
+    tenant_id: str,
+    owner_id: str,
+    actor_user_id: str | None,
+    *,
+    members_block_deletion: bool,
 ) -> list[str]:
     """Delete the workspace on `session`, which is bound to it; the caller
     commits. Raises `WorkspaceDeletionRefused`, having deleted nothing, unless
-    it is empty. Records the deletion in the workspace's audit log and the
-    server's, naming `actor_user_id`. Returns the hashes of the API keys
-    deleted with it, for the caller to drop from its cache once this has
-    committed."""
+    it is empty (`refusal` says what `members_block_deletion` does). Records
+    the deletion in the workspace's audit log and the server's, naming
+    `actor_user_id`. Returns the hashes of the API keys deleted with it, for
+    the caller to drop from its cache once this has committed."""
     tenant = await session.scalar(
         select(Tenant).where(Tenant.id == tenant_id).with_for_update()
     )
     if tenant is None:
         raise WorkspaceDeletionRefused("That workspace doesn't exist.")
-    reason = await refusal(session, tenant_id, owner_id)
+    reason = await refusal(
+        session, tenant_id, owner_id, members_block_deletion=members_block_deletion
+    )
     if reason is not None:
         raise WorkspaceDeletionRefused(reason)
     key_hashes = await _record_deletion(

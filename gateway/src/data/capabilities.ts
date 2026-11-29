@@ -32,6 +32,10 @@ export interface Capabilities {
    * retention window and erasing people's data, which take an admin
    * membership of the caller's, as deleting it does. */
   canManageDataProtection: boolean;
+  /** The current workspace's own `members_from_directory`. Its
+   * organization's members come from a directory, so its workspace and its
+   * members are not changed here. */
+  membersFromDirectory: boolean;
   /** The session's `can_manage_connector_apps`: setting up the deployment's
    * connector apps, which the operator may, and the admins of its only
    * organization while it has no other. */
@@ -56,6 +60,7 @@ export function capabilitiesOf(
     inOrganization: (session?.tenant?.organization_id ?? null) !== null,
     canDeleteWorkspace: tenant?.can_delete ?? false,
     canManageDataProtection: tenant?.can_manage_data_protection ?? false,
+    membersFromDirectory: tenant?.members_from_directory ?? false,
     canManageConnectorApps: session?.can_manage_connector_apps ?? false,
     connectorAppsInDashboard: session?.connector_apps_in_dashboard ?? null,
     features,

@@ -447,6 +447,20 @@ describe("OrganizationUsersSettings", () => {
       );
     });
 
+    it("offers no invite and no change in a single workspace", async () => {
+      answerFetch({
+        "GET /organizations/current/members": [200, [ME, BOB]],
+      });
+      renderPage(TRUST);
+      await screen.findByTestId("row-bob");
+
+      expect(screen.queryByRole("button", { name: "Invite users" })).toBeNull();
+      expect(menuItems("Bob").map((i) => i.label)).toEqual([
+        "Make Org Admin",
+        "Remove from organization",
+      ]);
+    });
+
     it("says a removal also removes the person from Switch Trust", async () => {
       answerFetch({
         "GET /organizations/current/members": [200, [ME, DRIFTER]],

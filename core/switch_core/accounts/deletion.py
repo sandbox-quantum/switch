@@ -1092,7 +1092,9 @@ class AccountDeletion:
             members = await self.users.list_tenant_members(session)
             if members:
                 return
-            reason = await workspace_refusal(session, tenant_id, user_id)
+            reason = await workspace_refusal(
+                session, tenant_id, user_id, members_block_deletion=True
+            )
             if reason is not None:
                 logger.info(
                     "Workspace %s is left empty, not deleted, with user %s: %s",
@@ -1103,7 +1105,7 @@ class AccountDeletion:
                 return
             try:
                 key_hashes = await delete_workspace(
-                    session, tenant_id, user_id, actor_id
+                    session, tenant_id, user_id, actor_id, members_block_deletion=True
                 )
             except WorkspaceDeletionRefused as refused:
                 # Something arrived since the check above.

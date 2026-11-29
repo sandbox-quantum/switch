@@ -36,6 +36,7 @@ from switch_core.config import SwitchConfig
 from switch_core.connections.broker import ServiceBroker, get_service_broker
 from switch_core.db.audit import ServerAuditAction, record_server_audit_event
 from switch_core.db.models import TENANT_ZERO_ID, ExternalUser, User
+from switch_core.db.session_scope import organization_session
 from switch_core.db.stores.agent_store import AgentStore
 from switch_core.db.stores.api_key_store import ApiKeyStore
 from switch_core.db.stores.collaboration_bridge_store import CollaborationBridgeStore
@@ -60,12 +61,14 @@ from switch_core.gateway.auth import (
     get_authenticated_user_id,
     get_current_user,
     hash_password_off_loop,
+    in_linked_organization,
     initial_tenant_claim,
     list_held_memberships,
     list_tenant_memberships,
     operator_entered_workspace,
     password_matches_off_loop,
     session_signed_in,
+    session_tenant,
     set_session_cookie,
     sign_out_session,
     signed_in_now,
@@ -83,6 +86,7 @@ from switch_core.gateway.dependencies import (
     get_config,
     get_external_user_store,
     get_organization_admin_notices,
+    get_organization_directory,
     get_organization_store,
     get_protocol,
     get_resource_service,
@@ -126,6 +130,7 @@ from switch_core.gateway.sign_in_events import record_sign_in, sign_in_failed
 from switch_core.observability.catalogue import AUTH_SIGN_IN_FAILURES
 from switch_core.observability.metrics import metrics
 from switch_core.organization_admin_notices import OrganizationAdminNotices
+from switch_core.organization_directory import OrganizationDirectory
 from switch_core.providers.hosted import HostedControllerSettings
 from switch_core.room_service import RoomService
 from switch_core.telemetry import emit_safely
@@ -516,6 +521,9 @@ async def session_state(
     config: Annotated[SwitchConfig, Depends(get_config)],
     client_lifecycle: Annotated[ClientLifecycleService, Depends(get_client_lifecycle)],
     operators: Annotated[OperatorList, Depends(get_operator_list)],
+    organization_directory: Annotated[
+        OrganizationDirectory, Depends(get_organization_directory)
+    ],
 ) -> SessionStateResponse:
     """Who is signed in, which workspace this session is in, and — when it
     is in none — what would get it into one.
@@ -535,16 +543,25 @@ async def session_state(
     entered = await operator_entered_workspace(
         session_factory, user, auth.tenant_claim, tenants
     )
+    tenant = session_tenant(auth.tenant_claim, tenants, entered)
+    linked = False
+    if tenant is not None and tenant.organization_id is not None:
+        async with organization_session(
+            session_factory, tenant.organization_id
+        ) as organization_reader:
+            linked = await in_linked_organization(
+                organization_reader, organization_directory, tenant.organization_id
+            )
     return describe_session_state(
         config,
         user,
-        auth.tenant_claim,
+        tenant,
         tenants,
-        entered,
         client_lifecycle.tenants_isolated,
         can_manage_connector_apps=await deployment_manager(session_factory, user)
         is not None,
         connector_apps_in_dashboard=await connector_apps_in_dashboard(session_factory),
+        linked_organization=linked,
         # Read from the operator list only, never from `users.role`. A hint for
         # the web's navigation, so nothing is written to the operator log here:
         # `require_operator` records list changes before any operator route

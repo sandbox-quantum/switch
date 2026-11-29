@@ -1224,12 +1224,12 @@ class TestTheRuleFollowsTheDeployment:
         state = describe_session_state(
             _deployment_config(flags, setting),
             user,
-            tenant.id,
+            tenant,
             [tenant],
-            None,
             True,
             False,
             False,
+            linked_organization=False,
         )
 
         assert state.can_create_workspace is not refused
