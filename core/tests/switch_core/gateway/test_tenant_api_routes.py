@@ -1965,8 +1965,9 @@ class TestCurrentTenantRoute:
         statement_counts: StatementCounts,
     ) -> None:
         """Checking a member's role reads their membership row, and the
-        organization only when that row does not answer, so a workspace in an
-        organization costs a member no more statements than one without."""
+        organization's members only when that row does not answer. The
+        organization row is read once more, to say whether it takes its
+        members from a directory."""
         tenant_id = f"tenant-{uuid.uuid4().hex[:8]}"
         organization_id = f"org-{uuid.uuid4().hex[:8]}"
         async with session_factory() as session:
@@ -2006,7 +2007,7 @@ class TestCurrentTenantRoute:
         assert response.status_code == 200, response.text
         statements = statement_counts.scopes[-1].statements
         assert sum("organization_members" in s for s in statements) == 1
-        assert len(statements) <= 8, statements
+        assert len(statements) <= 9, statements
 
     async def test_a_member_is_told_the_workspace_they_are_bound_to(
         self, session_factory: async_sessionmaker[AsyncSession]
@@ -2036,6 +2037,7 @@ class TestCurrentTenantRoute:
             "administers": False,
             "can_delete": False,
             "can_manage_data_protection": False,
+            "members_from_directory": False,
         }
 
     @pytest.mark.parametrize(
@@ -2130,6 +2132,7 @@ class TestOrganizationAdmins:
             # membership of their own.
             "can_delete": False,
             "can_manage_data_protection": False,
+            "members_from_directory": False,
         }
 
     async def test_an_org_admin_is_offered_and_may_switch_to_every_workspace_of_it(

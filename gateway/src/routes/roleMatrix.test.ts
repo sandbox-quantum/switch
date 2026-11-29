@@ -51,6 +51,7 @@ function capabilitiesOf(persona: Persona, flags: readonly string[]): Capabilitie
     inOrganization: true,
     canDeleteWorkspace: persona === "workspaceAdmin",
     canManageDataProtection: persona === "workspaceAdmin",
+    membersFromDirectory: false,
     // The harness's deployment has more than one organization (the server's
     // default one and the scenario's), so the organization's admin may not set
     // up the deployment's connector apps there, and the operator may: it

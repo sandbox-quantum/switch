@@ -67,6 +67,7 @@ from switch_core.gateway.schemas import (
 )
 from switch_core.keys import Keyring, KeyringError, Purpose
 from switch_core.logging_context import log_context
+from switch_core.organization_directory import OrganizationDirectory
 from switch_core.room_policy import RoomAction, RoomCaller, RoomDecision
 from switch_core.tenant_context import tenant_scope
 
@@ -1015,6 +1016,17 @@ async def every_workspace_of(
     )
 
 
+async def open_workspaces_of(
+    session_factory: async_sessionmaker[AsyncSession], organization_id: str
+) -> list[str]:
+    """The ids of the open (not archived) workspaces of `organization_id`."""
+    return [
+        tenant.id
+        for tenant in await every_workspace_of(session_factory, organization_id)
+        if tenant.archived_at is None
+    ]
+
+
 async def workspaces_in_organization(
     session_factory: async_sessionmaker[AsyncSession],
     user_id: str,
@@ -1488,39 +1500,96 @@ def second_workspace_refusal(config: SwitchConfig, *, is_operator: bool) -> str 
     return SECOND_WORKSPACE_REFUSAL
 
 
-def describe_session_state(
-    config: SwitchConfig,
-    user: User,
+LINKED_ORGANIZATION_REFUSAL = (
+    "This organization's workspace and members follow its directory, so this "
+    "can't be changed in Switch."
+)
+
+
+async def _organization(session: AsyncSession, organization_id: str) -> Organization:
+    organization = await session.get(Organization, organization_id)
+    if organization is None:
+        raise RuntimeError(
+            f"Organization {organization_id} is not visible to this session"
+        )
+    return organization
+
+
+async def in_linked_organization(
+    session: AsyncSession,
+    organization_directory: OrganizationDirectory,
+    organization_id: str | None,
+) -> bool:
+    """Whether the organization's members come from a directory
+    (`OrganizationDirectory.keeps_members_of`). Switch does not change the
+    workspaces or members of such an organization."""
+    if organization_id is None:
+        return False
+    return organization_directory.keeps_members_of(
+        await _organization(session, organization_id)
+    )
+
+
+def refuse_if_linked(
+    organization_directory: OrganizationDirectory, organization: Organization
+) -> None:
+    """Raise 409 for a change to a linked organization's workspaces or their
+    members. The operator is refused too."""
+    if organization_directory.keeps_members_of(organization):
+        raise HTTPException(status_code=409, detail=LINKED_ORGANIZATION_REFUSAL)
+
+
+async def refuse_in_linked_organization(
+    session: AsyncSession,
+    organization_directory: OrganizationDirectory,
+    organization_id: str | None,
+) -> None:
+    """`refuse_if_linked` for the organization with this id, which may be
+    None."""
+    if organization_id is not None:
+        refuse_if_linked(
+            organization_directory, await _organization(session, organization_id)
+        )
+
+
+def session_tenant(
     tenant_claim: str | None,
     tenants: list[TenantMembershipResponse],
     operator_entered: TenantMembershipResponse | None,
-    tenants_isolated: bool,
-    can_manage_connector_apps: bool,
-    connector_apps_in_dashboard: bool,
-    one_workspace_organizations: frozenset[str],
-    *,
-    hosted_operator: bool | None = None,
-) -> SessionStateResponse:
-    """What `_resolve_tenant_id` would make of this session, as data.
-    `one_workspace_organizations` are those of the caller's organizations
-    that get no more workspaces (`workspace_creation.keeps_one_workspace`).
-
-    Follows its order exactly — a claim is honoured only if it names one of
-    `tenants`, or is the workspace the platform operator entered
-    (`operator_entered`, which `_resolve_tenant_id` binds on
-    `_operator_may_enter`), and a bad claim is *not* rescued by a sole
-    membership — so a client told "ready" is never refused by the next
-    request, and one told otherwise knows which of `/tenants/{id}/switch`,
-    `POST /organizations` or `/invitations/accept` gets it unstuck.
-    """
-    tenant: TenantMembershipResponse | None = None
+) -> TenantMembershipResponse | None:
+    """The workspace `_resolve_tenant_id` would bind, in its order. A claim
+    counts only if it names one of `tenants` or the workspace the platform
+    operator entered (`operator_entered`). A bad claim is not rescued by a
+    sole membership."""
     if tenant_claim is not None:
         tenant = next((t for t in tenants if t.id == tenant_claim), None)
         if tenant is None and operator_entered is not None:
             tenant = operator_entered if operator_entered.id == tenant_claim else None
-    elif len(tenants) == 1:
-        tenant = tenants[0]
+        return tenant
+    if len(tenants) == 1:
+        return tenants[0]
+    return None
 
+
+def describe_session_state(
+    config: SwitchConfig,
+    user: User,
+    tenant: TenantMembershipResponse | None,
+    tenants: list[TenantMembershipResponse],
+    tenants_isolated: bool,
+    can_manage_connector_apps: bool,
+    connector_apps_in_dashboard: bool,
+    *,
+    linked_organization: bool,
+    hosted_operator: bool | None = None,
+) -> SessionStateResponse:
+    """What `_resolve_tenant_id` would make of this session, as data, given
+    the workspace it binds (`tenant`, from `session_tenant`). A client told
+    "ready" is never refused by the next request. One told otherwise knows
+    which of `/tenants/{id}/switch`, `POST /organizations` or
+    `/invitations/accept` gets it unstuck. `linked_organization` says whether
+    `tenant`'s organization takes its members from a directory. If so,
+    `can_add_workspace` is false."""
     if tenant is not None:
         state: Literal["ready", "needs_selection", "needs_workspace"] = "ready"
     elif tenants:
@@ -1561,17 +1630,12 @@ def describe_session_state(
         is None,
         can_add_workspace=tenants_isolated
         and tenant is not None
+        and not linked_organization
         and tenant.organization_role == ORGANIZATION_ADMIN_ROLE
         and refusal(False) is None
-        and second_workspace_refusal(config, is_operator=is_operator) is None
-        and tenant.organization_id not in one_workspace_organizations,
-        one_workspace_per_organization=second_workspace_refusal(
-            config, is_operator=is_operator
-        )
-        is not None
-        or (
-            tenant is not None and tenant.organization_id in one_workspace_organizations
-        ),
+        and second_workspace_refusal(config, is_operator=is_operator) is None,
+        one_workspace_per_organization=linked_organization
+        or second_workspace_refusal(config, is_operator=is_operator) is not None,
         invite_email_enabled=config.invite_email_enabled,
         can_manage_connector_apps=can_manage_connector_apps,
         connector_apps_in_dashboard=connector_apps_in_dashboard,

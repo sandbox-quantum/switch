@@ -18,6 +18,7 @@ from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.db.models import (
+    Invitation,
     Organization,
     OrganizationMember,
     Tenant,
@@ -28,7 +29,7 @@ from switch_core.db.session_scope import tenant_session
 from switch_core.db.stores.invitation_store import InvitationStore
 from switch_core.db.stores.join_domain_store import JoinDomainStore
 from switch_core.gateway import dependencies as gw_deps
-from switch_core.gateway import tenants
+from switch_core.gateway.auth import LINKED_ORGANIZATION_REFUSAL
 from switch_core.organization_directory import (
     NO_DIRECTORY_CHANGE,
     AdminToken,
@@ -52,7 +53,6 @@ from tests.switch_core.gateway.test_organization_routes import (
     _workspaces_created,
 )
 from tests.switch_core.test_workspace_creation import _add_is_blocked_by_lock
-from tests.telemetry_records import recording_telemetry
 
 UNREACHABLE = "The organization directory could not be reached."
 NOT_ALLOWED = "The organization's plan allows no more members."
@@ -361,7 +361,10 @@ async def _invitation(session_factory, tenant_id: str, inviter: str) -> str:
 
 
 class TestJoining:
-    async def test_accepting_an_invitation_joins_the_organization_in_the_directory(
+    """A workspace invitation or join domain made before the organization was
+    linked lets nobody in: the directory is not asked, and nothing is spent."""
+
+    async def test_accepting_an_invitation_is_refused_before_asking(
         self, session_factory, directory: _Directory
     ) -> None:
         ada = _name("ada")
@@ -372,101 +375,33 @@ class TestJoining:
         async with _client(_with(session_factory, directory), bob, None) as client:
             response = await client.post("/invitations/accept", json={"token": token})
 
-        assert response.status_code == 200, response.text
-        organization_id = await _organization_of(session_factory, tenant_id)
-        assert directory.asked == [("join", organization_id, bob, "member")]
-        assert await _role(session_factory, tenant_id, bob) == "member"
-
-    async def test_a_join_is_reported_only_once_it_commits(
-        self,
-        session_factory,
-        refusing: _Directory,
-        directory: _Directory,
-        monkeypatch: pytest.MonkeyPatch,
-    ) -> None:
-        service, sink = recording_telemetry()
-        monkeypatch.setattr(tenants, "current_telemetry", lambda: service)
-        ada = _name("ada")
-        tenant_id = await _workspace(session_factory, {ada: ("admin", "org_admin")})
-        token = await _invitation(session_factory, tenant_id, ada)
-        bob = await _outsider(session_factory)
-
-        async with _client(_with(session_factory, refusing), bob, None) as client:
-            refused = await client.post("/invitations/accept", json={"token": token})
-        # The directory refused, so the join rolled back: nothing to report.
-        assert refused.status_code == 409, refused.text
-        assert sink.events("invitation_accepted") == []
-
-        async with _client(_with(session_factory, directory), bob, None) as client:
-            joined = await client.post("/invitations/accept", json={"token": token})
-        assert joined.status_code == 200, joined.text
-        assert len(sink.events("invitation_accepted")) == 1
-
-    async def test_a_failed_join_leaves_the_invitation_unspent(
-        self, session_factory, unavailable: _Directory, directory: _Directory
-    ) -> None:
-        ada = _name("ada")
-        tenant_id = await _workspace(session_factory, {ada: ("admin", "org_admin")})
-        token = await _invitation(session_factory, tenant_id, ada)
-        bob = await _outsider(session_factory)
-
-        async with _client(_with(session_factory, unavailable), bob, None) as client:
-            refused = await client.post("/invitations/accept", json={"token": token})
+        assert response.status_code == 409, response.text
+        assert response.json()["detail"] == LINKED_ORGANIZATION_REFUSAL
+        assert directory.asked == []
+        assert await _role(session_factory, tenant_id, bob) is None
         async with tenant_session(session_factory, tenant_id) as session:
-            membership = await session.get(TenantMember, (tenant_id, bob))
-        async with _client(_with(session_factory, directory), bob, None) as client:
-            again = await client.post("/invitations/accept", json={"token": token})
+            invitation = await session.scalar(select(Invitation))
+        assert invitation is not None and invitation.uses_remaining == 1
 
-        _unavailable(refused)
-        assert membership is None
-        assert await _role(session_factory, tenant_id, bob) == "member"
-        # The single use was still there to spend.
-        assert again.status_code == 200, again.text
-
-    async def test_joining_by_domain_joins_the_organization_in_the_directory(
-        self, session_factory, directory: _Directory, unavailable: _Directory
-    ) -> None:
-        ada = _name("ada")
-        tenant_id = await _workspace(session_factory, {ada: ("admin", "org_admin")})
-        async with tenant_session(session_factory, tenant_id) as session:
-            await JoinDomainStore().add(
-                session, domain="example.invalid", created_by=ada
-            )
-            await session.commit()
-        bob = await _outsider(session_factory)
-
-        async with _client(_with(session_factory, unavailable), bob, None) as client:
-            refused = await client.post(f"/joinable-tenants/{tenant_id}/join")
-        async with _client(_with(session_factory, directory), bob, None) as client:
-            joined = await client.post(f"/joinable-tenants/{tenant_id}/join")
-
-        _unavailable(refused)
-        assert joined.status_code == 200, joined.text
-        organization_id = await _organization_of(session_factory, tenant_id)
-        assert directory.asked == [("join", organization_id, bob, "member")]
-
-    async def test_an_org_admin_joining_by_domain_is_not_asked_about(
+    async def test_joining_by_domain_is_refused_before_asking(
         self, session_factory, directory: _Directory
     ) -> None:
-        """Already in the organization, so joining a workspace of it changes
-        nothing there: the directory is not asked, and can't demote them."""
-        ada, bob = _name("ada"), _name("bob")
-        tenant_id = await _workspace(
-            session_factory, {ada: ("admin", "org_admin"), bob: ("member", "org_admin")}
-        )
+        ada = _name("ada")
+        tenant_id = await _workspace(session_factory, {ada: ("admin", "org_admin")})
         async with tenant_session(session_factory, tenant_id) as session:
             await JoinDomainStore().add(
                 session, domain="example.invalid", created_by=ada
             )
-            await session.delete(await session.get(TenantMember, (tenant_id, bob)))
             await session.commit()
+        bob = await _outsider(session_factory)
 
         async with _client(_with(session_factory, directory), bob, None) as client:
             joined = await client.post(f"/joinable-tenants/{tenant_id}/join")
 
-        assert joined.status_code == 200, joined.text
+        assert joined.status_code == 409, joined.text
+        assert joined.json()["detail"] == LINKED_ORGANIZATION_REFUSAL
         assert directory.asked == []
-        assert await _role(session_factory, tenant_id, bob) == "org_admin"
+        assert await _role(session_factory, tenant_id, bob) is None
 
 
 class TestChangingRoles:

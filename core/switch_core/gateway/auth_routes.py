@@ -25,7 +25,6 @@ from switch_core.accounts.deletion import (
     AccountDeletionWaiting,
     Workspace,
 )
-from switch_core.authz import ORGANIZATION_ADMIN_ROLE
 from switch_core.box_cluster import box_cluster_on
 from switch_core.bridges.agent.protocol.agent_core import AgentCore
 from switch_core.bridges.collaboration.lifecycle_service import (
@@ -38,7 +37,7 @@ from switch_core.clients.client_lifecycle_service import ClientLifecycleService
 from switch_core.config import SwitchConfig
 from switch_core.connections.broker import ServiceBroker, get_service_broker
 from switch_core.db.audit import ServerAuditAction, record_server_audit_event
-from switch_core.db.models import TENANT_ZERO_ID, ExternalUser, Organization, User
+from switch_core.db.models import TENANT_ZERO_ID, ExternalUser, User
 from switch_core.db.session_scope import organization_session
 from switch_core.db.stores.agent_store import AgentStore
 from switch_core.db.stores.api_key_store import ApiKeyStore
@@ -67,6 +66,7 @@ from switch_core.gateway.auth import (
     get_current_user,
     hash_password_off_loop,
     identity_session_of,
+    in_linked_organization,
     initial_tenant_claim,
     list_held_memberships,
     list_tenant_memberships,
@@ -74,6 +74,7 @@ from switch_core.gateway.auth import (
     password_matches_off_loop,
     session_identity,
     session_signed_in,
+    session_tenant,
     set_session_cookie,
     sign_out_session,
     signed_claims,
@@ -134,11 +135,9 @@ from switch_core.gateway.schemas import (
     SignupRequest,
     SignupResponse,
     StartOverResponse,
-    TenantMembershipResponse,
     UpdateMeRequest,
 )
 from switch_core.gateway.sign_in_events import record_sign_in, sign_in_failed
-from switch_core.gateway.workspace_creation import keeps_one_workspace
 from switch_core.observability.catalogue import AUTH_SIGN_IN_FAILURES
 from switch_core.observability.metrics import metrics
 from switch_core.organization_admin_notices import OrganizationAdminNotices
@@ -673,19 +672,25 @@ async def session_state(
     entered = await operator_entered_workspace(
         session_factory, user, auth.tenant_claim, tenants
     )
+    tenant = session_tenant(auth.tenant_claim, tenants, entered)
+    linked = False
+    if tenant is not None and tenant.organization_id is not None:
+        async with organization_session(
+            session_factory, tenant.organization_id
+        ) as organization_reader:
+            linked = await in_linked_organization(
+                organization_reader, organization_directory, tenant.organization_id
+            )
     return describe_session_state(
         config,
         user,
-        auth.tenant_claim,
+        tenant,
         tenants,
-        entered,
         client_lifecycle.tenants_isolated,
         can_manage_connector_apps=await deployment_manager(session_factory, user)
         is not None,
         connector_apps_in_dashboard=await connector_apps_in_dashboard(session_factory),
-        one_workspace_organizations=await _one_workspace_organizations(
-            session_factory, organization_directory, tenants
-        ),
+        linked_organization=linked,
         # Read from the operator list only, never from `users.role`. A hint for
         # the web's navigation, so nothing is written to the operator log here:
         # `require_operator` records list changes before any operator route
@@ -693,31 +698,6 @@ async def session_state(
         # Without a box cluster, not read or sent.
         hosted_operator=operators.is_operator(user.id) if box_cluster_on() else None,
     )
-
-
-async def _one_workspace_organizations(
-    session_factory: async_sessionmaker[AsyncSession],
-    organization_directory: OrganizationDirectory,
-    tenants: list[TenantMembershipResponse],
-) -> frozenset[str]:
-    """Those of the organizations of `tenants` that keep one workspace, among
-    those the caller is `org_admin` of: whom `can_add_workspace` is about.
-    Nothing is read where the directory keeps none."""
-    keeping: set[str] = set()
-    if not organization_directory.keeps_any_organization():
-        return frozenset()
-    for organization_id in {
-        t.organization_id
-        for t in tenants
-        if t.organization_id and t.organization_role == ORGANIZATION_ADMIN_ROLE
-    }:
-        async with organization_session(session_factory, organization_id) as session:
-            organization = await session.get(Organization, organization_id)
-        if organization is not None and keeps_one_workspace(
-            organization_directory, organization
-        ):
-            keeping.add(organization_id)
-    return frozenset(keeping)
 
 
 @router.get("/auth/me")

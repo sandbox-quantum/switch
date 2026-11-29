@@ -77,15 +77,19 @@ from switch_core.gateway.admin_tokens import (
     signed_in_creator_token,
 )
 from switch_core.gateway.auth import (
+    LINKED_ORGANIZATION_REFUSAL,
     AuthenticatedCaller,
     get_authenticated_caller,
     get_authenticated_user_id,
     get_current_user,
+    in_linked_organization,
     membership_in_organization,
+    open_workspaces_of,
     organization_candidates,
     organization_workspaces_bindable_by,
     organizations_bindable_by,
     rebind_if_left,
+    refuse_in_linked_organization,
     second_workspace_refusal,
     session_signed_in,
     workspaces_in_organization,
@@ -129,12 +133,10 @@ from switch_core.gateway.schemas import (
 from switch_core.gateway.service_connections import service_refusal
 from switch_core.gateway.workspace_creation import (
     NOTHING_CHANGED,
-    ONE_WORKSPACE,
     create_organization_for,
     create_workspace,
     directory_failed,
     directory_sign_in_required,
-    keeps_one_workspace,
     lock_workspace_allowance,
     refuse_a_workspace_name_taken,
 )
@@ -606,6 +608,9 @@ async def list_organization_workspaces(
     agent_store: Annotated[AgentStore, Depends(get_agent_store)],
     room_store: Annotated[RoomStore, Depends(get_room_store)],
     organization_store: Annotated[OrganizationStore, Depends(get_organization_store)],
+    organization_directory: Annotated[
+        OrganizationDirectory, Depends(get_organization_directory)
+    ],
     user: Annotated[User, Depends(get_current_user)],
 ) -> list[OrganizationWorkspaceResponse]:
     """The organization's workspaces the caller may enter, and their role in
@@ -624,9 +629,15 @@ async def list_organization_workspaces(
         is not None
     )
     is_operator = user.role == "admin"
+    linked = await in_linked_organization(
+        session, organization_directory, organization_id
+    )
     # Let go of the request's connection while each workspace is read on a
     # session of its own: everything shown of it, on the one session.
     await session.commit()
+    restores = administers and not (
+        linked and await open_workspaces_of(session_factory, organization_id)
+    )
     described: list[OrganizationWorkspaceResponse] = []
     for tenant_id in await organization_candidates(
         session_factory, user.id, organization_id, is_operator=is_operator
@@ -649,11 +660,12 @@ async def list_organization_workspaces(
                 tenant_role=workspace.role,
                 organization_role=workspace.organization_role,
             )
-            blocked = (
-                _ARCHIVE_ADMINS_ONLY
-                if not administers
-                else archive_blocked_reason(tenant.id, current_id)
-            )
+            if not administers:
+                blocked: str | None = _ARCHIVE_ADMINS_ONLY
+            elif linked:
+                blocked = LINKED_ORGANIZATION_REFUSAL
+            else:
+                blocked = archive_blocked_reason(tenant.id, current_id)
             described.append(
                 OrganizationWorkspaceResponse(
                     **workspace.model_dump(),
@@ -672,7 +684,7 @@ async def list_organization_workspaces(
                     archive_blocked_reason=(
                         blocked if tenant.archived_at is None else None
                     ),
-                    can_restore=tenant.archived_at is not None and administers,
+                    can_restore=tenant.archived_at is not None and restores,
                 )
             )
     return described
@@ -717,24 +729,23 @@ async def create_organization_workspace(
     becomes its `admin`. The session stays where it is: an `org_admin` adds
     workspaces for others as often as for themselves.
 
-    Refused with 409 under `one_organization_one_workspace`, since
-    the organization has its workspace already, and for an organization that
-    keeps one workspace whatever the setting (`keeps_one_workspace`).
-    Otherwise counts against the creator's allowance as every workspace does,
-    and is refused where the deployment allows none, but not by `invite_only`
-    sign-up, which governs who comes onto the server rather than what an
-    organization adds. The platform operator is exempt, as everywhere.
+    Refused with 409 in a linked organization, to the operator too. Also
+    refused with 409 under `one_organization_one_workspace`, since the
+    organization has its workspace already. Otherwise counts against the
+    creator's allowance as every workspace does, and is refused where the
+    deployment allows none, but not by `invite_only` sign-up, which governs
+    who comes onto the server rather than what an organization adds. The
+    platform operator is exempt from the cap and the allowance.
     """
     access = await require_organization_admin(
         session, user_store, organization_store, user, operator_restores=False
     )
+    organization_id = access.organization_id
+    await refuse_in_linked_organization(
+        session, organization_directory, organization_id
+    )
     if refusal := second_workspace_refusal(config, is_operator=user.role == "admin"):
         raise HTTPException(status_code=409, detail=refusal)
-    organization_id = access.organization_id
-    if keeps_one_workspace(
-        organization_directory, await _organization(session, organization_id)
-    ):
-        raise HTTPException(status_code=409, detail=ONE_WORKSPACE)
     await refuse_a_workspace_name_taken(
         session, session_factory, organization_id, req.name, renaming=None
     )

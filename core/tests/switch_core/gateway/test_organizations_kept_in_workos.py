@@ -22,11 +22,11 @@ from switch_core.db.session_scope import tenant_session
 from switch_core.db.stores.user_store import UserStore
 from switch_core.gateway import dependencies as gw_deps
 from switch_core.gateway.admin_tokens import CREATING_AN_ORGANIZATION, SIGN_IN_ENDED
+from switch_core.gateway.auth import LINKED_ORGANIZATION_REFUSAL
 from switch_core.gateway.license_acceptance import current_license
 from switch_core.gateway.license_acceptance import router as license_router
+from switch_core.gateway.tenants import LAST_OPEN_WORKSPACE
 from switch_core.gateway.workspace_creation import (
-    ONE_WORKSPACE,
-    ONLY_WORKSPACE,
     OPERATOR_CANNOT_CREATE,
 )
 from tests.switch_core.gateway.test_member_changes_with_workos import (
@@ -265,7 +265,7 @@ class TestItsOneWorkspace:
             )
 
         assert response.status_code == 409
-        assert response.json()["detail"] == ONE_WORKSPACE
+        assert response.json()["detail"] == LINKED_ORGANIZATION_REFUSAL
 
     async def test_it_is_not_deleted(self, session_factory) -> None:
         ada, _, workspace_id = await self._created(session_factory)
@@ -282,7 +282,7 @@ class TestItsOneWorkspace:
         assert current.status_code == 200, current.text
         assert current.json()["can_delete"] is False
         assert deleted.status_code == 409
-        assert deleted.json()["detail"] == ONLY_WORKSPACE
+        assert deleted.json()["detail"] == LAST_OPEN_WORKSPACE
 
     async def test_the_session_offers_no_workspace_to_add(
         self, session_factory

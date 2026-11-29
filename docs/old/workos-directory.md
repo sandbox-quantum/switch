@@ -27,10 +27,12 @@ off by default; this page says what works today and what does not yet.
   its invitation.
 - `GATEWAY_SIGNUP_MODE=invite_only` or `open`; the server refuses to start
   with `default_tenant`. Under `invite_only` nobody but the operator creates
-  an organization. Under `open` someone may create one (up to
-  `GATEWAY_MAX_WORKSPACES_PER_USER`). With `MEMBERS_SERVICE_URL` set it is
-  created in WorkOS too and linked at once (see Creating an organization);
-  without, it is Switch's own until an operator links it (below).
+  an organization. Under `open` someone with no workspace may create one
+  (up to `GATEWAY_MAX_WORKSPACES_PER_USER`, or one in total under
+  `GATEWAY_ONE_ORGANIZATION_ONE_WORKSPACE`, on for Switch Cloud unless set).
+  With `MEMBERS_SERVICE_URL` set it is created in WorkOS too and linked at
+  once (see Creating an organization); without, it is Switch's own until an
+  operator links it (below).
 
 With the Helm chart (`deploy/remote/helm/switch`), set
 `switchCore.organizationDirectory.mode: workos` and `secrets.workosApiKey`
@@ -108,7 +110,8 @@ organization signs in and the organization has no workspace. An archived
 workspace counts, because an Org Admin can restore it.
 
 Switch makes Default, not the person signing in. It does not count against
-anyone's `GATEWAY_MAX_WORKSPACES_PER_USER`. Nobody has an admin membership
+anyone's `GATEWAY_MAX_WORKSPACES_PER_USER`, or as anyone's one organization
+under `GATEWAY_ONE_ORGANIZATION_ONE_WORKSPACE`. Nobody has an admin membership
 in it, because the organization's Org Admins administer all of its
 workspaces. Its URL slug is the organization's slug followed by `-default`.
 If two members sign in at once, only one Default is made. The second sign-in
@@ -128,6 +131,31 @@ the last admin of one. A sign-in or daily check during the removal cannot
 add a workspace back. If WorkOS refuses the removal, they stay in the
 organization and the admin is told so. Their next sign-in or the daily check
 gives the workspaces back as a Member, but not their keys or connections.
+
+## Workspaces
+
+A linked organization has one open workspace with every member in it. Switch
+refuses (409) any change to its workspaces or to who is in them:
+
+- adding a workspace, renaming one, or archiving one;
+- removing someone from a workspace, changing a workspace role, or adding an
+  org member to a workspace;
+- workspace invitations and join domains, and accepting an invitation or
+  joining through a domain made before the link. Previewing such an invitation
+  gives the same 409. Revoking an invitation and removing a join domain still
+  work.
+
+The platform operator is refused too. An archived workspace can be restored
+only while the organization has no open workspace.
+
+An Org Admin administers the workspace without an admin membership. They may
+erase people, set when messages are deleted, and delete it. Other members do
+not stop a deletion while another workspace is open, because they are in that
+one too. The last open workspace cannot be deleted. An organization linked
+with several workspaces is brought down to one by deleting the others.
+Nothing deletes a workspace automatically.
+
+The dashboard does not offer the refused actions.
 
 ## Roles
 
@@ -362,9 +390,8 @@ or making an Org Admin a Member is still offered: it ends their access at
 once, and the page says it lasts only until WorkOS is read again (their next
 sign-in, or the daily check) unless the same change is made there. The
 platform operator, on a linked organization with no admin, is told the admin
-has to be made in WorkOS. A workspace's Invitations section says that only
-people already in the organization can accept, since accepting can't add
-anyone new to it.
+has to be made in WorkOS. The workspace pages and the organization's Users
+page offer no workspace changes (see Workspaces).
 
 ## Not done yet
 

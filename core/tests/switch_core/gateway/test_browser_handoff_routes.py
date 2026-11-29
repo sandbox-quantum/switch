@@ -449,7 +449,9 @@ async def _archive_acme(factory: async_sessionmaker[AsyncSession], ada: User) ->
 
 async def _delete_acme(factory: async_sessionmaker[AsyncSession], ada: User) -> None:
     async with tenant_session(factory, _ACME) as session:
-        await delete_workspace(session, _ACME, ada.id, ada.id)
+        await delete_workspace(
+            session, _ACME, ada.id, ada.id, members_block_deletion=True
+        )
         await session.commit()
 
 

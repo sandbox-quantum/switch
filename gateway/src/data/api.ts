@@ -3790,6 +3790,9 @@ export interface CurrentTenant {
   // Whether they may set a retention window and erase people's data: their
   // own admin membership, as for deleting it.
   can_manage_data_protection: boolean;
+  // Whether its organization's members come from a directory. Then its
+  // workspace and its members are not changed here.
+  members_from_directory: boolean;
 }
 
 export type UsageMetric =

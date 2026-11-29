@@ -37,6 +37,7 @@ function authState(canAdminTenant: boolean) {
       inOrganization: false,
       canDeleteWorkspace: false,
       canManageDataProtection: false,
+      membersFromDirectory: false,
       canManageConnectorApps: false,
       connectorAppsInDashboard: null,
       features: ALL_OFF,

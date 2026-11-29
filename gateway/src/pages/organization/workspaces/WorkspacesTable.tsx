@@ -128,6 +128,9 @@ interface Props {
    * organization has an admin, the platform operator. Without it the row
    * offers nothing: no "…" at all, rather than one that opens on reasons. */
   administers: boolean;
+  /** The organization's members come from a directory. Its one workspace is
+   * not renamed, given admins or archived here. */
+  membersFromDirectory: boolean;
   organizationName: string;
   /** The workspace the session is on now, so its row can say so; null for a
    * session with none (the platform operator, say). */
@@ -144,6 +147,7 @@ interface Props {
  * back. Every action follows the server's answer for that workspace. */
 export default function WorkspacesTable({
   administers,
+  membersFromDirectory,
   organizationName,
   currentId,
   workspaces,
@@ -201,17 +205,19 @@ export default function WorkspacesTable({
           onClick: () => void switchWorkspace(row.id),
         });
       }
-      actions.push({
-        label: "Rename workspace",
-        icon: <EditOutlined fontSize="small" />,
-        onClick: () => setPending({ kind: "rename", workspace: row }),
-      });
-      actions.push({
-        label: "Manage admins",
-        icon: <ManageAccountsOutlined fontSize="small" />,
-        onClick: () => setPending({ kind: "admins", workspace: row }),
-      });
-      if (row.archived_at === null) {
+      if (!membersFromDirectory) {
+        actions.push({
+          label: "Rename workspace",
+          icon: <EditOutlined fontSize="small" />,
+          onClick: () => setPending({ kind: "rename", workspace: row }),
+        });
+        actions.push({
+          label: "Manage admins",
+          icon: <ManageAccountsOutlined fontSize="small" />,
+          onClick: () => setPending({ kind: "admins", workspace: row }),
+        });
+      }
+      if (row.archived_at === null && !membersFromDirectory) {
         actions.push({
           label: "Archive workspace",
           icon: <ArchiveOutlined fontSize="small" />,
@@ -310,7 +316,7 @@ export default function WorkspacesTable({
         ),
       },
     ];
-  }, [administers, currentId]);
+  }, [administers, membersFromDirectory, currentId]);
 
   return (
     <>

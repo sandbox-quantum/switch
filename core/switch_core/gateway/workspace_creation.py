@@ -111,39 +111,6 @@ def license_first(config: SwitchConfig) -> str:
     )
 
 
-ONE_WORKSPACE = (
-    "This organization is kept in its account settings, where an organization "
-    "has one workspace, so no more are added."
-)
-ONLY_WORKSPACE = (
-    "This is the organization's only workspace, kept for as long as the "
-    "organization is."
-)
-
-
-def keeps_one_workspace(
-    organization_directory: OrganizationDirectory, organization: Organization
-) -> bool:
-    """Whether `organization` gets no more workspaces and keeps its last one:
-    one the directory keeps, where every product sharing it has an
-    organization's one workspace. One linked with several before keeps them."""
-    return organization_directory.keeps_members_of(organization)
-
-
-async def is_its_only_kept_workspace(
-    session_factory: async_sessionmaker[AsyncSession],
-    organization_directory: OrganizationDirectory,
-    organization: Organization,
-    tenant_id: str,
-) -> bool:
-    """Whether `tenant_id` is the last workspace of an organization that keeps
-    one (`keeps_one_workspace`), which is not deleted."""
-    if not keeps_one_workspace(organization_directory, organization):
-        return False
-    workspaces = await every_workspace_of(session_factory, organization.id)
-    return [workspace.id for workspace in workspaces] == [tenant_id]
-
-
 def _derive_slug(name: str) -> str:
     """A URL-safe slug from an organization's or workspace's name.
 
