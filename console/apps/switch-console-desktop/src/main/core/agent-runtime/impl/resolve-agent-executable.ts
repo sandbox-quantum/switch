@@ -1,5 +1,6 @@
 import type { DependencyId } from '@switch-console/core/deps/runtime';
 import { resolveCommandPath } from '@switch-console/core/deps/runtime';
+import { hostPlatform } from '@main/core/agent-runtime/impl/remote-node-platform';
 import type { IHostDependencyStore } from '@main/core/dependencies/host-dependency-store';
 import type { IExecutionContext } from '@main/core/execution-context/types';
 import { log } from '@main/lib/logger';
@@ -74,7 +75,9 @@ export async function resolveAgentExecutableWithReason({
   if (selection?.kind === 'pinned' || selection?.kind === 'path') {
     const chosen = selection.kind === 'pinned' ? selection.realpath : selection.path;
     if (chosen) {
-      if (await resolveCommandPath(chosen, ctx)) return { path: chosen, selectionProblem: null };
+      const platform = await hostPlatform(connectionId, ctx);
+      if (await resolveCommandPath(chosen, ctx, platform))
+        return { path: chosen, selectionProblem: null };
       log.warn(
         `[resolveAgentExecutable] ${selection.kind === 'pinned' ? 'Pinned realpath' : 'Saved path'} "${chosen}" for ${providerId} not found — falling back to auto-resolution`
       );
@@ -100,7 +103,8 @@ export async function resolveAgentExecutableWithReason({
   }
 
   // Live resolution via execution context
-  const resolved = await resolveCommandPath(binaryName, ctx);
+  const platform = await hostPlatform(connectionId, ctx);
+  const resolved = await resolveCommandPath(binaryName, ctx, platform);
   if (resolved) {
     resolvedPathCache.set(key, resolved);
     return { path: resolved, selectionProblem };

@@ -5347,6 +5347,9 @@ version of their own to them without also giving them a release of their own.
 
 #### Fixed
 
+- **On Windows, an SSH Linux host's agent CLIs are found.** Provider readiness
+  looked for them as if the host ran Windows, so an installed CLI read as
+  "CLI not installed".
 - **Connecting a messaging app through its own install is counted.**
   `bridge_connected` gains `method` (`credentials` or `app_install`): an
   install that started and failed is reported, and one that finished is

@@ -1,5 +1,5 @@
 import type { HostDependencySelection } from '@switch-console/core/deps/runtime';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { IHostDependencyStore } from '@main/core/dependencies/host-dependency-store';
 
 const resolveCommandPathMock = vi.hoisted(() =>
@@ -8,6 +8,8 @@ const resolveCommandPathMock = vi.hoisted(() =>
 
 vi.mock('@switch-console/core/deps/runtime', () => ({
   resolveCommandPath: resolveCommandPathMock,
+  toPlatform: (p: NodeJS.Platform) =>
+    p === 'darwin' ? 'macos' : p === 'win32' ? 'windows' : 'linux',
 }));
 
 vi.mock('@main/lib/logger', () => ({
@@ -44,7 +46,11 @@ describe('resolveAgentExecutable', () => {
         hostDependencyStore: makeStore({ kind: 'path', path: '/usr/local/bin/claude' }),
       });
       expect(result).toBe('/usr/local/bin/claude');
-      expect(resolveCommandPathMock).toHaveBeenCalledWith('/usr/local/bin/claude', ctx);
+      expect(resolveCommandPathMock).toHaveBeenCalledWith(
+        '/usr/local/bin/claude',
+        ctx,
+        expect.any(String)
+      );
     });
 
     it('falls through to auto-resolution when stored path does not exist', async () => {
@@ -224,5 +230,45 @@ describe('resolveAgentExecutableWithReason on Windows with the official Codex in
       hostDependencyStore: makeStore(null),
     });
     expect(result).toEqual({ path: official, selectionProblem: null });
+  });
+});
+
+describe('resolveAgentExecutable on an SSH host, from a Windows machine', () => {
+  const desktop = process.platform;
+  const sshCtx = { exec: vi.fn().mockResolvedValue({ stdout: 'Linux\n', stderr: '' }) };
+
+  beforeEach(() => {
+    Object.defineProperty(process, 'platform', { value: 'win32' });
+    resolveCommandPathMock.mockResolvedValue('/root/.local/bin/claude');
+  });
+
+  afterEach(() => {
+    Object.defineProperty(process, 'platform', { value: desktop });
+  });
+
+  it.each([
+    ['auto resolution', null],
+    ['a saved path', { kind: 'path', path: '/root/.local/bin/claude' } as const],
+  ])("probes with the host's platform for %s", async (_name, selection) => {
+    await resolveAgentExecutable({
+      providerId: 'claude',
+      binaryName: 'claude',
+      ctx: sshCtx as never,
+      hostDependencyStore: makeStore(selection),
+      connectionId: 'ssh:builder',
+    });
+
+    expect(resolveCommandPathMock).toHaveBeenCalledWith(expect.any(String), sshCtx, 'linux');
+  });
+
+  it('still probes this machine as Windows', async () => {
+    await resolveAgentExecutable({
+      providerId: 'claude',
+      binaryName: 'claude',
+      ctx,
+      hostDependencyStore: makeStore(null),
+    });
+
+    expect(resolveCommandPathMock).toHaveBeenCalledWith('claude', ctx, 'windows');
   });
 });
