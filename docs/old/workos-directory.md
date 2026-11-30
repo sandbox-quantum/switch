@@ -175,11 +175,12 @@ but Switch logs it at `warning`, with the WorkOS membership and organization.
 ## The mirror
 
 One switch-core process follows WorkOS's Events API, every 30 seconds, for
-changes to a linked organization's memberships, and applies them. It starts
-from when it first runs; once a day, and whenever it starts, it also compares
-every linked organization's members with WorkOS and applies the difference,
-which catches up anything from before it ran or missed since. It keeps its
-place in the database, so a restart resumes where it stopped.
+changes to a linked organization's memberships and name (see "Name"), and
+applies them. It starts from when it first runs; once a day, and whenever it
+starts, it also compares every linked organization's members with WorkOS and
+applies the difference, which catches up anything from before it ran or missed
+since. It keeps its place in the database, so a restart resumes where it
+stopped.
 
 A change that fails to apply is tried again on the next pass, up to five
 times. It is then passed over, and that organization is checked in full on
@@ -383,6 +384,35 @@ connected; or WorkOS couldn't be read (`organizations_unreadable`), with a
 "Try again". They're offered to sign in again, which picks up an invitation
 or a membership made meanwhile. With several organizations, the picker says
 "Choose an organization", since each has its one workspace.
+
+## Name
+
+WorkOS holds a linked organization's name. With `MEMBERS_SERVICE_URL` set, an
+Org Admin renames it from the Organization General page. Switch sends
+`PATCH /v1/auth/tenants` with `{"name": ...}` and the admin's token, as for a
+member change, and keeps the name the service answers with. If that name breaks
+Switch's own name rules, Switch keeps the old name and answers 503. The slug does
+not change. The page checks the name as the admin types, and sends it
+NFC-normalized and trimmed, as it checked it. The service decides, and the page
+shows its 422 message unchanged. Without `MEMBERS_SERVICE_URL`, a rename is
+refused with 409 and the page says to rename the organization in its account
+settings.
+
+A rename made in WorkOS reaches Switch through the mirror, on
+`organization.updated` and in the daily check. Switch reads the WorkOS
+organization and takes a changed name, recorded in the audit log with no actor
+and `source` `directory_event` or `daily_check`. A name Switch's own rules
+refuse is logged as an error and not taken. If the organization's
+`external_id` no longer matches the customer recorded at the link, Switch takes
+no name, logs an error each time, and records one directory conflict (`kind`
+`directory_customer_changed`) for each value. The link stays. The name syncs
+again once `external_id` is corrected in WorkOS.
+
+A newly linked organization keeps its Switch name until the mirror next reads
+it: the next `organization.updated` event, or the daily check, which also runs
+when the mirror starts.
+
+An organization nobody linked keeps its name in Switch, as before.
 
 ## When a customer leaves
 

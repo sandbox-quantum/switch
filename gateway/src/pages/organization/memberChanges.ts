@@ -3,65 +3,21 @@ import { useAuth } from "../../data/AuthContext";
 import {
   type OrganizationRole,
   needsOrganizationSignIn,
-  organizationSignInUrl,
   organizationToSignInTo,
   removeOrganizationMember,
   signInAfterAccessEnded,
   updateOrganizationRole,
 } from "../../data/api";
+import { signInThenMake, takeKeptChange } from "./afterSignIn";
 
-/** A change kept across the sign-in it waited on, made again once, on coming
- * back: only in the organization it was made in, only by the person who asked
- * for it (the sign-in may come back as someone else), and only within ten
- * minutes, long enough to sign in and short enough that a change left behind
- * is not made by surprise later. */
 export type MemberChange = { userId: string; role: OrganizationRole } | { userId: string; remove: true };
-type PendingChange = {
-  change: MemberChange;
-  organizationId: string;
-  askedBy: string;
-  savedAt: number;
-};
 const PENDING_CHANGE_KEY = "switch.pendingOrganizationMemberChange";
-const PENDING_CHANGE_TTL_MS = 10 * 60 * 1000;
 
 function make(change: MemberChange): Promise<{ warning: string | null }> {
   return "remove" in change
     ? removeOrganizationMember(change.userId)
     : updateOrganizationRole(change.userId, change.role);
 }
-
-function signInThenMake(
-  change: MemberChange,
-  organizationId: string,
-  askedBy: string,
-  signInTo: string | null,
-): void {
-  const pending: PendingChange = { change, organizationId, askedBy, savedAt: Date.now() };
-  window.sessionStorage.setItem(PENDING_CHANGE_KEY, JSON.stringify(pending));
-  window.location.href = organizationSignInUrl(window.location.pathname, signInTo);
-}
-
-function takePendingChange(organizationId: string, signedInAs: string): MemberChange | null {
-  const kept = window.sessionStorage.getItem(PENDING_CHANGE_KEY);
-  window.sessionStorage.removeItem(PENDING_CHANGE_KEY);
-  if (kept === null) return null;
-  try {
-    const pending = JSON.parse(kept) as PendingChange;
-    if (
-      pending.organizationId !== organizationId ||
-      pending.askedBy !== signedInAs ||
-      typeof pending.savedAt !== "number" ||
-      Date.now() - pending.savedAt > PENDING_CHANGE_TTL_MS
-    ) {
-      return null;
-    }
-    return pending.change;
-  } catch {
-    return null;
-  }
-}
-
 
 /** Making a change to an organization's members, the way organization Users
  * does: where its members come from a directory that takes the change only
@@ -118,7 +74,7 @@ export function useMemberChanges({
         // for one is shown as the failure it is, not sent round again.
         if (needsOrganizationSignIn(err) && !replayed && !asOperator) {
           if (!signInAfterAccessEnded(err)) {
-            signInThenMake(change, organizationId, selfId, organizationToSignInTo(err));
+            signInThenMake(PENDING_CHANGE_KEY, change, organizationId, selfId, organizationToSignInTo(err));
             return;
           }
           setToFinish(change);
@@ -136,7 +92,7 @@ export function useMemberChanges({
   useEffect(() => {
     if (replayed.current) return;
     replayed.current = true;
-    const pending = takePendingChange(organizationId, selfId);
+    const pending = takeKeptChange<MemberChange>(PENDING_CHANGE_KEY, organizationId, selfId);
     if (pending !== null) void act(pending, true);
   }, [act, organizationId, selfId]);
 
@@ -149,7 +105,7 @@ export function useMemberChanges({
     /** Send the admin to sign in, then finish the change on coming back. */
     finish: () =>
       toFinish !== null &&
-      signInThenMake(toFinish, organizationId, selfId, finishSigningInTo),
+      signInThenMake(PENDING_CHANGE_KEY, toFinish, organizationId, selfId, finishSigningInTo),
     dismissError: () => {
       setActionError(null);
       setToFinish(null);

@@ -98,6 +98,11 @@ class OrganizationCreatedNotRead(DirectoryUnavailable):
         self.workos_organization_id = workos_organization_id
 
 
+class DirectoryNameRefused(DirectoryRefusal):
+    """The directory refused the name. `message` is the directory's text,
+    shown unchanged."""
+
+
 class DirectorySignInRequired(DirectoryError):
     """The directory takes the change only from the admin as it knows them,
     and the admin's sign-in can't get a token of theirs for it as it stands
@@ -160,9 +165,9 @@ class OrganizationDirectory(Protocol):
         ...
 
     def sends_changes_for(self, organization: Organization) -> bool:
-        """Whether changes made from Switch to `organization`'s members are
-        made in the directory too, so that they last. False where Switch's
-        tables are the record."""
+        """Whether changes made from Switch to `organization`'s members and
+        name are made in the directory too, so that they last. False where
+        Switch's tables are the record."""
         ...
 
     def keeps_any_organization(self) -> bool:
@@ -213,6 +218,18 @@ class OrganizationDirectory(Protocol):
         directory, in the organization `create_organization` answered with,
         or None if they hold none there: it may be one they created before
         and have since left or been moved out of."""
+        ...
+
+    async def rename_organization(
+        self, organization: Organization, name: str, admin_token: AdminToken
+    ) -> str:
+        """Rename `organization` to `name` and return the name to store.
+
+        A directory that keeps the name returns the name it stored. Where it
+        takes the rename only from the admin, `admin_token` gets their token
+        for it, and its errors are raised as they are. Raise
+        `DirectoryNameRefused` if the directory refuses the name.
+        """
         ...
 
     async def join(self, organization: Organization, user_id: str, role: str) -> None:
@@ -318,6 +335,11 @@ class LocalDirectory:
     ) -> str | None:
         # Switch's own: its creator is its `org_admin`.
         return ORGANIZATION_ADMIN_ROLE
+
+    async def rename_organization(
+        self, organization: Organization, name: str, admin_token: AdminToken
+    ) -> str:
+        return name
 
     async def join(self, organization: Organization, user_id: str, role: str) -> None:
         return None

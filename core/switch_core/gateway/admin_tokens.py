@@ -1,6 +1,6 @@
 """The signed-in person's own access to their organization's account, for
 what its account service takes only from them (`members_service.py`):
-changing its members, and creating it.
+changing its members, renaming it, and creating it.
 
 An admin signs in once, through WorkOS AuthKit, and that sign-in's refresh
 token is kept with the identity session their cookie stands on
@@ -48,6 +48,7 @@ from switch_core.workos_authkit import AuthKitRefused, AuthKitUnavailable
 logger = logging.getLogger(__name__)
 
 CHANGING_MEMBERS = "change the organization's members"
+RENAMING = "rename the organization"
 CREATING_AN_ORGANIZATION = "create an organization"
 
 NOT_THROUGH_WORKOS = "Your sign-in can't {doing}. Sign in again to do it."
@@ -103,15 +104,26 @@ def signed_in_admin_token(
     """What gets the signed-in admin's token for a WorkOS organization, from
     the identity session the request's cookie stands on, when a change asks
     for it."""
+    return _admin_token(request, identity_sessions, user, CHANGING_MEMBERS)
+
+
+def signed_in_renaming_token(
+    request: Request,
+    identity_sessions: Annotated[IdentitySessions, Depends(get_identity_sessions)],
+    user: Annotated[User, Depends(get_current_user)],
+) -> AdminToken:
+    """`signed_in_admin_token` for renaming the organization."""
+    return _admin_token(request, identity_sessions, user, RENAMING)
+
+
+def _admin_token(
+    request: Request, identity_sessions: IdentitySessions, user: User, doing: str
+) -> AdminToken:
     identity_session = session_identity(request)
 
     async def renew(workos_organization_id: str) -> str:
         return await _renew(
-            identity_sessions,
-            user.id,
-            identity_session,
-            workos_organization_id,
-            CHANGING_MEMBERS,
+            identity_sessions, user.id, identity_session, workos_organization_id, doing
         )
 
     return renew
