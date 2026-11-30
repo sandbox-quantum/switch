@@ -2,8 +2,6 @@ import type { ChatSummary } from '@switch-console/chat-ui/contracts/chats';
 import { isConsoleGroupChatSummary } from '@switch-console/chat-ui/model/agent-conversations';
 import type { RemoteRoomSummary } from '@shared/core/switch-servers/switch-servers';
 
-export { isConsoleGroupChatSummary };
-
 /**
  * A 1-1 Console chat: a direct room with exactly one agent and no
  * messaging-app bridge. With agent_chats on, it shows in the chat UI and not

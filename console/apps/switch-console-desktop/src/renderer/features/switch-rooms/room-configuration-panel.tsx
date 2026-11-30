@@ -9,12 +9,12 @@ import {
 } from '@switch-console/chat-ui/components/room-configuration-panel';
 import { type ChatSummary } from '@switch-console/chat-ui/contracts/chats';
 import { useChatHost } from '@switch-console/chat-ui/host';
+import { isConsoleGroupChatSummary } from '@switch-console/chat-ui/model/agent-conversations';
 import { Button } from '@switch-console/chat-ui/primitives/button';
 import { Loader2, RefreshCw } from 'lucide-react';
 import { observer } from 'mobx-react-lite';
 import { opensAsConsoleChat } from '@renderer/features/chats/console-chat-redirect';
 import { chatsStore } from '@renderer/features/chats/stores/chats';
-import { isConsoleGroupChatSummary } from '@renderer/features/switch-servers/room-filters';
 import { switchRoomsStore } from '@renderer/features/switch-servers/switch-rooms-store';
 import { administersWorkspaceById } from '@renderer/features/switch-servers/workspace-admin';
 import { workspacesStore } from '@renderer/features/workspaces/workspaces-store';
