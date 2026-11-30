@@ -15,7 +15,7 @@ import uuid
 from datetime import UTC, datetime
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.accounts.account_reset import AccountReset
@@ -25,6 +25,7 @@ from switch_core.accounts.deletion import (
     AccountDeletionWaiting,
     Workspace,
 )
+from switch_core.accounts.organization_purge import PurgeRefused
 from switch_core.db.audit import ServerAuditAction
 from switch_core.db.models import (
     TENANT_ZERO_ID,
@@ -48,6 +49,7 @@ from switch_core.visibility.box_removal import (
     removal_state,
 )
 from tests.switch_core.accounts.test_account_deletion import _deletion
+from tests.switch_core.gateway.test_reset_test_account import _solo_workspace
 from tests.switch_core.hosted_machine_helpers import add_workspace, seed_machine
 
 ZERO = Workspace(id=TENANT_ZERO_ID, name="Zero", role="member")
@@ -436,3 +438,73 @@ async def test_an_account_with_no_machine_is_held_but_not_audited(
             )
         )
     assert audited is None
+
+
+async def test_a_deletion_after_an_earlier_reset_is_audited_on_its_own(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """A keep-login reset's entry doesn't stand in for a later deletion's,
+    even when the deletion first finds a machine only on a later ask."""
+    deletion, _, _ = _deletion(session_factory)
+    user = await _person(session_factory)
+    await _machine(session_factory, user, "vm")
+    with pytest.raises(AccountDeletionWaiting):
+        await deletion.tear_down_machines(user, [ZERO], user.id, reset=True)
+    await deletion.clear_deleting(user.id)
+    # The reset's machine is long gone by the deletion.
+    async with tenant_session(session_factory, TENANT_ZERO_ID) as session:
+        await session.execute(
+            delete(MachineWorkspace).where(MachineWorkspace.owner_id == user.id)
+        )
+        await session.commit()
+    async with session_factory() as session:
+        await session.execute(
+            delete(CloudMachine).where(CloudMachine.owner_id == user.id)
+        )
+        await session.commit()
+    # The deletion's first ask finds nothing; a claim makes one meanwhile.
+    await deletion.tear_down_machines(user, [ZERO], user.id, reset=False)
+    await _machine(session_factory, user, "vm")
+    with pytest.raises(AccountDeletionWaiting):
+        await deletion.tear_down_machines(user, [ZERO], user.id, reset=False)
+    async with session_factory() as session:
+        kinds = list(
+            await session.scalars(
+                select(ServerAuditEvent.details["for"].astext)
+                .where(
+                    ServerAuditEvent.action == ServerAuditAction.USER_MACHINES_TEARDOWN,
+                    ServerAuditEvent.target_id == user.id,
+                )
+                .order_by(ServerAuditEvent.occurred_at)
+            )
+        )
+    assert kinds == ["reset", "deletion"]
+
+
+async def test_a_reset_refused_after_the_teardown_lifts_the_hold(
+    session_factory: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A purge refusing after the teardown (a race `_plan` didn't see) leaves
+    the account as it was, able to claim again, as a deletion does."""
+    deletion, _, _ = _deletion(session_factory)
+    user_id, _, solo, _ = await _solo_workspace(session_factory)
+
+    async def refused(*_args, **_kwargs):
+        raise PurgeRefused("Someone joined meanwhile.")
+
+    monkeypatch.setattr(deletion.machines, "run", refused)
+    reset = AccountReset(
+        session_factory=session_factory, purge=deletion.machines, deletion=deletion
+    )
+    async with session_factory() as session:
+        user = await session.get(User, user_id)
+        assert user is not None
+        with pytest.raises(AccountDeletionRefused):
+            await reset.reset(
+                session,
+                user,
+                [Workspace(id=solo, name="Solo", role="admin")],
+                keep_login=True,
+            )
+    assert not await _deleting(session_factory, user_id)
