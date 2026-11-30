@@ -161,6 +161,7 @@ class TestOpening:
                 "controller_id": controller.controller_id,
                 "assignment_revision": 1,
                 "report_within_s": 60,
+                "attached_report_within_s": 600,
                 "connection_id": opened["connection_id"],
                 "generation": opened["generation"],
                 "heartbeat_interval_s": controller_routes.PING_INTERVAL_SECONDS,

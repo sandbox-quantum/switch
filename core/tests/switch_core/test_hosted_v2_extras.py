@@ -311,7 +311,15 @@ async def test_a_status_report_reads_the_bound_agents_and_locks(monkeypatch) -> 
 
     monkeypatch.setattr(service_module, "controller_release_view", lambda *_: None)
     controller = SimpleNamespace(
-        id="c", status={}, kind="local", assignment_revision=3, owner_id="u"
+        id="c",
+        status={},
+        status_seq=None,
+        last_seen_at=None,
+        connected_at=None,
+        disconnected_at=None,
+        kind="local",
+        assignment_revision=3,
+        owner_id="u",
     )
     listed = AsyncMock(return_value=[])
     locked = AsyncMock(return_value=(None, None))

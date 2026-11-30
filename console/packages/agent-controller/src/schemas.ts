@@ -433,6 +433,11 @@ export const connectionStateSchema = z.object({
   controller_id: id,
   assignment_revision: revision,
   report_within_s: z.number().int().positive(),
+  /**
+   * How often to report while this socket is attached and nothing changed, once a report
+   * taken `report_within_s` after it attached went out; absent from a server from before it.
+   */
+  attached_report_within_s: z.number().int().positive().optional(),
   connection_id: id,
   generation: z.number().int(),
   heartbeat_interval_s: z.number().positive(),
