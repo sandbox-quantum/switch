@@ -150,7 +150,11 @@ def made_up_spec(seats: int, tenants: list[str]) -> list[dict]:
 
 
 def _controller_db(
-    path: Path, controller_id: str, agent_ids: list[str], *, duplicate_slot: bool = False
+    path: Path,
+    controller_id: str,
+    agent_ids: list[str],
+    *,
+    duplicate_slot: bool = False,
 ) -> None:
     """The v1 controller's store, as `agent-controller/src/store.ts` makes it:
     the two tables the copy job reads (`meta.controller_id`, `agent_users`)."""
@@ -168,11 +172,18 @@ def _controller_db(
         )
         db.executemany(
             "INSERT INTO meta VALUES (?, ?)",
-            [("controller_id", controller_id), ("server", "https://switch.example.net"), ("name", "fake v1")],
+            [
+                ("controller_id", controller_id),
+                ("server", "https://switch.example.net"),
+                ("name", "fake v1"),
+            ],
         )
         db.executemany(
             "INSERT INTO agent_users VALUES (?, ?, '2026-11-01T00:00:00Z')",
-            [(1 if duplicate_slot else slot, agent) for slot, agent in enumerate(agent_ids, start=1)],
+            [
+                (1 if duplicate_slot else slot, agent)
+                for slot, agent in enumerate(agent_ids, start=1)
+            ],
         )
     path.chmod(0o600)
 
@@ -260,15 +271,26 @@ def seed(
                 grow.truncate(DB_TOO_LARGE)
         else:
             _controller_db(
-                db, controller_id, slot_ids, duplicate_slot=first_seat and trap == "duplicate-slot"
+                db,
+                controller_id,
+                slot_ids,
+                duplicate_slot=first_seat and trap == "duplicate-slot",
             )
             if first_seat and trap == "db-with-wal":
                 _write(state / "controller.db-wal", b"\0" * 32, 0o600)
         _own(state, controller_uid, as_root)
         if db.exists() and not db.is_symlink():
-            owner = controller_uid + 101 if (first_seat and trap == "db-owned-by-agent-user") else controller_uid
+            owner = (
+                controller_uid + 101
+                if (first_seat and trap == "db-owned-by-agent-user")
+                else controller_uid
+            )
             _own(db, owner, as_root)
-        _write(state / "secrets" / "credential", b"swc_fake_v1_controller_credential", 0o600)
+        _write(
+            state / "secrets" / "credential",
+            b"swc_fake_v1_controller_credential",
+            0o600,
+        )
         secrets.append(str((state / "secrets" / "credential").relative_to(root)))
         for slot, agent in enumerate(agents, start=1):
             if trap == "store-slot-missing" and first_seat and slot == 2:
@@ -277,23 +299,37 @@ def seed(
             agent_uid = controller_uid + 100 + slot
             counts = copied if moves else Counts()
             # Only `workspace/` moves, to `workspaces/<name>/` on the box.
-            counts.ordinary(home / "workspace" / "README.md", f"{agent['name']}\n".encode())
+            counts.ordinary(
+                home / "workspace" / "README.md", f"{agent['name']}\n".encode()
+            )
             counts.ordinary(home / "workspace" / "src" / "main.py", b"print('hello')\n")
             if moves:
                 targets.append(f"workspaces/{agent['name']}")
             if first_slot is None and moves:
                 first_slot = home
             # HOME (provider state and logins) and the controller's watcher: never.
-            _write(home / "home" / ".claude" / ".credentials.json", b'{"fake": "claude login"}', 0o600)
-            _write(home / "home" / ".codex" / "auth.json", b'{"fake": "codex login"}', 0o600)
+            _write(
+                home / "home" / ".claude" / ".credentials.json",
+                b'{"fake": "claude login"}',
+                0o600,
+            )
+            _write(
+                home / "home" / ".codex" / "auth.json",
+                b'{"fake": "codex login"}',
+                0o600,
+            )
             _write(home / "home" / "sessions" / "s1.jsonl", b"{}\n")
             _write(home / "watcher" / "login.json", b'{"fake": "watcher login"}', 0o600)
             secrets += [
-                str((home / "home" / ".claude" / ".credentials.json").relative_to(root)),
+                str(
+                    (home / "home" / ".claude" / ".credentials.json").relative_to(root)
+                ),
                 str((home / "home" / ".codex" / "auth.json").relative_to(root)),
                 str((home / "watcher" / "login.json").relative_to(root)),
             ]
-            not_copied.append(str((home / "home" / "sessions" / "s1.jsonl").relative_to(root)))
+            not_copied.append(
+                str((home / "home" / "sessions" / "s1.jsonl").relative_to(root))
+            )
             # As the v1 controller makes them (`systemd-runtime.ts`): the slot,
             # its watcher, home and workspace folders are the controller's, in
             # the agents' group (seat uid + 1); the slot and watcher 1770, home
@@ -304,14 +340,29 @@ def seed(
                 if path.is_symlink():
                     continue
                 inside_watcher = path.relative_to(home).parts[0] == "watcher"
-                _own(path, controller_uid if inside_watcher else agent_uid, as_root, agents_gid)
-            for path, mode in ((home, 0o1770), (home / "watcher", 0o1770), (home / "home", 0o770), (home / "workspace", 0o770)):
+                _own(
+                    path,
+                    controller_uid if inside_watcher else agent_uid,
+                    as_root,
+                    agents_gid,
+                )
+            for path, mode in (
+                (home, 0o1770),
+                (home / "watcher", 0o1770),
+                (home / "home", 0o770),
+                (home / "workspace", 0o770),
+            ):
                 _own(path, controller_uid, as_root, agents_gid)
                 path.chmod(mode)
             # The slot's agent-id marker, as the controller writes it.
             marker = home / AGENT_ID_MARKER
             # two-slots-one-agent: slot 02's marker names the agent of slot 01.
-            two = trap == "two-slots-one-agent" and moves and index == in_manifest[0] and slot == 2
+            two = (
+                trap == "two-slots-one-agent"
+                and moves
+                and index == in_manifest[0]
+                and slot == 2
+            )
             marker.write_text(agents[0]["id"] if two else agent["id"])
             marker.chmod(0o640)
             _own(marker, controller_uid, as_root, controller_uid + 1)
@@ -369,7 +420,12 @@ def seed(
     copied.bytes += setuid.stat().st_size
     # Odd but usable names are copied as they are; names the box can't hold
     # as written (not UTF-8, a control character) are refused and counted.
-    for name in (b"..dots", b"name with spaces", b"-starts-with-dash", "caf\u00e9".encode()):
+    for name in (
+        b"..dots",
+        b"name with spaces",
+        b"-starts-with-dash",
+        "caf\u00e9".encode(),
+    ):
         path = Path(os.fsdecode(bytes(hostile) + b"/" + name))
         path.write_bytes(b"x")
         copied.files += 1
@@ -401,7 +457,13 @@ def seed(
     return {
         "seat_map": SEAT_MAP,
         "seats": [
-            {"index": i, **{k: seat.get(k) for k in ("seat_key", "v1_controller_id", "tenant_id", "agents")}}
+            {
+                "index": i,
+                **{
+                    k: seat.get(k)
+                    for k in ("seat_key", "v1_controller_id", "tenant_id", "agents")
+                },
+            }
             for i, seat in enumerate(spec)
         ],
         "ran_as_root": as_root,
@@ -428,9 +490,17 @@ def seed(
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=(__doc__ or "").split("\n\n")[0])
-    parser.add_argument("target", type=Path, help="an empty directory: the fake v1 disk's root")
-    parser.add_argument("--spec", type=Path, help="JSON list of seats: seat_key, v1_controller_id, tenant_id, agents [{id, name}]")
-    parser.add_argument("--seats", type=int, default=3, help="without --spec: how many made-up seats")
+    parser.add_argument(
+        "target", type=Path, help="an empty directory: the fake v1 disk's root"
+    )
+    parser.add_argument(
+        "--spec",
+        type=Path,
+        help="JSON list of seats: seat_key, v1_controller_id, tenant_id, agents [{id, name}]",
+    )
+    parser.add_argument(
+        "--seats", type=int, default=3, help="without --spec: how many made-up seats"
+    )
     parser.add_argument(
         "--tenant",
         action="append",
@@ -439,9 +509,15 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--bulk-bytes", type=int, default=16 * 1024**2)
     parser.add_argument("--tiny-files", type=int, default=2000)
-    parser.add_argument("--cap-trap", choices=("depth", "file-size"), help="seed one past the job's cap")
-    parser.add_argument("--depth-cap", type=int, default=DEPTH_CAP, help="the job's depth cap")
-    parser.add_argument("--file-cap", type=int, default=FILE_CAP_BYTES, help="the job's single-file cap")
+    parser.add_argument(
+        "--cap-trap", choices=("depth", "file-size"), help="seed one past the job's cap"
+    )
+    parser.add_argument(
+        "--depth-cap", type=int, default=DEPTH_CAP, help="the job's depth cap"
+    )
+    parser.add_argument(
+        "--file-cap", type=int, default=FILE_CAP_BYTES, help="the job's single-file cap"
+    )
     parser.add_argument("--trap", choices=TRAPS)
     args = parser.parse_args(argv)
     if not args.target.is_dir():

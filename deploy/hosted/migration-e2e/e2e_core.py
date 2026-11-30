@@ -91,7 +91,11 @@ async def seed(person: str, agents: int, workspaces: int = 1) -> dict:
                 user = User(name=person, email=f"{person}@example.invalid", role="user")
                 session.add(user)
                 await session.flush()
-                session.add(TenantMember(tenant_id=TENANT_ZERO_ID, user_id=user.id, role="member"))
+                session.add(
+                    TenantMember(
+                        tenant_id=TENANT_ZERO_ID, user_id=user.id, role="member"
+                    )
+                )
                 machine = await seed_machine(
                     session,
                     owner_id=user.id,
@@ -105,7 +109,10 @@ async def seed(person: str, agents: int, workspaces: int = 1) -> dict:
                 machine.data_volume_id = VOLUME
                 machine.instance_type = "m6i.large"
                 machine.heartbeat = {
-                    "disk": {"total_bytes": 200 * 1024**3, "available_bytes": 194 * 1024**3}
+                    "disk": {
+                        "total_bytes": 200 * 1024**3,
+                        "available_bytes": 194 * 1024**3,
+                    }
                 }
                 controller = await link_controller(session, machine)
                 for n in range(1, agents + 1):
@@ -124,7 +131,11 @@ async def seed(person: str, agents: int, workspaces: int = 1) -> dict:
                     await session.commit()
             with tenant_scope(SECOND_TENANT):
                 async with factory() as session:
-                    session.add(TenantMember(tenant_id=SECOND_TENANT, user_id=user_id, role="member"))
+                    session.add(
+                        TenantMember(
+                            tenant_id=SECOND_TENANT, user_id=user_id, role="member"
+                        )
+                    )
                     machine = await session.get(CloudMachine, machine_id)
                     assert machine is not None
                     await add_workspace(session, machine, created_at=machine.created_at)
@@ -170,7 +181,11 @@ async def machine_state(machine_id: str, state: str) -> dict:
                     raise SystemExit("no such machine")
                 machine.state = state
                 await session.commit()
-                return {"machine_id": machine_id, "state": state, "backend": machine.backend}
+                return {
+                    "machine_id": machine_id,
+                    "state": state,
+                    "backend": machine.backend,
+                }
     finally:
         await engine.dispose()
 
@@ -197,7 +212,10 @@ async def box_enrols(machine_id: str) -> dict:
                     await session.flush()
                     controller.status = {"agents": []}
                     replaced = workspace.controller_id
-                    if replaced is not None and replaced != workspace.moving_from_controller_id:
+                    if (
+                        replaced is not None
+                        and replaced != workspace.moving_from_controller_id
+                    ):
                         await session.execute(
                             update(AgentDefinition)
                             .where(
@@ -241,7 +259,9 @@ async def disk_spec(person_id: str) -> list[dict]:
                         await session.execute(
                             select(Agent.id, Agent.name)
                             .join(AgentDefinition, AgentDefinition.agent_id == Agent.id)
-                            .where(AgentDefinition.controller_id == workspace.controller_id)
+                            .where(
+                                AgentDefinition.controller_id == workspace.controller_id
+                            )
                             .order_by(Agent.name)
                         )
                     ).all()
@@ -269,7 +289,9 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("name")
     p = commands.add_parser("machine-state")
     p.add_argument("machine_id")
-    p.add_argument("state", choices=["queued", "starting", "ready", "stopping", "stopped"])
+    p.add_argument(
+        "state", choices=["queued", "starting", "ready", "stopping", "stopped"]
+    )
     p = commands.add_parser("box-enrols")
     p.add_argument("machine_id")
     p = commands.add_parser("disk-spec")
