@@ -54,6 +54,7 @@ async def test_a_feed_cancelled_mid_read_lets_the_read_finish(
         SimpleNamespace(id="user"),  # type: ignore[arg-type]
         ping_seconds=60,
         recheck_seconds=60,
+        reread_seconds=60,
         queue_max=10,
         session_current=still_current,
     )
