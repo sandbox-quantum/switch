@@ -57,21 +57,19 @@ export default function TeamSurveyStep({
 }) {
   const [companySize, setCompanySize] = useState<string | null>(null);
   const [role, setRole] = useState<string | null>(null);
-  const [agentCount, setAgentCount] = useState<string | null>(null);
   const [useCases, setUseCases] = useState<string[]>([]);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const complete = companySize !== null && role !== null && agentCount !== null && useCases.length > 0;
+  const complete = companySize !== null && role !== null && useCases.length > 0;
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (companySize === null || role === null || agentCount === null || useCases.length === 0) return;
+    if (companySize === null || role === null || useCases.length === 0) return;
     setSubmitting(true);
     setError(null);
     const answers: TeamSurveyAnswers = {
       company_size: companySize,
       role,
-      agent_count: agentCount,
       use_cases: useCases,
     };
     try {
@@ -99,13 +97,6 @@ export default function TeamSurveyStep({
           onChange={setCompanySize}
         />
         <Choice id="your-role" label="Your role" choices={survey.choices.role} value={role} onChange={setRole} />
-        <Choice
-          id="agent-count"
-          label="Number of AI agents"
-          choices={survey.choices.agent_count}
-          value={agentCount}
-          onChange={setAgentCount}
-        />
         <fieldset className="flex flex-col gap-3">
           <legend className="mb-3 text-sm font-medium">Primary use cases</legend>
           {survey.choices.use_cases.map((useCase) => (

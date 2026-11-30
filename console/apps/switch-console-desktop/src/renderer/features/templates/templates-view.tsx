@@ -1,3 +1,4 @@
+import { LIST_PAGE_WIDTH } from '@switch-console/chat-ui/components/list-toolbar';
 import { ServerPage } from '@switch-console/chat-ui/components/server-page';
 import { TemplateCard } from '@switch-console/chat-ui/components/template-card';
 import {
@@ -33,7 +34,6 @@ import { homeRedirect } from '@renderer/features/switch-servers/home-target';
 import { ServerSectionTitlebar } from '@renderer/features/switch-servers/server-section-titlebar';
 import { switchServersStore } from '@renderer/features/switch-servers/switch-servers-store';
 import { workspacesStore } from '@renderer/features/workspaces/workspaces-store';
-import { LIST_PAGE_WIDTH } from '@renderer/lib/components/list-toolbar';
 import { failureText } from '@renderer/lib/errors/describe-failure';
 import { toast } from '@renderer/lib/hooks/use-toast';
 import { rpc } from '@renderer/lib/ipc';

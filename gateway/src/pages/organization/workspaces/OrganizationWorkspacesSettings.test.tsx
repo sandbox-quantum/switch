@@ -454,6 +454,20 @@ describe("OrganizationWorkspacesSettings", () => {
     expect(screen.queryByRole("button", { name: "Create workspace" })).toBeNull();
   });
 
+  it("offers an organization admin no Create workspace once the server allows no second one", async () => {
+    auth.canAddWorkspace = false;
+    answerFetch({
+      "GET /organizations/current": [200, org()],
+      "GET /organizations/current/workspaces": [200, [workspace({ id: "w1", name: "Acme" })]],
+    });
+
+    render(<OrganizationWorkspacesSettings />);
+
+    expect(await screen.findByText("Acme")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Create workspace" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Actions for Acme" })).toBeTruthy();
+  });
+
   it("shows a load failure rather than an empty table", async () => {
     answerFetch({
       "GET /organizations/current": [200, org()],

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { landingOf } from './checks.ts';
+import { fill, landingOf } from './checks.ts';
 
 describe('landingOf', () => {
   const routing = new Set(['decision_routing']);
@@ -28,5 +28,20 @@ describe('landingOf', () => {
       state: 'page',
       dialog: { param: 'new', title: 'New room' },
     });
+  });
+});
+
+describe('fill', () => {
+  it('fills a device page with a device no persona has, which the page still opens for', () => {
+    const objects = {
+      roomId: 'r',
+      agentId: 'a',
+      referenceId: 'ref',
+      documentId: 'd',
+      packageId: 'p',
+      templateId: 't',
+      names: {},
+    };
+    expect(fill('/settings/devices/:deviceId', objects)).toBe('/settings/devices/no-such-device');
   });
 });

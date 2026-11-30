@@ -106,6 +106,7 @@ export const PAGES: readonly MatrixPage[] = [
   page("/settings/message-routing", ADMINS, "decision_routing"),
   page("/settings/ai-providers", EVERYONE),
   page("/settings/devices", EVERYONE),
+  page("/settings/devices/:deviceId", EVERYONE),
   page("/settings/account", EVERYONE),
 
   page("/settings/org/general", ORGANIZATION_ADMIN_OR_OPERATOR),
