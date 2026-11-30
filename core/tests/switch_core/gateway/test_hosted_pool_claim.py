@@ -677,12 +677,28 @@ async def test_a_bind_nobody_takes_still_fails_in_the_end(
     box_id = await _waiting_box(app.factory)
     person = await _person(app.factory, "untaken@example.com")
     assert (await _ensure(app, person)).json()["machine_id"] == box_id
+    # Timed from the bind's own request, as written, not this process's clock:
+    # a slow runner can be seconds past it by the time the test reads the time.
+    [asked] = [
+        request.occurred_at for request in await _requests_of_kind(app.factory, "bind")
+    ]
     async with app.factory() as session:
-        now = datetime.now(UTC)
-        assert await expire_binds(session, now + BIND_UNTAKEN_TIMEOUT - SECOND) == 0
-        assert await expire_binds(session, now + BIND_UNTAKEN_TIMEOUT + SECOND) == 1
+        assert await expire_binds(session, asked + BIND_UNTAKEN_TIMEOUT - SECOND) == 0
+        assert await expire_binds(session, asked + BIND_UNTAKEN_TIMEOUT + SECOND) == 1
         await session.commit()
     assert await _reapable(app) == [box_id]
+
+
+async def _requests_of_kind(factory, kind: str) -> list[ServerAuditEvent]:
+    async with factory() as session:
+        rows = await session.scalars(
+            select(ServerAuditEvent).where(
+                ServerAuditEvent.action == ServerAuditAction.HOSTED_BOX_PROVISION,
+                ServerAuditEvent.details["phase"].astext == "requested",
+                ServerAuditEvent.details["kind"].astext == kind,
+            )
+        )
+        return list(rows)
 
 
 async def test_a_refill_written_with_a_bind_never_makes_the_bind_time_out(
