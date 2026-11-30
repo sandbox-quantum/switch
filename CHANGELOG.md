@@ -488,10 +488,13 @@ version of their own to them without also giving them a release of their own.
   organization with one workspace, by accepting or by signing in as a member
   there, joins its workspace too, and leaving the organization leaves it.
 - **Onboarding sets up an organization the way Switch Trust does.** Where
-  organizations are created in WorkOS, someone in none yet is asked what the
-  organization is called, under Trust's name rules; someone who may not
-  create one is told they aren't in an organization yet and offered to sign
-  in again. With several, the picker chooses an organization.
+  organizations are created in WorkOS, someone in none yet is asked to accept
+  the license, then what the organization is called, under Trust's name
+  rules; nothing is created in WorkOS until the license is accepted, and
+  creating one there (from Console too) is refused until it is, saying where
+  to accept it. Someone who may not create one is told they aren't in an
+  organization yet and offered to sign in again. With several, the picker
+  chooses an organization.
 - **A message in a busy chat no longer costs every member's Console stream a
   database pass of its own at the same instant.** Chat stream passes hold at
   most a quarter of the process's database pool at once, and a pass over that

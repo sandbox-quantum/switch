@@ -6,9 +6,10 @@ import { Input } from "@switch-console/chat-ui/primitives/input";
 import { Label } from "@switch-console/chat-ui/primitives/label";
 import { SHARED_UI_CLASS } from "@switch-console/chat-ui/model/scope";
 import { pickSubtitle } from "@switch-console/chat-ui/model/workspace-offers";
-import { useState } from "react";
+import { Spinner } from "@switch-console/chat-ui/primitives/spinner";
+import { useCallback, useEffect, useState } from "react";
 import { useAuth } from "../../data/AuthContext";
-import { oidcLoginUrl } from "../../data/api";
+import { type LicenseAcceptance, fetchLicenseAcceptance, oidcLoginUrl } from "../../data/api";
 import OrganizationsWithoutWorkspace from "../account/OrganizationsWithoutWorkspace";
 import { inviteTokenFrom, storePendingInvite } from "../../data/sessionState";
 import { OrDivider, PRIMARY_BUTTON } from "../auth/AuthLayout";
@@ -16,6 +17,7 @@ import CenteredCard from "./CenteredCard";
 import { AGENT_MANAGEMENT, GATEWAY_ONBOARDING } from "../../data/featureFlags";
 import { GET_STARTED } from "../get-started/paths";
 import CreateWorkspaceForm from "./CreateWorkspaceForm";
+import { LicenseStep } from "./License";
 import OrganizationSetupForm from "./OrganizationSetupForm";
 import { WorkspaceOfferRows, useWorkspaceOffers } from "./WorkspaceOffers";
 
@@ -58,10 +60,50 @@ function JoinWithInvite() {
   );
 }
 
+/** The license, before anything is set up in the account every Switch
+ * product shares: the server creates nothing there until the current one is
+ * accepted. Then `children`. */
+function LicenseFirst({ children }: { children: React.ReactNode }) {
+  const [acceptance, setAcceptance] = useState<LicenseAcceptance | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const load = useCallback(() => {
+    setError(null);
+    fetchLicenseAcceptance().then(setAcceptance, (err: unknown) =>
+      setError(err instanceof Error ? err.message : String(err)),
+    );
+  }, []);
+  useEffect(load, [load]);
+
+  if (error !== null)
+    return (
+      <CenteredCard
+        title="Something went wrong"
+        subtitle="Switch couldn't check whether you've accepted its license."
+      >
+        <div className="flex flex-col gap-5">
+          <Alert variant="destructive">{error}</Alert>
+          <Button className={PRIMARY_BUTTON} onClick={load}>
+            Try again
+          </Button>
+        </div>
+      </CenteredCard>
+    );
+  if (acceptance === null)
+    return (
+      <div className="flex h-screen items-center justify-center">
+        <Spinner className="size-6" aria-label="Checking the license" />
+      </div>
+    );
+  if (acceptance.accepted_version !== acceptance.version)
+    return <LicenseStep signingUp showSteps={false} onAccepted={setAcceptance} />;
+  return <>{children}</>;
+}
+
 /** Where organizations are kept in the account every Switch product shares:
- * the organization is set up the way Switch Trust sets one up, with one
- * workspace. Someone who may not create one is told they aren't in one yet,
- * and how to get into one. */
+ * the license first, then the organization, set up the way Switch Trust sets
+ * one up, with one workspace. Someone who may not create one is told they
+ * aren't in one yet, and how to get into one. */
 function DirectoryOnboarding({ landing }: { landing: string }) {
   const { session } = useAuth();
   const canCreate = session?.can_create_workspace ?? false;
@@ -87,14 +129,16 @@ function DirectoryOnboarding({ landing }: { landing: string }) {
     );
   }
   return (
-    <CenteredCard title="Welcome to Switch Rooms!" subtitle="Set up your organization to get started.">
-      <div className="space-y-6">
-        <OrganizationsWithoutWorkspace />
-        <OrganizationSetupForm landing={landing} />
-        <OrDivider />
-        <JoinWithInvite />
-      </div>
-    </CenteredCard>
+    <LicenseFirst>
+      <CenteredCard title="Welcome to Switch Rooms!" subtitle="Set up your organization to get started.">
+        <div className="space-y-6">
+          <OrganizationsWithoutWorkspace />
+          <OrganizationSetupForm landing={landing} />
+          <OrDivider />
+          <JoinWithInvite />
+        </div>
+      </CenteredCard>
+    </LicenseFirst>
   );
 }
 

@@ -50,6 +50,7 @@ from switch_core.gateway.auth import (
     workspace_creation_refusal,
 )
 from switch_core.gateway.dependencies import current_telemetry
+from switch_core.gateway.license_acceptance import current_license
 from switch_core.gateway.schemas import (
     OrganizationCreateResponse,
     OrganizationSummary,
@@ -87,6 +88,23 @@ OPERATOR_CANNOT_CREATE = (
     "one per person, by the person who owns it when they first sign in. An "
     "operator can't create one for them."
 )
+
+
+def license_first(config: SwitchConfig) -> str:
+    """Why creating an organization waits, where organizations are created
+    in the account every Switch product shares: the license comes first, and
+    the dashboard is where it is read and accepted."""
+    where = (
+        f"Open {config.dashboard_base_url} to read and accept it."
+        if config.dashboard_base_url
+        else "Open the Switch dashboard to read and accept it."
+    )
+    return (
+        "Accept the Switch license before setting up your organization: nothing "
+        f"is created in your organization's account until you have. {where}"
+    )
+
+
 ONE_WORKSPACE = (
     "This organization is kept in its account settings, where an organization "
     "has one workspace, so no more are added. Rename a workspace rather than "
@@ -342,7 +360,8 @@ async def create_organization_for(
     it can take a minute (`members_service.py`), and the lock holds a
     connection. The allowance is checked again under the lock before
     Switch's rows are written, and the directory asked to discard what it
-    recorded if that refuses.
+    recorded if that refuses. Where the directory creates it, the caller must
+    have accepted the current license (`gateway/license_acceptance.py`).
     """
     allowance: User | None = None
     if caller.is_operator and config.organizations_created_in_directory:
@@ -366,6 +385,16 @@ async def create_organization_for(
         )
         if second is not None:
             raise HTTPException(status_code=409, detail=second)
+        # Where the organization is made in the shared account, nothing is
+        # sent there until its creator has accepted the current license; the
+        # dashboard's onboarding asks for it first. Elsewhere the web sign-up
+        # asks for it once the workspace is made, and Console asks for none, so it
+        # is not required here.
+        if (
+            config.organizations_created_in_directory
+            and user.license_accepted_version != current_license().version
+        ):
+            raise HTTPException(status_code=409, detail=license_first(config))
     # Nothing is held while the directory is asked.
     await session.commit()
     try:

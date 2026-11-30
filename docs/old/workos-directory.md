@@ -288,7 +288,12 @@ The dashboard's onboarding follows suit (`organizations_in_directory` in
 `GET /auth/session`). Someone signed in and in no organization yet who may
 create one is asked what Switch Trust asks, "What's your organization
 called?", held to the same rules (64 characters at most, no `"` or `\`).
-Someone who may not create one is told they aren't in an organization yet, to ask an
+The license comes first: nothing is created in the shared account until the
+person has accepted the current one (`users.license_accepted_version`), and
+`POST /organizations` is refused with 409 until then, from Switch Console
+too, with a message saying to accept it in the dashboard. Where
+organizations are kept in Switch, the web sign-up asks for the license once
+the workspace is made, as before. Someone who may not create one is told they aren't in an organization yet, to ask an
 admin, and offered to sign in again, which picks up an invitation or a
 membership made meanwhile. With several organizations, the picker says
 "Choose an organization", since each has its one workspace.

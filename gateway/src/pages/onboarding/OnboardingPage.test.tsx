@@ -157,6 +157,13 @@ describe("OnboardingPage", () => {
 });
 
 describe("OnboardingPage where organizations are kept in the shared account", () => {
+  const ACCEPTED = {
+    "GET /auth/me/license": [
+      200,
+      { version: "v2", accepted_version: "v2", accepted_at: "2026-11-30T00:00:00Z" },
+    ] as Answer,
+  };
+
   function signedInHere(canCreate: boolean) {
     vi.mocked(useAuth).mockReturnValue({
       session: {
@@ -172,9 +179,35 @@ describe("OnboardingPage where organizations are kept in the shared account", ()
     } as unknown as ReturnType<typeof useAuth>);
   }
 
+  it("asks for the license first, then sets up the organization", async () => {
+    const asked = answer({
+      "GET /organizations/without-workspace": NONE_LEFT,
+      ...NO_OFFERS,
+      "GET /auth/me/license": [200, { version: "v2", accepted_version: null, accepted_at: null }],
+      "GET /license": [200, { version: "v2", text: "The Switch license." }],
+      "PUT /auth/me/license": [
+        200,
+        { version: "v2", accepted_version: "v2", accepted_at: "2026-11-30T00:00:00Z" },
+      ],
+    });
+    signedInHere(true);
+    render(<OnboardingPage />);
+
+    expect(await screen.findByRole("heading", { name: "Review the license" })).toBeTruthy();
+    expect(screen.queryByLabelText(/What's your organization called/)).toBeNull();
+    // Sign-up's step bar puts the license last; here it comes first, so none.
+    expect(screen.queryByLabelText("Sign-up steps")).toBeNull();
+    fireEvent.click(
+      await screen.findByRole("button", { name: "I have reviewed and accept the license" }),
+    );
+
+    expect(await screen.findByRole("heading", { name: "Welcome to Switch Rooms!" })).toBeTruthy();
+    expect(asked).toContain("PUT /auth/me/license");
+  });
+
   it("sets up the organization by its name, as Switch Trust asks it", async () => {
     const bodies: unknown[] = [];
-    answer({ "GET /organizations/without-workspace": NONE_LEFT, ...NO_OFFERS });
+    answer({ "GET /organizations/without-workspace": NONE_LEFT, ...NO_OFFERS, ...ACCEPTED });
     const fetchMock = vi.mocked(fetch);
     const answerOthers = fetchMock.getMockImplementation()!;
     fetchMock.mockImplementation(async (input, init) => {
@@ -204,7 +237,7 @@ describe("OnboardingPage where organizations are kept in the shared account", ()
   });
 
   it("refuses a name the account would refuse before asking it", async () => {
-    answer({ "GET /organizations/without-workspace": NONE_LEFT, ...NO_OFFERS });
+    answer({ "GET /organizations/without-workspace": NONE_LEFT, ...NO_OFFERS, ...ACCEPTED });
     signedInHere(true);
     render(<OnboardingPage />);
 
@@ -222,6 +255,7 @@ describe("OnboardingPage where organizations are kept in the shared account", ()
     answer({
       "GET /organizations/without-workspace": NONE_LEFT,
       ...NO_OFFERS,
+      ...ACCEPTED,
       "POST /organizations": [
         403,
         {

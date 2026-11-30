@@ -17,11 +17,12 @@ import jwt
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from switch_core.db.models import Organization, OrganizationAuditEvent, Tenant
+from switch_core.db.models import Organization, OrganizationAuditEvent, Tenant, User
 from switch_core.db.session_scope import tenant_session
 from switch_core.db.stores.user_store import UserStore
 from switch_core.gateway import dependencies as gw_deps
 from switch_core.gateway.admin_tokens import CREATING_AN_ORGANIZATION, SIGN_IN_ENDED
+from switch_core.gateway.license_acceptance import current_license
 from switch_core.gateway.workspace_creation import (
     ONE_WORKSPACE,
     ONLY_WORKSPACE,
@@ -117,14 +118,55 @@ class _Accounts(_WorkOS):
         return httpx.Response(204 if request.method == "DELETE" else 200, json={})
 
 
+async def _accept_the_license(
+    session_factory: async_sessionmaker[AsyncSession], user_id: str
+) -> None:
+    async with session_factory() as session:
+        user = await session.get(User, user_id)
+        assert user is not None
+        await UserStore().record_license_acceptance(
+            session, user, current_license().version
+        )
+        await session.commit()
+
+
 async def _signed_in_newcomer(
     session_factory: async_sessionmaker[AsyncSession],
+    *,
+    license_accepted: bool = True,
 ) -> tuple[str, str]:
     ada = await _user(session_factory, "user")
+    if license_accepted:
+        await _accept_the_license(session_factory, ada)
     return ada, await _signed_in_through_workos(session_factory, ada)
 
 
 class TestCreating:
+    async def test_nothing_is_created_there_before_the_license_is_accepted(
+        self, session_factory
+    ) -> None:
+        ada, isid = await _signed_in_newcomer(session_factory, license_accepted=False)
+        workos = _Accounts()
+
+        async with _client_on(
+            _with(session_factory, workos), ada, None, isid
+        ) as client:
+            refused = await client.post("/organizations", json={"name": "Acme"})
+        await _accept_the_license(session_factory, ada)
+        async with _client_on(
+            _with(session_factory, workos), ada, None, isid
+        ) as client:
+            created = await client.post("/organizations", json={"name": "Acme"})
+
+        assert refused.status_code == 409, refused.text
+        assert refused.json()["detail"].startswith("Accept the Switch license")
+        assert (
+            "Open https://rooms.example.test to read and accept it."
+            in (refused.json()["detail"])
+        )
+        assert created.status_code == 201, created.text
+        assert len(workos.created) == 1
+
     async def test_it_is_created_there_with_the_creators_token_and_linked_here(
         self, session_factory
     ) -> None:
