@@ -471,7 +471,7 @@ async def record_controller_status(
 
 
 # Where the heartbeat keeps the last controller report seen at the machine's
-# revision (hosted agents v2 boxes only): its revision, controller and
+# revision (boxes only): its revision, controller and
 # workspace, and when the first report at that revision came.
 REPORTED_KEY = "reported"
 # A v2 box start's clock, for its current revision: when the person's first

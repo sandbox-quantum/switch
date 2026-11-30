@@ -92,8 +92,6 @@ from tests.switch_core.management.harness import (
     build_harness,
 )
 
-pytestmark = pytest.mark.usefixtures("hosted_v2_on")
-
 KEY = KeyedIdKey(b"a-made-up-test-key-of-thirty-two-bytes-or-more", "k1")
 VOLUME = "vol-0123456789abcdef0"
 INSTANCE = "i-0123456789abcdef0"

@@ -1,5 +1,5 @@
 {
-  "title": "Switch \u2014 Hosted agents v1",
+  "title": "Switch \u2014 Hosted agents",
   "description": "Hosted agents (cloud machines) for whoever is on call, in reading order: is anything firing, can people get working agents, why is it failing, capacity, and whether the charts can be trusted; then what only a hosted agents v2 box reports. Each chart is the chart of the same title on deploy/observability/dashboard.json in the switch repository, kept equal by a test, so edit both there rather than here. Pick the deployment with $service and $flint_env.",
   "layout_type": "ordered",
   "reflow_type": "fixed",

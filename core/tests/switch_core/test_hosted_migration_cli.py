@@ -1,5 +1,5 @@
 """`switch-hosted-migration`'s own checks, before anything touches the
-database: v2 must be on, `--operator` must be on the operators list, and the
+database: a box cluster must be configured, `--operator` must be on the operators list, and the
 copy report must be exactly its four counts."""
 
 from __future__ import annotations

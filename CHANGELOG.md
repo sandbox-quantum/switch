@@ -53,6 +53,9 @@ version of their own to them without also giving them a release of their own.
 ### [Unreleased]
 
 #### Changed
+- **The hosted agents Datadog board is titled "Switch — Hosted agents"**, not
+  "…v1": it covers boxes and v1 machines alike. Hosted agents v1 stays frozen,
+  and its code is removed once its last machine has moved to a box.
 - **Hosted agents v1 is frozen: every new cloud machine is a box.** There's no
   longer a setting to choose between v1 and boxes. A person who already has a
   v1 cloud machine (an EC2 VM the hosted controller runs) keeps it: it is

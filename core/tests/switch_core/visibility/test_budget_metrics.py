@@ -9,9 +9,8 @@ from pydantic import ValidationError
 from switch_core.db.models import BUDGET_METRICS, UsageMetric
 from switch_core.gateway.schemas import BudgetCreateRequest
 
-# v2's metrics: with hosted agents v2 off they are refused as upstream refused
-# them (`test_hosted_v2_extras.py`).
-pytestmark = pytest.mark.usefixtures("hosted_v2_on")
+# The box metrics: without a box cluster they are refused as upstream refused
+# them (`test_box_cluster_extras.py`).
 
 
 def _request(metric: str, model: str = "") -> BudgetCreateRequest:

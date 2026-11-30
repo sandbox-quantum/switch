@@ -81,7 +81,6 @@ def _limit(app, per_workspace: int, capacity: int = 10) -> None:
 KEY = KeyedIdKey(b"a-made-up-test-key-of-thirty-two-bytes-or-more", "k1")
 
 
-@pytest.mark.usefixtures("hosted_v2_on")
 async def test_a_workspace_at_its_limit_refuses_a_new_machine(
     controller_app,  # noqa: F811
     hosted_metrics: MetricsRegistry,  # noqa: F811
@@ -110,7 +109,6 @@ async def test_a_workspace_at_its_limit_refuses_a_new_machine(
     assert require_tenant_id() not in line
 
 
-@pytest.mark.usefixtures("hosted_v2_on")
 async def test_two_claims_at_once_at_the_last_slot_let_exactly_one_through(
     controller_app,  # noqa: F811
     monkeypatch,
@@ -161,7 +159,6 @@ async def test_two_claims_at_once_at_the_last_slot_let_exactly_one_through(
     assert sorted(results) == sorted(["claimed", WORKSPACE_MACHINES_FULL])
 
 
-@pytest.mark.usefixtures("hosted_v2_on")
 async def test_under_the_limit_a_claim_goes_ahead_then_stops_at_it(controller_app):  # noqa: F811
     app = controller_app
     _limit(app, per_workspace=2)
@@ -172,7 +169,6 @@ async def test_under_the_limit_a_claim_goes_ahead_then_stops_at_it(controller_ap
     assert third.json() == {"detail": WORKSPACE_MACHINES_FULL}
 
 
-@pytest.mark.usefixtures("hosted_v2_on")
 async def test_a_box_joining_a_workspace_counts_there(controller_app):  # noqa: F811
     """The owner's box joins tenant-b, which then has one machine: at a limit
     of 1, nobody else in tenant-b can claim one. Joining a workspace already
@@ -199,7 +195,6 @@ async def test_a_box_joining_a_workspace_counts_there(controller_app):  # noqa: 
         assert (await _claim_as(app, app.owner_id)).status_code == 409
 
 
-@pytest.mark.usefixtures("hosted_v2_on")
 async def test_the_server_wide_capacity_still_applies_on_top(controller_app):  # noqa: F811
     app = controller_app
     _limit(app, per_workspace=5, capacity=1)
@@ -208,7 +203,6 @@ async def test_the_server_wide_capacity_still_applies_on_top(controller_app):  #
     assert refused.json() == {"detail": MACHINES_FULL}
 
 
-@pytest.mark.usefixtures("hosted_v2_on")
 async def test_zero_means_no_per_workspace_limit(controller_app):  # noqa: F811
     app = controller_app
     _limit(app, per_workspace=0)

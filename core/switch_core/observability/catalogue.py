@@ -913,7 +913,7 @@ HEALTH_CHECK = _spec(
 # never a report's text. The gauges are reported by one process only, the one
 # holding the hosted metrics advisory lock, so several Core processes don't
 # each report every machine. `backend` is the kind of cloud machine, from the
-# machine row: `vm` for a v1 machine and `box` for a hosted agents v2 box. The
+# machine row: `vm` for a v1 machine and `box` for a box. The
 # series with no `backend` are reported by boxes only.
 HOSTED_AGENTS = _spec(
     "switch.hosted.agents",

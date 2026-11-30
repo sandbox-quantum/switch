@@ -59,8 +59,6 @@ from tests.switch_core.gateway.test_hosted_provisioner import (  # noqa: F401
 from tests.switch_core.hosted_machine_helpers import no_revoke
 from tests.switch_core.test_config_gateway_admission import _config
 
-pytestmark = pytest.mark.usefixtures("hosted_v2_on")
-
 REVISION = "r7"
 CAPABLE = ["box_keyed_names", "pool", "bind"]
 

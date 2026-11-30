@@ -164,7 +164,6 @@ def _session_app(
     invite_email_enabled: bool = False,
     tenants_isolated: bool = True,
     operators: OperatorList | None = None,
-    hosted_v2: bool = True,
 ) -> FastAPI:
     """A route-scoped app for `GET /auth/session`, stubbed as `_app` is."""
 
@@ -185,7 +184,6 @@ def _session_app(
         gateway_signup_mode=signup_mode,
         gateway_max_workspaces_per_user=3,
         invite_email_enabled=invite_email_enabled,
-        hosted_box_provisioning=hosted_v2,
     )
     app.dependency_overrides[gw_deps.get_client_lifecycle] = lambda: SimpleNamespace(
         tenants_isolated=tenants_isolated
@@ -427,7 +425,6 @@ class TestSessionStateEndpoint:
         invite_email_enabled: bool = False,
         tenants_isolated: bool = True,
         operators: OperatorList | None = None,
-        hosted_v2: bool = True,
     ) -> httpx.Response:
         async with _client(
             _session_app(
@@ -436,7 +433,6 @@ class TestSessionStateEndpoint:
                 invite_email_enabled=invite_email_enabled,
                 tenants_isolated=tenants_isolated,
                 operators=operators,
-                hosted_v2=hosted_v2,
             ),
             token,
         ) as client:

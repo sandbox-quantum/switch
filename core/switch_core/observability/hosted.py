@@ -25,7 +25,7 @@ stored beyond counts.
 
 The series both kinds of machine can fill carry `backend`, the kind of
 machine from its row: `vm` for a v1 machine (`V1_BACKEND`) and `box` for a
-hosted agents v2 box (`BOX_BACKEND`). The rest (restarts, the valve, the
+box (`BOX_BACKEND`). The rest (restarts, the valve, the
 provider gateway and the like) only boxes report, and carry no `backend`.
 Nothing here runs without `OTLP_ENDPOINT`: no registry is installed then, and
 the sampler isn't started.
@@ -110,7 +110,7 @@ GATEWAY_KINDS = ("agents", "refused")
 PROVIDERS = ("claude", "codex", "opencode", "cursor", "antigravity")
 LOGIN_PROBLEMS = ("missing", "expired")
 # The kinds of cloud machine (`cloud_machines.backend`): a v1 machine and a
-# hosted agents v2 box. Anything else is left out of the gauges, and `other`
+# box. Anything else is left out of the gauges, and `other`
 # on a counter.
 BACKENDS = ("vm", "box")
 V1_BACKEND = "vm"
@@ -347,7 +347,7 @@ def record_evictions(evictions: int | None) -> None:
         metrics().increment(HOSTED_BOX_EVICTIONS, {}, float(_count(evictions)))
 
 
-# A hosted agents v2 box start's cases (the requirement's A and B; a new agent
+# A box start's cases (the requirement's A and B; a new agent
 # or a resumed session on an awake box isn't a box start) and its stages, in
 # the order they happen: the one place these words are defined, which the
 # dashboard and the monitor read (`test_datadog_artifacts`).

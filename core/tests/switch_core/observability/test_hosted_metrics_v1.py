@@ -4,8 +4,8 @@ v1 machines (`backend` `vm`) fill the gauges their status reports can: agents,
 stopped agents, sessions, machines expected and reporting, and memory used.
 The rest stay boxes' only. Machine changes and refused controller
 credentials are counted with fixed words only, and the hosted controller
-service's silence is measured per process. All of it with hosted agents v2
-off too: counts only, and nothing without an OTLP endpoint.
+service's silence is measured per process. All of it without a box
+cluster too: counts only, and nothing without an OTLP endpoint.
 """
 
 from __future__ import annotations

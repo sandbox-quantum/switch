@@ -360,7 +360,7 @@ async def suspend_box(
     """Stop the owner's live box at once as their account is suspended:
     wanted stopped, `stop_reason` `suspended` (which no other stop but an
     administrator's replaces, and nothing starts), and a new revision, so the
-    box scaler scales it to 0 on its next pass. Only a hosted agents v2 box:
+    box scaler scales it to 0 on its next pass. Only a box:
     a v1 machine's controller is already refused and disconnected by the
     suspension. Returns the box's id, or None when there's none. The caller
     holds no other machine lock and commits."""
@@ -476,7 +476,7 @@ async def revoke_box_controllers(
     workspaces: list[WorkspaceOnMachine],
     revoke: RevokeController,
 ) -> list[str]:
-    """A hosted agents v2 box being deleted keeps its disk, and the disk holds
+    """A box being deleted keeps its disk, and the disk holds
     its controller credential, so each of its workspace controllers is
     revoked, in its own workspace: Core forgets the credential and its own
     copy of the sealed logins, and a copy on the disk is refused. Already
@@ -1177,7 +1177,7 @@ class CloudMachineStore:
         # wants it running again. A stop someone made
         # (owner, idle, admin, pause, turn-off) is left as it is.
         stopped_by_core = ("box_not_made",) + (
-            # The late-start stop (hosted agents v2's boxes only).
+            # The late-start stop (boxes only).
             ("machine_needs_attention", "machine_connect_timeout", "no_room")
             if machine.backend == "box"
             else ()

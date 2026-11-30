@@ -604,7 +604,7 @@ class ProviderConnection(TenantScoped, Base):
 
 
 class HostedPoolBox(Base):
-    """A hosted agents v2 box made ahead of anyone asking: the warm pool.
+    """A box made ahead of anyone asking: the warm pool.
 
     Global, and no person's: it has no owner until a claim turns it into that
     person's `CloudMachine`, with the same id. Kept apart from
@@ -650,7 +650,7 @@ class HostedPoolBox(Base):
 
 
 class HostedOperatorReport(Base):
-    """What the hosted agents v2 box operator last said about itself when it
+    """What the box operator last said about itself when it
     polled for work: its template revision and its capabilities
     (`box_keyed_names`, `pool`, `bind`). One row (`id = "operator"`), global:
     every Core process reads the same answer. Refill and the pool's freshness
