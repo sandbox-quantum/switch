@@ -2677,6 +2677,77 @@ def test_the_ceiling_counts_live_boxes_and_a_retired_name_is_refused():
     assert refused.value.code == "box_map_failed"
 
 
+# ---- a migration retry: the machine's entry moves to its new box once the old one is removed ----
+
+OLD_NS = "agents-user-k1-00000000000000dd"
+RETRY_ID = "k1-00000000000000ee"
+RETRY_NS = f"agents-box-{RETRY_ID}"
+
+
+def test_a_retired_entry_may_point_at_a_new_unused_box():
+    retired = {OLD_NS: MACHINE}
+    assert with_box({MACHINE: OLD_NS}, MACHINE, RETRY_NS, 50, retired) == {MACHINE: RETRY_NS}
+
+
+def test_a_live_entry_is_never_re_mapped():
+    with pytest.raises(ProvisionFailed) as refused:
+        with_box({MACHINE: OLD_NS}, MACHINE, RETRY_NS, 50, {})
+    assert refused.value.code == "box_map_failed"
+
+
+@pytest.mark.parametrize(
+    ("current", "removals", "new"),
+    [
+        # onto a retired name
+        ({MACHINE: OLD_NS}, {OLD_NS: MACHINE, RETRY_NS: GONE_MACHINE}, RETRY_NS),
+        # onto a name another machine holds
+        ({MACHINE: OLD_NS, GONE_MACHINE: RETRY_NS}, {OLD_NS: MACHINE}, RETRY_NS),
+    ],
+)
+def test_a_re_map_never_lands_on_a_used_or_retired_name(current, removals, new):  # type: ignore[no-untyped-def]
+    with pytest.raises(ProvisionFailed) as refused:
+        with_box(current, MACHINE, new, 50, removals)
+    assert refused.value.code == "box_map_failed"
+
+
+def _retry_kube(old_still_there: bool) -> FakeKube:
+    kube = FakeKube()
+    kube.boxes = {MACHINE: OLD_NS}
+    kube.lists = {"pool-map": {}, "box-owners": {}, "box-removals": {OLD_NS: MACHINE}}
+    if old_still_there:
+        kube.objects[("Namespace", "", OLD_NS)] = {"metadata": {"name": OLD_NS}}
+    return kube
+
+
+def test_a_retry_s_box_takes_over_the_machine_once_its_old_box_is_gone(caplog):  # type: ignore[no-untyped-def]
+    kube, core = _retry_kube(old_still_there=False), FakeCore()
+    with caplog.at_level(logging.INFO):
+        BoxOperator(core, kube, cfg()).provision(action(box_keyed_id=RETRY_ID, namespace=RETRY_NS))
+    assert result(core)[2:] == ("done", RETRY_NS, None)
+    assert kube.boxes == {MACHINE: RETRY_NS}
+    (line,) = [r.getMessage() for r in caplog.records if "re-mapped" in r.getMessage()]
+    assert MACHINE in line and OLD_NS in line and RETRY_NS in line
+    assert USER not in line
+
+
+def test_a_retry_waits_while_its_old_box_still_exists(caplog):  # type: ignore[no-untyped-def]
+    kube, core = _retry_kube(old_still_there=True), FakeCore()
+    BoxOperator(core, kube, cfg()).provision(action(box_keyed_id=RETRY_ID, namespace=RETRY_NS))
+    assert result(core)[2] == "failed"
+    assert result(core)[4] == "box_map_failed"
+    assert kube.boxes == {MACHINE: OLD_NS}
+    assert "still exists" in caplog.text
+
+
+def test_a_re_map_takes_only_the_namespace_core_named_for_this_box():
+    """The new name must be this attempt's own box-keyed name (`box_namespace(box_keyed_id)`): a merely free
+    box-keyed name is refused by the action itself, before any write."""
+    from switch_hosted_controller.box_operator import ActionError
+
+    with pytest.raises(ActionError):
+        action(box_keyed_id=RETRY_ID, namespace="agents-box-k1-00000000000000ff")
+
+
 def test_the_claim_report_counts_only_live_boxes():
     kube = FakeKube()
     kube.boxes = {MACHINE: NS, GONE_MACHINE: GONE_NS}

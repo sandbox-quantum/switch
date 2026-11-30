@@ -74,7 +74,13 @@ from switch_core.db.stores.hosted_machine_store import (
 )
 from switch_core.db.tenant_lookup import tenants_of_cloud_machine
 from switch_core.tenant_context import no_tenant
-from switch_core.visibility.box_provision import NAMESPACE_PREFIX, boxes_made
+from switch_core.visibility.box_provision import (
+    NAMESPACE_PREFIX,
+    _recorded_namespace,
+    boxes_made,
+    namespace_for,
+)
+from switch_core.visibility.box_removal import removal_state
 from switch_core.visibility.keyed_id import KeyedIdKey, KeyedIdKind
 
 #: How long the v1 VM, disk and snapshot are kept after a move.
@@ -186,6 +192,33 @@ class Manifest:
     namespace: str | None  # the box's, `agents-user-<keyed id>`
     snapshot_id: str | None
     workspaces: list[tuple[str, list[str]]]  # (tenant id, agent ids)
+    # Each workspace's row id on the machine: the key of its seat on the v1
+    # disk (`.switch-controllers.json`), so the copy job finds the seat
+    # without guessing. The row outlives the flip.
+    seat_keys: dict[str, str] = field(default_factory=dict)
+    # Each workspace's v1 controller, which the seat map on the v1 disk names
+    # beside the seat key. The disk is the person's own input, so the copy
+    # job takes a seat only when both match Core's record.
+    v1_controller_ids: dict[str, str] = field(default_factory=dict)
+    # Each agent's name and own folder, from its definition in Core: the box
+    # names an agent's default folder after it, and an agent with a folder of
+    # its own isn't copied by this version (the copy job refuses).
+    agents: dict[str, tuple[str, str | None]] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class MigrationRecord:
+    """The move's record as the cloud-side scripts need it (`snapshot`,
+    `clean-up --execute`): the machine, the person's keyed id for the
+    snapshot's tags, the step, and the v1 resources. None where not set yet."""
+
+    machine_id: str | None
+    owner_keyed_id: str | None
+    step: str | None
+    v1_instance_id: str | None
+    v1_data_volume_id: str | None
+    snapshot_id: str | None
+    done_at: datetime | None
 
 
 class HostedMigrations:
@@ -236,6 +269,21 @@ class HostedMigrations:
         plan.next = _next(record, plan.refusals)
         return plan
 
+    async def record(self, owner_id: str) -> MigrationRecord:
+        """The person's move as recorded. Read only: no lock, no audit."""
+        with no_tenant():
+            async with self._factory() as session:
+                record = await session.get(HostedMigration, owner_id)
+                return MigrationRecord(
+                    machine_id=record.machine_id if record else None,
+                    owner_keyed_id=self._keyed(KeyedIdKind.USER, owner_id),
+                    step=record.step if record else None,
+                    v1_instance_id=record.v1_instance_id if record else None,
+                    v1_data_volume_id=record.v1_data_volume_id if record else None,
+                    snapshot_id=record.snapshot_id if record else None,
+                    done_at=record.done_at if record else None,
+                )
+
     async def copy_manifest(self, owner_id: str) -> Manifest:
         """The agents the copy job copies, named from Core's record only."""
         with no_tenant():
@@ -250,10 +298,52 @@ class HostedMigrations:
                 machine_id = record.machine_id
                 snapshot_id = record.snapshot_id
         workspaces = []
+        seat_keys: dict[str, str] = {}
+        v1_controller_ids: dict[str, str] = {}
+        agents: dict[str, tuple[str, str | None]] = {}
         for plan_tenant, agent_ids in await self._agents_by_workspace(
             machine_id, owner_id
         ):
             workspaces.append((plan_tenant, agent_ids))
+            async with tenant_session(self._factory, plan_tenant) as scoped:
+                row = await workspace_on(scoped, machine_id)
+                if row is None:
+                    raise MigrationRefused(
+                        "target_mismatch", "A workspace left the box during the move."
+                    )
+                if row.moving_from_controller_id is None:
+                    raise MigrationRefused(
+                        "target_mismatch",
+                        "A workspace on the box has no v1 controller to copy from.",
+                    )
+                seat_keys[plan_tenant] = row.id
+                v1_controller_ids[plan_tenant] = row.moving_from_controller_id
+                for agent_id, name, definition in (
+                    await scoped.execute(
+                        select(Agent.id, Agent.name, AgentDefinition.definition)
+                        .join(
+                            AgentDefinition,
+                            (AgentDefinition.tenant_id == Agent.tenant_id)
+                            & (AgentDefinition.agent_id == Agent.id),
+                        )
+                        .where(
+                            Agent.tenant_id == plan_tenant,
+                            Agent.id.in_(agent_ids),
+                        )
+                    )
+                ).all():
+                    directory = definition.get("directory")
+                    if not isinstance(name, str) or not (
+                        directory is None or isinstance(directory, str)
+                    ):
+                        raise MigrationRefused(
+                            "bad_definition", "An agent has no usable name or folder."
+                        )
+                    agents[agent_id] = (name, directory)
+                if not set(agent_ids) <= set(agents):
+                    raise MigrationRefused(
+                        "bad_definition", "An agent on the box has no definition."
+                    )
         person = self._keyed(KeyedIdKind.USER, owner_id)
         return Manifest(
             machine_id=machine_id,
@@ -261,6 +351,9 @@ class HostedMigrations:
             namespace=None if person is None else f"{NAMESPACE_PREFIX}{person}",
             snapshot_id=snapshot_id,
             workspaces=workspaces,
+            seat_keys=seat_keys,
+            v1_controller_ids=v1_controller_ids,
+            agents=agents,
         )
 
     # ── the move ─────────────────────────────────────────────────────────
@@ -294,8 +387,11 @@ class HostedMigrations:
                     HostedMigration, owner_id, with_for_update=True
                 )
                 if record is not None and record.step in ("done", "cleaned"):
+                    # Read before the rollback, which expires the row: reading it
+                    # after would be a lazy load outside the async context.
+                    finished = record.step
                     await session.rollback()
-                    return Outcome(True, record.step, record.step, "Nothing to do.")
+                    return Outcome(True, finished, finished, "Nothing to do.")
                 if record is None or record.step == "rolled_back":
                     return await self._freeze(
                         session, owner_id, record, operator_id, now
@@ -484,6 +580,9 @@ class HostedMigrations:
                             instance_id=record.v1_instance_id,
                             data_volume_id=record.v1_data_volume_id,
                             instance_type=record.v1_instance_type,
+                            box_namespace=await self._box_namespace(
+                                session, machine.id, owner_id
+                            ),
                             now=now,
                         )
                     except CloudMachineConflict as error:
@@ -628,6 +727,11 @@ class HostedMigrations:
                 refusals.append("admin_stopped")
             if machine.data_volume_id is None:
                 refusals.append("no_v1_disk")
+            if record is not None and await self._box_removed(machine.id):
+                # A move rolled back past its flip named its box for removal,
+                # and that box's namespace is never issued again: another
+                # attempt would be handed it. A second try is a lead decision.
+                refusals.append("box_name_retired")
         if starting or (record is not None and record.step == "snapshot"):
             if not await self._box_allowed(machine):
                 refusals.append("box_not_allowed")
@@ -642,6 +746,30 @@ class HostedMigrations:
             # administrator's stop): stop here.
             refusals.append("freeze_replaced")
         return refusals
+
+    async def _box_namespace(
+        self, session: AsyncSession, machine_id: str, owner_id: str
+    ) -> str:
+        """The box's namespace: the one its provisions recorded, or for a box
+        not made yet, the person-keyed one it would have had."""
+        recorded = await _recorded_namespace(session, machine_id)
+        if recorded is not None:
+            return recorded
+        person = self._keyed(KeyedIdKind.USER, owner_id)
+        if person is None:
+            raise MigrationRefused("no_key", "The keyed-id key isn't loaded.")
+        return namespace_for(person)
+
+    async def _box_removed(self, machine_id: str) -> bool:
+        """Whether a box of this machine was named for removal and not
+        withdrawn: pending, claimed or gone."""
+        with no_tenant():
+            async with self._factory() as session:
+                return await removal_state(session, machine_id) in (
+                    "pending",
+                    "claimed",
+                    "gone",
+                )
 
     async def _suspended(self, owner_id: str) -> bool:
         with no_tenant():
