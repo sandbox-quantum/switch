@@ -252,7 +252,7 @@ class OrganizationPurge:
     # whose subjects are WorkOS user ids where that sign-in is WorkOS. None
     # for a server without one.
     sign_in_issuer: str | None
-    # Revokes a hosted agents v2 box's controller as its machine is torn down
+    # Revokes a box's controller as its machine is torn down
     # (its disk is kept, and holds the credential). Agent management's,
     # handed over by the wiring; None where it doesn't run, when the purge's
     # deletion of the workspace's rows removes the credential anyway.

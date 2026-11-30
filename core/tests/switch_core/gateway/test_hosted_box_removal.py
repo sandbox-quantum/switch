@@ -36,8 +36,6 @@ from tests.switch_core.gateway.test_hosted_provisioner import (  # noqa: F401
     provisioner_app,
 )
 
-pytestmark = pytest.mark.usefixtures("hosted_v2_on")
-
 REAPER = "SYNTHETIC-REMOVAL-REAPER-CREDENTIAL-0123456789"
 REMOVER = "SYNTHETIC-REMOVAL-REMOVER-CREDENTIAL-012345678"
 OPERATOR = "SYNTHETIC-REMOVAL-OPERATOR-CREDENTIAL-012345678"

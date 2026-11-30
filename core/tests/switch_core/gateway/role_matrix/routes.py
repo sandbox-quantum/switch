@@ -1469,17 +1469,16 @@ ROUTES.update(
     }
 )
 
-# Hosted agents v2's routes. v2 is on only where HOSTED_BOX_PROVISIONING is
-# true, and the matrix's server is a v1 one, so here each answers as if absent:
-# 404 to everyone (`hosted_v2.require_hosted_v2`, mounted on each v2 router
-# in `gateway/app.py`). Who may use each with v2 on is
-# `HOSTED_V2_ROUTES`, which `test_role_matrix_hosted_v2.py` asks of this same
-# gateway with v2 switched on and one persona, the organization admin, on the
-# server's operator list: not a deployment admin, since only the list makes a
-# Switch operator.
+# The box routes. They're served only with a box cluster, and the matrix's
+# server has none, so here each answers as if absent: 404 to everyone
+# (`require_box_cluster`, mounted on each box router in `gateway/app.py`). Who
+# may use each with a box cluster is `BOX_ROUTES`, which
+# `test_role_matrix_box_routes.py` asks of this same gateway with a box cluster
+# and one persona, the organization admin, on the server's operator list: not a
+# deployment admin, since only the list makes a Switch operator.
 K = "k1-0123456789abcdef"
 REASON = {"reason": "role matrix"}
-V2_OFF = "Hosted agents v2 is off on this server, so the route is as if absent."
+NO_BOX_CLUSTER = "This server has no box cluster, so the route is as if absent."
 LISTED_OPERATOR = Persona.ORG_ADMIN
 
 
@@ -1489,7 +1488,7 @@ def listed_operator(ok: Expected = OK) -> dict[Persona, Expected]:
     return {persona: ok if persona is LISTED_OPERATOR else 403 for persona in Persona}
 
 
-HOSTED_V2_ROUTES: dict[str, Case] = {
+BOX_ROUTES: dict[str, Case] = {
     # Gate: `visibility/guards.py: require_workspace_admin`, an owner or admin
     # of the bound workspace by their own membership; the organization's admin
     # and the deployment admin are not. Another workspace's path is refused
@@ -1551,7 +1550,10 @@ HOSTED_V2_ROUTES: dict[str, Case] = {
 }
 
 ROUTES.update(
-    {key: Case(case.ask, anyone(404), V2_OFF) for key, case in HOSTED_V2_ROUTES.items()}
+    {
+        key: Case(case.ask, anyone(404), NO_BOX_CLUSTER)
+        for key, case in BOX_ROUTES.items()
+    }
 )
 
 # Routes whose answers stream, asked by `test_streams_answer_whom_they_should`.
@@ -1606,7 +1608,7 @@ UNAUTHENTICATED: dict[str, str] = {
     "POST /gateway/hosted-controller/machines/{machine_id}/prepare": (
         "The hosted controller's, with its operator token; no session reaches it."
     ),
-    # Hosted agents v2's machine-to-machine routes, each with its own token.
+    # The box cluster's machine-to-machine routes, each with its own token.
     "GET /gateway/hosted-controller/actions": (
         "The hosted controller's, with its operator token; no session reaches it."
     ),

@@ -1263,7 +1263,6 @@ class TestAnArchivedWorkspace:
         assert live.running is True
 
 
-@pytest.mark.usefixtures("hosted_v2_on")
 class TestTheRestartNotice:
     """The box's controller tells a room, as its agent, that a
     restart cut a turn off. Core posts its own text under `restart:<turn>`, so
@@ -1447,7 +1446,6 @@ class TestTheRestartNotice:
         assert response.json()["error"]["code"] == "forbidden"
 
 
-@pytest.mark.usefixtures("hosted_v2_on")
 class TestNoticeKeysArePlain:
     """What goes into a sender's key and the audit record is
     plain characters only, for the restart notice's `turn_id` and the reset
@@ -1524,7 +1522,6 @@ class TestNoticeKeysArePlain:
         ]
 
 
-@pytest.mark.usefixtures("hosted_v2_on")
 class TestRestNotice:
     """The controller has Switch tell a room that background processes the
     agent left running were stopped when it went to rest.
@@ -1651,7 +1648,6 @@ class TestRestNotice:
         assert {item["client_txn_id"] for item in sent} == {"rest:wake-1"}
 
 
-@pytest.mark.usefixtures("hosted_v2_on")
 class TestTheResetRefusedLine:
     """A `!reset` Switch relayed to a controller without announcing it,
     which the box had no session to take, is answered with Core's own

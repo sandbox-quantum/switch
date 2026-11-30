@@ -1,5 +1,5 @@
 """`start` in the owner's machine summary: a v2 box still starting, as
-`{kind, since, waiting_for_room}`, else null; absent with v2 off. `since` is the start-timing clock
+`{kind, since, waiting_for_room}`, else null; absent without a box cluster. `since` is the start-timing clock
 already keeps (`note_start_click`), at the current revision. Against
 Postgres, with real agent management, apart from the pure cases."""
 
@@ -121,7 +121,6 @@ async def _summary(hosted: httpx.AsyncClient) -> dict:
     return dict(machine)
 
 
-@pytest.mark.usefixtures("hosted_v2_on")
 async def test_the_summary_shows_a_first_start_then_null_once_ready(
     harness: Harness,
 ) -> None:
@@ -155,7 +154,6 @@ async def _box_of(harness: Harness, owner, hosted, client) -> Box:
     return await _box(harness, owner, hosted, client)
 
 
-@pytest.mark.usefixtures("hosted_v2_on")
 async def test_a_wake_and_a_retry_each_show_their_own_start(harness: Harness) -> None:
     owner = await add_member(harness.session_factory, "ada")
     async with (
@@ -211,7 +209,6 @@ async def _observe(box: Box, harness: Harness, **body: object) -> httpx.Response
     )
 
 
-@pytest.mark.usefixtures("hosted_v2_on")
 async def test_the_scalers_waiting_for_room_shows_in_start_and_keeps_it_provisioning(
     harness: Harness,
 ) -> None:

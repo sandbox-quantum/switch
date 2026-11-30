@@ -383,7 +383,6 @@ async def test_routes_are_unavailable_without_controller_settings(controller_app
     assert response.json() == {"detail": "This server does not support cloud agents."}
 
 
-@pytest.mark.usefixtures("hosted_v2_on")
 async def test_machines_lists_every_live_machine_with_the_contract_keys(
     controller_app,
 ):
@@ -609,7 +608,6 @@ async def test_prepare_hands_over_one_enrollment_code_per_revision(controller_ap
     ).enrollment_code_revision == 2
 
 
-@pytest.mark.usefixtures("hosted_v2_on")
 async def test_prepare_replaces_a_dead_code_and_retires_it(controller_app):
     """A box whose first start comes after its code expired (or was used)
     gets a fresh code at the same revision, never the dead one, and the old one
@@ -642,7 +640,6 @@ async def test_two_prepares_at_once_mint_one_code(controller_app):
     assert len(app.enrollment.minted) == 1
 
 
-@pytest.mark.usefixtures("hosted_v2_on")
 async def test_a_new_revision_retires_the_previous_unused_code(controller_app):
     app = controller_app
     await update_machine(app.factory, app.machine_id, backend="box")
@@ -653,7 +650,6 @@ async def test_a_new_revision_retires_the_previous_unused_code(controller_app):
 
 
 @pytest.mark.parametrize(("backend", "cleared"), [("box", True), ("vm", False)])
-@pytest.mark.usefixtures("hosted_v2_on")
 async def test_the_listing_clears_a_spent_code_only_for_a_v2_box(
     controller_app, monkeypatch, backend: str, cleared: bool
 ):
@@ -672,7 +668,9 @@ async def test_the_listing_clears_a_spent_code_only_for_a_v2_box(
     assert (workspace.enrollment_code_encrypted is None) is cleared
 
 
-async def test_v2_on_a_v1_machines_code_is_reused_as_upstream(controller_app):
+async def test_with_a_box_cluster_a_v1_machines_code_is_reused_as_upstream(
+    controller_app,
+):
     """Fresh codes after expiry are a v2 box's: a v1 machine's stored code for the
     revision is handed out as it is, and nothing retired."""
     app = controller_app
@@ -889,7 +887,6 @@ async def test_a_machine_is_retained_only_once_no_workspace_has_an_agent(
     assert before + timedelta(days=7) <= datetime.fromisoformat(item["retain_until"])
 
 
-@pytest.mark.usefixtures("hosted_v2_on")
 async def test_controller_observation_fixture_is_accepted(controller_app):
     app = controller_app
     body = fixture("controller_observation.json")
@@ -906,7 +903,6 @@ async def test_controller_observation_fixture_is_accepted(controller_app):
     assert saved.running_observed_at is not None
 
 
-@pytest.mark.usefixtures("hosted_v2_on")
 async def test_an_eviction_count_is_logged_once_and_nothing_else_changes(
     controller_app, caplog
 ):
@@ -928,7 +924,6 @@ async def test_an_eviction_count_is_logged_once_and_nothing_else_changes(
     ]
 
 
-@pytest.mark.usefixtures("hosted_v2_on")
 async def test_an_eviction_is_remembered_as_visibility_v2s_box_moved(controller_app):
     """On this cluster a box only moves by eviction, so the count marks the box as moved for
     15 minutes (platform), and only a count above zero does."""
@@ -1411,9 +1406,9 @@ async def test_an_idle_machine_going_quiet_is_counted_either_way(
     ("agents", "reason"), [(1, "idle"), (0, "retained")], ids=["stopped", "released"]
 )
 async def test_an_idle_box_going_quiet_is_counted_as_a_box(
-    controller_app, machine_metrics, hosted_v2_on, agents, reason
+    controller_app, machine_metrics, agents, reason
 ):
-    """A hosted agents v2 box stopped or released when idle counts under
+    """A box stopped or released when idle counts under
     `backend:box`, whichever way it goes quiet."""
     app = controller_app
     await _idle_ready(app, minutes=30, agents=agents)
@@ -1673,7 +1668,6 @@ async def test_a_stopped_machine_enrolls_its_revoked_controller_at_its_next_star
     assert (await machine_of(app.factory, app.machine_id)).revision == before
 
 
-@pytest.mark.usefixtures("hosted_v2_on")
 async def test_the_operator_s_machine_list_says_when_machines_are_open_to_all(
     controller_app,
 ):
@@ -1681,7 +1675,7 @@ async def test_the_operator_s_machine_list_says_when_machines_are_open_to_all(
     fastapi_app = app.client._transport.app
     listed = await app.client.get("/hosted-controller/machines", headers=HEADERS)
     assert "open_to_all" not in listed.json()  # the fixture lists its workspace
-    # Unset lists admit nobody with hosted agents v2 on: not open to all.
+    # Unset lists admit nobody with a box cluster: not open to all.
     fastapi_app.state.hosted_controller_settings = app.settings.model_copy(
         update={"allowed_tenant_ids": None, "allowed_user_ids": None}
     )
@@ -1703,19 +1697,11 @@ async def test_the_operator_s_machine_list_says_when_machines_are_open_to_all(
     assert "open_to_all" not in listed.json()
 
 
-# ── The v1/v2 switch: with hosted agents v2 off, v1 as before v2 ─────────────
+# ── The box-cluster switch: without a box cluster, v1 as before boxes ─────────────
 
 
-@pytest.fixture
-def v2_off(monkeypatch):
-    from switch_core import box_cluster
-
-    monkeypatch.setattr(box_cluster, "_process_on", False)
-
-
-@pytest.mark.usefixtures("hosted_v2_on")
-async def test_v2_on_a_retained_box_is_left_retained(controller_app):
-    """With v2 on, the listing never touches a retained box's retention:
+async def test_with_a_box_cluster_a_retained_box_is_left_retained(controller_app):
+    """With a box cluster, the listing never touches a retained box's retention:
     it stays `retained`, with its `retain_until`, as before the switch."""
     app = controller_app
     until = datetime.now(UTC) + timedelta(days=7)
@@ -1734,8 +1720,8 @@ async def test_v2_on_a_retained_box_is_left_retained(controller_app):
     assert machine.retain_until == until
 
 
-async def test_v2_off_a_box_marked_for_deletion_is_left_as_it_is(
-    controller_app, v2_off
+async def test_without_a_box_cluster_a_box_marked_for_deletion_is_left_as_it_is(
+    controller_app, box_cluster_off
 ):
     app = controller_app
     await update_machine(
@@ -1750,7 +1736,9 @@ async def test_v2_off_a_box_marked_for_deletion_is_left_as_it_is(
     assert machine.desired_state == "deleted"
 
 
-async def test_v2_off_leaves_a_v1_machine_running(controller_app, v2_off):
+async def test_without_a_box_cluster_leaves_a_v1_machine_running(
+    controller_app, box_cluster_off
+):
     app = controller_app
     await update_machine(
         app.factory, app.machine_id, state="ready", desired_state="running"
@@ -1760,9 +1748,11 @@ async def test_v2_off_leaves_a_v1_machine_running(controller_app, v2_off):
     assert machine.backend == "vm" and machine.desired_state == "running"
 
 
-async def test_v2_off_a_v1_code_is_reused_as_before(controller_app, v2_off):
+async def test_without_a_box_cluster_a_v1_code_is_reused_as_before(
+    controller_app, box_cluster_off
+):
     """Before v2, the stored code for a revision was handed out as
-    it was; with v2 off, still so, and nothing is retired."""
+    it was; without a box cluster, still so, and nothing is retired."""
     app = controller_app
     first = (await prepare(app.client, app.machine_id)).json()["controllers"][0]
     app.enrollment.dead.add(first["enrollment_code"])
@@ -1772,7 +1762,7 @@ async def test_v2_off_a_v1_code_is_reused_as_before(controller_app, v2_off):
 
 
 async def test_without_a_box_cluster_the_listing_is_as_before_boxes(
-    controller_app, v2_off
+    controller_app, box_cluster_off
 ):
     """Production today: a v1 machine's row carries no `backend`, and the list
     never says it's open to all, whatever the lists say."""
@@ -1794,7 +1784,7 @@ async def test_without_a_box_cluster_the_listing_is_as_before_boxes(
 
 
 async def test_without_a_box_cluster_the_owners_summary_is_as_before_boxes(
-    controller_app, v2_off
+    controller_app, box_cluster_off
 ):
     app = controller_app
     owned = await app.client.get("/hosted-machines")
@@ -1805,7 +1795,7 @@ async def test_without_a_box_cluster_the_owners_summary_is_as_before_boxes(
 
 
 async def test_without_a_box_cluster_a_wrong_token_is_refused_but_never_locked_out(
-    controller_app, v2_off, monkeypatch
+    controller_app, box_cluster_off, monkeypatch
 ):
     """As before boxes: every wrong token gets a 401, counted, with no WARN and
     no lockout, however many come from one address."""
@@ -1822,8 +1812,7 @@ async def test_without_a_box_cluster_a_wrong_token_is_refused_but_never_locked_o
     assert refusals._DEFAULT is None  # the guard was never touched
 
 
-@pytest.mark.usefixtures("hosted_v2_on")
-async def test_v2_on_the_owners_summary_names_the_backend(controller_app):
+async def test_with_a_box_cluster_the_owners_summary_names_the_backend(controller_app):
     """Console tells a v2 box by it (`backend`), not by guessing."""
     app = controller_app
     owned = await app.client.get("/hosted-machines")

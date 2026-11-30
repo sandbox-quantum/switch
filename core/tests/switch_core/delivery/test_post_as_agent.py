@@ -6,7 +6,6 @@ from __future__ import annotations
 
 import asyncio
 
-import pytest
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.clients.admin_messages import AUTO_REPLY_FLAG
@@ -63,7 +62,6 @@ async def test_an_agent_not_in_the_room_says_nothing_there(
     assert await said_by(session_factory, room, client) == []
 
 
-@pytest.mark.usefixtures("hosted_v2_on")
 async def test_two_processes_sweeping_a_gone_box_close_its_turn_and_say_the_line_once(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:

@@ -55,7 +55,7 @@ async def test_summary_has_the_contract_shape(controller_app):  # noqa: F811
     controller_id, agent_ids = await enrolled(app, agents=1)
     expected = json.loads((FIXTURES / "machine_summary_sleeping.json").read_text())
     # The fixture is the v2-off shape, which Switch Console's own test parses
-    # too. With v2 on, the summary also names the backend and carries the
+    # too. With a box cluster, the summary also names the backend and carries the
     # cloud figures; with it off, it is exactly the fixture and none of them.
     # `start` is null here: a v1 machine, and asleep.
     v2_only = ("room", "awake", "start")
@@ -109,8 +109,8 @@ async def test_a_machine_that_never_enrolled_reports_no_usage_or_agents(
         summary["controller_id"],
         summary["sleeping"],
     ) == (None, None, None, [], None, False)
-    # Nothing for Your cloud without a controller report. With
-    # hosted agents v2 off, the summary is as before v2, without those keys.
+    # Nothing for Your cloud without a controller report. Without a box
+    # cluster, the summary is as before boxes, without those keys.
     if box_cluster_on():
         assert (summary["room"], summary["awake"]) == (None, None)
     else:
@@ -158,7 +158,7 @@ async def test_the_disk_says_it_is_the_workspace_only_when_the_box_says_so(
         app, controller_id, sessions_running=0, disk_scope="workspace", **figures
     )
     summary = (await app.client.get(f"/hosted-machines/{app.machine_id}")).json()
-    # The v1/v2 switch: with v2 off, the summary is exactly as before v2.
+    # The box-cluster switch: without a box cluster, the summary is exactly as before boxes.
     if box_cluster_on():
         assert summary["disk"] == {
             "total_bytes": 15,
@@ -211,7 +211,6 @@ async def test_the_disk_says_it_is_the_workspace_only_when_the_box_says_so(
         assert stored["disk"] == {"total_bytes": 15, "available_bytes": 12}
 
 
-@pytest.mark.usefixtures("hosted_v2_on")
 async def test_your_cloud_figures_come_from_this_workspace_s_controller(
     controller_app,  # noqa: F811
 ):
@@ -686,7 +685,7 @@ async def test_every_account_is_said_with_a_star_only_with_v2_on(
 ):
     app = controller_app
     _allow_users(app, ["*"])
-    expected = box_cluster_on()  # with v2 off, "*" names nobody real
+    expected = box_cluster_on()  # without a box cluster, "*" names nobody real
     assert ((await _ensure(app)).status_code == 200) is expected
     assert (await app.client.get("/hosted-machines")).json()["available"] is expected
 
