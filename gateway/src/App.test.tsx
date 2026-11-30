@@ -18,6 +18,16 @@ const acme: TenantMembership = {
   organization_id: "o1",
   archived_at: null,
 };
+// A second workspace of Acme Group, so the breadcrumb names both.
+const design: TenantMembership = {
+  id: "t3",
+  slug: "design",
+  name: "Design",
+  role: "member",
+  organization_role: "member",
+  organization_id: "o1",
+  archived_at: null,
+};
 const beta: TenantMembership = {
   id: "t2",
   slug: "beta",
@@ -857,16 +867,28 @@ describe("the layout", () => {
 
   describe("the top bar", () => {
     async function openSwitcher() {
-      fireEvent.click(await screen.findByRole("button", { name: /Acme Group\s*\/\s*Acme/ }));
+      fireEvent.click(await screen.findByRole("button", { name: "Acme Group" }));
       return screen.findByRole("menu", { name: "Workspaces" });
     }
 
-    it("names the organization, the workspace and the page", async () => {
+    it("names the organization alone, and the page, where its one workspace goes by it", async () => {
       mockFetch(signedInAs("member"));
       renderAt("/agents");
-      const crumb = await screen.findByRole("button", { name: /Acme Group\s*\/\s*Acme/ });
+      const crumb = await screen.findByRole("button", { name: "Acme Group" });
       // In the top bar, not the page's own title.
       expect(within(crumb.parentElement!).getByText("Agents", { selector: "span" })).toBeTruthy();
+    });
+
+    it("names the organization and the workspace where it has several here", async () => {
+      mockFetch(signedInAs("org_admin", { tenants: [design, beta] }));
+      renderAt("/agents");
+      fireEvent.click(await screen.findByRole("button", { name: /Acme Group\s*\/\s*Acme/ }));
+      const menu = await screen.findByRole("menu", { name: "Workspaces" });
+      // A heading over its workspaces, and Beta Holdings's one as a row of its own.
+      expect(within(menu).getAllByText("Acme Group")).toHaveLength(1);
+      expect(within(menu).getByRole("menuitem", { current: true }).textContent).toContain("Acme");
+      expect(within(menu).getByText("Design")).toBeTruthy();
+      expect(within(menu).getAllByText("Beta Holdings")).toHaveLength(1);
     });
 
     it("names only the workspace where it belongs to no organization", async () => {
@@ -880,12 +902,14 @@ describe("the layout", () => {
       mockFetch(signedInAs("member", { tenants: [beta] }));
       renderAt("/agents");
       const menu = await openSwitcher();
-      expect(within(menu).getByText("Acme Group")).toBeTruthy();
-      expect(within(menu).getByText("Beta Holdings")).toBeTruthy();
-      expect(await within(menu).findByText("3 users · 2 agents")).toBeTruthy();
-      expect(within(menu).getByText("1 user · 0 agents")).toBeTruthy();
+      // Each organization has one workspace here: one row, named for it, with
+      // the workspace's own name beside its counts, and no heading repeating it.
+      expect(within(menu).getAllByText("Acme Group")).toHaveLength(1);
+      expect(within(menu).getAllByText("Beta Holdings")).toHaveLength(1);
+      expect(await within(menu).findByText("Acme · 3 users · 2 agents")).toBeTruthy();
+      expect(within(menu).getByText("Beta Co · 1 user · 0 agents")).toBeTruthy();
       const current = within(menu).getByRole("menuitem", { current: true });
-      expect(current.textContent).toContain("Acme");
+      expect(current.textContent).toContain("Acme Group");
     });
 
     it("names the organization of a workspace the operator entered on the operator flag alone", async () => {
@@ -929,7 +953,7 @@ describe("the layout", () => {
         ],
       });
       renderAt("/agents");
-      fireEvent.click(await screen.findByRole("button", { name: /Gamma Corp\s*\/\s*Gamma/ }));
+      fireEvent.click(await screen.findByRole("button", { name: "Gamma Corp" }));
       const menu = await screen.findByRole("menu", { name: "Workspaces" });
       for (const heading of ["Acme Group", "Beta Holdings", "Gamma Corp"]) {
         expect(within(menu).getByText(heading)).toBeTruthy();
@@ -968,7 +992,7 @@ describe("the layout", () => {
         });
         renderAt("/agents");
         const menu = await openSwitcher();
-        fireEvent.click(within(menu).getByText("Beta Co"));
+        fireEvent.click(within(menu).getByText("Beta Holdings"));
         await waitFor(() => expect(assign).toHaveBeenCalledWith(to));
         expect(
           vi.mocked(fetch).mock.calls.some(([input]) => String(input).endsWith("/tenants/t2/switch")),
@@ -1074,7 +1098,7 @@ describe("the layout", () => {
         mockFetch(signedInAs(role));
         renderAt(path);
         expect(await screen.findByRole("navigation", { name: "Main" })).toBeTruthy();
-        expect(await screen.findByRole("button", { name: /Acme Group\s*\/\s*Acme/ })).toBeTruthy();
+        expect(await screen.findByRole("button", { name: "Acme Group" })).toBeTruthy();
         expect(screen.queryByRole("link", { name: "Back to workspace" })).toBeNull();
         expect(screen.queryByText("Organization settings")).toBeNull();
         cleanup();
@@ -1167,7 +1191,7 @@ describe("renaming the workspace", () => {
 
   it("puts the new name in the breadcrumb and the switcher as soon as it is updated", async () => {
     const { state } = serverHolding({
-      ...signedInAs("workspace_admin", { tenants: [beta] }),
+      ...signedInAs("workspace_admin", { tenants: [design, beta] }),
       ...retention,
     });
     renderAt("/settings/general");
@@ -1194,7 +1218,7 @@ describe("renaming the workspace", () => {
 
   it("reads the session again after a read already under way, which still has the old name", async () => {
     const { state, release } = serverHolding({
-      ...signedInAs("org_admin"),
+      ...signedInAs("org_admin", { tenants: [design] }),
       ...retention,
     });
     renderAt("/settings/general");
