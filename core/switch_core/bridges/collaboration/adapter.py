@@ -295,6 +295,21 @@ class MessagePartlySent(Exception):
         self.total = total
 
 
+class PlatformThrottled(Exception):
+    """The platform went on refusing a post for its rate limit after the
+    adapter had waited it out as long as it waits inside a delivery, and none
+    of the post is on the platform.
+
+    The message is not lost: the bridge hands it back to the delivery loop to
+    be posted again after `retry_after` seconds, the wait the platform last
+    asked for, with the room's later messages held behind it.
+    """
+
+    def __init__(self, message: str, *, retry_after: float) -> None:
+        super().__init__(message)
+        self.retry_after = retry_after
+
+
 class PrivateNoticeRefused(Exception):
     """The platform would not let the bot reach this person privately, as it
     refuses for someone who never opened a chat with the bot, blocked it, or
