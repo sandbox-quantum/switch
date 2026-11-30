@@ -33,6 +33,9 @@ export interface RoomSummary {
   read_visibility: "public" | "private";
   write_visibility: "public" | "private";
   created_at: string;
+  // When its newest message was sent; null when it has none. Absent from
+  // servers that predate it.
+  last_message_at?: string | null;
   archived: boolean;
   // The viewer takes part in it: owns it, is in it (in Switch Console or
   // through a platform account they claimed), or owns an agent in it.
@@ -95,6 +98,8 @@ export interface AgentSummary {
   // The label people read ("Notes Helper"); null when none was chosen and the
   // name is shown instead.
   display_name: string | null;
+  // The agent's picture; null for none. Absent from servers that predate it.
+  icon_url?: string | null;
   description: string;
   connector_type: string;
   connection_model: string | null;
@@ -340,6 +345,10 @@ export interface RoomPerson {
 }
 
 export interface RoomDetail extends RoomSummary {
+  /** The room's channel on its messaging app, where Switch knows how to link to it; absent from older servers. */
+  external_channel_url?: string | null;
+  /** The channel's name on its messaging app; absent from older servers. */
+  linked_channel_name?: string | null;
   transport_room_id: string;
   /** @deprecated Alias of `transport_room_id`, carried for the compatibility window. */
   matrix_room_id: string;
@@ -869,6 +878,11 @@ export async function fetchAgents(): Promise<AgentSummary[] | null> {
 
 /** The agents the Agents list shows, throwing rather than answering null so
  * a failure can say why. */
+/** Whether the server lets clients draw agents with icons from outside avatar services. */
+export async function fetchAvatarSettings(): Promise<{ third_party_avatars_enabled: boolean }> {
+  return jsonRequest<{ third_party_avatars_enabled: boolean }>("/agents/avatar-settings", "GET");
+}
+
 export async function loadAgents(): Promise<AgentListEntry[]> {
   return jsonRequest<AgentListEntry[]>("/agents", "GET");
 }
@@ -1004,6 +1018,39 @@ export async function updateAgentOptions(
   });
   if (!res.ok) throw await failure(res);
   return (await res.json()) as AgentSummary;
+}
+
+export async function updateAgentDisplayName(
+  agentId: string,
+  displayName: string | null,
+): Promise<AgentSummary> {
+  return jsonRequest<AgentSummary>(
+    `/agents/${agentId}/display-name`,
+    "PUT",
+    { display_name: displayName },
+  );
+}
+
+export async function updateAgentDescription(
+  agentId: string,
+  description: string,
+): Promise<AgentSummary> {
+  return jsonRequest<AgentSummary>(
+    `/agents/${agentId}/description`,
+    "PUT",
+    { description },
+  );
+}
+
+export async function updateAgentIcon(
+  agentId: string,
+  iconUrl: string | null,
+): Promise<AgentSummary> {
+  return jsonRequest<AgentSummary>(
+    `/agents/${agentId}/icon`,
+    "PUT",
+    { icon_url: iconUrl },
+  );
 }
 
 export async function registerOtherAgent(
@@ -1142,6 +1189,10 @@ export interface BridgeTypeInfo {
   config_schema: BridgeConfigSchema;
   // Whether this platform can create channels at all. Fixed per platform.
   channel_creation_supported: boolean;
+  // The platform's page under the messaging-apps docs, or null where there is none.
+  docs_slug: string | null;
+  // Whether its people can be searched, which linking an account needs.
+  directory_search_supported: boolean;
 }
 
 export async function fetchBridges(): Promise<BridgeDetail[] | null> {
@@ -1156,9 +1207,10 @@ export async function createBridge(
   bridgeType: string,
   displayName: string,
   connectionConfig: Record<string, unknown>,
-  // Defaults to true on the backend when omitted. Posting true for a platform
-  // that doesn't support channel creation returns 400.
-  channelCreationEnabled?: boolean,
+  // Posting true for a platform that doesn't support channel creation returns 400.
+  channelCreationEnabled: boolean,
+  // Makes it the app new rooms use when none is named.
+  setAsDefault: boolean,
 ): Promise<BridgeDetail> {
   const res = await gatewayFetch(`${BASE}/collaborations`, {
     method: "POST",
@@ -1169,10 +1221,30 @@ export async function createBridge(
       display_name: displayName,
       connection_config: connectionConfig,
       channel_creation_enabled: channelCreationEnabled,
+      set_as_default: setAsDefault,
     }),
   });
   if (!res.ok) throw await failure(res);
   return (await res.json()) as BridgeDetail;
+}
+
+/** Slack's create-app page, filled in with the app Switch needs, and its manifest for pasting by hand. */
+export async function fetchSlackOwnAppSetup(): Promise<{
+  create_url: string;
+  manifest?: Record<string, unknown>;
+}> {
+  return jsonRequest("/collaborations/setup/slack", "GET");
+}
+
+/** Whether a Slack app's two tokens work, and its workspace. A refusal says which token is wrong. */
+export async function checkSlackTokens(
+  botToken: string,
+  appToken: string,
+): Promise<{ workspace_id: string; workspace_name: string; bot_name: string }> {
+  return jsonRequest("/collaborations/setup/slack/check", "POST", {
+    bot_token: botToken,
+    app_token: appToken,
+  });
 }
 
 export async function fetchBridgeUsers(
@@ -1641,6 +1713,15 @@ function signedOut(answer: SignOutAnswer, notice: string | null): SignedOut {
   return { endSessionUrl: answer.end_session_url ?? null, notice };
 }
 
+/** Creates an account and signs it in, where the server offers sign-up. */
+export async function signUp(input: {
+  email: string;
+  password: string;
+  display_name: string | null;
+}): Promise<UserInfo> {
+  return jsonRequest<UserInfo>("/auth/signup", "POST", input);
+}
+
 // Throws when the cookie wasn't cleared, so a failed sign-out never looks
 // like a signed-out browser that a reload would sign straight back in.
 export async function logout(): Promise<SignedOut> {
@@ -1672,20 +1753,128 @@ export async function fetchMe(): Promise<Me> {
   return jsonRequest<Me>("/auth/me", "GET");
 }
 
+export interface TeamSurveyAnswers {
+  company_size: string;
+  role: string;
+  use_cases: string[];
+}
+
+/** "Tell us about your team": the choices, which the server keeps, and the
+ * signed-in person's answers once given. */
+export interface TeamSurvey {
+  choices: { [K in keyof TeamSurveyAnswers]: string[] };
+  answers: TeamSurveyAnswers | null;
+  answered_at: string | null;
+}
+
+export async function fetchTeamSurvey(): Promise<TeamSurvey> {
+  return jsonRequest<TeamSurvey>("/auth/me/team-survey", "GET");
+}
+
+export async function answerTeamSurvey(answers: TeamSurveyAnswers): Promise<TeamSurvey> {
+  return jsonRequest<TeamSurvey>("/auth/me/team-survey", "PUT", answers);
+}
+
+/** The license Switch is offered under; `version` changes with its text. */
+export interface LicenseText {
+  version: string;
+  text: string;
+}
+
+export async function fetchLicense(): Promise<LicenseText> {
+  return fetchJson<LicenseText>("/license");
+}
+
+export interface LicenseAcceptance {
+  version: string;
+  accepted_version: string | null;
+  accepted_at: string | null;
+}
+
+export async function fetchLicenseAcceptance(): Promise<LicenseAcceptance> {
+  return jsonRequest<LicenseAcceptance>("/auth/me/license", "GET");
+}
+
+export async function acceptLicense(version: string): Promise<LicenseAcceptance> {
+  return jsonRequest<LicenseAcceptance>("/auth/me/license", "PUT", { version });
+}
+
 export async function changeMyName(name: string): Promise<Me> {
   return jsonRequest<Me>("/auth/me", "PATCH", { name });
 }
 
-/** What deleting the account would be refused with now, saying what to do
- * first, or null when it would go ahead. */
-export async function accountDeletionRefusal(): Promise<string | null> {
-  const check = await jsonRequest<{ refusal: string | null }>("/auth/me/deletion", "GET");
+/** What deleting the account (or, with `reset`, resetting the test
+ * account) would be refused with now, saying what to do first, or null when
+ * it would go ahead. A reset tears down the cloud machine itself, so that
+ * blocks only a deletion. */
+export async function accountDeletionRefusal(mode: "delete" | "reset"): Promise<string | null> {
+  const path = mode === "reset" ? "/auth/me/deletion?mode=reset" : "/auth/me/deletion";
+  const check = await jsonRequest<{ refusal: string | null }>(path, "GET");
   return check.refusal;
 }
 
 /** Deletes the account everywhere, confirmed by its email typed out. */
 export async function deleteMyAccount(email: string): Promise<SignedOut> {
   return signedOut(await jsonRequest<SignOutAnswer>("/auth/me", "DELETE", { email }), null);
+}
+
+/** Where wiping a test account (or what it owns, keeping its login) has got
+ * to: `finished` once it is done and the browser signed out; otherwise
+ * `waiting` says what it waits on, and asking again carries on.
+ * `endSessionUrl`, once finished, is where the browser goes for WorkOS to end
+ * the AuthKit session it stood on, as signing out does. */
+export interface StartOverProgress {
+  finished: boolean;
+  waiting: string | null;
+  endSessionUrl: string | null;
+}
+
+interface StartOverAnswer {
+  finished?: boolean;
+  waiting?: unknown;
+  end_session_url?: string | null;
+}
+
+function startOverProgress(body: StartOverAnswer): StartOverProgress {
+  if (body.finished === false) {
+    return {
+      finished: false,
+      waiting: typeof body.waiting === "string" ? body.waiting : null,
+      endSessionUrl: null,
+    };
+  }
+  return { finished: true, waiting: null, endSessionUrl: body.end_session_url ?? null };
+}
+
+/** Wipes a test account and everything it owns, on a test server that allows it, confirmed by its email.
+ * While a cloud machine is still being torn down it says what it waits on; a server older than that
+ * answer finished whenever it answered. */
+export async function resetTestAccount(email: string): Promise<StartOverProgress> {
+  const res = await gatewayFetch(
+    `${BASE}/auth/me/reset-test-account`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ email }),
+    },
+    LONG_REQUEST_TIMEOUT_MS,
+  );
+  if (!res.ok) throw await failure(res);
+  return startOverProgress((await res.json().catch(() => ({}))) as StartOverAnswer);
+}
+
+export async function startOverTestAccount(email: string): Promise<StartOverProgress> {
+  const res = await gatewayFetch(
+    `${BASE}/auth/me/start-over`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ email }),
+    },
+    LONG_REQUEST_TIMEOUT_MS,
+  );
+  if (!res.ok) throw await failure(res);
+  return startOverProgress((await res.json()) as StartOverAnswer);
 }
 
 /** A sign-in link Switch Console handed this browser, as its page asks about
@@ -1722,10 +1911,15 @@ export interface OidcLoginOption {
 
 export interface AuthConfig {
   password_login_enabled: boolean;
+  /** Whether this page offers sign-up; absent from older servers. */
+  web_signup_enabled?: boolean;
+  /** Whether this is a test server, which offers test tools; absent from older servers. */
+  test_account_reset_enabled?: boolean;
   oidc_enabled: boolean;
   oidc_provider_label: string | null;
-  // Empty for one button, labelled `oidc_provider_label`.
-  oidc_login_options: OidcLoginOption[];
+  /** One sign-in button each (Google, GitHub…); empty for one labelled
+   * `oidc_provider_label`. Absent from older servers. */
+  oidc_login_options?: OidcLoginOption[];
   signup_mode: SignupMode;
 }
 
@@ -1776,12 +1970,9 @@ export interface Session {
   // operator sets them up with the switch-connector-apps command. Absent
   // from a server from before it said.
   connector_apps_in_dashboard?: boolean;
-  // The license version the caller accepts before creating an organization;
-  // null when none is asked. Absent from a server from before it asked.
-  license_to_accept?: string | null;
   // Whether a new organization is created in the account every Switch
-  // product shares, with one workspace, so onboarding asks what Switch Trust
-  // asks. Absent from a server from before it said.
+  // product shares, with one workspace, under its naming rules. Absent from a
+  // server from before it said.
   organizations_in_directory?: boolean;
 }
 
@@ -1796,68 +1987,28 @@ export async function fetchSession(): Promise<Session | null> {
   }
 }
 
-/** Accept the license version `GET /auth/session` names, before creating an
- * organization. */
-export async function acceptLicense(version: string): Promise<void> {
-  const res = await gatewayFetch(`${BASE}/auth/license`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ version }),
-  });
-  if (!res.ok) throw await failure(res);
-}
-
 /** The most characters an organization's name may have where organizations
  * are kept in the account every Switch product shares, as it counts them. */
 export const DIRECTORY_ORGANIZATION_NAME_MAX = 64;
 
-export type TeamSize = "just_me" | "2_10" | "11_50" | "51_200" | "201_1000" | "over_1000";
-
-export const TEAM_SIZES: { value: TeamSize; label: string }[] = [
-  { value: "just_me", label: "Just me" },
-  { value: "2_10", label: "2 to 10" },
-  { value: "11_50", label: "11 to 50" },
-  { value: "51_200", label: "51 to 200" },
-  { value: "201_1000", label: "201 to 1,000" },
-  { value: "over_1000", label: "More than 1,000" },
-];
-
-export interface OrganizationSetupAnswers {
-  team_size: TeamSize | null;
-  use_case: string | null;
-}
-
-/** Set up an organization the onboarding way: its name and what its creator
- * says about it. The server switches the session into its workspace. */
-export async function setUpOrganization(
-  name: string,
-  answers: OrganizationSetupAnswers,
-): Promise<TenantMembership> {
-  // Creating it in the shared account can take the server up to 90 seconds,
-  // past the usual request timeout: giving up sooner shows a failure for an
-  // organization that is still being made, and trying again finds it made.
+/** Create an organization with a first workspace of the same name, and switch
+ * the session into the workspace. */
+export async function createTenant(name: string): Promise<TenantMembership> {
+  // Creating it in the account every Switch product shares can take the
+  // server up to 90 seconds, past the usual request timeout: giving up sooner
+  // shows a failure for an organization that is still being made, and trying
+  // again finds it made.
   const res = await gatewayFetch(
     `${BASE}/organizations`,
     {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ name, setup_answers: answers }),
+      body: JSON.stringify({ name }),
     },
     LONG_REQUEST_TIMEOUT_MS,
   );
   if (!res.ok) throw await failure(res);
   const created = (await res.json()) as { workspace: TenantMembership };
-  return created.workspace;
-}
-
-/** Create an organization with a first workspace of the same name, and switch
- * the session into the workspace. */
-export async function createTenant(name: string): Promise<TenantMembership> {
-  const created = await jsonRequest<{ workspace: TenantMembership }>(
-    "/organizations",
-    "POST",
-    { name },
-  );
   return created.workspace;
 }
 
@@ -2644,6 +2795,34 @@ export interface InvitationAcceptResult extends TenantMembership {
 
 export async function acceptInvitation(token: string): Promise<InvitationAcceptResult> {
   return jsonRequest<InvitationAcceptResult>("/invitations/accept", "POST", { token });
+}
+
+/** A live invitation addressed to the signed-in person's own email, to a
+ * workspace they are not in yet (or at a higher role). Never the token. */
+export interface AddressedInvitation {
+  id: string;
+  tenant_id: string;
+  tenant_slug: string;
+  tenant_name: string;
+  role: TenantRole;
+  expires_at: string;
+  invited_by: string;
+  created_at: string;
+}
+
+export async function fetchMyInvitations(): Promise<AddressedInvitation[]> {
+  return fetchJson<AddressedInvitation[]>("/invitations/mine");
+}
+
+/** Accepts it by id, their email standing in for the token, and switches the
+ * session into its workspace. */
+export async function acceptMyInvitation(
+  invitation: AddressedInvitation,
+): Promise<InvitationAcceptResult> {
+  return jsonRequest<InvitationAcceptResult>("/invitations/mine/accept", "POST", {
+    tenant_id: invitation.tenant_id,
+    invitation_id: invitation.id,
+  });
 }
 
 /** What an invitation is to, and nothing else. */
@@ -3753,6 +3932,16 @@ export async function setServiceGrant(
 }
 
 /** A catalog service, with the signed-in person's connection to it. */
+/**
+ * Whether the service is GitHub reached through the Switch GitHub App, whose
+ * grants name repositories and a level. GitHub connected with a pasted token
+ * is on or off for an agent, like any service that hands out the owner's own
+ * token.
+ */
+export function githubThroughApp(service: Pick<ServiceConnection, "slug" | "pass_through">): boolean {
+  return service.slug === "github" && !service.pass_through;
+}
+
 export interface ServiceConnection {
   slug: string;
   name: string;
@@ -3763,6 +3952,9 @@ export interface ServiceConnection {
   /** Why the service cannot be granted to agents on this server; null when it can. */
   unavailable_reason: string | null;
   /** Whether it waits on the server's operator setting up its app under Connectors. */
+  /** Why a person cannot sign in to it here though pasting a credential
+   * connects it (GitHub with no App set up); null where signing in works. */
+  sign_in_unavailable_reason: string | null;
   server_setup_needed: boolean;
   /** Whose app it signs in through here: the workspace's organization's own, or the server's. */
   app_source: "organization" | "server";
@@ -3773,7 +3965,11 @@ export interface ServiceConnection {
    */
   read_only_reason: string | null;
   status: "not_connected" | "active" | "needs_reauthorization";
-  /** Whether a grant hands the agent the owner's own token: on or off, at the connection's level. */
+  /**
+   * Whether a grant hands the agent the owner's own token: on or off, at the
+   * connection's level. False for GitHub through its App, whose grant names
+   * repositories; true for GitHub connected with a pasted token.
+   */
   pass_through: boolean;
   /** The longest a token handed out lives, in seconds; null when the catalog does not say. */
   token_lifetime: number | null;
@@ -3805,7 +4001,9 @@ export interface ServiceConnection {
    * empty where the service takes none here. */
   paste: ServicePasteMethod[];
   /** Why the connection must be reconnected, where it must: `token_refused`
-   * asks for a new pasted credential. */
+   * and `token_never_expires` ask for a new pasted credential, and
+   * `sign_in_unavailable` for one in place of a sign-in this server can no
+   * longer make. */
   reconnect_code: string | null;
   reconnect_reason: string | null;
   /** The level the person allowed when connecting; null while not connected. */
@@ -3830,6 +4028,10 @@ export interface ServicePasteMethod {
   label: string;
   fields: ServiceKeyField[];
   help_url: string | null;
+  /** The vendor's form for a new one, already filled in for Switch, where it offers one. */
+  create_url: string | null;
+  /** The vendor's page listing the ones a person has made, where one is deleted. */
+  manage_url: string | null;
   expires: "vendor" | "never";
   access_note: string;
 }
@@ -3981,6 +4183,70 @@ export const OWNER_ONLY_POLICY: AddressingPolicy = {
     },
   ],
 };
+
+// ── Decision routing ──────────────────────────────────────────────────────
+
+type DecisionBackendName = "none" | "endpoint" | "haiku_anthropic" | "haiku_bedrock";
+
+interface DecisionSettingsResponse {
+  source: "workspace" | "server_default";
+  effective: {
+    backend: DecisionBackendName;
+    endpoint: string | null;
+    threshold: number | null;
+    available: boolean;
+    reason: string | null;
+  };
+  workspace: {
+    backend: DecisionBackendName;
+    endpoint: string | null;
+    threshold: number | null;
+    has_api_key: boolean;
+    api_key_last4: string | null;
+    api_key_unreadable: boolean;
+    updated_at: string;
+  } | null;
+  server_default: { configured: boolean; endpoint: string | null; has_api_key: boolean };
+  options: { haiku_anthropic: boolean; haiku_bedrock: boolean };
+}
+
+interface DecisionSettingsUpdateInput {
+  backend: DecisionBackendName;
+  endpoint?: string | null;
+  api_key?: string;
+  clear_api_key?: boolean;
+  threshold?: number | null;
+}
+
+type DecisionTestRequestInput =
+  | DecisionSettingsUpdateInput
+  | { backend: "default"; endpoint?: never; api_key?: never; clear_api_key?: never; threshold?: number | null };
+
+interface DecisionTestResponse {
+  ok: boolean;
+  agent: string | null;
+  model_choice: string | null;
+  confidence: number | null;
+  latency_ms: number | null;
+  backend: string | null;
+  error: { code: string; message: string } | null;
+}
+
+export async function fetchDecisionSettings(): Promise<DecisionSettingsResponse> {
+  return jsonRequest<DecisionSettingsResponse>("/decision-settings", "GET");
+}
+
+export async function updateDecisionSettings(input: DecisionSettingsUpdateInput): Promise<DecisionSettingsResponse> {
+  return jsonRequest<DecisionSettingsResponse>("/decision-settings", "PUT", input);
+}
+
+export async function clearDecisionSettings(): Promise<void> {
+  return noContentRequest("/decision-settings", "DELETE");
+}
+
+export async function testDecisionSettings(input: DecisionTestRequestInput): Promise<DecisionTestResponse> {
+  return jsonRequest<DecisionTestResponse>("/decision-settings/test", "POST", input);
+}
 
 // ── Connector app credentials (the server's operator only) ───────────────
 

@@ -37,10 +37,13 @@ paper over here.
 from __future__ import annotations
 
 import asyncio
+import json
+import os
 import secrets
 import uuid
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Annotated
 
@@ -77,6 +80,8 @@ from switch_core.gateway.schemas import LoginRequest
 from switch_core.gateway.tenants import router as tenants_router
 from switch_core.keys import Keyring
 from switch_core.organization_directory import LocalDirectory
+from switch_core.visibility.guards import get_operator_list
+from switch_core.visibility.operators import OperatorList
 from tests.conftest import empty_the_database
 from tests.switch_core.gateway.login_limit_defaults import LOGIN_LIMIT_DEFAULTS
 
@@ -158,6 +163,9 @@ def _session_app(
     signup_mode: str,
     invite_email_enabled: bool = False,
     tenants_isolated: bool = True,
+    operators: OperatorList | None = None,
+    hosted_v2: bool = True,
+    one_organization_one_workspace: bool = True,
 ) -> FastAPI:
     """A route-scoped app for `GET /auth/session`, stubbed as `_app` is."""
 
@@ -177,13 +185,16 @@ def _session_app(
         keyring=_KEYRING,
         gateway_signup_mode=signup_mode,
         gateway_max_workspaces_per_user=3,
-        gateway_license_version=None,
         organizations_created_in_directory=False,
+        one_organization_one_workspace=one_organization_one_workspace,
         invite_email_enabled=invite_email_enabled,
+        hosted_box_provisioning=hosted_v2,
     )
     app.dependency_overrides[gw_deps.get_client_lifecycle] = lambda: SimpleNamespace(
         tenants_isolated=tenants_isolated
     )
+    if operators is not None:
+        app.dependency_overrides[get_operator_list] = lambda: operators
     return app
 
 
@@ -255,6 +266,7 @@ async def _make_user_with_memberships(
     *,
     name: str,
     tenant_ids: list[str],
+    role: str = "user",
 ) -> str:
     """A user with one membership in each of `tenant_ids`, creating whichever
     of them isn't tenant zero."""
@@ -263,7 +275,7 @@ async def _make_user_with_memberships(
             if tenant_id != TENANT_ZERO_ID:
                 session.add(Tenant(id=tenant_id, slug=tenant_id, name=tenant_id))
                 await session.flush()
-        user = User(name=name, email=f"{name}@example.invalid", role="user")
+        user = User(name=name, email=f"{name}@example.invalid", role=role)
         session.add(user)
         await session.flush()
         for tenant_id in tenant_ids:
@@ -417,6 +429,9 @@ class TestSessionStateEndpoint:
         signup_mode: str,
         invite_email_enabled: bool = False,
         tenants_isolated: bool = True,
+        operators: OperatorList | None = None,
+        hosted_v2: bool = True,
+        one_organization_one_workspace: bool = True,
     ) -> httpx.Response:
         async with _client(
             _session_app(
@@ -424,6 +439,9 @@ class TestSessionStateEndpoint:
                 signup_mode=signup_mode,
                 invite_email_enabled=invite_email_enabled,
                 tenants_isolated=tenants_isolated,
+                operators=operators,
+                hosted_v2=hosted_v2,
+                one_organization_one_workspace=one_organization_one_workspace,
             ),
             token,
         ) as client:
@@ -460,7 +478,112 @@ class TestSessionStateEndpoint:
             "name": "ready",
             "email": "ready@example.invalid",
             "is_operator": False,
+            "hosted_operator": False,
         }
+
+    @staticmethod
+    def _operator_list(tmp_path: Path, ids: list[str]) -> OperatorList:
+        path = tmp_path / "operators.json"
+        path.write_text(json.dumps({"operators": ids}))
+        os.chmod(path, 0o600)
+        return OperatorList(path)
+
+    async def test_hosted_operator_comes_from_the_operator_list(
+        self, session_factory: async_sessionmaker[AsyncSession], tmp_path: Path
+    ) -> None:
+        """Someone on Core's operator list is a hosted operator, without being
+        the server admin."""
+        user_id = await _make_user_with_memberships(
+            session_factory, name="listed", tenant_ids=[TENANT_ZERO_ID]
+        )
+        token = create_jwt(
+            user_id,
+            "listed@example.invalid",
+            "user",
+            _KEYRING,
+            None,
+            session_version=0,
+            auth_time=datetime.now(UTC),
+            session_id=secrets.token_urlsafe(16),
+            identity_session=None,
+        )
+
+        response = await self._get(
+            session_factory,
+            token,
+            signup_mode="default_tenant",
+            operators=self._operator_list(tmp_path, [user_id]),
+        )
+
+        assert response.status_code == 200, response.text
+        user = response.json()["user"]
+        assert (user["is_operator"], user["hosted_operator"]) == (False, True)
+
+    async def test_the_server_admin_flag_never_makes_a_hosted_operator(
+        self, session_factory: async_sessionmaker[AsyncSession], tmp_path: Path
+    ) -> None:
+        """`users.role == "admin"` is not the operator list: a server admin who
+        isn't listed is not a hosted operator, and neither is anyone while the
+        list is missing or not wired."""
+        admin_id = await _make_user_with_memberships(
+            session_factory, name="admin", tenant_ids=[TENANT_ZERO_ID], role="admin"
+        )
+        token = create_jwt(
+            admin_id,
+            "admin@example.invalid",
+            "admin",
+            _KEYRING,
+            None,
+            session_version=0,
+            auth_time=datetime.now(UTC),
+            session_id=secrets.token_urlsafe(16),
+            identity_session=None,
+        )
+
+        listed_other = self._operator_list(tmp_path, ["someone-else"])
+        missing = OperatorList(tmp_path / "missing.json")
+        for operators in (listed_other, missing, None):
+            response = await self._get(
+                session_factory,
+                token,
+                signup_mode="default_tenant",
+                operators=operators,
+            )
+            assert response.status_code == 200, response.text
+            user = response.json()["user"]
+            assert (user["is_operator"], user["hosted_operator"]) == (True, False)
+
+    async def test_a_removal_from_the_list_shows_on_the_next_read(
+        self, session_factory: async_sessionmaker[AsyncSession], tmp_path: Path
+    ) -> None:
+        user_id = await _make_user_with_memberships(
+            session_factory, name="removed", tenant_ids=[TENANT_ZERO_ID]
+        )
+        token = create_jwt(
+            user_id,
+            "removed@example.invalid",
+            "user",
+            _KEYRING,
+            None,
+            session_version=0,
+            auth_time=datetime.now(UTC),
+            session_id=secrets.token_urlsafe(16),
+            identity_session=None,
+        )
+        operators = self._operator_list(tmp_path, [user_id])
+
+        first = await self._get(
+            session_factory, token, signup_mode="default_tenant", operators=operators
+        )
+        path = tmp_path / "operators.json"
+        path.write_text(json.dumps({"operators": []}))
+        os.chmod(path, 0o600)
+        second = await self._get(
+            session_factory, token, signup_mode="default_tenant", operators=operators
+        )
+
+        assert first.json()["user"]["hosted_operator"] is True
+        assert second.json()["user"]["hosted_operator"] is False
 
     async def test_no_claim_and_one_membership_is_ready(
         self, session_factory: async_sessionmaker[AsyncSession]
@@ -631,7 +754,8 @@ class TestSessionStateEndpoint:
         self, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:
         """`invite_only` refuses new organizations, not a workspace an
-        `org_admin` adds to theirs, and the session state says both."""
+        `org_admin` adds to theirs, and the session state says both, where
+        organizations may have more than one workspace."""
         admin_id = await _make_user(
             session_factory, name="org-admin", tenant_id=TENANT_ZERO_ID
         )
@@ -668,6 +792,7 @@ class TestSessionStateEndpoint:
                     identity_session=None,
                 ),
                 signup_mode="invite_only",
+                one_organization_one_workspace=False,
             )
         ).json()
         as_member = (
@@ -685,6 +810,7 @@ class TestSessionStateEndpoint:
                     identity_session=None,
                 ),
                 signup_mode="invite_only",
+                one_organization_one_workspace=False,
             )
         ).json()
 
@@ -761,6 +887,89 @@ class TestSessionStateEndpoint:
         assert covered["role"] == "admin"
         assert covered["organization_role"] == "org_admin"
         assert {t["id"] for t in as_member["tenants"]} == {TENANT_ZERO_ID}
+
+    async def test_someone_who_created_an_organization_is_offered_no_other(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        user_id = await _make_user_with_memberships(
+            session_factory, name="founded", tenant_ids=[]
+        )
+        async with session_factory() as session:
+            user = await session.get(User, user_id)
+            assert user is not None
+            user.organizations_created = 1
+            await session.commit()
+        token = create_jwt(
+            user_id,
+            "founded@example.invalid",
+            "user",
+            _KEYRING,
+            None,
+            session_version=0,
+            auth_time=datetime.now(UTC),
+            session_id=secrets.token_urlsafe(16),
+            identity_session=None,
+        )
+
+        ruled = (await self._get(session_factory, token, signup_mode="open")).json()
+        unruled = (
+            await self._get(
+                session_factory,
+                token,
+                signup_mode="open",
+                one_organization_one_workspace=False,
+            )
+        ).json()
+
+        assert ruled["can_create_workspace"] is False
+        assert unruled["can_create_workspace"] is True
+
+    async def test_an_org_admin_is_offered_no_second_workspace(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        admin_id = await _make_user(
+            session_factory, name="sole-org-admin", tenant_id=TENANT_ZERO_ID
+        )
+        async with session_factory() as session:
+            member = await session.get(OrganizationMember, (TENANT_ZERO_ID, admin_id))
+            if member is None:
+                session.add(
+                    OrganizationMember(
+                        organization_id=TENANT_ZERO_ID,
+                        user_id=admin_id,
+                        role="org_admin",
+                    )
+                )
+            else:
+                member.role = "org_admin"
+            await session.commit()
+        token = create_jwt(
+            admin_id,
+            "a@example.invalid",
+            "user",
+            _KEYRING,
+            TENANT_ZERO_ID,
+            session_version=0,
+            auth_time=datetime.now(UTC),
+            session_id=secrets.token_urlsafe(16),
+            identity_session=None,
+        )
+
+        body = (await self._get(session_factory, token, signup_mode="open")).json()
+        unruled = (
+            await self._get(
+                session_factory,
+                token,
+                signup_mode="open",
+                one_organization_one_workspace=False,
+            )
+        ).json()
+
+        assert body["state"] == "ready"
+        assert body["can_add_workspace"] is False
+        assert body["one_workspace_per_organization"] is True
+        assert unruled["can_add_workspace"] is True
+        assert unruled["one_workspace_per_organization"] is False
 
     async def test_invite_only_offers_no_workspace_creation(
         self, session_factory: async_sessionmaker[AsyncSession]

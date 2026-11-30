@@ -1,14 +1,16 @@
+import type { ConnectorFix, ConnectorsTab } from '@switch-console/chat-ui/contracts/connectors';
 import { filterConnections } from '@renderer/features/switch-servers/connections-filter';
 import {
   FLAGS_NOT_READ_YET,
   type ServerFeatureFlags,
 } from '@shared/core/feature-flags/feature-flags';
-import type { ConnectionCatalogEntry } from '@shared/core/switch-servers/connection-catalog';
+import {
+  type ConnectionCatalogEntry,
+  githubThroughApp,
+} from '@shared/core/switch-servers/connection-catalog';
 import { SWITCH_CONSOLE_REPO_URL } from '@shared/urls';
 import { lifetimeText, pasteAgainMethod, pastedConnection } from './connect-flow';
-import type { ConnectorCardState, ConnectorFix } from './connector-card-state';
-
-export type ConnectorsTab = 'yours' | 'discover';
+import type { ConnectorCardState } from './connector-card-state';
 
 /** Whether a service belongs on Yours: the person has a connection to it, working or not. */
 export function isYours(entry: ConnectionCatalogEntry): boolean {
@@ -45,11 +47,6 @@ export function connectorsInTab(
  */
 export function moreOnDiscover(entries: ConnectionCatalogEntry[], query: string): boolean {
   return connectorsInTab(entries, 'discover', query).some((entry) => !isYours(entry));
-}
-
-/** The way from Yours to Discover, keeping the search. */
-export function toDiscoverText(query: string): string {
-  return query.trim() ? `Search Discover for “${query.trim()}”` : 'Browse all connectors';
 }
 
 /** Where to ask for a service the catalog does not list. */
@@ -191,9 +188,16 @@ export function keyAccessText(entry: ConnectionCatalogEntry): string | null {
 
 /** How the service is connected, for the profile's side column. */
 export function signInLabel(entry: ConnectionCatalogEntry): string {
-  if (entry.slug === 'github') return 'GitHub App';
   const pasted = pastedConnection(entry);
   if (pasted !== null) return pasted.way;
+  if (githubThroughApp(entry)) {
+    if (entry.sign_in_unavailable_reason !== null)
+      return 'A personal access token (the Switch GitHub App isn’t set up here)';
+    const token = entry.paste.find((way) => way.method === 'token');
+    return token && !isYours(entry)
+      ? `Switch GitHub App, or a ${token.label.toLowerCase()}`
+      : 'GitHub App';
+  }
   return entry.auth_type === 'api_key' ? 'Key' : `Sign in at ${entry.name}`;
 }
 

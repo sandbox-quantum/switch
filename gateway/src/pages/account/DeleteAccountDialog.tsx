@@ -21,11 +21,14 @@ import {
   type SignedOut,
   accountDeletionRefusal,
   deleteMyAccount,
+  resetTestAccount,
 } from "../../data/api";
 
 interface Props {
   open: boolean;
   email: string;
+  /** `reset`: the test-server variant, which wipes everything the account owns, as Console's does. */
+  mode: "delete" | "reset";
   onClose: () => void;
 }
 
@@ -47,7 +50,8 @@ function messageOf(err: unknown): string {
  * form; anything that changes in between, the deletion still refuses, and its
  * reason shows the same way. Once the account is gone this browser is signed
  * out like any other sign-out. */
-export default function DeleteAccountDialog({ open, email, onClose }: Props) {
+export default function DeleteAccountDialog({ open, email, mode, onClose }: Props) {
+  const reset = mode === "reset";
   const { finishSignOut } = useAuth();
   const descriptionId = useId();
   const closeRef = useRef<HTMLButtonElement>(null);
@@ -55,6 +59,9 @@ export default function DeleteAccountDialog({ open, email, onClose }: Props) {
   const [typed, setTyped] = useState("");
   const [deleting, setDeleting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // What a reset still waits on (a cloud machine being removed): not a
+  // failure, so said as information, and confirming again carries on.
+  const [waiting, setWaiting] = useState<string | null>(null);
   // Set once the account is gone, with how to finish signing this browser out.
   const [deleted, setDeleted] = useState<SignedOut | null>(null);
   // Read by `confirm` itself, so two presses before a render cannot both send.
@@ -68,7 +75,8 @@ export default function DeleteAccountDialog({ open, email, onClose }: Props) {
     setCheck({ state: "checking" });
     setTyped("");
     setError(null);
-    accountDeletionRefusal()
+    setWaiting(null);
+    accountDeletionRefusal(mode)
       .then((reason) => {
         if (current) setCheck(reason === null ? { state: "clear" } : { state: "refused", reason });
       })
@@ -78,7 +86,7 @@ export default function DeleteAccountDialog({ open, email, onClose }: Props) {
     return () => {
       current = false;
     };
-  }, [open]);
+  }, [open, mode]);
 
   const matches = typed.trim().toLowerCase() === email.toLowerCase();
   const canConfirm = (check.state === "clear" || check.state === "unchecked") && matches;
@@ -89,7 +97,20 @@ export default function DeleteAccountDialog({ open, email, onClose }: Props) {
     setDeleting(true);
     setError(null);
     try {
-      setDeleted(await deleteMyAccount(typed.trim()));
+      if (reset) {
+        const progress = await resetTestAccount(typed.trim());
+        if (!progress.finished) {
+          setWaiting(
+            `${progress.waiting ?? "The reset is still tearing down your cloud device."} Confirm again in a minute to finish it.`,
+          );
+          return;
+        }
+        setWaiting(null);
+        setDeleted({ endSessionUrl: progress.endSessionUrl, notice: null });
+      } else {
+        setWaiting(null);
+        setDeleted(await deleteMyAccount(typed.trim()));
+      }
     } catch (err) {
       // A refusal, something that changed since the dialog opened, takes the
       // form's place as the check's would; anything else shows under it.
@@ -134,7 +155,13 @@ export default function DeleteAccountDialog({ open, email, onClose }: Props) {
     >
       {/* The design system's modal, as `ConfirmDialog` draws it. */}
       <DialogTitle sx={{ fontSize: "1.0625rem", fontWeight: 600, pt: 3, pr: 8, pb: 0.5 }}>
-        {deleted !== null ? "Your account is deleted" : "Delete your account"}
+        {deleted !== null
+          ? reset
+            ? "Your test account is reset"
+            : "Your account is deleted"
+          : reset
+            ? "Reset your test account"
+            : "Delete your account"}
       </DialogTitle>
       <IconButton
         ref={closeRef}
@@ -168,15 +195,10 @@ export default function DeleteAccountDialog({ open, email, onClose }: Props) {
           </Alert>
         ) : (
           <>
-            <DialogContentText
-              id={descriptionId}
-              sx={{ fontSize: "0.875rem", lineHeight: "20px" }}
-            >
-              {email} will be removed from every workspace you're in. The agents you own stop and
-              are deleted, along with your devices, resources, templates and connector accounts.
-              Rooms you created stay, and so do your messages, under the name "Former member". A
-              workspace only you are in is deleted too, unless something is still in it, such as a
-              room. This can't be undone.
+            <DialogContentText id={descriptionId} sx={{ fontSize: "0.875rem", lineHeight: "20px" }}>
+              {reset
+                ? `For test accounts only. Everything ${email} has here is wiped: messaging app installs are disconnected, and its agents, devices, rooms, workspaces and organization are deleted, then the account itself. Signing in again with it starts as someone new. This can't be undone.`
+                : `${email} will be removed from every workspace you're in. The agents you own stop and are deleted, along with your devices, resources, templates and connector accounts. Rooms you created stay, and so do your messages, under the name "Former member". A workspace only you are in is deleted too, unless something is still in it, such as a room. This can't be undone.`}
             </DialogContentText>
             {check.state === "unchecked" && (
               <Alert severity="warning" sx={{ mt: 2, overflowWrap: "anywhere" }}>
@@ -197,6 +219,11 @@ export default function DeleteAccountDialog({ open, email, onClose }: Props) {
               autoComplete="off"
               sx={{ mt: 2.5 }}
             />
+            {waiting && !error && (
+              <Alert severity="info" role="status" sx={{ mt: 2, overflowWrap: "anywhere" }}>
+                {waiting}
+              </Alert>
+            )}
             {error && (
               <Alert severity="error" sx={{ mt: 2, overflowWrap: "anywhere" }}>
                 {error}
@@ -231,7 +258,7 @@ export default function DeleteAccountDialog({ open, email, onClose }: Props) {
                 },
               }}
             >
-              Delete account
+              {reset ? "Reset test account" : "Delete account"}
             </Button>
           </>
         )}

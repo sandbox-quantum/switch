@@ -1153,7 +1153,12 @@ class PlatformAdapter(ABC):
         )
 
     @classmethod
-    async def verify_credentials(cls, connection_config: dict[str, object]) -> None:
+    async def verify_credentials(
+        cls,
+        connection_config: dict[str, object],
+        *,
+        outbound_policy: OutboundPolicy,
+    ) -> None:
         """Prove the credentials work, before the bridge is persisted.
 
         Raise :class:`BridgeCredentialError` with a message fit for an operator
@@ -1921,6 +1926,14 @@ class PlatformAdapter(ABC):
         URL from the workspace id, Mattermost a ``mattermost://`` URL from the
         server + team + channel name."""
         return None
+
+    async def channel_web_url(self, external_channel_id: str) -> str | None:
+        """Web-safe ``https://`` link to this channel, suitable for chat
+        messages (unlike a desktop scheme such as ``slack://`` or
+        ``mattermost://``). Defaults to :meth:`channel_deeplink` when that is
+        already an ``https://`` URL, and None otherwise."""
+        url = await self.channel_deeplink(external_channel_id)
+        return url if url is not None and url.startswith("https://") else None
 
     async def home_deeplink(self) -> str | None:
         """Link that opens this bridge's *workspace* — the Slack workspace, the

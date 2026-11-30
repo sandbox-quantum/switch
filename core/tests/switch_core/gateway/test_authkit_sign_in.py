@@ -131,6 +131,8 @@ def _app(
         LocalDirectory if directory is None else (lambda: directory)
     )
     gateway.add_middleware(SessionMiddleware, secret_key="test")
+    # No cloud machines here, so a sign-in warms none.
+    gateway.state.hosted_controller_settings = None
     gateway.state.authkit = AuthKit(
         httpx.AsyncClient(transport=httpx.MockTransport(workos.handler)),
         "workos-api-key-placeholder",  # gitleaks:allow

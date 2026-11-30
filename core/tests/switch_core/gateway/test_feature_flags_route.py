@@ -5,7 +5,7 @@ from __future__ import annotations
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from switch_core.feature_flags import ECOSYSTEM_SHOW_OWNERS
+from switch_core.feature_flags import ECOSYSTEM_SHOW_OWNERS, HOSTED_AWAKE_BUDGETS
 from switch_core.gateway.auth import get_authenticated_user_id
 from switch_core.gateway.dependencies import get_config
 from switch_core.gateway.feature_flags import router
@@ -29,6 +29,19 @@ def test_lists_every_flag_with_its_deployment_state() -> None:
     assert response.status_code == 200
     assert response.json() == {
         "flags": [{"key": ECOSYSTEM_SHOW_OWNERS, "enabled": True}]
+    }
+
+
+def test_the_awake_budgets_flag_is_listed_and_hosted_v2_is_not() -> None:
+    """There's no v1/v2 switch to report: `hosted_v2` is never a flag."""
+    response = _client({ECOSYSTEM_SHOW_OWNERS: False, HOSTED_AWAKE_BUDGETS: True}).get(
+        "/feature-flags"
+    )
+    assert response.json() == {
+        "flags": [
+            {"key": ECOSYSTEM_SHOW_OWNERS, "enabled": False},
+            {"key": HOSTED_AWAKE_BUDGETS, "enabled": True},
+        ]
     }
 
 

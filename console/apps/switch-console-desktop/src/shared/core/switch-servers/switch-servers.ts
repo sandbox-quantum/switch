@@ -221,6 +221,13 @@ export type SwitchAuthConfig = {
   testAccountResetEnabled: boolean;
 };
 
+/**
+ * Where resetting a test account has got to: `finished` once it is wiped and
+ * this Console signed out of it; otherwise `waiting` says what it waits on (a
+ * cloud machine still being torn down), and asking again carries on.
+ */
+export type TestAccountResetProgress = { finished: boolean; waiting: string | null };
+
 /** What a switch-core says about itself to an authenticated client (CHOO-1865).
  *
  * `version` is null when the server cannot read its own version. Null means
@@ -571,13 +578,6 @@ export type RoomAccess = 'public' | 'private';
 
 export function roomAccessOf(read: RoomVisibility): RoomAccess {
   return read === 'private' ? 'private' : 'public';
-}
-
-/** What a new channel of this kind makes a room when nobody picks: the server
- * gives a room its channel's visibility. */
-export function roomAccessForChannel(channel: NewRoomChannel): RoomAccess | null {
-  if (channel.kind === 'existing') return null; // the platform says, through the server
-  return channel.private ? 'private' : 'public';
 }
 
 /** What deleting a room does to its platform channel when asked to retire it

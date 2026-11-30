@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import datetime
+from enum import StrEnum
 from typing import Annotated, Any, Literal
 from urllib.parse import urlsplit
 
@@ -11,12 +12,15 @@ from pydantic import (
     ConfigDict,
     Field,
     StringConstraints,
+    TypeAdapter,
+    ValidationError,
     field_validator,
     model_validator,
 )
 from pydantic_core import PydanticCustomError
 
 from switch_core.addressing import AddressingKind, AddressingPolicy
+from switch_core.box_cluster import box_cluster_on
 from switch_core.bridges.agent.protocol.types import SUBAGENTS_MAX, OverallStatus
 from switch_core.bridges.collaboration.models import (
     BridgeInstallLink,
@@ -25,9 +29,11 @@ from switch_core.bridges.collaboration.models import (
 )
 from switch_core.db.audit import OrganizationIssueKind
 from switch_core.db.models import (
+    BUDGET_METRICS,
     MAX_BUDGET_AMOUNT,
     MAX_BUDGET_PERIOD_HOURS,
     MAX_MESSAGE_RETENTION_DAYS,
+    PER_MODEL_METRICS,
     UsageMetric,
 )
 from switch_core.names import Name, OneLineName, no_hidden_characters
@@ -1365,17 +1371,23 @@ class UpdateMeRequest(BaseModel):
     ]
 
 
-class LicenseAcceptRequest(BaseModel):
-    # The version accepted, as `GET /auth/session` named it, so an acceptance
-    # of one the server has moved on from is refused rather than recorded.
-    version: Annotated[str, StringConstraints(min_length=1, max_length=100)]
-
-
 class DeleteAccountRequest(BaseModel):
     """The account's own email, typed by the person as their confirmation:
     an SSO account has no password to ask for."""
 
     email: str
+
+
+class StartOverResponse(BaseModel):
+    """`POST /auth/me/start-over` and `POST /auth/me/reset-test-account`:
+    `finished` once the account is wiped and signed out; otherwise `waiting`
+    says what it waits on, to ask again. `end_session_url`, once finished,
+    is where the browser goes next when the session stood on a WorkOS
+    AuthKit session, to end it there too (`SignOutResponse`)."""
+
+    finished: bool
+    waiting: str | None
+    end_session_url: str | None
 
 
 class AccountDeletionCheck(BaseModel):
@@ -1504,23 +1516,10 @@ class TenantCreateRequest(BaseModel):
     name: OneLineName
 
 
-class OrganizationSetupAnswers(BaseModel):
-    """What someone setting up an organization may say about it, kept on it
-    for the people who look after customers. Both optional."""
-
-    team_size: (
-        Literal["just_me", "2_10", "11_50", "51_200", "201_1000", "over_1000"] | None
-    ) = None
-    use_case: (
-        Annotated[str, StringConstraints(strip_whitespace=True, max_length=500)] | None
-    ) = None
-
-
 class OrganizationCreateRequest(BaseModel):
     name: OneLineName
     # The first workspace's name; the organization's when left out.
     workspace_name: OneLineName | None = None
-    setup_answers: OrganizationSetupAnswers | None = None
 
 
 class OrganizationSummary(BaseModel):
@@ -1630,6 +1629,14 @@ class SessionStateUser(BaseModel):
     # The deployment operator (`users.role == "admin"`), who administers every
     # workspace and the deployment-wide user list.
     is_operator: bool
+    # On Core's Switch operator list (`visibility/operators.py`), the only
+    # thing that admits someone to the hosted operator routes. Never derived
+    # from `is_operator`. A hint for showing Hosted in the web's navigation:
+    # each operator route still checks the list itself. Left out of the answer
+    # without a box cluster.
+    hosted_operator: bool | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
 
 class SessionStateResponse(BaseModel):
@@ -1659,6 +1666,10 @@ class SessionStateResponse(BaseModel):
     # organization (`POST /organizations/current/workspaces`): its
     # `org_admin`, within their allowance. False with no workspace bound.
     can_add_workspace: bool
+    # Whether no organization may get another workspace from the caller
+    # (`GATEWAY_ONE_ORGANIZATION_ONE_WORKSPACE`), whichever organization they
+    # run: `can_add_workspace` answers for the bound one alone.
+    one_workspace_per_organization: bool
     # Whether an invitation addressed to an e-mail is sent there, or only
     # minted for the admin to share.
     invite_email_enabled: bool
@@ -1672,12 +1683,9 @@ class SessionStateResponse(BaseModel):
     # (`auth.connector_apps_in_dashboard`). Says, to someone who may not,
     # whom to ask.
     connector_apps_in_dashboard: bool
-    # The version of the license the caller has yet to accept before creating
-    # an organization (`gateway/licenses.py`); None when none is asked.
-    license_to_accept: str | None
     # Whether a new organization is created in the account every product
     # sharing the WorkOS environment has (`members_service.py`), with one
-    # workspace: onboarding then asks what Switch Trust asks.
+    # workspace, under that account's naming rules.
     organizations_in_directory: bool
 
 
@@ -1794,6 +1802,14 @@ class AuditEventDetail(BaseModel):
     target_type: str
     target_id: str | None
     details: dict[str, Any] | None
+
+
+class NamedAuditEventDetail(AuditEventDetail):
+    """An audit entry with the names of the workspace's members."""
+
+    # The workspace's own members only; never an operator.
+    actor_name: str | None = None
+    target_name: str | None = None
 
 
 class JoinDomainDetail(BaseModel):
@@ -1975,7 +1991,12 @@ class AuthConfigResponse(BaseModel):
     # response served without a session, and version disclosure is
     # authenticated everywhere (CHOO-1865).
     password_login_enabled: bool
+    # Sign-up that lands the account in a workspace, which Console offers.
     signup_enabled: bool
+    # Whether the web dashboard's sign-in page offers sign-up too, behind
+    # `gateway_onboarding`: also under "open" sign-up, where the account
+    # starts in no workspace and the dashboard has it create one.
+    web_signup_enabled: bool
     test_account_reset_enabled: bool
     oidc_enabled: bool
     oidc_provider_label: str | None
@@ -2564,6 +2585,18 @@ class TemplateValidateResponse(BaseModel):
     warnings: list[TemplateFinding]
 
 
+#: The metrics a server with no box cluster offers: hosted agents' own aren't
+#: among them, so their budgets are refused there exactly as before boxes.
+_V1Metric = StrEnum(  # type: ignore[misc]
+    "UsageMetric",
+    {
+        m.name: m.value
+        for m in UsageMetric
+        if m not in (UsageMetric.AWAKE_MINUTES, UsageMetric.HOSTED_AI_CALLS)
+    },
+)
+
+
 class BudgetCreateRequest(BaseModel):
     """A new budget. `agent_id` null covers every agent in the workspace;
     `model` empty covers every model."""
@@ -2574,9 +2607,28 @@ class BudgetCreateRequest(BaseModel):
     amount_limit: int = Field(gt=0, le=MAX_BUDGET_AMOUNT)
     period_hours: int = Field(gt=0, le=MAX_BUDGET_PERIOD_HOURS)
 
+    @field_validator("metric", mode="before")
+    @classmethod
+    def _no_hosted_metrics_without_a_box_cluster(cls, value: Any) -> Any:
+        """Without a box cluster, hosted agents' metrics don't exist. Refused as
+        a field error, so the 422 lists the same errors, in the same order and
+        before the handler runs, as before boxes."""
+        if box_cluster_on():
+            return value
+        try:
+            TypeAdapter(_V1Metric).validate_python(value)
+        except ValidationError as error:
+            first = error.errors()[0]
+            raise PydanticCustomError(
+                first["type"], first["msg"], first.get("ctx")
+            ) from None
+        return value
+
     @model_validator(mode="after")
     def _model_only_on_token_metrics(self) -> BudgetCreateRequest:
-        if self.model and self.metric in (UsageMetric.MESSAGES, UsageMetric.TURNS):
+        if self.metric not in BUDGET_METRICS:
+            raise ValueError(f"A {self.metric.value} budget can't be set here")
+        if self.model and self.metric not in PER_MODEL_METRICS:
             raise ValueError(
                 f"A {self.metric.value} budget cannot name a model: "
                 f"{self.metric.value} are not counted per model"

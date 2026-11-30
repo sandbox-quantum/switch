@@ -45,11 +45,11 @@ from switch_core.gateway.auth import (
     AuthenticatedCaller,
     SignedIn,
     every_workspace_of,
+    second_organization_refusal,
     set_session_cookie,
     workspace_creation_refusal,
 )
 from switch_core.gateway.dependencies import current_telemetry
-from switch_core.gateway.licenses import LICENSE_FIRST, license_to_accept
 from switch_core.gateway.schemas import (
     OrganizationCreateResponse,
     OrganizationSummary,
@@ -248,7 +248,9 @@ async def lock_workspace_allowance(
     new_organization: bool,
 ) -> User:
     """Lock the caller's row and raise 403 unless they may create one more
-    workspace. Returns the locked row, for the caller to count the creation on.
+    workspace, or 409 for a `new_organization` when they have created one
+    already (`second_organization_refusal`). Returns the locked row, for the
+    caller to count the creation on.
 
     Creating a workspace is not just a row: `all_tenant_ids()` drives a fan-out
     per tenant at boot and a sweep every few seconds, so unbounded creation
@@ -291,6 +293,14 @@ async def lock_workspace_allowance(
         ) from exc
     if user is None:
         raise HTTPException(status_code=401, detail="Unknown user")
+    if new_organization and (
+        second := second_organization_refusal(
+            config,
+            is_operator=False,
+            organizations_created=user.organizations_created,
+        )
+    ):
+        raise HTTPException(status_code=409, detail=second)
     refusal = workspace_creation_refusal(
         config,
         is_operator=False,
@@ -316,7 +326,6 @@ async def create_organization_for(
     *,
     name: str,
     workspace_name: str,
-    setup_answers: dict[str, str] | None,
     signed_in: SignedIn,
 ) -> OrganizationCreateResponse:
     """Create an organization and its first workspace for `caller`, count it
@@ -333,8 +342,7 @@ async def create_organization_for(
     it can take a minute (`members_service.py`), and the lock holds a
     connection. The allowance is checked again under the lock before
     Switch's rows are written, and the directory asked to discard what it
-    recorded if that refuses. Where a license is asked for, nothing is
-    created until the caller has accepted it (`gateway/licenses.py`).
+    recorded if that refuses.
     """
     allowance: User | None = None
     if caller.is_operator and config.organizations_created_in_directory:
@@ -351,8 +359,13 @@ async def create_organization_for(
         )
         if refusal is not None:
             raise HTTPException(status_code=403, detail=refusal)
-        if await license_to_accept(session, config, user.id) is not None:
-            raise HTTPException(status_code=409, detail=LICENSE_FIRST)
+        second = second_organization_refusal(
+            config,
+            is_operator=False,
+            organizations_created=user.organizations_created,
+        )
+        if second is not None:
+            raise HTTPException(status_code=409, detail=second)
     # Nothing is held while the directory is asked.
     await session.commit()
     try:
@@ -362,7 +375,6 @@ async def create_organization_for(
             creator_token,
             name,
             workspace_name,
-            setup_answers,
         )
     except DirectorySignInRequired as error:
         raise directory_sign_in_required(
@@ -395,6 +407,7 @@ async def create_organization_for(
         raise directory_failed(error, NOTHING_CHANGED) from None
     if allowance is not None:
         allowance.workspaces_created += 1
+        allowance.organizations_created += 1
         await session.commit()
 
     await user_store.record_last_tenant(session, user, tenant.id)
@@ -436,7 +449,6 @@ class PlannedOrganization:
     organization_slugs: list[str]
     workspace_name: str
     workspace_slugs: list[str]
-    setup_answers: dict[str, str] | None
 
 
 async def record_organization(
@@ -445,7 +457,6 @@ async def record_organization(
     creator_token: CreatorToken,
     name: str,
     workspace_name: str,
-    setup_answers: dict[str, str] | None,
 ) -> PlannedOrganization:
     """Have the directory record a new organization named `name` for
     `creator` (`organization_directory.py`), before any of Switch's rows are
@@ -472,7 +483,6 @@ async def record_organization(
         organization_slugs=_slugs_for(name, directory_named=recorded.name is not None),
         workspace_name=workspace_name,
         workspace_slugs=_slugs(workspace_name),
-        setup_answers=setup_answers,
     )
 
 
@@ -507,7 +517,6 @@ async def create_recorded_organization(
             planned.organization_slugs,
             planned.workspace_name,
             planned.workspace_slugs,
-            planned.setup_answers,
         )
     except OrganizationFollowedAlready:
         # The directory answered with the one the creator made before, which
@@ -545,7 +554,6 @@ async def _create_organization_rows(
     organization_slugs: list[str],
     workspace_name: str,
     workspace_slugs: list[str],
-    setup_answers: dict[str, str] | None,
 ) -> tuple[Organization, Tenant]:
     """The organization's row, its first workspace and its creator's
     memberships. The organization is committed first, because the workspace
@@ -559,7 +567,6 @@ async def _create_organization_rows(
             slug=slug,
             workos_organization_id=recorded.workos_organization_id,
             customer_id=recorded.customer_id,
-            setup_answers=setup_answers,
         )
         try:
             async with organization_session(session_factory, candidate.id) as session:

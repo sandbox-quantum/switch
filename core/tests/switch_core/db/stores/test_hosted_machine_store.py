@@ -10,11 +10,11 @@ from switch_core.db.models import (
     User,
 )
 from switch_core.db.stores.hosted_machine_store import (
+    BOX_WORKSPACES_FULL,
     MACHINE_BEING_REMOVED,
     MACHINE_NEEDS_ADMIN,
     MACHINE_NEEDS_ATTENTION,
     MACHINE_STOPPED_BY_ADMIN,
-    MACHINE_WORKSPACES_FULL,
     MACHINES_FULL,
     MAX_MACHINE_WORKSPACES,
     CloudMachineConflict,
@@ -66,6 +66,10 @@ async def factory(session_factory):
     return session_factory
 
 
+async def _no_revoke(session, tenant_id, controller_id) -> None:
+    """No controller to revoke: these claims revive nothing that had one."""
+
+
 async def claim_both(factory, owner_id, capacity=2):
     """The owner's machine claimed with the bound workspace, and that workspace's row on it."""
     async with factory() as session:
@@ -76,6 +80,9 @@ async def claim_both(factory, owner_id, capacity=2):
             owner_id=owner_id,
             capacity=capacity,
             now=datetime.now(UTC),
+            revoke=_no_revoke,
+            per_workspace=0,
+            pool_pick=None,
         )
         await session.commit()
         return found.machine, found.workspace
@@ -97,6 +104,9 @@ async def claimed_change(factory, owner_id, tenant_id=TENANT_ZERO_ID):
                 owner_id=owner_id,
                 capacity=2,
                 now=datetime.now(UTC),
+                revoke=_no_revoke,
+                per_workspace=0,
+                pool_pick=None,
             )
             await session.commit()
             return found.change
@@ -735,7 +745,8 @@ async def test_a_machine_serves_at_most_eight_workspaces(factory):
     )
     with pytest.raises(CloudMachineConflict) as raised:
         await claim_in(factory, refused, "owner-a")
-    assert str(raised.value) == MACHINE_WORKSPACES_FULL
+    # A claim makes a box, so it reads as the person's cloud box.
+    assert str(raised.value) == BOX_WORKSPACES_FULL
     assert refused not in await tenants_of_cloud_machine(factory, machine.id)
     # A workspace it already serves still has it.
     again, _workspace = await claim_in(factory, joined[0], "owner-a")
@@ -909,7 +920,7 @@ async def test_releasing_leaves_the_machine_stopped_for_its_owner(factory):
         stop_reason="admin",
         revision=3,
     )
-    CloudMachineStore().admin_release(machine, datetime.now(UTC))
+    CloudMachineStore().admin_release(machine, datetime.now(UTC), move_holds=False)
     assert owner_stopped(machine)
     assert (machine.state, machine.revision) == ("stopped", 3)
 
@@ -927,7 +938,7 @@ async def test_releasing_an_isolated_machine_retries_it(factory):
     )
     machine.error = "The cloud machine needs repair."
     machine.error_code = "machine_needs_attention"
-    CloudMachineStore().admin_release(machine, datetime.now(UTC))
+    CloudMachineStore().admin_release(machine, datetime.now(UTC), move_holds=False)
     assert owner_stopped(machine)
     assert (machine.state, machine.error, machine.error_code, machine.revision) == (
         "queued",
@@ -946,8 +957,24 @@ async def test_releasing_a_retained_machine_leaves_it_retained(factory):
         stop_reason="admin",
         revision=3,
     )
-    CloudMachineStore().admin_release(machine, datetime.now(UTC))
+    CloudMachineStore().admin_release(machine, datetime.now(UTC), move_holds=False)
     assert (machine.desired_state, machine.stop_reason) == ("retained", None)
+
+
+async def test_releasing_a_machine_a_move_holds_gives_the_move_its_hold_back(
+    factory,
+):
+    machine = await seed(
+        factory,
+        owner_id="owner-a",
+        state="stopped",
+        desired_state="stopped",
+        stop_reason="admin",
+        revision=3,
+    )
+    CloudMachineStore().admin_release(machine, datetime.now(UTC), move_holds=True)
+    assert (machine.desired_state, machine.stop_reason) == ("stopped", "migration")
+    assert not owner_stopped(machine)
 
 
 async def test_only_a_held_machine_can_be_released(factory):
@@ -960,4 +987,81 @@ async def test_only_a_held_machine_can_be_released(factory):
         revision=3,
     )
     with pytest.raises(CloudMachineConflict, match="not stopped by an administrator"):
-        CloudMachineStore().admin_release(machine, datetime.now(UTC))
+        CloudMachineStore().admin_release(machine, datetime.now(UTC), move_holds=False)
+
+
+@pytest.mark.parametrize("stop_reason", ["paused", "turned_off", "migration"])
+async def test_an_administrator_s_stop_replaces_a_pause_or_turn_off(
+    factory, stop_reason
+):
+    """The pause and the turn-off are kept on the user and the member, which
+    every start and wake path still checks, so the hold can take the box's label."""
+    machine = await seed(
+        factory,
+        owner_id="owner-a",
+        state="stopped",
+        desired_state="stopped",
+        stop_reason=stop_reason,
+        revision=3,
+    )
+    CloudMachineStore().admin_stop(machine, datetime.now(UTC))
+    assert (machine.desired_state, machine.stop_reason, machine.revision) == (
+        "stopped",
+        "admin",
+        4,
+    )
+
+
+@pytest.mark.parametrize(
+    "reason", ["idle", "owner", "paused", "turned_off", "migration"]
+)
+async def test_no_other_stop_replaces_an_administrator_s(factory, reason):
+    machine = await seed(
+        factory,
+        owner_id="owner-a",
+        state="stopped",
+        desired_state="stopped",
+        stop_reason="admin",
+        revision=3,
+    )
+    CloudMachineStore().stop(machine, reason, datetime.now(UTC))
+    assert (machine.stop_reason, machine.revision) == ("admin", 3)
+
+
+async def test_a_held_machine_does_not_start(factory):
+    machine = await seed(
+        factory,
+        owner_id="owner-a",
+        state="stopped",
+        desired_state="stopped",
+        stop_reason="admin",
+        revision=3,
+    )
+    with pytest.raises(CloudMachineConflict) as raised:
+        CloudMachineStore().start(machine, datetime.now(UTC))
+    assert str(raised.value) == MACHINE_STOPPED_BY_ADMIN
+    assert (machine.desired_state, machine.stop_reason, machine.revision) == (
+        "stopped",
+        "admin",
+        3,
+    )
+
+
+async def test_clean_up_never_retains_a_held_machine(factory):
+    now = datetime.now(UTC)
+    machine = await seed(
+        factory,
+        owner_id="owner-a",
+        state="stopped",
+        desired_state="stopped",
+        stop_reason="admin",
+        revision=3,
+    )
+    assert not await CloudMachineStore().retain_if_empty(
+        machine, [], retention_days=7, now=now
+    )
+    assert (machine.desired_state, machine.stop_reason, machine.retain_until) == (
+        "stopped",
+        "admin",
+        None,
+    )

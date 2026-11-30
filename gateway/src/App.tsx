@@ -1,5 +1,13 @@
-import { Alert, Button, Stack } from "@mui/material";
-import { BrowserRouter, Navigate, Route, Routes, useLocation } from "react-router";
+import { Alert, Box, Button, CircularProgress } from "@mui/material";
+import { useState } from "react";
+import {
+  Navigate,
+  Route,
+  RouterProvider,
+  Routes,
+  createBrowserRouter,
+  useLocation,
+} from "react-router";
 import { AuthProvider, useAuth } from "./data/AuthContext";
 import {
   appView,
@@ -11,13 +19,28 @@ import { DevRoleCorner } from "./layout/DevRoleSlot";
 import PageShell from "./layout/PageShell";
 import { renderRoutes } from "./routes/renderRoutes";
 import { NotFoundPage } from "./routes/StatusPages";
-import AuthLayout, { AuthLoading } from "./pages/auth/AuthLayout";
 import BrowserHandoffPage from "./pages/auth/BrowserHandoffPage";
 import LoginPage from "./pages/auth/LoginPage";
 import AcceptInvitePage from "./pages/onboarding/AcceptInvitePage";
 import InviteCapture from "./pages/onboarding/InviteCapture";
 import OnboardingPage from "./pages/onboarding/OnboardingPage";
+import SetupGate from "./pages/onboarding/SetupGate";
 import WorkspacePickerPage from "./pages/onboarding/WorkspacePickerPage";
+
+function FullScreen({ children }: { children: React.ReactNode }) {
+  return (
+    <Box
+      sx={{
+        display: "flex",
+        height: "100vh",
+        alignItems: "center",
+        justifyContent: "center",
+      }}
+    >
+      {children}
+    </Box>
+  );
+}
 
 /** Signed out anywhere but sign-in: to sign-in, saying where to come back to. */
 function ToSignIn() {
@@ -37,22 +60,28 @@ function FromSignIn() {
 export function AppRoutes() {
   const { session, loading, loadError } = useAuth();
 
-  if (loading) return <AuthLoading />;
+  if (loading) {
+    return (
+      <FullScreen>
+        <CircularProgress />
+      </FullScreen>
+    );
+  }
 
   if (loadError !== null) {
     return (
-      <AuthLayout
-        title="Could not load your session"
-        subtitle="Try again in a moment."
-        footer={null}
-      >
-        <Stack spacing={2}>
-          <Alert severity="error">{loadError}</Alert>
-          <Button variant="contained" fullWidth onClick={() => window.location.reload()}>
-            Retry
-          </Button>
-        </Stack>
-      </AuthLayout>
+      <FullScreen>
+        <Alert
+          severity="error"
+          action={
+            <Button color="inherit" size="small" onClick={() => window.location.reload()}>
+              Retry
+            </Button>
+          }
+        >
+          Could not load your session: {loadError}
+        </Alert>
+      </FullScreen>
     );
   }
 
@@ -91,34 +120,40 @@ export function AppRoutes() {
   }
 
   return (
+    <SetupGate>
+      <Routes>
+        <Route element={<PageShell />}>
+          {renderRoutes()}
+          <Route path="*" element={<NotFoundPage />} />
+        </Route>
+        <Route path="/invite" element={<InviteCapture />} />
+        <Route path="/login" element={<FromSignIn />} />
+      </Routes>
+    </SetupGate>
+  );
+}
+
+function Root() {
+  // The sign-in link Switch Console opens stands outside the session and both
+  // layouts, beside the sign-in page: it reads its code off the address before
+  // anything else runs, and replaces whatever session this browser holds.
+  return (
     <Routes>
-      <Route element={<PageShell />}>
-        {renderRoutes()}
-        <Route path="*" element={<NotFoundPage />} />
-      </Route>
-      <Route path="/invite" element={<InviteCapture />} />
-      <Route path="/login" element={<FromSignIn />} />
+      <Route path="/auth/handoff" element={<BrowserHandoffPage />} />
+      <Route
+        path="*"
+        element={
+          <AuthProvider>
+            <AppRoutes />
+          </AuthProvider>
+        }
+      />
     </Routes>
   );
 }
 
 export default function App() {
-  // The sign-in link Switch Console opens stands outside the session and both
-  // layouts, beside the sign-in page: it reads its code off the address before
-  // anything else runs, and replaces whatever session this browser holds.
-  return (
-    <BrowserRouter>
-      <Routes>
-        <Route path="/auth/handoff" element={<BrowserHandoffPage />} />
-        <Route
-          path="*"
-          element={
-            <AuthProvider>
-              <AppRoutes />
-            </AuthProvider>
-          }
-        />
-      </Routes>
-    </BrowserRouter>
-  );
+  // A data router, so a page with unsaved changes can ask before it is left.
+  const [router] = useState(() => createBrowserRouter([{ path: "*", Component: Root }]));
+  return <RouterProvider router={router} />;
 }

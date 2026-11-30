@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import logging
 from datetime import UTC, datetime
-from typing import Annotated
+from typing import Annotated, Literal
 
 from fastapi import (
     APIRouter,
@@ -17,7 +17,7 @@ from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from switch_core.accounts.account_reset import AccountReset
+from switch_core.accounts.account_reset import AccountReset, ResetWaiting
 from switch_core.accounts.deletion import (
     AccountDeletion,
     AccountDeletionIncomplete,
@@ -25,6 +25,7 @@ from switch_core.accounts.deletion import (
     Workspace,
 )
 from switch_core.authz import ORGANIZATION_ADMIN_ROLE
+from switch_core.box_cluster import box_cluster_on
 from switch_core.bridges.agent.protocol.agent_core import AgentCore
 from switch_core.bridges.collaboration.lifecycle_service import (
     CollaborationBridgeLifecycleService,
@@ -108,7 +109,6 @@ from switch_core.gateway.hosted_machines import (
     hosted_settings,
 )
 from switch_core.gateway.identity_sessions import IdentitySessions
-from switch_core.gateway.licenses import accept_license, license_to_accept
 from switch_core.gateway.login_limits import (
     admit_login,
     count_signup,
@@ -120,7 +120,6 @@ from switch_core.gateway.schemas import (
     AuthConfigResponse,
     ChangePasswordRequest,
     DeleteAccountRequest,
-    LicenseAcceptRequest,
     LinkedIdentity,
     LoginRequest,
     OidcLoginOptionView,
@@ -132,6 +131,7 @@ from switch_core.gateway.schemas import (
     SignupMachine,
     SignupRequest,
     SignupResponse,
+    StartOverResponse,
     TenantMembershipResponse,
     UpdateMeRequest,
 )
@@ -146,12 +146,16 @@ from switch_core.room_service import RoomService
 from switch_core.telemetry import emit_safely
 from switch_core.tenant_context import tenant_scope
 from switch_core.version import server_declaration
+from switch_core.visibility.box_provision import ask_for_box
+from switch_core.visibility.guards import get_operator_list
+from switch_core.visibility.operators import OperatorList
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
 MACHINE_OWNER_STOPPED = "Your cloud machine is stopped. Start it in Switch Console."
+MACHINE_AFTER_WORKSPACE = "Your cloud machine starts once you have created a workspace."
 
 
 def _gateway_declaration() -> ServerDeclaration:
@@ -273,6 +277,13 @@ async def _prewarm(
         )
         return SignupMachine(status="unavailable", reason=str(error))
     await session.commit()
+    await ask_for_box(
+        factory,
+        machine_id=machine.id,
+        config=config,
+        settings=settings,
+        now=datetime.now(UTC),
+    )
     if (conflict := claim_conflict(machine, datetime.now(UTC))) is not None:
         return SignupMachine(status="unavailable", reason=conflict)
     if owner_stopped(machine):
@@ -319,12 +330,15 @@ async def signup(
     config: Annotated[SwitchConfig, Depends(get_config)],
     settings: Annotated[HostedControllerSettings | None, Depends(hosted_settings)],
 ) -> SignupResponse:
-    """Open self sign-up: a new member of tenant zero, signed in, machine warming.
+    """Open self sign-up: a new account, signed in.
 
-    No caller exists yet to take a tenant from, so the account lands in tenant
-    zero by name, exactly as an OIDC first sign-in does. The cloud machine is
-    claimed after the account is committed and failing to claim one never
-    fails the sign-up: the response says why instead.
+    Where it lands follows `gateway_signup_mode`, as an OIDC first sign-in
+    does. Under "default_tenant" it joins tenant zero by name, since no caller
+    exists yet to take a tenant from, and its cloud machine starts warming:
+    claimed after the account is committed, and failing to claim one never
+    fails the sign-up, the response says why instead. Under "open" it joins
+    nothing and creates its workspace next (`POST /organizations`), whose
+    machine is warmed then.
     """
     if not config.gateway_signup_open:
         emit_safely(current_telemetry(), "signup_refused", {"reason": "disabled"})
@@ -357,9 +371,13 @@ async def signup(
             role="user",
             password_hash=password_hash,
         )
+        joins_tenant_zero = config.gateway_signup_mode == "default_tenant"
         try:
             async with session.begin_nested():
-                await user_store.create(session, user)
+                if joins_tenant_zero:
+                    await user_store.create(session, user)
+                else:
+                    await user_store.create_without_membership(session, user)
         except IntegrityError as err:
             if not email_taken(err):
                 raise
@@ -380,11 +398,25 @@ async def signup(
             user,
             config.keyring,
             config.gateway_cookie_secure,
-            TENANT_ZERO_ID,
+            TENANT_ZERO_ID if joins_tenant_zero else None,
             signed_in_now(None),
         )
         signed_in = _session_response(user)
-        machine = await _prewarm(session, session_factory, user.id, config, settings)
+        if not joins_tenant_zero:
+            machine = SignupMachine(
+                status="unavailable", reason=MACHINE_AFTER_WORKSPACE
+            )
+        elif box_cluster_on() and config.hosted_pool_size > 0:
+            # A warm pool: no box at sign-up. One is
+            # taken from the pool, or made, at the person's first start, so
+            # the pool's boxes go to people who use them. The answer says
+            # nothing is wrong, as before (Console shows nothing for
+            # `starting`). With no pool, a sign-up asks for the box as before.
+            machine = SignupMachine(status="starting", reason=None)
+        else:
+            machine = await _prewarm(
+                session, session_factory, user.id, config, settings
+            )
     return SignupResponse(**signed_in.model_dump(), machine=machine)
 
 
@@ -474,21 +506,37 @@ async def logout(
     sends it nowhere.
     """
     await sign_out_session(session, request, config)
-    end_session_url: str | None = None
-    payload = signed_claims(request, config.keyring)
-    identity_session = None if payload is None else identity_session_of(payload)
-    if payload is not None and identity_session is not None:
-        session_id = payload.get(SESSION_ID_CLAIM)
-        opened_by_console = isinstance(
-            session_id, str
-        ) and await BROWSER_HANDOFFS.opened_by_link(session, session_id)
-        await session.rollback()
-        if not opened_by_console:
-            end_session_url = await identity_sessions.end_here(
-                payload["sub"], identity_session, _sign_out_return(config)
-            )
+    end_session_url = await _end_this_browsers_identity_session(
+        session, request, config, identity_sessions
+    )
     response.delete_cookie("switch_auth", path="/")
     return SignOutResponse(ok=True, end_session_url=end_session_url)
+
+
+async def _end_this_browsers_identity_session(
+    session: AsyncSession,
+    request: Request,
+    config: SwitchConfig,
+    identity_sessions: IdentitySessions,
+) -> str | None:
+    """End the WorkOS AuthKit session this browser's cookie stands on, as
+    signing out of it does, and answer where the browser goes to end it at
+    WorkOS too. None for a cookie that stands on none, or one opened from
+    Switch Console's one-time link (`logout`)."""
+    payload = signed_claims(request, config.keyring)
+    identity_session = None if payload is None else identity_session_of(payload)
+    if payload is None or identity_session is None:
+        return None
+    session_id = payload.get(SESSION_ID_CLAIM)
+    opened_by_console = isinstance(
+        session_id, str
+    ) and await BROWSER_HANDOFFS.opened_by_link(session, session_id)
+    await session.rollback()
+    if opened_by_console:
+        return None
+    return await identity_sessions.end_here(
+        payload["sub"], identity_session, _sign_out_return(config)
+    )
 
 
 @router.post("/auth/sessions/revoke", response_model=SignOutResponse)
@@ -575,7 +623,9 @@ async def auth_config(
     # exists to decide which login methods to offer.
     return AuthConfigResponse(
         password_login_enabled=config.gateway_password_login_enabled,
-        signup_enabled=config.gateway_signup_open,
+        signup_enabled=config.gateway_signup_joins_tenant_zero,
+        web_signup_enabled=config.gateway_signup_open
+        and config.gateway_onboarding_enabled,
         test_account_reset_enabled=config.gateway_allow_test_account_reset,
         oidc_enabled=config.gateway_sso_enabled,
         oidc_provider_label=config.gateway_oidc_provider_label,
@@ -586,31 +636,6 @@ async def auth_config(
         oidc_browser_handoff=config.gateway_sso_enabled,
         signup_mode=config.gateway_signup_mode,
     )
-
-
-@router.post("/auth/license", status_code=204)
-async def accept_the_license(
-    req: LicenseAcceptRequest,
-    caller: Annotated[AuthenticatedCaller, Depends(get_authenticated_caller)],
-    session: Annotated[AsyncSession, Depends(get_system_session)],
-    config: Annotated[SwitchConfig, Depends(get_config)],
-) -> None:
-    """Accept the license creating an organization asks for first
-    (`gateway/licenses.py`): the version the server asks for now, which
-    `GET /auth/session` names. Accepting it again changes nothing."""
-    if config.gateway_license_version is None:
-        raise HTTPException(status_code=404, detail="This server asks for no license.")
-    if req.version != config.gateway_license_version:
-        raise HTTPException(
-            status_code=409,
-            detail=(
-                "That isn't the license this server asks for now. Reload the "
-                "page to read the current one."
-            ),
-        )
-    await accept_license(session, caller.id, req.version, datetime.now(UTC))
-    await session.commit()
-    logger.info("User %s accepted license version %s", caller.id, req.version)
 
 
 @router.get("/auth/session")
@@ -626,6 +651,7 @@ async def session_state(
     organization_directory: Annotated[
         OrganizationDirectory, Depends(get_organization_directory)
     ],
+    operators: Annotated[OperatorList, Depends(get_operator_list)],
 ) -> SessionStateResponse:
     """Who is signed in, which workspace this session is in, and — when it
     is in none — what would get it into one.
@@ -639,7 +665,6 @@ async def session_state(
     user = await user_store.get(session, auth.user_id)
     if user is None:
         raise HTTPException(status_code=401, detail="User not found")
-    waiting_license = await license_to_accept(session, config, user.id)
     # One connection at a time: release this one before the lookup opens its own.
     await session.commit()
     tenants = await list_tenant_memberships(session_factory, user_store, user.id)
@@ -659,7 +684,12 @@ async def session_state(
         one_workspace_organizations=await _one_workspace_organizations(
             session_factory, organization_directory, tenants
         ),
-        license_to_accept=waiting_license,
+        # Read from the operator list only, never from `users.role`. A hint for
+        # the web's navigation, so nothing is written to the operator log here:
+        # `require_operator` records list changes before any operator route
+        # answers.
+        # Without a box cluster, not read or sent.
+        hosted_operator=operators.is_operator(user.id) if box_cluster_on() else None,
     )
 
 
@@ -819,11 +849,21 @@ async def check_my_account_deletion(
         OrganizationAdminNotices, Depends(get_organization_admin_notices)
     ],
     config: Annotated[SwitchConfig, Depends(get_config)],
+    mode: Literal["delete", "reset"] = "delete",
 ) -> AccountDeletionCheck:
     """What `DELETE /auth/me` would refuse with now, for the Gateway to say so
     before the caller types their email rather than after. Changes nothing,
     and the deletion checks again when it runs: someone else can be made an
-    admin, or stop being one, in between."""
+    admin, or stop being one, in between.
+
+    With `mode=reset`, what `POST /auth/me/reset-test-account` would refuse
+    with instead (404 where resets are off). The reset tears down the
+    account's cloud machine and disconnects the messaging apps of the
+    workspaces it purges, so neither stops it, as both stop a deletion."""
+    if mode == "reset" and not config.gateway_allow_test_account_reset:
+        raise HTTPException(
+            status_code=404, detail="Test-account reset is not enabled on this server."
+        )
     user = await user_store.get(session, caller.id)
     if user is None:
         raise HTTPException(status_code=401, detail="User not found")
@@ -846,6 +886,15 @@ async def check_my_account_deletion(
     workspaces = await _workspaces_to_delete(
         deletion, session_factory, user_store, user.id
     )
+    if mode == "reset":
+        reset = AccountReset(
+            session_factory=session_factory,
+            purge=request.app.state.organization_purge,
+            deletion=deletion,
+        )
+        return AccountDeletionCheck(
+            refusal=await reset.refusal(user, workspaces, keep_login=False)
+        )
     return AccountDeletionCheck(
         refusal=await deletion.refusal(session, user, workspaces)
     )
@@ -978,14 +1027,166 @@ async def reset_test_account(
     ],
     config: Annotated[SwitchConfig, Depends(get_config)],
     identity_sessions: Annotated[IdentitySessions, Depends(get_identity_sessions)],
-) -> SignOutResponse:
+) -> StartOverResponse:
     """Wipe the caller's own test account, on a test or canary server that
     allows it (`gateway_allow_test_account_reset`): an organization nobody
     else is in is purged whole; elsewhere only the workspaces the caller is
     alone in are purged, and the caller leaves the rest, the server's default
-    workspace included (`accounts/account_reset.py`). Refused with a 409,
-    before anything changes, for anything `DELETE /auth/me` refuses or the
-    purge must wait for."""
+    workspace included (`accounts/account_reset.py`). Refused with a 409 for
+    anything `DELETE /auth/me` refuses. A refusal found before the teardown
+    changes nothing; one raised later (rare: someone's role changing mid-reset,
+    say) can leave the reset part-done, and asking again finishes it or says
+    what still stands in the way. While a
+    cloud machine is still being torn down it answers `finished: false` with
+    what it waits on, having signed nobody out; asking again finishes it."""
+    reset, user, workspaces = await _test_reset(
+        req,
+        request,
+        session,
+        session_factory,
+        caller,
+        user_store,
+        organization_store,
+        agent_store,
+        api_key_store,
+        template_store,
+        protocol,
+        resource_service,
+        room_service,
+        broker,
+        client_lifecycle,
+        notices,
+        config,
+    )
+    # The reset decides its refusals as it goes, and the account's identity
+    # sessions go with it, so they are read first and ended at WorkOS only
+    # once it has gone through: a refused or waiting reset signs nobody out.
+    # A test account signing straight back in afterwards is the fresh start a
+    # reset is for, so one that could not be revoked is logged, not refused.
+    user_id = user.id
+    here = session_identity(request)
+    live = await identity_sessions.live_sessions(user_id)
+    try:
+        changes = await reset.reset(session, user, workspaces, keep_login=False)
+    except ResetWaiting as waiting:
+        return StartOverResponse(
+            finished=False, waiting=str(waiting), end_session_url=None
+        )
+    except AccountDeletionRefused as refused:
+        raise HTTPException(status_code=409, detail=str(refused)) from None
+    except AccountDeletionIncomplete as incomplete:
+        await _tell_admins_of_incomplete_deletion(session, notices, incomplete)
+        raise
+    background.add_task(notices.send_all, changes)
+    this_browser = next((row for row in live if row.id == here), None)
+    await identity_sessions.revoke_at_provider(
+        user_id, [row for row in live if row is not this_browser]
+    )
+    end_session_url = (
+        None
+        if this_browser is None
+        else await identity_sessions.end_after_deletion(
+            user_id, this_browser, _sign_out_return(config)
+        )
+    )
+    response.delete_cookie("switch_auth", path="/")
+    return StartOverResponse(
+        finished=True, waiting=None, end_session_url=end_session_url
+    )
+
+
+@router.post("/auth/me/start-over")
+async def start_over(
+    req: DeleteAccountRequest,
+    request: Request,
+    response: Response,
+    session: Annotated[AsyncSession, Depends(get_system_session)],
+    session_factory: Annotated[
+        async_sessionmaker[AsyncSession], Depends(get_session_factory)
+    ],
+    caller: Annotated[AuthenticatedCaller, Depends(get_authenticated_caller)],
+    user_store: Annotated[UserStore, Depends(get_user_store)],
+    organization_store: Annotated[OrganizationStore, Depends(get_organization_store)],
+    agent_store: Annotated[AgentStore, Depends(get_agent_store)],
+    api_key_store: Annotated[ApiKeyStore, Depends(get_api_key_store)],
+    template_store: Annotated[TemplateStore, Depends(get_template_store)],
+    protocol: Annotated[AgentCore, Depends(get_protocol)],
+    resource_service: Annotated[ResourceService, Depends(get_resource_service)],
+    room_service: Annotated[RoomService, Depends(get_room_service)],
+    broker: Annotated[ServiceBroker, Depends(get_service_broker)],
+    client_lifecycle: Annotated[ClientLifecycleService, Depends(get_client_lifecycle)],
+    notices: Annotated[
+        OrganizationAdminNotices, Depends(get_organization_admin_notices)
+    ],
+    config: Annotated[SwitchConfig, Depends(get_config)],
+    identity_sessions: Annotated[IdentitySessions, Depends(get_identity_sessions)],
+) -> StartOverResponse:
+    """Wipe what the caller's test account owns but keep its login, on a
+    server that allows test-account resets: the workspaces a reset purges
+    and the account's cloud machines go, and the caller is signed out, so
+    signing in again starts from creating a workspace. A session that stood
+    on a WorkOS AuthKit session ends that too, as signing out does
+    (`end_session_url`). While a cloud machine is still being torn down it
+    answers `finished: false` with what it waits on, having signed nobody
+    out; asking again finishes it."""
+    reset, user, workspaces = await _test_reset(
+        req,
+        request,
+        session,
+        session_factory,
+        caller,
+        user_store,
+        organization_store,
+        agent_store,
+        api_key_store,
+        template_store,
+        protocol,
+        resource_service,
+        room_service,
+        broker,
+        client_lifecycle,
+        notices,
+        config,
+    )
+    try:
+        await reset.reset(session, user, workspaces, keep_login=True)
+    except ResetWaiting as waiting:
+        return StartOverResponse(
+            finished=False, waiting=str(waiting), end_session_url=None
+        )
+    except AccountDeletionRefused as refused:
+        raise HTTPException(status_code=409, detail=str(refused)) from None
+    end_session_url = await _end_this_browsers_identity_session(
+        session, request, config, identity_sessions
+    )
+    response.delete_cookie("switch_auth", path="/")
+    return StartOverResponse(
+        finished=True, waiting=None, end_session_url=end_session_url
+    )
+
+
+async def _test_reset(
+    req: DeleteAccountRequest,
+    request: Request,
+    session: AsyncSession,
+    session_factory: async_sessionmaker[AsyncSession],
+    caller: AuthenticatedCaller,
+    user_store: UserStore,
+    organization_store: OrganizationStore,
+    agent_store: AgentStore,
+    api_key_store: ApiKeyStore,
+    template_store: TemplateStore,
+    protocol: AgentCore,
+    resource_service: ResourceService,
+    room_service: RoomService,
+    broker: ServiceBroker,
+    client_lifecycle: ClientLifecycleService,
+    notices: OrganizationAdminNotices,
+    config: SwitchConfig,
+) -> tuple[AccountReset, User, list[Workspace]]:
+    """The reset for the caller's confirmed account and its workspaces, on a
+    server that allows test-account resets; 404 elsewhere. Commits the
+    caller's session, which is not held through the reset."""
     if not config.gateway_allow_test_account_reset:
         raise HTTPException(
             status_code=404, detail="Test-account reset is not enabled on this server."
@@ -1015,37 +1216,9 @@ async def reset_test_account(
     workspaces = await _workspaces_to_delete(
         deletion, session_factory, user_store, user.id
     )
-    # The reset decides its refusals as it goes, and the account's identity
-    # sessions go with it, so they are read first and ended at WorkOS only
-    # once it has gone through: a refused reset signs nobody out. A test
-    # account signing straight back in afterwards is the fresh start a reset
-    # is for, so one that could not be revoked is logged, not refused.
-    user_id = user.id
-    here = session_identity(request)
-    live = await identity_sessions.live_sessions(user_id)
     # As `delete_my_account`: not held through the purges and the deletion.
     await session.commit()
-    try:
-        changes = await reset.reset(session, user, workspaces)
-    except AccountDeletionRefused as refused:
-        raise HTTPException(status_code=409, detail=str(refused)) from None
-    except AccountDeletionIncomplete as incomplete:
-        await _tell_admins_of_incomplete_deletion(session, notices, incomplete)
-        raise
-    background.add_task(notices.send_all, changes)
-    this_browser = next((row for row in live if row.id == here), None)
-    await identity_sessions.revoke_at_provider(
-        user_id, [row for row in live if row is not this_browser]
-    )
-    end_session_url = (
-        None
-        if this_browser is None
-        else await identity_sessions.end_after_deletion(
-            user_id, this_browser, _sign_out_return(config)
-        )
-    )
-    response.delete_cookie("switch_auth", path="/")
-    return SignOutResponse(ok=True, end_session_url=end_session_url)
+    return reset, user, workspaces
 
 
 async def _tell_admins_of_incomplete_deletion(
