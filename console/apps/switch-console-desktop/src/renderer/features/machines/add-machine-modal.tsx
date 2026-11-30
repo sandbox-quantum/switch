@@ -1,4 +1,5 @@
 import { Button } from '@switch-console/chat-ui/primitives/button';
+import { CopyButton } from '@switch-console/chat-ui/primitives/copy-button';
 import {
   DialogContentArea,
   DialogDescription,
@@ -12,7 +13,6 @@ import { Spinner } from '@switch-console/chat-ui/primitives/spinner';
 import { useQuery } from '@tanstack/react-query';
 import { observer } from 'mobx-react-lite';
 import { useEffect, useReducer, useState } from 'react';
-import { CopyButton } from '@renderer/features/admin/copy-button';
 import { switchServersStore } from '@renderer/features/switch-servers/switch-servers-store';
 import { failureText } from '@renderer/lib/errors/describe-failure';
 import { rpc } from '@renderer/lib/ipc';
