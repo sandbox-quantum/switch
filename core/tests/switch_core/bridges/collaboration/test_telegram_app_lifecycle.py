@@ -42,6 +42,7 @@ from switch_core.bridges.collaboration.telegram.install import (
     ANSWERED,
     CLAIM_REFUSED,
     DIRECT_MESSAGE_REPLY,
+    DIRECT_MESSAGE_REPLY_WINDOW_S,
     NOT_AN_ADMIN_ALERT,
     UNCLAIMED_NOTICE,
     TelegramAppInstaller,
@@ -357,6 +358,33 @@ class TestUnclaimedChats:
         }
         await _answer(installer, payload, owned=False)
         assert bot.sent == [{"chat_id": 42, "text": DIRECT_MESSAGE_REPLY}]
+
+    async def test_a_chat_writing_again_is_answered_once_a_window(self) -> None:
+        installer, bot = await _installer()
+        now = [1000.0]
+        installer._clock = lambda: now[0]
+
+        def direct(chat_id: int) -> dict[str, object]:
+            return {
+                "update_id": 1,
+                "message": {
+                    "message_id": 1,
+                    "chat": {"id": chat_id, "type": "private"},
+                    "text": "hi",
+                },
+            }
+
+        for _ in range(5):
+            await _answer(installer, direct(42), owned=False)
+        await _answer(installer, direct(43), owned=False)
+        now[0] += DIRECT_MESSAGE_REPLY_WINDOW_S
+        await _answer(installer, direct(42), owned=False)
+
+        assert bot.sent == [
+            {"chat_id": 42, "text": DIRECT_MESSAGE_REPLY},
+            {"chat_id": 43, "text": DIRECT_MESSAGE_REPLY},
+            {"chat_id": 42, "text": DIRECT_MESSAGE_REPLY},
+        ]
 
     async def test_chatter_in_an_unclaimed_group_gets_no_answer(self) -> None:
         installer, bot = await _installer()
