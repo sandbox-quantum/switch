@@ -13,6 +13,7 @@ import { Button } from '@switch-console/chat-ui/primitives/button';
 import { Checkbox } from '@switch-console/chat-ui/primitives/checkbox';
 import { Input } from '@switch-console/chat-ui/primitives/input';
 import { Label } from '@switch-console/chat-ui/primitives/label';
+import { Progress } from '@switch-console/chat-ui/primitives/progress';
 import {
   Select,
   SelectContent,
@@ -44,7 +45,6 @@ import { toast } from '@renderer/lib/hooks/use-toast';
 import { useFeatureFlags } from '@renderer/lib/hooks/useFeatureFlags';
 import { rpc } from '@renderer/lib/ipc';
 import { useShowModal } from '@renderer/lib/modal/modal-provider';
-import { Progress } from '@renderer/lib/ui/progress';
 import type { AgentProviderId } from '@shared/core/providers/agent-provider-registry';
 import { getProvider, offeredAgentProviders } from '@shared/core/providers/agent-provider-registry';
 

@@ -11,12 +11,14 @@ the operators list) is the actor of every audit entry. It adds no web route.
   step of the move.
 - `switch-hosted-migration manifest PERSON`: the agents the copy job copies,
   as JSON, named from Core's own record.
+- `switch-hosted-migration record PERSON`: the move's record as JSON, for the
+  cloud-side `snapshot` and `clean-up --execute` steps. Changes nothing.
 - `switch-hosted-migration rollback PERSON --operator ID [--execute]`.
 - `switch-hosted-migration clean-up PERSON --operator ID [--execute]`: after
   the rollback window, say which v1 resources may go, and record it.
 
 Every command is a dry run unless `--execute` is given. PERSON is the person's
-user id. Hosted agents v2 must be on (`HOSTED_BOX_PROVISIONING`).
+user id. The server must have a box cluster configured.
 """
 
 from __future__ import annotations
@@ -31,6 +33,7 @@ from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from switch_core.box_cluster import set_box_cluster
 from switch_core.config import SwitchConfig
 from switch_core.db.engine import create_engine_from_config, create_session_factory
 from switch_core.db.models import CloudMachine
@@ -39,7 +42,6 @@ from switch_core.db.stores.agent_controller_operation_store import (
 )
 from switch_core.db.stores.agent_controller_store import AgentControllerStore
 from switch_core.db.stores.api_key_store import ApiKeyStore
-from switch_core.hosted_v2 import set_process_hosted_v2
 from switch_core.management.service import revoke_controller_rows
 from switch_core.providers.hosted import load_hosted_settings
 from switch_core.visibility.box_provision import box_allowed
@@ -47,6 +49,7 @@ from switch_core.visibility.dependencies import load_keyed_id_key
 from switch_core.visibility.hosted_migration import (
     CopyReport,
     HostedMigrations,
+    MigrationRecord,
     MigrationRefused,
     Plan,
 )
@@ -67,6 +70,8 @@ def _parser() -> argparse.ArgumentParser:
     plan.add_argument("person")
     manifest = commands.add_parser("manifest")
     manifest.add_argument("person")
+    record = commands.add_parser("record")
+    record.add_argument("person")
     for name in ("run", "rollback", "clean-up"):
         command = commands.add_parser(name)
         command.add_argument("person")
@@ -122,6 +127,19 @@ def read_copy_report(path: Path) -> CopyReport:
         source_volume_id=body["source_volume_id"],
         seconds=body["seconds"],
     )
+
+
+def record_body(record: MigrationRecord) -> dict[str, Any]:
+    """`record`'s JSON: exactly these seven keys, null where not set."""
+    return {
+        "machine_id": record.machine_id,
+        "owner_keyed_id": record.owner_keyed_id,
+        "step": record.step,
+        "v1_instance_id": record.v1_instance_id,
+        "v1_data_volume_id": record.v1_data_volume_id,
+        "snapshot_id": record.snapshot_id,
+        "done_at": record.done_at.isoformat() if record.done_at else None,
+    }
 
 
 def _print_plan(plan: Plan) -> None:
@@ -181,8 +199,11 @@ def _migrations(
 
 
 async def _run(config: SwitchConfig, arguments: argparse.Namespace) -> int:
-    if not set_process_hosted_v2(config):
-        raise CommandError("Hosted agents v2 is off here (HOSTED_BOX_PROVISIONING).")
+    if not set_box_cluster(
+        load_hosted_settings(config.hosted_controller_config_path),
+        load_keyed_id_key(config),
+    ):
+        raise CommandError("Hosted agents are off here: no box cluster is configured.")
     operator: str | None = getattr(arguments, "operator", None)
     if operator is not None:
         _require_operator(config, operator)
@@ -198,6 +219,9 @@ async def _run(config: SwitchConfig, arguments: argparse.Namespace) -> int:
         if arguments.command == "plan":
             _print_plan(await migrations.plan(person))
             return 0
+        if arguments.command == "record":
+            print(json.dumps(record_body(await migrations.record(person)), indent=2))
+            return 0
         if arguments.command == "manifest":
             manifest = await migrations.copy_manifest(person)
             body: dict[str, Any] = {
@@ -206,7 +230,20 @@ async def _run(config: SwitchConfig, arguments: argparse.Namespace) -> int:
                 "namespace": manifest.namespace,
                 "snapshot_id": manifest.snapshot_id,
                 "workspaces": [
-                    {"tenant_id": tenant, "agent_ids": agents}
+                    {
+                        "tenant_id": tenant,
+                        "seat_key": manifest.seat_keys[tenant],
+                        "v1_controller_id": manifest.v1_controller_ids[tenant],
+                        "agent_ids": agents,
+                        "agents": [
+                            {
+                                "id": agent,
+                                "name": manifest.agents[agent][0],
+                                "directory": manifest.agents[agent][1],
+                            }
+                            for agent in agents
+                        ],
+                    }
                     for tenant, agents in manifest.workspaces
                 ],
             }

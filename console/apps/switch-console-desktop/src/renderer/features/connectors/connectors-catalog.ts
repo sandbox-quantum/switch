@@ -1,3 +1,4 @@
+import type { ConnectorFix, ConnectorsTab } from '@switch-console/chat-ui/contracts/connectors';
 import { filterConnections } from '@renderer/features/switch-servers/connections-filter';
 import {
   FLAGS_NOT_READ_YET,
@@ -9,9 +10,7 @@ import {
 } from '@shared/core/switch-servers/connection-catalog';
 import { SWITCH_CONSOLE_REPO_URL } from '@shared/urls';
 import { lifetimeText, pasteAgainMethod, pastedConnection } from './connect-flow';
-import type { ConnectorCardState, ConnectorFix } from './connector-card-state';
-
-export type ConnectorsTab = 'yours' | 'discover';
+import type { ConnectorCardState } from './connector-card-state';
 
 /** Whether a service belongs on Yours: the person has a connection to it, working or not. */
 export function isYours(entry: ConnectionCatalogEntry): boolean {
@@ -48,11 +47,6 @@ export function connectorsInTab(
  */
 export function moreOnDiscover(entries: ConnectionCatalogEntry[], query: string): boolean {
   return connectorsInTab(entries, 'discover', query).some((entry) => !isYours(entry));
-}
-
-/** The way from Yours to Discover, keeping the search. */
-export function toDiscoverText(query: string): string {
-  return query.trim() ? `Search Discover for “${query.trim()}”` : 'Browse all connectors';
 }
 
 /** Where to ask for a service the catalog does not list. */

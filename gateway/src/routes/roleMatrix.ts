@@ -106,6 +106,7 @@ export const PAGES: readonly MatrixPage[] = [
   page("/settings/message-routing", ADMINS, "decision_routing"),
   page("/settings/ai-providers", EVERYONE),
   page("/settings/devices", EVERYONE),
+  page("/settings/devices/:deviceId", EVERYONE),
   page("/settings/account", EVERYONE),
 
   page("/settings/org/general", ORGANIZATION_ADMIN_OR_OPERATOR),
@@ -118,6 +119,7 @@ export const PAGES: readonly MatrixPage[] = [
   page("/settings/org/guardrails", ORGANIZATION_ADMIN),
   page("/settings/org/devices", ORGANIZATION_ADMIN),
   page("/settings/org/audit-log", ORGANIZATION_ADMIN),
+  page("/settings/org/billing", ORGANIZATION_ADMIN),
 ];
 
 export const AREAS: readonly MatrixArea[] = [
@@ -220,6 +222,7 @@ export const SETTINGS_MENUS: Record<MatrixSettingsArea, Record<Persona, readonly
         "Guardrails",
         "Devices",
         "Audit log",
+        "Plans & billing",
       ],
       workspaceAdmin: null,
       member: null,
