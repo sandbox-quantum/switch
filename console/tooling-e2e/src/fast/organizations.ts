@@ -231,11 +231,14 @@ export const organizations: FastScenario = {
     expect(
       (await founder.changeOrganizationWorkspaceRole(second.id, memberId, 'admin')).role
     ).toBe('admin');
+    // The organization admin removing them holds no membership of the second
+    // workspace, so it goes to its longest-standing admin: the operator who
+    // made it.
     expect(
       (await founder.previewOrganizationWorkspaceRemoval(second.id, memberId)).handed_over_to
         ?.user_id,
-      'what they own would pass to the organization admin removing them'
-    ).toBe(founderId);
+      "what they own would pass to the workspace's longest-standing admin"
+    ).toBe(await operator.userId());
     expect((await founder.removeFromOrganizationWorkspace(second.id, memberId)).ok).toBe(true);
   },
 };
