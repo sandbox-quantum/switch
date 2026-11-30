@@ -42,7 +42,12 @@ from switch_core.bridges.agent.protocol.agent_connections import (
 )
 from switch_core.bridges.agent.protocol.agent_core import AgentCore
 from switch_core.bridges.agent.protocol.agent_event_listener import AgentEventListener
-from switch_core.bridges.agent.protocol.connection_rows import SharedConnections
+from switch_core.bridges.agent.protocol.connection_rows import (
+    SharedConnections,
+)
+from switch_core.bridges.agent.protocol.connection_rows import (
+    own_prune as own_connection_prune,
+)
 from switch_core.bridges.agent.protocol.controller_presence import ControllerPresence
 from switch_core.bridges.agent.protocol.event_buffer import (
     EventBuffer,
@@ -1008,6 +1013,7 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
         bus=signal_bus,
         lease=process_lease,
     )
+    own_connection_prune(ownership, session_factory, AgentConnectionStore())
 
     # ── Message router ───────────────────────────────────────────────────────
     # Every row written to a room goes through it, which decides in the same

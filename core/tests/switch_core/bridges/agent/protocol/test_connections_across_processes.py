@@ -47,7 +47,10 @@ from switch_core.bridges.agent.protocol.agent_connections import (
     SupersededReattachError,
     UnknownConnectionError,
 )
-from switch_core.bridges.agent.protocol.connection_rows import SharedConnections
+from switch_core.bridges.agent.protocol.connection_rows import (
+    SharedConnections,
+    prune_once,
+)
 from switch_core.bridges.agent.protocol.event_buffer import EventBuffer
 from switch_core.bridges.agent.protocol.positions import OWN_EVENTS
 from switch_core.bridges.agent.protocol.presence import (
@@ -86,6 +89,7 @@ from tests.routing import (
     process_on,
     said_by,
 )
+from tests.switch_core.statement_counts import StatementCounts
 
 AGENT = "agent-1"
 ROOM = "room-1"
@@ -1611,3 +1615,104 @@ class TestIncarnationsDrawnAtOnce:
 
         generations = [conn.stream_generation for conn in opened]
         assert len(set(generations)) == len(agents) * 3
+
+
+class TestTheRecheck:
+    """The bus's periodic re-check compares one row per tenant before it
+    reads the tenant's connections again, and writes nothing; what it exists
+    for, a change no signal told this process of, it still finds."""
+
+    async def test_with_nothing_changed_it_reads_one_row_per_tenant(
+        self,
+        processes: tuple[Process, Process],
+        statement_counts: StatementCounts,
+    ) -> None:
+        a, b = processes
+        await _open(a)
+        await _eventually(lambda: b.registry.is_live(AGENT))
+        await b.shared.recheck_all()
+
+        with statement_counts.scope("recheck") as recheck:
+            await b.shared.recheck_all()
+
+        reads = [s for s in recheck.statements if "set_config" not in s]
+        assert len(reads) == 2, reads
+        assert "all_tenant_ids" in reads[0]
+        assert not [
+            s
+            for s in recheck.statements
+            if s.lstrip().upper().startswith(("INSERT", "UPDATE", "DELETE"))
+        ]
+        assert b.registry.is_live(AGENT)
+
+    async def test_a_lease_that_lapsed_is_caught_by_it(
+        self,
+        processes: tuple[Process, Process],
+        session_factory: SessionFactory,
+    ) -> None:
+        """Nothing about the connection's row changes when its holder's lease
+        lapses; the fingerprint carries whether each holder still holds it."""
+        a, b = processes
+        await _open(a)
+        await _eventually(lambda: b.registry.is_live(AGENT))
+        await b.shared.recheck_all()
+        a.run.cancel()  # type: ignore[union-attr]
+        async with session_factory() as session:
+            await session.execute(
+                update(SwitchCoreProcess)
+                .where(SwitchCoreProcess.id == a.lease.process_id)
+                .values(
+                    beat_at=SwitchCoreProcess.beat_at - LEASE_TTL - timedelta(seconds=1)
+                )
+            )
+            await session.commit()
+
+        await b.shared.recheck_all()
+
+        assert not b.registry.is_live(AGENT)
+
+    async def test_a_workspace_archived_with_no_signal_is_caught_by_it(
+        self,
+        processes: tuple[Process, Process],
+        session_factory: SessionFactory,
+    ) -> None:
+        a, b = processes
+        conn = await _open(a)
+        await _eventually(lambda: b.registry.is_live(AGENT))
+        await b.shared.recheck_all()
+        await _set_workspace_archived(session_factory, archived=True)
+        try:
+            await b.shared.recheck_all()
+            await _eventually(lambda: conn.closure is not None)
+        finally:
+            await _set_workspace_archived(session_factory, archived=False)
+
+        assert conn.closure == WORKSPACE_ARCHIVED
+
+    async def test_rows_long_closed_are_pruned_by_the_owned_task_not_by_it(
+        self,
+        processes: tuple[Process, Process],
+        session_factory: SessionFactory,
+    ) -> None:
+        a, b = processes
+        await _open(a)
+        async with session_factory() as session:
+            await session.execute(
+                update(AgentConnectionRecord)
+                .where(AgentConnectionRecord.id == CONN)
+                .values(closed_at=func.now() - timedelta(hours=2))
+            )
+            await session.commit()
+
+        await b.shared.recheck_all()
+        async with session_factory() as session:
+            kept = await session.scalar(
+                select(func.count()).where(AgentConnectionRecord.id == CONN)
+            )
+        await prune_once(session_factory, AgentConnectionStore())
+        async with session_factory() as session:
+            left = await session.scalar(
+                select(func.count()).where(AgentConnectionRecord.id == CONN)
+            )
+
+        assert (kept, left) == (1, 0)
