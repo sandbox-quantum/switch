@@ -659,6 +659,116 @@ def render_request(
     return Drawn(text=text, answerable=invites_answer and not cut)
 
 
+def request_record(
+    request: SnapshotRequest,
+    reference: RequestReference,
+    *,
+    escape: Callable[[str], str],
+    limit: int,
+    markup: Markup,
+    responder: str | None,
+) -> str:
+    """A settled request as one line: what became of it, who decided, and which
+    card it was.
+
+    For a platform that edits a card down once nothing on it can be pressed,
+    instead of keeping the whole form or taking the message away. The question
+    and its options have done their work by then; what a reader scrolling past
+    needs is the outcome, and an empty space where a card was tells them
+    nothing. Words lead, so the line says the same thing wherever an emoji
+    would not.
+
+    `responder` is the platform handle of whoever answered, as for
+    `render_request`. It exists only for an answer given on this very
+    platform, so it stands alone here: "from Discord" on Discord adds nothing.
+    An answer given anywhere else names the Switch identity and where it came
+    from, so a card answered in Console still reads as answered by somebody.
+
+    The handle stays on the line because the notices about a card name it, and
+    a reader told that their answer to `A3` did not land should be able to find
+    what became of `A3`.
+    """
+    if request.state not in ("resolved", "closed"):
+        raise ValueError(
+            f"Request {request.request_id} is {request.state}, so it has no "
+            "outcome to record."
+        )
+    settled = request.result
+    outcome = settled.outcome if settled else None
+    if outcome is not None and outcome in CLOSED:
+        said = CLOSED[outcome].rstrip(".")
+    elif request.state == "closed":
+        said = (
+            "Closed without being answered"
+            if outcome is None
+            else f"Closed, though the host called it {outcome}"
+        )
+    else:
+        said = _decision(request, escape=escape, limit=limit, responder=responder)
+    handle = markup.code(markup.literal(escape)(reference.handle))
+    return _truncate(f"{said} · request {handle}", limit)
+
+
+# What a resolved approval did, by the decision of the option chosen. `cancel`
+# stops the operation rather than answering it, so it is not called a refusal.
+_DECIDED = {
+    "accept": "Approved",
+    "acceptForSession": "Approved",
+    "decline": "Declined",
+    "cancel": "Stopped",
+}
+
+
+def _decision(
+    request: SnapshotRequest,
+    *,
+    escape: Callable[[str], str],
+    limit: int,
+    responder: str | None,
+) -> str:
+    """`request_record`'s words for an answered request."""
+    by = ""
+    if request.decided_by is not None:
+        who = responder or _actor(
+            request.decided_by, responder=None, limit=limit, escape=escape
+        )
+        by = f" by {who}"
+    settled = request.result
+    result = settled.result if settled else None
+    content = request.content
+    if isinstance(content, ApprovalContent):
+        outcome = _chosen(request, content, escape=escape, limit=limit)
+        if outcome is None:
+            return f"Answered{by}"
+        chosen = next(
+            (
+                option
+                for option in content.options
+                if isinstance(result, ApprovalResult)
+                and option.option_id == result.option_id
+            ),
+            None,
+        )
+        verb = _DECIDED[chosen.decision] if chosen else "Answered"
+        return f"{verb}{by} · {outcome.label}{outcome.scope}"
+    if (
+        isinstance(result, QuestionsResult)
+        and len(content.questions) == 1
+        and len(result.answers) == 1
+    ):
+        answer = result.answers[0]
+        labels = {
+            option.option_id: option.label for option in content.questions[0].options
+        }
+        chosen_labels = [labels.get(x, x) for x in answer.selected_option_ids]
+        if answer.custom_text:
+            chosen_labels.append(f"“{answer.custom_text}”")
+        if chosen_labels:
+            said = " ".join(", ".join(chosen_labels).split())
+            return f"Answered{by} · {_fit(said, _share(limit, 150, 8), escape=escape)}"
+    return f"Answered{by}"
+
+
 def _approval_form(
     request: SnapshotRequest,
     content: ApprovalContent,

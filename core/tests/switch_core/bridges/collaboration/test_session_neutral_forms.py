@@ -19,15 +19,21 @@ from switch_core.bridges.collaboration.session.renderers import (
 )
 from switch_core.bridges.collaboration.session.renderers.neutral import (
     render_request,
+    request_record,
     request_summary,
     turn_status,
 )
 from switch_core.sessions.contract import (
+    Answer,
     ApprovalContent,
     ApprovalOption,
+    ApprovalResult,
+    DecidedBy,
     Question,
     QuestionOption,
     QuestionsContent,
+    QuestionsResult,
+    RequestSettled,
     SnapshotRequest,
 )
 
@@ -637,3 +643,205 @@ def test_a_running_turn_on_a_redraw_on_change_platform_shows_the_exact_time():
     )
     assert "23s" in status
     assert turn_state([], turn, tool_detail=True, elapsed_seconds=23) == "Working…"
+
+
+# ── What a settled card leaves behind ─────────────────────────────────────────
+#
+# A platform that edits a settled card down to one line rather than keeping the
+# form or deleting it (Discord). The line has to say what became of the
+# request and who decided, wherever they answered from.
+
+RESPONDER = "<@4242>"
+ALLOW = _option("allow", "Allow once")
+ALWAYS = _option("always", "Always allow", decision="acceptForSession")
+DENY = _option("deny", "Decline", decision="decline")
+HALT = _option("halt", "Stop and wait", decision="cancel")
+
+
+def _settled_as(
+    request: SnapshotRequest, outcome: str, *, state: str, result: object = None
+) -> SnapshotRequest:
+    return request.model_copy(
+        update={
+            "state": state,
+            "revision": 2,
+            "result": RequestSettled.model_validate(
+                {
+                    "type": "request.settled",
+                    "requestId": request.request_id,
+                    "revision": 2,
+                    "outcome": outcome,
+                    "commandId": None,
+                    "result": result,
+                }
+            ),
+        }
+    )
+
+
+def _answered(
+    request: SnapshotRequest,
+    result: ApprovalResult | QuestionsResult | None,
+    *,
+    surface: str | None = "discord",
+) -> SnapshotRequest:
+    settled = _settled_as(request, "answered", state="resolved")
+    return settled.model_copy(
+        update={
+            "result": settled.result.model_copy(update={"result": result})
+            if settled.result
+            else None,
+            "decided_by": None
+            if surface is None
+            else DecidedBy(actor_id="kim", surface=surface, command_id="cmd-1"),
+        }
+    )
+
+
+def _record(request: SnapshotRequest, *, responder: str | None = None) -> str:
+    return request_record(
+        request,
+        REFERENCE,
+        escape=_identity,
+        limit=2000,
+        markup=MARKDOWN,
+        responder=responder,
+    )
+
+
+def _picked(option_id: str) -> ApprovalResult:
+    return ApprovalResult(kind="approval", option_id=option_id)
+
+
+def _one_answer(*option_ids: str, custom_text: str | None = None) -> QuestionsResult:
+    return QuestionsResult(
+        kind="questions",
+        answers=[
+            Answer(
+                question_id="q-1",
+                selected_option_ids=list(option_ids),
+                custom_text=custom_text,
+            )
+        ],
+    )
+
+
+@pytest.mark.parametrize(
+    "picked,expected",
+    [
+        ("allow", "Approved by <@4242> · Allow once · request `R42`"),
+        ("deny", "Declined by <@4242> · Decline · request `R42`"),
+        (
+            "always",
+            "Approved by <@4242> · Always allow (applies for the rest of this "
+            "session) · request `R42`",
+        ),
+        ("halt", "Stopped by <@4242> · Stop and wait · request `R42`"),
+    ],
+)
+def test_an_answered_approval_says_what_was_decided_and_by_whom(picked, expected):
+    """Words first, then the option, then which card. "from Discord" would be
+    noise on the platform the answer was given on."""
+    request = _answered(_approval(ALLOW, ALWAYS, DENY, HALT), _picked(picked))
+
+    assert _record(request, responder=RESPONDER) == expected
+
+
+def test_an_answer_from_the_console_says_where_it_came_from():
+    """Nobody in the channel pressed anything, so the line names the Switch
+    identity and the surface rather than a handle that does not exist here."""
+    request = _answered(_approval(ALLOW, DENY), _picked("allow"), surface="console")
+
+    assert _record(request) == (
+        "Approved by kim from the console · Allow once · request `R42`"
+    )
+
+
+def test_an_answer_nobody_is_recorded_for_still_says_what_it_was():
+    request = _answered(_approval(ALLOW, DENY), _picked("deny"), surface=None)
+
+    assert _record(request) == "Declined · Decline · request `R42`"
+
+
+def test_an_answer_naming_no_option_says_only_that_it_was_answered():
+    """The host settled it without saying with what, so the line claims
+    neither a yes nor a no."""
+    request = _answered(_approval(ALLOW, DENY), None)
+
+    assert _record(request, responder=RESPONDER) == (
+        "Answered by <@4242> · request `R42`"
+    )
+
+
+@pytest.mark.parametrize(
+    "outcome,state,expected",
+    [
+        ("expired", "resolved", "Expired before it was answered · request `R42`"),
+        ("cancelled", "closed", "Cancelled before it was answered · request `R42`"),
+        (
+            "interrupted",
+            "closed",
+            "Interrupted before it was answered · request `R42`",
+        ),
+    ],
+)
+def test_a_request_nobody_answered_says_how_it_ended(outcome, state, expected):
+    """Worded as every other platform words it (`CLOSED`). An expired row
+    reaches the renderer as resolved, so the outcome decides, not the state."""
+    request = _settled_as(_approval(ALLOW, DENY), outcome, state=state)
+
+    assert _record(request) == expected
+
+
+def test_a_closed_request_with_no_outcome_says_it_was_not_answered():
+    request = _approval(ALLOW, DENY).model_copy(
+        update={"state": "closed", "revision": 2}
+    )
+
+    assert _record(request) == "Closed without being answered · request `R42`"
+
+
+def test_an_answered_question_names_the_answer():
+    question = _question("Which branch?", "main", "release")
+    request = _answered(_questions(question), _one_answer("o2"))
+
+    assert _record(request, responder=RESPONDER) == (
+        "Answered by <@4242> · release · request `R42`"
+    )
+
+
+def test_a_written_answer_is_quoted_and_kept_on_one_line():
+    question = _question("Which branch?", "main").model_copy(
+        update={"allow_custom_answer": True}
+    )
+    request = _answered(
+        _questions(question), _one_answer(custom_text="the one\nwith the fix")
+    )
+
+    record = _record(request, responder=RESPONDER)
+
+    assert "\n" not in record
+    assert record == "Answered by <@4242> · “the one with the fix” · request `R42`"
+
+
+def test_a_form_of_several_questions_says_only_who_answered_it():
+    """Several answers are not one short line; the session has them."""
+    first = _question("Which branch?", "main")
+    second = _question("Which region?", "eu").model_copy(update={"question_id": "q-2"})
+    both = QuestionsResult(
+        kind="questions",
+        answers=[
+            Answer(question_id="q-1", selected_option_ids=["o1"], custom_text=None),
+            Answer(question_id="q-2", selected_option_ids=["o1"], custom_text=None),
+        ],
+    )
+    request = _answered(_questions(first, second), both)
+
+    assert _record(request, responder=RESPONDER) == (
+        "Answered by <@4242> · request `R42`"
+    )
+
+
+def test_an_open_request_has_no_record_to_draw():
+    with pytest.raises(ValueError, match="no outcome"):
+        _record(_approval(ALLOW, DENY))

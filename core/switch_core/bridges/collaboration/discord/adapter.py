@@ -110,6 +110,7 @@ from switch_core.bridges.collaboration.session.renderers.neutral import (
     ACTIVITY_UNREADABLE,
     activity_log,
     render_request,
+    request_record,
     turn_status,
 )
 from switch_core.chat_account_links import ACCOUNT_COMMANDS
@@ -848,11 +849,14 @@ class DiscordAdapter(PlatformAdapter):
     # marker carried some other way would make this True.
     carries_publication_marker: ClassVar[bool] = False
 
-    #: A webhook may delete the messages it sent, and the publication webhook
-    #: sent every card, so no Manage Messages permission is involved and none
-    #: is in the documented install. A DM card is the bot's own message, which
-    #: it may always delete.
-    removes_answered_cards: ClassVar[bool] = True
+    #: An answered, cancelled or expired card is edited down to one line saying
+    #: what became of it and who decided (`request_record`), with its buttons
+    #: taken off, rather than deleted. A deleted card left the channel with no
+    #: sign that a question had been asked and answered, and a person whose
+    #: press settled it was told nothing at all. `remove_publication` is kept
+    #: and kept honest because the flag is the whole of the decision and the
+    #: deletion is what a reversal would need.
+    removes_answered_cards: ClassVar[bool] = False
 
     @classmethod
     def claimed_workspace(cls, connection_config: dict[str, object]) -> str | None:
@@ -2349,6 +2353,16 @@ class DiscordAdapter(PlatformAdapter):
                 + tail
             )
             return Drawn(text=f"{prefix}{body}", answerable=False)
+        if content.request.state in ("resolved", "closed"):
+            record = request_record(
+                content.request,
+                content.reference,
+                escape=escape,
+                limit=limit,
+                markup=markup,
+                responder=responder,
+            )
+            return Drawn(text=f"{prefix}{record}", answerable=False)
         # The mention goes on its own line rather than in front of the heading:
         # a card is a block, and a handle wedged before "**Permission needed**"
         # reads as part of the heading.
@@ -2781,10 +2795,9 @@ class DiscordAdapter(PlatformAdapter):
         final state and stays where it was published — in a thread, at the
         channel root or in a DM alike — as the record that the turn ran, how
         long it took and where to open it. Deleting it at the channel root left
-        a reader scrolling back with none of that. An answered request card is
-        the one thing that does come down, through `remove_publication`: it
-        offers buttons nobody may press again, and what it decided is in the
-        session rather than in the card.
+        a reader scrolling back with none of that. A settled request card is
+        edited too, down to the one line `request_record` draws, with its
+        buttons taken off.
 
         Not `update_message`, which logs and returns. That is right for a
         status line nobody is waiting on and wrong here: a card that failed to
