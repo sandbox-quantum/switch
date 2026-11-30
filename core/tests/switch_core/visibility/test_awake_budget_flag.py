@@ -26,7 +26,7 @@ def _with_flag(app, enabled: bool):  # type: ignore[no-untyped-def]
         gateway_cookie_secure=False,
         gateway_tenant_choice_enabled=False,
         gateway_max_workspaces_per_user=3,
-        gateway_one_organization_one_workspace=True,
+        one_organization_one_workspace=True,
         gateway_signup_mode="default_tenant",
         gateway_invite_emails_per_day=20,
         dashboard_base_url="https://switch.example.com/",

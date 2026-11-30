@@ -1376,10 +1376,10 @@ def second_organization_refusal(
     config: SwitchConfig, *, is_operator: bool, organizations_created: int
 ) -> str | None:
     """Why this caller may not create an organization under
-    `gateway_one_organization_one_workspace`, or None if they may: they have
+    `one_organization_one_workspace`, or None if they may: they have
     created one already. The operator is exempt, as from every self-service
     bound."""
-    if is_operator or not config.gateway_one_organization_one_workspace:
+    if is_operator or not config.one_organization_one_workspace:
         return None
     return SECOND_ORGANIZATION_REFUSAL if organizations_created > 0 else None
 
@@ -1388,7 +1388,7 @@ def second_workspace_refusal(config: SwitchConfig, *, is_operator: bool) -> str 
     """Why this caller may not add a workspace to the organization their
     session is in, or None if they may. Their session is bound to one of its
     workspaces, so it always has its one."""
-    if is_operator or not config.gateway_one_organization_one_workspace:
+    if is_operator or not config.one_organization_one_workspace:
         return None
     return SECOND_WORKSPACE_REFUSAL
 

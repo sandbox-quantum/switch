@@ -486,7 +486,7 @@ async def create_organization(
     Anyone signed in may, as `workspace_creation_refusal` decides: sign-up
     mode, and a per-person cap on workspaces created, with the platform
     operator exempt. Someone who has created an organization already is
-    refused with 409 under `gateway_one_organization_one_workspace`. Authenticated with `get_authenticated_caller`, because
+    refused with 409 under `one_organization_one_workspace`. Authenticated with `get_authenticated_caller`, because
     the caller who most needs this, someone who has just signed up, has no
     workspace for `get_current_user` to bind.
     """
@@ -701,7 +701,7 @@ async def create_organization_workspace(
     becomes its `admin`. The session stays where it is: an `org_admin` adds
     workspaces for others as often as for themselves.
 
-    Refused with 409 under `gateway_one_organization_one_workspace`, since
+    Refused with 409 under `one_organization_one_workspace`, since
     the organization has its workspace already. Otherwise counts against the
     creator's allowance as every workspace does, and is refused where the
     deployment allows none, but not by `invite_only` sign-up, which governs

@@ -24,6 +24,7 @@ from switch_core.bridges.agent.registration_bootstrap import (
     BOOTSTRAP_OWNER_MARKER_META_KEY,
     SERVICE_ACCOUNT_ADMIN_REFUSAL,
 )
+from switch_core.config import SwitchConfig
 from switch_core.connections.broker import ServiceBroker
 from switch_core.connections.loader import CATALOG
 from switch_core.connections.sign_in_flows import SignInFlows
@@ -57,6 +58,7 @@ from switch_core.gateway.auth import (
     SECOND_WORKSPACE_REFUSAL,
     create_jwt,
     decode_jwt,
+    describe_session_state,
 )
 from switch_core.gateway.invite_mail import InviteMailer
 from switch_core.gateway.organization_workspaces import (
@@ -64,6 +66,7 @@ from switch_core.gateway.organization_workspaces import (
 )
 from switch_core.gateway.organizations import LAST_ORGANIZATION_ADMIN_REFUSAL
 from switch_core.gateway.organizations import router as organizations_router
+from switch_core.gateway.schemas import TenantMembershipResponse
 from switch_core.gateway.tenants import router as tenants_router
 from switch_core.gateway.workos_sign_in_routes import (
     router as workos_sign_in_router,
@@ -162,7 +165,7 @@ def _app(
         gateway_tenant_choice_enabled=False,
         gateway_signup_mode=signup_mode,
         gateway_max_workspaces_per_user=max_workspaces_per_user,
-        gateway_one_organization_one_workspace=one_organization_one_workspace,
+        one_organization_one_workspace=one_organization_one_workspace,
     )
     return app
 
@@ -1103,6 +1106,135 @@ class TestOneOrganizationOneWorkspace:
         assert added.status_code == 201, added.text
         assert globex.status_code == 201, globex.text
         assert await _organizations_created(session_factory, ada) == 2
+
+
+def _deployment_config(flags: str, setting: bool | None) -> SwitchConfig:
+    """A real server config, so the rule is resolved as the server resolves
+    it: unset follows the deployment, an explicit value wins."""
+    return SwitchConfig(  # type: ignore[arg-type]
+        db_host="db",
+        db_port="5432",
+        db_user="postgres",
+        db_password="placeholder",  # gitleaks:allow
+        db_name="switch",
+        id_server_name="switch.local",
+        agent_registration_token="token",
+        secret_keys="test:" + "organization-routes-test-secret-" + "0" * 32,
+        gateway_admin_email="admin@example.com",
+        gateway_admin_password="placeholder",  # gitleaks:allow
+        gateway_signup_mode="open",
+        feature_flags_enabled=flags,
+        managed_by_console=False,
+        gateway_one_organization_one_workspace=setting,
+    )
+
+
+_DEPLOYMENTS = pytest.mark.parametrize(
+    ("flags", "setting", "refused"),
+    [
+        pytest.param("switch_cloud", None, True, id="unset-on-switch-cloud"),
+        pytest.param("", None, False, id="unset-self-hosted"),
+        pytest.param("", True, True, id="true-self-hosted"),
+        pytest.param("switch_cloud", False, False, id="false-on-switch-cloud"),
+    ],
+)
+
+
+class TestTheRuleFollowsTheDeployment:
+    @_DEPLOYMENTS
+    async def test_a_second_organization(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        flags: str,
+        setting: bool | None,
+        refused: bool,
+    ) -> None:
+        ada = await _user(session_factory, "user")
+        app = _app(session_factory)
+        config = _deployment_config(flags, setting)
+        app.dependency_overrides[gw_deps.get_config] = lambda: config
+
+        async with _client(app, ada, None) as client:
+            first = await client.post("/organizations", json={"name": "Acme"})
+        assert first.status_code == 201, first.text
+        async with _client(app, ada, first.json()["workspace"]["id"]) as client:
+            second = await client.post("/organizations", json={"name": _name("Again")})
+
+        if refused:
+            assert (second.status_code, second.json()["detail"]) == (
+                409,
+                SECOND_ORGANIZATION_REFUSAL,
+            )
+        else:
+            assert second.status_code == 201, second.text
+        assert await _organizations_created(session_factory, ada) == (
+            1 if refused else 2
+        )
+
+    @_DEPLOYMENTS
+    async def test_a_second_workspace(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        flags: str,
+        setting: bool | None,
+        refused: bool,
+    ) -> None:
+        ada = _name("ada")
+        tenant_id = await _workspace(session_factory, {ada: ("admin", "org_admin")})
+        app = _app(session_factory)
+        config = _deployment_config(flags, setting)
+        app.dependency_overrides[gw_deps.get_config] = lambda: config
+
+        async with _client(app, ada, tenant_id) as client:
+            response = await client.post(
+                "/organizations/current/workspaces", json={"name": _name("Second")}
+            )
+
+        if refused:
+            assert (response.status_code, response.json()["detail"]) == (
+                409,
+                SECOND_WORKSPACE_REFUSAL,
+            )
+        else:
+            assert response.status_code == 201, response.text
+        assert await _workspaces_created(session_factory, ada) == (0 if refused else 1)
+
+    @_DEPLOYMENTS
+    def test_the_session_flags(
+        self, flags: str, setting: bool | None, refused: bool
+    ) -> None:
+        tenant = TenantMembershipResponse(
+            id="tenant-a",
+            slug="tenant-a",
+            name="Acme",
+            role="admin",
+            organization_role="org_admin",
+            organization_id="org-a",
+            archived_at=None,
+        )
+        user = User(
+            id="ada",
+            name="Ada",
+            email="ada@example.invalid",
+            role="user",
+            workspaces_created=1,
+            organizations_created=1,
+        )
+
+        state = describe_session_state(
+            _deployment_config(flags, setting),
+            user,
+            tenant.id,
+            [tenant],
+            None,
+            True,
+            False,
+            False,
+        )
+
+        assert state.can_create_workspace is not refused
+        assert state.can_add_workspace is not refused
+        assert state.one_workspace_per_organization is refused
 
 
 class TestListingOrganizationsAndWorkspaces:

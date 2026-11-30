@@ -218,7 +218,7 @@ def _app(
         gateway_cookie_secure=False,
         gateway_tenant_choice_enabled=False,
         gateway_max_workspaces_per_user=max_workspaces_per_user,
-        gateway_one_organization_one_workspace=one_organization_one_workspace,
+        one_organization_one_workspace=one_organization_one_workspace,
         gateway_signup_mode=signup_mode,
         gateway_invite_emails_per_day=invite_emails_per_day,
         dashboard_base_url="https://switch.example.com/",

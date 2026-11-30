@@ -562,8 +562,10 @@ class SwitchConfig(BaseSettings):
     # still create either, and organizations and workspaces that already
     # exist are left as they are. Off restores the older model, where an
     # organization's `org_admin` adds workspaces to it and a person creates
-    # organizations up to gateway_max_workspaces_per_user.
-    gateway_one_organization_one_workspace: bool = True
+    # organizations up to gateway_max_workspaces_per_user. Unset follows the
+    # deployment: on for Switch Cloud, off otherwise. Read it through
+    # `one_organization_one_workspace`.
+    gateway_one_organization_one_workspace: bool | None = None
 
     # Test and canary servers only. Lets a person wipe their own account
     # through `POST /auth/me/reset-test-account`: the messaging apps, rooms,
@@ -1663,6 +1665,12 @@ class SwitchConfig(BaseSettings):
         if self.managed_by_console:
             return "managed_by_console"
         return "self_hosted"
+
+    @property
+    def one_organization_one_workspace(self) -> bool:
+        if self.gateway_one_organization_one_workspace is not None:
+            return self.gateway_one_organization_one_workspace
+        return self.deployment_kind == "switch_cloud"
 
     @property
     def hosted_agents_enabled(self) -> bool:

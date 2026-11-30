@@ -185,7 +185,7 @@ def _session_app(
         keyring=_KEYRING,
         gateway_signup_mode=signup_mode,
         gateway_max_workspaces_per_user=3,
-        gateway_one_organization_one_workspace=one_organization_one_workspace,
+        one_organization_one_workspace=one_organization_one_workspace,
         invite_email_enabled=invite_email_enabled,
         hosted_box_provisioning=hosted_v2,
     )
