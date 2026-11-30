@@ -111,9 +111,11 @@ from switch_core.db.stores.room_store import (
 )
 from switch_core.db.stores.template_install_store import TemplateInstallStore
 from switch_core.decision.client import Decided, Failed, Unavailable
+from switch_core.decision.untagged import UntaggedOutcome, count_untagged
 from switch_core.delivery.addressing import AddressingResolver, SenderPrincipal
 from switch_core.delivery.conversation import (
     ConversationMessage,
+    ConversationRoute,
     ConversationRules,
     RoomConversation,
     is_small_talk,
@@ -176,6 +178,7 @@ if TYPE_CHECKING:
     from switch_core.db.stores.client_store import ClientStore
     from switch_core.db.stores.message_store import MessageStore
     from switch_core.decision.client import DynamicDecisionClient
+    from switch_core.decision.gate import DecisionGate
     from switch_core.transport.port import MessageTransport
 
 logger = logging.getLogger(__name__)
@@ -204,6 +207,15 @@ _DECISION_BATCH = 20
 # together, while a room is read or a message settled: each holds a database
 # session then. The decision service is asked outside it.
 DECISIONS_AT_ONCE = 8
+
+# A person's untagged message a conversation rule delivered, as
+# `switch.decision.untagged` counts it.
+_ROUTE_OUTCOMES: dict[ConversationRoute, UntaggedOutcome] = {
+    ConversationRoute.THREAD_FOLLOW_UP: "follow_up",
+    ConversationRoute.CHANNEL_FOLLOW_UP: "follow_up",
+    ConversationRoute.ONE_TO_ONE: "one_to_one",
+    ConversationRoute.MAIN_AGENT: "one_agent",
+}
 
 
 async def sweep_pending_decisions(
@@ -1025,13 +1037,15 @@ class MessageRouter:
         budget_store: BudgetStore,
         conversation: ConversationRules,
         decisions: DynamicDecisionClient | None,
+        decision_gate: DecisionGate,
         decision_max_age_seconds: float,
         send_limits: SendLimits,
     ) -> None:
         """`decisions` is the decision client, None when this server does
-        not route by decision (the `decision_routing` flag is off). A message
-        still waiting for a decision after `decision_max_age_seconds` is
-        dropped. `send_limits` are what every sender is held to: each row
+        not route by decision (the `decision_routing` flag is off), and
+        `decision_gate` the operator's kill switch and this process's breaker
+        in front of it (`decision/gate.py`). A message still waiting for a
+        decision after `decision_max_age_seconds` is dropped. `send_limits` are what every sender is held to: each row
         stored is held to its length here, and the paths a person or an agent
         sends by admit their messages through it first."""
         self.services = services
@@ -1039,6 +1053,7 @@ class MessageRouter:
         self._messages = message_store
         self._conversation = conversation
         self._decisions = decisions
+        self._decision_gate = decision_gate
         self._decision_max_age_seconds = decision_max_age_seconds
         self._pending = PendingDecisionStore()
         # How the room is told auto-route is unavailable: as Switch's admin
@@ -1488,6 +1503,7 @@ class MessageRouter:
         if conversation is None:
             return _Plan()
         deliveries: list[tuple[AgentRecipient, Delivery]] = []
+        routes: list[ConversationRoute] = []
         for recipient in recipients:
             decision = await conversation.decide(
                 session,
@@ -1497,12 +1513,26 @@ class MessageRouter:
             delivery = await recipient.decide_follow_up(session, event, decision)
             if delivery.own_event is not None:
                 deliveries.append((recipient, delivery))
-        if (
+                if decision.route is not None:
+                    routes.append(decision.route)
+        if not deliveries and conversation.auto_route_on:
+            if await self._asks_for_a_decision(session, conversation):
+                count_untagged("decided")
+                return _Plan(undecided=True)
+            if await conversation.from_a_person(session):
+                count_untagged(
+                    "skipped_empty"
+                    if not conversation.message.body.strip()
+                    else "skipped_small_talk"
+                )
+        elif deliveries and routes:
+            count_untagged(_ROUTE_OUTCOMES[routes[0]])
+        elif (
             not deliveries
-            and conversation.auto_route_on
-            and await self._asks_for_a_decision(session, conversation)
+            and await self._gate_held_back(session, reads)
+            and await conversation.from_a_person(session)
         ):
-            return _Plan(undecided=True)
+            count_untagged("gate_closed")
         return _Plan(deliveries=deliveries)
 
     async def _conversation_of(
@@ -1540,6 +1570,17 @@ class MessageRouter:
         return (
             self._decisions is not None
             and self._room_auto_route_on(reads.meta)
+            and self._decision_gate.allows_decisions()
+            and await self._decisions.available(session, reads.tenant_id)
+        )
+
+    async def _gate_held_back(self, session: AsyncSession, reads: RoomReads) -> bool:
+        """Whether the room would route by decision but for the operator's
+        kill switch or the breaker (`decision/gate.py`)."""
+        return (
+            self._decisions is not None
+            and self._room_auto_route_on(reads.meta)
+            and not self._decision_gate.allows_decisions()
             and await self._decisions.available(session, reads.tenant_id)
         )
 
@@ -1763,8 +1804,18 @@ class MessageRouter:
                     )
                     fallback_id = reads.meta.auto_route_fallback_agent_id
                     transport_room_id = reads.transport_room_id
+            gate = self._decision_gate
+            if not gate.may_ask():
+                async with self._decision_slots:
+                    await self._settle(tenant_id, pending, gate.refusal(), decision_id)
+                return
             outcome = await decisions.decide(
                 request, tenant_id=tenant_id, room_id=room_id, decision_id=decision_id
+            )
+            # The breaker is about the server's decision service; a workspace's
+            # own endpoint failing says nothing about it.
+            counts_for_gate = (
+                not isinstance(outcome, Unavailable) and outcome.backend != "endpoint"
             )
             if isinstance(outcome, Unavailable):
                 async with self._decision_slots:
@@ -1777,6 +1828,8 @@ class MessageRouter:
                 return
             asked = AskedBackend(candidates=len(candidates), outcome=outcome)
             if isinstance(outcome, Decided):
+                if counts_for_gate:
+                    gate.record_success()
                 chosen_name = outcome.answer.agent
                 await self._deliver_decided(
                     tenant_id,
@@ -1794,6 +1847,8 @@ class MessageRouter:
                     asked=asked,
                 )
                 return
+            if counts_for_gate:
+                gate.record_failure(outcome.reason)
             await self._deliver_decided(
                 tenant_id,
                 pending,
@@ -1805,7 +1860,9 @@ class MessageRouter:
                 ),
                 reason="fallback",
                 transport_room_id=transport_room_id,
-                notice=True,
+                # No notice once the breaker is open: rooms follow the
+                # follow-up rules until it closes.
+                notice=gate.state != "open",
                 decision_id=decision_id,
                 asked=asked,
             )

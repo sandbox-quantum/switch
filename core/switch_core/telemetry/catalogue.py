@@ -278,6 +278,17 @@ DECISION_CONFIDENCE = one_of(
     "none", "lt_0.5", "0.5_0.6", "0.6_0.7", "0.7_0.8", "0.8_0.9", "0.9_1.0"
 )
 
+# Whether the server's decision service needed its fallback model for an
+# answer, and which answered: the default before the fallback started
+# (`not_needed`), the fallback first (`won`), the default after the fallback
+# started (`lost`), or the fallback once the default failed
+# (`primary_failed`). `none` when no fallback is configured; `unknown` for a
+# workspace's own endpoint or a service that does not say; `other` for an
+# outcome this release does not know.
+DECISION_FALLBACK = one_of(
+    "not_needed", "won", "lost", "primary_failed", "none", "unknown", "other"
+)
+
 # Why a decision service gave no usable answer: no answer in time, no
 # connection, an answer other than 200, an answer that was not a decision (or
 # named an agent that was not a candidate), a workspace key the server can no
@@ -725,6 +736,7 @@ CATALOGUE: Mapping[str, Mapping[str, PropertyType]] = {
         "outcome": one_of("agent", "none"),
         "confidence": DECISION_CONFIDENCE,
         "latency_ms": NUMBER,
+        "fallback": DECISION_FALLBACK,
     },
     # A decision service that gave no usable answer, so the message went to
     # nobody, or to the room's triage agent.

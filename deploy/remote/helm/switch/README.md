@@ -527,7 +527,14 @@ name it in `switchCore.decision.apiKey.existingSecret` (key
 `DECISION_API_KEY`. Setting both `decision.enabled` and an endpoint is refused
 at render time. With neither,
 auto-route is unavailable until a workspace admin sets up a backend in Switch
-Console. `switchCore.decision.timeoutSeconds` sets `DECISION_TIMEOUT_SECONDS`.
+Console. `switchCore.decision.timeoutSeconds` sets `DECISION_TIMEOUT_SECONDS`
+(empty keeps switch-core's default of 7 s, which sits above the decision
+service's 6 s deadline; keep it there). `switchCore.decision.breakerFailures`
+and `breakerCooloffSeconds` set `DECISION_BREAKER_FAILURES` and
+`DECISION_BREAKER_COOLOFF_S`, the breaker each switch-core pod opens after
+that many decisions in a row fail (defaults 5 and 300 s). To turn auto-route
+off for the whole server during an incident, run `switch-auto-route off` in a
+switch-core pod; see `docs/old/decision-routing.md`.
 
 ## Agent management
 

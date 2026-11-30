@@ -344,12 +344,18 @@ def test_an_endpoint_elsewhere() -> None:
         "switchCore.decision.bedrockEnabled=true",
         "--set",
         "switchCore.decision.timeoutSeconds=8",
+        "--set",
+        "switchCore.decision.breakerFailures=3",
+        "--set",
+        "switchCore.decision.breakerCooloffSeconds=120",
     )
     assert decision_objects(docs) == {}
     env = core_env(docs)
     assert env["DECISION_ENDPOINT_URL"] == "http://decider.example:8230"
     assert env["DECISION_BEDROCK_ENABLED"] == "true"
     assert env["DECISION_TIMEOUT_SECONDS"] == "8"
+    assert env["DECISION_BREAKER_FAILURES"] == "3"
+    assert env["DECISION_BREAKER_COOLOFF_S"] == "120"
     assert "DECISION_API_KEY" not in env
 
 
