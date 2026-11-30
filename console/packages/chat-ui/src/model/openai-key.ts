@@ -26,12 +26,16 @@ export function looksLikeOpenAiKey(key: string): boolean {
  * - `rejected`: OpenAI refused it; nothing was saved or replaced.
  * - `unreachable`: no clear answer (box not ready, no network, OpenAI busy),
  *   so nothing is known about the key and it was not saved.
+ * - `rate-limited`: the box has checked too many keys lately; nothing was
+ *   sent to OpenAI or saved.
  */
-export type OpenAiKeyOutcome = 'ok' | 'looks-wrong' | 'rejected' | 'unreachable';
+export type OpenAiKeyOutcome = 'ok' | 'looks-wrong' | 'rejected' | 'unreachable' | 'rate-limited';
 
 /** The words for each way connecting a key can fail, as the person sees them. */
 export const OPENAI_KEY_ERRORS = {
   'looks-wrong': 'That doesn’t look like an OpenAI API key. They start with sk-.',
-  rejected: 'OpenAI didn’t accept that key. Check it’s copied in full and still active.',
-  unreachable: 'We couldn’t check the key just now. Try again in a moment.',
+  rejected:
+    'OpenAI didn’t accept that key. Paste it again, and check it’s copied in full and still active.',
+  unreachable: 'We couldn’t check the key just now. Try again in a moment. The key wasn’t saved.',
+  'rate-limited': 'Too many tries for now. Wait a few minutes, then try again.',
 } as const satisfies Record<Exclude<OpenAiKeyOutcome, 'ok'>, string>;

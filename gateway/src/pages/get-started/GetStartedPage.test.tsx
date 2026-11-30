@@ -438,7 +438,7 @@ describe("GetStartedPage", () => {
     await act(async () => answer("rejected"));
     expect(
       await screen.findByText(
-        "OpenAI didn’t accept that key. Check it’s copied in full and still active.",
+        "OpenAI didn’t accept that key. Paste it again, and check it’s copied in full and still active.",
       ),
     ).toBeTruthy();
     await waitFor(() => expect(document.activeElement).toBe(field));
@@ -457,7 +457,9 @@ describe("GetStartedPage", () => {
     });
     fireEvent.click(screen.getByRole("button", { name: "Connect Codex" }));
     expect(
-      await screen.findByText("We couldn’t check the key just now. Try again in a moment."),
+      await screen.findByText(
+        "We couldn’t check the key just now. Try again in a moment. The key wasn’t saved.",
+      ),
     ).toBeTruthy();
     expect(onboarding.createBuddy).not.toHaveBeenCalled();
   });

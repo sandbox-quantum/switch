@@ -106,9 +106,29 @@ describe('OpenAiKeyPanel', () => {
     fireEvent.change(field, { target: { value: 'sk-KEYMARKER-0001' } });
     fireEvent.click(screen.getByRole('button', { name: 'Connect Codex' }));
     expect(
-      await screen.findByText('We couldn’t check the key just now. Try again in a moment.')
+      await screen.findByText(
+        'We couldn’t check the key just now. Try again in a moment. The key wasn’t saved.'
+      )
     ).toBeTruthy();
     expect(document.body.innerHTML).not.toContain('KEYMARKER');
+  });
+
+  it('says when there have been too many tries, and that a rejected key must be pasted again', async () => {
+    for (const [outcome, words] of [
+      ['rate-limited', 'Too many tries for now. Wait a few minutes, then try again.'],
+      [
+        'rejected',
+        'OpenAI didn’t accept that key. Paste it again, and check it’s copied in full and still active.',
+      ],
+    ] as const) {
+      const { field } = renderPanel(vi.fn().mockResolvedValue(outcome));
+      fireEvent.change(field, { target: { value: 'sk-test-key-0001' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Connect Codex' }));
+      expect(await screen.findByText(words)).toBeTruthy();
+      expect(field.value).toBe('');
+      await waitFor(() => expect(document.activeElement).toBe(field));
+      cleanup();
+    }
   });
 
   it('replaces under its own title and button', () => {

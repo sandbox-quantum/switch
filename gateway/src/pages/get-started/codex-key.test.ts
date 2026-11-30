@@ -74,7 +74,7 @@ describe("connectOpenAiKey", () => {
     }
   });
 
-  it("says not checked, giving nothing, for a check the box couldn't run or Switch refused", async () => {
+  it("gives nothing for a check the box couldn't run, or one refused as too many", async () => {
     const unchecked = answerFetch({
       [`POST ${LOGINS}/check`]: asked,
       [`GET ${OPS}`]: done("check1", { code: "login_not_checked", message: "No answer." }),
@@ -85,7 +85,7 @@ describe("connectOpenAiKey", () => {
     const limited = answerFetch({
       [`POST ${LOGINS}/check`]: [429, { error: { code: "rate_limited", message: "Too many." } }],
     });
-    expect(await connectOpenAiKey(await box(), KEY, { replacing: false, ...fast })).toBe("unreachable");
+    expect(await connectOpenAiKey(await box(), KEY, { replacing: false, ...fast })).toBe("rate-limited");
     expect(limited.some((call) => call.method === "PUT")).toBe(false);
 
     const waiting = answerFetch({

@@ -1,6 +1,11 @@
 import type { OpenAiKeyOutcome } from "@switch-console/chat-ui/model/openai-key";
 import { type SealedLogin, sealProviderLogin } from "@switch-console/chat-ui/model/seal-login";
-import { type Controller, managementError, operationOutcome } from "../../data/management";
+import {
+  type Controller,
+  ManagementApiError,
+  managementError,
+  operationOutcome,
+} from "../../data/management";
 import { gatewayFetch } from "../../data/gatewayFetch";
 
 /**
@@ -113,8 +118,10 @@ export async function connectOpenAiKey(
     // Given but not working: a first key is taken back, so nothing half-connected is left.
     if (!options.replacing) await removeOpenAiKey(controller).catch(() => {});
     return taken === "unsupported" ? "unreachable" : taken;
-  } catch {
-    // Refused (too many checks, the box not ready) or Switch unreachable.
+  } catch (error) {
+    // The box has checked too many keys lately: nothing was checked or saved.
+    if (error instanceof ManagementApiError && error.code === "rate_limited") return "rate-limited";
+    // Refused (the box not ready) or Switch unreachable.
     return "unreachable";
   }
 }
