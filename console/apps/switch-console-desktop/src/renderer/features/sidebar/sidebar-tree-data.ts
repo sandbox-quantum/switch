@@ -1,6 +1,5 @@
 import { agentsStore } from '@renderer/features/locations/stores/agents-store';
 import type { LocationStore } from '@renderer/features/locations/stores/location';
-import { refreshEvery } from '@renderer/features/managed-agents/use-managed-agents';
 import { MANAGED_AGENTS_KEY } from '@renderer/features/managed-agents/use-managed-agents-key';
 import { pushesChanges } from '@renderer/features/managed-agents/use-user-changes';
 import type { SessionStore } from '@renderer/features/sessions/stores/session-store';
@@ -176,12 +175,16 @@ const ROOM_CHANGE_KIND = 'room';
 
 /**
  * How often the room state is read again on its own while the window is
- * visible and some server it comes from does not push room changes. A server
- * that does tells this window when to read, so the reconcile then drops to the
- * managed-agents list's rate (`refreshEvery`): a safety net for a notice that
- * was lost, not the primary path.
+ * visible and some server it comes from does not push room changes.
  */
 export const ROOM_STATE_RECONCILE_MS = 20_000;
+/**
+ * The same while every server pushes room changes, as the managed-agents list
+ * does (`PUSHED_RECONCILE_MS` in `use-managed-agents.ts`): a safety net for a
+ * notice that was lost, not the primary path. Not imported from there, which
+ * would close an import cycle through this module.
+ */
+const ROOM_STATE_PUSHED_RECONCILE_MS = 5 * 60_000;
 
 /** When the room state was last read, by any trigger. */
 let roomStateReadAt = 0;
@@ -215,8 +218,8 @@ function roomChangesPushed(): boolean {
 export function roomStateReconcileDue(now: number): boolean {
   const failed =
     switchRoomsStore.workspacesThatFailedToLoad.length > 0 || switchRoomsStore.errors.size > 0;
-  const every = refreshEvery(ROOM_STATE_RECONCILE_MS, roomChangesPushed(), failed);
-  return every <= ROOM_STATE_RECONCILE_MS || now - roomStateReadAt >= every;
+  if (failed || !roomChangesPushed()) return true;
+  return now - roomStateReadAt >= ROOM_STATE_PUSHED_RECONCILE_MS;
 }
 
 /**
