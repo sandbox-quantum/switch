@@ -100,6 +100,7 @@ from switch_core.db.models import (
     ReferenceType,
     Room,
     SealedProviderLogin,
+    ServerAuditEvent,
     ServiceAppCredential,
     ServiceGrant,
     ServiceTokenIssuance,
@@ -114,6 +115,7 @@ from switch_core.db.models import (
 from switch_core.db.rls_ddl import GLOBAL_TABLES
 from switch_core.db.session_scope import organization_session, tenant_session
 from switch_core.db.stores.erasure_store import FORMER_MEMBER_NAME, ErasureStore
+from switch_core.db.stores.hosted_machine_store import lock_claims
 from switch_core.db.tenant_lookup import all_tenant_ids
 from switch_core.invitation_revocation import revoke_invitations_made_by
 from switch_core.organization_admin_notices import (
@@ -636,16 +638,7 @@ class AccountDeletion:
         refusals = await self.machines.machine_refusals(user.id, tenant_ids)
         if refusals:
             raise AccountDeletionRefused(" ".join(refusals))
-        async with self.session_factory() as session:
-            has_machines = (
-                await session.scalar(
-                    select(CloudMachine.id)
-                    .where(CloudMachine.owner_id == user.id)
-                    .limit(1)
-                )
-            ) is not None
-        if has_machines:
-            await self._mark_deleting(user.id, actor_id, reset=reset)
+        await self._mark_deleting(user.id, actor_id, reset=reset)
         outcome = await self.machines.tear_down_machines_of(user.id, tenant_ids)
         for warning in outcome.warnings:
             logger.warning("Deleting user %s: %s", user.id, warning)
@@ -665,13 +658,39 @@ class AccountDeletion:
     async def _mark_deleting(
         self, user_id: str, actor_id: str | None, *, reset: bool
     ) -> None:
+        """Set the hold on claims, always: under the claims lock every claim
+        takes, so a claim under way commits first (the teardown, reading
+        after this, finds what it made) and none after it misses the mark,
+        even for an account with no machine yet. Audited once, and only for
+        an account with a machine, so one without deletes as before."""
         async with self.session_factory() as session:
+            await lock_claims(session)
             marked = await session.execute(
                 update(User)
                 .where(User.id == user_id, User.hosted_deleting_at.is_(None))
                 .values(hosted_deleting_at=func.now())
             )
-            if marked.rowcount:  # type: ignore[attr-defined]
+            has_machines = (
+                await session.scalar(
+                    select(CloudMachine.id)
+                    .where(CloudMachine.owner_id == user_id)
+                    .limit(1)
+                )
+            ) is not None
+            audited = (
+                await session.scalar(
+                    select(ServerAuditEvent.id)
+                    .where(
+                        ServerAuditEvent.action
+                        == ServerAuditAction.USER_MACHINES_TEARDOWN,
+                        ServerAuditEvent.target_id == user_id,
+                    )
+                    .limit(1)
+                )
+            ) is not None
+            # Once per deletion: on the ask that set the mark, or the first
+            # ask to find a machine (one a claim made meanwhile).
+            if has_machines and (marked.rowcount or not audited):  # type: ignore[attr-defined]
                 await record_server_audit_event(
                     session,
                     actor_user_id=actor_id,

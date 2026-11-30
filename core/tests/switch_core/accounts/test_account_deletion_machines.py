@@ -10,6 +10,7 @@ else, and holds off any claim for the account.
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 from datetime import UTC, datetime
 
@@ -39,6 +40,7 @@ from switch_core.db.session_scope import tenant_session
 from switch_core.db.stores.hosted_machine_store import (
     CloudMachineStore,
     box_deleted,
+    lock_claims,
 )
 from switch_core.visibility.box_removal import (
     claim_removal,
@@ -392,3 +394,45 @@ async def test_the_reset_shares_the_teardown_and_lifts_the_hold_after(
         await reset.reset(session, fresh, [ZERO], keep_login=True)
     assert called == [True]
     assert not await _deleting(session_factory, user.id)
+
+
+async def test_the_mark_waits_for_a_claim_under_way(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """The mark is set under the claims lock: a claim holding it finishes
+    first, so the teardown sees what it made, and no claim after misses the
+    mark."""
+    deletion, _, _ = _deletion(session_factory)
+    user = await _person(session_factory)
+    await _machine(session_factory, user, "box")
+    async with session_factory() as claiming:
+        await lock_claims(claiming)
+        marking = asyncio.create_task(
+            deletion.tear_down_machines(user, [ZERO], user.id, reset=False)
+        )
+        await asyncio.sleep(0.5)
+        assert not marking.done()
+        assert not await _deleting(session_factory, user.id)
+        await claiming.commit()
+    with pytest.raises(AccountDeletionWaiting):
+        await marking
+    assert await _deleting(session_factory, user.id)
+
+
+async def test_an_account_with_no_machine_is_held_but_not_audited(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """The hold is set even with no machine, so a claim racing the deletion
+    can't make one the teardown never saw; only a teardown is audited."""
+    deletion, _, _ = _deletion(session_factory)
+    user = await _person(session_factory)
+    await deletion.tear_down_machines(user, [ZERO], user.id, reset=False)
+    assert await _deleting(session_factory, user.id)
+    async with session_factory() as session:
+        audited = await session.scalar(
+            select(ServerAuditEvent.id).where(
+                ServerAuditEvent.action == ServerAuditAction.USER_MACHINES_TEARDOWN,
+                ServerAuditEvent.target_id == user.id,
+            )
+        )
+    assert audited is None
