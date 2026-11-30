@@ -72,6 +72,10 @@ version of their own to them without also giving them a release of their own.
   administrator.
 
 #### Fixed
+- **A management request refused as invalid (422) is logged,** with its route
+  and which field failed and how, never the value sent, at most once per route
+  and failure every ten minutes, with a count of the rest. A client repeating a
+  bad body could not be told from a real refusal before.
 - **`switch.hosted.provider_login_problems` counts only providers an agent on
   the machine runs.** Cloud machines have every provider installed, so a login
   nobody had given for a provider no agent used kept the "AI provider logins
@@ -5365,6 +5369,10 @@ version of their own to them without also giving them a release of their own.
   digest-pinned Postgres image.
 
 #### Fixed
+- **Agent migration asks a server whether it takes this Console's controller
+  far less often.** A yes is kept for six hours per server and controller
+  protocol instead of being asked again before every heal, about every five
+  minutes per machine; a no is still asked again each time.
 
 - **Connecting a messaging app through its own install is counted.**
   `bridge_connected` gains `method` (`credentials` or `app_install`): an

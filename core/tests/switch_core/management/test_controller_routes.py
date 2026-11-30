@@ -35,7 +35,12 @@ from switch_core.management.bindings import (
     reconcile_bindings,
 )
 from switch_core.management.controller_routes import ASSIGNMENT_FORMAT
-from switch_core.management.errors import ManagementError
+from switch_core.management.errors import (
+    INVALID_LOG_WINDOW_S,
+    ManagementError,
+    _InvalidRequestLog,
+    invalid_request_log,
+)
 from switch_core.management.schemas import (
     ControllerDescription,
     CreateManagedAgentRequest,
@@ -322,6 +327,51 @@ class TestEnrollmentByCode:
             )
         assert response.status_code == 422
         assert response.json()["error"]["code"] == "validation_error"
+
+    async def test_a_malformed_body_is_logged_by_shape_never_by_value(
+        self, harness: Harness, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """A refused enrolment says which field failed and how, so a client
+        retrying a bad body can be told from a real refusal; the code it sent
+        never reaches the log."""
+        body = _enroll_body("swce_secret_value_never_logged")
+        body["controller"]["platform"] = "plan9"
+        invalid_request_log.reset()
+        caplog.set_level("WARNING", logger="switch_core.management.errors")
+        async with harness.client() as client:
+            response = await client.post("/v1/management/controllers/enroll", json=body)
+        assert response.status_code == 422
+        (record,) = [
+            r for r in caplog.records if r.name == "switch_core.management.errors"
+        ]
+        message = record.getMessage()
+        assert message.startswith(
+            "Management request refused as invalid (422): "
+            "POST /v1/management/controllers/enroll: body.controller.platform: "
+        )
+        assert "swce_secret_value_never_logged" not in message
+        assert "plan9" not in message
+
+
+def test_a_repeated_invalid_request_is_logged_once_a_window(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A client repeating the same bad body gets one line per window, the next
+    carrying how many went unlogged; another shape is its own line."""
+    log = _InvalidRequestLog()
+    caplog.set_level("WARNING", logger="switch_core.management.errors")
+    route = "/v1/management/controllers/enroll"
+    for second in range(5):
+        log.note("POST", route, "body.proof: missing", float(second))
+    log.note("POST", route, "body.controller: missing", 5.0)
+    log.note("POST", route, "body.proof: missing", INVALID_LOG_WINDOW_S + 1)
+    lines = [r.getMessage() for r in caplog.records]
+    assert lines == [
+        f"Management request refused as invalid (422): POST {route}: body.proof: missing",
+        f"Management request refused as invalid (422): POST {route}: body.controller: missing",
+        f"Management request refused as invalid (422): POST {route}: body.proof: missing"
+        " (and 4 more since the last line)",
+    ]
 
 
 class TestTokenExchange:
