@@ -66,7 +66,8 @@ version of their own to them without also giving them a release of their own.
   that works. Core never holds the plain key: the sealed copy rides in the
   operation only until the box answers, or for at most 15 minutes, is never in
   the owner's view of the operation or a log, and a box checks at most 10
-  logins an hour (`rate_limited` after that).
+  logins an hour (`rate_limited` after that). The "Start over" confirmation on
+  a test server now says it can't be undone.
 
 #### Changed
 - **The hosted agents Datadog board is titled "Switch — Hosted agents"**, not

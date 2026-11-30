@@ -429,6 +429,7 @@ function MeetPage({
             switch-buddy, your agents and your Switch Cloud, and you are signed out. You keep your
             sign-in, so signing in again starts from the beginning. For testing only.
           </p>
+          <p className="text-sm font-medium text-destructive">This can’t be undone.</p>
           {resetting && (
             <p className="text-xs text-foreground-muted">
               Removing your Switch Cloud can take a few minutes.

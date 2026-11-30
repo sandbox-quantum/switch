@@ -681,6 +681,7 @@ describe("GetStartedPage", () => {
     localStorage.setItem("switch.get-started.sent:me:t1", "2026-01-01");
     renderPage();
     fireEvent.click(await screen.findByRole("button", { name: "Start over" }));
+    expect(screen.getByText("This can’t be undone.")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Yes, start over" }));
     await waitFor(() =>
       expect(onboarding.startOver).toHaveBeenCalledWith({
