@@ -22,8 +22,8 @@ vi.hoisted(() => {
  * the Users and Agents pickers. These pin down that translation in both
  * directions, and that no shortcut quietly loses what the rule said.
  */
-import { AddressingPolicyControl } from '@renderer/features/switch-servers/addressing-policy-control';
-import { AddressingPolicyEditor } from '@renderer/features/switch-servers/addressing-policy-editor';
+import { AddressingPolicyControl } from '@switch-console/chat-ui/components/addressing-policy-control';
+import { AddressingPolicyEditor } from '@switch-console/chat-ui/components/addressing-policy-editor';
 import type { AddressingPolicy, AddressingRule } from '@shared/core/switch-servers/switch-servers';
 
 let container: HTMLDivElement | null = null;

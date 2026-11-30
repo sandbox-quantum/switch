@@ -34,6 +34,9 @@ from switch_core.connections.adapters import (
     AccessToken,
     ConnectionNotRevocable,
     ConnectionSecret,
+    GrantResourceGroup,
+    GrantResourceItem,
+    GrantResources,
     Identity,
     IssuedToken,
     IssueRequest,
@@ -317,6 +320,78 @@ class GitHubAdapter:
         except GitHubError as error:
             raise _vendor_error(error) from None
         return ConnectionSecret({**secret.values, **refreshed})
+
+    async def list_grant_resources(
+        self, access_token: str, *, pasted: bool
+    ) -> GrantResources | None:
+        """Installations and repositories the owner can choose from, or None
+        for a pasted GitHub token (which grants whatever the token allows)."""
+        if pasted:
+            return None
+        try:
+            reach = await self._app().repositories(access_token)
+        except GitHubError as error:
+            raise _vendor_error(error) from None
+        groups = tuple(
+            GrantResourceGroup(
+                id=str(installation["id"]),
+                label=str(installation["account"]),
+                items=tuple(
+                    GrantResourceItem(
+                        id=str(repo["name"]),
+                        label=str(repo["name"]),
+                        writable=repository_writable(repo),
+                    )
+                    for repo in installation["repositories"]
+                ),
+            )
+            for installation in reach.installations
+        )
+        hint = (
+            'Pass resources={"repositories": ["owner/name", ...]} to '
+            "set_agent_service (repositories in one grant must belong to "
+            "one GitHub account)."
+        )
+        if reach.sso_hidden:
+            hint += (
+                " Some organizations hide repositories until you authorize "
+                "SSO for the GitHub App."
+            )
+        return GrantResources(
+            resource_kind="repositories",
+            resource_key="repositories",
+            groups=groups,
+            hint=hint,
+        )
+
+    async def resolve_grant_resources(
+        self, access_token: str, resources: dict[str, Any], *, pasted: bool
+    ) -> dict[str, Any]:
+        """Translate `{"repositories": ["owner/name", ...]}` into the
+        installation and repository IDs `check_grant` expects; pass already-
+        normalized dicts through unchanged."""
+        if pasted or "repositories" not in resources:
+            return resources
+        extra = set(resources) - {"repositories"}
+        if extra:
+            raise ServiceAdapterError(
+                'Pass only {"repositories": ["owner/name", ...]} when naming '
+                "GitHub repositories."
+            )
+        raw = resources["repositories"]
+        if (
+            not isinstance(raw, list)
+            or not raw
+            or len(raw) > MAX_REPOSITORIES
+            or not all(isinstance(name, str) and name.strip() for name in raw)
+        ):
+            raise ServiceAdapterError(
+                f"Choose 1 to {MAX_REPOSITORIES} GitHub repositories as "
+                '"owner/name" strings.'
+            )
+        return await self.resolve_repositories(
+            access_token, [name.strip() for name in raw]
+        )
 
     async def resolve_repositories(
         self, access_token: str, names: list[str]

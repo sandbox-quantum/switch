@@ -37,7 +37,7 @@ import { mayBeInAnotherWorkspace } from "../../data/workspaceLink";
 import RenameAgentDialog from "./RenameAgentDialog";
 import { extractDefaults, renderOptionFields } from "./optionFields";
 import { sessionPlace, sessionRunner } from "./sessionLabels";
-import AddressingPolicySection from "./AddressingPolicySection";
+import AgentAddressingSetting from "./AgentAddressingSetting";
 import MidTurnDeliverySection from "./MidTurnDeliverySection";
 import AgentManagementSection from "./AgentManagementSection";
 import ServiceAccessSection from "./ServiceAccessSection";
@@ -190,12 +190,7 @@ export default function AgentDetailPage() {
         <CapabilitiesSection agent={agent} />
         <Divider />
         <Typography variant="h6">Permissions</Typography>
-        <AddressingPolicySection
-          agent={agent}
-          canEdit={agent.can_manage}
-          canWiden={agent.can_widen_addressing}
-          onUpdated={refetch}
-        />
+        <AgentAddressingSetting agent={agent} canEdit={agent.can_manage} onUpdated={refetch} />
         <MidTurnDeliverySection
           agent={agent}
           canEdit={agent.can_manage}
