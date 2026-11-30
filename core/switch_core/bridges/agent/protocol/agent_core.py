@@ -68,6 +68,7 @@ from switch_core.bridges.agent.protocol.types import (
     ModelSpec,
     ParticipantDescriptor,
     RegistrationResult,
+    ReportRefused,
     RoomDescriptor,
     RoomDetailDescriptor,
     RoomWideMentionStatus,
@@ -3275,7 +3276,18 @@ class AgentCore:
         room_id: str,
         events: Sequence[ToolCallReport | LlmCallReport],
     ) -> None:
-        """Report tool call and LLM call events to a room."""
+        """Report tool call and LLM call events to a room, one row each.
+
+        Raises `ReportRefused` for more events than one report may carry or an
+        event larger than one may be, and `SendRateLimited` once the agent's
+        message allowance is spent: one report draws one, whatever it
+        carries. Either is raised before any row is written."""
+        most = self.config.agent_report_max_events
+        if len(events) > most:
+            raise ReportRefused(
+                f"This report carries {len(events):,} events, and Switch takes at "
+                f"most {most:,} in one report. Send them in several."
+            )
         room = await self.require_room_member(agent_id, room_id)
         client = self.client_lifecycle.get_by_agent_id(agent_id)
         if client is None:
@@ -3283,36 +3295,19 @@ class AgentCore:
         if client.transport is None:
             raise ValueError("Agent client not connected")
 
-        for event in events:
-            if isinstance(event, ToolCallReport):
-                tool_event = RoomToolCallReport(
-                    agent_id=agent_id,
-                    tool_id=event.tool_name,
-                    args=event.arguments,
-                    result=event.result,
-                    duration_ms=event.duration_ms,
-                    cost=event.cost,
+        rows = [_report_row(agent_id, event) for event in events]
+        largest = self.config.agent_report_max_event_bytes
+        for index, (_event_type, content) in enumerate(rows):
+            size = len(json.dumps(content, default=str).encode())
+            if size > largest:
+                raise ReportRefused(
+                    f"Event {index} of this report is {size:,} bytes, and Switch "
+                    f"stores at most {largest:,} for one event. Leave out or "
+                    "shorten its largest fields."
                 )
-                await client.send_event(
-                    room.transport_room_id,
-                    "com.switch.report.tool_call",
-                    tool_event.model_dump(exclude_none=True),
-                )
-            elif isinstance(event, LlmCallReport):
-                llm_event = RoomLlmCallReport(
-                    agent_id=agent_id,
-                    model_id=event.model,
-                    messages=event.messages,
-                    response=event.response,
-                    usage=event.usage,
-                    duration_ms=event.duration_ms,
-                    cost=event.cost,
-                )
-                await client.send_event(
-                    room.transport_room_id,
-                    "com.switch.report.llm_call",
-                    llm_event.model_dump(exclude_none=True),
-                )
+        client.admit_message(None)
+        for event_type, content in rows:
+            await client.send_event(room.transport_room_id, event_type, content)
 
     # ── Moderation ────────────────────────────────────────────────────────────
 
@@ -5493,6 +5488,30 @@ class AgentCore:
             )
             return
         await self._post_agent_notice(client, transport_room_id, body)
+
+
+def _report_row(
+    agent_id: str, event: ToolCallReport | LlmCallReport
+) -> tuple[str, dict[str, object]]:
+    """The event type and content of the row one reported event is stored as."""
+    if isinstance(event, ToolCallReport):
+        return "com.switch.report.tool_call", RoomToolCallReport(
+            agent_id=agent_id,
+            tool_id=event.tool_name,
+            args=event.arguments,
+            result=event.result,
+            duration_ms=event.duration_ms,
+            cost=event.cost,
+        ).model_dump(exclude_none=True)
+    return "com.switch.report.llm_call", RoomLlmCallReport(
+        agent_id=agent_id,
+        model_id=event.model,
+        messages=event.messages,
+        response=event.response,
+        usage=event.usage,
+        duration_ms=event.duration_ms,
+        cost=event.cost,
+    ).model_dump(exclude_none=True)
 
 
 def _check_schedule_text(text: str) -> None:
