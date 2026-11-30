@@ -284,7 +284,9 @@ async def test_a_workspace_the_owner_left_loses_its_row(harness: Harness) -> Non
                 TenantMember(tenant_id="tenant-b", user_id=owner.id, role="member")
             )
             await session.commit()
-    machine = await _claim(factory, owner)
+    # A box serves one workspace, so the second workspace's row comes from a
+    # v1 machine that served both, cleaned up and revived as a box.
+    machine = await _claim(factory, owner, backend="vm")
     with tenant_scope("tenant-b"):
         joined = await _claim(factory, owner)
     assert joined.id == machine.id
