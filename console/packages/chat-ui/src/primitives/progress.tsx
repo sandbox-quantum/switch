@@ -1,7 +1,5 @@
-'use client';
-
 import { Progress as ProgressPrimitive } from '@base-ui/react/progress';
-import { cn } from '@renderer/utils/utils';
+import { cn } from '../model/cn';
 
 function Progress({ className, children, value, ...props }: ProgressPrimitive.Root.Props) {
   return (

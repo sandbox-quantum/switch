@@ -1,4 +1,4 @@
-import { cn } from '@renderer/utils/utils';
+import { cn } from '../model/cn';
 
 /** One titled card of a device's page. */
 export function Card({

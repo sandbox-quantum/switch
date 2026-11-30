@@ -1,3 +1,11 @@
+import {
+  arrangeMachines,
+  lastContact,
+  machineCategory,
+  placedAgents,
+  platformLabel,
+  sessionsLabel,
+} from '@switch-console/chat-ui/model/device-state';
 import { describe, expect, it } from 'vitest';
 import type {
   MachineDetail,
@@ -7,18 +15,12 @@ import type {
 } from '@shared/core/managed-agents/managed-agents';
 import {
   addDeviceRefusal,
-  arrangeMachines,
   controllerRelease,
   emptyCategoryText,
-  lastContact,
-  machineCategory,
   machineConnection,
   machineNotices,
-  placedAgents,
   moveTarget,
   namesakeLabel,
-  platformLabel,
-  sessionsLabel,
 } from './machine-state';
 
 function machine(patch: Partial<MachineDetail> & { id: string }): MachineDetail {

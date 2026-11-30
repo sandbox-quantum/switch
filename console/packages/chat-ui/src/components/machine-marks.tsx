@@ -1,13 +1,13 @@
 import { Cloud, Laptop, Monitor, Server } from 'lucide-react';
-import { cn } from '@renderer/utils/utils';
-import type { MachineDetail } from '@shared/core/managed-agents/managed-agents';
+import type { DeviceDetail } from '../contracts/devices';
+import { cn } from '../model/cn';
 
 /** What kind of machine it is, as an icon: this computer, a cloud machine, a Console, or a server. */
 export function MachineIcon({
   machine,
   className,
 }: {
-  machine: Pick<MachineDetail, 'local' | 'cloud' | 'kind'>;
+  machine: Pick<DeviceDetail, 'local' | 'cloud' | 'kind'>;
   className?: string;
 }) {
   const Icon =
