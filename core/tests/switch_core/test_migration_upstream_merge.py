@@ -83,7 +83,10 @@ _FOURTEENTH_MERGE = "4899866041ab"
 _MAIN_FIFTEENTH = "df57881f482a"
 _FIFTEENTH_MERGE = "5c50c7ae76dd"
 # Revisions after the fifteenth merge, in order; the last is the head.
-_AFTER_FIFTEENTH = ("8e3f1a6c2d94",)  # users.organizations_created
+_AFTER_FIFTEENTH = (
+    "8e3f1a6c2d94",  # users.organizations_created
+    "b7e2c4d9a1f3",  # bridge_hourly_sends
+)
 _HEAD = _AFTER_FIFTEENTH[-1]
 _EIGHTH_MAIN_MERGE = "97c1c62e3ca3"
 _MAIN_ARCHIVE_HEAD = "e2c7a94f1b38"
