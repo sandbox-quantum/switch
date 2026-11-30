@@ -15,7 +15,10 @@ from typing import Any
 import pytest
 from slack_sdk.errors import SlackApiError
 
-from switch_core.bridges.collaboration.adapter import MessagePartlySent
+from switch_core.bridges.collaboration.adapter import (
+    MessagePartlySent,
+    PlatformThrottled,
+)
 from switch_core.bridges.collaboration.slack import adapter as slack_adapter
 from switch_core.bridges.collaboration.slack.adapter import (
     SlackAdapter,
@@ -141,11 +144,31 @@ async def test_a_rate_limit_that_does_not_lift_is_a_refusal(
 ) -> None:
     client = _StubWebClient([_rate_limited("2")] * 3)
 
-    with pytest.raises(SlackApiError):
+    with pytest.raises(SlackApiError) as raised:
         await _adapter(client).send_message("C1", "scout", "the answer")
 
     assert len(client.attempts) == 3
     assert slept == [2.0, 2.0]
+    # Nothing of it was posted, so the relay may post it again later, after
+    # the wait Slack last asked for.
+    assert isinstance(raised.value, PlatformThrottled)
+    assert raised.value.retry_after == 2.0
+    assert raised.value.response["error"] == "ratelimited"
+
+
+async def test_a_rate_limit_that_does_not_lift_part_way_is_a_partial_send(
+    slept: list[float],
+) -> None:
+    """Not one to post again later: the parts already in the channel would
+    be posted a second time."""
+    client = _StubWebClient([None, *[_rate_limited("2")] * 3])
+    text = _long_text(lines=1000, width=100)
+
+    with pytest.raises(MessagePartlySent) as raised:
+        await _adapter(client).send_message("C1", "scout", text)
+
+    assert not isinstance(raised.value, PlatformThrottled)
+    assert raised.value.first_ref == "C1:1.0"
 
 
 async def test_an_archived_channel_takes_nothing_and_is_not_retried(

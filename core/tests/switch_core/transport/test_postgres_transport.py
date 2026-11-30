@@ -53,11 +53,13 @@ from switch_core.observability.throttle import WarningThrottle
 from switch_core.provisioning.postgres import PostgresProvisioning
 from switch_core.tenant_context import current_tenant_id, tenant_scope
 from switch_core.transport import (
+    DeliveryDeferred,
     InboundCustomEvent,
     InboundMedia,
     InboundMembership,
     InboundMessage,
     MessageTransport,
+    RoomRef,
     TransportError,
     TransportHandlers,
 )
@@ -1663,7 +1665,7 @@ class TestOneClientCannotStallAnother:
         await transport._on_room_advanced(switch_room_id)
 
         assert received.events == []
-        assert transport._pending == {switch_room_id}
+        assert list(transport._pending) == [switch_room_id]
 
         await _settled(transport)
         assert [event.body for event in received.events] == ["hello"]
@@ -1699,6 +1701,163 @@ class TestOneClientCannotStallAnother:
         await _settled(transport)
 
         assert [event.body for event in received.events] == ["hello"]
+
+
+class TestOneRoomCannotStallAnother:
+    """A client may be handed several of its rooms at once, each in order.
+
+    A bridge posts every room of its workspace through one client, and a
+    channel the platform is slow with, or throttling, would otherwise hold up
+    every other channel behind it.
+    """
+
+    @pytest.fixture(autouse=True)
+    def _cleanup(self) -> Iterator[None]:
+        self._tasks: list[asyncio.Task] = []
+        yield
+        for task in self._tasks:
+            task.cancel()
+
+    async def _reading(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        *,
+        rooms: int,
+        rooms_at_once: int,
+        on_message: object,
+    ) -> tuple[PostgresTransport, list[str]]:
+        """A client in `rooms` rooms, receiving. Returns it and its rooms'
+        transport ids, in the order made."""
+        async with session_factory() as session:
+            made = [await _make_room(session) for _ in range(rooms)]
+            await session.commit()
+        _, _, client_id, user_id = made[0]
+        transport = _transport(session_factory, client_id=client_id, user_id=user_id)
+        transport.register_handlers(_Received().handlers(on_message=on_message))
+        for _, room, _, _ in made:
+            await transport.join_room(room)
+        self._tasks.append(
+            asyncio.create_task(
+                transport.receive_forever(
+                    FromHead(MessageStore()), rooms_at_once=rooms_at_once
+                )
+            )
+        )
+        async with asyncio.timeout(5):
+            while len(transport._cursors) < rooms:
+                await asyncio.sleep(0.01)
+        await _settled(transport)
+        return transport, [room for _, room, _, _ in made]
+
+    @staticmethod
+    async def _wake(transport: PostgresTransport, room: str) -> None:
+        for switch_room_id, transport_room_id in transport._watching.items():
+            if transport_room_id == room:
+                await transport._on_room_advanced(switch_room_id)
+
+    async def test_a_room_stuck_in_its_handler_does_not_hold_up_another(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        stuck = asyncio.Event()
+        handed: list[str] = []
+
+        async def on_message(room: RoomRef, event: InboundMessage) -> None:
+            if event.body == "held up":
+                await stuck.wait()
+            handed.append(event.body)
+
+        transport, (slow, other) = await self._reading(
+            session_factory, rooms=2, rooms_at_once=2, on_message=on_message
+        )
+        await transport.send_message(slow, "held up", sender_name="a", metered=False)
+        await transport.send_message(other, "on time", sender_name="a", metered=False)
+        await self._wake(transport, slow)
+        await self._wake(transport, other)
+
+        async with asyncio.timeout(5):
+            while "on time" not in handed:
+                await asyncio.sleep(0.01)
+        assert handed == ["on time"]
+
+        stuck.set()
+        await _settled(transport)
+        assert handed == ["on time", "held up"]
+
+    async def test_each_room_is_handed_its_rows_in_order_and_once(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        """Woken again and again while it is being read, a room is still read
+        by one pass at a time, and never more rooms at once than allowed."""
+        handed: dict[str, list[str]] = {}
+        in_room: dict[str, int] = {}
+        widest = {"rooms": 0, "in_one_room": 0}
+        # Nothing is handed over until two rooms are in hand at once, which a
+        # client taking its rooms one at a time never gets to.
+        two_at_once = asyncio.Event()
+
+        async def on_message(room: RoomRef, event: InboundMessage) -> None:
+            in_room[room.room_id] = in_room.get(room.room_id, 0) + 1
+            widest["in_one_room"] = max(widest["in_one_room"], in_room[room.room_id])
+            in_hand = sum(1 for n in in_room.values() if n)
+            widest["rooms"] = max(widest["rooms"], in_hand)
+            if in_hand >= 2:
+                two_at_once.set()
+            await asyncio.wait_for(two_at_once.wait(), 5)
+            await asyncio.sleep(0.002)
+            handed.setdefault(room.room_id, []).append(event.body)
+            in_room[room.room_id] -= 1
+
+        transport, rooms = await self._reading(
+            session_factory, rooms=3, rooms_at_once=2, on_message=on_message
+        )
+        said = {room: [f"{room} {n}" for n in range(12)] for room in rooms}
+        for n in range(12):
+            for room in rooms:
+                await transport.send_message(
+                    room, said[room][n], sender_name="a", metered=False
+                )
+        for _ in range(3):
+            for room in rooms:
+                await self._wake(transport, room)
+            await asyncio.sleep(0.005)
+        await _settled(transport)
+
+        assert handed == said
+        assert widest == {"rooms": 2, "in_one_room": 1}
+
+    async def test_a_deferred_row_is_handed_over_again_ahead_of_later_ones(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        tried: list[str] = []
+        handed: list[str] = []
+
+        async def on_message(room: RoomRef, event: InboundMessage) -> None:
+            tried.append(event.body)
+            if tried == ["one"]:
+                raise DeliveryDeferred(0.5)
+            handed.append(event.body)
+
+        transport, (room,) = await self._reading(
+            session_factory, rooms=1, rooms_at_once=2, on_message=on_message
+        )
+        await transport.send_message(room, "one", sender_name="a", metered=False)
+        await self._wake(transport, room)
+        await _settled(transport)
+        assert (tried, handed) == (["one"], [])
+
+        # Woken before the delay is up, the room is left alone: reading it
+        # now would only be refused again.
+        await transport.send_message(room, "two", sender_name="a", metered=False)
+        await self._wake(transport, room)
+        assert not transport._pending
+        await _settled(transport)
+        assert (tried, handed) == (["one"], [])
+
+        async with asyncio.timeout(5):
+            while len(handed) < 2:
+                await asyncio.sleep(0.01)
+        assert tried == ["one", "one", "two"]
+        assert handed == ["one", "two"]
 
 
 class TestJoiningARoomAlreadyRecorded:

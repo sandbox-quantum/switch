@@ -92,6 +92,7 @@ from switch_core.transport.port import Handler, TransportHandlers
 from switch_core.transport.room_cache import DELIVERY_PAGE
 from switch_core.transport.stored import to_inbound
 from switch_core.transport.types import (
+    DeliveryDeferred,
     DownloadResult,
     HistoryPage,
     InboundCustomEvent,
@@ -363,11 +364,20 @@ class PostgresTransport:
         # (`receive_forever`).
         self._row_types: frozenset[str] | None = None
         # Rooms this client has been told moved but has not read yet, and the
-        # signal its delivery loop waits on. A set because a room that moved
-        # twice while the loop was busy is still one read.
-        self._pending: set[str] = set()
+        # signal its delivery loop waits on. Each room once, because a room
+        # that moved twice while the loop was busy is still one read; in the
+        # order first told, so a room waiting for a place among
+        # `_rooms_at_once` is not passed over for rooms that keep moving.
+        self._pending: dict[str, None] = {}
         self._wake = asyncio.Event()
-        self._delivering = False
+        # Rooms being read and handed over right now, at most `_rooms_at_once`
+        # of them (`receive_forever`).
+        self._draining: set[str] = set()
+        self._rooms_at_once = 1
+        # Rooms whose next row a handler could not act on yet
+        # (`DeliveryDeferred`), each with the timer that reads it again. A
+        # wake-up for one of them waits for its timer.
+        self._deferred: dict[str, asyncio.TimerHandle] = {}
         # A room's transport id never changes, so this only grows and never
         # goes stale. Shared with every other transport of the tenant in the
         # process, so a room one client found costs the next client no read.
@@ -394,6 +404,7 @@ class PostgresTransport:
         progress: DeliveryProgress,
         *,
         row_types: frozenset[str] | None = None,
+        rooms_at_once: int = 1,
     ) -> None:
         """Deliver the rows written to this client's rooms, until closed.
 
@@ -405,11 +416,17 @@ class PostgresTransport:
         With `row_types`, only rows of those types: the client is woken only
         when one is written and reads past the rest, so a reader that acts on
         one kind of row costs nothing for every other row of every room.
+
+        Up to `rooms_at_once` rooms are read and handed over at the same time,
+        each still one row at a time and in order (`_deliver_forever`).
         """
+        if rooms_at_once < 1:
+            raise ValueError(f"rooms_at_once must be at least 1, not {rooms_at_once}")
         self._closed = asyncio.Event()
         self._stopping = False
         self._progress = progress
         self._row_types = row_types
+        self._rooms_at_once = rooms_at_once
         # Before the rooms are read, not after they are subscribed: reading
         # them and watching each is several round trips, and a removal rung
         # during those has no membership row for the caller to fall back to.
@@ -531,8 +548,14 @@ class PostgresTransport:
             return False
         return True
 
+    @property
+    def _delivering(self) -> bool:
+        """Whether any room is being read and handed over right now."""
+        return bool(self._draining)
+
     async def _deliver_forever(self) -> None:
-        """This client's own delivery loop: its rooms, one at a time.
+        """This client's own delivery loop: its rooms, each one row at a time,
+        up to `rooms_at_once` rooms at the same time.
 
         The listener fans out to every subscriber from a single task, so
         anything a waker awaits is awaited by every other client's delivery
@@ -540,11 +563,18 @@ class PostgresTransport:
         call to Slack that can sit in a rate limit for seconds. Doing the work
         here instead means a stalled bridge stalls itself.
 
-        Serial within the client, deliberately. Two concurrent runs for one
-        room would both read the same cursor and deliver the same rows twice,
-        and a redelivered message is indistinguishable to a reader from a new
-        one. Overlapping wake-ups collapse into one more pass instead, which
-        also bounds this client to one outstanding read.
+        Serial within a room, deliberately. Two concurrent runs for one room
+        would both read the same cursor and deliver the same rows twice, and a
+        redelivered message is indistinguishable to a reader from a new one. A
+        room woken while it is being read is read again once that pass ends,
+        so overlapping wake-ups collapse into one more pass, and the client
+        has at most one outstanding read per room.
+
+        Across rooms a client may go wider (`rooms_at_once`): a bridge posts
+        every room of its workspace, and a channel the platform is slow with
+        or throttling would otherwise hold up every other channel. The bound
+        keeps one client from taking more than its share of the process's
+        database connections.
 
         `no_tenant` because this is a task and a task keeps its creator's
         context. `receive_forever` is itself reached from a task that unbound
@@ -555,42 +585,51 @@ class PostgresTransport:
             await self._deliver_forever_unbound()
 
     async def _deliver_forever_unbound(self) -> None:
-        while not self._stopping:
-            await self._wake.wait()
-            self._wake.clear()
-            if self._stopping:
-                return
-            rooms = list(self._pending)
-            self._pending.clear()
-            self._delivering = True
-            try:
-                for room_id in rooms:
-                    if self._stopping:
-                        return
-                    # Bound around the drain rather than named in the message
-                    # below, so every line this room's delivery produces —
-                    # including the handlers' own — can be filtered to it.
-                    with log_context(room_id=room_id):
-                        try:
-                            await self._drain_room(room_id)
-                        except asyncio.CancelledError:
-                            raise
-                        except Exception:
-                            # One room's failure is not the other rooms'
-                            # problem, and this loop is the only delivery this
-                            # client has. Counted as well as logged: swallowing
-                            # it is what makes a stalled room invisible.
-                            metrics().increment(
-                                DELIVERY_FAILURES, {"actor": self._actor_role}
-                            )
-                            logger.error(
-                                "Delivery failed for client %s in room %s",
-                                self.user_id,
-                                room_id,
-                                exc_info=True,
-                            )
-            finally:
-                self._delivering = False
+        # Leaving the group waits for the rooms in hand, which stop after the
+        # row in hand once `_stopping` is set; cancelling it cancels them.
+        async with asyncio.TaskGroup() as rooms:
+            while not self._stopping:
+                await self._wake.wait()
+                self._wake.clear()
+                if self._stopping:
+                    break
+                for room_id in list(self._pending):
+                    if len(self._draining) >= self._rooms_at_once:
+                        break
+                    if room_id in self._draining:
+                        continue
+                    del self._pending[room_id]
+                    self._draining.add(room_id)
+                    rooms.create_task(self._drain_one(room_id))
+
+    async def _drain_one(self, room_id: str) -> None:
+        """One pass over one room, as a task of the delivery loop. Frees the
+        room's place and wakes the loop when done, whether the room has more
+        waiting or another room was waiting for the place."""
+        try:
+            # Bound around the drain rather than named in the message below,
+            # so every line this room's delivery produces — including the
+            # handlers' own — can be filtered to it.
+            with log_context(room_id=room_id):
+                try:
+                    await self._drain_room(room_id)
+                except asyncio.CancelledError:
+                    raise
+                except Exception:
+                    # One room's failure is not the other rooms' problem, and
+                    # this loop is the only delivery this client has. Counted
+                    # as well as logged: swallowing it is what makes a stalled
+                    # room invisible.
+                    metrics().increment(DELIVERY_FAILURES, {"actor": self._actor_role})
+                    logger.error(
+                        "Delivery failed for client %s in room %s",
+                        self.user_id,
+                        room_id,
+                        exc_info=True,
+                    )
+        finally:
+            self._draining.discard(room_id)
+            self._wake.set()
 
     async def _on_invited(self, transport_room_id: str) -> None:
         """Someone added this client to a room while it was running.
@@ -914,8 +953,11 @@ class PostgresTransport:
         self._recorded.pop(room_id, None)
         # A wake-up already queued for this room would otherwise be drained
         # after the subscription was dropped.
-        self._pending.discard(room_id)
+        self._pending.pop(room_id, None)
         self._woken.pop(room_id, None)
+        deferred = self._deferred.pop(room_id, None)
+        if deferred is not None:
+            deferred.cancel()
         # The last member out takes the room's cached rows with it.
         self._room_cache.detach(self.tenant_id, room_id, self)
 
@@ -952,9 +994,14 @@ class PostgresTransport:
 
         The tick is taken here, after the commit that caused the wake, so a
         shared read that started later is known to have seen it.
+
+        A room whose next row is deferred is not queued: its timer queues it
+        (`_defer`), and reading it sooner would only be refused again.
         """
+        if room_id in self._deferred:
+            return
         self._woken[room_id] = self._room_cache.tick()
-        self._pending.add(room_id)
+        self._pending.setdefault(room_id)
         self._wake.set()
 
     def held_back_released(self, transport_room_id: str) -> None:
@@ -995,6 +1042,11 @@ class PostgresTransport:
         raises does not cost the rows already delivered — the failure belongs
         to one event, and redelivering its neighbours would be worse than
         dropping it.
+
+        A handler that raises `DeliveryDeferred` has not acted on its row and
+        says so: the cursor goes back to before the row and the room is read
+        again from there once the delay it names has passed (`_defer`). The
+        room's later rows wait behind it, in order.
 
         Every delivery is a suspension point, so the subscription is re-read
         per row. A removal landing mid-page has to stop the rows it has not
@@ -1040,17 +1092,65 @@ class PostgresTransport:
                     # shared read: these rows are from the old
                     # subscription's position, not the new one's.
                     continue
+                handled = cursor
                 for row, attachments in rows:
                     if room_id not in self._watching or self._stopping:
                         break
                     self._cursors[room_id] = row.seq
-                    await self._deliver(transport_room_id, row, attachments)
+                    try:
+                        await self._deliver(transport_room_id, row, attachments)
+                    except DeliveryDeferred as deferred:
+                        # Unless the room was dropped, or dropped and put back
+                        # on a cursor of its own, while the handler ran.
+                        if self._cursors.get(room_id) == row.seq:
+                            self._cursors[room_id] = handled
+                            self._defer(room_id, transport_room_id, row.seq, deferred)
+                        self._record_progress(room_id)
+                        return
+                    handled = row.seq
                 # After the page's rows are handled, never before: a reader
                 # resuming from it would otherwise skip a row whose effects
                 # were cut short.
                 self._record_progress(room_id)
                 if done or not rows or self._stopping:
                     return
+
+    def _defer(
+        self,
+        room_id: str,
+        transport_room_id: str,
+        seq: int,
+        deferred: DeliveryDeferred,
+    ) -> None:
+        """Leave a room alone until its next row can be handed over again.
+
+        Said as a warning each time: a room held back is a room whose messages
+        are late, and one held back again and again is a platform that has
+        stopped taking them.
+        """
+        logger.warning(
+            "Client %s could not act on row %d of room %s yet (%s); handing it "
+            "over again in %.0fs, with the room's later rows behind it",
+            self.user_id,
+            seq,
+            transport_room_id,
+            deferred.__cause__ or deferred,
+            deferred.retry_after,
+        )
+        self._pending.pop(room_id, None)
+        self._deferred[room_id] = asyncio.get_running_loop().call_later(
+            max(0.0, deferred.retry_after),
+            self._retry_deferred,
+            room_id,
+            transport_room_id,
+        )
+
+    def _retry_deferred(self, room_id: str, transport_room_id: str) -> None:
+        """A deferred room's delay has passed: queue it, if still read."""
+        self._deferred.pop(room_id, None)
+        if self._stopping or self._watching.get(room_id) != transport_room_id:
+            return
+        self._mark_pending(room_id)
 
     async def _read_page(
         self, room_id: str, tenant_id: str, cursor: int

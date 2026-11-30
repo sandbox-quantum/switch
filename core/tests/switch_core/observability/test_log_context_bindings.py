@@ -56,18 +56,19 @@ def captured():
 
 
 class TestTheDeliveryLoopBindsItsRoom:
-    """The loop drains one room at a time and its failure path names the room
-    in the message. Everything *underneath* the drain — the handlers, the
-    stores, whatever they log — had no room on it at all, which is most of what
-    a stalled room produces."""
+    """The loop drains each room in a task of its own, and its failure path
+    names the room in the message. Everything *underneath* the drain — the
+    handlers, the stores, whatever they log — had no room on it at all, which
+    is most of what a stalled room produces."""
 
     async def test_a_failing_drain_carries_the_room(self, captured: _Capture) -> None:
         transport = object.__new__(PostgresTransport)
         transport.user_id = "@someone:test"  # type: ignore[attr-defined]
         transport._actor_role = "agent"  # type: ignore[attr-defined]
         transport._wake = asyncio.Event()  # type: ignore[attr-defined]
-        transport._pending = {"room-7"}  # type: ignore[attr-defined]
-        transport._delivering = False  # type: ignore[attr-defined]
+        transport._pending = {"room-7": None}  # type: ignore[attr-defined]
+        transport._draining = set()  # type: ignore[attr-defined]
+        transport._rooms_at_once = 1  # type: ignore[attr-defined]
         transport._stopping = False  # type: ignore[attr-defined]
 
         async def _boom(room_id: str) -> None:
@@ -96,8 +97,9 @@ class TestTheDeliveryLoopBindsItsRoom:
         transport.user_id = "@someone:test"  # type: ignore[attr-defined]
         transport._actor_role = "agent"  # type: ignore[attr-defined]
         transport._wake = asyncio.Event()  # type: ignore[attr-defined]
-        transport._pending = {"room-7"}  # type: ignore[attr-defined]
-        transport._delivering = False  # type: ignore[attr-defined]
+        transport._pending = {"room-7": None}  # type: ignore[attr-defined]
+        transport._draining = set()  # type: ignore[attr-defined]
+        transport._rooms_at_once = 1  # type: ignore[attr-defined]
         transport._stopping = False  # type: ignore[attr-defined]
 
         async def _ok(room_id: str) -> None:
