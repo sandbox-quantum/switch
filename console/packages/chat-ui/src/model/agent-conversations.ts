@@ -15,6 +15,13 @@ export function isConsoleDirectChatSummary(
   return chat.channelType === 'direct' && chat.bridgeType === null && chat.agents.length === 1;
 }
 
+/** A group chat: one made in Switch, on no messaging app, that is not a 1-1 chat with an agent. It opens as a room. */
+export function isConsoleGroupChatSummary(
+  chat: Pick<ChatSummary, 'channelType' | 'bridgeType' | 'agents'>
+): boolean {
+  return chat.bridgeType === null && !isConsoleDirectChatSummary(chat);
+}
+
 /**
  * An agent's conversations, in two lists that never share a room: its 1-1
  * chats made in Console (see `isConsoleDirectChat`), newest first, and every other room it is in,

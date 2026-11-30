@@ -1731,7 +1731,6 @@ export async function fetchMe(): Promise<Me> {
 export interface TeamSurveyAnswers {
   company_size: string;
   role: string;
-  agent_count: string;
   use_cases: string[];
 }
 
@@ -2758,27 +2757,6 @@ export async function acceptMyInvitation(
     tenant_id: invitation.tenant_id,
     invitation_id: invitation.id,
   });
-}
-
-/** A workspace open to the domain of the signed-in person's email, that they
- * are not in yet. */
-export interface JoinableTenant {
-  tenant_id: string;
-  tenant_slug: string;
-  tenant_name: string;
-  domain: string;
-}
-
-export async function fetchJoinableTenants(): Promise<JoinableTenant[]> {
-  return fetchJson<JoinableTenant[]>("/joinable-tenants");
-}
-
-/** Joins it as a member and switches the session into it. */
-export async function joinTenantByDomain(tenantId: string): Promise<TenantMembership> {
-  return jsonRequest<TenantMembership>(
-    `/joinable-tenants/${encodeURIComponent(tenantId)}/join`,
-    "POST",
-  );
 }
 
 /** What an invitation is to, and nothing else. */
