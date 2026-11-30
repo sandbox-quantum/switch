@@ -2743,27 +2743,6 @@ export async function acceptMyInvitation(
   });
 }
 
-/** A workspace open to the domain of the signed-in person's email, that they
- * are not in yet. */
-export interface JoinableTenant {
-  tenant_id: string;
-  tenant_slug: string;
-  tenant_name: string;
-  domain: string;
-}
-
-export async function fetchJoinableTenants(): Promise<JoinableTenant[]> {
-  return fetchJson<JoinableTenant[]>("/joinable-tenants");
-}
-
-/** Joins it as a member and switches the session into it. */
-export async function joinTenantByDomain(tenantId: string): Promise<TenantMembership> {
-  return jsonRequest<TenantMembership>(
-    `/joinable-tenants/${encodeURIComponent(tenantId)}/join`,
-    "POST",
-  );
-}
-
 /** What an invitation is to, and nothing else. */
 export interface InvitationPreview {
   workspace_name: string;
