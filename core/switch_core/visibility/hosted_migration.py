@@ -1283,6 +1283,21 @@ async def moving_refusals(session: AsyncSession, owner_ids: set[str]) -> list[st
     ]
 
 
+def leftovers_of(record: HostedMigration) -> dict[str, str | None]:
+    """What a finished move left outside Core, by kind: the v1 machine, its
+    disk, the snapshot and the copy's volume. Every finished step counts,
+    `cleaned` too: the clean-up records only that the rollback window
+    passed. The hand-over and a deletion's confirm dialog both read this."""
+    if record.step not in MOVE_FINISHED_STEPS:
+        return {}
+    return {
+        "instance_id": record.v1_instance_id,
+        "data_volume_id": record.v1_data_volume_id,
+        "snapshot_id": record.snapshot_id,
+        "copy_source_volume_id": record.copy_source_volume_id,
+    }
+
+
 async def hand_over_leftovers(
     session: AsyncSession, owner_id: str, actor_id: str | None
 ) -> bool:
@@ -1308,12 +1323,7 @@ async def hand_over_leftovers(
             raise MigrationRefused(
                 "moving", "A move under way can't be handed over; refuse it first."
             )
-        leftovers = {
-            "instance_id": record.v1_instance_id,
-            "data_volume_id": record.v1_data_volume_id,
-            "snapshot_id": record.snapshot_id,
-            "copy_source_volume_id": record.copy_source_volume_id,
-        }
+        leftovers = leftovers_of(record)
         if any(leftovers.values()):
             await record_server_audit_event(
                 session,

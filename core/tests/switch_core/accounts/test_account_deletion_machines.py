@@ -508,3 +508,44 @@ async def test_a_reset_refused_after_the_teardown_lifts_the_hold(
                 keep_login=True,
             )
     assert not await _deleting(session_factory, user_id)
+
+
+@pytest.mark.parametrize(
+    ("step", "snapshot", "told"),
+    [
+        ("done", "snap-0123456789abcdef0", True),
+        ("rolled_back", "snap-0123456789abcdef0", True),
+        ("cleaned", "snap-0123456789abcdef0", True),
+        ("cleaned", None, False),
+        ("frozen", "snap-0123456789abcdef0", False),
+    ],
+)
+async def test_the_notice_tells_of_a_copy_exactly_when_one_is_handed_over(
+    session_factory: async_sessionmaker[AsyncSession],
+    step: str,
+    snapshot: str | None,
+    told: bool,
+) -> None:
+    """The dialog's "copy from before your move" follows the hand-over's own
+    rule (`leftovers_of`): any finished move with something left outside
+    Switch, a `cleaned` one included."""
+    deletion, _, _ = _deletion(session_factory)
+    user = await _person(session_factory)
+    machine_id = await _machine(session_factory, user, "box")
+    assert (await deletion.machine_notice(user.id)).pre_move_copy is False
+    now = datetime.now(UTC)
+    async with session_factory() as session:
+        session.add(
+            HostedMigration(
+                owner_id=user.id,
+                machine_id=machine_id,
+                step=step,
+                snapshot_id=snapshot,
+                started_at=now,
+                updated_at=now,
+            )
+        )
+        await session.commit()
+    notice = await deletion.machine_notice(user.id)
+    assert notice.kind == "box"
+    assert notice.pre_move_copy is told
