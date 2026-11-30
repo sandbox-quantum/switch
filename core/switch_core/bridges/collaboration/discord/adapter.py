@@ -4728,10 +4728,19 @@ class DiscordAdapter(PlatformAdapter):
         must be acknowledged within ~3 seconds; and a command's result never
         comes back down this call — the admin client answers with a room message
         that reaches the channel later, outbound. So there is nothing to defer
-        *for*: the ack goes out first, before any Switch work, and the message it
-        posts doubles as the thread root the result is filed under. That mirrors
-        the Slack slash path, which posts the same visible notice because a
-        slash invocation is otherwise invisible to the channel.
+        *for*: the ack goes out first, before any Switch work.
+
+        The ack is public, as the Slack slash path's notice is, because a slash
+        invocation is otherwise invisible to the channel: it is the command's
+        own post, the one a typed `!reset @agent` would have been, and the
+        result is posted after it the way a typed command's is, in the channel
+        or in the thread the command was run in (`answer_thread`), never in a
+        thread opened for it. The ack says the command is running until it is
+        in the room, and is then left as the invocation alone: nothing reads as
+        unfinished once the result is there, and nothing claims an outcome the
+        result may contradict, since a command refused for its room is handed
+        over as well. The result cannot become the ack instead: each is a room
+        event with a post of its own.
         """
         # An option is a text field, and Discord offers its `@` autocomplete
         # inside one — so picking the agent from the menu submits the raw
@@ -4759,9 +4768,7 @@ class DiscordAdapter(PlatformAdapter):
             return
 
         try:
-            await interaction.response.send_message(
-                f"⚙️ Running `{shown}` — result will appear in this thread."
-            )
+            await interaction.response.send_message(f"⚙️ Running `{shown}`…")
         except discord.HTTPException:
             logger.exception("Failed to acknowledge Discord slash command %s", shown)
             return
@@ -4770,9 +4777,19 @@ class DiscordAdapter(PlatformAdapter):
             await self._dispatch_slash_command(
                 interaction, command.name, args, reply_ref=None
             )
-        except Exception as e:
+        except Exception:
             logger.exception("Failed to dispatch Discord slash command %s", shown)
-            await self._report_slash_failure(interaction, shown, e)
+            await self._report_slash_failure(interaction, shown)
+            return
+        try:
+            await interaction.edit_original_response(content=f"⚙️ `{shown}`")
+        except discord.HTTPException as error:
+            logger.warning(
+                "Discord would not finish the acknowledgement of the slash command "
+                "%s (%s), so it still says the command is running",
+                shown,
+                error,
+            )
 
     async def _run_account_command(
         self,
@@ -4804,11 +4821,11 @@ class DiscordAdapter(PlatformAdapter):
             await self._dispatch_slash_command(
                 interaction, command_name, args, reply_ref=reply_ref
             )
-        except Exception as e:
+        except Exception:
             logger.exception(
                 "Failed to dispatch Discord slash command /%s", command_name
             )
-            await self._report_slash_failure(interaction, shown, e)
+            await self._report_slash_failure(interaction, shown)
         finally:
             self._held_commands.pop(reply_ref, None)
 
@@ -4823,8 +4840,8 @@ class DiscordAdapter(PlatformAdapter):
         """Hand a slash command to the bridge as the command a typed one is.
 
         `reply_ref` is set for a command acknowledged privately, which has no
-        message of its own for its result to thread under; every other is
-        threaded under the "Running" notice it was acknowledged with.
+        message of its own; every other has its public acknowledgement as its
+        post, which is what its result answers.
         """
         if self._on_command is None:
             raise RuntimeError("Discord adapter is not started")
@@ -4891,17 +4908,22 @@ class DiscordAdapter(PlatformAdapter):
             logger.exception("Failed to report bad arguments for %s", shown)
 
     async def _report_slash_failure(
-        self, interaction: discord.Interaction, shown: str, error: Exception
+        self, interaction: discord.Interaction, shown: str
     ) -> None:
-        """Rewrite the posted "Running…" notice into a visible failure.
+        """Rewrite the acknowledgement into a visible failure.
 
         A slash command that appears to do nothing is worse than one that
         errors; the ack has already gone out by this point, so there is always a
-        message sitting in the channel to turn into the error.
+        message to turn into the failure. It says what happened in words for
+        the person who ran it. The exception is the caller's to log: it is
+        written for whoever reads the server's logs, and may name things the
+        channel has no business seeing.
         """
         try:
             await interaction.edit_original_response(
-                content=f"⚠️ Failed to run `{shown}`: {error}"
+                content="⚠️ Something went wrong on Switch's side while running "
+                f"`{shown}`, so it may not have gone through. Try again in a "
+                "moment, and if it keeps happening, tell whoever runs Switch here."
             )
         except discord.HTTPException:
             logger.exception("Failed to report failure of %s back to Discord", shown)

@@ -390,12 +390,45 @@ def test_slash_command_maps_to_in_room_command() -> None:
     assert cmd.channel_type == "channel_public"
     assert cmd.sender_name == "doe.jane"
     assert cmd.root_id is None
-    # A visible "Running …" message is posted and its ref routes the result
-    # into that message's thread.
+    # A visible acknowledgement is posted, and it is the command's own post:
+    # what a typed `!reset @worker` would have been.
     assert len(interaction.responses) == 1
     assert interaction.responses[0]["ephemeral"] is False
     assert "/reset @worker" in interaction.responses[0]["content"]
     assert cmd.message_ref == f"{CHANNEL_ID}:999"
+
+
+def test_the_acknowledgement_promises_no_thread_and_finishes_once_handed_on() -> None:
+    adapter = _adapter()
+    _capture_commands(adapter)
+    interaction = _FakeInteraction(_FakeChannel())
+
+    _invoke(adapter, interaction, "reset", target="worker")
+
+    # The result lands in the channel beside it, so the ack names no thread,
+    # and once the command is in the room it is left as the invocation alone:
+    # the result says how it went.
+    assert interaction.responses[0]["content"] == "⚙️ Running `/reset worker`…"
+    assert "thread" not in interaction.responses[0]["content"]
+    assert interaction.edits == ["⚙️ `/reset worker`"]
+
+
+def test_an_acknowledgement_discord_will_not_finish_is_logged(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    adapter = _adapter()
+    _capture_commands(adapter)
+    interaction = _FakeInteraction(_FakeChannel())
+
+    async def refused(*, content: str) -> None:
+        raise discord.HTTPException(_HttpResponse(), "token expired")  # type: ignore[arg-type]
+
+    interaction.edit_original_response = refused  # type: ignore[method-assign]
+
+    with caplog.at_level(logging.WARNING):
+        _invoke(adapter, interaction, "list-agents")
+
+    assert "still says the command is running" in caplog.text
 
 
 def test_slash_command_acknowledges_before_dispatching() -> None:
@@ -486,20 +519,27 @@ def test_bad_arguments_rejected_ephemerally_without_dispatch() -> None:
     assert interaction.edits == []
 
 
-def test_dispatch_failure_rewrites_running_message_visibly() -> None:
+def test_dispatch_failure_rewrites_running_message_visibly(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
     adapter = _adapter()
     interaction = _FakeInteraction(_FakeChannel())
 
     async def on_command(cmd: InboundCommand) -> None:
-        raise RuntimeError("matrix room is gone")
+        raise RuntimeError("room row is gone")
 
     adapter._on_command = on_command
-    _invoke(adapter, interaction, "reset", target="worker")
+    with caplog.at_level(logging.ERROR):
+        _invoke(adapter, interaction, "reset", target="worker")
 
     # A slash command that appears to do nothing is worse than one that errors.
-    assert len(interaction.edits) == 1
-    assert "Failed to run" in interaction.edits[0]
-    assert "matrix room is gone" in interaction.edits[0]
+    # The channel is told in plain words; the exception goes to the log.
+    assert interaction.edits == [
+        "⚠️ Something went wrong on Switch's side while running `/reset worker`, "
+        "so it may not have gone through. Try again in a moment, and if it keeps "
+        "happening, tell whoever runs Switch here."
+    ]
+    assert "room row is gone" in caplog.text
 
 
 def test_dispatch_failure_when_adapter_not_started_is_reported() -> None:
@@ -509,7 +549,8 @@ def test_dispatch_failure_when_adapter_not_started_is_reported() -> None:
     _invoke(adapter, interaction, "list-agents")
 
     assert len(interaction.edits) == 1
-    assert "Failed to run" in interaction.edits[0]
+    assert "Something went wrong" in interaction.edits[0]
+    assert "not started" not in interaction.edits[0]
 
 
 # ── Account commands ─────────────────────────────────────────────────────────
@@ -615,7 +656,8 @@ def test_a_dispatch_that_raises_lets_go_and_says_so_privately() -> None:
     # The edit lands on the private ack; nothing was posted in the open.
     assert interaction.responses == []
     assert len(interaction.edits) == 1
-    assert "database is down" in interaction.edits[0]
+    assert "Something went wrong" in interaction.edits[0]
+    assert "database is down" not in interaction.edits[0]
 
 
 def test_a_follow_up_discord_refuses_is_answered_in_the_channel(
