@@ -3252,39 +3252,31 @@ class OrganizationTrustSettings(OrganizationScoped, Base):
     )
 
 
-# The backends a workspace may choose for decision routing
-# (`decision/settings.py`): none (auto-route off in the workspace), its own
-# endpoint, or Haiku run by the server's decision service.
-DECISION_BACKENDS = (
-    "none",
-    "endpoint",
-    "haiku_anthropic",
-    "haiku_bedrock",
-    "self_hosted",
-    "gemini",
-)
+# What a workspace may save for decision routing (`decision/settings.py`):
+# the server's decision service, or (on a self-hosted server) its own
+# endpoint. The model is the operator's choice, never the workspace's.
+DECISION_BACKENDS = ("server_default", "endpoint")
 
 
 class DecisionSettings(TenantScoped, Base):
-    """A workspace's choice of decision backend for auto-route
-    (`decision/settings.py`): at most one row per workspace.
+    """A workspace's decision routing settings (`decision/settings.py`): at
+    most one row per workspace.
 
-    No row means the workspace uses the server default, the decision service
-    in the server's configuration (`DECISION_ENDPOINT_URL`). A row with
-    backend `none` turns auto-route off in the workspace even when the server
-    has a default. `api_key_encrypted` is under `config.keyring`: the bearer
-    token for an `endpoint`, the Anthropic key for `haiku_anthropic`, never
-    set for the other choices the server's decision service runs
-    (`haiku_bedrock`, `self_hosted`, `gemini`). `threshold` is sent to the service as the
-    confidence it needs to name an agent; None leaves it to the service.
+    No row, or a row with backend `server_default`, means the workspace uses
+    the server's decision service (`DECISION_ENDPOINT_URL`); `endpoint` is
+    the workspace's own decision service, allowed only on a self-hosted
+    server. `api_key_encrypted` is under `config.keyring`: the bearer token
+    for an `endpoint`, never set otherwise. `threshold` is sent to the service
+    as the confidence it needs to name an agent; None leaves it to the
+    service. `backend` defaults to `server_default`, so a row written only for
+    another of the workspace's settings uses the server's service.
     """
 
     __tablename__ = "decision_settings"
     __table_args__ = (
         PrimaryKeyConstraint("tenant_id", name="pk_decision_settings"),
         CheckConstraint(
-            "backend IN ('none', 'endpoint', 'haiku_anthropic', 'haiku_bedrock', "
-            "'self_hosted', 'gemini')",
+            "backend IN ('server_default', 'endpoint')",
             name="ck_decision_settings_backend",
         ),
         CheckConstraint(
@@ -3293,7 +3285,9 @@ class DecisionSettings(TenantScoped, Base):
         ),
     )
 
-    backend: Mapped[str] = mapped_column(Text, nullable=False)
+    backend: Mapped[str] = mapped_column(
+        Text, nullable=False, server_default=text("'server_default'")
+    )
     endpoint: Mapped[str | None] = mapped_column(Text, nullable=True)
     api_key_encrypted: Mapped[str | None] = mapped_column(Text, nullable=True)
     threshold: Mapped[float | None] = mapped_column(Float, nullable=True)
@@ -3693,8 +3687,8 @@ class PendingAttachmentGroup(TenantScoped, Base):
 
 
 class PendingDecision(TenantScoped, Base):
-    """A person's message waiting for the decision service to say who answers
-    it (`delivery/decision.py`).
+    """A person's message, or post of files, waiting for the decision service
+    to say who answers it (`delivery/decision.py`).
 
     Written by the router in the transaction that writes the message, when no
     rule delivered it to anyone in a room with auto-route on, and deleted in
@@ -3723,9 +3717,15 @@ class PendingDecision(TenantScoped, Base):
     )
 
     room_id: Mapped[str] = mapped_column(Text, nullable=False)
-    # The message's place in its room, and its key (`transport_event_id`).
+    # The message's place in its room, and its key (`transport_event_id`). For
+    # a post of files, the place of the file that completed it and the key its
+    # own events go under: its group's id, or its one file's id.
     room_seq: Mapped[int] = mapped_column(BigInteger, nullable=False)
     message_key: Mapped[str] = mapped_column(Text, nullable=False)
+    # For a post of several files: its group, and the room row its files are
+    # counted from (`PendingAttachmentGroup.from_seq`). None otherwise.
+    group_id: Mapped[str | None] = mapped_column(Text, nullable=True)
+    from_seq: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )

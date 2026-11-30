@@ -253,15 +253,16 @@ class SwitchConfig(BaseSettings):
 
     # Decision routing (feature flag `decision_routing`): the decision service
     # Switch asks who should answer a message no rule delivered to anyone
-    # (`POST {DECISION_ENDPOINT_URL}`). These are the server default, used by
-    # every workspace that has not chosen a backend of its own in Switch
-    # Console (`decision_settings`); with no endpoint and no choice, auto-route
-    # is unavailable in that workspace and no message is sent anywhere. The
-    # key, when set, is sent as a bearer token. The timeout applies to every
-    # workspace's backend. Its default, 7 s, is the server's decision service's
-    # own deadline (`DECISION_DEADLINE_S`, 6 s) plus about a second for the
-    # queue and the network, so Switch never gives up on an answer the service
-    # is still allowed to give.
+    # (`POST {DECISION_ENDPOINT_URL}`). Every workspace uses it, and the model
+    # behind it is that service's configuration, unless (self-hosted servers
+    # only, not `switch_cloud`) a workspace set its own endpoint in Switch
+    # Console (`decision_settings`); with neither, auto-route is unavailable
+    # in that workspace and no message is sent anywhere. The key, when set, is
+    # sent as a bearer token. The timeout applies to every workspace's
+    # service. Its default, 7 s, is the server's decision service's own
+    # deadline (`DECISION_DEADLINE_S`, 6 s) plus about a second for the queue
+    # and the network, so Switch never gives up on an answer the service is
+    # still allowed to give.
     decision_endpoint_url: str | None = None
     decision_api_key: str | None = None
     decision_timeout_seconds: float = 7.0
@@ -271,9 +272,6 @@ class SwitchConfig(BaseSettings):
     # auto-route rooms follow the follow-up rules meanwhile, with no notice.
     decision_breaker_failures: int = Field(default=5, ge=1, le=1000)
     decision_breaker_cooloff_s: float = Field(default=300.0, gt=0, le=86400)
-    # Whether a workspace may choose Haiku on Amazon Bedrock, which runs in the
-    # server's decision service on the server's own AWS credentials.
-    decision_bedrock_enabled: bool = False
     # Whether auto-route is on in a room that has not turned it on or off
     # itself (`!auto-route`). It acts only where the room's workspace has a
     # decision service, and a room's own choice always wins.

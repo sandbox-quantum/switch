@@ -1,13 +1,13 @@
-"""A workspace's choice of decision backend for auto-route (`decision_settings`).
+"""A workspace's decision routing settings (`decision_settings`).
 
-No row means the workspace uses the server default. Every query names the
+No row means the workspace uses the server's decision service. Every query names the
 workspace it is for, so a caller resolving another room's workspace (the
 decision worker) and a request bound to its own read the same way.
 """
 
 from __future__ import annotations
 
-from sqlalchemy import delete, func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -49,7 +49,9 @@ class DecisionSettingsStore:
         api_key_encrypted: str | None,
         threshold: float | None,
     ) -> DecisionSettings:
-        """Write the workspace's row exactly as given, replacing any there."""
+        """Write the workspace's decision service and threshold exactly as
+        given, creating its row or replacing them in it. The row's other
+        settings are left as they are."""
         values = {
             "backend": backend,
             "endpoint": endpoint,
@@ -70,8 +72,17 @@ class DecisionSettingsStore:
         return saved
 
     async def clear(self, session: AsyncSession, tenant_id: str) -> None:
-        """Back to the server default."""
+        """Back to the server's decision service, with no threshold or key of
+        the workspace's. The row's other settings are left as they are."""
         await session.execute(
-            delete(DecisionSettings).where(DecisionSettings.tenant_id == tenant_id)
+            update(DecisionSettings)
+            .where(DecisionSettings.tenant_id == tenant_id)
+            .values(
+                backend="server_default",
+                endpoint=None,
+                api_key_encrypted=None,
+                threshold=None,
+                updated_at=func.now(),
+            )
         )
         await session.flush()

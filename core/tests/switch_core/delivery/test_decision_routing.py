@@ -32,6 +32,7 @@ from switch_core.db.models import (
     Agent,
     AgentEventRow,
     ClientRoom,
+    DecisionSettings,
     Message,
     PendingDecision,
     RoleLease,
@@ -44,6 +45,7 @@ from switch_core.db.stores.room_store import DECISION_NOTICE_AT_KEY, RoomStore
 from switch_core.db.tenant_lookup import tenants_with_pending_decisions
 from switch_core.decision.client import DynamicDecisionClient
 from switch_core.decision.settings import DecisionAvailability, ServerDefault
+from switch_core.delivery import router as router_module
 from switch_core.delivery.decision import DECISION_NOTICE, THREAD_CONTEXT
 from switch_core.delivery.recipient import AgentRecipient
 from switch_core.delivery.router import sweep_pending_decisions
@@ -62,6 +64,15 @@ from tests.metric_readings import Readings, recording_metrics
 from tests.routing import process_on
 from tests.switch_core.delivery.test_conversation_journeys import ON, Journey
 from tests.switch_core.delivery.world import World
+
+
+async def _older_releases_none(
+    store: DecisionSettingsStore, session: AsyncSession, tenant_id: str
+) -> DecisionSettings:
+    """A workspace an older release turned auto-route off in (`none`), as
+    the store reads it before the migration rewrites it: the CHECK keeps the
+    value out of this schema."""
+    return DecisionSettings(tenant_id=tenant_id, backend="none")
 
 
 def decision_records(caplog: pytest.LogCaptureFixture) -> list[dict[str, Any]]:
@@ -118,7 +129,7 @@ class DecisionService:
                 server=ServerDefault(
                     endpoint_url="http://decision.test/decide",
                     api_key=None,
-                    bedrock_enabled=False,
+                    endpoint_allowed=True,
                 ),
                 store=DecisionSettingsStore(),
                 rooms_on_by_default=self.rooms_on_by_default,
@@ -316,23 +327,30 @@ class TestWhichMessagesAreAsked:
         assert await room.reached(told) == set()
         assert service.requests == []
 
-    async def test_a_file_without_words_is_not_asked_about(
-        self, room: Journey, service: DecisionService
+    async def test_a_file_without_words_is_not_asked_about_and_is_counted(
+        self,
+        room: Journey,
+        service: DecisionService,
+        caplog: pytest.LogCaptureFixture,
     ) -> None:
-        told = await room.process.send_file(
-            room.room, "deploy.log", sender=room.clients["alice"]
-        )
-        await room.process.idle()
+        with caplog.at_level(logging.INFO):
+            told = await room.process.send_file(
+                room.room, "deploy.log", sender=room.clients["alice"]
+            )
+            await room.process.idle()
 
         assert await room.reached(told) == set()
         assert service.requests == []
+        assert await _pending(room.world) == []
+        assert "outcome=skipped_file_without_text" in caplog.text
 
-    async def test_a_file_in_an_agents_thread_is_not_followed_or_asked_about(
+    async def test_a_captioned_file_in_an_agents_thread_is_asked_about(
         self, room: Journey, service: DecisionService
     ) -> None:
         # A post of files follows the conversation as a text message does
         # (CHOO-4067), so in an auto-route room the thread follow-up is off
-        # for it too. The decision service is asked about text alone.
+        # for it too, and the decision service is asked about it as it is
+        # about text.
         root = await room.say("alice", "@helper which log do you need?", at=10)
         answer = await room.post("helper", "The deploy log", at=20, thread=root)
 
@@ -341,8 +359,14 @@ class TestWhichMessagesAreAsked:
         )
 
         assert answer
+        [request] = service.requests
+        assert request["message"] == {
+            "sender": "alice",
+            "text": "here it is",
+            "thread_id": root,
+            "attachments": [{"name": "deploy.log", "kind": "image"}],
+        }
         assert await room.reached(told) == set()
-        assert service.requests == []
 
     async def test_a_room_without_auto_route_is_not_asked_about(
         self, room: Journey, service: DecisionService
@@ -734,6 +758,205 @@ class TestWhatTheAgentIsGiven:
         assert len(service.requests) == 2
 
 
+class TestPostsWithFiles:
+    """A person's untagged post of files with a caption is decided like a
+    text message, and the agent picked is given the whole post."""
+
+    async def test_a_captioned_screenshot_reaches_the_picked_agent_with_it(
+        self,
+        world: World,
+        room: Journey,
+        service: DecisionService,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        service.pick = "reviewer"
+
+        with caplog.at_level(logging.INFO):
+            told = await room.send_file(
+                "bob", "screenshot.png", at=10, caption="why is this page blank?"
+            )
+
+        [request] = service.requests
+        assert request["message"]["text"] == "why is this page blank?"
+        assert request["message"]["attachments"] == [
+            {"name": "screenshot.png", "kind": "image"}
+        ]
+        assert {agent["name"] for agent in request["agents"]} == {"helper", "reviewer"}
+        assert await room.reached(told) == {"reviewer"}
+        payload = (await room.payloads(told))["reviewer"]
+        assert payload.routed and payload.routed_reason == "decided"
+        assert payload.addressed
+        assert payload.body == "why is this page blank?"
+        assert [a.filename for a in payload.attachments] == ["screenshot.png"]
+        own = await _own_event(world, "reviewer", told)
+        assert own.notifiable
+        [record] = decision_records(caplog)
+        assert record["outcome"] == "delivered"
+        assert record["message_key"] == told
+        assert record["attachments"] == 1
+        assert await _pending(world) == []
+
+    async def test_two_images_in_one_post_are_delivered_together(
+        self, room: Journey, service: DecisionService
+    ) -> None:
+        service.pick = "helper"
+
+        for index, name in enumerate(("before.png", "after.png")):
+            await room.send_file(
+                "bob",
+                name,
+                at=10,
+                caption="which of these looks right?" if index == 0 else None,
+                group={"id": "grp-d1", "index": index, "total": 2},
+            )
+
+        [request] = service.requests
+        assert request["message"]["text"] == "which of these looks right?"
+        assert request["message"]["attachments"] == [
+            {"name": "before.png", "kind": "image"},
+            {"name": "after.png", "kind": "image"},
+        ]
+        assert await room.reached("grp-d1") == {"helper"}
+        payload = (await room.payloads("grp-d1"))["helper"]
+        assert payload.routed_reason == "decided"
+        assert payload.body == "which of these looks right?"
+        assert [a.filename for a in payload.attachments] == [
+            "before.png",
+            "after.png",
+        ]
+
+    async def test_a_post_waits_for_its_files_before_it_is_asked_about(
+        self, world: World, room: Journey, service: DecisionService
+    ) -> None:
+        await room.send_file(
+            "bob",
+            "one.png",
+            at=10,
+            caption="see these",
+            group={"id": "grp-d2", "index": 0, "total": 2},
+        )
+
+        assert service.requests == []
+        assert await _pending(world) == []
+
+    async def test_a_post_given_up_on_is_asked_about_with_what_arrived(
+        self,
+        world: World,
+        room: Journey,
+        service: DecisionService,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        monkeypatch.setattr(router_module, "ATTACHMENT_GROUP_TIMEOUT_SECONDS", 60.0)
+        service.pick = "helper"
+        await room.send_file(
+            "bob",
+            "one.png",
+            at=10,
+            caption="see these",
+            group={"id": "grp-d3", "index": 0, "total": 3},
+        )
+
+        await room.after_the_wait()
+
+        [request] = service.requests
+        assert request["message"]["attachments"] == [
+            {"name": "one.png", "kind": "image"}
+        ]
+        assert await room.reached("grp-d3") == {"helper"}
+        payload = (await room.payloads("grp-d3"))["helper"]
+        assert [a.filename for a in payload.attachments] == ["one.png"]
+        assert "1 of 3 files arrived" in payload.body
+        assert await _pending(world) == []
+
+    async def test_the_triage_agent_gets_the_post_while_the_service_fails(
+        self, room: Journey, service: DecisionService
+    ) -> None:
+        await room.command("alice", "auto-route", "fallback @reviewer", at=5)
+        service.status = 500
+
+        told = await room.send_file(
+            "bob", "trace.txt", at=10, caption="can someone read this trace?"
+        )
+
+        assert await room.reached(told) == {"reviewer"}
+        payload = (await room.payloads(told))["reviewer"]
+        assert payload.routed_reason == "fallback"
+        assert [a.filename for a in payload.attachments] == ["trace.txt"]
+        assert room.room_notices == [DECISION_NOTICE]
+
+    async def test_a_post_waiting_survives_a_restart(
+        self, world: World, room: Journey, service: DecisionService
+    ) -> None:
+        _stop_waking(room)
+        service.pick = "reviewer"
+        for index, name in enumerate(("a.png", "b.png")):
+            await room.send_file(
+                "bob",
+                name,
+                at=10,
+                caption="compare these" if index == 0 else None,
+                group={"id": "grp-d4", "index": index, "total": 2},
+            )
+        [waiting] = await _pending(world)
+        assert (waiting.message_key, waiting.group_id) == ("grp-d4", "grp-d4")
+        assert waiting.from_seq is not None and waiting.from_seq < waiting.room_seq
+
+        later = process_on(
+            world.session_factory,
+            conversation=ON,
+            decisions=service.client(world.session_factory),
+        )
+        assert await later.router.decide_pending(TENANT_ZERO_ID) == 1
+        await later.idle()
+
+        assert await room.reached("grp-d4") == {"reviewer"}
+        payload = (await room.payloads("grp-d4"))["reviewer"]
+        assert [a.filename for a in payload.attachments] == ["a.png", "b.png"]
+
+    async def test_an_earlier_image_is_shown_to_the_model_as_an_attachment(
+        self, room: Journey, service: DecisionService, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        await room.send_file("bob", "dashboard.png", at=10)
+        for index, name in enumerate(("one.png", "two.png")):
+            await room.send_file(
+                "bob",
+                name,
+                at=12,
+                caption="and these" if index == 0 else None,
+                group={"id": "grp-d5", "index": index, "total": 2},
+            )
+        service.requests.clear()
+
+        with caplog.at_level(logging.INFO):
+            await room.say("bob", "what do you think of this?", at=20)
+
+        [request] = service.requests
+        files = [entry for entry in request["recent"] if "attachments" in entry]
+        assert files == [
+            {
+                "sender": "bob",
+                "sender_kind": "person",
+                "text": "dashboard.png",
+                "addressed": [],
+                "attachments": [{"name": "dashboard.png", "kind": "image"}],
+            },
+            {
+                "sender": "bob",
+                "sender_kind": "person",
+                "text": "and these",
+                "addressed": [],
+                "attachments": [
+                    {"name": "one.png", "kind": "image"},
+                    {"name": "two.png", "kind": "image"},
+                ],
+            },
+        ]
+        assert "attachments" not in request["message"]
+        record = decision_records(caplog)[-1]
+        assert record["attachments"] == 0
+        assert record["attachments_in_context"] == 2
+
+
 class TestTheRoutedPayload:
     def _event(
         self, *, routed_reason: Literal["decided", "fallback"] | None
@@ -1122,18 +1345,13 @@ class TestTheTriageAgent:
 
 class TestAWorkspaceWithNoBackend:
     async def test_none_keeps_todays_behaviour_and_asks_nobody(
-        self, world: World, room: Journey, service: DecisionService
+        self,
+        world: World,
+        room: Journey,
+        service: DecisionService,
+        monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        async with world.session_factory() as session:
-            await DecisionSettingsStore().save(
-                session,
-                TENANT_ZERO_ID,
-                backend="none",
-                endpoint=None,
-                api_key_encrypted=None,
-                threshold=None,
-            )
-            await session.commit()
+        monkeypatch.setattr(DecisionSettingsStore, "get", _older_releases_none)
         answer = await room.post("helper", "It starts the stack", at=6)
 
         told = await room.say("bob", "can someone check why the deploy failed?", at=10)

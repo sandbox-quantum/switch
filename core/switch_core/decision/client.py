@@ -10,11 +10,15 @@ can change without a Switch release.
 Request::
 
     room:    {name, instructions}
-    message: {sender, text, thread_id}
+    message: {sender, text, thread_id, attachments?}
     agents:  [{name, description, role}]
-    thread:  [{sender, sender_kind, text, addressed}]   oldest first
-    recent:  [{sender, sender_kind, text, addressed}]   oldest first
+    thread:  [{sender, sender_kind, text, addressed, attachments?}]   oldest first
+    recent:  [{sender, sender_kind, text, addressed, attachments?}]   oldest first
     confidence_threshold                                 only when the workspace set one
+
+    `attachments` is `[{name, kind}]`, `kind` being `image` or `file`: the
+    files a message carries, sent only when it carries any. A message that is
+    only files has the first file's name as its `text`.
 
 Response::
 
@@ -32,14 +36,10 @@ Where it goes (a URL with no path of its own gets the service's `/decide`
 route, so either the service's base URL or its `/decide` URL works):
 
 - the server default: `DECISION_ENDPOINT_URL`, with `DECISION_API_KEY` as the
-  bearer token;
-- a workspace's own endpoint, with the workspace's key as the bearer token;
-- a choice the server's decision service runs (`SERVICE_BACKENDS`): that
-  service, told the backend per request in `X-Decision-Backend` —
-  `anthropic` (Haiku, with the workspace's key in `X-Decision-Anthropic-Key`),
-  `bedrock` (Haiku on Bedrock), `systemone` (the service's own self-hosted
-  model) or `gemini_decision` (Gemini, with whatever fallback the service
-  applies to it).
+  bearer token. Which model answers, and its fallback, is that service's
+  configuration; Switch never names a backend per request;
+- a workspace's own endpoint (self-hosted servers only), with the workspace's
+  key as the bearer token.
 
 A decision never holds up the room or breaks it, so every way of not getting
 an answer means nobody answers (or the room's triage agent, see
@@ -62,12 +62,20 @@ from typing import TYPE_CHECKING, Literal, cast
 from urllib.parse import urlsplit, urlunsplit
 
 import httpx
-from pydantic import BaseModel, ConfigDict, ValidationError
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    SerializerFunctionWrapHandler,
+    ValidationError,
+    model_serializer,
+)
 
 from switch_core.db.session_scope import tenant_session
-from switch_core.decision.offers import OFFERS_CACHE_SECONDS, ServiceOffersReader
+from switch_core.decision.server_info import (
+    SERVER_INFO_CACHE_SECONDS,
+    ServerDefaultInfoReader,
+)
 from switch_core.decision.settings import (
-    SERVICE_BACKENDS,
     Backend,
     DecisionAvailability,
     ResolvedSettings,
@@ -106,7 +114,30 @@ class DecisionRoom(BaseModel):
     instructions: str | None
 
 
-class DecisionMessage(BaseModel):
+class DecisionAttachment(BaseModel):
+    """A file a message carries: its name, and whether it is an image."""
+
+    name: str
+    kind: Literal["image", "file"]
+
+
+class _OmitsNoAttachments(BaseModel):
+    """Leaves `attachments` out of the request when there are none, so a
+    message without files is sent as it was before attachments were."""
+
+    attachments: list[DecisionAttachment] = []
+
+    @model_serializer(mode="wrap")
+    def _without_empty_attachments(
+        self, handler: SerializerFunctionWrapHandler
+    ) -> dict[str, object]:
+        data: dict[str, object] = handler(self)
+        if not self.attachments:
+            data.pop("attachments", None)
+        return data
+
+
+class DecisionMessage(_OmitsNoAttachments):
     sender: str
     text: str
     thread_id: str | None
@@ -118,9 +149,9 @@ class DecisionAgent(BaseModel):
     role: str | None
 
 
-class ContextMessage(BaseModel):
+class ContextMessage(_OmitsNoAttachments):
     """An earlier message in the room or the thread: who sent it, whether a
-    person or an agent, and whom it addressed by name."""
+    person or an agent, whom it addressed by name, and the files it carried."""
 
     sender: str
     sender_kind: Literal["person", "agent"]
@@ -173,17 +204,10 @@ FailureReason = Literal[
 ]
 # A backend as telemetry and the log name it: the server default is told apart
 # from a workspace's own endpoint.
-BackendLabel = Literal[
-    "server_default",
-    "endpoint",
-    "haiku_anthropic",
-    "haiku_bedrock",
-    "self_hosted",
-    "gemini",
-]
+BackendLabel = Literal["server_default", "endpoint"]
 
 # The model that answered, as the metrics' `model` attribute names it. The
-# server's own decision service (the default and Haiku) answers with the model
+# server's own decision service answers with the model
 # its operator configured, so that name is kept when it is a plain model name,
 # and only the first MAX_MODEL_LABELS distinct names a process sees: anything
 # past them, or not plain, is `other`. A workspace's own endpoint answers with
@@ -320,7 +344,7 @@ class DecisionTarget:
     threshold: float | None
     # A URL a workspace admin chose, reached only within the server's
     # outbound policy (`switch_core/outbound.py`). The server's own decision
-    # service, which the operator set and Haiku runs in, is not.
+    # service, which the operator set, is not.
     guarded: bool
 
 
@@ -345,8 +369,7 @@ def decision_target(
 ) -> DecisionTarget:
     """The request for a backend. `api_key` is the workspace's key, in the
     clear; the server default's is the server's own. Raises ValueError for a
-    backend with nowhere to go (none, or a service-run choice without a
-    server default)."""
+    backend with nowhere to go."""
     headers = {"Content-Type": "application/json"}
     if source == "server_default":
         if server.endpoint_url is None:
@@ -367,21 +390,6 @@ def decision_target(
             headers["Authorization"] = f"Bearer {api_key}"
         return DecisionTarget(
             decide_url(endpoint), headers, "endpoint", threshold, guarded=True
-        )
-    if backend in ("haiku_anthropic", "haiku_bedrock", "self_hosted", "gemini"):
-        if server.endpoint_url is None:
-            raise ValueError(
-                "That choice runs in Switch's decision service, and none is set up here."
-            )
-        if server.api_key is not None:
-            headers["Authorization"] = f"Bearer {server.api_key}"
-        headers["X-Decision-Backend"] = SERVICE_BACKENDS[backend]
-        if backend == "haiku_anthropic":
-            if api_key is None:
-                raise ValueError("Haiku on the Anthropic API needs an Anthropic key.")
-            headers["X-Decision-Anthropic-Key"] = api_key
-        return DecisionTarget(
-            decide_url(server.endpoint_url), headers, backend, threshold, guarded=False
         )
     raise ValueError("No decision service is chosen.")
 
@@ -505,9 +513,8 @@ def confidence_bucket(confidence: float | None) -> str:
 class TestOutcome:
     """What the admin's Test button shows: the sample's pick, or why there
     was none. `error_code` is one of `unreachable`, `timeout`,
-    `unauthorized`, `key_refused`, `bad_answer`, `backend_unavailable`,
-    `not_configured` and `refused` (an endpoint the server's outbound policy
-    does not allow)."""
+    `unauthorized`, `bad_answer`, `backend_unavailable`, `not_configured` and
+    `refused` (an endpoint the server's outbound policy does not allow)."""
 
     ok: bool
     agent: str | None
@@ -583,12 +590,12 @@ class DynamicDecisionClient:
         self._cache_seconds = cache_seconds
         self._cache: dict[str, tuple[float, ResolvedSettings]] = {}
         self._model_labels: set[str] = set()
-        # What the server's decision service offers workspaces, for the
+        # How the server's decision service names its default, for the
         # settings page; deciding a message never reads it.
-        self.offers = ServiceOffersReader(
+        self.server_info = ServerDefaultInfoReader(
             server=availability.server,
             client=client,
-            cache_seconds=OFFERS_CACHE_SECONDS,
+            cache_seconds=SERVER_INFO_CACHE_SECONDS,
         )
 
     @property
@@ -683,9 +690,7 @@ class DynamicDecisionClient:
         if not self.availability.enabled or not settings.has_backend:
             return Unavailable(reason=settings.reason)
         label: BackendLabel = (
-            "server_default"
-            if settings.source == "server_default"
-            else settings.backend  # type: ignore[assignment]
+            "server_default" if settings.source == "server_default" else "endpoint"
         )
         try:
             api_key = (
@@ -841,7 +846,7 @@ class DynamicDecisionClient:
     async def test(
         self,
         *,
-        backend: Backend | Literal["default"],
+        backend: Literal["endpoint", "default"],
         endpoint: str | None,
         api_key: str | None,
         threshold: float | None,
@@ -890,7 +895,7 @@ class DynamicDecisionClient:
             answer = await self._post(target, SAMPLE_REQUEST, uuid.uuid4().hex)
         except DecisionServiceError as failure:
             latency = round((time.monotonic() - started) * 1000)
-            code = _test_error_code(backend, failure)
+            code = _test_error_code(failure)
             return error(code, _test_error_message(code, failure), latency)
         return TestOutcome(
             ok=True,
@@ -904,9 +909,7 @@ class DynamicDecisionClient:
         )
 
 
-def _test_error_code(
-    backend: Backend | Literal["default"], failure: DecisionServiceError
-) -> str:
+def _test_error_code(failure: DecisionServiceError) -> str:
     if failure.reason == "endpoint_refused":
         return "refused"
     if failure.reason in ("timeout", "unreachable", "bad_answer"):
@@ -916,8 +919,6 @@ def _test_error_code(
         return "unauthorized"
     if status == 400 and failure.signal == "backend_unavailable":
         return "backend_unavailable"
-    if backend == "haiku_anthropic" and status == 502 and failure.signal == "auth":
-        return "key_refused"
     return "bad_answer"
 
 
@@ -931,6 +932,5 @@ def _test_error_message(code: str, failure: DecisionServiceError) -> str:
             "be a public address, or a private host whoever runs Switch lists "
             f"in OUTBOUND_ALLOWED_PRIVATE_HOSTS. {failure}"
         ),
-        "key_refused": f"The Anthropic API refused the key. {failure}",
         "backend_unavailable": f"The decision service can't run that backend. {failure}",
     }.get(code, f"The decision service did not answer with a decision. {failure}")

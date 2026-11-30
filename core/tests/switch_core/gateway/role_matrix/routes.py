@@ -715,11 +715,11 @@ ROUTES: dict[str, Case] = {
     ),
     "GET /gateway/decision-settings": get(f"{G}/decision-settings", admins()),
     "PUT /gateway/decision-settings": put(
-        f"{G}/decision-settings", admins(), json={"backend": "none"}
+        f"{G}/decision-settings", admins(), json={"backend": "server_default"}
     ),
     "DELETE /gateway/decision-settings": delete(f"{G}/decision-settings", admins()),
     "POST /gateway/decision-settings/test": post(
-        f"{G}/decision-settings/test", admins(), json={"backend": "none"}
+        f"{G}/decision-settings/test", admins(), json={"backend": "default"}
     ),
     "PUT /gateway/rooms/{room_id}/auto-route": put(
         f"{G}/rooms/{{room}}/auto-route",

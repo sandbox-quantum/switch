@@ -88,7 +88,7 @@ def _host(
             server=ServerDefault(
                 endpoint_url="http://decision.test/decide",
                 api_key=None,
-                bedrock_enabled=False,
+                endpoint_allowed=True,
             ),
             store=DecisionSettingsStore(),
             rooms_on_by_default=auto_route_default_on,

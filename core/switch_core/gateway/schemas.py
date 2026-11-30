@@ -2623,106 +2623,45 @@ class BudgetResponse(BaseModel):
 # ── Switch Trust ──────────────────────────────────────────────────────────────
 
 
-DecisionBackendName = Literal[
-    "none", "endpoint", "haiku_anthropic", "haiku_bedrock", "self_hosted", "gemini"
-]
+DecisionChoice = Literal["server_default", "endpoint"]
 
 
-class DecisionEffective(BaseModel):
-    """What a workspace's rooms use now: its own choice, or the server
-    default, or nothing. `available` folds in the server's flag."""
+class DecisionServerDefault(BaseModel):
+    """The server's decision service as it describes its default in
+    `/health`: the label people see and the model. Both null when it does not
+    say, there is none, or it could not be read."""
 
-    backend: DecisionBackendName
+    label: str | None
+    model: str | None
+
+
+class DecisionSettingsResponse(BaseModel):
+    """What a workspace's rooms use: the server's decision service, or (on a
+    self-hosted server, `endpoint_allowed`) the workspace's own `endpoint`.
+    The key is never returned, only whether one is stored. The model is the
+    operator's choice; `server_default` names it.
+
+    `available` is whether auto-route can act in the workspace now (the
+    server's flag and a decision service to ask), and `reason` why not."""
+
+    backend: DecisionChoice
     endpoint: str | None
+    has_key: bool
     threshold: float | None
+    endpoint_allowed: bool
+    server_default: DecisionServerDefault
     available: bool
     reason: str | None
 
 
-class DecisionWorkspaceSettings(BaseModel):
-    """The workspace's saved choice. The key is never returned: only whether
-    one is set, its last four characters, and whether this server can still
-    decrypt it. A saved choice this release does not know (a newer release
-    wrote it) reads as `none`, which is what applies, with the saved value in
-    `unrecognized_backend`."""
-
-    backend: DecisionBackendName
-    unrecognized_backend: str | None
-    endpoint: str | None
-    threshold: float | None
-    has_api_key: bool
-    api_key_last4: str | None
-    api_key_unreadable: bool
-    updated_at: str
-
-
-class DecisionFallback(BaseModel):
-    """What a backend switches to when it has not answered after `after_s`
-    seconds: `label` is that backend's own label, or its model id."""
-
-    backend: str
-    model: str
-    label: str
-    after_s: float
-
-
-class DecisionBackendInfo(BaseModel):
-    """A backend as the server's decision service describes it in `/health`:
-    the model, the label people see, the confidence threshold it applies when
-    the workspace sets none, and its fallback."""
-
-    label: str
-    model: str
-    threshold: float | None
-    fallback: DecisionFallback | None
-
-
-class DecisionServerDefault(BaseModel):
-    """`info` is the default backend as the decision service describes it;
-    null when there is none, or it could not be read (`options.note`)."""
-
-    configured: bool
-    endpoint: str | None
-    has_api_key: bool
-    info: DecisionBackendInfo | None
-
-
-class DecisionOptions(BaseModel):
-    """Which choices that run in the server's decision service a workspace
-    may newly save, and each one's description (`details`, keyed by choice,
-    for those the service lists).
-
-    `source` is where that came from: `service` (the backends its `/health`
-    lists), `configuration` (a service that lists none: Haiku on the
-    Anthropic API, and Haiku on Bedrock iff `DECISION_BEDROCK_ENABLED`),
-    `unavailable` (it could not be read: nothing new is offered, a saved
-    choice can be kept, and `note` says why) or `none` (no server default,
-    so none of them can run)."""
-
-    haiku_anthropic: bool
-    haiku_bedrock: bool
-    self_hosted: bool
-    gemini: bool
-    details: dict[str, DecisionBackendInfo]
-    source: Literal["service", "configuration", "unavailable", "none"]
-    note: str | None
-
-
-class DecisionSettingsResponse(BaseModel):
-    source: Literal["workspace", "server_default"]
-    effective: DecisionEffective
-    workspace: DecisionWorkspaceSettings | None
-    server_default: DecisionServerDefault
-    options: DecisionOptions
-
-
 class DecisionSettingsUpdateRequest(BaseModel):
-    """`api_key` omitted keeps the stored key when the backend, and for an
-    `endpoint` its URL, stay the same; moving a keyed endpoint to another URL
-    needs a new key or `clear_api_key`, which drops it. A key is the bearer token for an
-    `endpoint`, and the Anthropic key for `haiku_anthropic`."""
+    """`backend` is `server_default` or `endpoint`; anything else is refused
+    by the route with `backend_not_offered`, since the model is the server's
+    choice. `api_key` omitted keeps the stored key while the endpoint's URL
+    stays the same; moving a keyed endpoint to another URL needs a new key or
+    `clear_api_key`, which drops it. A key is the endpoint's bearer token."""
 
-    backend: DecisionBackendName
+    backend: str = Field(max_length=64)
     endpoint: str | None = None
     api_key: str | None = None
     clear_api_key: bool = False
@@ -2750,17 +2689,15 @@ class DecisionSettingsUpdateRequest(BaseModel):
 
 
 class DecisionSettingsTestRequest(DecisionSettingsUpdateRequest):
-    """The PUT body, or `backend: "default"` to test the server default with
-    the server's own endpoint and key, never the workspace's."""
-
-    backend: DecisionBackendName | Literal["default"]  # type: ignore[assignment]
+    """The PUT body with `backend: "endpoint"`, or `backend: "default"` (or
+    `server_default`) to test the server's decision service with the server's
+    own endpoint and key, never the workspace's."""
 
 
 TestErrorCode = Literal[
     "unreachable",
     "timeout",
     "unauthorized",
-    "key_refused",
     "bad_answer",
     "backend_unavailable",
     "not_configured",

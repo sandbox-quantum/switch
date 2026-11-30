@@ -292,7 +292,7 @@ def _config() -> SimpleNamespace:
         decision_routing_enabled=False,
         decision_endpoint_url=None,
         decision_api_key=None,
-        decision_bedrock_enabled=False,
+        feature_flags={"switch_cloud": False},
         decision_auto_route_default_on=False,
         hosted_pool_size=0,
         **LOGIN_LIMIT_DEFAULTS,

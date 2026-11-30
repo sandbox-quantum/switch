@@ -101,7 +101,7 @@ async def _wire_admin_client(harness: Harness, session_env: SessionEnv) -> None:
         decision_availability=DecisionAvailability(
             enabled=False,
             server=ServerDefault(
-                endpoint_url=None, api_key=None, bedrock_enabled=False
+                endpoint_url=None, api_key=None, endpoint_allowed=True
             ),
             store=DecisionSettingsStore(),
             rooms_on_by_default=False,
