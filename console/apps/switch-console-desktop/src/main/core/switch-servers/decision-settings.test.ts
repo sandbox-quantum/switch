@@ -353,7 +353,7 @@ describe('the workspace’s default routing', () => {
 
     await expect(fetchDefaultRoutingFromServer(SERVER)).resolves.toEqual({
       kind: 'loaded',
-      routing: { mode: null },
+      routing: { mode: null, serverDefault: null },
     });
     expect(fetchMock.mock.calls[0][0]).toBe(
       'https://switch.example.com/gateway/decision-settings/default-routing'
@@ -371,7 +371,7 @@ describe('the workspace’s default routing', () => {
 
     await expect(updateDefaultRoutingOnServer(SERVER, 'follow_ups')).resolves.toEqual({
       kind: 'saved',
-      routing: { mode: 'follow_ups' },
+      routing: { mode: 'follow_ups', serverDefault: null },
     });
     const [, init] = fetchMock.mock.calls[0];
     expect(init.method).toBe('PUT');

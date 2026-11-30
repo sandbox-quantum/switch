@@ -46,7 +46,10 @@ export type DecisionTestJson = {
 };
 
 /** The gateway's `GET/PUT /decision-settings/default-routing` answer. */
-export type DefaultRoutingJson = { mode: DefaultRoutingMode | null };
+export type DefaultRoutingJson = {
+  mode: DefaultRoutingMode | null;
+  server_default?: DefaultRoutingMode | null;
+};
 
 /** A workspace's decision settings as the gateway answers for them. */
 export function decisionSettingsFromJson(json: DecisionSettingsJson): DecisionSettings {
@@ -95,7 +98,7 @@ export function decisionTestOutcomeFromJson(json: DecisionTestJson): DecisionTes
 }
 
 export function defaultRoutingFromJson(json: DefaultRoutingJson): DefaultRouting {
-  return { mode: json.mode ?? null };
+  return { mode: json.mode ?? null, serverDefault: json.server_default ?? null };
 }
 
 /**

@@ -56,7 +56,7 @@ let root: Root | null = null;
 beforeEach(async () => {
   await page.viewport(1000, 1400);
   for (const mock of Object.values(switchServers)) mock.mockReset();
-  switchServers.getDefaultRouting.mockResolvedValue({ kind: 'loaded', routing: { mode: null } });
+  switchServers.getDefaultRouting.mockResolvedValue({ kind: 'loaded', routing: { mode: null, serverDefault: null } });
 });
 
 afterEach(async () => {
@@ -159,7 +159,7 @@ it('on Switch Cloud shows the default routing and the model, with nothing to pic
 it('changes the workspace default, and shows what the server stored', async () => {
   switchServers.setDefaultRouting.mockResolvedValue({
     kind: 'saved',
-    routing: { mode: 'follow_ups' },
+    routing: { mode: 'follow_ups', serverDefault: null },
   });
   const el = await render(CLOUD);
   await vi.waitFor(() => expect(radios(el, 'Default routing').length).toBe(4));
@@ -173,7 +173,7 @@ it('changes the workspace default, and shows what the server stored', async () =
   await vi.waitFor(() => expect(checked(el, 'Follow-ups')).toBe(true));
   await shot(el, '02-cloud-default-follow-ups');
 
-  switchServers.setDefaultRouting.mockResolvedValue({ kind: 'saved', routing: { mode: null } });
+  switchServers.setDefaultRouting.mockResolvedValue({ kind: 'saved', routing: { mode: null, serverDefault: null } });
   await act(async () => radio(el, 'Server default').click());
   expect(switchServers.setDefaultRouting).toHaveBeenLastCalledWith({
     workspaceId: 'ws-1',

@@ -69,6 +69,10 @@ export type DecisionSaveResult =
 
 /**
  * A workspace's default routing (`GET/PUT /decision-settings/default-routing`):
- * a mode, or null to follow the server's default.
+ * a mode, or null to follow the server's default. `serverDefault` is the mode
+ * the server's default is, null when an older server does not say.
  */
-export type DefaultRouting = { mode: DefaultRoutingMode | null };
+export type DefaultRouting = {
+  mode: DefaultRoutingMode | null;
+  serverDefault: DefaultRoutingMode | null;
+};

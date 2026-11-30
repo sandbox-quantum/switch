@@ -124,6 +124,8 @@ function DefaultRoutingSection({ host }: { host: MessageRoutingHost }) {
   // A server that predates a workspace default has nothing to show here.
   if (state.phase === 'loaded' && state.value === null) return null;
 
+  const serverDefault =
+    state.phase === 'loaded' && state.value !== null ? state.value.serverDefault : null;
   const current: DefaultRoutingChoice =
     state.phase === 'loaded' && state.value !== null
       ? (state.value.mode ?? 'server_default')
@@ -165,7 +167,7 @@ function DefaultRoutingSection({ host }: { host: MessageRoutingHost }) {
             <RadioChoice
               key={choice}
               value={choice}
-              label={defaultRoutingLabel(choice)}
+              label={defaultRoutingLabel(choice, serverDefault)}
               hint={defaultRoutingHint(choice)}
             />
           ))}

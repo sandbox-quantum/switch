@@ -24,9 +24,15 @@ export type DecisionForm = {
 /** The workspace default's choices: a mode, or the server's default (`null`). */
 export type DefaultRoutingChoice = DefaultRoutingMode | 'server_default';
 
-/** A workspace default choice's name. */
-export function defaultRoutingLabel(choice: DefaultRoutingChoice): string {
-  return choice === 'server_default' ? 'Server default' : ROUTING_MODE_LABELS[choice];
+/** A workspace default choice's name; the server's default names its mode when known. */
+export function defaultRoutingLabel(
+  choice: DefaultRoutingChoice,
+  serverDefault: DefaultRoutingMode | null
+): string {
+  if (choice !== 'server_default') return ROUTING_MODE_LABELS[choice];
+  return serverDefault === null
+    ? 'Server default'
+    : `Server default (${ROUTING_MODE_LABELS[serverDefault]})`;
 }
 
 /** The line under a workspace default choice. */

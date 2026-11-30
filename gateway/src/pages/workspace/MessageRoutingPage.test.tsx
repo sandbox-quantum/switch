@@ -56,6 +56,17 @@ describe("MessageRoutingPage", () => {
     expect(screen.queryByText(/Haiku|Gemini|d3-mini/)).toBeNull();
   });
 
+  it("names the mode the server's default is, when the server says", async () => {
+    signedInAs("admin");
+    answer({
+      "GET /decision-settings/default-routing": [200, { mode: null, server_default: "auto_route" }],
+      "GET /decision-settings": [200, settings({ endpoint_allowed: false })],
+    });
+    render(<MessageRoutingPage />);
+
+    expect(await screen.findByRole("radio", { name: "Server default (Auto-route)" })).toBeTruthy();
+  });
+
   it("changes the workspace default and shows what the server stored", async () => {
     signedInAs("admin");
     const calls = answer({
