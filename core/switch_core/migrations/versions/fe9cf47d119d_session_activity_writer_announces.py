@@ -18,7 +18,7 @@ for it the trigger announces as it did, and its listeners hear this release's
 announcements on the same channel with the same payloads.
 
 Revision ID: fe9cf47d119d
-Revises: 8e3f1a6c2d94
+Revises: 6ad4b2e3b0ea
 Create Date: 2026-11-30 00:00:00.000000
 """
 
