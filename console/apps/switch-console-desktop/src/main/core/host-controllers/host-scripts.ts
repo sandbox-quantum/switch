@@ -310,10 +310,15 @@ export function systemdUnit(input: {
   sharedHost: string;
   path: string;
 }): string {
-  const quote = (value: string) => `"${value.replace(/(["\\])/g, '\\$1')}"`;
+  const quote = (value: string) =>
+    `"${value
+      .replace(/(["\\])/g, '\\$1')
+      .replace(/\n/g, '\\n')
+      .replace(/\r/g, '\\r')
+      .replace(/%/g, '%%')}"`;
   return [
     '[Unit]',
-    `Description=${input.description}`,
+    `Description=${input.description.replace(/[\r\n]+/g, ' ').replace(/%/g, '%%')}`,
     'After=network-online.target',
     'Wants=network-online.target',
     '',
