@@ -67,6 +67,7 @@ import { WebBuddySetupCards } from "./WebBuddySetupCards";
 import { useWebChats } from "./WebChatHost";
 import { webChatsClient, webFailures } from "./webChatClient";
 import { WEB_SERVER_ID } from "./webServer";
+import { devicePath } from "../devices/webDevices";
 import { fetchHostedMachines } from "../get-started/onboarding";
 import { AgentConnectorsView, AgentSettingsView } from "./AgentSettingsView";
 import type { Machine } from "@switch-console/chat-ui/client/agents-client";
@@ -630,7 +631,7 @@ const AgentPage = observer(function AgentPage({ agent }: { agent: AgentListEntry
           line={agentLine(agent, userId)}
           onOpenLine={
             agent.device
-              ? () => navigate(`/settings/devices?device=${encodeURIComponent(agent.device!.id)}`)
+              ? () => navigate(devicePath(agent.device!.id))
               : null
           }
         >
