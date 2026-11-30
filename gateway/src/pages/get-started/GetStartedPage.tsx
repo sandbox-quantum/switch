@@ -71,6 +71,7 @@ import { connectOpenAiKey, removeOpenAiKey } from "./codex-key";
 import { ConsoleHint } from "./ConsoleHint";
 import { ProviderIcon } from "./ProviderIcon";
 import { type CloudSnapshot, deviceReady, useCloudDevice } from "./useCloudDevice";
+import { type WaitState, waitState } from "./waitStates";
 import { useLocalDevice, localDeviceReady } from "./useLocalDevice";
 
 /** Where Skip goes, so an AI provider can be connected later. */
@@ -167,10 +168,36 @@ export default function GetStartedPage() {
     () => ({ name: user?.name ?? null, email: user?.email ?? null }),
     [user?.name, user?.email],
   );
+  // While the cloud box gets ready, before "Meet switch-buddy": a full page
+  // with words for every moment, never a silent spinner.
+  const openedAt = useRef(Date.now());
+  const [now, setNow] = useState(() => Date.now());
+  const machine = snapshot?.machine ?? null;
+  const waiting =
+    page.kind === "meet" && !useLocal && !buddy ? waitState(machine, now, openedAt.current) : null;
+  useEffect(() => {
+    if (!waiting) return;
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [waiting]);
+  useTabTitle(waiting !== null);
+  const tryAgain = useCallback(() => {
+    openedAt.current = Date.now();
+    setNow(Date.now());
+    const again =
+      machine?.state === "error"
+        ? cloudMachineLifecycle(machine.machine_id, "retry", machine.revision)
+        : machine?.desired_state === "retained"
+          ? cloudMachineLifecycle(machine.machine_id, "start", machine.revision)
+          : Promise.resolve();
+    void again.then(refresh, refresh);
+  }, [machine, refresh]);
 
   return (
     <div className={SHARED_UI_CLASS} style={{ height: "100vh" }}>
-      {page.kind === "meet" ? (
+      {waiting ? (
+        <WaitPage exit={exit} state={waiting} onTryAgain={tryAgain} />
+      ) : page.kind === "meet" ? (
         <MeetPage
           exit={exit}
           firstName={firstName}
@@ -224,6 +251,69 @@ export default function GetStartedPage() {
         />
       )}
     </div>
+  );
+}
+
+/**
+ * The tab says it's setting up while the page waits, and "Ready" if the box
+ * comes up while the tab is in the background.
+ */
+function useTabTitle(waiting: boolean) {
+  const was = useRef<string | null>(null);
+  useEffect(() => {
+    if (waiting) {
+      was.current ??= document.title;
+      document.title = "Setting up… – Switch";
+      return;
+    }
+    if (was.current === null) return;
+    document.title = document.hidden ? "Ready – Switch" : was.current;
+    const restore = () => {
+      if (!document.hidden && was.current !== null) {
+        document.title = was.current;
+        was.current = null;
+      }
+    };
+    document.addEventListener("visibilitychange", restore);
+    return () => document.removeEventListener("visibilitychange", restore);
+  }, [waiting]);
+}
+
+/** The wait while the cloud box gets ready: the same layout as "Meet switch-buddy". */
+function WaitPage({
+  exit,
+  state,
+  onTryAgain,
+}: {
+  exit: WizardExit;
+  state: WaitState;
+  onTryAgain: () => void;
+}) {
+  return (
+    <OnboardingSurface
+      exit={exit}
+      footer={state.tryAgain ? <Button onClick={onTryAgain}>Try again</Button> : null}
+    >
+      <div className="flex flex-col items-center gap-3 text-center">
+        <span className="inline-flex size-12 items-center justify-center rounded-[22%] bg-background-tertiary">
+          <BuddyFace size={38} expression={{ blink: false, smile: false }} />
+        </span>
+        <h1 className="mt-2 text-2xl font-semibold">{state.title}</h1>
+        {/* Announced once per change; the line is the only thing that changes. */}
+        <p role="status" aria-live="polite" className="text-sm text-muted-foreground">
+          {state.line}
+        </p>
+        {!state.failed && (
+          <div
+            className="h-1 w-48 overflow-hidden rounded-full bg-muted"
+            role="progressbar"
+            aria-label={state.title}
+          >
+            <div className="h-full w-1/3 rounded-full bg-primary motion-safe:animate-pulse" />
+          </div>
+        )}
+      </div>
+    </OnboardingSurface>
   );
 }
 

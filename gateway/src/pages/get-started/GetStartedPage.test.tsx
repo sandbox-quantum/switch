@@ -230,6 +230,43 @@ describe("GetStartedPage", () => {
     expect(screen.queryByText(/device/i)).toBeNull();
   });
 
+  it("waits on a cloud box getting ready with words, then moves straight on to meet switch-buddy", async () => {
+    device.snapshot = snapshot({
+      machine: machine({
+        backend: "box",
+        state: "provisioning",
+        start: { kind: "first", since: new Date().toISOString(), waiting_for_room: false, from_pool: true },
+      }),
+      controller: null,
+    });
+    renderPage();
+    expect(await screen.findByRole("heading", { name: "Setting up your Switch Cloud" })).toBeTruthy();
+    expect(screen.getByRole("status").textContent).toBe("Getting your cloud box ready…");
+    expect(screen.queryByRole("button", { name: "Set up AI provider" })).toBeNull();
+    expect(document.title).toBe("Setting up… – Switch");
+
+    setDevice(snapshot({ machine: machine({ backend: "box", start: null }), controller: controller("missing") }));
+    expect(await screen.findByRole("button", { name: "Set up AI provider" })).toBeTruthy();
+  });
+
+  it("brings back a box that was put away with Try again once it takes too long, never saying 'retained'", async () => {
+    device.snapshot = snapshot({
+      machine: machine({
+        backend: "box",
+        state: "provisioning",
+        start: { kind: "wake", since: new Date(Date.now() - 3 * 60_000).toISOString(), waiting_for_room: false },
+      }),
+      controller: null,
+    });
+    renderPage();
+    expect(await screen.findByRole("heading", { name: "Getting your cloud box ready" })).toBeTruthy();
+    expect(screen.getByRole("status").textContent).toBe(
+      "Still getting ready. This is taking longer than usual.",
+    );
+    expect(screen.getByRole("button", { name: "Try again" })).toBeTruthy();
+    expect(screen.queryByText(/retained/i)).toBeNull();
+  });
+
   it("holds the login until the device runs, then gives it and waits for it to sign in", async () => {
     device.snapshot = snapshot({ machine: machine({ state: "provisioning" }), controller: null });
     onboarding.giveMachineLogin.mockResolvedValue("op1");
