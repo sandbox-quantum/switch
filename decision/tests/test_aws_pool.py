@@ -87,3 +87,30 @@ def test_bedrock_calls_run_on_their_own_pool_of_that_size(monkeypatch):
     answers = asyncio.run(main())
     assert [a.choice for a in answers] == ["deploy-bot"] * 4
     assert all(name.startswith("bedrock") for name in names)
+
+
+def test_a_burst_of_first_calls_makes_one_client(monkeypatch):
+    made: list[int] = []
+
+    class Session:
+        def __init__(self, profile_name=None, region_name=None):
+            # Resolving credentials takes a while: a race would show here.
+            threading.Event().wait(0.05)
+            made.append(1)
+
+        def client(self, service, config):
+            return object()
+
+    monkeypatch.setattr(backends.boto3, "Session", Session)
+    monkeypatch.setattr(backends, "_aws_clients", {})
+    s = settings_for(aws_max_pool=20)
+    clients: list[object] = []
+    threads = [
+        threading.Thread(target=lambda: clients.append(backends.bedrock_client(s)))
+        for _ in range(20)
+    ]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert len(made) == 1 and len({id(c) for c in clients}) == 1

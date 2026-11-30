@@ -5,6 +5,7 @@ import hashlib
 import json
 import math
 import os
+import threading
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
@@ -329,22 +330,28 @@ def bedrock_request(req: DecideRequest, settings: Settings) -> dict:
 
 
 _aws_clients: dict[tuple[str, str | None], Any] = {}
+# One client per region and profile, made once: without the lock, a burst of
+# first calls on many threads each built a session and resolved credentials.
+_aws_clients_lock = threading.Lock()
 
 
 def _aws_client(region: str, settings: Settings) -> Any:
     key = (region, settings.aws_profile)
-    if key not in _aws_clients:
-        session = boto3.Session(profile_name=settings.aws_profile, region_name=region)
-        _aws_clients[key] = session.client(
-            "bedrock-runtime",
-            config=Config(
-                read_timeout=settings.timeout_s,
-                connect_timeout=5,
-                retries={"max_attempts": 2},
-                max_pool_connections=settings.aws_max_pool,
-            ),
-        )
-    return _aws_clients[key]
+    with _aws_clients_lock:
+        if key not in _aws_clients:
+            session = boto3.Session(
+                profile_name=settings.aws_profile, region_name=region
+            )
+            _aws_clients[key] = session.client(
+                "bedrock-runtime",
+                config=Config(
+                    read_timeout=settings.timeout_s,
+                    connect_timeout=5,
+                    retries={"max_attempts": 2},
+                    max_pool_connections=settings.aws_max_pool,
+                ),
+            )
+        return _aws_clients[key]
 
 
 # boto3 blocks, so every Bedrock call runs on a worker thread from a pool of
