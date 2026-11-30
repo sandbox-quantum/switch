@@ -1405,6 +1405,15 @@ async def open_leftovers(session: AsyncSession) -> list[Leftovers]:
     return sorted(items.values(), key=lambda item: item.handed_over_at)
 
 
+async def list_leftovers(
+    factory: async_sessionmaker[AsyncSession],
+) -> list[Leftovers]:
+    """`open_leftovers` on a session of its own, for the operator's command."""
+    with no_tenant():
+        async with factory() as session:
+            return await open_leftovers(session)
+
+
 async def record_leftovers_destroyed(
     factory: async_sessionmaker[AsyncSession],
     machine_id: str,
