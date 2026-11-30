@@ -1,13 +1,15 @@
+import { ConnectorsCatalog } from '@switch-console/chat-ui/components/connectors-catalog';
+import { LIST_PAGE_WIDTH } from '@switch-console/chat-ui/components/list-toolbar';
 import { ServerPage } from '@switch-console/chat-ui/components/server-page';
+import type { ConnectorsHost, ConnectorsTab } from '@switch-console/chat-ui/contracts/connectors';
 import { Alert, AlertAction, AlertDescription } from '@switch-console/chat-ui/primitives/alert';
-import { Badge } from '@switch-console/chat-ui/primitives/badge';
 import { Button } from '@switch-console/chat-ui/primitives/button';
-import { SegmentedControl } from '@switch-console/chat-ui/primitives/segmented-control';
 import { Spinner } from '@switch-console/chat-ui/primitives/spinner';
-import { ArrowRight, Check, Compass, MessageSquarePlus, Plug, Plus } from 'lucide-react';
+import { ArrowRight, Plug } from 'lucide-react';
 import { observer } from 'mobx-react-lite';
 import { useEffect, useState } from 'react';
 import type { GuardResult, ViewDefinition } from '@renderer/app/view-registry';
+import { ConnectionIcon } from '@renderer/features/switch-servers/connection-icon';
 import { homeRedirect } from '@renderer/features/switch-servers/home-target';
 import { servesWebGateway } from '@renderer/features/switch-servers/server-gateway';
 import { ServerSectionTitlebar } from '@renderer/features/switch-servers/server-section-titlebar';
@@ -17,7 +19,6 @@ import {
   operatesServer,
 } from '@renderer/features/switch-servers/workspace-admin';
 import { workspacesStore } from '@renderer/features/workspaces/workspaces-store';
-import { LIST_PAGE_WIDTH, ListToolbar } from '@renderer/lib/components/list-toolbar';
 import { failureText } from '@renderer/lib/errors/describe-failure';
 import { toast } from '@renderer/lib/hooks/use-toast';
 import { rpc } from '@renderer/lib/ipc';
@@ -27,24 +28,13 @@ import { SearchInput } from '@renderer/lib/ui/search-input';
 import type { ConnectionCatalogEntry } from '@shared/core/switch-servers/connection-catalog';
 import { runsOnThisComputer } from '@shared/core/switch-servers/switch-servers';
 import { openConnectorAppSetUp } from './connector-app-set-up';
-import {
-  type ConnectorCardKind,
-  type ConnectorViewer,
-  FIX_LABEL,
-  TONE_BADGE,
-  connectorAppSetUp,
-  connectorCardState,
-} from './connector-card-state';
+import { type ConnectorViewer, connectorAppSetUp, connectorCardView } from './connector-card-state';
 import { ConnectorProfile } from './connector-profile';
-import { ConnectorTile } from './connector-tile';
 import {
   CONNECTOR_REQUEST_URL,
-  type ConnectorsTab,
-  cardQuickAction,
   connectorsInTab,
   connectorsPageAccess,
   moreOnDiscover,
-  toDiscoverText,
 } from './connectors-catalog';
 import {
   useConnectorAppManagement,
@@ -77,7 +67,6 @@ const ConnectorsPanel = observer(function ConnectorsPanel() {
   const { navigate } = useNavigate();
   const flags = useServerFeatureFlags(serverId);
   const access = connectorsPageAccess(flags);
-  const gatewayV2 = flags?.flags.gateway_v2 === true;
   const workspaceId = workspacesStore.idOnServerInScope(serverId);
   const server = switchServersStore.servers.find((s) => s.id === serverId);
   const person: Person = {
@@ -120,7 +109,6 @@ const ConnectorsPanel = observer(function ConnectorsPanel() {
       workspaceId={workspaceId}
       person={person}
       servesDashboard={servesDashboard}
-      gatewayV2={gatewayV2}
     />
   );
 });
@@ -135,7 +123,7 @@ type Person = Omit<ConnectorViewer, 'appSetUp'>;
  * profile opened because the service was just connected is this page's own
  * business, kept here and dropped as soon as the person moves on.
  *
- * Where the server serves the dashboard, in either layout, it is asked who
+ * Where the server serves the dashboard, it is asked who
  * sets up its connector apps, and the catalog waits for the answer rather
  * than offering Set up to the wrong people meanwhile. An answer that cannot
  * be read leaves Set up to the operator alone, as on a server that does not
@@ -146,14 +134,12 @@ function Connectors({
   workspaceId,
   person,
   servesDashboard,
-  gatewayV2,
 }: {
   serverId: string;
   workspaceId: string;
   person: Person;
   /** The server serves the web dashboard, where its connector apps are set up. */
   servesDashboard: boolean;
-  gatewayV2: boolean;
 }) {
   const catalog = useConnectorCatalog(workspaceId);
   const management = useConnectorAppManagement(workspaceId, servesDashboard);
@@ -165,7 +151,6 @@ function Connectors({
     appSetUp: connectorAppSetUp({
       operator: person.operator,
       servesDashboard,
-      gatewayV2,
       canManage: answer?.canManage ?? null,
       inDashboard: answer?.inDashboard ?? null,
     }),
@@ -212,10 +197,28 @@ function Connectors({
     }
   };
 
-  const tabs = [
-    { value: 'yours', label: 'Yours' },
-    { value: 'discover', label: 'Discover' },
-  ] as const satisfies readonly { value: ConnectorsTab; label: string }[];
+  const entry = (slug: string) => entries?.find((each) => each.slug === slug);
+  const host: ConnectorsHost = {
+    Icon: ConnectionIcon,
+    Search: SearchInput,
+    open: openProfile,
+    setUp: (slug) => openConnectorAppSetUp(serverId, slug, viewer.appSetUp, navigate),
+    turnOn: (slug) => {
+      const found = entry(slug);
+      if (found) void turnOn(found);
+    },
+    connect: (slug) => {
+      const found = entry(slug);
+      if (!found) return;
+      connect(found, 'connect', (warning) => {
+        if (!offersAddAgent(found)) return;
+        openProfile(found.slug);
+        setJustConnected({ slug: found.slug, warning });
+      });
+    },
+    requestConnector: () =>
+      void openExternalUrl(CONNECTOR_REQUEST_URL, 'Could not open the connector request form'),
+  };
 
   const opened = open === null ? null : entries?.find((entry) => entry.slug === open);
   // The profile replaces the whole page, title included: it is a place of its
@@ -269,75 +272,30 @@ function Connectors({
         )
       }
     >
-      {/* The tabs and the search wait for the catalog: until it arrives they have nothing to narrow. */}
-      {entries && (
-        <ListToolbar
-          scope={
-            <SegmentedControl ariaLabel="Connectors" value={tab} onChange={setTab} options={tabs} />
-          }
-          search={
-            <SearchInput
-              containerClassName="w-full"
-              aria-label="Search connectors"
-              placeholder="Search by name, category or description"
-              value={query}
-              onChange={(event) => setQuery(event.target.value)}
-            />
-          }
-        />
-      )}
-      {entries?.some((entry) => entry.unavailable_code === 'app_not_set_up') && setUpUnchecked}
-      {catalog.isError ? (
-        <CatalogError error={catalog.error} onRetry={() => void catalog.refetch()} />
-      ) : !entries ? (
-        <p className="flex items-center gap-2 text-sm">
-          <Spinner /> Loading connectors…
-        </p>
-      ) : (
-        <ConnectorGrid
-          entries={connectorsInTab(entries, tab, query)}
-          more={tab === 'yours' && moreOnDiscover(entries, query)}
-          tab={tab}
-          query={query}
-          onBrowse={() => setTab('discover')}
-          viewer={viewer}
-          turningOn={turningOn}
-          onOpen={openProfile}
-          onSetUp={(entry) =>
-            openConnectorAppSetUp(serverId, entry.slug, viewer.appSetUp, navigate)
-          }
-          onTurnOn={(entry) => void turnOn(entry)}
-          onConnect={(entry) =>
-            connect(entry, 'connect', (warning) => {
-              if (!offersAddAgent(entry)) return;
-              openProfile(entry.slug);
-              setJustConnected({ slug: entry.slug, warning });
-            })
-          }
-        />
-      )}
-      {entries && tab === 'discover' && <RequestConnector />}
-    </ServerPage>
-  );
-}
-
-/** The way to ask for a service the catalog does not list: a GitHub issue form, opened in the browser. */
-function RequestConnector() {
-  return (
-    <p className="flex flex-wrap items-center gap-2 text-sm text-foreground-muted">
-      <MessageSquarePlus className="size-4 shrink-0" />
-      Don’t see the service you need?
-      <Button
-        size="sm"
-        variant="link"
-        className="h-auto p-0 text-foreground underline underline-offset-2"
-        onClick={() =>
-          void openExternalUrl(CONNECTOR_REQUEST_URL, 'Could not open the connector request form')
+      <ConnectorsCatalog
+        notices={
+          entries?.some((entry) => entry.unavailable_code === 'app_not_set_up') && setUpUnchecked
         }
-      >
-        Request a connector
-      </Button>
-    </p>
+        cards={
+          entries &&
+          connectorsInTab(entries, tab, query).map((each) =>
+            connectorCardView(each, viewer, turningOn.has(each.slug))
+          )
+        }
+        failure={
+          catalog.isError ? (
+            <CatalogError error={catalog.error} onRetry={() => void catalog.refetch()} />
+          ) : null
+        }
+        more={entries !== undefined && tab === 'yours' && moreOnDiscover(entries, query)}
+        tab={tab}
+        onTabChange={setTab}
+        query={query}
+        onQueryChange={setQuery}
+        emptyCatalog="This server offers no connectors."
+        host={host}
+      />
+    </ServerPage>
   );
 }
 
@@ -370,220 +328,6 @@ function CatalogError({ error, onRetry }: { error: unknown; onRetry: () => void 
         </Button>
       </AlertAction>
     </Alert>
-  );
-}
-
-function ConnectorGrid({
-  entries,
-  more,
-  tab,
-  query,
-  onBrowse,
-  viewer,
-  turningOn,
-  onOpen,
-  onSetUp,
-  onTurnOn,
-  onConnect,
-}: {
-  entries: ConnectionCatalogEntry[];
-  /** On Yours, whether Discover lists anything for the search that Yours does not. */
-  more: boolean;
-  tab: ConnectorsTab;
-  query: string;
-  /** Switches to Discover, keeping the search. */
-  onBrowse: () => void;
-  viewer: ConnectorViewer;
-  /** The services being turned on for the workspace from their card. */
-  turningOn: ReadonlySet<string>;
-  onOpen: (slug: string) => void;
-  onSetUp: (entry: ConnectionCatalogEntry) => void;
-  onTurnOn: (entry: ConnectionCatalogEntry) => void;
-  onConnect: (entry: ConnectionCatalogEntry) => void;
-}) {
-  if (entries.length === 0 && more)
-    return (
-      <p className="flex flex-wrap items-center gap-2 text-sm text-foreground-muted">
-        {query.trim()
-          ? `None of your connectors match “${query.trim()}”.`
-          : 'You have not connected anything yet.'}
-        <Button size="sm" variant="outline" onClick={onBrowse}>
-          {toDiscoverText(query)}
-        </Button>
-      </p>
-    );
-  if (entries.length === 0)
-    return (
-      <p className="text-sm text-foreground-muted">
-        {query.trim()
-          ? `No connector matches “${query.trim()}”.`
-          : tab === 'yours'
-            ? 'You have not connected anything yet. Find a service under Discover.'
-            : 'This server offers no connectors.'}
-      </p>
-    );
-  const card = (entry: ConnectionCatalogEntry) => (
-    <ConnectorCard
-      key={entry.slug}
-      entry={entry}
-      viewer={viewer}
-      turningOn={turningOn.has(entry.slug)}
-      onOpen={() => onOpen(entry.slug)}
-      onSetUp={() => onSetUp(entry)}
-      onTurnOn={() => onTurnOn(entry)}
-      onConnect={() => onConnect(entry)}
-    />
-  );
-  // Entries nobody can connect yet get a section of their own under the
-  // rest, so a long list of them never pushes the usable ones out of sight.
-  // Ones that can't be used here as things stand (off in the workspace, not
-  // set up, unavailable) go last in their section, so the usable ones lead.
-  const built = entries
-    .filter((entry) => entry.status !== 'coming_soon')
-    .sort((a, b) => Number(blocked(a, viewer)) - Number(blocked(b, viewer)));
-  const comingSoon = entries.filter((entry) => entry.status === 'coming_soon');
-  if (comingSoon.length === 0)
-    return (
-      <div role="group" aria-label="Connectors" className={GRID}>
-        {built.map(card)}
-        {more && (
-          // Inside the grid, where the eye already is: the tabs alone did not
-          // tell people that Yours is not the whole catalog.
-          <button
-            type="button"
-            onClick={onBrowse}
-            className="focus-visible:ring-ring flex cursor-pointer items-center gap-3 rounded-lg border border-dashed border-border p-4 text-left text-sm font-medium text-foreground transition-colors hover:bg-background-tertiary-2 focus-visible:ring-2 focus-visible:outline-none"
-          >
-            <Compass className="size-5 shrink-0 text-foreground-muted" />
-            {toDiscoverText(query)}
-          </button>
-        )}
-      </div>
-    );
-  return (
-    <div className="flex flex-col gap-8">
-      {built.length > 0 && (
-        <section aria-labelledby="connectors-built" className="flex flex-col gap-3">
-          <SectionTitle id="connectors-built" title="Supported" count={built.length} />
-          <div role="group" aria-label="Connectors" className={GRID}>
-            {built.map(card)}
-          </div>
-        </section>
-      )}
-      <section aria-labelledby="connectors-coming-soon" className="flex flex-col gap-3">
-        <div>
-          <SectionTitle id="connectors-coming-soon" title="Coming soon" count={comingSoon.length} />
-          <p className="mt-1 text-sm text-foreground-muted">
-            Not available yet. They appear above once they can be connected.
-          </p>
-        </div>
-        <div role="group" aria-label="Coming soon connectors" className={GRID}>
-          {comingSoon.map(card)}
-        </div>
-      </section>
-    </div>
-  );
-}
-
-const BLOCKED: ReadonlySet<ConnectorCardKind> = new Set([
-  'needs_setup',
-  'unavailable',
-  'workspace_off',
-]);
-
-function blocked(entry: ConnectionCatalogEntry, viewer: ConnectorViewer): boolean {
-  return BLOCKED.has(connectorCardState(entry, viewer).kind);
-}
-
-const GRID = 'grid grid-cols-[repeat(auto-fill,minmax(320px,1fr))] gap-3';
-
-function SectionTitle({ id, title, count }: { id: string; title: string; count: number }) {
-  return (
-    <h2 id={id} className="flex items-baseline gap-2 text-sm font-semibold">
-      {title}
-      <span className="font-normal text-foreground-muted">{count}</span>
-    </h2>
-  );
-}
-
-/**
- * One catalog card, showing one state with its reason. The whole card opens
- * the profile; the control at its top right is the fix the person looking
- * can make (set the app up, turn it on for the workspace), connects in one
- * click, or marks a connection that is there and usable. Disconnecting is
- * only on the profile.
- */
-function ConnectorCard({
-  entry,
-  viewer,
-  turningOn,
-  onOpen,
-  onSetUp,
-  onTurnOn,
-  onConnect,
-}: {
-  entry: ConnectionCatalogEntry;
-  viewer: ConnectorViewer;
-  turningOn: boolean;
-  onOpen: () => void;
-  onSetUp: () => void;
-  onTurnOn: () => void;
-  onConnect: () => void;
-}) {
-  const state = connectorCardState(entry, viewer);
-  const quick = cardQuickAction(entry, state);
-  return (
-    <ConnectorTile
-      slug={entry.slug}
-      name={entry.name}
-      inert={state.kind === 'coming_soon'}
-      onOpen={onOpen}
-      control={
-        quick === 'set_up' || quick === 'turn_on' ? (
-          <Button
-            size="sm"
-            aria-label={`${FIX_LABEL[quick]} ${entry.name}`}
-            disabled={turningOn}
-            onClick={quick === 'set_up' ? onSetUp : onTurnOn}
-          >
-            {turningOn && <Spinner />}
-            {FIX_LABEL[quick]}
-          </Button>
-        ) : quick === 'connect' ? (
-          <Button
-            variant="outline"
-            size="icon"
-            aria-label={`Connect ${entry.name}`}
-            title={`Connect ${entry.name}`}
-            onClick={onConnect}
-          >
-            <Plus className="size-4" />
-          </Button>
-        ) : quick === 'connected' ? (
-          <span
-            role="img"
-            aria-label={`${entry.name} connected`}
-            title="Connected"
-            className="flex size-8 items-center justify-center rounded-md border border-border-success bg-background-success text-foreground-success"
-          >
-            <Check className="size-4" />
-          </span>
-        ) : null
-      }
-    >
-      <span className="mt-1 line-clamp-2 block text-sm text-foreground-muted">
-        {entry.description}
-      </span>
-      <span className="mt-2 flex flex-wrap items-center gap-2 text-xs text-foreground-muted">
-        {entry.category}
-        {state.kind !== 'connect' && state.kind !== 'connected' && (
-          <Badge variant={TONE_BADGE[state.tone]}>{state.label}</Badge>
-        )}
-      </span>
-      {state.detail && (
-        <span className="mt-1 block text-xs text-foreground-muted">{state.detail}</span>
-      )}
-    </ConnectorTile>
   );
 }
 

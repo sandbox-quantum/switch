@@ -41,6 +41,9 @@ export const DeleteAccountModal = observer(function DeleteAccountModal({
   const [typed, setTyped] = useState('');
   const [deleting, setDeleting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // What a reset still waits on (a cloud machine being torn down): not a
+  // failure, so said plainly, and asking again carries on.
+  const [waiting, setWaiting] = useState<string | null>(null);
   const [deleted, setDeleted] = useState(false);
   const matches = typed.trim().toLowerCase() === email.toLowerCase();
 
@@ -50,7 +53,14 @@ export const DeleteAccountModal = observer(function DeleteAccountModal({
     setError(null);
     try {
       if (reset) {
-        await switchServersStore.resetTestAccount(serverId, typed.trim());
+        const progress = await switchServersStore.resetTestAccount(serverId, typed.trim());
+        if (!progress.finished) {
+          setWaiting(
+            `${progress.waiting ?? 'The reset is waiting on a cloud machine being removed.'} Ask again in a minute to finish it.`
+          );
+          return;
+        }
+        setWaiting(null);
         startOnboardingOn(serverId);
         onClose();
         toast.success('Test account reset');
@@ -150,6 +160,11 @@ export const DeleteAccountModal = observer(function DeleteAccountModal({
             }}
           />
         </div>
+        {waiting && !error && (
+          <p role="status" className="text-sm text-foreground-muted">
+            {waiting}
+          </p>
+        )}
         {error && (
           <p role="alert" className="text-sm text-destructive">
             {error}

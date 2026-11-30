@@ -105,7 +105,11 @@ describe('addWorkspaceThrough', () => {
     const [, initech] = groupByOrganization(all);
 
     expect(
-      addWorkspaceThrough(initech!, all, { canAddWorkspace: false, workspaceId: 'a' })
+      addWorkspaceThrough(initech!, all, {
+        canAddWorkspace: false,
+        oneWorkspacePerOrganization: false,
+        workspaceId: 'a',
+      })
     ).toBeNull();
   });
 
@@ -113,9 +117,26 @@ describe('addWorkspaceThrough', () => {
     const all = [workspace('a', ACME_ADMIN), workspace('b', GLOBEX_MEMBER)];
     const [acme] = groupByOrganization(all);
 
-    expect(addWorkspaceThrough(acme!, all, { canAddWorkspace: false, workspaceId: 'b' })?.id).toBe(
-      'a'
-    );
+    expect(
+      addWorkspaceThrough(acme!, all, {
+        canAddWorkspace: false,
+        oneWorkspacePerOrganization: false,
+        workspaceId: 'b',
+      })?.id
+    ).toBe('a');
+  });
+
+  it('offers it in no organization where each has one workspace', () => {
+    const all = [workspace('a', ACME_ADMIN), workspace('b', GLOBEX_MEMBER)];
+    const [acme] = groupByOrganization(all);
+
+    expect(
+      addWorkspaceThrough(acme!, all, {
+        canAddWorkspace: false,
+        oneWorkspacePerOrganization: true,
+        workspaceId: 'b',
+      })
+    ).toBeNull();
   });
 
   it('offers nothing on a server from before organizations', () => {
