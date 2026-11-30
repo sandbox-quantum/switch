@@ -8,6 +8,7 @@ import { DEVTOOLS_ENABLED } from '@main/app/devtools';
 import { LOCAL_SERVER_ADMIN_EMAIL } from '@main/core/managed-switch-server/constants';
 import { managedServerSecretsKey } from '@main/core/managed-switch-server/host/host-for-server';
 import { readSecrets } from '@main/core/managed-switch-server/secrets';
+import { keepServerUserIdFrom } from '@main/core/telemetry/server-user-ids';
 import { log } from '@main/lib/logger';
 import { registerServerPageLinkHandlers } from '@main/utils/externalLinks';
 import {
@@ -16,6 +17,7 @@ import {
   type SwitchServer,
   type SwitchUser,
 } from '@shared/core/switch-servers/switch-servers';
+import { CLIENT_HEADERS } from './client-header';
 import { consoleIdentityHeaders } from './console-identity';
 import { describeNetworkFailure } from './network-failure';
 import { keepSeparateDashboard } from './server-address';
@@ -112,7 +114,12 @@ async function postCredentials(
     return ok(
       await fetch(gatewayUrl(server, path), {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', Accept: 'application/json', ...identity },
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+          ...CLIENT_HEADERS,
+          ...identity,
+        },
         body: JSON.stringify(body),
         redirect: 'manual',
         signal: AbortSignal.timeout(30_000),
@@ -216,6 +223,7 @@ export async function passwordLogin(
   const stored = await persistSessionCookie(server, response, 'Login');
   if (!stored.success) return stored;
   const user = (await response.json()) as SwitchUser;
+  await keepServerUserIdFrom(server.id, user);
   return ok(user);
 }
 
@@ -296,6 +304,7 @@ export async function signup(
   const stored = await persistSessionCookie(server, response, 'Sign-up');
   if (!stored.success) return stored;
   const { machine, ...user } = (await response.json()) as SwitchUser & { machine: unknown };
+  await keepServerUserIdFrom(server.id, user);
   const parsedMachine = signupMachineSchema.safeParse(machine);
   if (!parsedMachine.success) {
     log.warn('Switch sign-up response carried no readable machine status', {
@@ -337,6 +346,7 @@ export async function refreshSession(
       headers: {
         Accept: 'application/json',
         Cookie: `${SWITCH_AUTH_COOKIE}=${currentJwt}`,
+        ...CLIENT_HEADERS,
         ...(await consoleIdentityHeaders(server)),
       },
       redirect: 'manual',
@@ -617,6 +627,7 @@ async function browserCallbackHost(server: SwitchServer): Promise<string | null>
   let location: string | null;
   try {
     const response = await fetch(startUrl, {
+      headers: { ...CLIENT_HEADERS },
       redirect: 'manual',
       signal: AbortSignal.timeout(10_000),
     });
@@ -629,6 +640,15 @@ async function browserCallbackHost(server: SwitchServer): Promise<string | null>
     return null;
   }
   return location === null ? null : callbackHostHop(startUrl, new URL(location, startUrl).href);
+}
+
+/** The origin of `url`, or null for one that cannot be read. */
+function originOf(url: string): string | null {
+  try {
+    return new URL(url).origin;
+  } catch {
+    return null;
+  }
 }
 
 /** Keep the host a sign-in was followed to as the server's dashboard address.
@@ -674,6 +694,19 @@ async function oidcWindowLogin(
   // Set when the window follows the server to the host its identity provider
   // returns to; see `callbackHostHop`.
   let callbackOrigin: string | null = null;
+  // The window's requests to the server say they are Console's, as every
+  // other request this app makes to it does; requests to the identity
+  // provider are left exactly as the browser makes them.
+  const serverOrigins = new Set([originOf(gatewayUrl(server, '/')), originOf(startUrl)]);
+  ses.webRequest.onBeforeSendHeaders((details, callback) => {
+    const origin = originOf(details.url);
+    const toServer = origin !== null && (serverOrigins.has(origin) || origin === callbackOrigin);
+    callback({
+      requestHeaders: toServer
+        ? { ...details.requestHeaders, ...CLIENT_HEADERS }
+        : details.requestHeaders,
+    });
+  });
 
   const result = await new Promise<Result<true, LoginError>>((resolve) => {
     let settled = false;

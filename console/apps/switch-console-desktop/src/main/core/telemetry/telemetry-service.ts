@@ -8,6 +8,7 @@ import { forgetInstallId, getInstallId } from './install-id';
 import type { TelemetryInternal } from './internal-account';
 import { coarseOsVersion } from './os-version';
 import { buildOtlpPayload, postTelemetryEvent, TelemetrySendError } from './relay-client';
+import { forgetServerUserIds, serverUserIdFor } from './server-user-ids';
 import { TelemetrySession } from './session';
 
 /** OpenTelemetry's names for what `process.platform` calls darwin/win32/linux. */
@@ -16,6 +17,16 @@ const OS_TYPES: Record<string, string> = {
   win32: 'windows',
   linux: 'linux',
 };
+
+/**
+ * What an event is about, beyond its own properties. `serverId` names the one
+ * server it concerns, when there is one: the event is then sent under the id
+ * that server reports the signed-in person under (`./server-user-ids`), and
+ * under none when it has none. The server id itself is never sent. Leave it
+ * out for an event that is not about one server — a launch, an update — rather
+ * than guessing one.
+ */
+export type TrackOptions = { serverId?: string | null };
 
 class TelemetryService {
   private reportedDisabled = new Set<TelemetryDisabledReason>();
@@ -48,11 +59,12 @@ class TelemetryService {
    */
   async track<K extends TelemetryEventName>(
     name: K,
-    properties: TelemetryEventMap[K]
+    properties: TelemetryEventMap[K],
+    options: TrackOptions = {}
   ): Promise<void> {
     // Before the gate, which reads the database: the event happened now, not
     // whenever the reads that describe it finish.
-    return this.trackAt(name, properties, Date.now(), false);
+    return this.trackAt(name, properties, Date.now(), false, options);
   }
 
   /**
@@ -65,7 +77,8 @@ class TelemetryService {
     name: K,
     properties: TelemetryEventMap[K],
     timeMs: number,
-    background: boolean
+    background: boolean,
+    options: TrackOptions = {}
   ): Promise<void> {
     const resolution = resolveTelemetryConfig();
     if (!resolution.enabled) {
@@ -84,12 +97,14 @@ class TelemetryService {
       build: resolution.config.build,
       telemetryEnv: resolution.config.telemetryEnv,
       internal: await this.resolveInternal(),
+      userId: options.serverId ? await this.resolveUserId(options.serverId) : null,
       timeMs,
       sessionId,
     });
 
     if (!(await isTelemetryAllowed())) {
       await forgetInstallId();
+      await forgetServerUserIds();
       return;
     }
     await postTelemetryEvent(payload, resolution.config);
@@ -117,6 +132,16 @@ class TelemetryService {
     } catch (error) {
       log.warn('telemetry: could not tell whether the account is internal', { error });
       return 'unknown';
+    }
+  }
+
+  /** None when it cannot be read: an event without its person still counts. */
+  private async resolveUserId(serverId: string): Promise<string | null> {
+    try {
+      return await serverUserIdFor(serverId);
+    } catch (error) {
+      log.warn('telemetry: could not read the id a server reports this person under', { error });
+      return null;
     }
   }
 
@@ -148,7 +173,9 @@ export const telemetryService = new TelemetryService();
  * delete failed. Run at boot.
  */
 export async function forgetInstallIdWithoutConsent(): Promise<void> {
-  if (!(await isTelemetryAllowed())) await forgetInstallId();
+  if (await isTelemetryAllowed()) return;
+  await forgetInstallId();
+  await forgetServerUserIds();
 }
 
 /**
@@ -160,18 +187,20 @@ export async function forgetInstallIdWithoutConsent(): Promise<void> {
  */
 export function trackEvent<K extends TelemetryEventName>(
   name: K,
-  properties: TelemetryEventMap[K]
+  properties: TelemetryEventMap[K],
+  options: TrackOptions = {}
 ): void {
-  send(name, properties, Date.now(), false);
+  send(name, properties, Date.now(), false, options);
 }
 
 /** {@link trackEvent} for something that happened at `timeMs`, reported later. */
 export function trackEventAt<K extends TelemetryEventName>(
   name: K,
   properties: TelemetryEventMap[K],
-  timeMs: number
+  timeMs: number,
+  options: TrackOptions = {}
 ): void {
-  send(name, properties, timeMs, false);
+  send(name, properties, timeMs, false, options);
 }
 
 /**
@@ -182,23 +211,27 @@ export function trackEventAt<K extends TelemetryEventName>(
  */
 export function trackBackgroundEvent<K extends TelemetryEventName>(
   name: K,
-  properties: TelemetryEventMap[K]
+  properties: TelemetryEventMap[K],
+  options: TrackOptions = {}
 ): void {
-  send(name, properties, Date.now(), true);
+  send(name, properties, Date.now(), true, options);
 }
 
 function send<K extends TelemetryEventName>(
   name: K,
   properties: TelemetryEventMap[K],
   timeMs: number,
-  background: boolean
+  background: boolean,
+  options: TrackOptions
 ): void {
-  void telemetryService.trackAt(name, properties, timeMs, background).catch((error: unknown) => {
-    log.warn('telemetry: event not sent', {
-      event: 'telemetry_send_failed',
-      telemetryEvent: name,
-      errorCode: error instanceof TelemetrySendError ? error.code : 'unexpected',
-      error: String(error),
+  void telemetryService
+    .trackAt(name, properties, timeMs, background, options)
+    .catch((error: unknown) => {
+      log.warn('telemetry: event not sent', {
+        event: 'telemetry_send_failed',
+        telemetryEvent: name,
+        errorCode: error instanceof TelemetrySendError ? error.code : 'unexpected',
+        error: String(error),
+      });
     });
-  });
 }

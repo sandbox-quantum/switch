@@ -52,6 +52,29 @@ version of their own to them without also giving them a release of their own.
 
 ### [Unreleased]
 
+#### Added
+- **Product telemetry says where each event came from, and counts people.**
+  Every event carries a `source`: Switch Console, the web dashboard, an agent,
+  a messaging app, another API caller, or Switch's own background work. An
+  event a signed-in person caused carries a pseudonym for them, made with a
+  key the deployment keeps in its own database, so analytics can count people
+  rather than servers; the account id itself is never sent, and the same
+  person on two servers is two unrelated ids. Signing in, signing up and the
+  team survey answers are reported as the person. `GET /gateway/auth/config`
+  now says whether the server reports telemetry and what kind of server it is,
+  and the signed-in user response carries the person's `telemetry_user_id` so
+  Switch Console reports them under the same one. Nothing is sent with
+  `TELEMETRY_ENABLED` off, as before.
+- **The web dashboard reports onboarding and page views.** It posts what
+  people do to its own server (`POST /gateway/telemetry/events`), which checks
+  each event against a fixed catalogue, limits how many each address may send,
+  and sends them on as `switch_web.*`. Pages are reported by route, never by
+  URL.
+- **switch-buddy has its own telemetry.** A buddy being created, a person
+  messaging it, its replies (with how long the person waited), and the rooms
+  and agents it makes are reported as its owner's, and message and session
+  events say whether a buddy was involved.
+
 #### Changed
 - **Hosted agents v1 is frozen: every new cloud machine is a box.** There's no
   longer a setting to choose between v1 and boxes. A person who already has a
@@ -5274,6 +5297,18 @@ version of their own to them without also giving them a release of their own.
 ### [Unreleased]
 
 #### Added
+
+- **Usage data tells Switch Cloud from a server you run, and covers the whole
+  first run.** Console asks each server what kind it is instead of guessing
+  from its address, and says so on the events about that server. Every step
+  of the first run now reports, including the intro, practice runs, how the
+  first run ended, creating or joining a workspace, the cloud machine
+  warming up, provider sign-in results, and when switch-buddy is not offered.
+  Console names itself to every Switch server it calls (`X-Switch-Client`),
+  so the server can tell its requests from the web dashboard's.
+- **Usage about a Switch server is sent under the id that server counts you
+  under**, when the server reports usage itself: its own pseudonym for you,
+  never your account. It is forgotten when you sign out or turn sharing off.
 
 - **Antigravity agents can be steered mid-turn.** A message sent while an
   Antigravity agent works now reaches its running turn, as on Claude Code, Codex

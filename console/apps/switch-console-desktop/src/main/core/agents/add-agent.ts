@@ -11,11 +11,12 @@ import { ensureLocation, getLocationByHostDir } from '@main/core/locations/store
 import { getPlugin } from '@main/core/providers/plugin-registry';
 import { autoSessionWatcher } from '@main/core/switch-rooms/auto-session-watcher';
 import { type AvatarSettings, fetchAvatarSettings } from '@main/core/switch-servers/gateway-client';
+import { serverKindById } from '@main/core/switch-servers/server-kind';
 import { getServer } from '@main/core/switch-servers/servers-store';
 import { agentTypeOf } from '@main/core/telemetry/agent-type';
 import type { TelemetryAgentCreateFailure } from '@main/core/telemetry/events';
 import { entryPointOf } from '@main/core/telemetry/narrow';
-import { trackEvent } from '@main/core/telemetry/telemetry-service';
+import { trackEventAt } from '@main/core/telemetry/telemetry-service';
 import { withWorkspaceSession } from '@main/core/workspaces/workspace-session';
 import { requireWorkspaceForServer } from '@main/core/workspaces/workspaces-store';
 import { db } from '@main/db/client';
@@ -129,13 +130,22 @@ const ADD_AGENT_FAILURE_REASON: Record<
  * the user asked for.
  */
 function reportCreateFailure(params: AddAgentParams, reason: TelemetryAgentCreateFailure): void {
-  trackEvent('agent_created', {
-    agent_type: agentTypeOf(params.providerId),
-    location: params.sshHost === null ? 'local' : 'remote',
-    outcome: 'failure',
-    failure_reason: reason,
-    entry_point: entryPointOf(params.entryPoint),
-  });
+  const at = Date.now();
+  void serverKindById(params.serverId).then((server_kind) =>
+    trackEventAt(
+      'agent_created',
+      {
+        agent_type: agentTypeOf(params.providerId),
+        location: params.sshHost === null ? 'local' : 'remote',
+        outcome: 'failure',
+        failure_reason: reason,
+        entry_point: entryPointOf(params.entryPoint),
+        server_kind,
+      },
+      at,
+      { serverId: params.serverId }
+    )
+  );
 }
 
 /** The same, wrapped around a failing return so it can stay an expression. */

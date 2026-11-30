@@ -31,6 +31,7 @@ import { listStoppedControllerAgentIds } from '@main/core/switch-rooms/auto-sess
 import { autoSessionWatcher } from '@main/core/switch-rooms/auto-session-watcher';
 import { parseSwitchAgentCredentials } from '@main/core/switch-rooms/switch-credentials';
 import { postRoomMessage } from '@main/core/switch-rooms/switch-room-client';
+import { CLIENT_HEADERS } from '@main/core/switch-servers/client-header';
 import {
   AgentManagementUnavailableError,
   deleteManagedAgent,
@@ -654,7 +655,11 @@ async function controllerRefusal(serverId: string): Promise<string | null> {
   const protocol = await controllerProtocol();
   const response = await fetch(`${server.url}/v1/management/controllers/enroll`, {
     method: 'POST',
-    headers: { 'content-type': 'application/json', 'Switch-Controller-Protocol': protocol },
+    headers: {
+      'content-type': 'application/json',
+      'Switch-Controller-Protocol': protocol,
+      ...CLIENT_HEADERS,
+    },
     body: '{}',
     signal: AbortSignal.timeout(15_000),
   });

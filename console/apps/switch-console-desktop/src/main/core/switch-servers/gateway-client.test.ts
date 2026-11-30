@@ -2454,7 +2454,27 @@ describe('sign-up support', () => {
       testAccountResetEnabled: false,
       oidcLoginOptions: [],
       oidcBrowserHandoff: false,
+      deploymentKind: null,
     });
+  });
+
+  it('reads which kind of server it says it is, and nothing it does not know', async () => {
+    fetchMock.mockResolvedValueOnce(jsonResponse({ ...config, deployment_kind: 'switch_cloud' }));
+    await expect(fetchAuthConfig(SERVER)).resolves.toMatchObject({
+      deploymentKind: 'switch_cloud',
+    });
+    fetchMock.mockResolvedValueOnce(jsonResponse({ ...config, deployment_kind: 'mainframe' }));
+    await expect(fetchAuthConfig(SERVER)).resolves.toMatchObject({ deploymentKind: null });
+  });
+
+  it("says every request is Console's, to any server", async () => {
+    fetchMock.mockResolvedValueOnce(jsonResponse(config));
+    await fetchAuthConfig(SERVER);
+    const [, init] = fetchMock.mock.calls.at(-1) as unknown as [
+      string,
+      { headers: Record<string, string> },
+    ];
+    expect(init.headers['X-Switch-Client']).toBe('console');
   });
 
   it('reads the sign-in buttons and whether the browser can be used', async () => {

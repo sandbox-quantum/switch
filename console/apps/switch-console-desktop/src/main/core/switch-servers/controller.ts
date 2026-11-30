@@ -8,10 +8,15 @@ import { featureFlagsService } from '@main/core/feature-flags/feature-flags';
 import { isManagedServerRunning } from '@main/core/managed-switch-server/managed-server-status';
 import type {
   TelemetryAuthMethod,
+  TelemetryCloudMachineAction,
+  TelemetryCloudMachineFailure,
+  TelemetryEventMap,
   TelemetryServerAddFailure,
   TelemetrySignInFailure,
+  TelemetryWorkspaceFailure,
 } from '@main/core/telemetry/events';
-import { trackEvent } from '@main/core/telemetry/telemetry-service';
+import { keepServerUserId } from '@main/core/telemetry/server-user-ids';
+import { trackEvent, trackEventAt } from '@main/core/telemetry/telemetry-service';
 import { reconcileServerWorkspaces } from '@main/core/workspaces/reconcile-workspaces';
 import {
   withReachableServerWorkspaceSession,
@@ -25,6 +30,7 @@ import {
   requireWorkspaceForServer,
 } from '@main/core/workspaces/workspaces-store';
 import { log } from '@main/lib/logger';
+import { HostUnreachableError } from '@shared/core/remote-hosts/reachability';
 import type {
   ConnectorAppManagement,
   SaveConnectorAppInput,
@@ -137,6 +143,8 @@ import {
   assertServerAddress,
   NotTheServerAddressError,
 } from './server-address';
+import { deploymentKindOf, recordServerDeploymentKind } from './server-deployment-kind';
+import { serverKindById } from './server-kind';
 import { signOutOnServer } from './server-sign-out';
 import {
   addServer,
@@ -248,12 +256,16 @@ function reportSignIn(
   server: SwitchServer,
   failureReason: TelemetrySignInFailure
 ): void {
-  trackEvent('server_sign_in', {
-    auth_method: method,
-    server_kind: serverKindOf(server),
-    outcome: failureReason === 'none' ? 'success' : 'failure',
-    failure_reason: failureReason,
-  });
+  trackEvent(
+    'server_sign_in',
+    {
+      auth_method: method,
+      server_kind: serverKindOf(server),
+      outcome: failureReason === 'none' ? 'success' : 'failure',
+      failure_reason: failureReason,
+    },
+    { serverId: server.id }
+  );
 }
 
 /** Why registering an address failed, as a reportable code. */
@@ -285,7 +297,11 @@ async function registerSwitchCloud({ url }: SwitchCloudEndpoint): Promise<Switch
     });
     throw error;
   }
-  trackEvent('server_added', { server_kind: 'cloud', outcome: 'success', failure_reason: 'none' });
+  trackEvent(
+    'server_added',
+    { server_kind: 'cloud', outcome: 'success', failure_reason: 'none' },
+    { serverId: server.id }
+  );
   return server;
 }
 
@@ -299,6 +315,170 @@ async function forgetSession(serverId: string): Promise<void> {
   await deleteManagedClaudeCredential(serverId);
   await deleteSessionCookie(serverId);
   resetChatStream(serverId);
+}
+
+/** Why creating or joining a workspace failed, as a reportable code. */
+function workspaceFailureOf(error: unknown): TelemetryWorkspaceFailure {
+  if (error instanceof HostUnreachableError) return 'unreachable';
+  if (error instanceof GatewayError) {
+    if (error.kind === 'unauthorized') return 'unauthenticated';
+    if (error.kind === 'network') return 'unreachable';
+    const status = error.status ?? 0;
+    if (status === 409) return 'conflict';
+    if (status === 403 || status === 410) return 'refused';
+    if (status === 404) return 'not_found';
+    return status >= 500 ? 'server_error' : 'refused';
+  }
+  return 'error';
+}
+
+/** Report a workspace being created, or failing to be, on `serverId`. */
+function reportWorkspaceCreated(
+  serverId: string,
+  kind: TelemetryEventMap['workspace_created']['kind']
+): (failure_reason: TelemetryWorkspaceFailure) => void {
+  return (failure_reason) => {
+    const at = Date.now();
+    void serverKindById(serverId).then((server_kind) =>
+      trackEventAt(
+        'workspace_created',
+        {
+          kind,
+          server_kind,
+          outcome: failure_reason === 'none' ? 'success' : 'failure',
+          failure_reason,
+        },
+        at,
+        { serverId }
+      )
+    );
+  };
+}
+
+/** Report a workspace being joined, or failing to be, on `serverId`. */
+function reportWorkspaceJoined(
+  serverId: string,
+  via: TelemetryEventMap['workspace_joined']['via']
+): (failure_reason: TelemetryWorkspaceFailure) => void {
+  return (failure_reason) => {
+    const at = Date.now();
+    void serverKindById(serverId).then((server_kind) =>
+      trackEventAt(
+        'workspace_joined',
+        {
+          via,
+          server_kind,
+          outcome: failure_reason === 'none' ? 'success' : 'failure',
+          failure_reason,
+        },
+        at,
+        { serverId }
+      )
+    );
+  };
+}
+
+/** Run a workspace call and `report` it either way; its result or error is the caller's. */
+async function reportingWorkspace<T>(
+  report: (failure_reason: TelemetryWorkspaceFailure) => void,
+  run: () => Promise<T>
+): Promise<T> {
+  try {
+    const result = await run();
+    report('none');
+    return result;
+  } catch (error) {
+    report(workspaceFailureOf(error));
+    throw error;
+  }
+}
+
+/** A server whose deployment does not turn cloud machines on. */
+class CloudMachinesOffError extends Error {
+  constructor(server: SwitchServer) {
+    super(`${server.name} does not have cloud machines turned on.`);
+    this.name = 'CloudMachinesOffError';
+  }
+}
+
+/** Why a cloud machine call failed, as a reportable code. */
+function cloudMachineFailureOf(error: unknown): TelemetryCloudMachineFailure {
+  if (error instanceof CloudMachinesOffError) return 'not_offered';
+  if (error instanceof HostUnreachableError) return 'unreachable';
+  if (error instanceof GatewayError) {
+    if (error.kind === 'unauthorized') return 'unauthenticated';
+    if (error.kind === 'network') return 'unreachable';
+    return (error.status ?? 0) >= 500 ? 'server_error' : 'refused';
+  }
+  return 'error';
+}
+
+function reportCloudMachine(
+  serverId: string,
+  action: TelemetryCloudMachineAction,
+  failureReason: TelemetryCloudMachineFailure
+): void {
+  const at = Date.now();
+  void serverKindById(serverId).then((server_kind) =>
+    trackEventAt(
+      'cloud_machine_action',
+      {
+        action,
+        server_kind,
+        outcome: failureReason === 'none' ? 'success' : 'failure',
+        failure_reason: failureReason,
+      },
+      at,
+      { serverId }
+    )
+  );
+}
+
+/** Run a cloud machine call and report it either way; its result or error is the caller's. */
+async function reportingCloudMachine<T>(
+  serverId: string,
+  action: TelemetryCloudMachineAction,
+  run: () => Promise<T>
+): Promise<T> {
+  try {
+    const result = await run();
+    reportCloudMachine(serverId, action, 'none');
+    return result;
+  } catch (error) {
+    reportCloudMachine(serverId, action, cloudMachineFailureOf(error));
+    throw error;
+  }
+}
+
+/**
+ * The server's sign-in settings, keeping on the way which kind of server it
+ * says it is (`server-deployment-kind.ts`).
+ */
+async function readAuthConfig(server: SwitchServer): Promise<SwitchAuthConfig> {
+  const config = await fetchAuthConfig(server);
+  recordServerDeploymentKind(server.url, config.deploymentKind);
+  return config;
+}
+
+/** The servers asked this run, so one predating the answer is not asked on every status check. */
+const askedDeploymentKind = new Set<string>();
+
+/**
+ * Ask a signed-in server which kind it is, once, when it has not said yet
+ * (`server-deployment-kind.ts`): every event about it then reports Switch Cloud
+ * as `cloud`. Best effort and never awaited — a server that cannot answer
+ * keeps being told by its address.
+ */
+function learnDeploymentKind(server: SwitchServer): void {
+  if (server.managed || deploymentKindOf(server.url) !== null) return;
+  if (askedDeploymentKind.has(server.url)) return;
+  askedDeploymentKind.add(server.url);
+  void readAuthConfig(server).catch((error: unknown) => {
+    log.warn('switch-servers: could not ask which kind of server a server is', {
+      server: server.id,
+      error: String(error),
+    });
+  });
 }
 
 export const switchServersController = createRPCController({
@@ -335,15 +515,14 @@ export const switchServersController = createRPCController({
     machineId: string,
     action: 'stop' | 'start' | 'retry',
     revision: number
-  ) =>
-    withReachableServerWorkspaceSession(serverId, (server) =>
-      cloudMachineLifecycle(
-        server,
-        machineId,
-        z.enum(['stop', 'start', 'retry']).parse(action),
-        revision
+  ) => {
+    const checked = z.enum(['stop', 'start', 'retry']).parse(action);
+    return reportingCloudMachine(serverId, checked, () =>
+      withReachableServerWorkspaceSession(serverId, (server) =>
+        cloudMachineLifecycle(server, machineId, checked, revision)
       )
-    ),
+    );
+  },
 
   listServers: (): Promise<SwitchServer[]> => listServers(),
 
@@ -370,11 +549,11 @@ export const switchServersController = createRPCController({
       });
       throw error;
     }
-    trackEvent('server_added', {
-      server_kind: serverKindOf(server),
-      outcome: 'success',
-      failure_reason: 'none',
-    });
+    trackEvent(
+      'server_added',
+      { server_kind: serverKindOf(server), outcome: 'success', failure_reason: 'none' },
+      { serverId: server.id }
+    );
     return server;
   },
 
@@ -537,10 +716,11 @@ export const switchServersController = createRPCController({
    * the next one rather than stranding it on the server forever, which is what
    * a rename issued from this call site would have done.
    */
-  createWorkspace: async (params: { serverId: string; name: string }): Promise<Workspace> => {
-    const server = await requireReachableServer(params.serverId);
-    return recordCreated(server, await createOrganization(server, params.name));
-  },
+  createWorkspace: async (params: { serverId: string; name: string }): Promise<Workspace> =>
+    reportingWorkspace(reportWorkspaceCreated(params.serverId, 'new_organization'), async () => {
+      const server = await requireReachableServer(params.serverId);
+      return recordCreated(server, await createOrganization(server, params.name));
+    }),
 
   /**
    * Add a workspace to the organization `workspaceId` belongs to, owned by the
@@ -551,20 +731,27 @@ export const switchServersController = createRPCController({
     workspaceId: string;
     name: string;
   }): Promise<Workspace> => {
-    const tenant = await withReachableWorkspaceSession(params.workspaceId, (server) =>
-      createOrganizationWorkspace(server, params.name)
+    const server = await workspaceServer(params.workspaceId);
+    return reportingWorkspace(
+      reportWorkspaceCreated(server.id, 'added_to_organization'),
+      async () => {
+        const tenant = await withReachableWorkspaceSession(params.workspaceId, (session) =>
+          createOrganizationWorkspace(session, params.name)
+        );
+        return recordCreated(server, tenant);
+      }
     );
-    return recordCreated(await workspaceServer(params.workspaceId), tenant);
   },
 
   /**
    * Accept an invitation on a server, and return the local row for the
    * workspace it joined.
    */
-  acceptInvitation: async (params: { serverId: string; token: string }): Promise<Workspace> => {
-    const server = await requireReachableServer(params.serverId);
-    return recordJoined(server, await acceptInvitation(server, params.token));
-  },
+  acceptInvitation: async (params: { serverId: string; token: string }): Promise<Workspace> =>
+    reportingWorkspace(reportWorkspaceJoined(params.serverId, 'invite_link'), async () => {
+      const server = await requireReachableServer(params.serverId);
+      return recordJoined(server, await acceptInvitation(server, params.token));
+    }),
 
   /** The invitations waiting for the signed-in account on a server. */
   listPendingInvitations: async (serverId: string): Promise<PendingInvitations> =>
@@ -579,13 +766,14 @@ export const switchServersController = createRPCController({
     serverId: string;
     tenantId: string;
     invitationId: string;
-  }): Promise<Workspace> => {
-    const server = await requireReachableServer(params.serverId);
-    return recordJoined(
-      server,
-      await acceptPendingInvitation(server, params.tenantId, params.invitationId)
-    );
-  },
+  }): Promise<Workspace> =>
+    reportingWorkspace(reportWorkspaceJoined(params.serverId, 'invitation'), async () => {
+      const server = await requireReachableServer(params.serverId);
+      return recordJoined(
+        server,
+        await acceptPendingInvitation(server, params.tenantId, params.invitationId)
+      );
+    }),
 
   /** The workspaces open to the signed-in account's domain on a server. */
   listJoinableWorkspaces: async (serverId: string): Promise<JoinableWorkspaces> =>
@@ -598,13 +786,14 @@ export const switchServersController = createRPCController({
   joinWorkspaceByDomain: async (params: {
     serverId: string;
     tenantId: string;
-  }): Promise<Workspace> => {
-    const server = await requireReachableServer(params.serverId);
-    return recordJoined(server, await joinWorkspaceByDomain(server, params.tenantId));
-  },
+  }): Promise<Workspace> =>
+    reportingWorkspace(reportWorkspaceJoined(params.serverId, 'domain'), async () => {
+      const server = await requireReachableServer(params.serverId);
+      return recordJoined(server, await joinWorkspaceByDomain(server, params.tenantId));
+    }),
 
   getAuthConfig: async (serverId: string): Promise<SwitchAuthConfig> =>
-    fetchAuthConfig(await requireReachableServer(serverId)),
+    readAuthConfig(await requireReachableServer(serverId)),
 
   /** Switch Trust's one server-global guardrails settings row. Admin-only
    * (a deployment operator) — not scoped to a workspace, since one policy
@@ -729,7 +918,7 @@ export const switchServersController = createRPCController({
     }
     let result: Result<true, LoginError>;
     try {
-      const config = await fetchAuthConfig(server);
+      const config = await readAuthConfig(server);
       result = await oidcLogin(server, provider, config.oidcBrowserHandoff);
     } catch (error) {
       // The server's sign-in settings could not be read, or the sign-in threw.
@@ -757,17 +946,27 @@ export const switchServersController = createRPCController({
       displayName: params.displayName,
     });
     reportSignIn('signup', server, signupFailureReason(result));
-    if (result.success) await adoptWorkspaces(server);
+    if (result.success) {
+      // Whether the server began warming the new account's cloud machine: the
+      // first step of Switch Cloud that a sign-up starts, and that nothing
+      // else reports.
+      reportCloudMachine(
+        server.id,
+        'sign_up',
+        result.data.machine.status === 'starting' ? 'none' : 'unavailable'
+      );
+      await adoptWorkspaces(server);
+    }
     return result;
   },
 
   ensureCloudMachine: (serverId: string) =>
-    withReachableServerWorkspaceSession(serverId, async (server) => {
-      if (!(await hostedAgentsOn(server))) {
-        throw new Error(`${server.name} does not have cloud machines turned on.`);
-      }
-      return ensureCloudMachine(server);
-    }),
+    reportingCloudMachine(serverId, 'warm', () =>
+      withReachableServerWorkspaceSession(serverId, async (server) => {
+        if (!(await hostedAgentsOn(server))) throw new CloudMachinesOffError(server);
+        return ensureCloudMachine(server);
+      })
+    ),
 
   logout: async (serverId: string): Promise<void> => {
     // Read before the cookie goes, so the kind of server is still knowable — and
@@ -781,7 +980,9 @@ export const switchServersController = createRPCController({
   /** Change the signed-in person's display name, answering with the updated user. The caller re-reads the signed-in status (`refreshStatus`) so the new name shows everywhere. */
   updateMyName: async (params: { serverId: string; name: string }): Promise<SwitchUser> => {
     const server = await requireReachableServer(params.serverId);
-    return updateMyName(server, params.name);
+    const user = await updateMyName(server, params.name);
+    await keepServerUserId(server.id, user.telemetryUserId);
+    return user;
   },
 
   /** Change the signed-in person's password. Refusals carry the server's reason. */
@@ -863,6 +1064,8 @@ export const switchServersController = createRPCController({
     }
     try {
       const user = await fetchMe(server);
+      await keepServerUserId(server.id, user.telemetryUserId);
+      learnDeploymentKind(server);
       return { serverId, connected: true, user };
     } catch (cause) {
       if (cause instanceof GatewayError && cause.kind === 'unauthorized') {

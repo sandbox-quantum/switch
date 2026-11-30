@@ -1,10 +1,12 @@
 import { z } from 'zod';
+import { serverKindById } from '@main/core/switch-servers/server-kind';
 import { log } from '@main/lib/logger';
 import { ALL_COMMAND_DEFS, type CommandId } from '@shared/commands';
 import { ADD_SERVER_CHOICES, ADD_SERVER_STEPS } from '@shared/core/switch-servers/add-server-steps';
+import type { RendererTelemetryEvents } from '@shared/core/telemetry/renderer-events';
 import { VIEW_IDS } from '@shared/core/views/view-ids';
 import type { TelemetryEventMap, TelemetryEventName } from './events';
-import { trackEvent } from './telemetry-service';
+import { trackEvent, trackEventAt } from './telemetry-service';
 
 /**
  * The command ids that exist, as a set to check a received value against.
@@ -49,6 +51,7 @@ const RENDERER_TELEMETRY_SCHEMAS = {
     step: z.enum(ADD_SERVER_STEPS),
     choice: z.enum(ADD_SERVER_CHOICES),
     first_run: z.boolean(),
+    rehearsal: z.boolean(),
   }),
   onboarding_page: z.object({
     page: z.enum([
@@ -63,19 +66,65 @@ const RENDERER_TELEMETRY_SCHEMAS = {
       'provider_setup',
     ]),
     path: z.enum(['none', 'cloud', 'local', 'external']),
+    rehearsal: z.boolean(),
+  }),
+  onboarding_action: z.object({
+    action: z.enum([
+      'intro_played',
+      'intro_skipped',
+      'intro_failed',
+      'finished',
+      'finished_with_buddy',
+      'finished_without_buddy',
+      'finished_buddy_not_offered',
+      'finish_later',
+      'back_to_app',
+      'buddy_open_failed',
+      'sign_in_chosen',
+      'sign_up_chosen',
+      'workspaces_load_failed',
+      'workspaces_retry',
+      'workspace_opened',
+      'workspace_opened_automatically',
+      'sent_to_create_workspace',
+      'connections_skipped',
+      'agent_step_closed',
+    ]),
+    outcome: z.enum(['success', 'failure']),
+    rehearsal: z.boolean(),
   }),
   buddy_step: z.object({
     action: z.enum([
       'start',
+      'start_queued',
+      'start_dropped',
       'skip',
+      'back',
       'setup_opened',
       'install',
       'sign_in',
+      'sign_in_succeeded',
+      'sign_in_failed',
+      'sign_in_cancelled',
+      'sign_in_code_sent',
       'check_again',
+      'check_again_found',
+      'check_again_none',
+      'check_again_failed',
       'create_failed',
       'opened_existing',
       'intro_opened',
       'intro_dismissed',
+      'flags_failed',
+      'flags_retry',
+      'not_offered',
+      'computer_consent_shown',
+      'computer_turned_on',
+      'computer_cancelled',
+      'computer_retry',
+      'computer_failed',
+      'providers_gave_up',
+      'no_provider_ready',
     ]),
     provider: z.enum([
       'claude',
@@ -95,6 +144,7 @@ const RENDERER_TELEMETRY_SCHEMAS = {
       'junie',
       'none',
     ]),
+    rehearsal: z.boolean(),
   }),
   home_action: z.object({
     action: z.enum(['chip', 'connect_ai', 'message']),
@@ -110,8 +160,24 @@ const RENDERER_TELEMETRY_SCHEMAS = {
   }),
   renderer_crashed: z.object({}),
 } as const satisfies {
-  [K in RendererTelemetryEvent]: z.ZodType<TelemetryEventMap[K]>;
+  [K in RendererTelemetryEvent]: z.ZodType<RendererTelemetryEvents[K]>;
 };
+
+/**
+ * The events about one server, which carry its kind: read here from the
+ * server the interface named, never supplied by the interface.
+ */
+const SERVER_KIND_EVENTS = new Set<RendererTelemetryEvent>([
+  'onboarding_action',
+  'buddy_step',
+  'home_action',
+]);
+
+/**
+ * What the main process adds to an event the interface reported, so the
+ * catalogue's shape is the interface's plus these. Asserted below.
+ */
+type AddedHere = { server_kind: TelemetryEventMap['buddy_step']['server_kind'] };
 
 /**
  * What this gate lets through is exactly what the catalogue declares.
@@ -140,9 +206,25 @@ const RENDERER_TELEMETRY_SCHEMAS = {
 type SchemaExtra = {
   [K in RendererTelemetryEvent]: Exclude<
     keyof (typeof RENDERER_TELEMETRY_SCHEMAS)[K]['shape'],
-    keyof TelemetryEventMap[K]
+    keyof RendererTelemetryEvents[K]
   >;
 }[RendererTelemetryEvent];
+
+/**
+ * The catalogue declares nothing for an interface event beyond what the
+ * interface supplies and what is added here: a property it declared and
+ * neither side filled would be dropped at the emitter, the event sent minus
+ * a dimension.
+ */
+type CatalogueExtra = {
+  [K in RendererTelemetryEvent]: Exclude<
+    keyof TelemetryEventMap[K],
+    keyof RendererTelemetryEvents[K] | keyof AddedHere
+  >;
+}[RendererTelemetryEvent];
+
+const _catalogueAddsOnlyServerKind: [CatalogueExtra] extends [never] ? true : never = true;
+void _catalogueAddsOnlyServerKind;
 
 const _schemasAddNothing: [SchemaExtra] extends [never] ? true : never = true;
 void _schemasAddNothing;
@@ -168,6 +250,7 @@ export type RendererTelemetryEvent =
   | 'deeplink_opened'
   | 'add_server_step'
   | 'onboarding_page'
+  | 'onboarding_action'
   | 'buddy_step'
   | 'home_action'
   | 'renderer_crashed';
@@ -175,7 +258,20 @@ export type RendererTelemetryEvent =
 export type RendererTelemetryRequest = {
   name: RendererTelemetryEvent;
   properties: Record<string, unknown>;
+  /**
+   * The server the moment is about, when it is about one. Used here to read
+   * that server's kind and the person it reports, and never sent: an id the
+   * app does not hold reads as no server.
+   */
+  serverId?: unknown;
 };
+
+/** The server a request named, as an id to look up, or null for none worth looking up. */
+function namedServer(serverId: unknown): string | null {
+  return typeof serverId === 'string' && serverId.length > 0 && serverId.length <= 128
+    ? serverId
+    : null;
+}
 
 /**
  * Report an event the interface observed, if it is one it may report.
@@ -208,5 +304,21 @@ export function trackFromRenderer(request: RendererTelemetryRequest): void {
     return;
   }
 
-  trackEvent(request.name, parsed.data as TelemetryEventMap[RendererTelemetryEvent]);
+  const serverId = namedServer(request.serverId);
+  if (!SERVER_KIND_EVENTS.has(request.name)) {
+    trackEvent(request.name, parsed.data as TelemetryEventMap[RendererTelemetryEvent], {
+      serverId,
+    });
+    return;
+  }
+  // Timed now, not once the server is read: the event happened when it was reported.
+  const at = Date.now();
+  void serverKindById(serverId).then((server_kind) =>
+    trackEventAt(
+      request.name,
+      { ...parsed.data, server_kind } as TelemetryEventMap[RendererTelemetryEvent],
+      at,
+      { serverId }
+    )
+  );
 }

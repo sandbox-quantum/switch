@@ -382,6 +382,7 @@ function reportWithBridge(
 function reportRoomCreated(
   workspaceId: string,
   bridgeId: string | null | undefined,
+  serverId: string,
   rest: {
     server_kind: TelemetryServerKind;
     agent_count: number;
@@ -398,7 +399,8 @@ function reportRoomCreated(
         bridge_platform,
         outcome: rest.failure_reason === 'none' ? 'success' : 'failure',
       },
-      at
+      at,
+      { serverId }
     )
   );
 }
@@ -491,7 +493,8 @@ async function reportTemplateMade(
         failure_reason: 'none',
         source: 'template',
       },
-      at
+      at,
+      { serverId: server.id }
     );
   }
 
@@ -510,8 +513,10 @@ async function reportTemplateMade(
         outcome: 'success',
         failure_reason: 'none',
         entry_point: entryPointOf(agents.entryPoint),
+        server_kind: serverKind,
       },
-      at
+      at,
+      { serverId: server.id }
     );
   }
 }
@@ -877,7 +882,7 @@ export const workspacesController = createRPCController({
     // within this call's would be left addressing whichever workspace the
     // session had moved on to by the time it ran.
     const report = (failure_reason: TelemetryRoomCreateFailure) =>
-      reportRoomCreated(params.workspaceId, params.bridgeId, {
+      reportRoomCreated(params.workspaceId, params.bridgeId, known.id, {
         server_kind: serverKindOf(known),
         agent_count: params.agentIds.length,
         has_instructions: (params.instructions?.trim().length ?? 0) > 0,
@@ -1532,7 +1537,11 @@ export const workspacesController = createRPCController({
   }): Promise<RetireOutcome | null> => {
     const known = await workspaceServer(params.workspaceId);
     const report = (outcome: TelemetryOutcome) =>
-      trackEvent('room_deleted', { server_kind: serverKindOf(known), outcome });
+      trackEvent(
+        'room_deleted',
+        { server_kind: serverKindOf(known), outcome },
+        { serverId: known.id }
+      );
 
     // A host that has gone down refuses the deletion as surely as the gateway
     // can, and the event has an outcome precisely so a refusal is counted.

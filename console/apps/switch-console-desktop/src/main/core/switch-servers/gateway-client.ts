@@ -152,7 +152,9 @@ import type {
 } from '@shared/core/workspaces/invitations';
 import type { OrganizationRole, WorkspaceRole } from '@shared/core/workspaces/workspaces';
 import { extractAuthCookie, reauthenticateManagedServer, refreshSession } from './auth';
+import { CLIENT_HEADERS } from './client-header';
 import { consoleIdentityHeaders } from './console-identity';
+import { asDeploymentKind } from './deployment-kinds';
 import { describeNetworkFailure } from './network-failure';
 import { NoManagementApiError, RedirectedAddressError } from './server-address';
 import { getSessionCookie, setSessionCookie } from './servers-store';
@@ -376,7 +378,7 @@ export async function gatewaySocketTarget(
   const cookie = await resolveAuthCookie(server);
   return {
     url: gatewayUrl(server, path).replace(/^http/, 'ws'),
-    headers: { ...identity, Cookie: `switch_auth=${cookie}` },
+    headers: { ...CLIENT_HEADERS, ...identity, Cookie: `switch_auth=${cookie}` },
   };
 }
 
@@ -408,7 +410,11 @@ export async function gatewayRequest(
 
   const identity = await consoleIdentityHeaders(server);
   const sendOnce = async (cookie: string | null): Promise<Response> => {
-    const headers: Record<string, string> = { Accept: 'application/json', ...identity };
+    const headers: Record<string, string> = {
+      Accept: 'application/json',
+      ...CLIENT_HEADERS,
+      ...identity,
+    };
     if (options.body !== undefined) {
       headers['Content-Type'] = 'application/json';
     }
@@ -530,6 +536,7 @@ export async function fetchAuthConfig(server: SwitchServer): Promise<SwitchAuthC
     test_account_reset_enabled?: boolean;
     oidc_login_options?: { id: string; label: string }[];
     oidc_browser_handoff?: boolean;
+    deployment_kind?: unknown;
   };
   return {
     passwordLoginEnabled: json.password_login_enabled,
@@ -540,6 +547,8 @@ export async function fetchAuthConfig(server: SwitchServer): Promise<SwitchAuthC
     // Absent on servers predating them: one button, in the app's own window.
     oidcLoginOptions: (json.oidc_login_options ?? []).map(({ id, label }) => ({ id, label })),
     oidcBrowserHandoff: json.oidc_browser_handoff === true,
+    // Absent on a server predating it, whose kind is then worked out as before.
+    deploymentKind: asDeploymentKind(json.deployment_kind),
   };
 }
 
@@ -822,6 +831,7 @@ type UserResponseJson = {
   role: string;
   server?: ServerDeclarationJson | null;
   has_password?: boolean;
+  telemetry_user_id?: unknown;
 };
 
 /**
@@ -847,6 +857,7 @@ function mapUser(json: UserResponseJson): SwitchUser {
     role: json.role,
     server: mapServerDeclaration(json.server ?? null),
     ...(json.has_password !== undefined ? { hasPassword: json.has_password } : {}),
+    telemetryUserId: typeof json.telemetry_user_id === 'string' ? json.telemetry_user_id : null,
   };
 }
 
