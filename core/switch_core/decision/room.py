@@ -5,7 +5,9 @@ and the commands it replaced.
 The mode is resolved from the room's own choice, its workspace's default and
 the server's (`decision/routing.py`); the triage agent is
 `auto_route_fallback_agent` (an agent id). Whether auto-route can act in the
-room is the workspace's (`decision/settings.py`).
+room is the workspace's (`decision/settings.py`), and the operator's: while
+the kill switch is off (`switch-auto-route off`), every Auto-route room says it
+acts as Follow-ups, with the operator's reason.
 """
 
 from __future__ import annotations
@@ -17,6 +19,7 @@ from sqlalchemy import func, select
 
 from switch_core.db.models import Agent, Room, room_agents
 from switch_core.db.stores.room_store import RoomStore, auto_route_fallback_in
+from switch_core.db.stores.server_settings_store import ServerSettingsStore
 from switch_core.decision.routing import (
     MODE_LABELS,
     ResolvedRouting,
@@ -32,6 +35,12 @@ from switch_core.decision.settings import (
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
+
+
+KILLSWITCH_REASON = (
+    "Whoever runs Switch has turned auto-route off for the whole server for now. "
+    "The room's setting is kept and takes effect again when they turn it back on."
+)
 
 
 @dataclass(frozen=True)
@@ -115,6 +124,14 @@ async def room_routing_state(
         if availability.enabled
         else Availability(available=False, reason=FLAG_OFF_REASON)
     )
+    if checked.available:
+        switch = await ServerSettingsStore().auto_route(session)
+        if switch.disabled:
+            checked = Availability(
+                available=False,
+                reason=KILLSWITCH_REASON
+                + (f" Their reason: {switch.reason}" if switch.reason else ""),
+            )
     return RoomRoutingState(
         routing=routing,
         agent_name=agent.name if agent is not None else None,

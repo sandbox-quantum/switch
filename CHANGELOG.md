@@ -59,7 +59,10 @@ version of their own to them without also giving them a release of their own.
   and within 10 seconds if it missed the signal; a replica starting while it is
   off starts off. While it is off, auto-route rooms behave as Follow-ups rooms
   and no decision service is asked; rooms' settings are untouched, so turning
-  it back on restores them. Each change is recorded in the server's audit log
+  it back on restores them. Meanwhile each auto-route room says so: `!routing`,
+  the room's routing in the API (`available: false` with the reason, the
+  operator's included), and the room settings in Console and the gateway. Each
+  change is recorded in the server's audit log
   (`auto_route.turned_off`, `auto_route.turned_on`). Stored in a new
   `server_settings` table (migration `b3e7d1a9c4f2`).
 - **A breaker in front of the decision service.** After 5 decisions in a row

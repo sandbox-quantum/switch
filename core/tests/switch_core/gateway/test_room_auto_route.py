@@ -41,7 +41,9 @@ from switch_core.db.stores.decision_settings_store import DecisionSettingsStore
 from switch_core.db.stores.external_user_store import ExternalUserStore
 from switch_core.db.stores.room_role_store import RoomRoleStore
 from switch_core.db.stores.room_store import AUTO_ROUTE_FALLBACK_KEY, RoomStore
+from switch_core.db.stores.server_settings_store import ServerSettingsStore
 from switch_core.db.stores.user_store import UserStore
+from switch_core.decision.room import KILLSWITCH_REASON
 from switch_core.decision.routing import (
     AUTO_ROUTE_ON_KEY,
     ROUTING_KEY,
@@ -646,6 +648,31 @@ class TestTheRoutingRoutes:
 
         assert routing["mode"] == "auto_route"
         assert routing["available"] is False
+
+    async def test_the_operator_s_kill_switch_shows_in_the_room(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        owner = await _user(session_factory, "owner", "member")
+        room, _, _ = await _room(session_factory, owner)
+        app = _app(session_factory, default_routing=RoutingMode.AUTO_ROUTE)
+        async with session_factory() as session:
+            await ServerSettingsStore().set_auto_route(
+                session, disabled=True, reason="provider outage"
+            )
+            await session.commit()
+        async with _as(app, owner) as client:
+            routing = (await client.get(f"/rooms/{room.id}/routing")).json()
+            # Choosing Auto-route is still allowed: the setting waits for the
+            # switch to come back on.
+            put = await client.put(
+                f"/rooms/{room.id}/routing", json={"mode": "auto_route"}
+            )
+
+        assert routing["mode"] == "auto_route"
+        assert routing["available"] is False
+        assert routing["reason"] == f"{KILLSWITCH_REASON} Their reason: provider outage"
+        assert put.status_code == 200
+        assert put.json()["source"] == "own"
 
     async def test_the_one_agent_is_checked(
         self, session_factory: async_sessionmaker[AsyncSession]
