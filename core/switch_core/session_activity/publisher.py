@@ -154,9 +154,7 @@ _WEDGE_NOTICE = (
     "showing is the last thing the stream wrote, not where the turn got to — "
     "the turn itself was unaffected."
 )
-_HOST_OFFLINE = (
-    "The agent's host is offline, so this cannot be answered until it reconnects."
-)
+_HOST_OFFLINE = "The agent has gone offline, so this can't be answered until it's back."
 
 Mark = Literal["queued", "working"]
 

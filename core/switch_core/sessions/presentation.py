@@ -167,11 +167,12 @@ async def request_card_recipient(
 def activity_error_summary(turn: TurnUpsert, *, online: bool) -> str | None:
     """Describe state without leaking provider notices or session-private output."""
     if turn.status == "error":
-        return "The agent could not complete this request. Open Switch Console for details."
+        return (
+            "The agent couldn't finish this request. Its owner can see what "
+            "went wrong in Switch Console."
+        )
     if turn.status not in {"queued", "running"}:
         return None
     if not online:
-        return (
-            "The agent's host is offline, so this cannot continue until it reconnects."
-        )
+        return "The agent has gone offline, so this request is on hold until it's back."
     return None

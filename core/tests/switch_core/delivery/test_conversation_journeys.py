@@ -416,7 +416,8 @@ class TestJourneys:
         assert await room.reached(from_alice) == {"helper"}
         refusals = await room.auto_replies("helper")
         assert not any(
-            "not permitted" in body or "only take" in body for body in refusals
+            "can't give me instructions" in body or "only take" in body
+            for body in refusals
         )
 
     async def test_11_after_assign_agent_every_message_reaches_it(
@@ -598,7 +599,8 @@ class TestAttachments:
         assert await room.reached(told) == set()
         refusals = await room.auto_replies("helper")
         assert not any(
-            "not permitted" in body or "only take" in body for body in refusals
+            "can't give me instructions" in body or "only take" in body
+            for body in refusals
         )
 
     async def test_a_file_to_the_room_reaches_nobody(self, room: Journey) -> None:
