@@ -618,13 +618,48 @@ def current_branch(dry_run: bool) -> str:
     return result.stdout.strip()
 
 
-def commit_completed_fix(dry_run: bool) -> str | None:
-    """Commit pending changes from a completed fix. Returns commit message or None."""
+NEVER_COMMIT_PATHS = {".cm_project"}
+
+
+def find_uncommittable_changes() -> list[str]:
+    """Return changed paths that must not be committed.
+
+    These are gitignored paths (build output, bundled dependencies) that a fix
+    reached anyway, e.g. by force-adding them, plus cm's own project file.
+    """
+    diff = run_cmd(["git", "diff", "--name-only", "-z", "HEAD"], cwd=REPO_DIR)
+    untracked = run_cmd(
+        ["git", "ls-files", "--others", "--exclude-standard", "-z"], cwd=REPO_DIR
+    )
+    changed = sorted(
+        {p for p in (diff.stdout + untracked.stdout).split("\0") if p}
+    )
+    if not changed:
+        return []
+    check = subprocess.run(
+        ["git", "check-ignore", "--no-index", "--stdin", "-z"],
+        input="\0".join(changed) + "\0",
+        capture_output=True,
+        text=True,
+        cwd=REPO_DIR,
+    )
+    if check.returncode not in (0, 1):
+        raise RuntimeError(f"git check-ignore failed: {check.stderr.strip()}")
+    ignored = {p for p in check.stdout.split("\0") if p}
+    return [p for p in changed if p in ignored or p in NEVER_COMMIT_PATHS]
+
+
+def commit_completed_fix(dry_run: bool) -> tuple[str | None, list[str]]:
+    """Commit pending changes from a completed fix.
+
+    Returns the commit message (None if nothing was committed) and the changed
+    paths that were left out because they must not be committed.
+    """
     if dry_run:
-        return None
+        return None, []
     status = run_cmd(["git", "status", "--porcelain"], cwd=REPO_DIR)
     if not status.stdout.strip():
-        return None
+        return None, []
 
     scope = "security"
     title = "codemender auto-fix"
@@ -635,18 +670,40 @@ def commit_completed_fix(dry_run: bool) -> str | None:
     except (FileNotFoundError, json.JSONDecodeError):
         pass
 
+    excluded = find_uncommittable_changes()
     run_cmd(["git", "add", "-A"], cwd=REPO_DIR)
-    commit_msg = f"fix({scope}): {title}"
-    if len(commit_msg) > 72:
-        commit_msg = commit_msg[:69] + "..."
-    run_cmd(["git", "commit", "-m", commit_msg], cwd=REPO_DIR, check=False)
+    if excluded:
+        in_head = run_cmd(
+            ["git", "ls-tree", "-r", "-z", "--name-only", "HEAD", "--", *excluded],
+            cwd=REPO_DIR,
+        )
+        tracked = [p for p in in_head.stdout.split("\0") if p]
+        untracked = [p for p in excluded if p not in tracked]
+        # Tracked ones are restored so they don't resurface on every run;
+        # new ones are only unstaged and stay on disk, hidden by .gitignore.
+        if tracked:
+            run_cmd(
+                ["git", "restore", "--source=HEAD", "--staged", "--worktree", "--", *tracked],
+                cwd=REPO_DIR,
+            )
+        if untracked:
+            run_cmd(["git", "reset", "-q", "HEAD", "--", *untracked], cwd=REPO_DIR)
 
     try:
         os.remove(PENDING_FIX_FILE)
     except FileNotFoundError:
         pass
 
-    return commit_msg
+    skipped = [p for p in excluded if p not in NEVER_COMMIT_PATHS]
+    staged = run_cmd(["git", "diff", "--cached", "--quiet"], cwd=REPO_DIR, check=False)
+    if staged.returncode == 0:
+        return None, skipped
+
+    commit_msg = f"fix({scope}): {title}"
+    if len(commit_msg) > 72:
+        commit_msg = commit_msg[:69] + "..."
+    run_cmd(["git", "commit", "-m", commit_msg], cwd=REPO_DIR)
+    return commit_msg, skipped
 
 
 def dispatch_fix(finding: dict[str, str], dry_run: bool) -> str | None:
@@ -765,10 +822,21 @@ def _run_scan_workflow(
     result.branch = branch
 
     if is_fix_branch(branch):
-        committed = commit_completed_fix(args.dry_run)
+        committed, skipped = commit_completed_fix(args.dry_run)
         if committed:
             result.add_action("commit_fix", committed)
             result.findings_fixed += 1
+        if skipped:
+            paths = ", ".join(skipped)
+            result.add_action("skip_ignored_changes", paths)
+            result.errors.append(f"fix changed gitignored paths, not committed: {paths}")
+            listed = "\n".join(f"- `{p}`" for p in skipped)
+            post_to_room(
+                env,
+                args.room_id,
+                "Codemender: the last fix changed gitignored files (build output or "
+                f"bundled dependencies). They were not committed:\n{listed}",
+            )
 
         # If the branch is from a previous day, push it and return to main.
         if is_branch_expired(branch):
