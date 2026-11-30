@@ -585,12 +585,12 @@ export function BuddySetupCards<B extends RemoteBridge>({
             </span>
             {channelUrl ? (
               <Button
-              size="sm"
-              onClick={() => {
-                told('opened_app');
-                services.openChannel(channelUrl, label);
-              }}
-            >
+                size="sm"
+                onClick={() => {
+                  told('opened_app');
+                  services.openChannel(channelUrl, label);
+                }}
+              >
                 Open {label}
                 <ArrowRight />
               </Button>

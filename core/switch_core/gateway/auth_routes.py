@@ -130,6 +130,7 @@ from switch_core.providers.hosted import HostedControllerSettings
 from switch_core.room_service import RoomService
 from switch_core.telemetry import emit_safely
 from switch_core.telemetry.attribution import bind_person
+from switch_core.telemetry.pseudonyms import PersonIds
 from switch_core.tenant_context import tenant_scope
 from switch_core.version import server_declaration
 from switch_core.visibility.box_provision import ask_for_box
@@ -170,13 +171,17 @@ def _session_response(user: User) -> SessionUserResponse:
 
 def _telemetry_enabled() -> bool:
     telemetry = current_telemetry()
-    return telemetry is not None and telemetry.enabled
+    return telemetry is not None and telemetry.enabled is True
 
 
 def _telemetry_user_id(user: User) -> str | None:
+    """The person's telemetry pseudonym, or None. Read on every response that
+    confirms a session, so it is never the reason one fails: whatever is
+    wired in its place that is not a service answering with ids (as a route
+    test's stand-in protocol is) gives None."""
     telemetry = current_telemetry()
     ids = None if telemetry is None else telemetry.person_ids(user.id)
-    return None if ids is None else ids.user_id
+    return ids.user_id if isinstance(ids, PersonIds) else None
 
 
 @router.get("/version")
