@@ -942,6 +942,8 @@ export class StatusCollector {
       boxCounts?: () => BoxCounts;
       /** The box's `/proc/meminfo` figures, or null where there are none; absent off a box. */
       meminfo?: () => Promise<MeminfoReading | null>;
+      /** The box's busy share since the last report (`box/cpu.ts`), or null; absent off a box. */
+      cpuPercent?: () => Promise<number | null>;
     }
   ) {
     this.startedAt = new Date(deps.now()).toISOString();
@@ -1082,6 +1084,7 @@ export class StatusCollector {
   /** What only a box adds to the machine report; each part absent where it is off. */
   private async boxMachine(workspaceDisk: boolean): Promise<Partial<StatusReport['machine']>> {
     const meminfo = (await this.deps.meminfo?.()) ?? null;
+    const cpu = (await this.deps.cpuPercent?.()) ?? null;
     return {
       disk_scope: workspaceDisk ? 'workspace' : 'unknown',
       ...valveHostsOf(this.deps.valveHosts?.() ?? null),
@@ -1090,6 +1093,7 @@ export class StatusCollector {
       ...boxCountsOf(this.deps.boxCounts?.() ?? null),
       ...(this.deps.operatorExec ? { operator_exec: true } : {}),
       ...(meminfo ? { mem_anon_bytes: meminfo.anon, mem_cached_bytes: meminfo.cached } : {}),
+      ...(cpu === null ? {} : { cpu_used_percent: cpu }),
     };
   }
 }

@@ -1312,6 +1312,48 @@ describe('StatusCollector', () => {
     expect(statusFingerprint(read)).toBe(statusFingerprint(none));
   });
 
+  it("reports the box's CPU share when there is one, and leaves it out when not", async () => {
+    const runtime = new FakeRuntime();
+    const providers = new ProviderStatuses({
+      providers: REGISTERED_PROVIDERS,
+      box: true,
+      locator: new FakeLocator(),
+      runtime,
+      sealed: null,
+      probeCwd: dir,
+      now: () => NOW,
+      log: silentLogger,
+      onChange: () => {},
+    });
+    const collectorWith = (cpuPercent: () => Promise<number | null>) =>
+      new StatusCollector({
+        context: () => ({ dataDir: dir, workspaces: join(dir, 'workspaces'), policy: null }),
+        box: true,
+        store,
+        runtime,
+        providers,
+        tools: async () => [],
+        attached: () => true,
+        dataDir: dir,
+        workspacesDir: join(dir, 'workspaces'),
+        deviceId: null,
+        version: '0.1.0',
+        updatedBy: 'self',
+        now: () => NOW,
+        cpuPercent,
+      });
+    const assignment = { revision: 1, agents: [] };
+    const read = await collectorWith(async () => 37.5).collect(assignment);
+    expect(read.machine.cpu_used_percent).toBe(37.5);
+    expect(statusReportSchema.safeParse({ ...read, seq: 1 }).success).toBe(true);
+    const none = await collectorWith(async () => null).collect(assignment);
+    expect(none.machine).not.toHaveProperty('cpu_used_percent');
+    // A new reading alone does not count as a change worth reporting early.
+    expect(statusFingerprint(read)).toBe(statusFingerprint(none));
+    const tooHigh = { ...read, seq: 1, machine: { ...read.machine, cpu_used_percent: 100.5 } };
+    expect(statusReportSchema.safeParse(tooHigh).success).toBe(false);
+  });
+
   it('builds a report the protocol accepts, keeping since across reports', async () => {
     let clock = NOW;
     const runtime = new FakeRuntime();
@@ -1624,6 +1666,10 @@ describe('StatusCollector', () => {
       meminfo: async () => {
         called.push('meminfo');
         return { anon: 1, cached: 2 };
+      },
+      cpuPercent: async () => {
+        called.push('cpuPercent');
+        return 50;
       },
       dataDir: dir,
       workspacesDir: join(dir, 'workspaces'),
