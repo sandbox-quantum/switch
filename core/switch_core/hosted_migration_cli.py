@@ -58,7 +58,7 @@ from switch_core.visibility.hosted_migration import (
     MigrationRecord,
     MigrationRefused,
     Plan,
-    open_leftovers,
+    list_leftovers,
     record_leftovers_destroyed,
 )
 from switch_core.visibility.operators import OperatorList
@@ -252,8 +252,7 @@ async def _run(config: SwitchConfig, arguments: argparse.Namespace) -> int:
         factory = create_session_factory(engine)
         migrations = _migrations(config, factory)
         if arguments.command == "leftovers":
-            async with factory() as session:
-                items = await open_leftovers(session)
+            items = await list_leftovers(factory)
             print(json.dumps([leftovers_body(item) for item in items], indent=2))
             return 0
         if arguments.command == "leftovers-destroyed":
