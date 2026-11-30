@@ -70,7 +70,7 @@ class TestRenamingTheOrganization:
     async def test_an_org_admin_renames_it_and_it_is_audited(
         self, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:
-        app = _app(session_factory)
+        app = _app(session_factory, one_organization_one_workspace=False)
         _with_archive(app)
         org = await _organization(session_factory, app)
 
@@ -102,7 +102,7 @@ class TestRenamingTheOrganization:
     async def test_only_an_org_admin_renames_it(
         self, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:
-        app = _app(session_factory)
+        app = _app(session_factory, one_organization_one_workspace=False)
         _with_archive(app)
         org = await _organization(session_factory, app)
         operator = await _operator(session_factory)
@@ -130,7 +130,7 @@ class TestRenamingTheOrganization:
     async def test_a_blank_or_multi_line_name_is_refused(
         self, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:
-        app = _app(session_factory)
+        app = _app(session_factory, one_organization_one_workspace=False)
         _with_archive(app)
         org = await _organization(session_factory, app)
 
@@ -147,7 +147,7 @@ class TestCreatingAWorkspace:
     async def test_a_name_the_organization_already_has_is_refused_in_any_case(
         self, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:
-        app = _app(session_factory)
+        app = _app(session_factory, one_organization_one_workspace=False)
         _with_archive(app)
         org = await _organization(session_factory, app)
 
@@ -166,7 +166,7 @@ class TestAnotherWorkspace:
     async def test_an_org_admin_renames_another_workspace(
         self, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:
-        app = _app(session_factory)
+        app = _app(session_factory, one_organization_one_workspace=False)
         _with_archive(app)
         org = await _organization(session_factory, app)
 
@@ -188,7 +188,7 @@ class TestAnotherWorkspace:
     async def test_a_name_another_of_its_workspaces_has_is_refused(
         self, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:
-        app = _app(session_factory)
+        app = _app(session_factory, one_organization_one_workspace=False)
         _with_archive(app)
         org = await _organization(session_factory, app)
         async with tenant_session(session_factory, org.first) as session:
@@ -211,7 +211,7 @@ class TestAnotherWorkspace:
     async def test_a_workspace_of_another_organization_is_not_found(
         self, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:
-        app = _app(session_factory)
+        app = _app(session_factory, one_organization_one_workspace=False)
         _with_archive(app)
         org = await _organization(session_factory, app)
         other = await _workspace(
@@ -232,7 +232,7 @@ class TestAnotherWorkspace:
     async def test_a_workspace_admin_who_is_no_org_admin_is_refused(
         self, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:
-        app = _app(session_factory)
+        app = _app(session_factory, one_organization_one_workspace=False)
         _with_archive(app)
         org = await _organization(session_factory, app)
 
@@ -254,7 +254,7 @@ class TestChoosingAdmins:
     async def test_the_admins_chosen_become_its_only_admins(
         self, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:
-        app = _app(session_factory)
+        app = _app(session_factory, one_organization_one_workspace=False)
         _with_archive(app)
         org = await _organization(session_factory, app)
 
@@ -301,7 +301,7 @@ class TestChoosingAdmins:
     async def test_none_of_it_happens_when_the_last_admin_would_go(
         self, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:
-        app = _app(session_factory)
+        app = _app(session_factory, one_organization_one_workspace=False)
         _with_archive(app)
         lone, member, ada = _name("lone"), _name("member"), _name("ada")
         tenant_id = await _workspace(
@@ -343,7 +343,7 @@ class TestChoosingAdmins:
     async def test_someone_not_choosable_is_refused_with_nothing_changed(
         self, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:
-        app = _app(session_factory)
+        app = _app(session_factory, one_organization_one_workspace=False)
         _with_archive(app)
         org = await _organization(session_factory, app)
 
@@ -365,7 +365,7 @@ class TestChoosingAdmins:
     ) -> None:
         """Never made an admin, and one made an admin before that was refused
         is not demoted by a change to the others."""
-        app = _app(session_factory)
+        app = _app(session_factory, one_organization_one_workspace=False)
         _with_archive(app)
         org = await _organization(session_factory, app)
         async with session_factory() as session:
@@ -396,7 +396,7 @@ class TestItsMembers:
     async def test_an_org_admin_changes_a_members_role_there(
         self, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:
-        app = _app(session_factory)
+        app = _app(session_factory, one_organization_one_workspace=False)
         _with_archive(app)
         org = await _organization(session_factory, app)
 
@@ -437,7 +437,7 @@ class TestItsMembers:
     async def test_an_org_admin_removes_someone_from_another_workspace(
         self, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:
-        app = _app(session_factory)
+        app = _app(session_factory, one_organization_one_workspace=False)
         _with_archive(app)
         org = await _organization(session_factory, app)
 
@@ -477,7 +477,7 @@ class TestItsMembers:
         session_factory: async_sessionmaker[AsyncSession],
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        app = _app(session_factory)
+        app = _app(session_factory, one_organization_one_workspace=False)
         _with_archive(app)
         org = await _organization(session_factory, app)
 
@@ -496,7 +496,7 @@ class TestItsMembers:
     async def test_a_refused_removal_records_nothing(
         self, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:
-        app = _app(session_factory)
+        app = _app(session_factory, one_organization_one_workspace=False)
         _with_archive(app)
         org = await _organization(session_factory, app)
 
@@ -520,7 +520,7 @@ class TestInviting:
     async def test_an_org_admin_makes_a_link_to_another_workspace(
         self, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:
-        app = _app(session_factory)
+        app = _app(session_factory, one_organization_one_workspace=False)
         _with_archive(app)
         org = await _organization(session_factory, app)
 
