@@ -1083,6 +1083,7 @@ def _migration_copy(cluster: Cluster, n: int, box_keyed: bool) -> None:
                 "v1_data_volume_id": MIGRATION_V1_DISK,
                 "snapshot_id": MIGRATION_SNAPSHOT,
                 "done_at": None,
+                "attempt": 0,
             }
         )
     )

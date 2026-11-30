@@ -74,8 +74,11 @@ RECORD_KEYS = frozenset(
         "v1_data_volume_id",
         "snapshot_id",
         "done_at",
+        "attempt",
     }
 )
+#: The most attempts a move has: the first and two retries (Core's limit).
+MAX_ATTEMPT = 2
 # Exactly Core's `CopyReport`.
 REPORT_KEYS = (
     "machine_id",
@@ -160,6 +163,9 @@ def load_record(text: str) -> Record:
             raise Refused("bad_record", f"The record's {key} isn't valid.")
         return value
 
+    attempt = raw.get("attempt")
+    if not isinstance(attempt, int) or isinstance(attempt, bool) or not 0 <= attempt <= MAX_ATTEMPT:
+        raise Refused("bad_record", f"The record's attempt isn't a number from 0 to {MAX_ATTEMPT}.")
     step = raw.get("step")
     if step not in COPY_STEPS:
         raise Refused("not_held", "The move isn't at the copy step (held or copy_failed).")
