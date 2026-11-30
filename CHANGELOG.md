@@ -73,16 +73,16 @@ version of their own to them without also giving them a release of their own.
   each event against a fixed catalogue, limits how many each address may send,
   and sends them on as `switch_web.*`. Pages are reported by route, never by
   URL.
-- **switch-buddy has its own telemetry.** A buddy being created, a person
-  messaging it, its replies (with how long the person waited), and the rooms
-  and agents it makes are reported as its owner's, and message and session
-  events say whether a buddy was involved.
+- **switch-buddy has its own funnel.** A buddy being created, a person
+  messaging it and its replies (with how long the person waited) are
+  reported as its owner's, as are the rooms and agents it makes, and
+  `message_sent` says whether a buddy is in the room.
 - **More of what people do is reported, and as them.** New events for
   joining or leaving a workspace (and how), deleting a workspace or an
   account, linking a chat account, running a template (which official one),
   connecting a service or granting one to an agent, enrolling or removing a
-  device, starting or stopping a managed agent, giving a machine a provider
-  login, and room schedules. Agent and session events say where the agent
+  device, starting or stopping a managed agent, and giving a machine a
+  provider login. Agent and session events say where the agent
   runs (`placement`), sign-up says what kind of email it used, and
   invitations say their role and whether they made a new account. Agent
   sessions and cloud machines count toward their owner, messaging app
