@@ -346,6 +346,15 @@ PROVIDER = one_of(
 # (`disposable`), or no address to read (`unknown`). From the vendored lists
 # in `gateway/email_domain_lists`.
 EMAIL_KIND = one_of("work", "free", "disposable", "unknown")
+# Where an agent came from (`telemetry/origins.py`): switch-buddy, another
+# template that comes with Switch, or anything else (made by hand, by an agent,
+# or from a saved template). Read from the server's own record of the template
+# run, never from a name. `unknown` when that record could not be read.
+AGENT_ORIGIN = one_of("buddy", "official_template", "other", "unknown")
+
+# How often a room schedule posts: once at a set moment, or on a cron rule.
+SCHEDULE_KIND = one_of("once", "recurring")
+
 
 # Which decision backend a workspace's auto-route used: the server's own
 # decision service as its default, the workspace's own endpoint, or a choice
@@ -656,6 +665,8 @@ CATALOGUE: Mapping[str, Mapping[str, PropertyType]] = {
         "created_by_kind": ACTOR_KIND,
         "from_template": BOOLEAN,
         "console_chat": BOOLEAN,
+        # Made by a switch-buddy (`created_by_kind` is then `agent`).
+        "created_by_buddy": BOOLEAN,
     },
     "room_became_active": {
         "seconds_since_room_created": NUMBER,
@@ -713,6 +724,10 @@ CATALOGUE: Mapping[str, Mapping[str, PropertyType]] = {
         ),
         "has_parent": BOOLEAN,
         "placement": PLACEMENT,
+        # Made by a switch-buddy acting for its owner (`create_agent`), as
+        # against by a person or another agent: the "Buddy built their first
+        # agent" step, without an event of its own.
+        "created_by_buddy": BOOLEAN,
     },
     # An agent coming online: its first live connection. No "start source": the
     # server sees an authenticated connection whether a person launched the
@@ -728,9 +743,8 @@ CATALOGUE: Mapping[str, Mapping[str, PropertyType]] = {
     "session_started": {
         "start_source": one_of("user", "room", "automation", "unknown"),
         "known_agent_type": KNOWN_AGENT_TYPE,
-        # Whether the agent is someone's switch-buddy.
-        "is_buddy": TRISTATE,
         "placement": PLACEMENT,
+        "agent_origin": AGENT_ORIGIN,
     },
     # No runtime: the connection registry is the only thing that knows a
     # session ended and it holds none. Starts carry it. Dated to the last
@@ -797,6 +811,8 @@ CATALOGUE: Mapping[str, Mapping[str, PropertyType]] = {
     "message_sent": {
         "sender_kind": SENDER_KIND,
         "known_agent_type": optional(LOOKED_UP_AGENT_TYPE),
+        # Only when an agent said it, as `known_agent_type`.
+        "agent_origin": optional(AGENT_ORIGIN),
         "bridge_platform": BRIDGE_PLATFORM,
         "channel_type": CHANNEL_TYPE,
         "console_chat": TRISTATE,
@@ -804,9 +820,8 @@ CATALOGUE: Mapping[str, Mapping[str, PropertyType]] = {
         "room_agent_count": optional(NUMBER),
         "has_attachment": BOOLEAN,
         "in_thread": BOOLEAN,
-        # Whether a switch-buddy is in the room, and whether it said this.
+        # Whether a switch-buddy is in the room.
         "buddy_in_room": TRISTATE,
-        "from_buddy": TRISTATE,
     },
     # A message an agent was asked to act on: addressed to it and let through
     # its addressing policy and budget, whether or not the agent was there to
@@ -819,13 +834,12 @@ CATALOGUE: Mapping[str, Mapping[str, PropertyType]] = {
     "agent_message_received": {
         "sender_kind": SENDER_KIND,
         "known_agent_type": KNOWN_AGENT_TYPE,
+        "agent_origin": AGENT_ORIGIN,
         "bridge_platform": BRIDGE_PLATFORM,
         "channel_type": CHANNEL_TYPE,
         "console_chat": TRISTATE,
         "has_attachment": BOOLEAN,
         "agent_live": BOOLEAN,
-        # Whether the agent asked is someone's switch-buddy.
-        "to_buddy": TRISTATE,
     },
     # ── Switch Console chats ─────────────────────────────────────────────────
     # What people do to their chats in Switch Console, reported by the chat
@@ -900,14 +914,6 @@ CATALOGUE: Mapping[str, Mapping[str, PropertyType]] = {
         "console_chat": TRISTATE,
         "seconds_since_person_message": optional(NUMBER),
     },
-    # What the buddy set up for its owner: a room, and an agent.
-    "buddy_room_created": {
-        "channel_type": CHANNEL_TYPE,
-        "bridge_platform": BRIDGE_PLATFORM,
-        "agent_count": NUMBER,
-        "human_count": NUMBER,
-    },
-    "buddy_agent_created": {"known_agent_type": KNOWN_AGENT_TYPE},
     # ── Decision routing ─────────────────────────────────────────────────────
     # One per message auto-route asked a decision service about. Which agent,
     # room or message is never said: only whether an agent was picked, how
@@ -1072,9 +1078,39 @@ CATALOGUE: Mapping[str, Mapping[str, PropertyType]] = {
     },
     # A login for an AI provider given to one of the person's devices.
     "provider_login_given": {"provider": PROVIDER, "placement": PLACEMENT},
-    # A message Switch posts in a room on a timer, set up and taken down.
-    "room_schedule_created": {"created_by_kind": ACTOR_KIND},
-    "room_schedule_deleted": {},
+    # ── Room schedules ───────────────────────────────────────────────────────
+    # Messages Switch posts to a room's agents on a timer (`room_schedules.py`).
+    # Set up by a person (`set_by` user) or by an agent for its owner; a
+    # schedule a switch-buddy set up is `by_buddy`, the "it comes back on its
+    # own" half of onboarding.
+    "room_schedule_created": {
+        "schedule_kind": SCHEDULE_KIND,
+        "set_by": one_of("user", "agent"),
+        "by_buddy": BOOLEAN,
+        "agent_count": NUMBER,
+    },
+    # One run falling due. `posted` went to the room; `paused` stopped the
+    # schedule instead (its author lost the room, the agent that set it left,
+    # or none of its agents are left); `skipped` held a run for a room that
+    # takes no posts. `late` is a run sent after it was due, once.
+    "room_schedule_fired": {
+        "outcome": one_of("posted", "paused", "skipped"),
+        "reason": one_of(
+            "none", "author_lost_room", "setter_left", "no_agents", "room_read_only"
+        ),
+        "schedule_kind": SCHEDULE_KIND,
+        "by_buddy": BOOLEAN,
+        "late": BOOLEAN,
+    },
+    # Deleted, or paused by a person or agent (a pause the scheduler made is a
+    # `room_schedule_fired`).
+    "room_schedule_removed": {
+        "change": one_of("deleted", "paused"),
+        "removed_by": one_of("user", "agent"),
+        "schedule_kind": SCHEDULE_KIND,
+        "by_buddy": BOOLEAN,
+        "age_days": optional(NUMBER),
+    },
     "bridge_disconnected": {
         # Which side of the bridge: always "collaboration" today; "agent" is
         # declared so the agent bridge can report the same events.

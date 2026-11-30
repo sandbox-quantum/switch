@@ -154,6 +154,7 @@ class TestRegistrationPathProducesEveryValue:
                 "registration_path": path,
                 "has_parent": False,
                 "placement": "none",
+                "created_by_buddy": False,
             },
         )
 
@@ -168,6 +169,7 @@ class TestRegistrationPathProducesEveryValue:
                     "registration_path": "console",
                     "has_parent": False,
                     "placement": "none",
+                    "created_by_buddy": False,
                 },
             )
 
@@ -190,6 +192,7 @@ class TestAutoSessionIsAnAgentType:
                 "registration_path": "gateway",
                 "has_parent": False,
                 "placement": "none",
+                "created_by_buddy": False,
             },
         )
 

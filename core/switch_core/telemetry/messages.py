@@ -54,6 +54,12 @@ from switch_core.db.session_scope import tenant_session
 from switch_core.observability.throttle import WarningThrottle
 from switch_core.telemetry.attribution import Attribution, current_attribution
 from switch_core.telemetry.buddies import BUDDY_TEMPLATE_ID, Buddy, buddies_by_client
+from switch_core.telemetry.origins import (
+    AgentOrigin,
+    agent_origins,
+    most_specific,
+    origin_of,
+)
 from switch_core.telemetry.service import TelemetryService
 from switch_core.telemetry.snapshot import (
     AGENT_CLIENT_TYPE,
@@ -118,6 +124,7 @@ _NOT_A_BUDDY = Buddy(owner="")
 # An agent whose runtime could not be looked up. Not `none`, which is a real
 # answer: an agent that declares no runtime.
 _UNKNOWN_RUNTIME = "unknown"
+_UNKNOWN_ORIGIN = "unknown"
 
 
 @dataclass(frozen=True)
@@ -248,6 +255,11 @@ class MessageTelemetry:
         # When a person last spoke in a room, on the monotonic clock.
         self._person_spoke: _TtlCache[tuple[str, str], float] = _TtlCache(
             _PERSON_MESSAGE_TTL_SECONDS, _CACHE_MAX_ENTRIES
+        )
+        # Each agent's origin (`telemetry/origins.py`), by client like the
+        # runtimes and read with them.
+        self._agent_origins: _TtlCache[tuple[str, str], str] = _TtlCache(
+            _IDENTITY_TTL_SECONDS, _CACHE_MAX_ENTRIES
         )
         # Keys whose lookup failed, as `(lookup, tenant_id, id)`, until they
         # may be tried again.
@@ -419,6 +431,11 @@ class MessageTelemetry:
                 if message.sender_role == "agent"
                 else None
             ),
+            agent_origin=(
+                await self._agent_origin(message.tenant_id, message.sender_client_id)
+                if message.sender_role == "agent"
+                else None
+            ),
             bridge_platform=room.bridge_platform,
             channel_type=room.channel_type,
             console_chat=room.console_chat,
@@ -427,7 +444,6 @@ class MessageTelemetry:
             has_attachment=message.has_attachment,
             in_thread=message.in_thread,
             buddy_in_room=room.buddy_in_room,
-            from_buddy=_tristate(sender_buddy),
         )
         if speaking_buddy is not None:
             spoke = self._person_spoke.get(room_key)
@@ -474,12 +490,12 @@ class MessageTelemetry:
             item.attribution,
             sender_kind=sender_kind,
             known_agent_type=item.known_agent_type,
+            agent_origin=await self._agent_origin(item.tenant_id, item.agent_client_id),
             bridge_platform=room.bridge_platform,
             channel_type=room.channel_type,
             console_chat=room.console_chat,
             has_attachment=item.has_attachment,
             agent_live=item.agent_live,
-            to_buddy=_tristate(await self._buddy(item.tenant_id, item.agent_client_id)),
         )
 
     async def aclose(self) -> None:
@@ -665,6 +681,31 @@ class MessageTelemetry:
                 if buddies
                 else []
             )
+            installs = (
+                await session.execute(
+                    select(
+                        Agent.client_id,
+                        TemplateInstall.source,
+                        TemplateInstall.template_id,
+                    )
+                    .select_from(TemplateInstallResource)
+                    .join(
+                        TemplateInstall,
+                        and_(
+                            TemplateInstall.id == TemplateInstallResource.install_id,
+                            TemplateInstall.tenant_id == tenant_id,
+                        ),
+                    )
+                    .join(
+                        Agent,
+                        and_(
+                            Agent.id == TemplateInstallResource.agent_id,
+                            Agent.tenant_id == tenant_id,
+                        ),
+                    )
+                    .where(TemplateInstallResource.tenant_id == tenant_id)
+                )
+            ).all()
         self._tenants_read[tenant_id] = time.monotonic() + _ROOM_TTL_SECONDS
         buddy_by_room: dict[str, Buddy] = {}
         for room_id, client_id in buddy_members:
@@ -702,6 +743,15 @@ class MessageTelemetry:
                 self._buddies.put((tenant_id, client_id), buddies[client_id])
             else:
                 self._not_buddies.put((tenant_id, client_id), _NOT_A_BUDDY)
+        origins: dict[str, AgentOrigin] = {}
+        for client_id, source, template_id in installs:
+            origins[client_id] = most_specific(
+                origins.get(client_id, "other"), origin_of(source, template_id)
+            )
+        for client_id, _ in agents:
+            self._agent_origins.put(
+                (tenant_id, client_id), origins.get(client_id, "other")
+            )
         for client_id, known_agent_type in agents:
             self._agent_runtimes.put(
                 (tenant_id, client_id),
@@ -929,12 +979,45 @@ class MessageTelemetry:
             self._not_buddies.put(key, buddy)
         return runtime, buddy
 
-
-def _tristate(buddy: Buddy | None) -> str:
-    """Whether an agent is a switch-buddy, as `true` / `false` / `unknown`."""
-    if buddy is None:
-        return "unknown"
-    return "false" if buddy is _NOT_A_BUDDY else "true"
+    async def _agent_origin(self, tenant_id: str, client_id: str) -> str:
+        """The agent's origin, read with every agent's when the tenant is read
+        and on its own for one made since; `unknown` when it cannot be read."""
+        key = (tenant_id, client_id)
+        cached = self._agent_origins.get(key)
+        if cached is not None:
+            return cached
+        # The runtime's key: an agent whose lookup just failed is not asked
+        # about again for its origin straight away.
+        failure_key = ("agent", tenant_id, client_id)
+        if not self._may_look_up(failure_key):
+            return _UNKNOWN_ORIGIN
+        try:
+            await self._read_tenant(tenant_id)
+        except Exception:
+            self._lookup_failed(failure_key, "an agent's origin")
+            return _UNKNOWN_ORIGIN
+        cached = self._agent_origins.get(key)
+        if cached is not None:
+            return cached
+        try:
+            async with tenant_session(self._session_factory, tenant_id) as session:
+                agent_id = (
+                    await session.execute(
+                        select(Agent.id).where(
+                            Agent.tenant_id == tenant_id, Agent.client_id == client_id
+                        )
+                    )
+                ).scalar_one_or_none()
+                if agent_id is None:
+                    origin = _UNKNOWN_ORIGIN
+                else:
+                    origin = (await agent_origins(session, [agent_id]))[agent_id]
+        except Exception:
+            self._lookup_failed(failure_key, "an agent's origin")
+            return _UNKNOWN_ORIGIN
+        self._lookup_answered()
+        self._agent_origins.put(key, origin)
+        return origin
 
 
 def _the_owner_alone(room: _RoomFacts) -> str | None:

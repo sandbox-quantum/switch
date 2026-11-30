@@ -113,8 +113,7 @@ def test_a_provider_is_reported_by_its_runtime() -> None:
 def _room_service(
     session_factory: async_sessionmaker[AsyncSession], telemetry: object
 ) -> RoomService:
-    """Only `_session_factory` and `_telemetry` are reached by
-    `_report_buddy_room`."""
+    """Only `_session_factory` and `_telemetry` are reached by `_made_by_buddy`."""
     return RoomService(
         provisioning=None,  # type: ignore[arg-type]
         room_store=None,  # type: ignore[arg-type]
@@ -129,27 +128,18 @@ def _room_service(
     )
 
 
-_ROOM = {
-    "channel_type": "channel_private",
-    "bridge_platform": "slack",
-    "agent_count": 2,
-    "human_count": 1,
-}
-
-
-async def test_a_room_the_buddy_made_is_its_owners(
+async def test_a_room_the_buddy_made_names_its_owner(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
-    telemetry, sink = recording_telemetry()
+    """`room_created` with `created_by_buddy` is then the owner's."""
+    telemetry, _ = recording_telemetry()
     async with session_factory() as session:
         buddy, owner = await _agent(session, template_id=BUDDY_TEMPLATE_ID)
         plain, _ = await _agent(session, template_id=None)
         await session.commit()
     service = _room_service(session_factory, telemetry)
 
-    await service._report_buddy_room(TENANT_ZERO_ID, plain.id, dict(_ROOM))
-    await service._report_buddy_room(TENANT_ZERO_ID, buddy.id, dict(_ROOM))
-
-    assert sink.events("buddy_room_created") == [_ROOM]
-    (record,) = sink.sent
-    assert record.identity["user_id"] == telemetry.person_ids(owner).user_id  # type: ignore[union-attr]
+    found = await service._made_by_buddy(TENANT_ZERO_ID, buddy.id)
+    assert found is not None and found.owner == owner
+    assert await service._made_by_buddy(TENANT_ZERO_ID, plain.id) is None
+    assert await service._made_by_buddy(TENANT_ZERO_ID, None) is None

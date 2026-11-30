@@ -22,12 +22,12 @@ from switch_core.db.models import Agent
 from switch_core.db.session_scope import tenant_session
 from switch_core.telemetry.agents import describe_agent
 from switch_core.telemetry.attribution import Attribution, current_attribution
-from switch_core.telemetry.buddies import find_buddy
 from switch_core.telemetry.deployment import (
     SESSION_START_CLAIM_PREFIX,
     claim_milestone,
     prune_claims,
 )
+from switch_core.telemetry.origins import agent_origins
 from switch_core.telemetry.service import TelemetryService, emit_safely_as
 from switch_core.telemetry.snapshot import normalise_known_agent_type
 
@@ -105,6 +105,19 @@ def default_session_start_limiter() -> SessionStartLimiter:
     )
 
 
+async def _origin(
+    session_factory: async_sessionmaker[AsyncSession], agent: Agent
+) -> str:
+    """The agent's origin (`telemetry/origins.py`), or `unknown` when it cannot
+    be read: a start is reported either way."""
+    try:
+        async with tenant_session(session_factory, agent.tenant_id) as session:
+            return (await agent_origins(session, [agent.id]))[agent.id]
+    except Exception:
+        logger.warning("Could not read agent %s's origin", agent.id, exc_info=True)
+        return "unknown"
+
+
 async def report_session_started(
     telemetry: TelemetryService | None,
     session_factory: async_sessionmaker[AsyncSession],
@@ -145,7 +158,7 @@ async def report_session_started(
             {
                 "start_source": start_source,
                 "known_agent_type": known_agent_type,
-                "is_buddy": await _is_buddy(session_factory, agent),
+                "agent_origin": await _origin(session_factory, agent),
                 "placement": await describe_agent(session_factory, agent),
             },
         )
@@ -155,23 +168,6 @@ async def report_session_started(
         start_source=start_source,
     )
     return telemetry.enabled
-
-
-async def _is_buddy(
-    session_factory: async_sessionmaker[AsyncSession], agent: Agent
-) -> str:
-    try:
-        async with tenant_session(session_factory, agent.tenant_id) as session:
-            found = await find_buddy(session, agent.tenant_id, agent.id) is not None
-    except Exception:
-        logger.warning(
-            "Could not tell whether agent %s is a switch-buddy; its session is "
-            "reported as unknown.",
-            agent.id,
-            exc_info=True,
-        )
-        return "unknown"
-    return "true" if found else "false"
 
 
 async def prune_session_start_claims(

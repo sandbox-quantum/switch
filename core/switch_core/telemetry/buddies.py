@@ -2,8 +2,8 @@
 
 switch-buddy is each person's own assistant, made from the official
 switch-buddy template, and the way into Switch for a new person. Its events
-(`buddy_created`, `buddy_message_sent`, `buddy_replied`, `buddy_room_created`,
-`buddy_agent_created`) are reported as its owner's, whoever's request or agent
+(`buddy_created`, `buddy_message_sent`, `buddy_replied`, and `room_created` and
+`agent_registered` with `created_by_buddy`) are reported as its owner's, whoever's request or agent
 caused them, so that a person's way from meeting it to using Switch through
 it is one funnel in Amplitude.
 

@@ -110,7 +110,7 @@ async def test_a_new_session_is_reported_with_how_it_started(session_factory) ->
         {
             "start_source": "user",
             "known_agent_type": "claude-code",
-            "is_buddy": "false",
+            "agent_origin": "other",
             "placement": "none",
         }
     ]

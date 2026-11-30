@@ -229,7 +229,7 @@ def _one_at_a_time(messages: MessageTelemetry) -> None:
 
 # Whether a buddy is in the room, said it or was asked: `TestBuddies` covers
 # them, and every other test leaves them out of what it compares.
-_BUDDY_FLAGS = ("buddy_in_room", "from_buddy", "to_buddy")
+_BUDDY_FLAGS = ("buddy_in_room",)
 
 
 async def _reported(
@@ -431,6 +431,7 @@ class TestAnAgentsMessage:
                 {
                     "sender_kind": "agent",
                     "known_agent_type": "codex",
+                    "agent_origin": "other",
                     "bridge_platform": "slack",
                     "channel_type": "channel_private",
                     "console_chat": "false",
@@ -473,13 +474,13 @@ class TestAgentMessageReceived:
         messages.agent_addressed(
             tenant_id=TENANT_ZERO,
             room_id=world.room.id,
-            agent_client_id="agent-client",
             sender_transport_user_id=world.humans[0].transport_user_id,
             from_platform=False,
             from_app=False,
             agent_metadata={"known_agent_type": "claude-code"},
             agent_live=True,
             has_attachment=False,
+            agent_client_id=world.agent.client_id,
         )
 
         assert await _reported(messages, service, sink) == [
@@ -488,6 +489,7 @@ class TestAgentMessageReceived:
                 {
                     "sender_kind": "user",
                     "known_agent_type": "claude-code",
+                    "agent_origin": "other",
                     "bridge_platform": "slack",
                     "channel_type": "channel_private",
                     "console_chat": "false",
@@ -1436,10 +1438,10 @@ class TestBuddies:
         messages.observe(_said(world, world.agent.client_id, "agent"))
 
         sent = await _all_reported(messages, service, sink)
-        assert [
-            (record.properties["buddy_in_room"], record.properties["from_buddy"])
-            for record in sent
-        ] == [("false", "false"), ("false", "false")]
+        assert [record.properties["buddy_in_room"] for record in sent] == [
+            "false",
+            "false",
+        ]
 
     @pytest.mark.parametrize("read_whole_tenant", [True, False])
     async def test_talking_to_a_buddy_is_its_owners_funnel(
@@ -1476,10 +1478,9 @@ class TestBuddies:
             by_name.setdefault(record.name, []).append(record)
         person_said, buddy_said = by_name["switch_core.message_sent"]
         assert person_said.properties["buddy_in_room"] == "true"
-        assert person_said.properties["from_buddy"] == "false"
-        assert buddy_said.properties["from_buddy"] == "true"
+        assert buddy_said.properties["agent_origin"] == "buddy"
         (asked,) = by_name["switch_core.agent_message_received"]
-        assert asked.properties["to_buddy"] == "true"
+        assert asked.properties["agent_origin"] == "buddy"
 
         owners_id = Pseudonyms(bytes(32)).of(owner).user_id
         (to_buddy,) = by_name["switch_core.buddy_message_sent"]

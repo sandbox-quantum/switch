@@ -97,7 +97,7 @@ from switch_core.clients.admin_messages import (
     platform_replies_in_channel,
 )
 from switch_core.clients.agent_admin import AgentRequests
-from switch_core.db.audit import AuditAction, record_audit_event
+from switch_core.db.audit import AuditAction, record_audit_event, request_actor
 from switch_core.db.models import (
     Agent,
     AgentRuntimeState,
@@ -155,6 +155,8 @@ from switch_core.room_schedules import (
     ScheduleError,
     addressed_first_run,
     first_run,
+    report_schedule_created,
+    report_schedule_removed,
 )
 from switch_core.room_service import (
     RemovalMiss,
@@ -171,6 +173,9 @@ from switch_core.security_events import SecuritySignal, log_security_event
 from switch_core.sessions.attachments import normalise_mime_type
 from switch_core.telemetry import TelemetryService, emit_after_commit, emit_safely
 from switch_core.telemetry.ages import age_days
+from switch_core.telemetry.attribution import current_attribution
+from switch_core.telemetry.buddies import Buddy, as_owners, find_buddy
+from switch_core.telemetry.service import emit_safely_as
 from switch_core.telemetry.snapshot import normalise_known_agent_type
 from switch_core.tenant_context import current_tenant_id, tenant_scope
 from switch_core.transport import (
@@ -696,15 +701,20 @@ class AgentCore:
 
         if newly_registered:
             runtime = normalise_known_agent_type(metadata)
-            emit_safely(
+            buddy = await self._acting_buddy(tenant_id)
+            # An agent a switch-buddy made is its owner's, as every buddy
+            # event is (`telemetry/buddies.py`).
+            emit_safely_as(
                 self.telemetry,
                 "agent_registered",
+                as_owners(buddy.owner) if buddy is not None else current_attribution(),
                 {
                     "agent_type": agent_type,
                     "known_agent_type": runtime,
                     "registration_path": registration_path,
                     "has_parent": parent_agent_id is not None,
                     "placement": placement,
+                    "created_by_buddy": buddy is not None,
                 },
             )
             if self.telemetry is not None:
@@ -722,6 +732,26 @@ class AgentCore:
             api_key=api_key,
             oauth_client_id=oauth_client_id,
         )
+
+    async def _acting_buddy(self, tenant_id: str) -> Buddy | None:
+        """The switch-buddy this request acts for, for telemetry, or None:
+        outside an agent's request, while telemetry is off, and when it cannot
+        be read, as that is never a reason to fail the call."""
+        if self.telemetry is None or not self.telemetry.enabled:
+            return None
+        _, acting_agent_id = request_actor()
+        if acting_agent_id is None:
+            return None
+        try:
+            async with tenant_session(self.session_factory, tenant_id) as session:
+                return await find_buddy(session, tenant_id, acting_agent_id)
+        except Exception:
+            logger.warning(
+                "Could not read whether agent %s is a switch-buddy",
+                acting_agent_id,
+                exc_info=True,
+            )
+            return None
 
     async def _create_agent(
         self,
@@ -4499,10 +4529,8 @@ class AgentCore:
                 ),
             )
             view = await self._schedule_view(session, schedule, agent_id)
+            await report_schedule_created(session, self.telemetry, schedule)
             await session.commit()
-        emit_safely(
-            self.telemetry, "room_schedule_created", {"created_by_kind": "agent"}
-        )
         return view
 
     async def update_room_schedule(
@@ -4553,6 +4581,14 @@ class AgentCore:
                     )
                 except ScheduleError as e:
                     raise ValueError(str(e)) from e
+            if paused and not schedule.paused:
+                await report_schedule_removed(
+                    session,
+                    self.telemetry,
+                    schedule,
+                    change="paused",
+                    removed_by="agent",
+                )
             schedule.paused = paused
             await session.flush()
             view = await self._schedule_view(session, schedule, agent_id)
@@ -4566,9 +4602,11 @@ class AgentCore:
         async with self.session_factory() as session:
             await self._require_schedule_change(session, agent_id, room_id)
             schedule = await self._own_schedule(session, agent_id, room_id, schedule_id)
+            await report_schedule_removed(
+                session, self.telemetry, schedule, change="deleted", removed_by="agent"
+            )
             await RoomScheduleStore().delete(session, schedule)
             await session.commit()
-        emit_safely(self.telemetry, "room_schedule_deleted", {})
 
     async def _require_schedule_change(
         self, session: AsyncSession, agent_id: str, room_id: str

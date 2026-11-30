@@ -55,12 +55,6 @@ from switch_core.clients.agent_admin import (
 from switch_core.db.audit import AuditAction, record_audit_event
 from switch_core.db.models import Agent, User, require_tenant_id
 from switch_core.room_read_only import require_postable
-from switch_core.telemetry.buddies import (
-    as_owners,
-    find_buddy,
-    known_agent_type_of_provider,
-)
-from switch_core.telemetry.service import emit_safely_as
 
 if TYPE_CHECKING:
     from switch_core.bridges.agent.protocol.agent_core import AgentCore
@@ -507,7 +501,6 @@ async def hold_new_agent(
 
     async def apply() -> None:
         await port.create_agent(tenant_id, owner.id, pinned, protocol)
-        await report_buddy_agent_created(protocol, caller_id, pinned.provider)
 
     result = await _hold(
         protocol,
@@ -658,34 +651,6 @@ async def record_change_by_agent(
             },
         )
         await session.commit()
-
-
-async def report_buddy_agent_created(
-    protocol: AgentCore, caller_id: str, provider: str
-) -> None:
-    """`buddy_agent_created`, when the agent that made one is someone's
-    switch-buddy. Never raises: the agent is made either way."""
-    telemetry = protocol.telemetry
-    if telemetry is None or not telemetry.enabled:
-        return
-    try:
-        async with protocol.session_factory() as session:
-            buddy = await find_buddy(session, require_tenant_id(), caller_id)
-    except Exception:
-        logger.warning(
-            "Could not tell whether agent %s, which made an agent, is a "
-            "switch-buddy; buddy_agent_created not reported.",
-            caller_id,
-            exc_info=True,
-        )
-        return
-    if buddy is not None:
-        emit_safely_as(
-            telemetry,
-            "buddy_agent_created",
-            as_owners(buddy.owner),
-            {"known_agent_type": known_agent_type_of_provider(provider)},
-        )
 
 
 async def record_new_agent_by_agent(

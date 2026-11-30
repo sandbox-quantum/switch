@@ -47,7 +47,6 @@ async def test_new_agent_permission_defaults(
     )
     monkeypatch.setattr(agent_management, "hold_new_agent", hold)
     monkeypatch.setattr(agent_management, "record_new_agent_by_agent", AsyncMock())
-    monkeypatch.setattr(agent_management, "report_buddy_agent_created", AsyncMock())
     await agent_management.create_agent(
         name="helper",
         description="Help",

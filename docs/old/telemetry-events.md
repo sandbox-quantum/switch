@@ -820,6 +820,7 @@ when Switch is first told about the bridge.
 | `from_template` | boolean |
 | `template` | the template it was made from: an official one by its slug (the ones `official_templates/` ships, from `onboarding-buddy-room` to `switch-expert`) when the run was named as one, `saved` for any other template, `none` for a room made by hand. A saved template named exactly as an official one reads as that one |
 | `console_chat` | boolean — Switch Console made the room as a chat (1-1 or group) |
+| `created_by_buddy` | boolean — a switch-buddy made it (`created_by_kind` is then `agent`) |
 
 **`room_became_active`** — the first interaction in a room, once per room,
 dated to that interaction rather than to the snapshot pass that noticed it. A
@@ -897,6 +898,7 @@ that as `false` would misfile a lookup failure as a failed setup.
 | `registration_path` | `bootstrap` \| `personal_key` \| `gateway` \| `managed` (made by agent management to run on one of its owner's devices) \| `other` |
 | `has_parent` | boolean — a subagent rather than a top-level agent |
 | `placement` | where Switch runs it: `console` (on Switch Console's own device) \| `daemon` (a headless controller) \| `ec2` (a Switch Cloud machine) — the kinds `agent_controllers.kind` holds; `none` for an agent no device runs for Switch (registered by hand, a subagent, or a managed agent not placed on a device); `unknown` when that could not be read. The same values wherever `placement` appears |
+| `created_by_buddy` | boolean — a switch-buddy made it for its owner (`create_agent`): the "Buddy built their first agent" step, without an event of its own, and then reported as the owner's. False for an agent a person or any other agent made |
 
 **`agent_connected`** — `known_agent_type`, `placement`. Reported as the
 agent's owner's: their agent coming online is them using Switch through it. An agent *coming online*: its
@@ -909,9 +911,9 @@ servers sent it as `agent_session_started`. An agent run by an agent
 controller, which holds no connection of its own, does not send it.
 
 **`session_started`** — `start_source` (`user` \| `room` \| `automation` \|
-`unknown`), `known_agent_type`, `is_buddy` (tri-state: the agent is someone's
-switch-buddy; `unknown` if that could not be looked up), `placement`. Reported
-as the agent's owner's: a session is their agent doing work for them. A coding-agent session starting, reported once
+`unknown`), `known_agent_type`, `agent_origin` (see
+[Closed value sets](#closed-value-sets)), `placement`. Reported as the agent's
+owner's: a session is their agent doing work for them. A coding-agent session starting, reported once
 by the host that runs it when the session is new — never on a resume. The
 launcher stamps `start_source`: `user` is a person starting one in Switch
 Console, `room` the agent being addressed in a room, `automation` Console's
@@ -1011,6 +1013,7 @@ carrying its runtime, and did not count Switch Console chat at all.
 |---|---|
 | `sender_kind` | `user` \| `member` \| `bot` \| `agent` — only participants are metered, so `platform` does not occur here. `member` is a person in Switch Console; `bot` is an integration's post on a platform (see "People, bots and accounts") |
 | `known_agent_type` | the sending agent's runtime, or `unknown` if the agent could not be looked up; only on an agent's message, left out otherwise |
+| `agent_origin` | where the sending agent came from (see [Closed value sets](#closed-value-sets)); only on an agent's message, left out otherwise |
 | `bridge_platform` | platform, `none` for an internal room, `unknown` if the room could not be read |
 | `channel_type` | channel type, or `unknown` if the room could not be read |
 | `console_chat` | tri-state — Switch Console made the room as a chat; `unknown` if the room could not be read. A person can write in Console in a room that is not one, such as a Slack-bridged room they joined there |
@@ -1019,7 +1022,6 @@ carrying its runtime, and did not count Switch Console chat at all.
 | `has_attachment` | boolean |
 | `in_thread` | boolean |
 | `buddy_in_room` | tri-state — a switch-buddy is in the room; `unknown` if the room could not be read |
-| `from_buddy` | tri-state — a switch-buddy said it; `false` for anyone but an agent, `unknown` if the agent could not be looked up |
 
 The average of `room_user_count` over these events is the room size a typical
 message is said to — weighted by messages, not by rooms. A room that could not
@@ -1047,12 +1049,12 @@ the requests an agent could act on as they arrived.
 |---|---|
 | `sender_kind` | `user` \| `member` \| `bot` \| `agent` \| `platform` \| `unknown` — as for `message_sent` |
 | `known_agent_type` | the receiving agent's runtime |
+| `agent_origin` | where the receiving agent came from (see [Closed value sets](#closed-value-sets)). Messages to switch-buddy against messages to every other agent is how a falling Buddy share of a growing total shows |
 | `bridge_platform` | platform |
 | `channel_type` | channel type |
 | `console_chat` | tri-state, as for `message_sent` |
 | `has_attachment` | boolean |
 | `agent_live` | boolean — the agent had a live session for the room when the message arrived. False when it was offline, still starting, or its cloud worker refused the message (stopped, broken, or a full mailbox); always false for a `session_passive` agent, which reads its messages later rather than live |
-| `to_buddy` | tri-state — the agent asked is someone's switch-buddy; `unknown` if that could not be looked up |
 
 ### Switch Console chats
 
@@ -1094,8 +1096,6 @@ whose request it was, unless it says otherwise.
 | `device_removed` | `kind` · `age_days` | a device was removed |
 | `managed_agent_state_changed` | `desired_state`: `running` / `stopped` · `placement` | a person started or stopped a managed agent |
 | `provider_login_given` | `provider`: the provider id (`claude`, `codex`, … as `providers/registry.py` names them; `other` for any other) · `placement` | a person gave a device a login for an AI provider |
-| `room_schedule_created` | `created_by_kind` | a message on a timer was set up, by a person or an agent |
-| `room_schedule_deleted` | — | one was taken down |
 
 ### switch-buddy — reported as its owner's
 
@@ -1107,20 +1107,18 @@ buddy when the template install that created it is switch-buddy's
 [People](#people)) whoever's request or agent caused them, with the `source`
 it came through, so meeting it, talking to it and what it then does for them
 are one person's funnel in Amplitude:
-`buddy_created` → `buddy_message_sent` → `buddy_replied` →
-`buddy_room_created` / `buddy_agent_created`.
+`buddy_created` → `buddy_message_sent` → `buddy_replied` → `room_created` /
+`agent_registered` with `created_by_buddy`, which are the owner's too.
 
 | Event | Properties | Sent when |
 |---|---|---|
 | `buddy_created` | `known_agent_type`: the runtime it was made with · `created_by_kind`: `user` (a person ran the template, in Console or on the web) / `agent` (an agent ran it for them) · `placement` | a run of the switch-buddy template made one, whether or not the install could be recorded |
 | `buddy_message_sent` | `sender_kind`, `bridge_platform`, `channel_type`, `console_chat`, `has_attachment`, as for `message_sent` | a person said something in a room a buddy is in. Reported as the person who said it when they were signed in to Console or the web; from a messaging platform, as the buddy's owner when they are the only person in the room, and as nobody's in a room of several |
 | `buddy_replied` | `bridge_platform`, `channel_type`, `console_chat`, as for `message_sent` · `seconds_since_person_message`: from the last person's message in that room this process saw in the last hour, left out when it saw none | the buddy said something. How long a person waited for an answer |
-| `buddy_room_created` | `channel_type`, `bridge_platform`, `agent_count`, `human_count`, as for `room_created` | the buddy made a room |
-| `buddy_agent_created` | `known_agent_type` | the buddy made an agent for its owner, straight away or once they confirmed it |
 
-`message_sent`, `agent_message_received` and `session_started` also say
-whether a buddy was involved (`buddy_in_room`, `from_buddy`, `to_buddy`,
-`is_buddy`), so the buddy's share of all use can be read without these.
+`message_sent` also says whether a buddy is in the room (`buddy_in_room`), and
+`agent_origin` on message, session and request events says whether the agent
+is a buddy, so the buddy's share of all use can be read without these.
 
 ### The web dashboard's events — `switch_web.*`
 
@@ -1223,6 +1221,19 @@ only when there was something to detach or remove.
 | `invitation_sent` | `delivery` (`sent` \| `not_configured` \| `failed` \| `not_requested`), `role` (`admin` \| `member`), `addressed` (boolean: to one e-mail address, as against a link) |
 | `invitation_accepted` | `age_hours` (number), `role`, `new_account` (boolean: the account was made in the hour before — a sign-up the invitation brought in) |
 
+### Room schedules
+
+Messages Switch posts to a room's agents on a timer. A schedule a switch-buddy
+set up is `by_buddy`: the half of onboarding where an agent comes back on its
+own, without anyone writing to it. None of these carries the schedule's text,
+its time or its room.
+
+| Event | Properties |
+|---|---|
+| `room_schedule_created` | `schedule_kind` (`once` \| `recurring`); `set_by` (`user` \| `agent`); `by_buddy` (boolean); `agent_count` (number): the agents it is addressed to |
+| `room_schedule_fired` | `outcome` (`posted` \| `paused` \| `skipped`); `reason` (`none` \| `author_lost_room` \| `setter_left` \| `no_agents` \| `room_read_only`); `schedule_kind`; `by_buddy`; `late` (boolean): sent after it was due, once, after Switch was down. One per run falling due: `posted` went to the room, `paused` stopped the schedule instead and told the room why, `skipped` held a run for a frozen or archived room |
+| `room_schedule_removed` | `change` (`deleted` \| `paused`); `removed_by` (`user` \| `agent`); `schedule_kind`; `by_buddy`; `age_days` (number). A person or agent deleting or pausing one; a pause the scheduler makes itself is a `room_schedule_fired` |
+
 ### Closed value sets
 
 `bridge_platform`: a platform this build registers — today `slack` |
@@ -1239,6 +1250,14 @@ whenever that lookup has a transient error.
 `unknown`, with `unknown` meaning what it does for `bridge_platform`. Every
 event with a `channel_type` accepts `unknown`, but only the message events send
 it today; the room events read the type from a row they already hold.
+
+`agent_origin`: `buddy` | `official_template` | `other` | `unknown`. Where an
+agent came from, read from the server's own record of the template run that
+made it (`template_installs`), never from a name: `buddy` is a switch-buddy,
+`official_template` an agent from any other template that comes with Switch,
+`other` everything else (made by hand, by an agent, or from a saved template),
+and `unknown` a lookup that failed. A switch-buddy made before template runs
+were recorded, and never matched to one since, reads as `other`.
 
 `reference_type`: `google_drive` | `confluence` | `github` | `jira` | `other`. The
 four built-in types; a user-defined type's slug is free text, so it reports as
@@ -1561,6 +1580,13 @@ gateway routes under `/gateway`
 - `invitation_sent` / `invitation_accepted` — invite someone to a tenant and
   accept it. Accepting an invitation you already hold reports nothing, because
   nobody joined.
+- `room_schedule_created` — `POST /gateway/rooms/{id}/schedules`, or an
+  agent's `create_room_schedule`. `set_by` is `agent` for the tool.
+- `room_schedule_fired` — a schedule falling due: a `run_at` a minute ahead is
+  the quickest. Pause it by removing its agents from the room first to see
+  `paused` with `no_agents`.
+- `room_schedule_removed` — delete one, or pause it (`PUT …/paused` or the
+  agent's `pause_room_schedule`). Resuming reports nothing.
 
 **Creating is intent; attaching is use.** Both are reported, and the distance
 between them is the signal: a library of references nobody ever attached says
