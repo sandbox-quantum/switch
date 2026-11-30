@@ -415,10 +415,9 @@ class _ControllerStream:
             reader_id = self._presence.holder_id(binding)
             # Give each of the agent's rooms that has no unread-count baseline
             # yet a baseline at the room's newest message.
-            for room_id in sorted(rooms):
-                await self._buffer.ensure_counting(
-                    self._tenant, agent_id, reader_id, room_id
-                )
+            await self._buffer.ensure_counting_rooms(
+                self._tenant, agent_id, reader_id, rooms
+            )
             conn.resume_cursors[agent_id] = cursor
             conn.sent_cursors[agent_id] = cursor
             attached = _Attached(
