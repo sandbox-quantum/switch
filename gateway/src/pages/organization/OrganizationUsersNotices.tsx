@@ -44,7 +44,8 @@ export default function OrganizationUsersNotices({
         <Alert severity="info">
           This organization's users, and who is its admin, come from your organization's
           account settings. Changes you make here are made there too; you may be asked to sign
-          in again first. New people can't be added from here yet: add them there.
+          in again first. Add new people there: an invitation from here is only for people
+          already in the organization.
         </Alert>
       )}
       {fromDirectory && !directoryTakesChanges && !asOperator && (
