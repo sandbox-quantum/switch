@@ -619,6 +619,7 @@ def render_request(
     cannot come to a different answer than the words under its own buttons.
     """
     content = request.content
+    buttons = control_label_limit is not None and bool(offered_controls(request))
     if isinstance(content, ApprovalContent):
         head, body, footer, invites_answer = _approval_form(
             request,
@@ -629,6 +630,7 @@ def render_request(
             markup=markup,
             responder=responder,
             control_label_limit=control_label_limit,
+            buttons=buttons,
         )
     else:
         head, body, footer, invites_answer = _questions_form(
@@ -639,7 +641,7 @@ def render_request(
             limit=limit,
             markup=markup,
             responder=responder,
-            buttons=control_label_limit is not None and bool(offered_controls(request)),
+            buttons=buttons,
         )
     if unavailable_reason and request.state in {"open", "submitting"}:
         body = []
@@ -667,6 +669,7 @@ def _approval_form(
     markup: Markup,
     responder: str | None,
     control_label_limit: int | None,
+    buttons: bool,
 ) -> tuple[list[str], list[str], str, bool]:
     fit = _Faithful(escape)
     literal = markup.literal(escape)
@@ -719,6 +722,7 @@ def _approval_form(
             limit=limit,
             markup=markup,
             responder=responder,
+            buttons=buttons,
         ),
         invites_answer,
     )
@@ -734,10 +738,13 @@ def _approval_footer(
     limit: int,
     markup: Markup,
     responder: str | None,
+    buttons: bool,
 ) -> str:
     if request.state == "open":
         if not content.options:
             return NO_OPTIONS
+        if buttons:
+            return _press_or_reply(handle, f"{handle} 1", markup)
         # Code spans, because the reader is meant to copy these and quote marks
         # around them are not part of the answer: `"R42 1"` parses as a handle
         # of `"R42`, which resolves to nothing and changes nothing on the card.
@@ -1007,11 +1014,9 @@ def _questions_footer(
         stuck = unanswerable(content.questions)
         if stuck is not None:
             return stuck
-        example = markup.code(_example(handle, content.questions))
         if buttons:
-            # The buttons are the answer; the typed form is for a client that
-            # does not draw them, so it is said once and briefly.
-            return f"Tap an answer, or reply {example}."
+            return _press_or_reply(handle, _example(handle, content.questions), markup)
+        example = markup.code(_example(handle, content.questions))
         start = markup.reply_with(markup.code(handle))
         if len(content.questions) > 1:
             return (
@@ -1026,6 +1031,22 @@ def _questions_footer(
             request, content, escape=escape, limit=limit, responder=responder
         )
     return _closed(request, escape=escape, limit=limit, responder=responder)
+
+
+def _press_or_reply(handle: str, example: str, markup: Markup) -> str:
+    """The instruction under a card whose options are on its buttons.
+
+    Pressing comes first because the buttons are what the reader is looking
+    at, and the options they carry are no longer printed as numbered lines. The
+    typed form is for a client that does not draw them, so it is said in terms
+    of what is on the screen: every platform that draws these buttons puts the
+    option's number on each one.
+    """
+    reply = markup.reply_with(markup.code(handle))
+    return (
+        f"Press a button, or {reply[:1].lower()}{reply[1:]} and the button's "
+        f"number, e.g. {markup.code(example)}."
+    )
 
 
 def _example(handle: str, questions: list[Question]) -> str:

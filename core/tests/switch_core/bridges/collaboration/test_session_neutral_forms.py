@@ -13,6 +13,7 @@ import pytest
 
 from switch_core.bridges.collaboration.session.renderers import (
     MARKDOWN,
+    Markup,
     RequestReference,
     turn_state,
 )
@@ -33,6 +34,8 @@ from switch_core.sessions.contract import (
 from .session_fixtures import _turn
 
 REFERENCE = RequestReference(token="tok-1", handle="R42")
+TYPED = "Reply with `R42` and your choice, e.g. `R42 1`."
+PRESSED = "Press a button, or reply with `R42` and the button's number, e.g. `R42 1`."
 
 
 def _identity(text: str) -> str:
@@ -317,7 +320,7 @@ def test_a_long_explanation_on_discord_keeps_the_buttons():
 
     assert drawn.answerable
     assert question.prompt in drawn.text
-    assert "Tap an answer, or reply `R42 1`." in drawn.text
+    assert PRESSED in drawn.text
     assert len(drawn.text) <= 2000
 
 
@@ -352,11 +355,11 @@ def test_a_prompt_with_no_room_left_is_left_out_rather_than_cut_to_a_word():
 
 # ── What the buttons already say, where there are buttons ─────────────────────
 #
-# Telegram is the one platform here that draws controls beside the body. An
-# option printed under the button offering it is the same choice twice, and on
-# a phone the second copy is what pushes the rest of the card off the screen.
-# These are the cases where the button says the whole of it and the cases where
-# it cannot.
+# Telegram, Discord and Mattermost draw controls beside the body. An option
+# printed under the button offering it is the same choice twice, and on a phone
+# the second copy is what pushes the rest of the card off the screen. These are
+# the cases where the button says the whole of it and the cases where it
+# cannot.
 
 BUTTON = 48
 
@@ -394,7 +397,7 @@ def test_an_option_its_button_says_in_full_is_not_printed_under_it():
         "**Permission needed** · request `R42`",
         "Run a command?",
         "`pnpm test`",
-        "Reply with `R42` and your choice, e.g. `R42 1`.",
+        PRESSED,
     ]
 
 
@@ -433,7 +436,7 @@ def test_an_option_that_outlasts_the_turn_keeps_the_line_saying_so():
 
     assert lines[-2:] == [
         "2. Always allow (applies for the rest of this session)",
-        "Reply with `R42` and your choice, e.g. `R42 1`.",
+        PRESSED,
     ]
 
 
@@ -449,7 +452,7 @@ def test_a_label_that_already_named_the_session_is_not_made_to_say_it_twice():
         )
     )
 
-    assert lines[-1] == "Reply with `R42` and your choice, e.g. `R42 1`."
+    assert lines[-1] == PRESSED
     assert not any("applies for the rest" in line for line in lines)
 
 
@@ -536,6 +539,72 @@ def test_a_card_with_buttons_still_refuses_a_label_it_could_not_fit():
 
     assert "Reply with" not in "\n".join(lines)
     assert "Switch Console" in "\n".join(lines)
+
+
+def test_a_card_whose_options_are_numbered_lines_asks_for_the_number():
+    """No buttons, so the numbers to type are the ones printed beside each
+    option."""
+    request = _approval(
+        _option("yes", "Allow once"), _option("no", "Decline", decision="decline")
+    )
+
+    lines = _render(request).splitlines()
+
+    assert "1. Allow once" in lines
+    assert lines[-1] == TYPED
+
+
+def test_a_card_whose_options_are_buttons_asks_for_a_press_first():
+    """The numbered lines are gone, so an instruction to type a number reads
+    as a number from nowhere. The buttons are what is on the screen, and each
+    one carries the number a typed answer names."""
+    request = _approval(
+        _option("yes", "Allow once"), _option("no", "Decline", decision="decline")
+    )
+
+    lines = _pressable(request)
+
+    assert "1. Allow once" not in lines
+    assert lines[-1] == PRESSED
+
+
+def test_a_questions_card_with_buttons_says_press_like_an_approval_does():
+    """One verb for one control, whichever kind of card it is on."""
+    lines = _pressable(_questions(_question("Which branch?", "main", "release")))
+
+    assert lines[-1] == PRESSED
+
+
+def test_a_questions_card_without_buttons_keeps_the_typed_form():
+    text = _render(_questions(_question("Which branch?", "main", "release")))
+
+    assert "Press a button" not in text
+    assert "Reply with `R42` and your answer, e.g. `R42 1`." in text
+
+
+class _RepliesToTheCard(Markup):
+    def reply_with(self, handle: str) -> str:
+        return f"Reply to this message with {handle}"
+
+
+def test_the_pressed_instruction_keeps_a_platforms_own_way_of_replying():
+    """Telegram's group bot hears only replies to its own messages, and the
+    button footer is no place to lose that."""
+    drawn = render_request(
+        _approval(_option("yes", "Allow once")),
+        REFERENCE,
+        escape=_identity,
+        limit=4000,
+        markup=_RepliesToTheCard(),
+        responder=None,
+        unavailable_reason=None,
+        control_label_limit=BUTTON,
+    )
+
+    assert drawn.text.endswith(
+        "Press a button, or reply to this message with `R42` and the button's "
+        "number, e.g. `R42 1`."
+    )
 
 
 def test_a_dropped_line_is_still_measured_against_what_the_card_can_hold():
