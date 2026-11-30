@@ -781,8 +781,11 @@ class TestManagedAgents:
                 "restarts_10m": 0,
                 "oom_kills": 1,
                 "since": "2026-01-01T00:00:00Z",
+                # What a box made before the memory guard went reports for an
+                # agent it stopped: no longer a reason of its own.
                 "reason": "out_of_memory",
                 "detail": "a planted marker phrase the owner's agent wrote",
+                "let_go": {"at": "2026-01-01T00:00:00Z", "reason": "timed_out"},
             }
             await report_status(
                 client, controller, 2, providers=[provider("claude")], agents=[stopped]
@@ -793,7 +796,7 @@ class TestManagedAgents:
         assert healthy.json()["stop_reason"] is None
         (entry,) = [a for a in listed.json() if a["agent_id"] == agent_id]
         assert entry["stop_reason"] == {
-            "code": "memory_guard",
+            "code": "waiting_too_long",
             "since": "2026-01-01T00:00:00+00:00",
             "reset_at": None,
         }
@@ -801,14 +804,13 @@ class TestManagedAgents:
             entry["stop_reason"]
         )  # never the box's own text
 
-    async def test_with_v2_off_the_view_has_no_stop_reason(
-        self, harness: Harness, monkeypatch: pytest.MonkeyPatch
+    @pytest.mark.usefixtures("box_cluster_off")
+    async def test_without_a_box_cluster_the_view_has_no_stop_reason(
+        self, harness: Harness
     ) -> None:
-        """The v1/v2 switch (sweep row 22): a managed agent reads as upstream's,
-        in the single view and the list."""
-        from switch_core import hosted_v2
-
-        monkeypatch.setattr(hosted_v2, "_process_on", False)
+        """A server with no box cluster, as production is today: a managed
+        agent on a person's own computer reads as before, in the single view
+        and the list, with no reason worked out."""
         owner = await add_member(harness.session_factory, "ada")
         async with harness.client() as client:
             controller = await enroll_console(harness, client, owner)

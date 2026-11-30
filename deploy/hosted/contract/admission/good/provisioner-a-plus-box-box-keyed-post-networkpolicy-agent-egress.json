@@ -16,21 +16,6 @@
         {
           "ports": [
             {
-              "port": 443,
-              "protocol": "TCP"
-            }
-          ],
-          "to": [
-            {
-              "ipBlock": {
-                "cidr": "192.0.2.10/32"
-              }
-            }
-          ]
-        },
-        {
-          "ports": [
-            {
               "port": 3128,
               "protocol": "TCP"
             }
@@ -68,21 +53,6 @@
       },
       "spec": {
         "egress": [
-          {
-            "ports": [
-              {
-                "port": 443,
-                "protocol": "TCP"
-              }
-            ],
-            "to": [
-              {
-                "ipBlock": {
-                  "cidr": "192.0.2.10/32"
-                }
-              }
-            ]
-          },
           {
             "ports": [
               {
