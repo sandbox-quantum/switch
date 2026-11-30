@@ -5372,6 +5372,9 @@ version of their own to them without also giving them a release of their own.
 - **Resetting a test account says when it's still waiting on a cloud machine
   being torn down,** and keeps you signed in until it's finished, instead of
   showing it as refused.
+  A Console older than this release, used against a newer test server, may
+  sign you out before the reset finishes; signing in and resetting again
+  completes it.
 
 - **Connecting a messaging app through its own install is counted.**
   `bridge_connected` gains `method` (`credentials` or `app_install`): an
