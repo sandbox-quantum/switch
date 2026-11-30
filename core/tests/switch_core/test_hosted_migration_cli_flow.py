@@ -93,8 +93,11 @@ class Cli:
         listed.write_text(json.dumps({"operators": operators}))
         listed.chmod(0o600)
         self.config = SimpleNamespace(
-            hosted_box_provisioning=True, visibility_operators_path=str(listed)
+            hosted_controller_config_path=None, visibility_operators_path=str(listed)
         )
+        # This server has a box cluster: the command line refuses without one.
+        monkeypatch.setattr(cli, "set_box_cluster", lambda _settings, _key: True)
+        monkeypatch.setattr(cli, "load_keyed_id_key", lambda _config: None)
 
         class Engine:
             async def dispose(self) -> None:

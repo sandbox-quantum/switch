@@ -122,3 +122,21 @@ def test_record_takes_a_person_and_no_operator() -> None:
     arguments = cli._parser().parse_args(["record", "u-1"])
     assert arguments.command == "record" and arguments.person == "u-1"
     assert not hasattr(arguments, "operator")
+
+
+async def test_without_a_box_cluster_nothing_runs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A server with no box cluster configured refuses every command before it touches the database."""
+    monkeypatch.setattr(cli, "load_hosted_settings", lambda _path: None)
+    monkeypatch.setattr(cli, "load_keyed_id_key", lambda _config: None)
+    monkeypatch.setattr(cli, "set_box_cluster", lambda _settings, _key: False)
+
+    def no_database(_config: object) -> None:
+        raise AssertionError("the database was touched")
+
+    monkeypatch.setattr(cli, "create_engine_from_config", no_database)
+    config = SimpleNamespace(hosted_controller_config_path=None)
+    arguments = cli._parser().parse_args(["plan", "u-1"])
+    with pytest.raises(cli.CommandError, match="no box cluster is configured"):
+        await cli._run(config, arguments)  # type: ignore[arg-type]
