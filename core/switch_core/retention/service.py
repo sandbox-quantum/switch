@@ -7,10 +7,13 @@ never holds a long lock, and each whether or not the others failed:
 1. If the workspace has a retention policy, deletes room messages older than
    its window, from every room, archived ones included. Their attachment rows
    go with them, and the record of which platform post carried each.
-2. Deletes stored files nothing refers to any more, whether their messages
-   were deleted by step 1 or by deleting a room. This runs whatever the
-   policy: an orphaned file is not something any workspace chose to keep.
-3. Deletes settled approval requests, lapsed invitations and expired install
+2. Deletes Console chat uploads that no message used within the staged
+   upload time (`chat_staged_upload_ttl_seconds`), whatever the policy.
+3. Deletes stored files nothing refers to any more, whether their messages
+   were deleted by step 1, their uploads by step 2, or by deleting a room.
+   This runs whatever the policy: an orphaned file is not something any
+   workspace chose to keep.
+4. Deletes settled approval requests, lapsed invitations and expired install
    links once `SETTLED_GRACE` has passed.
 
 After the tenants, it purges the audit history of workspaces deleted more than
@@ -47,6 +50,7 @@ SETTLED_GRACE = timedelta(days=30)
 MEDIA_GRACE = timedelta(days=1)
 MESSAGE_BATCH = 1000
 MEDIA_BATCH = 100
+UPLOAD_BATCH = 1000
 #: How long one tenant's pass may spend deleting before it stops and leaves
 #: the rest to the next pass, so one workspace with a large backlog (the first
 #: pass after a short window is set on a long-lived workspace) does not hold
@@ -58,6 +62,7 @@ PASS_EVERY_SECONDS = 3600.0
 @dataclass(frozen=True)
 class RetentionPass:
     messages: int
+    uploads: int
     media: int
     approvals: int
     invitations: int
@@ -67,8 +72,14 @@ class RetentionPass:
 
 
 class RetentionService:
-    def __init__(self, session_factory: async_sessionmaker[AsyncSession]) -> None:
+    def __init__(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        *,
+        staged_upload_ttl: timedelta,
+    ) -> None:
         self._sessions = session_factory
+        self._staged_upload_ttl = staged_upload_ttl
         self._messages = MessageStore()
         self._retention = RetentionStore()
 
@@ -100,6 +111,18 @@ class RetentionService:
             )
             failed.append("messages")
 
+        uploads, upload_backlog = 0, False
+        try:
+            uploads, upload_backlog = await self._delete_staged_uploads(
+                tenant_id, now - self._staged_upload_ttl, deadline
+            )
+        except Exception:
+            logger.exception(
+                "Retention could not delete unsent chat uploads in tenant %s",
+                tenant_id,
+            )
+            failed.append("uploads")
+
         media, media_backlog = 0, False
         try:
             media, media_backlog = await self._delete_media(
@@ -130,11 +153,12 @@ class RetentionService:
 
         result = RetentionPass(
             messages=messages,
+            uploads=uploads,
             media=media,
             approvals=approvals,
             invitations=invitations,
             install_states=install_states,
-            backlog=message_backlog or media_backlog,
+            backlog=message_backlog or upload_backlog or media_backlog,
             failed=tuple(failed),
         )
         if result.backlog:
@@ -144,7 +168,7 @@ class RetentionService:
                 tenant_id,
                 result,
             )
-        elif messages or media or approvals or invitations or install_states:
+        elif messages or uploads or media or approvals or invitations or install_states:
             logger.info("Retention in tenant %s: %s", tenant_id, result)
         return result
 
@@ -161,6 +185,21 @@ class RetentionService:
                 await self._retention.delete_agent_copies(db, batch.message_keys)
             deleted += len(batch.event_ids)
             if len(batch.event_ids) < MESSAGE_BATCH:
+                return deleted, False
+            if time.monotonic() >= deadline:
+                return deleted, True
+
+    async def _delete_staged_uploads(
+        self, tenant_id: str, created_before: datetime, deadline: float
+    ) -> tuple[int, bool]:
+        deleted = 0
+        while True:
+            async with tenant_session(self._sessions, tenant_id) as db, db.begin():
+                count = await self._retention.delete_expired_staged_uploads(
+                    db, created_before=created_before, limit=UPLOAD_BATCH
+                )
+            deleted += count
+            if count < UPLOAD_BATCH:
                 return deleted, False
             if time.monotonic() >= deadline:
                 return deleted, True
@@ -182,11 +221,14 @@ class RetentionService:
 
 
 async def retain_once(
-    session_factory: async_sessionmaker[AsyncSession], now: datetime
+    session_factory: async_sessionmaker[AsyncSession],
+    now: datetime,
+    *,
+    staged_upload_ttl: timedelta,
 ) -> None:
     """One pass over every tenant, each bound before it is touched, then the
     purge of deleted workspaces' audit history."""
-    service = RetentionService(session_factory)
+    service = RetentionService(session_factory, staged_upload_ttl=staged_upload_ttl)
     for tenant_id in await all_tenant_ids(session_factory):
         with tenant_scope(tenant_id):
             try:
@@ -202,7 +244,9 @@ async def retain_once(
         )
 
 
-async def retention_loop(session_factory: async_sessionmaker[AsyncSession]) -> None:
+async def retention_loop(
+    session_factory: async_sessionmaker[AsyncSession], *, staged_upload_ttl: timedelta
+) -> None:
     """Retention at start and hourly, as a task of its own.
 
     Not in the session-activity upkeep loop, which also expires approval
@@ -212,7 +256,11 @@ async def retention_loop(session_factory: async_sessionmaker[AsyncSession]) -> N
     with no_tenant():
         while True:
             try:
-                await retain_once(session_factory, datetime.now(UTC))
+                await retain_once(
+                    session_factory,
+                    datetime.now(UTC),
+                    staged_upload_ttl=staged_upload_ttl,
+                )
             except Exception:
                 logger.exception("Data retention could not list tenants")
             await asyncio.sleep(PASS_EVERY_SECONDS)

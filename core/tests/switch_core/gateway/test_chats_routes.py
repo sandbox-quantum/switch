@@ -61,7 +61,12 @@ from switch_core.session_activity.listener import Change
 from switch_core.transport import RoomRef
 from switch_core.transport.observer import ParticipantMessage
 from switch_core.transport.stored import to_inbound
-from tests.switch_core.gateway.conftest import _Harness, _Process
+from tests.switch_core.gateway.conftest import (
+    STAGED_UPLOAD_MAX_BYTES,
+    STAGED_UPLOAD_MAX_FILES,
+    _Harness,
+    _Process,
+)
 from tests.telemetry_records import recording_telemetry
 
 
@@ -2530,3 +2535,73 @@ async def test_a_person_added_after_the_room_exists_finds_it_in_their_list(
 
     after = await chats.client.get("/chats", headers=chats.as_user(chats.bob))
     assert room_id in {c["roomId"] for c in after.json()["chats"]}
+
+
+# ── Staged uploads ───────────────────────────────────────────────────────────
+
+
+async def test_a_person_may_have_only_so_many_files_staged_and_unsent(
+    chats: _Harness,
+) -> None:
+    agent = await chats.agent("helper", owner=chats.alice)
+    room_id = await chats.new_chat(chats.alice, agent, "c1")
+    for n in range(STAGED_UPLOAD_MAX_FILES):
+        staged = await chats.upload(chats.alice, room_id, f"u{n}", b"x", f"{n}.png")
+        assert staged.status_code == 200, staged.text
+
+    over = await chats.upload(chats.alice, room_id, "over", b"x", "over.png")
+    assert over.status_code == 422
+    assert _code(over) == "ATTACHMENT_REFUSED"
+    assert "not sent" in over.json()["detail"]["message"]
+    assert "1 day after it was uploaded" in over.json()["detail"]["message"]
+    # A retry of one already staged is answered as before.
+    again = await chats.upload(chats.alice, room_id, "u0", b"x", "0.png")
+    assert again.status_code == 200
+    # It is each person's own allowance.
+    await chats.invite(chats.alice, room_id, chats.bob)
+    theirs = await chats.upload(chats.bob, room_id, "b0", b"x", "b.png")
+    assert theirs.status_code == 200, theirs.text
+
+    # Sending some frees their places.
+    sent = await chats.send(chats.alice, room_id, "s1", "", uploadIds=["u0", "u1"])
+    assert sent.status_code == 200, sent.text
+    after = await chats.upload(chats.alice, room_id, "over", b"x", "over.png")
+    assert after.status_code == 200, after.text
+
+
+async def test_a_person_may_have_only_so_many_bytes_staged_and_unsent(
+    chats: _Harness,
+) -> None:
+    agent = await chats.agent("helper", owner=chats.alice)
+    room_id = await chats.new_chat(chats.alice, agent, "c1")
+    file = b"x" * 1024
+    for n in range(STAGED_UPLOAD_MAX_BYTES // len(file)):
+        staged = await chats.upload(chats.alice, room_id, f"u{n}", file, f"{n}.png")
+        assert staged.status_code == 200, staged.text
+
+    over = await chats.upload(chats.alice, room_id, "over", b"x", "over.png")
+
+    assert over.status_code == 422
+    assert _code(over) == "ATTACHMENT_REFUSED"
+    assert f"{STAGED_UPLOAD_MAX_BYTES}-byte limit" in over.json()["detail"]["message"]
+
+
+async def test_an_over_long_upload_or_request_id_is_refused(chats: _Harness) -> None:
+    agent = await chats.agent("helper", owner=chats.alice)
+    room_id = await chats.new_chat(chats.alice, agent, "c1")
+    longest, too_long = "u" * 128, "u" * 129
+
+    assert (
+        await chats.upload(chats.alice, room_id, longest, b"x", "a.png")
+    ).status_code == 200
+    upload = await chats.upload(chats.alice, room_id, too_long, b"x", "a.png")
+    assert (upload.status_code, _code(upload)) == (422, "ID_TOO_LONG")
+    assert "uploadId is 129 characters long" in upload.json()["detail"]["message"]
+
+    send = await chats.send(chats.alice, room_id, too_long, "hello")
+    assert (send.status_code, _code(send)) == (422, "ID_TOO_LONG")
+    naming = await chats.send(chats.alice, room_id, "s1", "", uploadIds=[too_long])
+    assert (naming.status_code, _code(naming)) == (422, "ID_TOO_LONG")
+    chat = await chats.create_chat(chats.alice, agent, too_long)
+    assert (chat.status_code, _code(chat)) == (422, "ID_TOO_LONG")
+    assert (await chats.send(chats.alice, room_id, longest, "hello")).status_code == 200
