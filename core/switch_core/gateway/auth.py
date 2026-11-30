@@ -4,8 +4,10 @@ import asyncio
 import datetime
 import functools
 import logging
+import math
 import secrets
-from collections.abc import AsyncIterator
+import weakref
+from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from typing import Annotated, Any, Literal
@@ -157,10 +159,72 @@ async def hash_password_off_loop(password: str) -> str:
     return await asyncio.to_thread(hash_password, password)
 
 
-async def verify_password_off_loop(password: str, password_hash: str | None) -> bool:
+# Each event loop's own semaphore: one per process in production, and one
+# per test, whose loops come and go.
+_password_checks: weakref.WeakKeyDictionary[
+    asyncio.AbstractEventLoop, asyncio.Semaphore
+] = weakref.WeakKeyDictionary()
+
+
+class PasswordCheckSlot:
+    """One of the process's password check slots (`password_check_slot`)."""
+
+    def __init__(self) -> None:
+        self.running: asyncio.Future[Any] | None = None
+
+    async def run[T](self, check: Callable[..., T], *args: Any) -> T:
+        """`check` on a worker thread. The slot stays taken until the thread
+        is done, even if the request is cancelled before it is."""
+        running = asyncio.ensure_future(asyncio.to_thread(check, *args))
+        self.running = running
+        return await asyncio.shield(running)
+
+
+@asynccontextmanager
+async def password_check_slot(config: SwitchConfig) -> AsyncIterator[PasswordCheckSlot]:
+    """Hold one of the process's password check slots
+    (`gateway_password_checks_at_once`), or raise 429 if none frees within
+    `gateway_password_check_wait_seconds`. Taken before a sign-in is counted,
+    so a sign-in refused for being one too many is not counted as failed."""
+    loop = asyncio.get_running_loop()
+    slots = _password_checks.get(loop)
+    if slots is None:
+        slots = _password_checks[loop] = asyncio.Semaphore(
+            config.gateway_password_checks_at_once
+        )
+    try:
+        await asyncio.wait_for(
+            slots.acquire(), timeout=config.gateway_password_check_wait_seconds
+        )
+    except TimeoutError:
+        logger.warning(
+            "Refused a password check: %d already running and none finished within %gs",
+            config.gateway_password_checks_at_once,
+            config.gateway_password_check_wait_seconds,
+        )
+        wait = max(1, math.ceil(config.gateway_password_check_wait_seconds))
+        raise HTTPException(
+            status_code=429,
+            detail="Switch is busy checking other passwords. Try again in "
+            f"{wait} second{'s' if wait != 1 else ''}.",
+            headers={"Retry-After": str(wait)},
+        ) from None
+    slot = PasswordCheckSlot()
+    try:
+        yield slot
+    finally:
+        if slot.running is not None and not slot.running.done():
+            slot.running.add_done_callback(lambda _: slots.release())
+        else:
+            slots.release()
+
+
+async def verify_password_off_loop(
+    password: str, password_hash: str | None, slot: PasswordCheckSlot
+) -> bool:
     """`verify_password` on a worker thread, for the same reason as
-    `hash_password_off_loop`."""
-    return await asyncio.to_thread(verify_password, password, password_hash)
+    `hash_password_off_loop`, in a password check slot the caller holds."""
+    return await slot.run(verify_password, password, password_hash)
 
 
 @functools.cache
@@ -183,10 +247,12 @@ def password_matches(user: User | None, password: str) -> bool:
     return verify_password(password, user.password_hash)
 
 
-async def password_matches_off_loop(user: User | None, password: str) -> bool:
+async def password_matches_off_loop(
+    user: User | None, password: str, slot: PasswordCheckSlot
+) -> bool:
     """`password_matches` on a worker thread, for the same reason as
-    `hash_password_off_loop`."""
-    return await asyncio.to_thread(password_matches, user, password)
+    `hash_password_off_loop`, in a password check slot the caller holds."""
+    return await slot.run(password_matches, user, password)
 
 
 def create_jwt(
