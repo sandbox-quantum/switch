@@ -132,7 +132,7 @@ function providerRow(
       !provider.ready &&
       online &&
       machine.acceptsLogins &&
-      providerLoginKinds(known, true).length > 0,
+      providerLoginKinds(known, true, machine.cloud).length > 0,
     canRecheck: known !== null && installed && online,
   };
 }

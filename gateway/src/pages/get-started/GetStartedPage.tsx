@@ -15,6 +15,11 @@ import {
   type SetupStageState,
 } from "@switch-console/chat-ui/components/setup-checklist";
 import {
+  OpenAiKeyMenu,
+  OpenAiKeyPanel,
+  RemoveOpenAiKeyDialog,
+} from "@switch-console/chat-ui/components/openai-key-panel";
+import {
   type LoginKindOption,
   loginHint,
   machineProviderOptions,
@@ -62,6 +67,7 @@ import {
   welcomeChat,
 } from "./onboarding";
 import { forgetGetStartedVisit } from "./CloudWarmUp";
+import { connectOpenAiKey, removeOpenAiKey } from "./codex-key";
 import { ConsoleHint } from "./ConsoleHint";
 import { ProviderIcon } from "./ProviderIcon";
 import { type CloudSnapshot, deviceReady, useCloudDevice } from "./useCloudDevice";
@@ -197,6 +203,7 @@ export default function GetStartedPage() {
           localDevice={useLocal ? local : null}
           providers={providers}
           error={page.error ?? providersError}
+          refresh={refresh}
           onBack={() => setPage({ kind: "meet" })}
           onSkip={() => navigate(AI_PROVIDERS)}
           onStart={(provider, login) => setPage({ kind: "setting-up", provider, login })}
@@ -462,7 +469,21 @@ type ProviderCard = {
   tone: "ready" | "checking" | "plain";
   disabled: boolean;
   logins: LoginKindOption[];
+  /** Codex on Switch Cloud: it takes an OpenAI API key, which the card offers in place of a sign-in. */
+  apiKeyOnly: boolean;
 };
+
+/** Codex on a cloud box takes only an OpenAI API key: Codex's own sign-in can't work there. */
+function codexOnCloud(id: string, cloud: boolean): boolean {
+  return cloud && id === "codex";
+}
+
+/** Whether the provider's login on the device is one given through Switch. */
+function givenThroughSwitch(controller: Controller | null, provider: string): boolean {
+  return (controller?.status?.providers ?? []).some(
+    (each) => each.provider === provider && each.auth_source === "sealed",
+  );
+}
 
 /**
  * Every provider Switch runs, as a card saying where it stands on the device:
@@ -487,8 +508,11 @@ function providerCards(
     ),
   );
   return options.map(({ id, name, ready, problem }) => {
-    const logins = providerLoginKinds(id, false);
-    const card = { id, name, logins };
+    const logins = providerLoginKinds(id, false, cloud);
+    const apiKeyOnly = codexOnCloud(id, cloud);
+    const card = { id, name, logins, apiKeyOnly };
+    if (ready && apiKeyOnly && givenThroughSwitch(controller, id))
+      return { ...card, tag: "Connected · API key", tone: "ready", disabled: false };
     if (ready) return { ...card, tag: `Signed in on ${deviceName}`, tone: "ready", disabled: false };
     if (problem === "not installed")
       return { ...card, tag: `Not installed on ${deviceName}`, tone: "plain", disabled: true };
@@ -503,7 +527,12 @@ function providerCards(
         tone: "plain",
         disabled: true,
       };
-    return { ...card, tag: "Not signed in", tone: "plain", disabled: false };
+    return {
+      ...card,
+      tag: apiKeyOnly ? "Uses an OpenAI API key" : "Not signed in",
+      tone: "plain",
+      disabled: false,
+    };
   });
 }
 
@@ -514,6 +543,7 @@ function ProviderPage({
   localDevice,
   providers,
   error,
+  refresh,
   onBack,
   onSkip,
   onStart,
@@ -525,6 +555,8 @@ function ProviderPage({
   providers: ProviderInfo[] | null;
   /** Why the last login did not work, from setting up. */
   error: string | null;
+  /** Reads the device again now. */
+  refresh: () => void;
   onBack: () => void;
   onSkip: () => void;
   onStart: (provider: string, login: ProviderLogin | null) => void;
@@ -534,9 +566,34 @@ function ProviderPage({
   const deviceName = localDevice?.snapshot?.selected?.name ?? "Switch Cloud";
   const cards = providerCards(providers ?? [], controller, deviceName, localDevice === null);
   const selected = cards.find((card) => card.id === selectedId && !card.disabled) ?? null;
+  // Codex's key: being replaced, being removed, or connected and waiting for the device to say so.
+  const [replacing, setReplacing] = useState(false);
+  const [removing, setRemoving] = useState(false);
+  const [keySaved, setKeySaved] = useState(false);
+  const [startOnceReady, setStartOnceReady] = useState<string | null>(null);
+  const [notShown, setNotShown] = useState<string | null>(null);
   // Picking one that needs a login leaves it alone above its login, so the login is in view.
-  const signingIn = selected !== null && !signedIn(controller, selected.id);
+  const signingIn = selected !== null && (!signedIn(controller, selected.id) || replacing);
   const shown = signingIn ? [selected] : cards;
+
+  // A key the device accepted: setting up goes on once its report says so, as after any sign-in.
+  useEffect(() => {
+    if (startOnceReady === null) return;
+    if (signedIn(controller, startOnceReady)) {
+      setStartOnceReady(null);
+      onStart(startOnceReady, null);
+      return;
+    }
+    const poll = setInterval(refresh, 1500);
+    const giveUp = setTimeout(() => {
+      setStartOnceReady(null);
+      setNotShown("We couldn’t check the key just now. Try again in a moment.");
+    }, 30_000);
+    return () => {
+      clearInterval(poll);
+      clearTimeout(giveUp);
+    };
+  }, [startOnceReady, controller, onStart, refresh]);
   return (
     <OnboardingSurface
       exit={exit}
@@ -568,19 +625,46 @@ function ProviderPage({
               tone={card.tone}
               selected={selected?.id === card.id}
               disabled={card.disabled}
-              onSelect={() => setSelectedId(card.id)}
+              onSelect={() => {
+                setSelectedId(card.id);
+                setKeySaved(false);
+              }}
               signIn={
                 card.disabled || card.tone === "ready" || signingIn
                   ? null
                   : () => setSelectedId(card.id)
               }
+              signInLabel={card.apiKeyOnly ? "Add API key" : undefined}
+              menu={
+                card.apiKeyOnly && card.tone === "ready" && !signingIn && controller ? (
+                  <OpenAiKeyMenu
+                    onReplace={() => {
+                      setSelectedId(card.id);
+                      setKeySaved(false);
+                      setReplacing(true);
+                    }}
+                    onRemove={() => setRemoving(true)}
+                  />
+                ) : null
+              }
             />
           ))}
         </ul>
-        {signingIn && (
+        {signingIn && !replacing && (
           <Button variant="ghost" size="sm" className="self-start" onClick={() => setSelectedId(null)}>
             Choose another provider
           </Button>
+        )}
+        {controller && (
+          <RemoveOpenAiKeyDialog
+            open={removing}
+            remove={async () => {
+              await removeOpenAiKey(controller);
+              setSelectedId(null);
+              refresh();
+            }}
+            onClose={() => setRemoving(false)}
+          />
         )}
         {providers === null && !error && (
           <p className="flex items-center gap-2 text-xs text-foreground-muted">
@@ -590,11 +674,33 @@ function ProviderPage({
         )}
         {selected && (
           <ProviderActionPanel providerId={selected.id}>
-            {signedIn(controller, selected.id) ? (
+            {selected.apiKeyOnly && controller && (replacing || !signedIn(controller, selected.id)) ? (
+              <OpenAiKeyPanel
+                key={replacing ? "replace" : "add"}
+                mode={replacing ? "replace" : "add"}
+                connect={(key) => {
+                  setNotShown(null);
+                  return connectOpenAiKey(controller, key, { replacing });
+                }}
+                onConnected={() => {
+                  refresh();
+                  if (replacing) {
+                    setReplacing(false);
+                    setKeySaved(true);
+                  } else setStartOnceReady(selected.id);
+                }}
+                onCancel={() => {
+                  if (replacing) setReplacing(false);
+                  else setSelectedId(null);
+                }}
+              />
+            ) : signedIn(controller, selected.id) ? (
               <>
                 <div className="space-y-1">
                   <p className="text-sm font-medium text-foreground">
-                    Use the {selected.name} sign-in it already has
+                    {selected.apiKeyOnly
+                      ? `Use the OpenAI API key ${selected.name} already has`
+                      : `Use the ${selected.name} sign-in it already has`}
                   </p>
                   <p className="text-xs text-foreground-muted">
                     switch-buddy runs on {deviceName} with the {selected.name} login given to it
@@ -616,6 +722,18 @@ function ProviderPage({
                 onStart={(login) => onStart(selected.id, login)}
               />
             )}
+            {keySaved && (
+              <p role="status" className="text-xs text-foreground-muted">
+                New key saved.
+              </p>
+            )}
+            {startOnceReady && (
+              <p role="status" className="flex items-center gap-2 text-xs text-foreground-muted">
+                <Spinner className="size-3" />
+                Connected. Setting up switch-buddy…
+              </p>
+            )}
+            {notShown && <Alert>{notShown}</Alert>}
             {error && <Alert>{error}</Alert>}
           </ProviderActionPanel>
         )}

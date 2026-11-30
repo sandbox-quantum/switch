@@ -50,6 +50,7 @@ describe("loginOutcome", () => {
     expect(await loginOutcome("c1", "op1")).toEqual({
       state: "failed",
       message: "That token was refused.",
+      code: "bad",
     });
   });
 });
