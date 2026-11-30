@@ -2316,7 +2316,7 @@ class ServiceBroker:
                 422, VALIDATION_ERROR, str(error), retryable=False
             ) from None
 
-    async def set_grant(
+    async def check_grant(
         self,
         session: AsyncSession,
         *,
@@ -2327,16 +2327,10 @@ class ServiceBroker:
         tool_mode: Literal["allow", "deny"] | None,
         tools: list[str] | None,
         resources: dict[str, Any],
-    ) -> tuple[ServiceGrant, str | None]:
-        """Create or replace the agent's grant on its owner's own connection.
-
-        A new grant with no `access` reads, with the level's tools. A
-        pass-through service's grant is on or off: it names no level or tools,
-        and takes the connection's. Commits `session`. Replacing a grant with
-        one that reaches less, or on a different account, revokes what was
-        issued under the old one, and the warning says when some of it could
-        not be revoked yet.
-        """
+    ) -> tuple[_GrantTerms, dict[str, Any]]:
+        """The grant `set_grant` would make, checked with the vendor, and the
+        resources it would reach; raises its refusal. Grants nothing. Ends
+        `session`'s transaction."""
         if agent.owner_id != actor_id:
             raise ServiceError(404, NOT_FOUND, "Agent not found.", retryable=False)
         terms = await self._grant_terms(
@@ -2347,13 +2341,7 @@ class ServiceBroker:
             tool_mode=tool_mode,
             tools=tools,
         )
-        name, adapter = terms.name, terms.adapter
-        level_name, reach, mode, chosen = (
-            terms.access,
-            terms.reach,
-            terms.tool_mode,
-            terms.tools,
-        )
+        adapter, level_name, reach = terms.adapter, terms.access, terms.reach
         await session.commit()
 
         owner_token = await self._access_token(
@@ -2385,6 +2373,45 @@ class ServiceBroker:
             raise ServiceError(
                 422, VALIDATION_ERROR, str(error), retryable=False
             ) from None
+        return terms, checked
+
+    async def set_grant(
+        self,
+        session: AsyncSession,
+        *,
+        agent: Agent,
+        actor_id: str,
+        service: str,
+        access: AccessLevel | None,
+        tool_mode: Literal["allow", "deny"] | None,
+        tools: list[str] | None,
+        resources: dict[str, Any],
+    ) -> tuple[ServiceGrant, str | None]:
+        """Create or replace the agent's grant on its owner's own connection.
+
+        A new grant with no `access` reads, with the level's tools. A
+        pass-through service's grant is on or off: it names no level or tools,
+        and takes the connection's. Commits `session`. Replacing a grant with
+        one that reaches less, or on a different account, revokes what was
+        issued under the old one, and the warning says when some of it could
+        not be revoked yet.
+        """
+        terms, checked = await self.check_grant(
+            session,
+            agent=agent,
+            actor_id=actor_id,
+            service=service,
+            access=access,
+            tool_mode=tool_mode,
+            tools=tools,
+            resources=resources,
+        )
+        name, level_name, mode, chosen = (
+            terms.name,
+            terms.access,
+            terms.tool_mode,
+            terms.tools,
+        )
 
         try:
             await self._store.lock_connection(session, actor_id, service)

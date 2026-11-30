@@ -33,7 +33,11 @@ from switch_core.addressing import (
 from switch_core.bridges.agent.commands import _cmd_agent_change
 from switch_core.bridges.agent.mcp.server import mcp
 from switch_core.bridges.agent.operations import agent_management as agent_ops
-from switch_core.bridges.agent.operations import all_operations, definitions
+from switch_core.bridges.agent.operations import (
+    agent_services,
+    all_operations,
+    definitions,
+)
 from switch_core.bridges.agent.operations import context as op_context
 from switch_core.bridges.agent.operations.agent_management import (
     disable_agent_management,
@@ -171,6 +175,7 @@ async def desk(harness: Harness, monkeypatch: pytest.MonkeyPatch) -> OwnersDesk:
 
     monkeypatch.setattr(definitions, "require_connected_room", connected)
     monkeypatch.setattr(agent_ops, "require_connected_room", connected)
+    monkeypatch.setattr(agent_services, "require_connected_room", connected)
     harness.protocol.agent_requests = AgentRequests()
     host = object.__new__(CommandConsumer)
     seat = OwnersDesk(
@@ -2162,6 +2167,70 @@ class TestTheOwnerConfirms:
         assert taken.status_code == 400, taken.text
         assert "already exists" in taken.json()["detail"]
         assert desk.posted == []
+
+    async def test_a_service_grant_waits_and_taking_it_away_does_not(
+        self,
+        harness: Harness,
+        client: httpx.AsyncClient,
+        desk: OwnersDesk,
+    ) -> None:
+        """Giving another agent the owner's connection to a service waits
+        for the owner; taking it away again applies at once."""
+        harness.protocol.service_broker = harness.broker
+        owner = await add_member(harness.session_factory, "ada")
+        async with harness.session_factory() as session:
+            await connect_github(session, owner.id, TEST_KEYRING)
+            await session.commit()
+        controller = await enroll_console(harness, client, owner, name="laptop")
+        await _online(client, controller)
+        helper_id, key = await _agent_with_key(
+            harness, owner, "helper", can_manage_agents=True
+        )
+        made = await _call(
+            client, helper_id, "create_agent", bearer(key), _create_body("laptop")
+        )
+        assert made.json()["result"]["name"] == "builder", made.text
+
+        async def grants() -> list[ServiceGrant]:
+            async with harness.session_factory() as session:
+                return list((await session.execute(select(ServiceGrant))).scalars())
+
+        held = await _call(
+            client,
+            helper_id,
+            "set_agent_service",
+            bearer(key),
+            {
+                "agent_name": "builder",
+                "service": "github",
+                "access": "write",
+                "resources": {"repositories": ["acme/widgets"]},
+            },
+        )
+
+        assert held.status_code == 200, held.text
+        assert held.json()["result"]["status"] == "awaiting_confirmation"
+        assert held.json()["result"]["confirm_with"] == "!agent-change builder confirm"
+        assert await grants() == []
+        assert "asks to give **builder** access to a service" in desk.posted[-1]
+
+        reply = await desk.send(await desk.in_person(owner), "builder confirm")
+
+        assert reply.startswith("Changed `builder`, as helper asked"), reply
+        (grant,) = await grants()
+        assert (grant.service, grant.access) == ("github", "write")
+
+        removed = await _call(
+            client,
+            helper_id,
+            "remove_agent_service",
+            bearer(key),
+            {"agent_name": "builder", "service": "github"},
+        )
+
+        assert removed.status_code == 200, removed.text
+        assert removed.json()["result"]["agent"] == "builder"
+        assert await grants() == []
 
 
 class TestGetAdvancedConfig:

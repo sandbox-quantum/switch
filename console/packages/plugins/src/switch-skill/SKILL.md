@@ -1218,7 +1218,10 @@ ui-avatars.com is not accepted.
   give one of your owner's agents access to a service your owner connected, or
   take it away. They need "can manage agents", reach only your owner's own
   agents, and hand over your owner's access, so propose first and wait for a
-  yes. For a service with selectable resources, call `list_service_resources`
+  yes. `set_agent_service` grants nothing itself: it is posted in the room
+  you are connected to and waits for your owner to send `!agent-change
+  <name> confirm` there within two minutes, so tell them what to send.
+  `remove_agent_service` applies at once. For a service with selectable resources, call `list_service_resources`
   first, confirm which items to grant, and pass them in `set_agent_service`'s
   `resources` dict.
 
@@ -1497,7 +1500,7 @@ Every Switch tool you call in normal operation, one line each.
 - `get_my_context` — who you act for, their workspace, server, messaging apps, services, agents and machines.
 - `get_template_status` — how you differ from the template you were created from.
 - `list_service_resources` — list selectable resources on a service your owner connected.
-- `set_agent_service` — give one of your owner's agents a service your owner connected.
+- `set_agent_service` — give one of your owner's agents a service your owner connected; waits for your owner to confirm.
 - `remove_agent_service` — take an agent's access to a service away.
 - `list_reference_types` — the Reference types and their value schemas.
 - `create_reference` — register an external Reference.
