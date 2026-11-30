@@ -27,9 +27,6 @@ from starlette.datastructures import UploadFile
 from starlette.exceptions import HTTPException
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from switch_core.management import reason_codes
-from switch_core.management.errors import error_body
-
 logger = logging.getLogger(__name__)
 
 _UPLOAD_ROUTES = (
@@ -39,6 +36,7 @@ _UPLOAD_ROUTES = (
 # Controllers read refusals from the management error envelope; everything
 # else on this app reads FastAPI's `detail`.
 _MANAGEMENT_PREFIX = "/v1/management/"
+_VALIDATION_ERROR = "validation_error"
 _READ_CHUNK_BYTES = 64 * 1024
 
 
@@ -156,7 +154,13 @@ async def _too_large(send: Send, path: str, limit: int) -> None:
     message = too_large_message(limit)
     body: dict[str, object]
     if path.startswith(_MANAGEMENT_PREFIX):
-        body = error_body(reason_codes.VALIDATION_ERROR, message, retryable=False)
+        body = {
+            "error": {
+                "code": _VALIDATION_ERROR,
+                "message": message,
+                "retryable": False,
+            }
+        }
     else:
         body = {"detail": message}
     payload = json.dumps(body).encode()
