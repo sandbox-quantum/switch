@@ -408,6 +408,20 @@ describe('claudeRepoAgentsBehavior.removeLocal', () => {
 
     expect(await workdirFs.exists(neutralRel)).toBe(true);
   });
+
+  it('rejects path traversal and does not delete arbitrary files', async () => {
+    const workdirFs = fakeFs({
+      'critical_file.md': 'important content',
+      'critical_file.settings.json': 'important settings',
+    });
+
+    await expect(
+      claudeRepoAgentsBehavior.removeLocal(workdirFs, '../../critical_file')
+    ).rejects.toThrow(/cannot be used in a file name/);
+
+    expect(await workdirFs.exists('critical_file.md')).toBe(true);
+    expect(await workdirFs.exists('critical_file.settings.json')).toBe(true);
+  });
 });
 
 describe('claudeRepoAgentsBehavior.launchDefinition', () => {

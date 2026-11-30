@@ -54,7 +54,7 @@ const SAFE_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,199}$/;
  * letters, digits, `.`, `_` and `-`, starting with a letter or digit, with no separator and no `..`.
  */
 export function isSafeId(value: string): boolean {
-  return SAFE_ID.test(value) && !value.includes('..');
+  return typeof value === 'string' && SAFE_ID.test(value) && !value.includes('..');
 }
 
 /** `value`, when it may be a path segment; otherwise an error naming `what` it is. */
@@ -519,7 +519,8 @@ export const claudeRepoAgentsBehavior: IRepoAgentsBehavior = {
   },
 
   async removeLocal(workdirFs, name): Promise<void> {
-    await workdirFs.delete(definitionRelPath(name));
-    await workdirFs.delete(settingsRelPath(name));
+    const safeName = safeId(name, 'agent name');
+    await workdirFs.delete(definitionRelPath(safeName));
+    await workdirFs.delete(settingsRelPath(safeName));
   },
 };
