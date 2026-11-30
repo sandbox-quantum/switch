@@ -361,19 +361,6 @@ Usage: {{ include "switch.decisionTokenEnv" (dict "root" . "name" "DECISION_API_
 {{- end }}
 
 {{/*
-Whether workspaces may choose Haiku on Bedrock (DECISION_BEDROCK_ENABLED).
-Non-empty for yes, nothing for no.
-*/}}
-{{- define "switch.decisionBedrockEnabled" -}}
-{{- if or .Values.switchCore.decision.bedrockEnabled (and .Values.decision.enabled .Values.decision.bedrock.enabled) -}}
-{{- if not (include "switch.decisionEndpointUrl" .) -}}
-{{- fail "switchCore.decision.bedrockEnabled needs a decision service to run Haiku on Bedrock in: set decision.enabled or switchCore.decision.endpointUrl." -}}
-{{- end -}}
-true
-{{- end -}}
-{{- end }}
-
-{{/*
 Decision pod selector labels, shared by its Deployment, Service and
 NetworkPolicy.
 */}}
@@ -937,10 +924,6 @@ this one. Drop it once the oldest supported image reads ID_SERVER_NAME. */}}
     secretKeyRef:
       name: {{ .Values.switchCore.decision.apiKey.existingSecret }}
       key: {{ .Values.switchCore.decision.apiKey.existingSecretKey }}
-{{- end }}
-{{- if include "switch.decisionBedrockEnabled" . }}
-- name: DECISION_BEDROCK_ENABLED
-  value: "true"
 {{- end }}
 {{- with .Values.switchCore.decision.timeoutSeconds }}
 - name: DECISION_TIMEOUT_SECONDS

@@ -3023,12 +3023,8 @@ _NAMES_NOBODY = Delivery(own_event=None, after=None)
 def _count_untagged_skipped_file_without_text(room_id: str, post: InboundMedia) -> None:
     """Count a person's untagged post of files with no caption, in a room
     routing by decision, that no rule delivered: the decision service is not
-    asked about a post with no words, so it reaches nobody.
-
-    TODO(integrator): emit `switch.decision.untagged` with
-    `outcome="skipped_file_without_text"` here, through the catalogue entry
-    the decision signals add (`observability/catalogue.py`). Until then the
-    log line is the only count."""
+    asked about a post with no words, so it reaches nobody."""
+    count_untagged("skipped_file_without_text")
     logger.info(
         "Decision routing: room=%s message=%s outcome=skipped_file_without_text "
         "reason=a post of files with no caption is not sent to the decision "
