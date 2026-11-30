@@ -72,6 +72,10 @@ version of their own to them without also giving them a release of their own.
   administrator.
 
 #### Fixed
+- **Resetting a test account that waits on a cloud machine's teardown says it's
+  waiting, not refused.** `POST /gateway/auth/me/reset-test-account` answers
+  200 with `finished: false` and what it waits on, signing nobody out, as
+  `start-over` does; asking again finishes it. A real refusal is still a 409.
 - **`switch.hosted.provider_login_problems` counts only providers an agent on
   the machine runs.** Cloud machines have every provider installed, so a login
   nobody had given for a provider no agent used kept the "AI provider logins
@@ -5365,6 +5369,9 @@ version of their own to them without also giving them a release of their own.
   digest-pinned Postgres image.
 
 #### Fixed
+- **Resetting a test account says when it's still waiting on a cloud machine
+  being torn down,** and keeps you signed in until it's finished, instead of
+  showing it as refused.
 
 - **Connecting a messaging app through its own install is counted.**
   `bridge_connected` gains `method` (`credentials` or `app_install`): an

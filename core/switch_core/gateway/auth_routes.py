@@ -837,14 +837,15 @@ async def reset_test_account(
         OrganizationAdminNotices, Depends(get_organization_admin_notices)
     ],
     config: Annotated[SwitchConfig, Depends(get_config)],
-) -> dict[str, bool]:
+) -> StartOverResponse:
     """Wipe the caller's own test account, on a test or canary server that
     allows it (`gateway_allow_test_account_reset`): an organization nobody
     else is in is purged whole; elsewhere only the workspaces the caller is
     alone in are purged, and the caller leaves the rest, the server's default
     workspace included (`accounts/account_reset.py`). Refused with a 409,
-    before anything changes, for anything `DELETE /auth/me` refuses or the
-    purge must wait for."""
+    before anything changes, for anything `DELETE /auth/me` refuses. While a
+    cloud machine is still being torn down it answers `finished: false` with
+    what it waits on, having signed nobody out; asking again finishes it."""
     reset, user, workspaces = await _test_reset(
         req,
         request,
@@ -866,6 +867,8 @@ async def reset_test_account(
     )
     try:
         changes = await reset.reset(session, user, workspaces, keep_login=False)
+    except ResetWaiting as waiting:
+        return StartOverResponse(finished=False, waiting=str(waiting))
     except AccountDeletionRefused as refused:
         raise HTTPException(status_code=409, detail=str(refused)) from None
     except AccountDeletionIncomplete as incomplete:
@@ -873,7 +876,7 @@ async def reset_test_account(
         raise
     background.add_task(notices.send_all, changes)
     response.delete_cookie("switch_auth", path="/")
-    return {"ok": True}
+    return StartOverResponse(finished=True, waiting=None)
 
 
 @router.post("/auth/me/start-over")

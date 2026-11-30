@@ -171,11 +171,33 @@ describe('deleting and resetting the account', () => {
   });
 
   it('confirms a test-account reset with the email', async () => {
-    await resetMyTestAccount(SERVER, 'ada@example.test');
+    fetchMock.mockImplementationOnce(async () => response(200, { finished: true, waiting: null }));
+    await expect(resetMyTestAccount(SERVER, 'ada@example.test')).resolves.toEqual({
+      finished: true,
+      waiting: null,
+    });
     expect(lastCall()).toMatchObject({
       url: 'https://switch.example.com/gateway/auth/me/reset-test-account',
       method: 'POST',
       body: { email: 'ada@example.test' },
+    });
+  });
+
+  it('says what a test-account reset waits on', async () => {
+    fetchMock.mockImplementationOnce(async () =>
+      response(200, { finished: false, waiting: 'Your cloud machine is being torn down.' })
+    );
+    await expect(resetMyTestAccount(SERVER, 'ada@example.test')).resolves.toEqual({
+      finished: false,
+      waiting: 'Your cloud machine is being torn down.',
+    });
+  });
+
+  it('reads an older server’s answer as finished', async () => {
+    fetchMock.mockImplementationOnce(async () => response(200, { ok: true }));
+    await expect(resetMyTestAccount(SERVER, 'ada@example.test')).resolves.toEqual({
+      finished: true,
+      waiting: null,
     });
   });
 
