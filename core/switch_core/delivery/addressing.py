@@ -84,8 +84,8 @@ def named_agents(
 # it there. The message is demoted to unaddressed room chatter; this reply is
 # the sender's only feedback that the attempt was rejected.
 ADDRESSING_DENIED_MESSAGE = (
-    "You're not permitted to direct messages to me in this room — my operator "
-    "has restricted who can address me here."
+    "You can't give me instructions in this room: my owner has limited who can "
+    "talk to me here. To use me, ask them to let you in."
 )
 
 
