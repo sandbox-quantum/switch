@@ -39,12 +39,13 @@ const api = vi.hoisted(() => ({
   },
 }));
 vi.mock("../../data/api", () => api);
+const features = vi.hoisted(() => ({ value: {} as Record<string, boolean> }));
 vi.mock("../../data/AuthContext", () => ({
   useAuth: () => ({
     user: { id: "me" },
     session: { tenant: { id: "t1" } },
     canAdminTenant: false,
-    capabilities: { features: {} },
+    capabilities: { features: features.value },
   }),
 }));
 
@@ -77,7 +78,9 @@ vi.mock("@switch-console/chat-ui/components/chat-panel", () => ({
 }));
 
 vi.mock("./AgentSettingsView", () => ({
-  AgentSettingsView: () => <div data-testid="agent-settings">Agent Settings</div>,
+  AgentSettingsView: ({ runForOwner }: { runForOwner: { owner_name: string } | null }) => (
+    <div data-testid="agent-settings">Agent Settings{runForOwner && ` run for ${runForOwner.owner_name}`}</div>
+  ),
   AgentConnectorsView: () => <div data-testid="agent-connectors">Agent Connectors</div>,
 }));
 
@@ -207,6 +210,7 @@ function renderAt(path: InitialEntry, store: ChatsStore) {
 
 beforeEach(() => {
   localStorage.clear();
+  features.value = {};
   api.loadAgents.mockResolvedValue([
     agent("a1", "notes-helper", "me"),
     agent("a2", "researcher", "me"),
@@ -533,6 +537,49 @@ describe("ChatsPage", () => {
       expect(await screen.findByRole("button", { name: "Move to another device…" })).toBeTruthy();
       expect(fetch).toHaveBeenCalledWith("/gateway/management/agents", expect.anything());
       expect(screen.queryByText(/Could not read agent management status/)).toBeNull();
+    });
+
+    describe("on someone else's agent", () => {
+      const runForBob = { ...managedA1, agent_id: "a3", owner_id: "u2", owner_name: "Bob", can_edit: false, can_delete: true };
+
+      function theirAgent(canManage: boolean, device: AgentListEntry["device"]) {
+        const a3 = { ...agent("a3", "someone-elses", "u2"), can_manage: canManage, device };
+        api.loadAgents.mockResolvedValue([a3]);
+        api.fetchAgent.mockResolvedValue({ ...a3, rooms: [] });
+        features.value = { agent_management: true };
+        vi.stubGlobal(
+          "fetch",
+          vi.fn(async (url: string) =>
+            url === "/gateway/management/workspace"
+              ? new Response(JSON.stringify({ devices: [], managed_agents: [runForBob], operations: [] }), { status: 200 })
+              : url === "/gateway/hosted-machines"
+                ? new Response(JSON.stringify({ available: false, machines: [] }), { status: 200 })
+                : new Response("[]", { status: 200 }),
+          ),
+        );
+      }
+
+      it("names its owner, and shows a workspace admin who runs it, with no owner's action", async () => {
+        theirAgent(true, { id: "m2", name: "bob-laptop", owner_name: "Bob", removed: false });
+        renderAt("/chats/agents/a3?section=settings", storeWith([]));
+        expect(await screen.findByText("Agent Settings run for Bob")).toBeTruthy();
+        expect(screen.getByText("Owned by Bob")).toBeTruthy();
+        expect(screen.queryByText("Your agent")).toBeNull();
+        expect(fetch).not.toHaveBeenCalledWith("/gateway/management/agents", expect.anything());
+        expect(screen.queryByRole("button", { name: /Turn (on|off) agent/ })).toBeNull();
+        expect(screen.queryByRole("button", { name: "Move to another device…" })).toBeNull();
+      });
+
+      it("asks nothing of agent management for someone who may not manage it", async () => {
+        theirAgent(false, null);
+        renderAt("/chats/agents/a3?section=settings", storeWith([]));
+        await screen.findByTestId("agent-settings");
+        expect(screen.getByText("Owned by Bob")).toBeTruthy();
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        expect(screen.getByTestId("agent-settings").textContent).toBe("Agent Settings");
+        expect(fetch).not.toHaveBeenCalledWith("/gateway/management/workspace", expect.anything());
+        expect(fetch).not.toHaveBeenCalledWith("/gateway/management/agents", expect.anything());
+      });
     });
 
     it("offers no move where Switch runs agents on Switch Cloud, as New agent does", async () => {
