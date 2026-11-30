@@ -213,13 +213,14 @@ does, and there is no polling tool to call.
   and turns auto-route off, saying so, and `!auto-route on` is refused while
   an agent is assigned, until `!unassign-agent`.
 
-  Which decision service a room uses is its workspace's choice, made by a
-  workspace admin in Switch Console → Settings → Message routing: the server's
-  own default, another model the server runs for it (such as a self-hosted
-  model, Gemini or Claude Haiku), the workspace's own endpoint, or none.
-  With none (or no server default), `!auto-route on` says auto-route needs a
-  decision service and changes nothing, and the room works as it does without
-  it. When the decision service fails, the message goes to nobody and Switch
+  The model behind the decision service is chosen by whoever runs Switch, not
+  by a workspace: Switch Console → Settings → Message routing names it, and on
+  a self-hosted server a workspace admin may point the workspace at its own
+  decision endpoint there instead. A post of files with a caption is decided
+  like text, and if Switch picks you it reaches you whole, the caption with
+  every file; a post with no caption is never sent to the decision service.
+  With no decision service, `!auto-route on` says auto-route needs one and
+  changes nothing, and the room works as it does without it. When the decision service fails, the message goes to nobody and Switch
   posts "Auto-route is unavailable right now; tag an agent to reach it." in
   the room, at most once an hour. The room's owner, a room admin or a
   workspace admin can name a triage agent for those messages with `!auto-route fallback @agent`

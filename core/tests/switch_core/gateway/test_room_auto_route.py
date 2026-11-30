@@ -18,6 +18,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import httpx
+import pytest
 from fastapi import FastAPI
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -26,6 +27,7 @@ from switch_core.db.models import (
     Agent,
     ApiKey,
     Client,
+    DecisionSettings,
     Room,
     TenantMember,
     User,
@@ -55,6 +57,15 @@ from switch_core.gateway.rooms import router as rooms_router
 from switch_core.keys import Keyring
 
 KEYRING = Keyring.parse("test:" + "r" * 40, legacy_secret=None)
+
+
+async def _older_releases_none(
+    store: DecisionSettingsStore, session: AsyncSession, tenant_id: str
+) -> DecisionSettings:
+    """A workspace an older release turned auto-route off in (`none`), as
+    the store reads it before the migration rewrites it: the CHECK keeps the
+    value out of this schema."""
+    return DecisionSettings(tenant_id=tenant_id, backend="none")
 
 
 class _Protocol:
@@ -99,7 +110,7 @@ def _app(
             get_decision_availability: lambda: DecisionAvailability(
                 enabled=enabled,
                 server=ServerDefault(
-                    endpoint_url=server_url, api_key=None, bedrock_enabled=False
+                    endpoint_url=server_url, api_key=None, endpoint_allowed=True
                 ),
                 store=DecisionSettingsStore(),
                 rooms_on_by_default=False,
@@ -270,20 +281,13 @@ class TestTheRoomDetail:
         assert "Switch Console → Settings → Message routing" in NO_BACKEND_REASON
 
     async def test_unavailable_when_the_workspace_chose_none(
-        self, session_factory: async_sessionmaker[AsyncSession]
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         owner = await _user(session_factory, "owner", "member")
         room, _, _ = await _room(session_factory, owner)
-        async with session_factory() as session:
-            await DecisionSettingsStore().save(
-                session,
-                TENANT_ZERO_ID,
-                backend="none",
-                endpoint=None,
-                api_key_encrypted=None,
-                threshold=None,
-            )
-            await session.commit()
+        monkeypatch.setattr(DecisionSettingsStore, "get", _older_releases_none)
         async with _as(_app(session_factory), owner) as client:
             detail = (await client.get(f"/rooms/{room.id}")).json()
 

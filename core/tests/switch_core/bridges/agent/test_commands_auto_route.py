@@ -23,6 +23,7 @@ from switch_core.db.models import (
     Agent,
     ApiKey,
     Client,
+    DecisionSettings,
     Room,
     TenantMember,
     User,
@@ -40,6 +41,15 @@ from switch_core.decision.settings import DecisionAvailability, ServerDefault
 from switch_core.delivery.addressing import SenderPrincipal
 from switch_core.feature_flags import DECISION_ROUTING
 from switch_core.transport import RoomRef
+
+
+async def _older_releases_none(
+    store: DecisionSettingsStore, session: AsyncSession, tenant_id: str
+) -> DecisionSettings:
+    """A workspace an older release turned auto-route off in (`none`), as
+    the store reads it before the migration rewrites it: the CHECK keeps the
+    value out of this schema."""
+    return DecisionSettings(tenant_id=tenant_id, backend="none")
 
 
 async def _user(
@@ -117,7 +127,7 @@ def _host(
             server=ServerDefault(
                 endpoint_url="http://decision.test/decide" if endpoint else None,
                 api_key=None,
-                bedrock_enabled=False,
+                endpoint_allowed=True,
             ),
             store=DecisionSettingsStore(),
             rooms_on_by_default=default_on,
@@ -339,19 +349,12 @@ class TestAutoRouteCommand:
         assert not await _on(session_factory, room_id)
 
     async def test_on_where_the_workspace_chose_none_is_refused(
-        self, session_factory: async_sessionmaker[AsyncSession]
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         room_id = await _room(session_factory)
-        async with session_factory() as session:
-            await DecisionSettingsStore().save(
-                session,
-                TENANT_ZERO_ID,
-                backend="none",
-                endpoint=None,
-                api_key_encrypted=None,
-                threshold=None,
-            )
-            await session.commit()
+        monkeypatch.setattr(DecisionSettingsStore, "get", _older_releases_none)
         host, posted = _host(session_factory, room_id)
 
         await _run(host, "on")

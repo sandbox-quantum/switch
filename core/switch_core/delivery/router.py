@@ -256,10 +256,13 @@ SettledOutcome = Literal[
 @dataclass(frozen=True)
 class AskedBackend:
     """What one undecided message's backend was asked and answered, for the
-    message's decision record."""
+    message's decision record: how many candidates, how many files the
+    message carried, and how many of the context's messages carried any."""
 
     candidates: int
     outcome: Decided | Failed
+    attachments: int
+    attachments_in_context: int
 
 
 def decision_record_fields(
@@ -288,6 +291,8 @@ def decision_record_fields(
     fields.update(
         backend=result.backend,
         candidates=asked.candidates,
+        attachments=asked.attachments,
+        attachments_in_context=asked.attachments_in_context,
         latency_ms=result.latency_ms,
         failure=result.reason if isinstance(result, Failed) else None,
     )
@@ -718,6 +723,31 @@ class _Plan:
     # once it has committed (`delivery/decision.py`): recorded in
     # `pending_decisions` with the message.
     undecided: bool = False
+    # The post, when what is undecided is a post of files.
+    post: _UndecidedPost | None = None
+
+
+@dataclass(frozen=True)
+class _UndecidedPost:
+    """A post of files marked undecided, as its pending row records it: the
+    key its own events go under (its group's id, or its one file's id), and
+    for a post of several files its group and the room row its files are
+    counted from (None: the file being written now)."""
+
+    message_key: str
+    group_id: str | None
+    from_seq: int | None
+
+
+@dataclass(frozen=True)
+class _ClaimedPost:
+    """A post of files being decided after it committed: its files in the
+    order they were written, the file that completed it, and whether every
+    file arrived."""
+
+    files: list[InboundMedia]
+    lead: InboundMedia
+    complete: bool
 
 
 class Routed:
@@ -1198,16 +1228,27 @@ class MessageRouter:
         deadline_in: float | None = None
         stored: list[tuple[str, int]] = []
         if reads is not None:
+            if plan.group is not None:
+                deadline_in = await self._step_group(session, reads, plan, row)
             if plan.undecided:
+                post = plan.post
                 await self._pending.add(
                     session,
                     tenant_id=tenant_id,
                     room_id=room_id,
                     room_seq=message.seq,
-                    message_key=message.transport_event_id,
+                    message_key=(
+                        message.transport_event_id if post is None else post.message_key
+                    ),
+                    group_id=None if post is None else post.group_id,
+                    from_seq=(
+                        None
+                        if post is None or post.group_id is None
+                        else (
+                            post.from_seq if post.from_seq is not None else message.seq
+                        )
+                    ),
                 )
-            if plan.group is not None:
-                deadline_in = await self._step_group(session, reads, plan, row)
             stored = await self._store_own_events(session, reads, plan.deliveries, row)
         return Routed(
             self,
@@ -1698,9 +1739,20 @@ class MessageRouter:
                     room = await session.get(Room, room_id)
                     row = (
                         to_inbound(
-                            message, [], transport_room_id=reads.transport_room_id
+                            message,
+                            (
+                                await self._messages.attachments_for(
+                                    session, [message.id]
+                                )
+                            ).get(message.id, []),
+                            transport_room_id=reads.transport_room_id,
                         )
                         if reads is not None and message is not None
+                        else None
+                    )
+                    post = (
+                        await self._claimed_post(session, reads, pending, row)
+                        if reads is not None and isinstance(row, InboundMedia)
                         else None
                     )
                     if (
@@ -1720,10 +1772,13 @@ class MessageRouter:
                             tenant_id, pending, "auto-route was turned off", decision_id
                         )
                         return
+                    asked_about = (
+                        row if post is None else post_anchor(post.files, post.lead)
+                    )
                     candidates = [
                         recipient
                         for recipient in self._others(reads, row)
-                        if await recipient.admits(session, row)
+                        if await recipient.admits(session, asked_about)
                     ]
                     if not candidates:
                         await self._settle(
@@ -1742,14 +1797,18 @@ class MessageRouter:
                         follow_ups_enabled=reads.meta.follow_ups_enabled,
                         main_agent_id=reads.meta.main_agent_id,
                         auto_route_on=True,
-                        message=ConversationMessage(
-                            event_id=row.event_id,
-                            sender=row.sender,
-                            body=row.body or "",
-                            content=row.content,
-                            thread_root_id=row.thread_root_id,
-                            # A `DateTime` column, typed `str` on the model.
-                            sent_at=cast("datetime", message.sent_at),
+                        message=(
+                            ConversationMessage(
+                                event_id=row.event_id,
+                                sender=row.sender,
+                                body=row.body or "",
+                                content=row.content,
+                                thread_root_id=row.thread_root_id,
+                                # A `DateTime` column, typed `str` on the model.
+                                sent_at=cast("datetime", message.sent_at),
+                            )
+                            if post is None
+                            else _post_as_message(post.files, lead=post.lead, live=None)
                         ),
                     )
                     request = await decision_request(
@@ -1758,7 +1817,10 @@ class MessageRouter:
                         members=reads.members,
                         roles=await reads.role_names(session),
                         conversation=conversation,
-                        message=row,
+                        message=(
+                            row if post is None else post_anchor(post.files, post.lead)
+                        ),
+                        files=[] if post is None else post.files,
                         candidates=candidates,
                     )
                     fallback_id = reads.meta.auto_route_fallback_agent_id
@@ -1775,7 +1837,16 @@ class MessageRouter:
                         decision_id,
                     )
                 return
-            asked = AskedBackend(candidates=len(candidates), outcome=outcome)
+            asked = AskedBackend(
+                candidates=len(candidates),
+                outcome=outcome,
+                attachments=len(request.message.attachments),
+                attachments_in_context=sum(
+                    1
+                    for earlier in (*request.thread, *request.recent)
+                    if earlier.attachments
+                ),
+            )
             if isinstance(outcome, Decided):
                 chosen_name = outcome.answer.agent
                 await self._deliver_decided(
@@ -1792,6 +1863,7 @@ class MessageRouter:
                     notice=False,
                     decision_id=decision_id,
                     asked=asked,
+                    post=post,
                 )
                 return
             await self._deliver_decided(
@@ -1808,7 +1880,35 @@ class MessageRouter:
                 notice=True,
                 decision_id=decision_id,
                 asked=asked,
+                post=post,
             )
+
+    async def _claimed_post(
+        self,
+        session: AsyncSession,
+        reads: RoomReads,
+        pending: Pending,
+        row: InboundMedia,
+    ) -> _ClaimedPost:
+        """The post a claimed row is the last file of: the file alone, or
+        its group's files counted from the row it was recorded with, up to
+        this one."""
+        if pending.group_id is None:
+            return _ClaimedPost(files=[row], lead=row, complete=True)
+        files, _ = await self._files_of(
+            session,
+            reads,
+            pending.group_id,
+            pending.from_seq if pending.from_seq is not None else row.seq,
+        )
+        files = [part for part in files if part.seq <= row.seq] or [row]
+        group = parse_attachment_group(row.content)
+        total = group[2] if group is not None else 1
+        return _ClaimedPost(
+            files=files,
+            lead=row,
+            complete=len({file_index(part) for part in files}) >= total,
+        )
 
     async def _settle(
         self, tenant_id: str, pending: Pending, why: str, decision_id: str
@@ -1881,13 +1981,16 @@ class MessageRouter:
         notice: bool,
         decision_id: str,
         asked: AskedBackend,
+        post: _ClaimedPost | None,
     ) -> None:
         """Settle a decided message: in one transaction, delete its pending
         row and store the picked agent's own event, marked `routed_reason`,
         once the agent is checked again (still in the room, its policy and
-        budget letting the sender through). With `notice`, the backend failed,
-        and the room is told at most once an hour (`DECISION_NOTICE_AT_KEY`).
-        Either way the message's decision record is written.
+        budget letting the sender through). A post of files (`post`) is
+        delivered whole, as one message carrying every file. With `notice`,
+        the backend failed, and the room is told at most once an hour
+        (`DECISION_NOTICE_AT_KEY`). Either way the message's decision record
+        is written.
 
         A row another process settled already, after this one's claim lapsed,
         is left alone: its delivery is that process's.
@@ -1925,7 +2028,20 @@ class MessageRouter:
                         None,
                     )
                     if chosen is not None:
-                        delivery = await chosen.decide_routed(session, row, reason)
+                        delivery = (
+                            await chosen.decide_routed(session, row, reason)
+                            if post is None
+                            else await chosen.decide_post(
+                                session,
+                                post.files,
+                                named=False,
+                                lead=post.lead,
+                                complete=post.complete,
+                                message_key=pending.message_key,
+                                follow=None,
+                                routed_reason=reason,
+                            )
+                        )
                         if delivery.own_event is not None:
                             own = delivery.own_event(row)
                             stored = (
@@ -2051,18 +2167,32 @@ class MessageRouter:
             if not complete:
                 return _Plan(group=step)
             key = group_id
+        deliveries, undecided = await self._decide_post(
+            session,
+            reads,
+            recipients,
+            files,
+            lead=event,
+            complete=True,
+            key=key,
+            live=event,
+        )
         return _Plan(
-            deliveries=await self._decide_post(
-                session,
-                reads,
-                recipients,
-                files,
-                lead=event,
-                complete=True,
-                key=key,
-                live=event,
-            ),
+            deliveries=deliveries,
             group=step,
+            undecided=undecided,
+            post=(
+                _UndecidedPost(
+                    message_key=key,
+                    group_id=None if step is None else step.group_id,
+                    from_seq=min(
+                        (part.seq for part in files if part is not event),
+                        default=None,
+                    ),
+                )
+                if undecided
+                else None
+            ),
         )
 
     async def _decide_post(
@@ -2076,15 +2206,19 @@ class MessageRouter:
         complete: bool,
         key: str,
         live: InboundMedia | None,
-    ) -> list[tuple[AgentRecipient, Delivery]]:
-        """Each agent's delivery of a post of one or more files.
+    ) -> tuple[list[tuple[AgentRecipient, Delivery]], bool]:
+        """Each agent's delivery of a post of one or more files, and whether
+        the post is undecided.
 
         When no file names any agent in the room, the post is the room's
         conversation, and following the conversation may still hand it to
         one, as it does a text message (`_follow_the_conversation`): the rules
         read the post as its anchor (`post_anchor`) has it, its caption and
         thread, and the agent is given the post with all its files
-        (CHOO-4067).
+        (CHOO-4067). A post they deliver to nobody, in a room routing by
+        decision, is undecided on the same terms as a text message, its
+        caption being its text (`_asks_for_a_decision`); one with no caption
+        is not, and is counted as skipped.
 
         `live` is the file being written now, when one is: the post is
         decided as that file is written. A post given up on by the sweep
@@ -2144,10 +2278,21 @@ class MessageRouter:
                     complete=complete,
                     message_key=key,
                     follow=follow,
+                    routed_reason=None,
                 )
 
             deliveries.append((recipient, await _decided(recipient, lead, decide)))
-        return deliveries
+        if (
+            conversation is None
+            or not conversation.auto_route_on
+            or any(delivery.own_event is not None for _, delivery in deliveries)
+        ):
+            return deliveries, False
+        if not conversation.message.body.strip():
+            if await conversation.from_a_person(session):
+                _count_untagged_skipped_file_without_text(reads.room_id, lead)
+            return deliveries, False
+        return deliveries, await self._asks_for_a_decision(session, conversation)
 
     async def _decide_arrival(
         self,
@@ -2427,6 +2572,8 @@ class MessageRouter:
             if decided is not None:
                 return None
             plan.deliveries = []
+            plan.undecided = False
+            plan.post = None
             return await self._hold_group(session, reads, step, row.seq)
         if step.pending_from is not None:
             # Locks the pending row, so a sweep deciding it now is waited for
@@ -2653,18 +2800,27 @@ class MessageRouter:
             if member.client_id != sender
             and int(member.joined_at.timestamp() * 1000) <= began
         ]
-        plan = _Plan(
-            deliveries=await self._decide_post(
-                session,
-                reads,
-                recipients,
-                files,
-                lead=lead,
-                complete=complete,
-                key=group_id,
-                live=None,
-            )
+        deliveries, undecided = await self._decide_post(
+            session,
+            reads,
+            recipients,
+            files,
+            lead=lead,
+            complete=complete,
+            key=group_id,
+            live=None,
         )
+        plan = _Plan(deliveries=deliveries, undecided=undecided)
+        if undecided:
+            await self._pending.add(
+                session,
+                tenant_id=tenant_id,
+                room_id=room_id,
+                room_seq=max(part.seq for part in files),
+                message_key=group_id,
+                group_id=group_id,
+                from_seq=from_seq,
+            )
         stored = await self._store_own_events(session, reads, plan.deliveries, lead)
         await session.commit()
         # The files were posted, and counted, as they were written.
@@ -2805,6 +2961,24 @@ def _unwritten(message: Message) -> _Unwritten:
 # What naming a post's files found for an agent no file named; distinct from
 # `NOTHING`, which `_decided` gives an agent it could not decide for.
 _NAMES_NOBODY = Delivery(own_event=None, after=None)
+
+
+def _count_untagged_skipped_file_without_text(room_id: str, post: InboundMedia) -> None:
+    """Count a person's untagged post of files with no caption, in a room
+    routing by decision, that no rule delivered: the decision service is not
+    asked about a post with no words, so it reaches nobody.
+
+    TODO(integrator): emit `switch.decision.untagged` with
+    `outcome="skipped_file_without_text"` here, through the catalogue entry
+    the decision signals add (`observability/catalogue.py`). Until then the
+    log line is the only count."""
+    logger.info(
+        "Decision routing: room=%s message=%s outcome=skipped_file_without_text "
+        "reason=a post of files with no caption is not sent to the decision "
+        "service, and no rule delivered it",
+        room_id,
+        post.event_id,
+    )
 
 
 def _post_as_message(

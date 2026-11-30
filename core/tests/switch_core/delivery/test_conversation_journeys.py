@@ -277,7 +277,7 @@ class Journey:
                 else DecisionAvailability(
                     enabled=False,
                     server=ServerDefault(
-                        endpoint_url=None, api_key=None, bedrock_enabled=False
+                        endpoint_url=None, api_key=None, endpoint_allowed=True
                     ),
                     store=DecisionSettingsStore(),
                     rooms_on_by_default=False,

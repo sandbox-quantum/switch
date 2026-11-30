@@ -1,6 +1,7 @@
 """Decision routing's settings: the `decision_routing` flag, the server
 default decision service's endpoint, key and timeout, whether workspaces may
-choose Bedrock, and how long a decision may wait."""
+use their own endpoint (not on Switch Cloud), and how long a decision may
+wait."""
 
 from __future__ import annotations
 
@@ -11,7 +12,11 @@ from pydantic import ValidationError
 
 from switch_core.config import SwitchConfig
 from switch_core.decision.setup import build_decision_client
-from switch_core.feature_flags import DECISION_ROUTING, FOLLOW_THE_CONVERSATION
+from switch_core.feature_flags import (
+    DECISION_ROUTING,
+    FOLLOW_THE_CONVERSATION,
+    SWITCH_CLOUD,
+)
 
 _BASE_KWARGS = dict(
     db_host="db",
@@ -39,7 +44,6 @@ def _no_ambient_settings(monkeypatch: pytest.MonkeyPatch) -> None:
         "DECISION_ENDPOINT_URL",
         "DECISION_API_KEY",
         "DECISION_TIMEOUT_SECONDS",
-        "DECISION_BEDROCK_ENABLED",
         "DECISION_PENDING_MAX_AGE_SECONDS",
         "DECISION_AUTO_ROUTE_DEFAULT_ON",
     ):
@@ -57,7 +61,6 @@ def test_off_by_default_with_nothing_configured() -> None:
     assert config.decision_endpoint_url is None
     assert config.decision_api_key is None
     assert config.decision_timeout_seconds == 5.0
-    assert config.decision_bedrock_enabled is False
     assert config.decision_pending_max_age_seconds == 120
     assert config.decision_sweep_concurrency == 4
     assert config.decision_auto_route_default_on is True
@@ -65,6 +68,7 @@ def test_off_by_default_with_nothing_configured() -> None:
     assert client.availability.enabled is False
     assert client.availability.rooms_on_by_default is True
     assert client.server.configured is False
+    assert client.server.endpoint_allowed is True
 
 
 def test_rooms_can_start_with_auto_route_off(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -97,19 +101,26 @@ def test_on_with_follow_the_conversation() -> None:
     assert client.server.endpoint_url == "http://127.0.0.1:8100/decide"
     assert client.server.api_key == "placeholder"
     assert client.timeout_seconds == 2.5
-    assert client.server.configured and not client.server.bedrock_enabled
+    assert client.server.configured and client.server.endpoint_allowed
 
 
-def test_bedrock_and_the_wait_are_settings() -> None:
+def test_switch_cloud_allows_no_workspace_endpoint() -> None:
     config = _config(
-        feature_flags_enabled=_BOTH,
+        feature_flags_enabled=f"{_BOTH},{SWITCH_CLOUD}",
         decision_endpoint_url="http://127.0.0.1:8100/decide",
-        decision_bedrock_enabled=True,
-        decision_pending_max_age_seconds=30,
     )
 
     client = build_decision_client(config, _NO_DB, None)
-    assert client.server.bedrock_enabled
+    assert client.server.configured and not client.server.endpoint_allowed
+
+
+def test_the_wait_is_a_setting() -> None:
+    config = _config(
+        feature_flags_enabled=_BOTH,
+        decision_endpoint_url="http://127.0.0.1:8100/decide",
+        decision_pending_max_age_seconds=30,
+    )
+
     assert config.decision_pending_max_age_seconds == 30
 
 
