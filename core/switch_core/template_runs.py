@@ -114,6 +114,7 @@ class NewAgentPlan:
     # Bypass came from the provider's default (Cursor, which has no automatic
     # review), not from the template asking for it.
     bypass_by_default: bool = False
+    skills: tuple[dict[str, str], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -556,6 +557,7 @@ class TemplateAgents:
             auto_approve=plan.auto_approve,
             isolation=plan.isolation,
             start=True,
+            skills=plan.skills,
         )
 
     async def create(

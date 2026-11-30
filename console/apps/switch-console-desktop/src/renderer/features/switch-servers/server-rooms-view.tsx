@@ -1,4 +1,7 @@
+import { useArchiveRoomConfirm } from '@switch-console/chat-ui/components/archive-room-confirm';
+import { LIST_PAGE_WIDTH, ListToolbar } from '@switch-console/chat-ui/components/list-toolbar';
 import { ServerPage, ServerTableEmpty } from '@switch-console/chat-ui/components/server-page';
+import { isConsoleGroupChatSummary } from '@switch-console/chat-ui/model/agent-conversations';
 import { Button } from '@switch-console/chat-ui/primitives/button';
 import { SegmentedControl } from '@switch-console/chat-ui/primitives/segmented-control';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
@@ -8,12 +11,10 @@ import { useEffect, useState } from 'react';
 import type { GuardResult, ViewDefinition } from '@renderer/app/view-registry';
 import { chatsStore } from '@renderer/features/chats/stores/chats';
 import { refreshSidebarRoomState } from '@renderer/features/sidebar/sidebar-tree-data';
-import { useArchiveRoomConfirm } from '@renderer/features/switch-rooms/archive-room-confirm';
 import { openRoom } from '@renderer/features/switch-rooms/open-room';
 import { roomDetailKey } from '@renderer/features/switch-rooms/room-participants';
 import { workspacesStore } from '@renderer/features/workspaces/workspaces-store';
 import { FilterSelect } from '@renderer/lib/components/filter-select';
-import { LIST_PAGE_WIDTH, ListToolbar } from '@renderer/lib/components/list-toolbar';
 import { failureText } from '@renderer/lib/errors/describe-failure';
 import { toast } from '@renderer/lib/hooks/use-toast';
 import { rpc } from '@renderer/lib/ipc';
@@ -23,7 +24,7 @@ import { SearchInput } from '@renderer/lib/ui/search-input';
 import type { RemoteRoomSummary } from '@shared/core/switch-servers/switch-servers';
 import { homeRedirect } from './home-target';
 import { AppMark, RoomCard } from './room-card';
-import { allReadableRooms, isConsoleGroupChatSummary, withConsoleGroupChats } from './room-filters';
+import { allReadableRooms, withConsoleGroupChats } from './room-filters';
 import {
   appOptions,
   filterRoomCards,
