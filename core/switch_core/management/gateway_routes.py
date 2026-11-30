@@ -304,6 +304,24 @@ async def give_sealed_login(
     )
 
 
+@router.post("/controllers/{controller_id}/provider-logins/{provider}/check")
+async def check_sealed_login(
+    controller_id: str,
+    provider: str,
+    body: PutSealedLoginRequest,
+    session: Session,
+    user: CurrentUser,
+    management: Management,
+) -> dict[str, Any]:
+    """Have this machine check a provider login sealed to it, without giving it
+    the login. Returns the `provider.check_login` operation, whose result is
+    the machine's verdict: succeeded when the provider accepts the login,
+    failed with `login_rejected` when it refuses it."""
+    return await management.check_sealed_login(
+        session, require_tenant_id(), user.id, controller_id, provider, body.sealed
+    )
+
+
 @router.delete("/controllers/{controller_id}/provider-logins/{provider}")
 async def withdraw_sealed_login(
     controller_id: str,

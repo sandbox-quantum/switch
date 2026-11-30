@@ -1205,6 +1205,12 @@ ROUTES: dict[str, Case] = {
         json={"sealed": "{sealed_login}"},
         why="Its owner's; refused then, the machine having no key to seal to.",
     ),
+    "POST /gateway/management/controllers/{controller_id}/provider-logins/{provider}/check": post(
+        f"{G}/management/controllers/{{controller}}/provider-logins/codex/check",
+        owner(ok=409),
+        json={"sealed": "{sealed_login}"},
+        why="Its owner's; refused then, the machine having no key to seal to.",
+    ),
     "DELETE /gateway/management/controllers/{controller_id}/provider-logins/{provider}": delete(
         f"{G}/management/controllers/{{controller}}/provider-logins/claude",
         owner(ok=404),

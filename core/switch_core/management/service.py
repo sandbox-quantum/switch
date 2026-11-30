@@ -149,6 +149,16 @@ V1_OPERATION_KINDS = frozenset(
     {"agent.restart", "provider.recheck", "controller.restart"}
 )
 
+# A login sent to a machine only to be checked, never kept as its login: the
+# sealed copy rides in the operation until the machine answers, or until the
+# operation expires, sooner than others, and is then cut from it.
+CHECK_LOGIN_KIND = "provider.check_login"
+CHECK_LOGIN_TTL = timedelta(minutes=15)
+# Checks asked of one machine in a while: enough to fix a typo or two, too few
+# to try a list of keys through it.
+CHECK_LOGIN_LIMIT = 10
+CHECK_LOGIN_WINDOW = timedelta(hours=1)
+
 # What a Switch Cloud machine's controller is called, whatever enrolled it.
 CLOUD_MACHINE_NAME = "Switch Cloud"
 
@@ -1125,6 +1135,14 @@ class ManagementService:
     async def _expire_overdue(
         self, session: AsyncSession, tenant_id: str, controller_id: str
     ) -> None:
+        await self.operations.expire_overdue(
+            session,
+            tenant_id,
+            controller_id,
+            self.now() - CHECK_LOGIN_TTL,
+            kind=CHECK_LOGIN_KIND,
+        )
+        await self._scrub_checks(session, tenant_id, controller_id)
         expired = await self.operations.expire_overdue(
             session, tenant_id, controller_id, self.now() - OPERATION_TTL
         )
@@ -1235,10 +1253,18 @@ class ManagementService:
     ) -> None:
         """Record the result. A repeat after the first result is accepted and
         changes nothing: the first result stands."""
-        await self._controller_operation(session, principal, operation_id)
+        operation = await self._controller_operation(session, principal, operation_id)
         state = "succeeded" if result["outcome"] == "succeeded" else "failed"
         completed = await self.operations.complete(
-            session, principal.tenant_id, operation_id, state=state, result=result
+            session,
+            principal.tenant_id,
+            operation_id,
+            state=state,
+            result=result,
+            # A login sent only to be checked goes once it is answered.
+            params=_without_sealed(operation.params)
+            if operation.kind == CHECK_LOGIN_KIND
+            else None,
         )
         if completed is None:
             current = await self._controller_operation(session, principal, operation_id)
@@ -1628,25 +1654,9 @@ class ManagementService:
         """Give the owner's machine a provider login the owner's client sealed
         to it, and have the controller take it up now: a `provider.login`
         operation, whose result says whether the provider signs in with it."""
-        controller = await self._sealing_target(
-            session, tenant_id, owner_id, controller_id, provider
+        await self._sealed_to(
+            session, tenant_id, owner_id, controller_id, provider, sealed
         )
-        await _refuse_while_migrating(session, tenant_id, controller_id)
-        public_key = controller.public_key
-        if public_key is None:
-            raise ManagementError(
-                409,
-                reason_codes.VALIDATION_ERROR,
-                "This device has no key to seal a login to yet. Update its "
-                "controller, which registers one when it next runs.",
-            )
-        if sealed.key_id != key_id(public_key["key"]):
-            raise ManagementError(
-                409,
-                reason_codes.VALIDATION_ERROR,
-                "The login was sealed to a key this device no longer has. Seal "
-                "it again to the key the device shows now.",
-            )
         row = await self.controllers.put_sealed_login(
             session,
             tenant_id,
@@ -1679,6 +1689,103 @@ class ManagementService:
             agent_id=None,
         )
         return {"login": login, "operation": view}
+
+    async def check_sealed_login(
+        self,
+        session: AsyncSession,
+        tenant_id: str,
+        owner_id: str,
+        controller_id: str,
+        provider: str,
+        sealed: SealedLogin,
+    ) -> dict[str, Any]:
+        """Have the owner's machine check a login sealed to it, without giving
+        it: a `provider.check_login` operation whose result is the machine's
+        verdict alone. Nothing is stored as the machine's login, and the
+        sealed copy is cut from the operation once it is answered or expires.
+        At most `CHECK_LOGIN_LIMIT` checks a machine in `CHECK_LOGIN_WINDOW`."""
+        await self._sealed_to(
+            session, tenant_id, owner_id, controller_id, provider, sealed
+        )
+        recent = await self.operations.count_created_since(
+            session,
+            tenant_id,
+            controller_id,
+            CHECK_LOGIN_KIND,
+            self.now() - CHECK_LOGIN_WINDOW,
+        )
+        if recent >= CHECK_LOGIN_LIMIT:
+            raise ManagementError(
+                429,
+                reason_codes.RATE_LIMITED,
+                "This device has checked too many logins in the last hour. Try "
+                "again later.",
+            )
+        await self._scrub_checks(session, tenant_id, controller_id)
+        operation = await self.operations.create(
+            session,
+            controller_id=controller_id,
+            agent_id=None,
+            kind=CHECK_LOGIN_KIND,
+            params={"provider": provider, "sealed": sealed.model_dump()},
+            created_by=owner_id,
+        )
+        view = operation_view(operation)
+        await session.commit()
+        # The provider and the operation only: nothing of the login.
+        logger.info(
+            "Asked agent controller %s to check a sealed %s login (operation %s)",
+            controller_id,
+            provider,
+            operation.id,
+        )
+        self.signals.operation_pending(
+            controller_id,
+            operation_id=operation.id,
+            kind=CHECK_LOGIN_KIND,
+            agent_id=None,
+        )
+        return {"operation": view}
+
+    async def _sealed_to(
+        self,
+        session: AsyncSession,
+        tenant_id: str,
+        owner_id: str,
+        controller_id: str,
+        provider: str,
+        sealed: SealedLogin,
+    ) -> AgentController:
+        """The owner's machine a login was sealed to, refusing one that can't
+        take a login now or was sealed to a key it no longer has."""
+        controller = await self._sealing_target(
+            session, tenant_id, owner_id, controller_id, provider
+        )
+        await _refuse_while_migrating(session, tenant_id, controller_id)
+        public_key = controller.public_key
+        if public_key is None:
+            raise ManagementError(
+                409,
+                reason_codes.VALIDATION_ERROR,
+                "This device has no key to seal a login to yet. Update its "
+                "controller, which registers one when it next runs.",
+            )
+        if sealed.key_id != key_id(public_key["key"]):
+            raise ManagementError(
+                409,
+                reason_codes.VALIDATION_ERROR,
+                "The login was sealed to a key this device no longer has. Seal "
+                "it again to the key the device shows now.",
+            )
+        return controller
+
+    async def _scrub_checks(
+        self, session: AsyncSession, tenant_id: str, controller_id: str
+    ) -> None:
+        """Cut the sealed copy from every finished check on the controller."""
+        await self.operations.scrub_finished(
+            session, tenant_id, controller_id, CHECK_LOGIN_KIND, keep=("provider",)
+        )
 
     async def withdraw_sealed_login(
         self,
@@ -2583,6 +2690,11 @@ class ManagementService:
             session, tenant_id, controller_ids, OPERATION_LIST_LIMIT
         )
         return [operation_view(operation) for operation in operations]
+
+
+def _without_sealed(params: dict[str, Any] | None) -> dict[str, Any]:
+    """An operation's params with any sealed login cut out."""
+    return {k: v for k, v in (params or {}).items() if k != "sealed"}
 
 
 # Why a connection ended for good: a socket going for any of these leaves

@@ -286,15 +286,24 @@ type ProviderEntry = {
  */
 export function unusableLoginMessage(login: Pick<GivenLogin, 'provider' | 'kind'>): string {
   if (login.provider === 'codex' && login.kind === 'auth-json')
-    return "This cloud machine can't use Codex's 'This computer's sign-in'. Give it an OpenAI API key instead.";
+    return "Switch Cloud can't use Codex's own sign-in. Add an OpenAI API key instead.";
   if (login.provider === 'claude' && login.kind === 'vertex')
-    return "This cloud machine can't use Vertex AI in this login's region. Give it a Claude setup token or API key, or a Vertex AI login in a region with its own endpoint.";
-  return `This cloud machine can't use this ${login.provider} login. Give it an API key instead.`;
+    return "Switch Cloud can't use Vertex AI in this login's region. Give it a Claude setup token or API key, or a Vertex AI login in a region with its own endpoint.";
+  return `Switch Cloud can't use this ${login.provider} login. Give it an API key instead.`;
 }
 
-/** Fixed words: nothing Google said, and nothing of the key. */
-const LOGIN_REJECTED = "Google didn't accept this key.";
-const LOGIN_NOT_CHECKED = "Couldn't reach Google to check this key. It will be checked again.";
+/** Fixed words, by who checked the key: nothing the provider said, and nothing of the key. */
+function loginRejected(provider: Provider): string {
+  return provider === 'codex'
+    ? "OpenAI didn't accept this key. Check it's copied in full and still active."
+    : "Google didn't accept this key.";
+}
+
+function loginNotChecked(provider: Provider): string {
+  return provider === 'codex'
+    ? "Couldn't reach OpenAI to check this key. It will be checked again."
+    : "Couldn't reach Google to check this key. It will be checked again.";
+}
 
 /**
  * Each provider's installation and login, checked at most every ten minutes
@@ -454,13 +463,13 @@ export class ProviderStatuses {
             signedIn = { status: 'unknown', message: '', models: [] };
         }
         if (verdict === 'rejected') {
-          problem = { code: 'login_rejected', message: LOGIN_REJECTED };
+          problem = { code: 'login_rejected', message: loginRejected(provider) };
           status = {
             ...status,
             auth: 'expired',
             auth_source: 'sealed',
             reason: 'provider_login_expired',
-            auth_problem: LOGIN_REJECTED,
+            auth_problem: loginRejected(provider),
           };
         } else if (signedIn?.status === 'authenticated') {
           login = given.login;
@@ -491,7 +500,7 @@ export class ProviderStatuses {
           login = kept;
           // A revision Google already accepted stays in use meanwhile.
           if (verdict === 'unreachable' && !kept)
-            problem = { code: 'login_not_checked', message: LOGIN_NOT_CHECKED };
+            problem = { code: 'login_not_checked', message: loginNotChecked(provider) };
           status = kept
             ? {
                 ...status,
@@ -507,7 +516,7 @@ export class ProviderStatuses {
                 reason: undefined,
                 auth_problem:
                   verdict === 'unreachable'
-                    ? LOGIN_NOT_CHECKED
+                    ? loginNotChecked(provider)
                     : `The sign-in check of the ${provider} login given to this machine did not run.`,
               };
         } else {
@@ -591,6 +600,47 @@ export class ProviderStatuses {
     this.givenDisabled = true;
     for (const entry of this.entries.values()) entry.login = null;
     this.deps.onChange();
+  }
+
+  /**
+   * Checks a login sent only to be checked, before anyone makes it this
+   * machine's login: opened here, refused if this machine couldn't use it,
+   * then put to the given login's own check (box mode only). Nothing of it is
+   * kept, and only fixed words come back, never what the provider said.
+   */
+  async checkCandidate(
+    provider: Provider,
+    sealed: unknown
+  ): Promise<{ verdict: LoginVerdict } | { problem: { code: string; message: string } }> {
+    const check = this.deps.checkLogin;
+    if (!this.deps.box || !check || !this.deps.sealed || this.givenDisabled)
+      return {
+        problem: {
+          code: 'operation_unsupported',
+          message: 'This machine checks logins only once they are given to it.',
+        },
+      };
+    const opened = this.deps.sealed.open(provider, sealed, 'unsaved');
+    if ('problem' in opened)
+      return {
+        problem: {
+          code: 'validation_error',
+          message: `The ${provider} login sent to be checked could not be opened.`,
+        },
+      };
+    if (this.deps.usable && !this.deps.usable(opened.login))
+      return {
+        problem: { code: 'provider_login_missing', message: unusableLoginMessage(opened.login) },
+      };
+    let verdict: LoginVerdict;
+    try {
+      verdict = await check(opened.login);
+    } catch {
+      verdict = 'unreachable';
+    }
+    // Only the verdict: never the key, nor anything the provider said.
+    this.deps.log.info('Checked a login sent only to be checked', { provider, verdict });
+    return { verdict };
   }
 
   /** Why the login given to the machine for `provider` is not used, as last checked. */

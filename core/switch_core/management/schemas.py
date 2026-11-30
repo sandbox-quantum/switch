@@ -707,13 +707,14 @@ def operation_wire(operation: AgentControllerOperation) -> dict[str, Any]:
 
 
 def operation_view(operation: AgentControllerOperation) -> dict[str, Any]:
-    """An operation as its owner sees it in the gateway: everything, state included."""
+    """An operation as its owner sees it in the gateway: everything, state
+    included, but a sealed login it carries for its controller alone."""
     return {
         "id": operation.id,
         "controller_id": operation.controller_id,
         "agent_id": operation.agent_id,
         "kind": operation.kind,
-        "params": operation.params,
+        "params": {k: v for k, v in (operation.params or {}).items() if k != "sealed"},
         "state": operation.state,
         "lease_expires_at": wire_time_or_none(operation.lease_expires_at),
         "result": operation.result,

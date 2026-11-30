@@ -69,6 +69,8 @@ HOSTED_V2_OFF = "hosted_v2_off"
 # it until the move is done, so none is sealed to a box before its files and
 # agents are there.
 HOSTED_MIGRATING = "migration_in_progress"
+# Too many asks of one kind in a while: wait, then ask again.
+RATE_LIMITED = "rate_limited"
 
 ALL_REASON_CODES = frozenset(
     {
@@ -115,5 +117,6 @@ ALL_REASON_CODES = frozenset(
         HOSTED_TURNED_OFF,
         HOSTED_V2_OFF,
         HOSTED_MIGRATING,
+        RATE_LIMITED,
     }
 )
