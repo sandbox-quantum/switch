@@ -1155,7 +1155,10 @@ class ManagementService:
 
         A holder that has not written the going yet may be about to: the
         refusal for that is `ConnectionNotLetGoError`, which the attach waits
-        out for a moment before passing it on."""
+        out for a moment before passing it on. A holder whose lease has
+        lapsed or stopped never will, since a process records its sockets
+        going before it marks its lease stopped, so the controller is told
+        to open again at once."""
         if controller.open_generation != generation or (
             controller.connection_id == connection_id
             and controller.disconnect_reason in _ENDING_REASONS
@@ -1165,6 +1168,9 @@ class ManagementService:
             controller.connection_id == connection_id
             and controller.disconnected_at is None
         ):
+            leases = await self.leases(session)
+            if not leases.holds(controller.connection_process_id):
+                raise UnknownControllerConnectionError(connection_id)
             raise ConnectionNotLetGoError(connection_id)
         resume_cursors = _resume_cursors(controller.open_cursors)
         if not await self.controllers.record_taken_up(
