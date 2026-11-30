@@ -167,9 +167,7 @@ def test_the_pool_needs_the_controller_config_and_ignores_the_old_switch() -> No
     ):
         assert "HOSTED_POOL_SIZE" not in core_env(render(*args)), args
     for flag in ("true", "false"):
-        env = core_env(
-            render(*ON, "--set", f"switchCore.hostedBoxProvisioning={flag}")
-        )
+        env = core_env(render(*ON, "--set", f"switchCore.hostedBoxProvisioning={flag}"))
         assert env["HOSTED_POOL_SIZE"] == "10", flag
 
 
