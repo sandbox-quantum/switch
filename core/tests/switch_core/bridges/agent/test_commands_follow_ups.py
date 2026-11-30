@@ -68,6 +68,7 @@ def _host(
     *,
     default_routing: RoutingMode = RoutingMode.FOLLOW_UPS,
     decisions_enabled: bool = True,
+    server_url: str | None = "http://decision.test/decide",
 ) -> tuple[SimpleNamespace, list[str]]:
     posted: list[str] = []
 
@@ -92,7 +93,7 @@ def _host(
         _decision_availability=DecisionAvailability(
             enabled=decisions_enabled,
             server=ServerDefault(
-                endpoint_url="http://decision.test/decide",
+                endpoint_url=server_url,
                 api_key=None,
                 endpoint_allowed=True,
             ),
@@ -240,21 +241,13 @@ class TestRoutingCommand:
         self, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:
         room_id = await _room(session_factory)
+        # No decision service: neither the server's nor the workspace's own.
         host, posted = _host(
-            session_factory, room_id, default_routing=RoutingMode.AUTO_ROUTE
+            session_factory,
+            room_id,
+            default_routing=RoutingMode.AUTO_ROUTE,
+            server_url=None,
         )
-        async with session_factory() as session:
-            room = await RoomStore().get(session, room_id)
-            assert room is not None
-            await DecisionSettingsStore().save(
-                session,
-                room.tenant_id,
-                backend="none",
-                endpoint=None,
-                api_key_encrypted=None,
-                threshold=None,
-            )
-            await session.commit()
 
         await _routing(host, "", "@someone:test")
         shown = posted[-1]

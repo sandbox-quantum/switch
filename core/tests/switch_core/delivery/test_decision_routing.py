@@ -44,6 +44,7 @@ from switch_core.db.session_scope import tenant_session
 from switch_core.db.stores.decision_settings_store import DecisionSettingsStore
 from switch_core.db.stores.pending_decision_store import PendingDecisionStore
 from switch_core.db.stores.room_store import DECISION_NOTICE_AT_KEY, RoomStore
+from switch_core.db.stores.server_settings_store import AutoRouteSwitch
 from switch_core.db.tenant_lookup import tenants_with_pending_decisions
 from switch_core.decision.client import DynamicDecisionClient
 from switch_core.decision.gate import DecisionGate
@@ -65,7 +66,7 @@ from switch_core.tenant_context import current_tenant_id, no_tenant
 from switch_core.transport import InboundMessage
 from tests.conftest import TEST_KEYRING
 from tests.metric_readings import Readings, recording_metrics
-from tests.routing import process_on
+from tests.routing import open_gate, process_on
 from tests.switch_core.delivery.test_conversation_journeys import ON, Journey
 from tests.switch_core.delivery.world import World
 
@@ -219,11 +220,13 @@ class TestTheServerDefault:
         assert service.requests == []
 
 
-class GateClosed(DecisionGate):
-    """The kill switch or the breaker, refusing decisions."""
-
-    def allows_decisions(self) -> bool:
-        return False
+def closed_gate() -> DecisionGate:
+    """A gate refusing decisions: the operator's kill switch is off."""
+    gate = open_gate()
+    gate.apply_killswitch(
+        AutoRouteSwitch(disabled=True, reason="drill", updated_at=None)
+    )
+    return gate
 
 
 class TestTheRoutingMode:
@@ -273,9 +276,12 @@ class TestTheRoutingMode:
     async def test_a_closed_gate_acts_as_follow_ups(
         self, world: World, service: DecisionService
     ) -> None:
-        journey = Journey(world, ON, service.client(world.session_factory))
-        journey.gate = GateClosed()
-        room = await journey.start()
+        room = await Journey(
+            world,
+            ON,
+            service.client(world.session_factory),
+            decision_gate=closed_gate(),
+        ).start()
         await room.command("alice", "auto-route", "on", at=0)
         answer = await room.post("helper", "It starts the stack", at=5)
 

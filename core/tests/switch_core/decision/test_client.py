@@ -191,7 +191,7 @@ async def _save(
     session_factory: async_sessionmaker[AsyncSession],
     tenant_id: str,
     *,
-    backend: str,
+    backend: str | None,
     endpoint: str | None = None,
     api_key: str | None = None,
     threshold: float | None = None,
@@ -558,9 +558,7 @@ class TestEachWorkspacesBackend:
         stub: _Stub,
         http: httpx.AsyncClient,
     ) -> None:
-        await _save(
-            session_factory, TENANT_ZERO_ID, backend="server_default", threshold=0.8
-        )
+        await _save(session_factory, TENANT_ZERO_ID, backend=None, threshold=0.8)
 
         outcome = await _decide(_client(session_factory, http, stub.url))
 
@@ -630,7 +628,7 @@ class TestEachWorkspacesBackend:
         stub: _Stub,
         http: httpx.AsyncClient,
     ) -> None:
-        await _save(session_factory, TENANT_ZERO_ID, backend="server_default")
+        await _save(session_factory, TENANT_ZERO_ID, backend=None)
 
         outcome = await _decide(_client(session_factory, http, None))
         on_cloud = await _decide(

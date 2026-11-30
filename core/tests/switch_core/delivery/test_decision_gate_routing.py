@@ -63,7 +63,7 @@ async def room(world: World, service: DecisionService, gate: DecisionGate) -> Jo
         world, ON, service.client(world.session_factory), decision_gate=gate
     ).start()
     reply = await journey.command("alice", "auto-route", "on", at=0)
-    assert "Automatic routing is **on**" in reply
+    assert "Routing here is now **Auto-route**" in reply
     return journey
 
 
@@ -78,6 +78,7 @@ def _untagged(registry: object) -> dict[str, float]:
             "one_agent",
             "skipped_small_talk",
             "skipped_empty",
+            "mentions_only",
             "gate_closed",
         )
         if readings.total(DECISION_UNTAGGED.name, outcome=outcome)
@@ -277,6 +278,16 @@ class TestTheUntaggedCount:
             await room.say("alice", "can you check the deploy?", at=10)
 
         assert _untagged(registry) == {"one_to_one": 1}
+
+    async def test_mentions_only(self, room: Journey) -> None:
+        await room.say("alice", "@helper what does just migrate do?", at=10)
+        await room.post("helper", "It applies migrations", at=20)
+        await room.command("alice", "follow-ups", "off", at=30)
+
+        with recording_metrics() as registry:
+            await room.say("alice", "and what does just down do?", at=40)
+
+        assert _untagged(registry) == {"mentions_only": 1}
 
     async def test_held_back_by_the_gate(
         self, room: Journey, gate: DecisionGate
