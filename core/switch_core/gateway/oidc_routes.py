@@ -52,6 +52,7 @@ from switch_core.organization_directory import (
 from switch_core.organization_mirror import bring_in_memberships
 from switch_core.providers.hosted import HostedControllerSettings
 from switch_core.telemetry import emit_safely
+from switch_core.telemetry.attribution import attributed, current_attribution
 from switch_core.tenant_context import tenant_scope
 
 logger = logging.getLogger(__name__)
@@ -483,12 +484,18 @@ async def oidc_callback(
                 headers={"Retry-After": "1"},
             ) from exc
         await session.commit()
-    if created:
-        emit_safely(current_telemetry(), "account_created", {"method": "oidc"})
-    await _bring_in_organizations(session_factory, organization_directory, user, sub)
-
     # Verify-at-login only: we don't persist the IdP tokens.
     handoff = request.session.pop(_HANDOFF_SESSION_KEY, None)
+    # A sign-in Switch Console started is Console's, though the provider sent
+    # it back through the browser.
+    with attributed(
+        "console" if isinstance(handoff, dict) else current_attribution().source,
+        person=user.id,
+    ):
+        if created:
+            emit_safely(current_telemetry(), "account_created", {"method": "oidc"})
+        emit_safely(current_telemetry(), "signed_in", {"method": "oidc"})
+    await _bring_in_organizations(session_factory, organization_directory, user, sub)
     await record_sign_in(
         session,
         request,

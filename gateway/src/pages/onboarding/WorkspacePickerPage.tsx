@@ -6,6 +6,8 @@ import { useState } from "react";
 import { useAuth } from "../../data/AuthContext";
 import CenteredCard from "./CenteredCard";
 import { WorkspaceOfferRows, useWorkspaceOffers } from "./WorkspaceOffers";
+import { failureReason } from "../../telemetry/failure";
+import { reportDone, reportFailed, useOnboardingPage } from "../../telemetry/onboarding";
 
 export default function WorkspacePickerPage() {
   const { session, switchTo } = useAuth();
@@ -14,13 +16,16 @@ export default function WorkspacePickerPage() {
   const offers = useWorkspaceOffers();
   const [joining, setJoining] = useState(false);
   const tenants = session?.tenants ?? [];
+  useOnboardingPage("choose_workspace");
 
   const choose = async (tenantId: string) => {
     setPending(tenantId);
     setError(null);
     try {
       await switchTo(tenantId);
+      reportDone("workspace_opened");
     } catch (err) {
+      reportFailed("workspace_opened", failureReason(err));
       setError(err instanceof Error ? err.message : "Could not open that workspace");
       setPending(null);
     }

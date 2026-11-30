@@ -1,6 +1,10 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { ApiError } from "../../data/api";
+import { report } from "../../telemetry/report";
 import LoginPage, { suggestedWorkspaceName } from "./LoginPage";
+
+vi.mock("../../telemetry/report");
 
 const api = vi.hoisted(() => ({
   fetchAuthConfig: vi.fn(),
@@ -283,5 +287,70 @@ describe("LoginPage", () => {
   it("suggests a workspace name from the first name, or a plain one with none", () => {
     expect(suggestedWorkspaceName("  Raul Lopez ")).toBe("Raul's workspace");
     expect(suggestedWorkspaceName("")).toBe("My workspace");
+  });
+});
+
+describe("what the sign-in page reports", () => {
+  const reported = () => vi.mocked(report).mock.calls.map(([name, properties]) => ({ name, ...properties }));
+
+  async function signIn(password: string) {
+    render(<LoginPage />);
+    type("Email", "ada@example.com");
+    fireEvent.click(screen.getByRole("button", { name: "Continue with email" }));
+    await screen.findByLabelText("Password");
+    type("Password", password);
+    fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
+  }
+
+  it("each page it arrives at, once, and a sign-in that worked", async () => {
+    api.fetchAuthConfig.mockResolvedValue(config(false));
+    auth.login.mockResolvedValue(undefined);
+    await signIn("pw");
+    await waitFor(() =>
+      expect(reported()).toContainEqual({
+        name: "onboarding_action",
+        action: "sign_in",
+        outcome: "success",
+        failure_reason: "none",
+      }),
+    );
+    const pages = reported().filter((event) => event.name === "onboarding_page");
+    expect(pages).toEqual([
+      { name: "onboarding_page", page: "sign_in", path: "none" },
+      { name: "onboarding_page", page: "password", path: "none" },
+    ]);
+  });
+
+  it("a password the server turned down, as that", async () => {
+    api.fetchAuthConfig.mockResolvedValue(config(false));
+    auth.login.mockRejectedValue(new ApiError(401, "Invalid email or password", "Invalid email or password"));
+    await signIn("wrong");
+    await waitFor(() =>
+      expect(reported()).toContainEqual({
+        name: "onboarding_action",
+        action: "sign_in",
+        outcome: "failure",
+        failure_reason: "invalid_credentials",
+      }),
+    );
+  });
+
+  it("a sign-up for an email already registered, as that", async () => {
+    api.fetchAuthConfig.mockResolvedValue(config(true));
+    auth.signUp.mockRejectedValue(new ApiError(409, "Email already registered", "Email already registered"));
+    render(<LoginPage />);
+    await startSignUp();
+    type("Password", "a long password");
+    fireEvent.click(screen.getByRole("button", { name: "Create account" }));
+    await waitFor(() =>
+      expect(reported()).toContainEqual({
+        name: "onboarding_action",
+        action: "sign_up",
+        outcome: "failure",
+        failure_reason: "email_taken",
+      }),
+    );
+    expect(reported()).toContainEqual({ name: "onboarding_action", action: "mode_switched", outcome: "success", failure_reason: "none" });
+    expect(reported()).toContainEqual({ name: "onboarding_page", page: "sign_up", path: "none" });
   });
 });

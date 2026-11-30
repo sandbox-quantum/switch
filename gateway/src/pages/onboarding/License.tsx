@@ -5,6 +5,8 @@ import { useEffect, useState } from "react";
 import { type LicenseAcceptance, type LicenseText, acceptLicense, fetchLicense } from "../../data/api";
 import { PRIMARY_BUTTON, SignUpSteps } from "../auth/AuthLayout";
 import CenteredCard from "./CenteredCard";
+import { failureReason } from "../../telemetry/failure";
+import { reportDone, reportFailed, useOnboardingPage } from "../../telemetry/onboarding";
 
 function message(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
@@ -45,14 +47,18 @@ export function LicenseStep({
   const { license, error } = useLicenseText();
   const [submitting, setSubmitting] = useState(false);
   const [acceptError, setAcceptError] = useState<string | null>(null);
+  useOnboardingPage("license");
 
   const accept = async () => {
     if (license === null) return;
     setSubmitting(true);
     setAcceptError(null);
     try {
-      onAccepted(await acceptLicense(license.version));
+      const accepted = await acceptLicense(license.version);
+      reportDone("license_accepted");
+      onAccepted(accepted);
     } catch (err) {
+      reportFailed("license_accepted", failureReason(err));
       setAcceptError(`Couldn't record that you accepted the license: ${message(err)}`);
       setSubmitting(false);
     }

@@ -250,6 +250,25 @@ BRIDGE_FAILURE_REASON = one_of(
 # three-valued fact, not a boolean with a spare bit smuggled into it.
 TRISTATE = one_of("true", "false", "unknown")
 
+# The team survey's choices as they go on the wire (`gateway/team_survey.py`
+# maps each choice to one, and a test holds every choice to having one).
+TEAM_SURVEY_COMPANY_SIZES = ("1_10", "11_50", "51_200", "201_1000", "1000_plus")
+TEAM_SURVEY_ROLES = (
+    "ai_ml_engineer",
+    "platform_devops",
+    "engineering_leader",
+    "security_compliance",
+    "other",
+)
+TEAM_SURVEY_USE_CASES = (
+    "coding_agents",
+    "agents_in_chat",
+    "automating_workflows",
+    "support_triage",
+    "internal_tools",
+    "other",
+)
+
 
 # Which decision backend a workspace's auto-route used: the server's own
 # decision service as its default, the workspace's own endpoint, or a choice
@@ -421,6 +440,18 @@ CATALOGUE: Mapping[str, Mapping[str, PropertyType]] = {
     # Switch Cloud's funnel, though any server that has them sends them:
     # `deployment_kind`, on every event, says which kind of server it was.
     "account_created": {"method": one_of("signup", "oidc", "admin")},
+    # A person signing in: with a password, through single sign-on (in the
+    # browser, or Switch Console's window), or by a link Switch Console made
+    # to open the dashboard signed in. Who, by their pseudonym; the count of
+    # these per person is how often they come back.
+    "signed_in": {"method": one_of("password", "oidc", "console_link")},
+    # The "Tell us about your team" answers, each time a person gives them, as
+    # slugs of the survey's closed choices (`gateway/team_survey.py`).
+    "team_survey_answered": {
+        "company_size": one_of(*TEAM_SURVEY_COMPANY_SIZES),
+        "role": one_of(*TEAM_SURVEY_ROLES),
+        **{f"use_{use_case}": BOOLEAN for use_case in TEAM_SURVEY_USE_CASES},
+    },
     "signup_refused": {
         "reason": one_of("disabled", "rate_limited", "email_taken", "country")
     },
@@ -568,6 +599,8 @@ CATALOGUE: Mapping[str, Mapping[str, PropertyType]] = {
     "session_started": {
         "start_source": one_of("user", "room", "automation", "unknown"),
         "known_agent_type": KNOWN_AGENT_TYPE,
+        # Whether the agent is someone's switch-buddy.
+        "is_buddy": TRISTATE,
     },
     # No runtime: the connection registry is the only thing that knows a
     # session ended and it holds none. Starts carry it. Dated to the last
@@ -635,6 +668,9 @@ CATALOGUE: Mapping[str, Mapping[str, PropertyType]] = {
         "room_agent_count": optional(NUMBER),
         "has_attachment": BOOLEAN,
         "in_thread": BOOLEAN,
+        # Whether a switch-buddy is in the room, and whether it said this.
+        "buddy_in_room": TRISTATE,
+        "from_buddy": TRISTATE,
     },
     # A message an agent was asked to act on: addressed to it and let through
     # its addressing policy and budget, whether or not the agent was there to
@@ -652,6 +688,8 @@ CATALOGUE: Mapping[str, Mapping[str, PropertyType]] = {
         "console_chat": TRISTATE,
         "has_attachment": BOOLEAN,
         "agent_live": BOOLEAN,
+        # Whether the agent asked is someone's switch-buddy.
+        "to_buddy": TRISTATE,
     },
     # ── Switch Console chats ─────────────────────────────────────────────────
     # What people do to their chats in Switch Console, reported by the chat
@@ -696,6 +734,43 @@ CATALOGUE: Mapping[str, Mapping[str, PropertyType]] = {
         "age_days": optional(NUMBER),
         "console_chat": BOOLEAN,
     },
+    # ── switch-buddy ─────────────────────────────────────────────────────────
+    # Each person's own assistant, and the way into Switch for a new person
+    # (`telemetry/buddies.py`). Reported as its owner's, whoever's request or
+    # agent caused them, so meeting it, talking to it and what it then does
+    # for them are one person's funnel.
+    #
+    # A buddy made from the switch-buddy template, by a person in Console or
+    # on the web, or by an agent running the template for them.
+    "buddy_created": {
+        "known_agent_type": KNOWN_AGENT_TYPE,
+        "created_by_kind": ACTOR_KIND,
+    },
+    # A person's message in a room their buddy is in: what they asked it.
+    "buddy_message_sent": {
+        "sender_kind": SENDER_KIND,
+        "bridge_platform": BRIDGE_PLATFORM,
+        "channel_type": CHANNEL_TYPE,
+        "console_chat": TRISTATE,
+        "has_attachment": BOOLEAN,
+    },
+    # The buddy saying something. `seconds_since_person_message` is from the
+    # last person's message in that room this process saw, when it saw one in
+    # the last hour: how long a person waited for an answer.
+    "buddy_replied": {
+        "bridge_platform": BRIDGE_PLATFORM,
+        "channel_type": CHANNEL_TYPE,
+        "console_chat": TRISTATE,
+        "seconds_since_person_message": optional(NUMBER),
+    },
+    # What the buddy set up for its owner: a room, and an agent.
+    "buddy_room_created": {
+        "channel_type": CHANNEL_TYPE,
+        "bridge_platform": BRIDGE_PLATFORM,
+        "agent_count": NUMBER,
+        "human_count": NUMBER,
+    },
+    "buddy_agent_created": {"known_agent_type": KNOWN_AGENT_TYPE},
     # ── Decision routing ─────────────────────────────────────────────────────
     # One per message auto-route asked a decision service about. Which agent,
     # room or message is never said: only whether an agent was picked, how
@@ -868,7 +943,16 @@ def validate(event: str, properties: Mapping[str, EmittedValue]) -> None:
             "telemetry/catalogue.py (and to docs/old/telemetry-events.md) "
             "rather than sending an undeclared one."
         )
+    check_properties(event, spec, properties)
 
+
+def check_properties(
+    event: str,
+    spec: Mapping[str, PropertyType],
+    properties: Mapping[str, EmittedValue],
+) -> None:
+    """Raise unless `properties` is exactly what `spec` declares for `event`
+    (`validate`)."""
     given = set(properties)
     declared = set(spec)
     if undeclared := sorted(given - declared):

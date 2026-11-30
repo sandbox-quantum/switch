@@ -50,6 +50,7 @@ from switch_core.session_activity.outcomes import ApprovalOutcomes
 from switch_core.sessions.errors import SessionError
 from switch_core.sessions.http import session_error_response
 from switch_core.telemetry import TelemetryService
+from switch_core.telemetry.attribution import TelemetryAttributionMiddleware
 from switch_core.trust.client import TrustClient
 
 logger = logging.getLogger(__name__)
@@ -219,6 +220,9 @@ def create_agent_bridge_app(
     # Tags every log line of an agent request as the agent bridge's, as a
     # field. Only agent paths: the gateway is mounted on this same app.
     app.add_middleware(AgentBridgeLogContextMiddleware)
+    # Outside the bearer middleware, which attributes an agent's requests to
+    # the agent in its place.
+    app.add_middleware(TelemetryAttributionMiddleware)
     # Added last, so it wraps the bearer middleware: a request rejected for bad
     # credentials is logged with a request id like any other.
     app.add_middleware(RequestContextMiddleware)

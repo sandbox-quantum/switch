@@ -1879,6 +1879,11 @@
       ]
     },
     {
+      "route": "POST /gateway/telemetry/events",
+      "auth": "none",
+      "flags": []
+    },
+    {
       "route": "POST /gateway/template-runs/{root_room_id}/continue",
       "auth": "session",
       "flags": []

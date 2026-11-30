@@ -30,6 +30,7 @@ from switch_core.bridges.agent.protocol.agent_connections import (
     Closure,
 )
 from switch_core.bridges.agent.protocol.positions import OWN_EVENTS
+from switch_core.telemetry.pseudonyms import Pseudonyms
 from switch_core.telemetry.service import TelemetryService
 from switch_core.telemetry.sink import TelemetryRecord
 
@@ -147,6 +148,7 @@ class TestASessionIsTheAgentNotTheConnection:
             telemetry_environment="prod",
             telemetry_internal=False,
             deployment_kind="self_hosted",
+            pseudonyms=Pseudonyms(bytes(32)),
         )
         reporter = SessionReporter(service, registry)
         registry.set_close_listener(reporter.on_close)

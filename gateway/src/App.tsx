@@ -14,6 +14,7 @@ import InviteCapture from "./pages/onboarding/InviteCapture";
 import OnboardingPage from "./pages/onboarding/OnboardingPage";
 import SetupGate from "./pages/onboarding/SetupGate";
 import WorkspacePickerPage from "./pages/onboarding/WorkspacePickerPage";
+import { ReportPageViews } from "./telemetry/pageRoute";
 
 function FullScreen({ children }: { children: React.ReactNode }) {
   return (
@@ -44,6 +45,7 @@ export function AppRoutes() {
   if (loadError !== null) {
     return (
       <FullScreen>
+
         <Alert
           severity="error"
           action={
@@ -111,17 +113,20 @@ function Root() {
   // layouts, beside the sign-in page: it reads its code off the address before
   // anything else runs, and replaces whatever session this browser holds.
   return (
-    <Routes>
-      <Route path="/auth/handoff" element={<BrowserHandoffPage />} />
-      <Route
-        path="*"
-        element={
-          <AuthProvider>
-            <AppRoutes />
-          </AuthProvider>
-        }
-      />
-    </Routes>
+    <>
+      <ReportPageViews />
+      <Routes>
+        <Route path="/auth/handoff" element={<BrowserHandoffPage />} />
+        <Route
+          path="*"
+          element={
+            <AuthProvider>
+              <AppRoutes />
+            </AuthProvider>
+          }
+        />
+      </Routes>
+    </>
   );
 }
 

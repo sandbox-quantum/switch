@@ -27,6 +27,7 @@ from switch_core.bridges.agent.app import create_agent_bridge_app
 from switch_core.bridges.agent.dependencies import get_protocol, get_telemetry
 from switch_core.bridges.agent.protocol.event_buffer import EventBuffer
 from switch_core.keys import Keyring
+from switch_core.telemetry.pseudonyms import Pseudonyms
 from switch_core.telemetry.service import TelemetryService
 from switch_core.telemetry.sink import NullSink
 from switch_core.trust.client import NullTrustClient
@@ -42,6 +43,7 @@ def _telemetry() -> TelemetryService:
         telemetry_environment="prod",
         telemetry_internal=False,
         deployment_kind="self_hosted",
+        pseudonyms=Pseudonyms(bytes(32)),
     )
 
 

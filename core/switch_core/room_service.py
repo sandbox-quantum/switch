@@ -76,6 +76,8 @@ from switch_core.room_policy import (
 )
 from switch_core.telemetry import TelemetryService, emit_safely
 from switch_core.telemetry.ages import age_days
+from switch_core.telemetry.buddies import as_owners, find_buddy
+from switch_core.telemetry.service import emit_safely_as
 from switch_core.telemetry.snapshot import (
     normalise_actor_kind,
     normalise_channel_type,
@@ -1336,6 +1338,17 @@ class RoomService:
             emit_safely(
                 self._telemetry, "room_role_defined", {"exclusive": spec.exclusive}
             )
+        if config.created_by_kind == "agent" and config.created_by_agent_id:
+            await self._report_buddy_room(
+                room.tenant_id,
+                config.created_by_agent_id,
+                {
+                    "channel_type": normalise_channel_type(channel_type),
+                    "bridge_platform": platform,
+                    "agent_count": len(agent_ids),
+                    "human_count": len(config.user_names or []),
+                },
+            )
 
         # Only a room a person made counts as activation. Guarded like the
         # emit above it: this runs ahead of the invite, the agent adds and the
@@ -1993,6 +2006,32 @@ class RoomService:
                 },
             )
         return changed
+
+    async def _report_buddy_room(
+        self, tenant_id: str, agent_id: str, properties: dict[str, str | int]
+    ) -> None:
+        """`buddy_room_created`, when the agent that made a room is someone's
+        switch-buddy. Never raises: the room is made either way."""
+        if self._telemetry is None or not self._telemetry.enabled:
+            return
+        try:
+            async with tenant_session(self._session_factory, tenant_id) as session:
+                buddy = await find_buddy(session, tenant_id, agent_id)
+        except Exception:
+            logger.warning(
+                "Could not tell whether agent %s, which made a room, is a "
+                "switch-buddy; buddy_room_created not reported.",
+                agent_id,
+                exc_info=True,
+            )
+            return
+        if buddy is not None:
+            emit_safely_as(
+                self._telemetry,
+                "buddy_room_created",
+                as_owners(buddy.owner),
+                properties,
+            )
 
     async def _bridge_platform(self, bridge_id: str | None) -> str:
         """The platform a bridge id names, as the telemetry catalogue spells it.

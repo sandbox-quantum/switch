@@ -16,6 +16,7 @@ import { AGENT_MANAGEMENT, GATEWAY_ONBOARDING } from "../../data/featureFlags";
 import { GET_STARTED } from "../get-started/paths";
 import CreateWorkspaceForm from "./CreateWorkspaceForm";
 import { WorkspaceOfferRows, useWorkspaceOffers } from "./WorkspaceOffers";
+import { reportDone, reportFailed, useOnboardingPage } from "../../telemetry/onboarding";
 
 export default function OnboardingPage() {
   const { session, refresh, capabilities } = useAuth();
@@ -29,14 +30,17 @@ export default function OnboardingPage() {
   const canCreate = session?.can_create_workspace ?? false;
   const offers = useWorkspaceOffers();
   const [joining, setJoining] = useState(false);
+  useOnboardingPage("create_workspace");
 
   const joinWithInvite = async (e: React.FormEvent) => {
     e.preventDefault();
     const token = inviteTokenFrom(invite);
     if (token === null) {
+      reportFailed("invite_link_entered", "invalid_input");
       setInviteError("That doesn't look like an invite link.");
       return;
     }
+    reportDone("invite_link_entered");
     storePendingInvite(token);
     await refresh();
   };

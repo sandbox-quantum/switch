@@ -129,6 +129,7 @@ from switch_core.organization_admin_notices import OrganizationAdminNotices
 from switch_core.providers.hosted import HostedControllerSettings
 from switch_core.room_service import RoomService
 from switch_core.telemetry import emit_safely
+from switch_core.telemetry.attribution import bind_person
 from switch_core.tenant_context import tenant_scope
 from switch_core.version import server_declaration
 from switch_core.visibility.box_provision import ask_for_box
@@ -163,7 +164,19 @@ def _session_response(user: User) -> SessionUserResponse:
         created_at=str(user.created_at),
         has_password=user.password_hash is not None,
         server=_gateway_declaration(),
+        telemetry_user_id=_telemetry_user_id(user),
     )
+
+
+def _telemetry_enabled() -> bool:
+    telemetry = current_telemetry()
+    return telemetry is not None and telemetry.enabled
+
+
+def _telemetry_user_id(user: User) -> str | None:
+    telemetry = current_telemetry()
+    ids = None if telemetry is None else telemetry.person_ids(user.id)
+    return None if ids is None else ids.user_id
 
 
 @router.get("/version")
@@ -233,6 +246,8 @@ async def login(
         details={"tenant_id": tenant_claim},
     )
     await session.commit()
+    bind_person(user.id)
+    emit_safely(current_telemetry(), "signed_in", {"method": "password"})
     set_session_cookie(
         response,
         user,
@@ -376,6 +391,7 @@ async def signup(
         await count_signup(session, config, address)
         await session.commit()
         logger.info("Signed up user %s", user.id)
+        bind_person(user.id)
         emit_safely(current_telemetry(), "account_created", {"method": "signup"})
 
         set_session_cookie(
@@ -502,6 +518,8 @@ async def auth_config(
         ],
         oidc_browser_handoff=config.gateway_oidc_enabled,
         signup_mode=config.gateway_signup_mode,
+        telemetry_enabled=_telemetry_enabled(),
+        deployment_kind=config.deployment_kind,
     )
 
 

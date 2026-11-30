@@ -40,9 +40,19 @@ from sqlalchemy import and_, func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.chats import CHAT_OPERATION_ID_KEY, MEMBER_CLIENT_TYPE
-from switch_core.db.models import Agent, Client, ClientRoom, CollaborationBridge, Room
+from switch_core.db.models import (
+    Agent,
+    Client,
+    ClientRoom,
+    CollaborationBridge,
+    Room,
+    TemplateInstall,
+    TemplateInstallResource,
+)
 from switch_core.db.session_scope import tenant_session
 from switch_core.observability.throttle import WarningThrottle
+from switch_core.telemetry.attribution import Attribution, current_attribution
+from switch_core.telemetry.buddies import BUDDY_TEMPLATE_ID, Buddy, buddies_by_client
 from switch_core.telemetry.service import TelemetryService
 from switch_core.telemetry.snapshot import (
     AGENT_CLIENT_TYPE,
@@ -94,6 +104,16 @@ _CLIENT_TYPE_KIND = {
     "bridge": "platform",
 }
 
+# Whether an agent is a switch-buddy is known once its template run is
+# recorded, a moment after it is created; an answer of "not a buddy" is kept
+# this long rather than for `_IDENTITY_TTL_SECONDS`, so a buddy asked about in
+# that moment is not misread for an hour.
+_NOT_A_BUDDY_TTL_SECONDS = 120.0
+# How long a person's message in a room is remembered, to time the buddy's
+# answer to it (`buddy_replied`).
+_PERSON_MESSAGE_TTL_SECONDS = 3600.0
+_NOT_A_BUDDY = Buddy(owner="")
+
 # An agent whose runtime could not be looked up. Not `none`, which is a real
 # answer: an agent that declares no runtime.
 _UNKNOWN_RUNTIME = "unknown"
@@ -108,6 +128,10 @@ class _RoomFacts:
     # `true` / `false` / `unknown`: whether Switch Console made the room as a
     # chat, as a tri-state because a room whose lookup failed cannot say.
     console_chat: str
+    # `true` / `false` / `unknown`: whether a switch-buddy is in the room, and
+    # if so its owner, for the buddy events.
+    buddy_in_room: str
+    buddy_owner: str | None
 
 
 # A room whose lookup failed. Reported rather than dropped, so a lookup
@@ -120,6 +144,8 @@ _UNKNOWN_ROOM = _RoomFacts(
     user_count=None,
     agent_count=None,
     console_chat="unknown",
+    buddy_in_room="unknown",
+    buddy_owner=None,
 )
 
 
@@ -133,9 +159,19 @@ def _people(members_by_type: dict[str, int]) -> int:
 
 
 @dataclass(frozen=True)
+class _Observed:
+    message: ParticipantMessage
+    # Taken on the sender's path, where the request that said it still holds
+    # it; the worker reports from a task of its own.
+    attribution: Attribution
+
+
+@dataclass(frozen=True)
 class _AgentAddressed:
     tenant_id: str
     room_id: str
+    agent_client_id: str
+    attribution: Attribution
     sender_transport_user_id: str
     from_platform: bool
     from_app: bool
@@ -186,8 +222,8 @@ class MessageTelemetry:
     ) -> None:
         self._telemetry = telemetry
         self._session_factory = session_factory
-        self._queue: asyncio.Queue[ParticipantMessage | _AgentAddressed] = (
-            asyncio.Queue(maxsize=_QUEUE_SIZE)
+        self._queue: asyncio.Queue[_Observed | _AgentAddressed] = asyncio.Queue(
+            maxsize=_QUEUE_SIZE
         )
         self._worker: asyncio.Task[None] | None = None
         self._closed = False
@@ -199,6 +235,18 @@ class MessageTelemetry:
         )
         self._agent_runtimes: _TtlCache[tuple[str, str], str] = _TtlCache(
             _IDENTITY_TTL_SECONDS, _CACHE_MAX_ENTRIES
+        )
+        # Agents that are switch-buddies, by client; `_NOT_A_BUDDY` for one
+        # that is not, kept for `_NOT_A_BUDDY_TTL_SECONDS`.
+        self._buddies: _TtlCache[tuple[str, str], Buddy] = _TtlCache(
+            _IDENTITY_TTL_SECONDS, _CACHE_MAX_ENTRIES
+        )
+        self._not_buddies: _TtlCache[tuple[str, str], Buddy] = _TtlCache(
+            _NOT_A_BUDDY_TTL_SECONDS, _CACHE_MAX_ENTRIES
+        )
+        # When a person last spoke in a room, on the monotonic clock.
+        self._person_spoke: _TtlCache[tuple[str, str], float] = _TtlCache(
+            _PERSON_MESSAGE_TTL_SECONDS, _CACHE_MAX_ENTRIES
         )
         # Keys whose lookup failed, as `(lookup, tenant_id, id)`, until they
         # may be tried again.
@@ -230,13 +278,14 @@ class MessageTelemetry:
 
     def observe(self, message: ParticipantMessage) -> None:
         """A participant said something in a room."""
-        self._enqueue(message)
+        self._enqueue(_Observed(message=message, attribution=current_attribution()))
 
     def agent_addressed(
         self,
         *,
         tenant_id: str,
         room_id: str,
+        agent_client_id: str,
         sender_transport_user_id: str,
         from_platform: bool,
         from_app: bool,
@@ -255,6 +304,8 @@ class MessageTelemetry:
             _AgentAddressed(
                 tenant_id=tenant_id,
                 room_id=room_id,
+                agent_client_id=agent_client_id,
+                attribution=current_attribution(),
                 sender_transport_user_id=sender_transport_user_id,
                 from_platform=from_platform,
                 from_app=from_app,
@@ -264,7 +315,7 @@ class MessageTelemetry:
             )
         )
 
-    def _enqueue(self, item: ParticipantMessage | _AgentAddressed) -> None:
+    def _enqueue(self, item: _Observed | _AgentAddressed) -> None:
         if not self._telemetry.enabled:
             return
         if self._closed:
@@ -325,21 +376,29 @@ class MessageTelemetry:
             # was never reported, and leaving it counted is what says so.
             self._in_hand -= 1
 
-    async def _report(self, item: ParticipantMessage | _AgentAddressed) -> None:
+    async def _report(self, item: _Observed | _AgentAddressed) -> None:
         if isinstance(item, _AgentAddressed):
             await self._report_addressed(item)
         else:
             await self._report_message(item)
 
-    async def _report_message(self, message: ParticipantMessage) -> None:
+    async def _report_message(self, observed: _Observed) -> None:
+        message = observed.message
         room = await self._room_facts(message.tenant_id, message.room_id)
-        self._telemetry.emit(
+        sender_kind = (
+            "bot"
+            if message.sender_is_app
+            else _ROLE_KIND.get(message.sender_role, "unknown")
+        )
+        sender_buddy = (
+            await self._buddy(message.tenant_id, message.sender_client_id)
+            if message.sender_role == "agent"
+            else _NOT_A_BUDDY
+        )
+        self._telemetry.emit_as(
             "message_sent",
-            sender_kind=(
-                "bot"
-                if message.sender_is_app
-                else _ROLE_KIND.get(message.sender_role, "unknown")
-            ),
+            observed.attribution,
+            sender_kind=sender_kind,
             known_agent_type=(
                 await self._agent_runtime(message.tenant_id, message.sender_client_id)
                 if message.sender_role == "agent"
@@ -352,7 +411,39 @@ class MessageTelemetry:
             room_agent_count=room.agent_count,
             has_attachment=message.has_attachment,
             in_thread=message.in_thread,
+            buddy_in_room=room.buddy_in_room,
+            from_buddy=_tristate(sender_buddy),
         )
+        room_key = (message.tenant_id, message.room_id)
+        if sender_buddy is not None and sender_buddy is not _NOT_A_BUDDY:
+            spoke = self._person_spoke.get(room_key)
+            self._telemetry.emit_as(
+                "buddy_replied",
+                Attribution(
+                    source=observed.attribution.source, person=sender_buddy.owner
+                ),
+                bridge_platform=room.bridge_platform,
+                channel_type=room.channel_type,
+                console_chat=room.console_chat,
+                seconds_since_person_message=(
+                    None if spoke is None else round(time.monotonic() - spoke, 1)
+                ),
+            )
+        elif sender_kind in ("user", "member"):
+            self._person_spoke.put(room_key, time.monotonic())
+            if room.buddy_in_room == "true":
+                self._telemetry.emit_as(
+                    "buddy_message_sent",
+                    Attribution(
+                        source=observed.attribution.source,
+                        person=observed.attribution.person or room.buddy_owner,
+                    ),
+                    sender_kind=sender_kind,
+                    bridge_platform=room.bridge_platform,
+                    channel_type=room.channel_type,
+                    console_chat=room.console_chat,
+                    has_attachment=message.has_attachment,
+                )
 
     async def _report_addressed(self, item: _AgentAddressed) -> None:
         room = await self._room_facts(item.tenant_id, item.room_id)
@@ -364,8 +455,9 @@ class MessageTelemetry:
             sender_kind = await self._sender_kind(
                 item.tenant_id, item.sender_transport_user_id
             )
-        self._telemetry.emit(
+        self._telemetry.emit_as(
             "agent_message_received",
+            item.attribution,
             sender_kind=sender_kind,
             known_agent_type=item.known_agent_type,
             bridge_platform=room.bridge_platform,
@@ -373,6 +465,7 @@ class MessageTelemetry:
             console_chat=room.console_chat,
             has_attachment=item.has_attachment,
             agent_live=item.agent_live,
+            to_buddy=_tristate(await self._buddy(item.tenant_id, item.agent_client_id)),
         )
 
     async def aclose(self) -> None:
@@ -545,7 +638,23 @@ class MessageTelemetry:
                     ).where(Agent.tenant_id == tenant_id)
                 )
             ).all()
+            buddies = await buddies_by_client(session, tenant_id)
+            buddy_members = (
+                (
+                    await session.execute(
+                        select(ClientRoom.room_id, ClientRoom.client_id).where(
+                            ClientRoom.tenant_id == tenant_id,
+                            ClientRoom.client_id.in_(list(buddies)),
+                        )
+                    )
+                ).all()
+                if buddies
+                else []
+            )
         self._tenants_read[tenant_id] = time.monotonic() + _ROOM_TTL_SECONDS
+        buddy_by_room: dict[str, Buddy] = {}
+        for room_id, client_id in buddy_members:
+            buddy_by_room.setdefault(room_id, buddies[client_id])
         by_room: dict[str, dict[str, int]] = {}
         for room_id, client_type, count in members:
             by_room.setdefault(room_id, {})[client_type] = int(count)
@@ -559,12 +668,22 @@ class MessageTelemetry:
                     user_count=_people(by_type),
                     agent_count=by_type.get(AGENT_CLIENT_TYPE, 0),
                     console_chat="true" if console_chat else "false",
+                    buddy_in_room="true" if room_id in buddy_by_room else "false",
+                    buddy_owner=(
+                        buddy_by_room[room_id].owner
+                        if room_id in buddy_by_room
+                        else None
+                    ),
                 ),
             )
         for transport_user_id, client_type in clients:
             self._sender_kinds.put(
                 (tenant_id, transport_user_id),
                 _CLIENT_TYPE_KIND.get(client_type, "unknown"),
+            )
+        for client_id, _ in agents:
+            self._buddies.put(
+                (tenant_id, client_id), buddies.get(client_id, _NOT_A_BUDDY)
             )
         for client_id, known_agent_type in agents:
             self._agent_runtimes.put(
@@ -639,6 +758,36 @@ class MessageTelemetry:
                 .group_by(Client.type)
             )
             by_type = {client_type: int(count) for client_type, count in members.all()}
+            buddy_owner = (
+                await session.execute(
+                    select(Agent.owner_id)
+                    .select_from(ClientRoom)
+                    .join(
+                        Agent,
+                        (Agent.client_id == ClientRoom.client_id)
+                        & (Agent.tenant_id == ClientRoom.tenant_id),
+                    )
+                    .join(
+                        TemplateInstallResource,
+                        (TemplateInstallResource.agent_id == Agent.id)
+                        & (TemplateInstallResource.tenant_id == Agent.tenant_id),
+                    )
+                    .join(
+                        TemplateInstall,
+                        (TemplateInstall.id == TemplateInstallResource.install_id)
+                        & (
+                            TemplateInstall.tenant_id
+                            == TemplateInstallResource.tenant_id
+                        ),
+                    )
+                    .where(
+                        ClientRoom.tenant_id == tenant_id,
+                        ClientRoom.room_id == room_id,
+                        TemplateInstall.template_id == BUDDY_TEMPLATE_ID,
+                    )
+                    .limit(1)
+                )
+            ).one_or_none()
         channel_type, platform, console_chat = row
         return _RoomFacts(
             bridge_platform=normalise_platform(platform),
@@ -646,6 +795,8 @@ class MessageTelemetry:
             user_count=_people(by_type),
             agent_count=by_type.get(AGENT_CLIENT_TYPE, 0),
             console_chat="true" if console_chat else "false",
+            buddy_in_room="false" if buddy_owner is None else "true",
+            buddy_owner=None if buddy_owner is None else buddy_owner[0],
         )
 
     async def _sender_kind(self, tenant_id: str, transport_user_id: str) -> str:
@@ -686,38 +837,84 @@ class MessageTelemetry:
         self._sender_kinds.put(key, kind)
         return kind
 
-    async def _agent_runtime(self, tenant_id: str, client_id: str) -> str:
+    async def _buddy(self, tenant_id: str, client_id: str) -> Buddy | None:
+        """The agent with `client_id` as someone's switch-buddy, `_NOT_A_BUDDY`
+        when it is not one, or None when that could not be found out."""
         key = (tenant_id, client_id)
-        cached = self._agent_runtimes.get(key)
+        cached = self._buddies.get(key) or self._not_buddies.get(key)
         if cached is not None:
             return cached
+        found = await self._look_up_agent(tenant_id, client_id)
+        return None if found is None else found[1]
+
+    async def _agent_runtime(self, tenant_id: str, client_id: str) -> str:
+        cached = self._agent_runtimes.get((tenant_id, client_id))
+        if cached is not None:
+            return cached
+        found = await self._look_up_agent(tenant_id, client_id)
+        return _UNKNOWN_RUNTIME if found is None else found[0]
+
+    async def _look_up_agent(
+        self, tenant_id: str, client_id: str
+    ) -> tuple[str, Buddy] | None:
+        """An agent's runtime and whether it is a switch-buddy, read together
+        and cached, or None when the lookup failed or is backing off."""
+        key = (tenant_id, client_id)
         failure_key = ("agent", tenant_id, client_id)
         if not self._may_look_up(failure_key):
-            return _UNKNOWN_RUNTIME
+            return None
         try:
             await self._read_tenant(tenant_id)
         except Exception:
             self._lookup_failed(failure_key, "an agent's runtime")
-            return _UNKNOWN_RUNTIME
-        cached = self._agent_runtimes.get(key)
-        if cached is not None:
-            return cached
+            return None
+        runtime = self._agent_runtimes.get(key)
+        buddy = self._buddies.get(key) or self._not_buddies.get(key)
+        if runtime is not None and buddy is not None:
+            return runtime, buddy
         try:
             async with tenant_session(self._session_factory, tenant_id) as session:
                 result = await session.execute(
-                    select(Agent.metadata_).where(
-                        Agent.tenant_id == tenant_id, Agent.client_id == client_id
+                    select(Agent.metadata_, TemplateInstall.template_id, Agent.owner_id)
+                    .outerjoin(
+                        TemplateInstallResource,
+                        (TemplateInstallResource.agent_id == Agent.id)
+                        & (TemplateInstallResource.tenant_id == Agent.tenant_id),
                     )
+                    .outerjoin(
+                        TemplateInstall,
+                        (TemplateInstall.id == TemplateInstallResource.install_id)
+                        & (
+                            TemplateInstall.tenant_id
+                            == TemplateInstallResource.tenant_id
+                        ),
+                    )
+                    .where(Agent.tenant_id == tenant_id, Agent.client_id == client_id)
                 )
-                row = result.one_or_none()
+                row = result.first()
         except Exception:
             self._lookup_failed(failure_key, "an agent's runtime")
-            return _UNKNOWN_RUNTIME
+            return None
         self._lookup_answered()
         if row is None:
             self._lookup_missed(f"agent for client {client_id}")
             self._agent_runtimes.put(key, _UNKNOWN_RUNTIME)
-            return _UNKNOWN_RUNTIME
-        runtime = normalise_known_agent_type(row[0])
+            self._not_buddies.put(key, _NOT_A_BUDDY)
+            return _UNKNOWN_RUNTIME, _NOT_A_BUDDY
+        metadata, template_id, owner_id = row
+        runtime = normalise_known_agent_type(metadata)
         self._agent_runtimes.put(key, runtime)
-        return runtime
+        if template_id == BUDDY_TEMPLATE_ID:
+            buddy = Buddy(owner=owner_id)
+            self._buddies.put(key, buddy)
+        else:
+            buddy = _NOT_A_BUDDY
+            self._not_buddies.put(key, buddy)
+        return runtime, buddy
+
+
+def _tristate(buddy: Buddy | None) -> str:
+    """Whether an agent is a switch-buddy, as `true` / `false` / `unknown`."""
+    if buddy is None:
+        return "unknown"
+    return "false" if buddy is _NOT_A_BUDDY else "true"

@@ -1584,6 +1584,9 @@ UNAUTHENTICATED: dict[str, str] = {
     "POST /gateway/auth/login": "Signing in.",
     "POST /gateway/auth/logout": "Signing out of the session the cookie belongs to.",
     "POST /gateway/auth/signup": "Signing up.",
+    "POST /gateway/telemetry/events": (
+        "The dashboard's product events, which the sign-in page sends too."
+    ),
     "GET /gateway/docs": "The API's own documentation.",
     "GET /gateway/docs/oauth2-redirect": "The API's own documentation.",
     "GET /gateway/openapi.json": "The API's own documentation.",

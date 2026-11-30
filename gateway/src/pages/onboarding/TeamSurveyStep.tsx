@@ -5,6 +5,8 @@ import { useState } from "react";
 import { type TeamSurvey, type TeamSurveyAnswers, answerTeamSurvey } from "../../data/api";
 import { PRIMARY_BUTTON, SignUpSteps } from "../auth/AuthLayout";
 import CenteredCard from "./CenteredCard";
+import { failureReason } from "../../telemetry/failure";
+import { reportDone, reportFailed, useOnboardingPage } from "../../telemetry/onboarding";
 
 const PILL =
   "cursor-pointer rounded-full border px-4 py-1.5 text-sm transition-colors aria-checked:border-neutral-900 aria-checked:bg-neutral-900 aria-checked:text-white dark:aria-checked:border-white dark:aria-checked:bg-white dark:aria-checked:text-neutral-900";
@@ -61,6 +63,7 @@ export default function TeamSurveyStep({
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const complete = companySize !== null && role !== null && useCases.length > 0;
+  useOnboardingPage("team_survey");
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -73,8 +76,11 @@ export default function TeamSurveyStep({
       use_cases: useCases,
     };
     try {
-      onAnswered(await answerTeamSurvey(answers));
+      const answered = await answerTeamSurvey(answers);
+      reportDone("survey_answered");
+      onAnswered(answered);
     } catch (err) {
+      reportFailed("survey_answered", failureReason(err));
       setError(`Couldn't save your answers: ${err instanceof Error ? err.message : String(err)}`);
       setSubmitting(false);
     }

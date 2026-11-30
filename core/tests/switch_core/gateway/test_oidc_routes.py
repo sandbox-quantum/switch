@@ -35,6 +35,8 @@ from switch_core.organization_directory import (
     DirectoryUnavailable,
     LocalDirectory,
 )
+from switch_core.telemetry.attribution import attributed
+from tests.telemetry_records import recording_telemetry
 
 
 def _tenant_claim(set_cookie: str) -> str | None:
@@ -1021,6 +1023,66 @@ class TestTheCallbackPlacesTheUserInATenant:
 
         assert [m.tenant_id for m in memberships] == [TENANT_ZERO_ID]
         assert memberships[0].role == "member"
+
+    @pytest.mark.parametrize(
+        ("handoff", "source"),
+        [
+            (None, "web"),
+            (
+                {
+                    "challenge": "c",
+                    "state": "s",
+                    "return_to": "http://127.0.0.1:5555/callback",
+                },
+                "console",
+            ),
+        ],
+    )
+    async def test_a_first_sign_in_is_reported_as_the_person_and_where_it_began(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        monkeypatch: pytest.MonkeyPatch,
+        handoff: dict[str, str] | None,
+        source: str,
+    ) -> None:
+        """A sign-in Switch Console started is Console's, though the provider
+        sends it back through the browser."""
+        token = {
+            "userinfo": {
+                "email": f"reported-{source}@example.com",
+                "email_verified": True,
+                "sub": f"okta|reported-{source}",
+                "name": "Reported",
+            }
+        }
+        monkeypatch.setattr(oidc_routes, "_client", lambda: _FakeClient(token))
+        service, sink = recording_telemetry()
+        monkeypatch.setattr(oidc_routes, "current_telemetry", lambda: service)
+        request_session = (
+            {} if handoff is None else {oidc_routes._HANDOFF_SESSION_KEY: handoff}
+        )
+
+        async with session_factory() as session:
+            with attributed("web", person=None):
+                await oidc_routes.oidc_callback(
+                    request=SimpleNamespace(session=request_session, client=None),  # type: ignore[arg-type]
+                    background=BackgroundTasks(),
+                    config=_config(),
+                    session=session,
+                    session_factory=session_factory,
+                    user_store=UserStore(),
+                    organization_directory=LocalDirectory(),
+                    hosted=None,
+                )
+            user = await UserStore().get_by_email(session, token["userinfo"]["email"])
+            assert user is not None
+
+        assert sink.events("account_created") == [{"method": "oidc"}]
+        assert sink.events("signed_in") == [{"method": "oidc"}]
+        assert {record.properties["source"] for record in sink.sent} == {source}
+        assert {record.identity["user_id"] for record in sink.sent} == {
+            service.person_ids(user.id).user_id  # type: ignore[union-attr]
+        }
 
     async def test_linking_to_an_account_with_no_membership_repairs_it(
         self,

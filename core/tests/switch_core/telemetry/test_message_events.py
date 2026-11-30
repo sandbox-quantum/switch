@@ -26,10 +26,15 @@ from switch_core.db.models import (
     ClientRoom,
     CollaborationBridge,
     Room,
+    TemplateInstall,
+    TemplateInstallResource,
     User,
 )
 from switch_core.telemetry import messages as messages_module
+from switch_core.telemetry.attribution import attributed
+from switch_core.telemetry.buddies import BUDDY_TEMPLATE_ID
 from switch_core.telemetry.messages import MessageTelemetry, _RoomFacts, _TtlCache
+from switch_core.telemetry.pseudonyms import Pseudonyms
 from switch_core.telemetry.service import TelemetryService
 from switch_core.telemetry.sink import TelemetryRecord
 from switch_core.transport.observer import ParticipantMessage
@@ -59,6 +64,7 @@ def _service(sink: _RecordingSink, *, enabled: bool = True) -> TelemetryService:
         telemetry_environment="prod",
         telemetry_internal=False,
         deployment_kind="self_hosted",
+        pseudonyms=Pseudonyms(bytes(32)),
     )
 
 
@@ -194,6 +200,8 @@ async def _a_slack_room(tenant_id: str, room_id: str) -> _RoomFacts:
         user_count=1,
         agent_count=1,
         console_chat="false",
+        buddy_in_room="false",
+        buddy_owner=None,
     )
 
 
@@ -219,6 +227,11 @@ def _one_at_a_time(messages: MessageTelemetry) -> None:
     messages._read_tenant = _not_read  # type: ignore[method-assign]
 
 
+# Whether a buddy is in the room, said it or was asked: `TestBuddies` covers
+# them, and every other test leaves them out of what it compares.
+_BUDDY_FLAGS = ("buddy_in_room", "from_buddy", "to_buddy")
+
+
 async def _reported(
     messages: MessageTelemetry, service: TelemetryService, sink: _RecordingSink
 ) -> list[tuple[str, dict[str, object]]]:
@@ -229,7 +242,17 @@ async def _reported(
         await messages._queue.join()
     await messages.aclose()
     await service.aclose()
-    return [(record.name, declared(record)) for record in sink.sent]
+    return [
+        (
+            record.name,
+            {
+                name: value
+                for name, value in declared(record).items()
+                if name not in _BUDDY_FLAGS
+            },
+        )
+        for record in sink.sent
+    ]
 
 
 class TestMessageSent:
@@ -450,6 +473,7 @@ class TestAgentMessageReceived:
         messages.agent_addressed(
             tenant_id=TENANT_ZERO,
             room_id=world.room.id,
+            agent_client_id="agent-client",
             sender_transport_user_id=world.humans[0].transport_user_id,
             from_platform=False,
             from_app=False,
@@ -494,6 +518,7 @@ class TestAgentMessageReceived:
             messages.agent_addressed(
                 tenant_id=TENANT_ZERO,
                 room_id=world.room.id,
+                agent_client_id="agent-client",
                 sender_transport_user_id=sender,
                 from_platform=from_platform,
                 from_app=False,
@@ -522,6 +547,7 @@ class TestAgentMessageReceived:
         messages.agent_addressed(
             tenant_id=TENANT_ZERO,
             room_id=world.room.id,
+            agent_client_id="agent-client",
             sender_transport_user_id=world.humans[0].transport_user_id,
             from_platform=False,
             from_app=True,
@@ -688,6 +714,7 @@ class TestCaching:
             messages.agent_addressed(
                 tenant_id=TENANT_ZERO,
                 room_id=world.room.id,
+                agent_client_id="agent-client",
                 sender_transport_user_id=world.humans[0].transport_user_id,
                 from_platform=False,
                 from_app=False,
@@ -777,6 +804,7 @@ class TestCaching:
             messages.agent_addressed(
                 tenant_id=TENANT_ZERO,
                 room_id=world.room.id,
+                agent_client_id="agent-client",
                 sender_transport_user_id=late_sender,
                 from_platform=False,
                 from_app=False,
@@ -836,6 +864,7 @@ class TestTheWholeWorkspace:
         messages.agent_addressed(
             tenant_id=TENANT_ZERO,
             room_id=other.id,
+            agent_client_id=world.agent.client_id,
             sender_transport_user_id=world.humans[1].transport_user_id,
             from_platform=False,
             from_app=False,
@@ -919,6 +948,8 @@ class TestHowLongLookupsAreKept:
             user_count=2,
             agent_count=1,
             console_chat="false",
+            buddy_in_room="false",
+            buddy_owner=None,
         )
         telemetry._rooms.put(("t", "room"), room)
         telemetry._sender_kinds.put(("t", "@alice:test"), "user")
@@ -1013,6 +1044,7 @@ class TestFailingSenderAndRuntimeLookups:
             messages.agent_addressed(
                 tenant_id=TENANT_ZERO,
                 room_id="room",
+                agent_client_id="agent-client",
                 sender_transport_user_id=sender,
                 from_platform=False,
                 from_app=False,
@@ -1024,7 +1056,9 @@ class TestFailingSenderAndRuntimeLookups:
             reported = await _reported(messages, service, sink)
 
         assert [p["sender_kind"] for _, p in reported] == ["unknown", "unknown"]
-        assert database.attempts == 1
+        # Once for the sender and once for the agent asked (whether it is a
+        # switch-buddy), and neither again for the second message.
+        assert database.attempts == 2
         assert "could not look up a message sender" in caplog.text
 
     async def test_a_runtime_lookup_that_fails_reports_unknown_and_pauses(
@@ -1162,6 +1196,7 @@ class TestFailingReports:
             messages.agent_addressed(
                 tenant_id=TENANT_ZERO,
                 room_id=world.room.id,
+                agent_client_id="agent-client",
                 sender_transport_user_id="@nobody-we-know:test",
                 from_platform=False,
                 from_app=False,
@@ -1321,6 +1356,7 @@ class TestOff:
         messages.agent_addressed(
             tenant_id=TENANT_ZERO,
             room_id=world.room.id,
+            agent_client_id="agent-client",
             sender_transport_user_id=world.humans[0].transport_user_id,
             from_platform=False,
             from_app=False,
@@ -1331,3 +1367,149 @@ class TestOff:
 
         assert messages._worker is None
         assert await _reported(messages, service, sink) == []
+
+
+async def _make_buddy(session: AsyncSession, agent: Agent) -> str:
+    """Make `agent` someone's switch-buddy, as a run of the template records
+    it, and return its owner."""
+    owner = User(
+        name="buddy owner",
+        email=f"buddy-owner-{uuid.uuid4().hex[:8]}@test",
+        role="user",
+        password_hash="x",
+    )
+    session.add(owner)
+    await session.flush()
+    agent.owner_id = owner.id
+    install = TemplateInstall(
+        owner_id=owner.id,
+        source="official",
+        template_id=BUDDY_TEMPLATE_ID,
+        template_name="switch-buddy",
+        revision=1,
+        inputs={},
+        builtins={},
+    )
+    session.add(install)
+    await session.flush()
+    session.add(
+        TemplateInstallResource(
+            install_id=install.id, key="buddy", agent_id=agent.id, fingerprints={}
+        )
+    )
+    await session.flush()
+    return owner.id
+
+
+async def _buddy_world(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> tuple[_World, str]:
+    world = await _world(session_factory)
+    async with session_factory() as session:
+        agent = await session.get(Agent, world.agent.id)
+        assert agent is not None
+        owner = await _make_buddy(session, agent)
+        await session.commit()
+    return world, owner
+
+
+async def _all_reported(
+    messages: MessageTelemetry, service: TelemetryService, sink: _RecordingSink
+) -> list[TelemetryRecord]:
+    async with asyncio.timeout(10):
+        await messages._queue.join()
+    await messages.aclose()
+    await service.aclose()
+    return sink.sent
+
+
+class TestBuddies:
+    async def test_a_room_without_a_buddy_says_so(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        world = await _world(session_factory)
+        sink = _RecordingSink()
+        service = _service(sink)
+        messages = MessageTelemetry(telemetry=service, session_factory=session_factory)
+
+        messages.observe(_said(world, world.humans[0].id, "human"))
+        messages.observe(_said(world, world.agent.client_id, "agent"))
+
+        sent = await _all_reported(messages, service, sink)
+        assert [
+            (record.properties["buddy_in_room"], record.properties["from_buddy"])
+            for record in sent
+        ] == [("false", "false"), ("false", "false")]
+
+    @pytest.mark.parametrize("read_whole_tenant", [True, False])
+    async def test_talking_to_a_buddy_is_its_owners_funnel(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        read_whole_tenant: bool,
+    ) -> None:
+        """Whether the buddy is known from the read of the whole workspace or
+        looked up on its own, as one made after that read is."""
+        world, owner = await _buddy_world(session_factory)
+        sink = _RecordingSink()
+        service = _service(sink)
+        messages = MessageTelemetry(telemetry=service, session_factory=session_factory)
+        if not read_whole_tenant:
+            _one_at_a_time(messages)
+
+        messages.observe(_said(world, world.humans[0].id, "human"))
+        messages.observe(_said(world, world.agent.client_id, "agent"))
+        messages.agent_addressed(
+            tenant_id=TENANT_ZERO,
+            room_id=world.room.id,
+            agent_client_id=world.agent.client_id,
+            sender_transport_user_id=world.humans[0].transport_user_id,
+            from_platform=False,
+            from_app=False,
+            agent_metadata={"known_agent_type": "codex"},
+            agent_live=True,
+            has_attachment=False,
+        )
+
+        sent = await _all_reported(messages, service, sink)
+        by_name: dict[str, list[TelemetryRecord]] = {}
+        for record in sent:
+            by_name.setdefault(record.name, []).append(record)
+        person_said, buddy_said = by_name["switch_core.message_sent"]
+        assert person_said.properties["buddy_in_room"] == "true"
+        assert person_said.properties["from_buddy"] == "false"
+        assert buddy_said.properties["from_buddy"] == "true"
+        (asked,) = by_name["switch_core.agent_message_received"]
+        assert asked.properties["to_buddy"] == "true"
+
+        owners_id = Pseudonyms(bytes(32)).of(owner).user_id
+        (to_buddy,) = by_name["switch_core.buddy_message_sent"]
+        assert declared(to_buddy) == {
+            "sender_kind": "user",
+            "bridge_platform": "slack",
+            "channel_type": "channel_private",
+            "console_chat": "false",
+            "has_attachment": False,
+        }
+        assert to_buddy.identity["user_id"] == owners_id
+        (replied,) = by_name["switch_core.buddy_replied"]
+        assert replied.identity["user_id"] == owners_id
+        assert isinstance(declared(replied)["seconds_since_person_message"], float)
+
+    async def test_a_signed_in_person_asking_is_reported_as_them(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        world, _ = await _buddy_world(session_factory)
+        sink = _RecordingSink()
+        service = _service(sink)
+        messages = MessageTelemetry(telemetry=service, session_factory=session_factory)
+
+        with attributed("web", person="someone-else"):
+            messages.observe(_said(world, world.humans[0].id, MEMBER_CLIENT_TYPE))
+
+        sent = await _all_reported(messages, service, sink)
+        (to_buddy,) = [r for r in sent if r.name == "switch_core.buddy_message_sent"]
+        assert to_buddy.properties["source"] == "web"
+        assert (
+            to_buddy.identity["user_id"]
+            == Pseudonyms(bytes(32)).of("someone-else").user_id
+        )

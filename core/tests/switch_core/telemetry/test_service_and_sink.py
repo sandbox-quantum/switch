@@ -18,6 +18,7 @@ from switch_core.telemetry.catalogue import (
     DEPLOYMENT_KIND_PROPERTY,
     TelemetryCatalogueError,
 )
+from switch_core.telemetry.pseudonyms import Pseudonyms
 from switch_core.telemetry.service import TelemetryService, emit_safely
 from switch_core.telemetry.sink import NullSink, OtlpRelaySink, TelemetryRecord
 from tests.switch_core.telemetry.test_catalogue import _valid_payload
@@ -61,6 +62,7 @@ def _service(sink: object, *, enabled: bool = True) -> TelemetryService:
         telemetry_environment="prod",
         telemetry_internal=False,
         deployment_kind="self_hosted",
+        pseudonyms=Pseudonyms(bytes(32)),
     )
 
 
@@ -124,6 +126,7 @@ class TestTagging:
             telemetry_environment=environment,
             telemetry_internal=False,
             deployment_kind="self_hosted",
+            pseudonyms=Pseudonyms(bytes(32)),
         )
 
         service.emit("deployment_started", tenant_count=1)
@@ -145,6 +148,7 @@ class TestTagging:
             telemetry_environment="prod",
             telemetry_internal=internal,
             deployment_kind="self_hosted",
+            pseudonyms=Pseudonyms(bytes(32)),
         )
 
         service.emit("deployment_started", tenant_count=1)
@@ -168,6 +172,7 @@ class TestTagging:
             telemetry_environment="prod",
             telemetry_internal=False,
             deployment_kind=kind,  # type: ignore[arg-type]
+            pseudonyms=Pseudonyms(bytes(32)),
         )
 
         service.emit("deployment_started", tenant_count=1)
@@ -214,6 +219,7 @@ class TestTagging:
             telemetry_environment="prod",
             telemetry_internal=False,
             deployment_kind="self_hosted",
+            pseudonyms=Pseudonyms(bytes(32)),
         )
 
         service.emit("deployment_started", tenant_count=1)
@@ -295,6 +301,7 @@ class TestTheWireFormat:
                     "switch_trust.internal": "false",
                 },
                 timestamp_ns=1_700_000_000_000_000_000,
+                identity={},
             )
         )
         await sink.aclose()
@@ -336,6 +343,7 @@ class TestTheWireFormat:
                         "switch_trust.internal": "false",
                     },
                     timestamp_ns=1_700_000_000_000_000_000,
+                    identity={},
                 )
             )
         await sink.aclose()
@@ -390,6 +398,7 @@ class TestTheWireFormat:
                     "switch_trust.internal": "false",
                 },
                 timestamp_ns=1_700_000_000_000_000_000,
+                identity={},
             )
         )
         await sink.aclose()
@@ -444,6 +453,7 @@ class TestTheWireFormat:
                     "switch_trust.internal": "false",
                 },
                 timestamp_ns=1,
+                identity={},
             )
         )
         await sink.aclose()
@@ -585,6 +595,7 @@ def _a_record() -> TelemetryRecord:
             "switch_trust.internal": "false",
         },
         timestamp_ns=1,
+        identity={},
     )
 
 
@@ -602,7 +613,7 @@ class TestBatching:
         http = httpx.AsyncClient(transport=httpx.MockTransport(_handle))
         sink = _relay_sink(http)
         for name in ("switch_core.message_sent", "switch_core.agent_message_received"):
-            sink.send(TelemetryRecord(name, {}, _a_record().resource, 1))
+            sink.send(TelemetryRecord(name, {}, _a_record().resource, 1, {}))
 
         assert bodies == []
         await sink.aclose()
@@ -963,7 +974,7 @@ class TestShutdown:
 class TestNullSink:
     async def test_it_discards_and_closes(self) -> None:
         sink = NullSink()
-        sink.send(TelemetryRecord("switch_core.x", {}, {}, 1))
+        sink.send(TelemetryRecord("switch_core.x", {}, {}, 1, {}))
         await sink.aclose()
 
 

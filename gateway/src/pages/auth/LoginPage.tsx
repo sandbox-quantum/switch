@@ -16,6 +16,8 @@ import {
 } from "../../data/api";
 import { useAuth } from "../../data/AuthContext";
 import { readPendingInvite } from "../../data/sessionState";
+import { failureReason } from "../../telemetry/failure";
+import { reportDone, reportFailed, useOnboardingPage } from "../../telemetry/onboarding";
 import { LicensePanel, useLicenseText } from "../onboarding/License";
 import AuthLayout, {
   CARD_INPUT,
@@ -43,6 +45,17 @@ function ProviderMark({ label }: { label: string }) {
 }
 
 type Step = "start" | "password" | "workspace";
+
+/** Why signing in or up failed, as far as the server's answer says: a 403 on
+ * sign-up is sign-up being off here, or the country it came from. */
+function signInFailure(doing: "sign_in" | "sign_up", err: unknown) {
+  if (doing === "sign_in") return failureReason(err, { unauthorized: "invalid_credentials", forbidden: "disabled" });
+  const text = err instanceof Error ? err.message : "";
+  return failureReason(err, {
+    forbidden: /country/i.test(text) ? "country" : "disabled",
+    conflict: "email_taken",
+  });
+}
 
 export default function LoginPage() {
   const { login, signUp, refresh } = useAuth();
@@ -86,10 +99,23 @@ export default function LoginPage() {
   };
 
   const switchMode = (toCreating: boolean) => {
+    reportDone("mode_switched");
     setCreating(toCreating);
     setPassword("");
     goTo("start");
   };
+
+  useOnboardingPage(
+    readingLicense
+      ? "license_read"
+      : step === "workspace"
+        ? "name_workspace"
+        : step === "password"
+          ? "password"
+          : creating
+            ? "sign_up"
+            : "sign_in",
+  );
 
   const handleSubmit = useCallback(
     async (e: React.FormEvent) => {
@@ -104,23 +130,35 @@ export default function LoginPage() {
       }
       setSubmitting(true);
       setError(null);
+      // What is being done when it fails, so the failure is reported as that.
+      let doing: "sign_in" | "sign_up" | "workspace_created" = creating ? "sign_up" : "sign_in";
       try {
         if (step === "workspace") {
           if (!accountMade) {
             await createAccount({ email, password, display_name: name || null });
+            reportDone("sign_up");
             setAccountMade(true);
           }
+          doing = "workspace_created";
           try {
             await createTenant(workspaceName.trim());
           } catch (err) {
+            reportFailed("workspace_created", failureReason(err));
             throw new Error(
               `Your account was created, but not your workspace: ${err instanceof Error ? err.message : "it could not be created"}`,
             );
           }
+          reportDone("workspace_created");
           await refresh();
-        } else if (creating) await signUp({ email, password, name: name || null });
-        else await login(email, password);
+        } else if (creating) {
+          await signUp({ email, password, name: name || null });
+          reportDone("sign_up");
+        } else {
+          await login(email, password);
+          reportDone("sign_in");
+        }
       } catch (err) {
+        if (doing !== "workspace_created") reportFailed(doing, signInFailure(doing, err));
         setError(
           err instanceof Error
             ? err.message
@@ -297,6 +335,7 @@ export default function LoginPage() {
                 variant="outline"
                 className={OUTLINE_BUTTON}
                 onClick={() => {
+                  reportDone("oidc_started");
                   window.location.href = oidcLoginUrl(option.id);
                 }}
               >

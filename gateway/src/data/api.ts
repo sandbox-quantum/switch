@@ -1,6 +1,7 @@
 import { type FeatureFlagState, type FeatureFlags, featureFlagsFrom } from "./featureFlags";
 import { LONG_REQUEST_TIMEOUT_MS, gatewayFetch } from "./gatewayFetch";
 import { BULK_ROOMS_MAX, ROOM_USERS_MAX, inChunks } from "./inBatches";
+import { learnTelemetryEnabled } from "../telemetry/report";
 
 const BASE = "/gateway";
 
@@ -1873,6 +1874,11 @@ export interface AuthConfig {
    * `oidc_provider_label`. Absent from older servers. */
   oidc_login_options?: { id: string; label: string }[];
   signup_mode: SignupMode;
+  /** Whether this server reports usage, so the dashboard sends it none when
+   * it does not; absent from older servers, which take none. */
+  telemetry_enabled?: boolean;
+  /** Which kind of server this is; absent from older servers. */
+  deployment_kind?: "switch_cloud" | "managed_by_console" | "self_hosted";
 }
 
 // ── Session and workspaces ──────────────────────────────────────────────────
@@ -2773,7 +2779,10 @@ export async function previewInvitation(token: string): Promise<InvitationPrevie
 
 // Unauthenticated: tells the login page which methods to offer.
 export async function fetchAuthConfig(): Promise<AuthConfig | null> {
-  return fetchJson<AuthConfig>("/auth/config");
+  const config = await fetchJson<AuthConfig>("/auth/config");
+  // Usage reporting needs the same answer, and need not ask for it again.
+  learnTelemetryEnabled(config?.telemetry_enabled ?? false);
+  return config;
 }
 
 // Full-page navigation (not fetch): the IdP redirect round-trip must happen

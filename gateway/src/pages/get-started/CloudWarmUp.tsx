@@ -5,6 +5,8 @@ import { AGENT_MANAGEMENT, GATEWAY_ONBOARDING, SWITCH_BUDDY } from "../../data/f
 import { type CloudMachine, fetchManagedAgents } from "../../data/management";
 import { ensureCloudMachine, fetchHostedMachines, wakeCloudMachine } from "./onboarding";
 import { GET_STARTED, sentKey } from "./paths";
+import { failureReason } from "../../telemetry/failure";
+import { reportDone, reportFailed } from "../../telemetry/onboarding";
 
 /** Warmed in this tab already, so a page change does not ask again. */
 const warmed = new Set<string>();
@@ -27,9 +29,14 @@ export function firstVisitWithoutAgents(userId: string, tenantId: string): Promi
     const [hosted, agents] = await Promise.all([fetchHostedMachines(), fetchManagedAgents()]);
     if (!hosted.available && hosted.machines.length === 0) return false;
     localStorage.setItem(key, new Date().toISOString());
-    return agents.length === 0;
+    const send = agents.length === 0;
+    if (send) reportDone("sent_to_get_started");
+    return send;
   })();
-  decision.catch(() => decisions.delete(key));
+  decision.catch((caught: unknown) => {
+    reportFailed("sent_to_get_started", failureReason(caught));
+    decisions.delete(key);
+  });
   decisions.set(key, decision);
   return decision;
 }

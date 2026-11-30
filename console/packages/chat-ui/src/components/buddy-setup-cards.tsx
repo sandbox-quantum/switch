@@ -1,6 +1,6 @@
 import { useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ArrowRight, CheckCircle2 } from 'lucide-react';
-import { type ReactNode, useState } from 'react';
+import { type ReactNode, useEffect, useRef, useState } from 'react';
 import type { ChatSummary } from '../contracts/chats';
 import {
   type BuddyPlatform,
@@ -92,7 +92,30 @@ export type BuddySetupServices<B extends RemoteBridge = RemoteBridge> = {
   };
   /** What the buddy set up since the hand-off, where the app can list it; null for nothing. */
   createdSince: (since: string) => ReactNode;
+  /**
+   * Hears what the person does with the cards, and each card shown (`step`),
+   * for an app that reports usage; `platform` is the app picked, if any.
+   * Never anything they typed.
+   */
+  report?: (
+    action: BuddySetupAction,
+    step: BuddySetupStep['kind'],
+    platform: BuddyPlatform | null
+  ) => void;
 };
+
+/** What `BuddySetupServices.report` hears. */
+export type BuddySetupAction =
+  | 'shown'
+  | 'platform_chosen'
+  | 'stayed_in_switch'
+  | 'connect_opened'
+  | 'link_opened'
+  | 'chat_created'
+  | 'retry'
+  | 'refused'
+  | 'opened_app'
+  | 'connect_another';
 
 /**
  * The setup cards under the greeting in the buddy's Welcome chat: pick a chat
@@ -171,7 +194,16 @@ export function BuddySetupCards<B extends RemoteBridge>({
   const connectedBridges = (bridgesQuery.data ?? []).filter(
     (bridge) => bridge.type === platform && bridge.status === 'active'
   );
+  const told = (action: BuddySetupAction) => services.report?.(action, step.kind, platform);
+  const shown = useRef<string | null>(null);
+  useEffect(() => {
+    const card = `${step.kind}:${platform ?? ''}`;
+    if (services.stayed || shown.current === card) return;
+    shown.current = card;
+    services.report?.('shown', step.kind, platform);
+  }, [step.kind, platform, services]);
   const retry = () => {
+    told('retry');
     setCreateRefusal(null);
     void bridgesQuery.refetch();
     ids.refresh();
@@ -204,14 +236,17 @@ export function BuddySetupCards<B extends RemoteBridge>({
     setCreateError(null);
     try {
       await services.handOff(bridge, requestId);
+      told('chat_created');
       setCreateRefusal(null);
       await queryClient.invalidateQueries({
         queryKey: ['buddy-handoff', buddyHandoffRequestId(agentId, bridge.id)],
       });
     } catch (cause) {
       const refusal = services.refusalOf(cause);
-      if (refusal) setCreateRefusal({ bridgeId: bridge.id, refusal });
-      else setCreateError(services.failureText(cause, 'Switch did not answer.'));
+      if (refusal) {
+        told('refused');
+        setCreateRefusal({ bridgeId: bridge.id, refusal });
+      } else setCreateError(services.failureText(cause, 'Switch did not answer.'));
     } finally {
       setCreating(false);
     }
@@ -232,7 +267,13 @@ export function BuddySetupCards<B extends RemoteBridge>({
             there.
           </span>
           {doneRoomId && channelUrl && (
-            <Button size="sm" onClick={() => services.openChannel(channelUrl, label)}>
+            <Button
+              size="sm"
+              onClick={() => {
+                told('opened_app');
+                services.openChannel(channelUrl, label);
+              }}
+            >
               Open {label}
               <ArrowRight />
             </Button>
@@ -241,6 +282,7 @@ export function BuddySetupCards<B extends RemoteBridge>({
             size="sm"
             variant="outline"
             onClick={() => {
+              told('connect_another');
               setConnectAnother(true);
               setPicked(null);
             }}
@@ -264,7 +306,10 @@ export function BuddySetupCards<B extends RemoteBridge>({
             key={app.bridgeType}
             type="button"
             aria-pressed={pressed(app.bridgeType)}
-            onClick={() => setPicked(app.bridgeType)}
+            onClick={() => {
+              services.report?.('platform_chosen', step.kind, app.bridgeType);
+              setPicked(app.bridgeType);
+            }}
             className={cn(
               TILE_CLASS,
               pressed(app.bridgeType) && 'border-foreground/40 shadow-sm ring-1 ring-foreground/20'
@@ -274,7 +319,14 @@ export function BuddySetupCards<B extends RemoteBridge>({
             <TileText name={app.name} subtitle={app.subtitle} />
           </button>
         ))}
-        <button type="button" onClick={services.onStay} className={TILE_CLASS}>
+        <button
+          type="button"
+          onClick={() => {
+            told('stayed_in_switch');
+            services.onStay();
+          }}
+          className={TILE_CLASS}
+        >
           {services.stay.icon}
           <TileText name={services.stay.name} subtitle="Connect an app later" />
         </button>
@@ -351,6 +403,7 @@ export function BuddySetupCards<B extends RemoteBridge>({
             <div className="flex flex-wrap items-center gap-3">
               <Button
                 onClick={() => {
+                  told('connect_opened');
                   setNotConnected(null);
                   services.connect(step.platform, () => {
                     ids.refresh();
@@ -391,7 +444,14 @@ export function BuddySetupCards<B extends RemoteBridge>({
                   onChoose={setChosenBridgeId}
                 />
                 <div className="flex flex-wrap items-center gap-3">
-                  <Button onClick={() => services.linkAccount(step.bridge)}>Link account</Button>
+                  <Button
+                    onClick={() => {
+                      told('link_opened');
+                      services.linkAccount(step.bridge);
+                    }}
+                  >
+                    Link account
+                  </Button>
                 </div>
               </div>
             }
@@ -416,7 +476,14 @@ export function BuddySetupCards<B extends RemoteBridge>({
               title={`Link your ${label} account`}
               description={`So I recognise you in ${step.bridge.displayName}.`}
               footer={
-                <Button onClick={() => services.linkAccount(step.bridge)}>Link account</Button>
+                <Button
+                  onClick={() => {
+                    told('link_opened');
+                    services.linkAccount(step.bridge);
+                  }}
+                >
+                  Link account
+                </Button>
               }
             />
           )}
@@ -517,7 +584,13 @@ export function BuddySetupCards<B extends RemoteBridge>({
               {roomQuery.data?.channelName ?? `Private ${label} channel`} ready
             </span>
             {channelUrl ? (
-              <Button size="sm" onClick={() => services.openChannel(channelUrl, label)}>
+              <Button
+              size="sm"
+              onClick={() => {
+                told('opened_app');
+                services.openChannel(channelUrl, label);
+              }}
+            >
                 Open {label}
                 <ArrowRight />
               </Button>

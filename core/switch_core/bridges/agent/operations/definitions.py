@@ -2414,6 +2414,8 @@ async def _run_document(
             builtins=builtins,
             plans=plan.new_agents,
             created=result.get("created_agents") or [],
+            telemetry=protocol.telemetry,
+            created_by_kind="agent",
         )
     return result
 

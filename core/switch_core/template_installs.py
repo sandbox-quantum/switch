@@ -37,6 +37,12 @@ from switch_core.official_templates import (
     official_templates,
 )
 from switch_core.providers.registry import provider_ids
+from switch_core.telemetry.buddies import (
+    BUDDY_TEMPLATE_ID,
+    as_owners,
+    known_agent_type_of_provider,
+)
+from switch_core.telemetry.service import TelemetryService, emit_safely_as
 from switch_core.template_runs import TEMPLATE_ADDRESSING, NewAgentPlan
 from switch_core.template_v2 import compile_v2, is_v2_text
 
@@ -182,18 +188,32 @@ async def record_install(
     builtins: dict[str, str],
     plans: Sequence[NewAgentPlan],
     created: Sequence[dict[str, Any]],
+    telemetry: TelemetryService | None,
+    created_by_kind: Literal["user", "agent"],
 ) -> None:
     """Record that a run of `source` created these agents, with what it set
     on each. A run that created no agent records nothing.
 
     The agents exist whatever happens here, so a failure to record is not
     the run's failure: it is logged as an error, and those agents simply get
-    no updates.
+    no updates. A switch-buddy it made is reported (`buddy_created`) whether
+    or not the record is kept, as its owner's.
     """
     agent_ids = {str(agent["name"]): str(agent["agent_id"]) for agent in created}
     made = [plan for plan in plans if plan.name in agent_ids]
     if not made:
         return
+    if source.template_id == BUDDY_TEMPLATE_ID:
+        for plan in made:
+            emit_safely_as(
+                telemetry,
+                "buddy_created",
+                as_owners(owner_id),
+                {
+                    "known_agent_type": known_agent_type_of_provider(plan.provider),
+                    "created_by_kind": created_by_kind,
+                },
+            )
     try:
         keys = resource_keys(document, inputs, builtins)
         async with tenant_session(session_factory, tenant_id) as session:

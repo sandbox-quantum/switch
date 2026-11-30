@@ -24,6 +24,7 @@ from switch_core.bridges.agent.agent_change_requests import (
     hold_new_agent,
     new_agent_fields_to_confirm,
     record_new_agent_by_agent,
+    report_buddy_agent_created,
 )
 from switch_core.bridges.agent.operations.context import (
     get_agent_id,
@@ -380,6 +381,7 @@ async def create_agent(
         permitted.tenant_id, permitted.owner.id, spec, protocol
     )
     await record_new_agent_by_agent(protocol, caller_id=get_agent_id(), created=created)
+    await report_buddy_agent_created(protocol, get_agent_id(), provider)
     return created
 
 

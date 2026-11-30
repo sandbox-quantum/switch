@@ -116,6 +116,7 @@ from switch_core.session_activity.service import (
 )
 from switch_core.sessions.attachments import normalise_mime_type
 from switch_core.sessions.errors import SessionError
+from switch_core.telemetry.attribution import attributed
 from switch_core.tenant_context import no_tenant, tenant_scope
 from switch_core.transport import (
     InboundMedia as TransportMedia,
@@ -718,10 +719,13 @@ class CollaborationCore:
 
         async def traced(event: _InboundEventT) -> None:
             event_id = uuid.uuid4().hex[:16]
-            with log_context(
-                request_id=f"{self._bridge_type}-{event_id}",
-                bridge="collaboration",
-                platform=self._bridge_type,
+            with (
+                log_context(
+                    request_id=f"{self._bridge_type}-{event_id}",
+                    bridge="collaboration",
+                    platform=self._bridge_type,
+                ),
+                attributed("messaging_app", person=None),
             ):
                 metrics().increment(
                     BRIDGE_EVENTS_IN,

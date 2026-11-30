@@ -998,6 +998,8 @@ async def run_template_document(
             builtins=builtins,
             plans=plan.new_agents,
             created=result["created_agents"],
+            telemetry=protocol.telemetry,
+            created_by_kind="user",
         )
     if source is not None and loaded is not None and isinstance(result, dict):
         await _count_run(session, template_store, loaded.id, user.id)

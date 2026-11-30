@@ -24,11 +24,12 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from switch_core.db.models import User
 from switch_core.db.stores.user_store import UserStore
 from switch_core.gateway import dependencies as gw_deps
-from switch_core.gateway import license_acceptance
+from switch_core.gateway import license_acceptance, team_survey
 from switch_core.gateway.auth import create_jwt
 from switch_core.gateway.license_acceptance import router as license_router
 from switch_core.gateway.team_survey import router as team_survey_router
 from switch_core.keys import Keyring
+from tests.telemetry_records import recording_telemetry
 
 _SECRET = "unit-test-jwt-key-unit-test-jwt-key-unit-test"  # gitleaks:allow
 _KEYRING = Keyring.parse("test:" + _SECRET, legacy_secret=None)
@@ -135,6 +136,56 @@ class TestTeamSurvey:
             read = (await client.get("/auth/me/team-survey")).json()
         assert read["answers"] == _ANSWERS
         assert read["answered_at"] is not None
+
+    async def test_reports_the_answers_as_slugs_of_the_choices(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        service, sink = recording_telemetry()
+        monkeypatch.setattr(team_survey, "current_telemetry", lambda: service)
+        user_id = await _seed_user(session_factory)
+        async with _client(_app(session_factory), user_id) as client:
+            saved = await client.put("/auth/me/team-survey", json=_ANSWERS)
+        assert saved.status_code == 200, saved.text
+
+        assert sink.events("team_survey_answered") == [
+            {
+                "company_size": "11_50",
+                "role": "platform_devops",
+                "use_coding_agents": True,
+                "use_agents_in_chat": False,
+                "use_automating_workflows": False,
+                "use_support_triage": False,
+                "use_internal_tools": True,
+                "use_other": False,
+            }
+        ]
+        assert sink.sent[0].identity["user_id"]
+
+    def test_every_choice_has_its_own_slug(self) -> None:
+        assert team_survey.COMPANY_SIZE_SLUGS == {
+            "1-10": "1_10",
+            "11-50": "11_50",
+            "51-200": "51_200",
+            "201-1,000": "201_1000",
+            "1,000+": "1000_plus",
+        }
+        assert team_survey.ROLE_SLUGS == {
+            "AI / ML Engineer": "ai_ml_engineer",
+            "Platform / DevOps": "platform_devops",
+            "Engineering Leader": "engineering_leader",
+            "Security / Compliance": "security_compliance",
+            "Other": "other",
+        }
+        assert team_survey.USE_CASE_SLUGS == {
+            "Coding agents for my team": "coding_agents",
+            "Agents in Slack or Teams": "agents_in_chat",
+            "Automating workflows": "automating_workflows",
+            "Support and triage": "support_triage",
+            "Internal tools": "internal_tools",
+            "Other": "other",
+        }
 
     async def test_reads_back_answers_given_to_a_question_since_retired(
         self, session_factory: async_sessionmaker[AsyncSession]
