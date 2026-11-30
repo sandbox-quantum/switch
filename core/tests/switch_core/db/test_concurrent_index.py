@@ -3,6 +3,11 @@
 Against real Postgres, run the way `migrations/env.py` runs an upgrade: one
 Alembic migration context, its whole upgrade in one transaction. A scratch
 table stands in for `messages`.
+
+Each test has a database of its own: a concurrent build waits for every older
+transaction in its database, not only those on its table, so one another test
+left open in a shared database would hold it up. A lock wait past
+`lock_timeout` fails the test rather than hanging it.
 """
 
 from __future__ import annotations
@@ -28,12 +33,24 @@ from switch_core.db.concurrent_index import (
 
 
 @pytest_asyncio.fixture
-async def engine(postgres_schema: str) -> AsyncIterator[AsyncEngine]:
-    engine = create_async_engine(postgres_schema)
+async def engine(postgres_url: str) -> AsyncIterator[AsyncEngine]:
+    """An engine on an empty database made for the test, and dropped after."""
+    name = f"concurrent_index_{uuid.uuid4().hex[:12]}"
+    admin = create_async_engine(postgres_url, isolation_level="AUTOCOMMIT")
+    async with admin.connect() as connection:
+        await connection.execute(text(f'CREATE DATABASE "{name}"'))
+    base, _, _ = postgres_url.rpartition("/")
+    engine = create_async_engine(
+        f"{base}/{name}",
+        connect_args={"server_settings": {"lock_timeout": "30s"}},
+    )
     try:
         yield engine
     finally:
         await engine.dispose()
+        async with admin.connect() as connection:
+            await connection.execute(text(f'DROP DATABASE IF EXISTS "{name}"'))
+        await admin.dispose()
 
 
 @pytest_asyncio.fixture
