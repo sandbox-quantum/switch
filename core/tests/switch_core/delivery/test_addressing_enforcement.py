@@ -88,8 +88,12 @@ class TestResolveSenderPrincipal:
             agent=SimpleNamespace(id="agent-7", owner_id="user-1"),
             external_user=None,
         )
+
+        async def _owner(_model, _id):  # type: ignore[no-untyped-def]
+            return SimpleNamespace(metadata_={})
+
         result = await AddressingResolver.resolve_sender(
-            client, object(), "@a:switch.local"
+            client, SimpleNamespace(get=_owner), "@a:switch.local"
         )
         assert result == ("agent", "agent-7", [], "user-1", None)
 

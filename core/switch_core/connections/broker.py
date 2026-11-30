@@ -41,6 +41,7 @@ from sqlalchemy import exists, func, select, text, true
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from starlette.requests import Request
 
+from switch_core.bridges.agent.registration_bootstrap import acting_owner_id
 from switch_core.connections.adapters import (
     AccessToken,
     ConnectionNotRevocable,
@@ -955,11 +956,11 @@ class ServiceBroker:
             raise ServiceError(
                 403, FORBIDDEN, "This agent is suspended.", retryable=False
             )
-        if agent.owner_id is None:
+        owner_id = await acting_owner_id(session, agent)
+        if owner_id is None:
             raise ServiceError(
                 403, FORBIDDEN, "This agent has no owner to act for.", retryable=False
             )
-        owner_id = agent.owner_id
         if not await stands_in(session, tenant_id, owner_id):
             raise ServiceError(
                 403,
