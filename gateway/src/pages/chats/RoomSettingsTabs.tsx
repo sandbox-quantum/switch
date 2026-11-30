@@ -1,5 +1,7 @@
 import { createRoomSettingsClient } from "@switch-console/chat-ui/client/room-settings-client";
+import { confirmLeaveChat } from "@switch-console/chat-ui/components/chat-actions";
 import {
+  ChatConfiguration,
   PanelNotice,
   RoomConfiguration,
 } from "@switch-console/chat-ui/components/room-configuration-panel";
@@ -9,7 +11,9 @@ import type {
   RoomSettingsHost,
   RoomSettingsRoom,
 } from "@switch-console/chat-ui/contracts/room-settings";
+import type { ChatSummary } from "@switch-console/chat-ui/contracts/chats";
 import { useChatHost } from "@switch-console/chat-ui/host";
+import { isConsoleGroupChatSummary } from "@switch-console/chat-ui/model/agent-conversations";
 import {
   channelCleanupText,
   channelKeptText,
@@ -120,10 +124,11 @@ function useWebRoomSettingsHost(
   };
 }
 
-function useRoomSettings(roomId: string) {
+function useRoomSettings(roomId: string, enabled: boolean) {
   return useQuery({
     queryKey: roomSettingsKey(roomId),
     queryFn: () => webRoomSettingsClient.getRoom(roomId),
+    enabled,
   });
 }
 
@@ -152,11 +157,57 @@ function RoomReadState({ query }: { query: ReturnType<typeof useRoomSettings> })
 }
 
 /**
- * The room's Configuration tab, as Switch Console shows a room's settings.
- * Every room gets them, a chat made with no messaging app included: what the
- * viewer may change is the server's answer for the room.
+ * A group chat's Configuration tab, as Switch Console shows one: its name,
+ * description and instructions, roles and room info to someone who may manage
+ * it, and leaving it to anyone.
+ */
+function ChatConfigurationTab({ serverId, chat }: { serverId: string; chat: ChatSummary }) {
+  const chatHost = useChatHost();
+  const host = useWebRoomSettingsHost(chat.roomId, () => {});
+  const query = useRoomSettings(chat.roomId, chat.canManage);
+  const room = query.data ?? null;
+  return (
+    <ChatConfiguration
+      room={room}
+      readError={
+        query.isError
+          ? describe(query.error, "Could not read this chat’s description and instructions.")
+          : null
+      }
+      canManage={chat.canManage}
+      canSync={room?.permissions.canManage ?? false}
+      host={host}
+      onLeave={() =>
+        confirmLeaveChat(
+          serverId,
+          chat,
+          { currentViewId: "room", roomRoomId: chat.roomId },
+          chatHost,
+        )
+      }
+    />
+  );
+}
+
+/**
+ * The room's Configuration tab, as Switch Console shows it: a group chat's
+ * shorter page, or a room's full settings, offering what the server says the
+ * viewer may change.
  */
 export const RoomConfigurationTab = observer(function RoomConfigurationTab({
+  serverId,
+  roomId,
+}: {
+  serverId: string;
+  roomId: string;
+}) {
+  const chat = useChatHost().chats.chat(roomId);
+  if (chat && isConsoleGroupChatSummary(chat))
+    return <ChatConfigurationTab serverId={serverId} chat={chat} />;
+  return <FullRoomConfiguration roomId={roomId} />;
+});
+
+const FullRoomConfiguration = observer(function FullRoomConfiguration({
   roomId,
 }: {
   roomId: string;
@@ -167,7 +218,7 @@ export const RoomConfigurationTab = observer(function RoomConfigurationTab({
   const queryClient = useQueryClient();
   const [deleting, setDeleting] = useState<RoomSettingsRoom | null>(null);
   const host = useWebRoomSettingsHost(roomId, setDeleting);
-  const query = useRoomSettings(roomId);
+  const query = useRoomSettings(roomId, true);
   const agents = useQuery({ queryKey: ["chat-agents"], queryFn: loadAgents });
 
   if (!query.data) return <RoomReadState query={query} />;
@@ -204,21 +255,29 @@ export const RoomConfigurationTab = observer(function RoomConfigurationTab({
   );
 });
 
-/** The room's Resources tab, as Switch Console shows it. */
-export function RoomResourcesTab({ roomId }: { roomId: string }) {
+/**
+ * The room's Resources tab, as Switch Console shows it. A group chat's members
+ * may read it but only its managers change it.
+ */
+export const RoomResourcesTab = observer(function RoomResourcesTab({ roomId }: { roomId: string }) {
   const { user, canAdminTenant } = useAuth();
+  const chat = useChatHost().chats.chat(roomId);
+  const groupChat = chat && isConsoleGroupChatSummary(chat) ? chat : null;
   const host = useWebRoomSettingsHost(roomId, () => {});
-  const query = useRoomSettings(roomId);
-  if (!query.data) return <RoomReadState query={query} />;
+  const query = useRoomSettings(roomId, groupChat === null);
+  const permissions = groupChat
+    ? { canWrite: groupChat.canManage, canAttach: groupChat.canManage, canUnlink: groupChat.canManage }
+    : query.data?.permissions;
+  if (!permissions) return <RoomReadState query={query} />;
   return (
     <RoomResources
       roomId={roomId}
-      permissions={query.data.permissions}
+      permissions={permissions}
       viewer={{ id: user?.id ?? null, isAdmin: canAdminTenant }}
       host={host}
     />
   );
-}
+});
 
 /**
  * Confirm deleting a room, as Switch Console asks it: the channel is kept

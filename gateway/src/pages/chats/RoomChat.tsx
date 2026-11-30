@@ -78,7 +78,7 @@ export const RoomChat = observer(function RoomChat({
         )}
         {tab === "configuration" && (
           <div className="min-h-0 min-w-0 flex-1">
-            <RoomConfigurationTab roomId={roomId} />
+            <RoomConfigurationTab serverId={serverId} roomId={roomId} />
           </div>
         )}
       </div>

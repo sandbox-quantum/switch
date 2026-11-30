@@ -95,12 +95,15 @@ function Location() {
   return <div data-testid="location">{location.pathname + location.search}</div>;
 }
 
+const GROUP_CHAT: Partial<ChatSummary> = { bridgeType: null, channelType: "group", agents: [] };
+
 function renderTab(tab: "configuration" | "resources", chat: ChatSummary = chatOf()) {
   const chats = {
     userId: "me",
     chat: (id: string) => (id === chat.roomId ? chat : undefined),
     refreshSummaries: vi.fn(async () => {}),
     dropAgent: vi.fn(),
+    leave: vi.fn(async () => {}),
     archived: new Map(),
   } as unknown as ChatsStore;
   render(
@@ -114,6 +117,7 @@ function renderTab(tab: "configuration" | "resources", chat: ChatSummary = chatO
       { chats },
     ),
   );
+  return chats;
 }
 
 const QUIET: Record<string, Answer> = {
@@ -241,21 +245,50 @@ describe("the room's Configuration tab", () => {
     expect(calls.some((call) => call.method === "DELETE")).toBe(true);
   });
 
-  it("gives a chat made with no messaging app the same settings, editable as the room's flags allow", async () => {
+  it("gives a chat made with no messaging app Console's shorter page: general, roles, room info and leaving", async () => {
     answerFetch({
       ...QUIET,
-      "GET /rooms/r1": [
-        200,
-        roomJson({ bridge_id: null, bridge_type: null, is_console_chat: true, ...READER, can_write: true }),
-      ],
+      "GET /rooms/r1": [200, roomJson({ bridge_id: null, bridge_type: null, is_console_chat: true })],
     });
-    renderTab("configuration", chatOf({ bridgeType: null, channelType: "group", canManage: false }));
+    renderTab("configuration", chatOf({ ...GROUP_CHAT, canManage: true }));
 
+    expect(await screen.findByRole("heading", { name: "General" })).toBeTruthy();
     expect(((await screen.findByLabelText("Name")) as HTMLInputElement).disabled).toBe(false);
-    expect(screen.getByRole("heading", { name: "Schedules" })).toBeTruthy();
+    expect(screen.getByDisplayValue("Be brief.")).toBeTruthy();
     expect(screen.getByRole("button", { name: /Add role/ })).toBeTruthy();
-    // Deleting is the owner's or a workspace admin's alone.
+    expect(screen.getByRole("heading", { name: "Room info" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Leave room…" })).toBeTruthy();
+    expect(screen.queryByLabelText("Access")).toBeNull();
+    expect(screen.queryByText("Group")).toBeNull();
+    expect(screen.queryByRole("region", { name: "Auto-route" })).toBeNull();
+    expect(screen.queryByRole("heading", { name: "Schedules" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Archive$/ })).toBeNull();
     expect(screen.queryByRole("button", { name: "Delete room…" })).toBeNull();
+  });
+
+  it("renames a chat through the room route", async () => {
+    const calls = answerFetch({
+      ...QUIET,
+      "GET /rooms/r1": [200, roomJson({ bridge_id: null, bridge_type: null, is_console_chat: true })],
+      "PATCH /rooms/r1": [200, roomJson({ bridge_id: null, bridge_type: null, name: "Triage" })],
+    });
+    renderTab("configuration", chatOf({ ...GROUP_CHAT, canManage: true }));
+    fireEvent.change(await screen.findByLabelText("Name"), { target: { value: "Triage" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+
+    expect(await screen.findByText("Saved.")).toBeTruthy();
+    expect(calls.find((call) => call.method === "PATCH")?.body).toMatchObject({ name: "Triage" });
+  });
+
+  it("offers a chat member who does not manage it only leaving, without reading the room", async () => {
+    const calls = answerFetch({ ...QUIET, "GET /rooms/r1": [200, roomJson(READER)] });
+    const chats = renderTab("configuration", chatOf({ ...GROUP_CHAT, canManage: false }));
+
+    fireEvent.click(await screen.findByRole("button", { name: "Leave room…" }));
+    await waitFor(() => expect(chats.leave).toHaveBeenCalledWith("web", "r1"));
+    expect(screen.queryByRole("heading", { name: "General" })).toBeNull();
+    expect(screen.queryByRole("heading", { name: "Roles" })).toBeNull();
+    expect(calls.some((call) => call.path === "/rooms/r1")).toBe(false);
   });
 });
 
@@ -288,6 +321,29 @@ describe("the room's Resources tab", () => {
     expect(screen.getByRole("button", { name: /Attach document/ })).toBeTruthy();
     expect(screen.getByRole("button", { name: /Attach package/ })).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Detach Repo" })).toBeNull();
+    expect(screen.getByRole("button", { name: /Link a room/ })).toBeTruthy();
+  });
+
+  it("lets only a chat's managers change its resources, as Console does", async () => {
+    const answers: Record<string, Answer> = {
+      ...QUIET,
+      // The room's own flags would allow it; a chat member who does not manage it still may not.
+      "GET /rooms/r1": [200, roomJson({ bridge_id: null, bridge_type: null })],
+      "GET /rooms/r1/references": [200, []],
+      "GET /rooms/r1/documents": [200, []],
+      "GET /rooms/r1/packages": [200, []],
+      "GET /rooms/r1/linked-rooms": [200, []],
+    };
+    answerFetch(answers);
+    renderTab("resources", chatOf({ ...GROUP_CHAT, canManage: false }));
+    expect(await screen.findByRole("heading", { name: "References" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /Attach reference/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /Link a room/ })).toBeNull();
+    cleanup();
+
+    answerFetch({ ...answers, "GET /rooms/r1": [200, roomJson({ bridge_id: null, bridge_type: null, ...READER })] });
+    renderTab("resources", chatOf({ ...GROUP_CHAT, canManage: true }));
+    expect(await screen.findByRole("button", { name: /Attach reference/ })).toBeTruthy();
     expect(screen.getByRole("button", { name: /Link a room/ })).toBeTruthy();
   });
 });
