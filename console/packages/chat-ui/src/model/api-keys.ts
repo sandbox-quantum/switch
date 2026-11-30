@@ -1,17 +1,17 @@
-import { type ApiKeyLifetime, type SwitchApiKey } from '@shared/core/switch-servers/switch-servers';
+import type { ApiKeyLifetime } from '../contracts/api-keys';
 
-/** Registration keys first, then agent keys; anything else is not the person's to manage here. */
-export function splitApiKeys(keys: readonly SwitchApiKey[]): {
-  registration: SwitchApiKey[];
-  agent: SwitchApiKey[];
-} {
+/** Keys that add agents first, then agent keys, then retired ones; anything else is not the person's to manage here. */
+export function splitApiKeys<K extends { type: string }>(
+  keys: readonly K[]
+): { registration: K[]; agent: K[]; retired: K[] } {
   return {
     registration: keys.filter((key) => key.type === 'registration' || key.type === 'bootstrap'),
     agent: keys.filter((key) => key.type === 'agent'),
+    retired: keys.filter((key) => key.type === 'retired'),
   };
 }
 
-/** The lifetimes a new registration key can have, as the gateway dashboard offers them. */
+/** The lifetimes a new key for adding agents can have. */
 export const KEY_LIFETIMES = [
   { value: '90', label: '90 days' },
   { value: '365', label: '1 year' },
