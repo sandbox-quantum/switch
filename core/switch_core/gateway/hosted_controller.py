@@ -85,6 +85,7 @@ from switch_core.visibility.alerts import (
     open_alerts,
 )
 from switch_core.visibility.box_facts import with_box_facts
+from switch_core.visibility.box_identity import box_keyed_id
 from switch_core.visibility.box_provision import (
     BOX_MISSING,
     BOX_NOT_MADE,
@@ -110,7 +111,6 @@ from switch_core.visibility.cluster_report import (
 )
 from switch_core.visibility.dependencies import process_keyed_id_key
 from switch_core.visibility.hosted_access import block_reason_in
-from switch_core.visibility.keyed_id import KeyedIdKind
 from switch_core.visibility.reason_codes import StopReason
 from switch_core.visibility.recent_moves import recent_moves
 
@@ -715,10 +715,17 @@ async def _stuck_removal_alerts(
     key = process_keyed_id_key()
     if key is None:
         return
-    stuck = {
-        key.keyed_id(KeyedIdKind.BOX, machine_id)
-        for machine_id in await stuck_removals(session, now)
-    }
+    stuck_ids = await stuck_removals(session, now)
+    machines = (
+        (
+            await session.scalars(
+                select(CloudMachine).where(CloudMachine.id.in_(stuck_ids))
+            )
+        ).all()
+        if stuck_ids
+        else []
+    )
+    stuck = {box_keyed_id(key, machine) for machine in machines}
     raised = {
         alert.target_id
         for alert in await open_alerts(session, (Condition.BOX_REMOVAL_STUCK,))

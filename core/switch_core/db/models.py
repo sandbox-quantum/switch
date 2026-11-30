@@ -717,6 +717,11 @@ class CloudMachine(Base):
     backend: Mapped[str] = mapped_column(
         Text, nullable=False, default="vm", server_default="vm"
     )
+    # Which of the machine's boxes is its current one: 0 until a migration
+    # retry gives it a box with a name of its own (`visibility/box_identity`).
+    box_generation: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0"
+    )
     instance_type: Mapped[str | None] = mapped_column(Text)
     data_volume_id: Mapped[str | None] = mapped_column(Text)
     instance_id: Mapped[str | None] = mapped_column(Text)
@@ -794,6 +799,12 @@ class HostedMigration(Base):
     # The volume the copy job made from the snapshot and read from: never the
     # v1 disk itself. Kept here only, never in the audit.
     copy_source_volume_id: Mapped[str | None] = mapped_column(Text)
+    # 0 for the first move, then 1 and 2 after each operator retry.
+    attempt: Mapped[int] = mapped_column(
+        Integer, server_default="0", default=0, nullable=False
+    )
+    # The step the last rollback undid.
+    rolled_back_from: Mapped[str | None] = mapped_column(Text)
     started_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False
     )

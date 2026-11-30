@@ -540,7 +540,7 @@ async def _box_removal_entry(
         actor_user_id=None,
         action=action,
         target_type="box",
-        target_id=_keyed_box(machine.id),
+        target_id=_keyed_box(machine),
         details=details,
     )
 
@@ -820,7 +820,7 @@ class CloudMachineStore:
             actor_user_id=None,
             action=ServerAuditAction.HOSTED_BOX_REVIVED,
             target_type="box",
-            target_id=_keyed_box(machine.id),
+            target_id=_keyed_box(machine),
             details={"by": "core", "machine_id": machine.id},
         )
         _only_boxes(machine)
@@ -879,9 +879,13 @@ class CloudMachineStore:
         owner_id: str,
         revoke: RevokeController,
         now: datetime,
+        *,
+        box_generation: int,
     ) -> None:
         """The migration's step 4: the person's frozen v1 machine row becomes
-        a box, same id, for the box provisioner to make. The revive variant that
+        a box, same id, for the box provisioner to make. `box_generation` is
+        the move's attempt: 0 for the first, N after the Nth retry, so a
+        retried move's box has a name of its own (`visibility/box_identity`). The revive variant that
         starts from a stopped `vm` row rather than a `deleted` one.
 
         Refused unless the row is the person's own, a `vm`, frozen for the
@@ -902,6 +906,7 @@ class CloudMachineStore:
         await self._forget_controllers(factory, machine.id, owner_id, revoke)
         await self._set_moving_from(factory, machine.id, hold=True)
         machine.backend = "box"
+        machine.box_generation = box_generation
         machine.state = "queued"
         machine.desired_state = "running"
         machine.stop_reason = None
@@ -925,7 +930,7 @@ class CloudMachineStore:
             actor_user_id=None,
             action=ServerAuditAction.HOSTED_BOX_REVIVED,
             target_type="box",
-            target_id=_keyed_box(machine.id),
+            target_id=_keyed_box(machine),
             details={"by": "migration", "machine_id": machine.id},
         )
         await session.flush()
@@ -1257,13 +1262,13 @@ def _keyed_workspace(tenant_id: str) -> str | None:
     return None if key is None else key.keyed_id(KeyedIdKind.WORKSPACE, tenant_id)
 
 
-def _keyed_box(machine_id: str) -> str | None:
-    """The box's keyed id, as the box provisioning entries carry it; None before a
-    key is loaded (a test that builds no app)."""
+def _keyed_box(machine: CloudMachine) -> str | None:
+    """The machine's current box's keyed id, as the box provisioning entries
+    carry it; None before a key is loaded (a test that builds no app)."""
     # Imported here: visibility reads this store, so it can't be imported at
     # the top without a cycle.
+    from switch_core.visibility.box_identity import box_keyed_id
     from switch_core.visibility.dependencies import process_keyed_id_key
-    from switch_core.visibility.keyed_id import KeyedIdKind
 
     key = process_keyed_id_key()
-    return None if key is None else key.keyed_id(KeyedIdKind.BOX, machine_id)
+    return None if key is None else box_keyed_id(key, machine)

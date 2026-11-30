@@ -82,7 +82,9 @@ _FOURTEENTH_MERGE = "4899866041ab"
 # columns), and the fifteenth merge joining it with ours: the head.
 _MAIN_FIFTEENTH = "df57881f482a"
 _FIFTEENTH_MERGE = "5c50c7ae76dd"
-_HEAD = _FIFTEENTH_MERGE
+# Ours after the fifteenth merge, in order; the last is the head.
+_AFTER_FIFTEENTH = ("b7e4a2c9d1f3",)  # a migration retry's attempt and box generation
+_HEAD = _AFTER_FIFTEENTH[-1]
 _EIGHTH_MAIN_MERGE = "97c1c62e3ca3"
 _MAIN_ARCHIVE_HEAD = "e2c7a94f1b38"
 _SEVENTH_MAIN_MERGE = "0c3b39b59766"
@@ -327,8 +329,11 @@ def _without_main_thirteenth(ran: list[str]) -> list[str]:
     """An upgrade from before the thirteenth merge ends with that merge, and
     runs main's `e223eae63078` once, somewhere after its parent `c18f5ebeef66`
     (when that runs too). Check that, and return the run without the two."""
-    # The fifteenth merge last, and main's one after `a25845a0e7be` once,
-    # somewhere after that parent.
+    # Ours after the fifteenth merge last, in order.
+    assert ran[-len(_AFTER_FIFTEENTH) :] == list(_AFTER_FIFTEENTH)
+    ran = ran[: -len(_AFTER_FIFTEENTH)]
+    # The fifteenth merge last of the rest, and main's one after
+    # `a25845a0e7be` once, somewhere after that parent.
     assert ran[-1] == _FIFTEENTH_MERGE
     ran = ran[:-1]
     assert ran.count(_MAIN_FIFTEENTH) == 1
@@ -387,13 +392,16 @@ async def _missing(engine: AsyncEngine) -> list[str]:
 
 
 def test_there_is_exactly_one_head_and_it_is_the_merge() -> None:
-    """One head, the fifteenth merge, joining the fourteenth with main's next;
+    """One head, ours after the fifteenth merge, which joins the fourteenth
+    with main's next;
     the fourteenth joins ours after the thirteenth merge with main's three
     after its own; the thirteenth joins our hosted migrations (after the
     twelfth merge, which joins the eleventh with main's three) with main's
     next."""
     script = _script()
     assert script.get_heads() == [_HEAD]
+    retry = script.get_revision(_AFTER_FIFTEENTH[0])
+    assert retry is not None and retry.down_revision == _FIFTEENTH_MERGE
     fifteenth = script.get_revision(_FIFTEENTH_MERGE)
     assert fifteenth is not None
     assert set(fifteenth._all_down_revisions) == {_FOURTEENTH_MERGE, _MAIN_FIFTEENTH}

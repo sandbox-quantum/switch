@@ -88,19 +88,24 @@ def test_the_operator_must_be_on_the_list(tmp_path: Path) -> None:
         cli._require_operator(config, "someone-else")  # type: ignore[arg-type]
 
 
-def test_the_record_is_exactly_its_seven_keys() -> None:
-    empty = cli.record_body(MigrationRecord(None, None, None, None, None, None, None))
-    assert empty == dict.fromkeys(
-        [
-            "machine_id",
-            "owner_keyed_id",
-            "step",
-            "v1_instance_id",
-            "v1_data_volume_id",
-            "snapshot_id",
-            "done_at",
-        ]
+def test_the_record_is_exactly_its_eight_keys() -> None:
+    empty = cli.record_body(
+        MigrationRecord(None, None, None, None, None, None, None, 0)
     )
+    assert empty == {
+        **dict.fromkeys(
+            [
+                "machine_id",
+                "owner_keyed_id",
+                "step",
+                "v1_instance_id",
+                "v1_data_volume_id",
+                "snapshot_id",
+                "done_at",
+            ]
+        ),
+        "attempt": 0,
+    }
     done = datetime(2026, 11, 10, 12, 0, tzinfo=UTC)
     full = cli.record_body(
         MigrationRecord(
@@ -111,9 +116,11 @@ def test_the_record_is_exactly_its_seven_keys() -> None:
             "vol-0123456789abcdef0",
             "snap-0123456789abcdef0",
             done,
+            2,
         )
     )
     assert set(full) == set(empty)
+    assert full["attempt"] == 2
     assert full["done_at"] == done.isoformat()
     assert json.loads(json.dumps(full)) == full
 
