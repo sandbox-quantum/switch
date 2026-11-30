@@ -27,6 +27,7 @@ import {
 } from '../primitives/select';
 import { Switch } from '../primitives/switch';
 import { Textarea } from '../primitives/textarea';
+import { policyHasDeadRule } from './addressing-policy-editor';
 import { CanManageAgentsToggle } from './agent-permissions';
 import {
   AdvancedConfigSection,
@@ -376,6 +377,7 @@ export function NewAgentDialog({ host }: { host: NewAgentHost }) {
     deviceReason === null &&
     providerReady &&
     dirIsFull &&
+    !policyHasDeadRule(form.addressingPolicy) &&
     submitState === 'idle' &&
     incomplete === null;
 
@@ -400,7 +402,9 @@ export function NewAgentDialog({ host }: { host: NewAgentHost }) {
                       ? device!.os === 'windows'
                         ? `Give the full path on ${device!.name}, starting with a drive, like C:\\.`
                         : `Give the full path on ${device!.name}, starting with “/”.`
-                      : null;
+                      : policyHasDeadRule(form.addressingPolicy)
+                        ? 'One addressing rule can never match — fix it under Settings.'
+                        : null;
 
   const create = async () => {
     if (!canSubmit || !device || !providerId) return;

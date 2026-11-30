@@ -40,6 +40,8 @@ const ALLOWED = [
   "its connection stopped responding",
   // The controller's own command-line flag.
   "--server",
+  // The cloud device's route, named in test fixtures.
+  "/hosted-machines",
 ];
 
 /** Text a person could read: JSX text, and string and template literals.
