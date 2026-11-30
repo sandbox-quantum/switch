@@ -32,7 +32,10 @@ const featureFlags = vi.hoisted(() => ({
 }));
 const switchServers = vi.hoisted(() => ({
   getDecisionSettings: vi.fn(),
-  getDefaultRouting: vi.fn(async () => ({ kind: 'loaded', routing: { mode: null, serverDefault: null } })),
+  getDefaultRouting: vi.fn(async () => ({
+    kind: 'loaded',
+    routing: { mode: null, serverDefault: null },
+  })),
   getConnectorApps: vi.fn(),
   checkConnectorApp: vi.fn(),
   saveConnectorApp: vi.fn(),
