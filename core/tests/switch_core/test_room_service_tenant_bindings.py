@@ -103,6 +103,17 @@ class _TenantRecordingRoomStore(RoomStore):
         await self._note("get_all", session)
         return await super().get_all(session, include_archived=include_archived)
 
+    async def rooms_missing_clients(
+        self,
+        session: AsyncSession,
+        tenant_id: str,
+        system_client_ids: Collection[str],
+    ) -> list[str]:
+        await self._note("rooms_missing_clients", session)
+        return await super().rooms_missing_clients(
+            session, tenant_id, system_client_ids
+        )
+
     async def get(self, session: AsyncSession, room_id: str) -> Room | None:
         await self._note("get", session)
         return await super().get(session, room_id)
@@ -513,12 +524,15 @@ class TestReconcileRoomClients:
         finally:
             await registry.stop_all()
 
-        # One `get_all` per tenant `all_tenant_ids` named — tenant zero *and*
+        # One `rooms_missing_clients` per tenant `all_tenant_ids` named — tenant zero *and*
         # tenant B, in the order `all_tenant_ids` returns them (oldest first),
         # not tenant zero alone. Had the lookup inherited the ambient tenant
         # bound around the whole call, this would read `[TENANT_ZERO_ID]` and
         # tenant B's room would never be visited.
-        assert store.tenants_for("get_all") == [TENANT_ZERO_ID, TENANT_B], (
+        assert store.tenants_for("rooms_missing_clients") == [
+            TENANT_ZERO_ID,
+            TENANT_B,
+        ], (
             "the room enumeration inherited the caller's tenant; under the "
             "policies it would have returned none of tenant B's rooms"
         )
