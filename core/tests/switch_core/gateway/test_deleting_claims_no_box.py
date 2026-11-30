@@ -25,6 +25,7 @@ from switch_core.db.stores.hosted_machine_store import (
     CloudMachineStore,
     lock_claims,
 )
+from switch_core.gateway.cloud_controllers import wake_controller_machine
 from switch_core.gateway.hosted_machines import ensure_machine, warm_after_sign_in
 from switch_core.providers.hosted import HostedControllerSettings
 from switch_core.visibility.box_provision import box_namespace_for, pool_pick_for
@@ -40,7 +41,7 @@ from tests.switch_core.gateway.test_reset_test_account import (
     _scaler_stops,
     _solo_workspace,
 )
-from tests.switch_core.hosted_machine_helpers import no_revoke
+from tests.switch_core.hosted_machine_helpers import link_controller, no_revoke
 
 REVISION = "r7"
 
@@ -198,3 +199,44 @@ async def test_once_start_over_finishes_the_old_row_is_never_brought_back(
     async with session_factory() as session:
         assert await removal_state(session, machine_id) == "gone"
         assert not await CloudMachineStore()._revivable(session, user_id)
+
+
+@pytest.mark.parametrize("removal_pending", [False, True])
+@pytest.mark.parametrize("trigger", ["message", "agent_placed"])
+async def test_a_message_or_placement_never_wakes_a_box_being_deleted(
+    session_factory: async_sessionmaker[AsyncSession],
+    removal_pending: bool,
+    trigger: str,
+) -> None:
+    """The wake path, the one way a box starts without a claim: a box whose
+    owner is being deleted is wanted deleted, which it never wakes."""
+    user_id, email, solo, _ = await _solo_workspace(session_factory)
+    machine_id = await _box(session_factory, solo, user_id)
+    async with tenant_session(session_factory, solo) as session:
+        machine = await CloudMachineStore().get(session, machine_id)
+        assert machine is not None
+        controller_id = (await link_controller(session, machine)).id
+        # Asleep, as `turned_off` for another workspace, which a wake would start.
+        machine.desired_state, machine.stop_reason = "stopped", "turned_off"
+        await session.commit()
+    app, _, _ = _app(session_factory, enabled=True)
+    async with _client(app, user_id, email, solo) as client:
+        first = await client.post("/auth/me/start-over", json={"email": email})
+        assert first.json()["finished"] is False
+        if removal_pending:
+            await _scaler_stops(session_factory, machine_id)
+    before = await _rows(session_factory, user_id)
+    async with tenant_session(session_factory, solo) as session:
+        found = await wake_controller_machine(
+            session,
+            controller_id,
+            datetime.now(UTC),
+            trigger,  # type: ignore[arg-type]
+        )
+        await session.commit()
+    if not removal_pending:
+        # Reached, not skipped: once the box counts deleted, its revoked
+        # controller leads to no machine at all.
+        assert found is not None and found.id == machine_id
+    assert await _rows(session_factory, user_id) == before
+    assert all(desired == "deleted" for _, _, desired in before)
