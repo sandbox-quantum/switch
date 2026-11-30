@@ -307,6 +307,9 @@ class ServerAuditAction(StrEnum):
     HOSTED_MIGRATION_ROLLED_BACK = "hosted.migration_rolled_back"
     HOSTED_MIGRATION_RETRIED = "hosted.migration_retried"
     HOSTED_MIGRATION_CLEANED = "hosted.migration_cleaned"
+    # A deleted account's v1 machine, disk and snapshot, left outside Core for
+    # the operator to destroy.
+    HOSTED_MIGRATION_LEFTOVERS = "hosted.migration_leftovers"
     # The warm pool: a pool box given to its person (the claim), and one the
     # reaper destroyed after Core retired it (never a person's).
     HOSTED_POOL_BOX_CLAIMED = "hosted.pool_box_claimed"

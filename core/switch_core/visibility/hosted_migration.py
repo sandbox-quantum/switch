@@ -48,6 +48,7 @@ counts, never names, file names or anything the person wrote. v2 only.
 
 from __future__ import annotations
 
+import logging
 import re
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
@@ -92,6 +93,8 @@ from switch_core.visibility.box_removal import removal_state
 from switch_core.visibility.keyed_id import KeyedIdKey, KeyedIdKind
 
 #: How long the v1 VM, disk and snapshot are kept after a move.
+logger = logging.getLogger(__name__)
+
 ROLLBACK_WINDOW = timedelta(days=7)
 #: An EBS snapshot id, as EC2 writes them.
 SNAPSHOT_ID = re.compile(r"^snap-[0-9a-f]{8,17}$")
@@ -1240,3 +1243,88 @@ def _undo_note(step: str) -> str:
 
 def _int_or_none(value: object) -> int | None:
     return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
+# ── an account's deletion ────────────────────────────────────────────────
+
+# A move under way: its v1 machine is frozen for a rollback, or its box is
+# being copied into. Deleting either would break the move or leave a copy.
+MOVE_FINISHED_STEPS = frozenset({"done", "rolled_back", "cleaned"})
+
+
+async def moving_refusals(session: AsyncSession, owner_ids: set[str]) -> list[str]:
+    """One refusal for each of `owner_ids` whose move to a box is under way.
+    For a caller about to tear the accounts' machines down. Names the step,
+    never the person."""
+    if not owner_ids:
+        return []
+    with no_tenant():
+        steps = list(
+            await session.scalars(
+                select(HostedMigration.step)
+                .where(
+                    HostedMigration.owner_id.in_(owner_ids),
+                    HostedMigration.step.not_in(MOVE_FINISHED_STEPS),
+                )
+                .order_by(HostedMigration.owner_id)
+            )
+        )
+    return [
+        f"A move to a cloud box is under way (step {step}). It has to finish "
+        "or be rolled back first, then the deletion can run again."
+        for step in steps
+    ]
+
+
+async def hand_over_leftovers(
+    session: AsyncSession, owner_id: str, actor_id: str | None
+) -> bool:
+    """Before an account's rows go: hand its finished move's v1 machine, disk,
+    snapshot and copy volume, which live outside Core, to the operator, and
+    delete the move's row, which would otherwise hold the machine row the
+    deletion removes. True when there was a row. Adds to `session`; the caller
+    commits.
+
+    A move that isn't `cleaned` writes `hosted.migration_leftovers`, naming
+    only the cloud resources and the machine (never the person), and logs a
+    fixed warning that the operator's alert reads, so a copy of the person's
+    files doesn't outlive the account unnoticed. A `cleaned` move's resources
+    were already recorded for removal. Safe to call again: the row is gone
+    after the first. A move under way is refused before this
+    (`moving_refusals`); called on one anyway, it raises."""
+    with no_tenant():
+        record = await session.get(HostedMigration, owner_id, with_for_update=True)
+        if record is None:
+            return False
+        if record.step not in MOVE_FINISHED_STEPS:
+            raise MigrationRefused(
+                "moving", "A move under way can't be handed over; refuse it first."
+            )
+        leftovers = {
+            "instance_id": record.v1_instance_id,
+            "data_volume_id": record.v1_data_volume_id,
+            "snapshot_id": record.snapshot_id,
+            "copy_source_volume_id": record.copy_source_volume_id,
+        }
+        if record.step != "cleaned" and any(leftovers.values()):
+            await record_server_audit_event(
+                session,
+                actor_user_id=actor_id,
+                action=ServerAuditAction.HOSTED_MIGRATION_LEFTOVERS,
+                target_type="cloud_machine",
+                target_id=record.machine_id,
+                details={
+                    "machine_id": record.machine_id,
+                    "step": record.step,
+                    "attempt": record.attempt,
+                    **leftovers,
+                },
+            )
+            # A fixed line, the alert's: the resources are in the audit event.
+            logger.warning(
+                "Hosted migration leftovers to destroy: a deleted account's v1 "
+                "machine, disk or snapshot (operator audit hosted.migration_leftovers)"
+            )
+        await session.delete(record)
+        await session.flush()
+    return True
