@@ -65,7 +65,6 @@ async def _observe(box, revision: int, **extra) -> None:
     assert answer.status_code == 200, answer.text
 
 
-@pytest.mark.usefixtures("hosted_v2_on")
 async def test_a_first_start_has_its_enrolled_stage_and_its_cluster_steps_once(
     harness: Harness,
     hosted_metrics: MetricsRegistry,  # noqa: F811
@@ -111,7 +110,6 @@ async def test_a_first_start_has_its_enrolled_stage_and_its_cluster_steps_once(
     assert abs(sum(parts) - stages["total"]) < 0.01
 
 
-@pytest.mark.usefixtures("hosted_v2_on")
 async def test_steps_for_another_revision_are_not_counted(
     harness: Harness,
     hosted_metrics: MetricsRegistry,  # noqa: F811
@@ -132,7 +130,6 @@ async def test_steps_for_another_revision_are_not_counted(
     assert HOSTED_BOX_START_STEP_SECONDS.name not in _collect(hosted_metrics)
 
 
-@pytest.mark.usefixtures("hosted_v2_on")
 async def test_an_unknown_step_is_refused(
     harness: Harness,
     hosted_metrics: MetricsRegistry,  # noqa: F811
@@ -156,7 +153,6 @@ async def test_an_unknown_step_is_refused(
     assert answer.status_code == 422
 
 
-@pytest.mark.usefixtures("hosted_v2_on")
 async def test_refusals_on_the_box_routes_are_counted_by_fixed_words(
     harness: Harness,
     hosted_metrics: MetricsRegistry,  # noqa: F811

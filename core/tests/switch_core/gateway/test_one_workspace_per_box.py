@@ -32,10 +32,23 @@ from switch_core.db.stores.hosted_machine_store import (
 )
 from switch_core.gateway import hosted_machines
 from switch_core.tenant_context import tenant_scope
-from tests.switch_core.hosted_machine_helpers import add_tenant, add_workspace
+from tests.switch_core.hosted_machine_helpers import (
+    add_tenant,
+    add_workspace,
+    seed_machine,
+)
 from tests.switch_core.management.harness import Harness, add_member, build_harness
 
 TENANT_B = "tenant-b"
+
+
+async def _no_revoke(*_args: object, **_kwargs: object) -> None:
+    return None
+
+
+# The claim's arguments a test leaves alone: no controllers to revoke, no
+# per-workspace cap, no warm pool.
+CLAIM_DEFAULTS: dict = {"revoke": _no_revoke, "per_workspace": 0, "pool_pick": None}
 
 
 @pytest.fixture
@@ -61,7 +74,7 @@ async def _claim(
                 owner_id=owner.id,
                 capacity=5,
                 now=datetime.now(UTC),
-                backend="box",
+                **CLAIM_DEFAULTS,
             )
         except BoxRetired:
             if commit_refusal:
@@ -116,7 +129,6 @@ async def _zero_name(factory: async_sessionmaker[AsyncSession]) -> str:
         return tenant.name
 
 
-@pytest.mark.usefixtures("hosted_v2_on")
 async def test_a_second_workspace_is_refused_up_front_with_the_first_ones_name(
     harness: Harness,
 ) -> None:
@@ -144,7 +156,6 @@ async def test_a_second_workspace_is_refused_up_front_with_the_first_ones_name(
             assert await workspace_on(session, box.id) is None
 
 
-@pytest.mark.usefixtures("hosted_v2_on")
 async def test_the_first_workspace_is_unaffected(harness: Harness) -> None:
     factory = harness.session_factory
     owner = await add_member(factory, "ada")
@@ -159,7 +170,6 @@ async def test_the_first_workspace_is_unaffected(harness: Harness) -> None:
     assert again.desired_state == "running"
 
 
-@pytest.mark.usefixtures("hosted_v2_on")
 async def test_a_box_already_serving_two_workspaces_keeps_serving_both(
     harness: Harness, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -190,7 +200,6 @@ async def test_a_box_already_serving_two_workspaces_keeps_serving_both(
     assert len(said) == 2
 
 
-@pytest.mark.usefixtures("hosted_v2_on")
 async def test_once_the_owner_left_the_first_workspace_the_box_is_retired_not_handed_on(
     harness: Harness,
 ) -> None:
@@ -228,7 +237,6 @@ async def test_once_the_owner_left_the_first_workspace_the_box_is_retired_not_ha
     assert (await _machine(factory, box.id)).state == "deleted"
 
 
-@pytest.mark.usefixtures("hosted_v2_on")
 async def test_a_deleted_box_comes_back_only_in_the_workspace_it_served(
     harness: Harness,
 ) -> None:
@@ -259,23 +267,45 @@ async def _row_id(factory: async_sessionmaker[AsyncSession], machine_id: str) ->
         return row.id
 
 
-@pytest.mark.usefixtures("hosted_v2_on")
 async def test_a_v1_machine_still_joins_a_second_workspace(harness: Harness) -> None:
     """The rule is a box's: a v1 machine runs a controller per workspace."""
     factory = harness.session_factory
     owner = await add_member(factory, "ada")
     await _member_of(factory, owner, TENANT_B)
+    # No new v1 machine is made any more: the owner already has one.
+    async with factory() as session:
+        machine = await seed_machine(
+            session,
+            owner_id=owner.id,
+            state="ready",
+            desired_state="running",
+            stop_reason=None,
+            revision=1,
+            backend="vm",
+        )
+        await session.commit()
     async with factory() as session:
         await lock_claims(session)
         first = await CloudMachineStore().claim(
-            session, factory, owner_id=owner.id, capacity=5, now=datetime.now(UTC)
+            session,
+            factory,
+            owner_id=owner.id,
+            capacity=5,
+            now=datetime.now(UTC),
+            **CLAIM_DEFAULTS,
         )
         await session.commit()
+    assert first.machine.id == machine.id
     with tenant_scope(TENANT_B):
         async with factory() as session:
             await lock_claims(session)
             joined = await CloudMachineStore().claim(
-                session, factory, owner_id=owner.id, capacity=5, now=datetime.now(UTC)
+                session,
+                factory,
+                owner_id=owner.id,
+                capacity=5,
+                now=datetime.now(UTC),
+                **CLAIM_DEFAULTS,
             )
             await session.commit()
     assert first.machine.backend == "vm"
