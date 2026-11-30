@@ -56,18 +56,19 @@ async def set_agent_service(
     Requires the "can manage agents" capability. Only your owner's own agents,
     never yourself, and only services your owner has connected
     (`get_my_context` lists both).
-    Some services need a choice only a person can make, such as which GitHub
-    repositories: when the refusal says so, link your owner to the agent's
-    Connectors tab (`switchdash://open/agent/<agent-id>?tab=connections`), where
-    Switch Console asks for it.
+    For a service with selectable resources (such as GitHub repositories), call
+    `list_service_resources(service)` first to see what your owner can reach,
+    confirm which ones to grant, and pass them in `resources` using the
+    `resource_key` it reports (e.g. `{"repositories": ["owner/name"]}`).
 
     Args:
         agent_name: The agent to give access to, by its name.
         service: The service's slug, as `get_my_context` lists it ("github").
         access: "read" or "write"; omit for read. Leave it out for a service
             that is on or off and reaches what your owner's connection does.
-        resources: What the service needs to know about the grant's reach;
-            omit unless a refusal asked for something.
+        resources: What the service needs to know about the grant's reach
+            (e.g. `{"repositories": ["owner/name"]}` from
+            `list_service_resources`); omit for account-wide connectors.
 
     Returns:
         {agent, service, access, summary, warning}: `summary` says in a
@@ -109,6 +110,73 @@ async def set_agent_service(
             ),
             "warning": warning,
         }
+
+
+@operation
+async def list_service_resources(service: str) -> dict[str, Any]:
+    """List the selectable resources your owner's connection to `service` can grant.
+
+    Use this before `set_agent_service` when a connector scopes grants to
+    specific resources (such as GitHub repositories) so you can ask your owner
+    which ones to grant and pass them directly to `set_agent_service`. For
+    account-wide connectors (Atlassian, Google Workspace, or a pasted token),
+    returns `selectable: false` and an empty `groups` list.
+
+    Requires the "can manage agents" capability. Never returns tokens or
+    credentials — only resource names and labels your owner can already reach.
+
+    Args:
+        service: The service's slug, as `get_my_context` lists it ("github").
+
+    Returns:
+        {service, selectable, resource_kind, resource_key, groups, hint}:
+        each group carries {id, label, items: [{id, label, writable?}]}.
+    """
+    permitted = await permitted_to_manage()
+    broker = _broker()
+    protocol = get_protocol()
+    async with tenant_session(protocol.session_factory, permitted.tenant_id) as session:
+        try:
+            found = await broker.list_grant_resources(
+                session, owner_id=permitted.owner.id, service=service
+            )
+        except ServiceError as error:
+            raise ValueError(error.message) from error
+    if found is None:
+        return {
+            "service": service,
+            "selectable": False,
+            "resource_kind": None,
+            "resource_key": None,
+            "groups": [],
+            "hint": None,
+        }
+    return {
+        "service": service,
+        "selectable": True,
+        "resource_kind": found.resource_kind,
+        "resource_key": found.resource_key,
+        "groups": [
+            {
+                "id": group.id,
+                "label": group.label,
+                "items": [
+                    {
+                        "id": item.id,
+                        "label": item.label,
+                        **(
+                            {"writable": item.writable}
+                            if item.writable is not None
+                            else {}
+                        ),
+                    }
+                    for item in group.items
+                ],
+            }
+            for group in found.groups
+        ],
+        "hint": found.hint,
+    }
 
 
 @operation

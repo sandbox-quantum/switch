@@ -733,3 +733,173 @@ class TestGivingAgentsServices:
             _service(with_ui, "github")["url"]
             == f"https://app.switch.test/connectors/github?workspace={tenant_id}"
         )
+
+    async def test_lists_selectable_service_resources_and_resolves_names_on_grant(
+        self, harness: Harness, client: httpx.AsyncClient
+    ) -> None:
+        from switch_core.connections.adapters import (
+            GrantResourceGroup,
+            GrantResourceItem,
+            GrantResources,
+            ServiceAdapterError,
+        )
+
+        class _SelectableVendor:
+            def __init__(self, inner: Any) -> None:
+                self._inner = inner
+
+            def __getattr__(self, name: str) -> Any:
+                return getattr(self._inner, name)
+
+            async def list_grant_resources(
+                self, _access_token: str, *, pasted: bool
+            ) -> GrantResources | None:
+                if pasted:
+                    return None
+                return GrantResources(
+                    resource_kind="repositories",
+                    resource_key="repositories",
+                    groups=(
+                        GrantResourceGroup(
+                            id=str(INSTALLATION_ID),
+                            label="acme",
+                            items=(
+                                GrantResourceItem(
+                                    id="acme/app",
+                                    label="acme/app",
+                                    writable=True,
+                                ),
+                            ),
+                        ),
+                    ),
+                    hint='Pass resources={"repositories": ["owner/name"]}.',
+                )
+
+            async def resolve_grant_resources(
+                self,
+                _access_token: str,
+                resources: dict[str, Any],
+                *,
+                pasted: bool,
+            ) -> dict[str, Any]:
+                if pasted or "repositories" not in resources:
+                    return resources
+                if resources["repositories"] == ["acme/app"]:
+                    return {
+                        "installation_id": INSTALLATION_ID,
+                        "repository_ids": [REPOSITORY_ID],
+                    }
+                raise ServiceAdapterError("Unknown repository.")
+
+        harness.broker._adapters["github"] = _SelectableVendor(
+            harness.broker._adapters["github"]
+        )
+        harness.protocol.service_broker = harness.broker
+        buddy_id, key, ada_id = await _setup(harness)
+        async with harness.session_factory() as session:
+            await connect_github(session, ada_id, TEST_KEYRING)
+            await session.commit()
+
+        listed = await _op(
+            client,
+            buddy_id,
+            key,
+            "list_service_resources",
+            {"service": "github"},
+        )
+        assert listed.status_code == 200, listed.text
+        assert listed.json()["result"] == {
+            "service": "github",
+            "selectable": True,
+            "resource_kind": "repositories",
+            "resource_key": "repositories",
+            "groups": [
+                {
+                    "id": str(INSTALLATION_ID),
+                    "label": "acme",
+                    "items": [
+                        {"id": "acme/app", "label": "acme/app", "writable": True}
+                    ],
+                }
+            ],
+            "hint": 'Pass resources={"repositories": ["owner/name"]}.',
+        }
+
+        granted = await _op(
+            client,
+            buddy_id,
+            key,
+            "set_agent_service",
+            {
+                "agent_name": "reviewer",
+                "service": "github",
+                "access": "read",
+                "resources": {"repositories": ["acme/app"]},
+            },
+        )
+        assert granted.status_code == 200, granted.text
+        assert await _grants(harness, "reviewer") == [("github", "read")]
+
+        unknown = await _op(
+            client,
+            buddy_id,
+            key,
+            "set_agent_service",
+            {
+                "agent_name": "reviewer",
+                "service": "github",
+                "access": "read",
+                "resources": {"repositories": ["acme/missing"]},
+            },
+        )
+        assert unknown.status_code >= 400
+        assert "Unknown repository" in unknown.text
+
+    async def test_list_service_resources_returns_non_selectable_when_adapter_is_account_wide(
+        self, harness: Harness, client: httpx.AsyncClient
+    ) -> None:
+        harness.protocol.service_broker = harness.broker
+        buddy_id, key, ada_id = await _setup(harness)
+        async with harness.session_factory() as session:
+            await connect_github(session, ada_id, TEST_KEYRING)
+            await session.commit()
+
+        listed = await _op(
+            client,
+            buddy_id,
+            key,
+            "list_service_resources",
+            {"service": "github"},
+        )
+        assert listed.status_code == 200, listed.text
+        assert listed.json()["result"] == {
+            "service": "github",
+            "selectable": False,
+            "resource_kind": None,
+            "resource_key": None,
+            "groups": [],
+            "hint": None,
+        }
+
+    async def test_list_service_resources_needs_manage_agents_capability(
+        self, harness: Harness, client: httpx.AsyncClient
+    ) -> None:
+        harness.protocol.service_broker = harness.broker
+        buddy_id, key, _ = await _setup(harness)
+        async with harness.session_factory() as session:
+            await session.execute(
+                update(Agent)
+                .where(Agent.id == buddy_id)
+                .values(can_manage_agents=False)
+            )
+            await session.commit()
+
+        refused = await _op(
+            client,
+            buddy_id,
+            key,
+            "list_service_resources",
+            {"service": "github"},
+        )
+        assert refused.status_code == 403, refused.text
+        assert "can manage agents" in refused.text

@@ -155,6 +155,55 @@ class PastingAdapter(Protocol):
         ...
 
 
+@dataclass(frozen=True)
+class GrantResourceItem:
+    """One selectable resource a grant can name (a repository, a project…)."""
+
+    id: str
+    label: str
+    writable: bool | None = None
+
+
+@dataclass(frozen=True)
+class GrantResourceGroup:
+    """A container of selectable resources (a GitHub account/org installation)."""
+
+    id: str
+    label: str
+    items: tuple[GrantResourceItem, ...]
+
+
+@dataclass(frozen=True)
+class GrantResources:
+    """Selectable resources a connected service can scope a grant to."""
+
+    resource_kind: str
+    resource_key: str
+    groups: tuple[GrantResourceGroup, ...]
+    hint: str | None = None
+
+
+@runtime_checkable
+class GrantResourceAdapter(Protocol):
+    """An adapter whose grants can be scoped to specific vendor resources
+    (such as GitHub repositories) rather than the whole connected account."""
+
+    async def list_grant_resources(
+        self, access_token: str, *, pasted: bool
+    ) -> GrantResources | None:
+        """What the owner can choose from when granting this service, or None
+        when the connection grants account-wide access (e.g. a pasted token)."""
+        ...
+
+    async def resolve_grant_resources(
+        self, access_token: str, resources: dict[str, Any], *, pasted: bool
+    ) -> dict[str, Any]:
+        """Translate human-readable selectors (matching `list_grant_resources`)
+        into the internal grant resources dict, or pass normalized dicts
+        through unchanged."""
+        ...
+
+
 class ServiceAdapter(Protocol):
     # False where this server can keep a connection's sign-in fresh but cannot
     # issue for it (GitHub without its App's signing key): people can connect,
