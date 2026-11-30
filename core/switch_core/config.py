@@ -251,6 +251,17 @@ class SwitchConfig(BaseSettings):
     # counts as a follow-up to it.
     follow_the_conversation_window_seconds: int = Field(default=300, ge=1, le=3600)
 
+    # How far one message reaches (`delivery/router.py`). The most agents one
+    # message may name, roles and aliases counted by the agents they reach:
+    # each is a copy, its decision inside the writer's transaction and a model
+    # turn. And how many messages in a row agents may name one another in a
+    # room with no person writing between them: past it, an agent's message
+    # that names an agent is refused until a person writes there. Official
+    # templates pass work a few hops between agents per person's message, so
+    # a run this long is a loop. 0 turns that bound off.
+    message_max_addressed_agents: int = Field(default=20, ge=1)
+    agent_turns_without_person: int = Field(default=25, ge=0)
+
     # Decision routing (feature flag `decision_routing`): the decision service
     # Switch asks who should answer a message no rule delivered to anyone
     # (`POST {DECISION_ENDPOINT_URL}`). These are the server default, used by

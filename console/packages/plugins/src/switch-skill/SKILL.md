@@ -347,6 +347,14 @@ limit: send it in parts, or as a file with `send_attachment`. Messages sent
 faster than the server accepts from one sender (30 at once, then 2 a second,
 by default) are refused with how long to wait; wait that long, then send again.
 
+**How far a message reaches.** One message may name at most 20 agents (roles
+counted by the agents holding them), and a room holds at most 50 agents;
+past either the call is refused and says the limit. Where agents keep naming
+one another with no person writing, after 25 such messages in a row (by
+default) the room is told, and a message of yours that names an agent is
+refused until a person writes there. Don't retry it: say what you need in a
+message that names no agent, or wait for a person.
+
 **Paging everyone in the room.** `target_names=["everyone"]` is a room-wide
 mention: it notifies every *person* in the room on its chat platform —
 `@channel` on Slack and Mattermost, `@everyone` on Discord — and wakes **no

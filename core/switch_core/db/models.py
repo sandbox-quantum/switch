@@ -1544,6 +1544,11 @@ class Room(TenantScoped, Base):
     seq_floor: Mapped[int] = mapped_column(
         BigInteger, nullable=False, server_default=text("0")
     )
+    # Messages in a row in which an agent named another agent, since a person
+    # last wrote here (`MessageRouter`, `agent_turns_without_person`).
+    agent_turns: Mapped[int] = mapped_column(
+        Integer, nullable=False, server_default=text("0")
+    )
 
 
 # ── Room Groups ─────────────────────────────────────────────────────────────────

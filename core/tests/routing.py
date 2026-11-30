@@ -30,6 +30,7 @@ from switch_core.bridges.agent.protocol.event_buffer import (
     RoomAnnouncements,
 )
 from switch_core.clients.client_factory import ClientFactory
+from switch_core.config import SwitchConfig
 from switch_core.db.models import (
     TENANT_ZERO_ID,
     Agent,
@@ -58,6 +59,7 @@ from switch_core.db.stores.room_store import RoomStore
 from switch_core.db.stores.usage_store import UsageStore
 from switch_core.decision.client import DynamicDecisionClient
 from switch_core.delivery.conversation import ConversationRules, ConversationSettings
+from switch_core.delivery.fan_out import FanOutLimits
 from switch_core.delivery.recipient import RecipientServices
 from switch_core.delivery.router import MessageRouter
 from switch_core.delivery.send_limits import SendLimits
@@ -206,6 +208,7 @@ def router_on(
     announcer: Announcer | None = None,
     decisions: DynamicDecisionClient | None = None,
     send_limits: SendLimits | None = None,
+    fan_out: FanOutLimits | None = None,
 ) -> MessageRouter:
     """A router on the test database with real stores. A test that has no
     agent in its rooms can write through it with nothing else set up.
@@ -251,7 +254,13 @@ def router_on(
         decisions=decisions,
         decision_max_age_seconds=120,
         send_limits=send_limits if send_limits is not None else unlimited_sends(),
+        fan_out=fan_out if fan_out is not None else default_fan_out(),
     )
+
+
+def default_fan_out() -> FanOutLimits:
+    """How far a message may reach, as the server sets it by default."""
+    return FanOutLimits.from_config(SwitchConfig.model_construct())
 
 
 def unlimited_sends() -> SendLimits:
@@ -273,6 +282,7 @@ def process_on(
     conversation: ConversationSettings | None = None,
     announcer: Announcer | None = None,
     decisions: DynamicDecisionClient | None = None,
+    fan_out: FanOutLimits | None = None,
 ) -> Process:
     """A process's routing on the test database: real stores, its own
     registry and buffer, telemetry that records. A test of presence across
@@ -293,6 +303,7 @@ def process_on(
         conversation=conversation,
         announcer=announcer,
         decisions=decisions,
+        fan_out=fan_out,
     )
     invites = InviteBus()
     factory = ClientFactory(

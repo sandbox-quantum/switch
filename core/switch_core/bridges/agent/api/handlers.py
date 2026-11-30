@@ -97,6 +97,7 @@ from switch_core.config import SwitchConfig
 from switch_core.content_disposition import untrusted_file_headers
 from switch_core.db.models import Agent
 from switch_core.db.stores.api_key_store import ApiKeyStore
+from switch_core.delivery.fan_out import ReachRefused
 from switch_core.delivery.send_limits import MessageTooLong, SendRateLimited
 from switch_core.feature_flags import BOX_CLUSTER_ONLY_FLAGS
 from switch_core.gateway.known_agents import known_agent
@@ -494,7 +495,7 @@ async def send_message(
         sent = await protocol.send_message(agent.id, req.room_id, req.content)
     except (BudgetExceeded, SendRateLimited) as e:
         raise HTTPException(status_code=429, detail=str(e)) from e
-    except (GuardrailBlockedError, MessageTooLong) as e:
+    except (GuardrailBlockedError, MessageTooLong, ReachRefused) as e:
         raise HTTPException(status_code=422, detail=str(e)) from e
     except ValueError as e:
         raise HTTPException(status_code=404, detail=str(e)) from e
@@ -586,7 +587,7 @@ async def upload_media(
         )
     except (BudgetExceeded, SendRateLimited) as e:
         raise HTTPException(status_code=429, detail=str(e)) from e
-    except (GuardrailBlockedError, MessageTooLong) as e:
+    except (GuardrailBlockedError, MessageTooLong, ReachRefused) as e:
         raise HTTPException(status_code=422, detail=str(e)) from e
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
@@ -693,7 +694,7 @@ async def update_status(
             feedback = await protocol.update_status(agent.id, req.room_id, req.detail)
         except SendRateLimited as e:
             raise HTTPException(status_code=429, detail=str(e)) from e
-        except (GuardrailBlockedError, MessageTooLong) as e:
+        except (GuardrailBlockedError, MessageTooLong, ReachRefused) as e:
             raise HTTPException(status_code=422, detail=str(e)) from e
         except ValueError as e:
             raise HTTPException(status_code=404, detail=str(e)) from e

@@ -895,6 +895,38 @@ class RoomStore:
             by_agent[agent_id].append(AgentRoom(room_id, name, archived_at is not None))
         return by_agent
 
+    async def count_agent_turn(self, session: AsyncSession, room_id: str) -> int:
+        """Count one more message in a row in which an agent named an agent
+        in the room, and return how many there now are."""
+        turns = await session.scalar(
+            update(Room)
+            .where(Room.id == room_id)
+            .values(agent_turns=Room.agent_turns + 1)
+            .returning(Room.agent_turns)
+            .execution_options(synchronize_session=False)
+        )
+        return int(turns or 0)
+
+    async def reset_agent_turns(
+        self, session: AsyncSession, room_id: str, sender_client_id: str
+    ) -> None:
+        """Start the room's count of agents naming agents again, when
+        `sender_client_id` is a person: a bridged one or a Switch Console
+        member."""
+        await session.execute(
+            update(Room)
+            .where(
+                Room.id == room_id,
+                Room.agent_turns != 0,
+                exists().where(
+                    Client.id == sender_client_id,
+                    Client.type.in_(("user", MEMBER_CLIENT_TYPE)),
+                ),
+            )
+            .values(agent_turns=0)
+            .execution_options(synchronize_session=False)
+        )
+
     async def get_agent_ids(self, session: AsyncSession, room_id: str) -> list[str]:
         result = await session.execute(
             select(room_agents.c.agent_id).where(room_agents.c.room_id == room_id)
