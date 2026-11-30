@@ -3914,6 +3914,20 @@ describe('workspace invitations', () => {
     await expect(fetchWorkspaceCreation(SERVER)).resolves.toEqual({
       canCreate: false,
       canAddWorkspace: true,
+      oneWorkspacePerOrganization: false,
+      organizations: true,
+    });
+    fetchMock.mockResolvedValue(
+      jsonResponse({
+        can_create_workspace: false,
+        can_add_workspace: false,
+        one_workspace_per_organization: true,
+      }) as never
+    );
+    await expect(fetchWorkspaceCreation(SERVER)).resolves.toEqual({
+      canCreate: false,
+      canAddWorkspace: false,
+      oneWorkspacePerOrganization: true,
       organizations: true,
     });
 
@@ -3923,18 +3937,21 @@ describe('workspace invitations', () => {
     await expect(fetchWorkspaceCreation(SERVER)).resolves.toEqual({
       canCreate: true,
       canAddWorkspace: false,
+      oneWorkspacePerOrganization: false,
       organizations: false,
     });
     fetchMock.mockResolvedValue(jsonResponse({ state: 'ready' }) as never);
     await expect(fetchWorkspaceCreation(SERVER)).resolves.toEqual({
       canCreate: true,
       canAddWorkspace: false,
+      oneWorkspacePerOrganization: false,
       organizations: false,
     });
     fetchMock.mockResolvedValue(errorResponse(404, '{"detail":"Not Found"}') as never);
     await expect(fetchWorkspaceCreation(SERVER)).resolves.toEqual({
       canCreate: true,
       canAddWorkspace: false,
+      oneWorkspacePerOrganization: false,
       organizations: false,
     });
   });

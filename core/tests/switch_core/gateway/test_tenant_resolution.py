@@ -940,9 +940,20 @@ class TestSessionStateEndpoint:
         )
 
         body = (await self._get(session_factory, token, signup_mode="open")).json()
+        unruled = (
+            await self._get(
+                session_factory,
+                token,
+                signup_mode="open",
+                one_organization_one_workspace=False,
+            )
+        ).json()
 
         assert body["state"] == "ready"
         assert body["can_add_workspace"] is False
+        assert body["one_workspace_per_organization"] is True
+        assert unruled["can_add_workspace"] is True
+        assert unruled["one_workspace_per_organization"] is False
 
     async def test_invite_only_offers_no_workspace_creation(
         self, session_factory: async_sessionmaker[AsyncSession]

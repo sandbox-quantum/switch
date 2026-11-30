@@ -1466,6 +1466,10 @@ def describe_session_state(
         and tenant.organization_role == ORGANIZATION_ADMIN_ROLE
         and refusal(False) is None
         and second_workspace_refusal(config, is_operator=is_operator) is None,
+        one_workspace_per_organization=second_workspace_refusal(
+            config, is_operator=is_operator
+        )
+        is not None,
         invite_email_enabled=config.invite_email_enabled,
         can_manage_connector_apps=can_manage_connector_apps,
         connector_apps_in_dashboard=connector_apps_in_dashboard,

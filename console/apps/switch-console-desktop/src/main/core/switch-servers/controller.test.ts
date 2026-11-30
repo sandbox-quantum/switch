@@ -672,12 +672,14 @@ describe('workspaceCreation', () => {
     fetchWorkspaceCreation.mockResolvedValue({
       canCreate: true,
       canAddWorkspace: false,
+      oneWorkspacePerOrganization: true,
       organizations: true,
     });
 
     await expect(switchServersController.workspaceCreation('srv')).resolves.toEqual({
       canCreate: true,
       canAddWorkspace: false,
+      oneWorkspacePerOrganization: true,
       organizations: true,
       workspaceId: 'ws-2',
     });
