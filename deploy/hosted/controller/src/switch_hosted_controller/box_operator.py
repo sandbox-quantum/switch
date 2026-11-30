@@ -441,7 +441,8 @@ PROBE_NAMESPACE = box_namespace("k1-0000000000000000")
 PROBE_MACHINE = "00000000-0000-4000-8000-000000000000"
 # Bumped with any change to what a box is made of; with the image digest, Core's `template_revision`. Core retires
 # waiting pool boxes made at an older one.
-TEMPLATE_VERSION = "t3"  # t2: the starter container, the code read-only to the pod group, safe-to-evict; t3: memory held whole
+TEMPLATE_VERSION = "t4"  # t2: the starter container, the code read-only to the pod group, safe-to-evict; t3: memory held whole;
+# t4: the agents container's launcher in box mode (`--box`), which the box image requires
 
 
 def template_revision(config: OperatorConfig) -> str:
@@ -776,6 +777,7 @@ def _box_pod_spec(
             "--",
             "switch-agent-controller",
             "launcher",
+            "--box",
             "--data-dir",
             "/data/agents",
             "--workspaces",
@@ -1272,15 +1274,22 @@ def with_box(
     ceiling: int,
     removals: Mapping[str, str] | None = None,
 ) -> dict[str, str] | None:
-    """The box map with this box in it, or None when it's already there. Refused if the machine or the namespace is
-    already someone else's, if the namespace is retired (`box-removals`), or the map holds the ceiling of live boxes
-    (entries not retired)."""
+    """The box map with this box in it, or None when it's already there. Refused if the namespace is already
+    someone else's or retired (`box-removals`), or the map holds the ceiling of live boxes (entries not retired).
+
+    A machine already in the map keeps its entry, with one exception: a migration retry after a rollback, whose
+    old box Core named for removal. Its entry may point at the new box only when the old namespace is already
+    retired and the new one is in neither the map nor `box-removals`. The caller also checks the old namespace is
+    gone from the cluster (`BoxOperator._add_to_box_map`)."""
     removals = removals or {}
     if namespace in removals:
         raise ProvisionFailed("box_map_failed")
-    if current.get(machine_id) == namespace:
+    old = current.get(machine_id)
+    if old == namespace:
         return None
-    if machine_id in current or namespace in current.values():
+    if namespace in current.values():
+        raise ProvisionFailed("box_map_failed")
+    if old is not None and old not in removals:
         raise ProvisionFailed("box_map_failed")
     if len(live_boxes(current, removals)) >= ceiling:
         raise ProvisionFailed("ceiling_reached")
@@ -1809,8 +1818,27 @@ class BoxOperator:
             updated = with_box(boxes, machine_id, namespace, self._config.ceiling, self._removals())
             if updated is None:
                 return
+            old = boxes.get(machine_id)
+            if (
+                old is not None
+                and self._cluster("box_map_failed", self._kube.get_namespace, old) is not None
+            ):
+                # Retired, but not yet removed: the machine stays on its old box until the remover has finished.
+                logger.warning(
+                    "Box operator: machine %s isn't re-mapped yet: its retired box %s still exists.",
+                    machine_id,
+                    old,
+                )
+                raise ProvisionFailed("box_map_failed")
             try:
                 self._cluster("box_map_failed", self._kube.write_box_map, updated, version)
+                if old is not None:
+                    logger.info(
+                        "Box operator: machine %s re-mapped from its removed box %s to %s (a migration retry).",
+                        machine_id,
+                        old,
+                        namespace,
+                    )
                 return
             except BoxMapConflict:
                 continue

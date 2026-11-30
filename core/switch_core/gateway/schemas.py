@@ -20,6 +20,7 @@ from pydantic import (
 from pydantic_core import PydanticCustomError
 
 from switch_core.addressing import AddressingKind, AddressingPolicy
+from switch_core.box_cluster import box_cluster_on
 from switch_core.bridges.agent.protocol.types import SUBAGENTS_MAX, OverallStatus
 from switch_core.bridges.collaboration.models import (
     BridgeInstallLink,
@@ -29,15 +30,12 @@ from switch_core.bridges.collaboration.models import (
 from switch_core.db.audit import OrganizationIssueKind
 from switch_core.db.models import (
     BUDGET_METRICS,
-    DAILY_CAP_PERIOD_HOURS,
     MAX_BUDGET_AMOUNT,
     MAX_BUDGET_PERIOD_HOURS,
-    MAX_DAILY_CAP,
     MAX_MESSAGE_RETENTION_DAYS,
     PER_MODEL_METRICS,
     UsageMetric,
 )
-from switch_core.hosted_v2 import process_hosted_v2
 from switch_core.names import Name, OneLineName, no_hidden_characters
 from switch_core.template_use_cases import USE_CASES, UseCase, is_use_case
 
@@ -1622,7 +1620,7 @@ class SessionStateUser(BaseModel):
     # thing that admits someone to the hosted operator routes. Never derived
     # from `is_operator`. A hint for showing Hosted in the web's navigation:
     # each operator route still checks the list itself. Left out of the answer
-    # with hosted agents v2 off, as upstream (sweep row 21).
+    # without a box cluster.
     hosted_operator: bool | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
@@ -1765,8 +1763,7 @@ class AuditEventDetail(BaseModel):
 
 
 class NamedAuditEventDetail(AuditEventDetail):
-    """An audit entry with names, sent only with hosted agents v2 on: with it
-    off, the entry is upstream's, with no name keys (the v1/v2 switch)."""
+    """An audit entry with the names of the workspace's members."""
 
     # The workspace's own members only; never an operator.
     actor_name: str | None = None
@@ -2546,21 +2543,8 @@ class TemplateValidateResponse(BaseModel):
     warnings: list[TemplateFinding]
 
 
-def daily_cap_problem(
-    *, agent_id: str | None, model: str, amount_limit: int, period_hours: int
-) -> None:
-    """Raise unless this is a valid hosted daily AI cap: every
-    agent, no model, 24 hours, and 1 to `MAX_DAILY_CAP` calls."""
-    if agent_id is not None or model:
-        raise ValueError("The daily AI cap covers every agent, with no model")
-    if period_hours != DAILY_CAP_PERIOD_HOURS:
-        raise ValueError("The daily AI cap is per day (24 hours)")
-    if not 1 <= amount_limit <= MAX_DAILY_CAP:
-        raise ValueError(f"The daily AI cap is 1 to {MAX_DAILY_CAP} calls")
-
-
-# The metrics before hosted agents v2, in their order: with v2 off, a budget on
-# any other is refused with the same validation error as before v2.
+#: The metrics a server with no box cluster offers: hosted agents' own aren't
+#: among them, so their budgets are refused there exactly as before boxes.
 _V1Metric = StrEnum(  # type: ignore[misc]
     "UsageMetric",
     {
@@ -2583,12 +2567,11 @@ class BudgetCreateRequest(BaseModel):
 
     @field_validator("metric", mode="before")
     @classmethod
-    def _v1_metrics_while_off(cls, value: Any) -> Any:
-        """The v1/v2 switch: with hosted agents v2 off, its
-        metrics don't exist. Refused as a field error, so the 422 lists the
-        same errors, in the same order and before the handler runs, as before
-        v2."""
-        if process_hosted_v2():
+    def _no_hosted_metrics_without_a_box_cluster(cls, value: Any) -> Any:
+        """Without a box cluster, hosted agents' metrics don't exist. Refused as
+        a field error, so the 422 lists the same errors, in the same order and
+        before the handler runs, as before boxes."""
+        if box_cluster_on():
             return value
         try:
             TypeAdapter(_V1Metric).validate_python(value)
@@ -2601,16 +2584,6 @@ class BudgetCreateRequest(BaseModel):
 
     @model_validator(mode="after")
     def _model_only_on_token_metrics(self) -> BudgetCreateRequest:
-        if self.metric is UsageMetric.HOSTED_AI_CALLS:
-            # The hosted daily AI cap: the gateway enforces it,
-            # so it's one number a day for every agent, and nothing else.
-            daily_cap_problem(
-                agent_id=self.agent_id,
-                model=self.model,
-                amount_limit=self.amount_limit,
-                period_hours=self.period_hours,
-            )
-            return self
         if self.metric not in BUDGET_METRICS:
             raise ValueError(f"A {self.metric.value} budget can't be set here")
         if self.model and self.metric not in PER_MODEL_METRICS:

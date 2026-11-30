@@ -794,12 +794,41 @@ def test_the_operator_builds_exactly_the_ticked_template():
     ctl = next(c for c in pod["containers"] if c["name"] == "controller")
     assert ctl["resources"]["requests"]["memory"] == ctl["resources"]["limits"]["memory"] == "768Mi"
     ctl["resources"]["requests"]["memory"] = "256Mi"
+    # And template t4's: the agents container's launcher runs in box mode, where the reviewed render had no `--box`.
+    agents = next(c for c in pod["containers"] if c["name"] == "agents")
+    assert agents["command"][4:6] == ["launcher", "--box"]
+    agents["command"].remove("--box")
     sts["spec"] = _before_starter(sts["spec"])
     ours = {(o["kind"], o["metadata"]["name"]): o for _, o in built}
     theirs = {(o["kind"], o["metadata"]["name"]): o for o in rendered}
     assert set(ours) == set(theirs)
     for key, obj in theirs.items():
         assert ours[key] == obj, key
+
+
+def test_every_controller_command_the_operator_writes_runs_in_box_mode():
+    """The box image refuses any controller command without `--box` (box mode needs the flag and the image's
+    marker). A container that keeps the image's entrypoint gets it there; one that sets its own command must pass it,
+    or the box's agents never start. The agents launcher is the one such command, exactly as below."""
+    built = box_objects(action(), cfg())
+    (sts,) = [o for _, o in built if o["kind"] == "StatefulSet"]
+    pod = sts["spec"]["template"]["spec"]
+    containers = {c["name"]: c for c in pod["containers"] + pod.get("initContainers", [])}
+    assert set(containers) == {"controller", "agents", "starter"}
+    assert "command" not in containers["controller"]  # the entrypoint passes `--box`
+    assert containers["starter"]["command"][:2] == ["sh", "-c"]
+    assert "switch-agent-controller" not in containers["starter"]["command"][2]
+    assert containers["agents"]["command"] == [
+        "/usr/bin/tini", "-g", "--",
+        "switch-agent-controller", "launcher", "--box",
+        "--data-dir", "/data/agents",
+        "--workspaces", "/data/agents/workspaces",
+        "--controller-address", "127.0.0.1:7420",
+    ]  # fmt: skip
+    for name, container in containers.items():
+        command = container.get("command", [])
+        if "switch-agent-controller" in command:
+            assert "--box" in command, name
 
 
 IMAGE_A = RAW_CONFIG["image"]
@@ -1729,7 +1758,7 @@ def test_every_claim_carries_this_builds_template_revision():
     op = BoxOperator(core, ProbeKube([False]), cfg())
     op.run_once()
     revision = core.reports[0]["template_revision"]
-    assert re.fullmatch(r"t3-[0-9a-f]{12}", revision)
+    assert re.fullmatch(r"t4-[0-9a-f]{12}", revision)
     from switch_hosted_controller.box_operator import template_revision
 
     other = cfg(image="registry.example/hosted-agents-box@sha256:" + "b" * 64)
@@ -2646,6 +2675,77 @@ def test_the_ceiling_counts_live_boxes_and_a_retired_name_is_refused():
     with pytest.raises(ProvisionFailed) as refused:
         with_box(full, MACHINE, "agents-box-k1-0000000000000000", 9, retired)
     assert refused.value.code == "box_map_failed"
+
+
+# ---- a migration retry: the machine's entry moves to its new box once the old one is removed ----
+
+OLD_NS = "agents-user-k1-00000000000000dd"
+RETRY_ID = "k1-00000000000000ee"
+RETRY_NS = f"agents-box-{RETRY_ID}"
+
+
+def test_a_retired_entry_may_point_at_a_new_unused_box():
+    retired = {OLD_NS: MACHINE}
+    assert with_box({MACHINE: OLD_NS}, MACHINE, RETRY_NS, 50, retired) == {MACHINE: RETRY_NS}
+
+
+def test_a_live_entry_is_never_re_mapped():
+    with pytest.raises(ProvisionFailed) as refused:
+        with_box({MACHINE: OLD_NS}, MACHINE, RETRY_NS, 50, {})
+    assert refused.value.code == "box_map_failed"
+
+
+@pytest.mark.parametrize(
+    ("current", "removals", "new"),
+    [
+        # onto a retired name
+        ({MACHINE: OLD_NS}, {OLD_NS: MACHINE, RETRY_NS: GONE_MACHINE}, RETRY_NS),
+        # onto a name another machine holds
+        ({MACHINE: OLD_NS, GONE_MACHINE: RETRY_NS}, {OLD_NS: MACHINE}, RETRY_NS),
+    ],
+)
+def test_a_re_map_never_lands_on_a_used_or_retired_name(current, removals, new):  # type: ignore[no-untyped-def]
+    with pytest.raises(ProvisionFailed) as refused:
+        with_box(current, MACHINE, new, 50, removals)
+    assert refused.value.code == "box_map_failed"
+
+
+def _retry_kube(old_still_there: bool) -> FakeKube:
+    kube = FakeKube()
+    kube.boxes = {MACHINE: OLD_NS}
+    kube.lists = {"pool-map": {}, "box-owners": {}, "box-removals": {OLD_NS: MACHINE}}
+    if old_still_there:
+        kube.objects[("Namespace", "", OLD_NS)] = {"metadata": {"name": OLD_NS}}
+    return kube
+
+
+def test_a_retry_s_box_takes_over_the_machine_once_its_old_box_is_gone(caplog):  # type: ignore[no-untyped-def]
+    kube, core = _retry_kube(old_still_there=False), FakeCore()
+    with caplog.at_level(logging.INFO):
+        BoxOperator(core, kube, cfg()).provision(action(box_keyed_id=RETRY_ID, namespace=RETRY_NS))
+    assert result(core)[2:] == ("done", RETRY_NS, None)
+    assert kube.boxes == {MACHINE: RETRY_NS}
+    (line,) = [r.getMessage() for r in caplog.records if "re-mapped" in r.getMessage()]
+    assert MACHINE in line and OLD_NS in line and RETRY_NS in line
+    assert USER not in line
+
+
+def test_a_retry_waits_while_its_old_box_still_exists(caplog):  # type: ignore[no-untyped-def]
+    kube, core = _retry_kube(old_still_there=True), FakeCore()
+    BoxOperator(core, kube, cfg()).provision(action(box_keyed_id=RETRY_ID, namespace=RETRY_NS))
+    assert result(core)[2] == "failed"
+    assert result(core)[4] == "box_map_failed"
+    assert kube.boxes == {MACHINE: OLD_NS}
+    assert "still exists" in caplog.text
+
+
+def test_a_re_map_takes_only_the_namespace_core_named_for_this_box():
+    """The new name must be this attempt's own box-keyed name (`box_namespace(box_keyed_id)`): a merely free
+    box-keyed name is refused by the action itself, before any write."""
+    from switch_hosted_controller.box_operator import ActionError
+
+    with pytest.raises(ActionError):
+        action(box_keyed_id=RETRY_ID, namespace="agents-box-k1-00000000000000ff")
 
 
 def test_the_claim_report_counts_only_live_boxes():
