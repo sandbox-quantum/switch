@@ -52,7 +52,12 @@ from switch_core.db.stores.user_store import UserStore
 from switch_core.db.stores.workspace_service_store import WorkspaceServiceStore
 from switch_core.gateway import dependencies as gw_deps
 from switch_core.gateway import organizations, workspace_creation
-from switch_core.gateway.auth import create_jwt, decode_jwt
+from switch_core.gateway.auth import (
+    SECOND_ORGANIZATION_REFUSAL,
+    SECOND_WORKSPACE_REFUSAL,
+    create_jwt,
+    decode_jwt,
+)
 from switch_core.gateway.invite_mail import InviteMailer
 from switch_core.gateway.organization_workspaces import (
     router as organization_workspaces_router,
@@ -98,6 +103,7 @@ def _app(
     *,
     signup_mode: str = "open",
     max_workspaces_per_user: int = 3,
+    one_organization_one_workspace: bool = True,
     mailer: InviteMailer | None = None,
 ) -> FastAPI:
     async def _session_dep():
@@ -156,6 +162,7 @@ def _app(
         gateway_tenant_choice_enabled=False,
         gateway_signup_mode=signup_mode,
         gateway_max_workspaces_per_user=max_workspaces_per_user,
+        gateway_one_organization_one_workspace=one_organization_one_workspace,
     )
     return app
 
@@ -756,13 +763,17 @@ class TestCreatingAnOrganization:
         monkeypatch.setattr(workspace_creation, "current_telemetry", lambda: service)
         ada = await _user(session_factory, "user")
 
-        async with _client(_app(session_factory), ada, None) as client:
+        async with _client(
+            _app(session_factory, one_organization_one_workspace=False), ada, None
+        ) as client:
             created = await client.post(
                 "/organizations", json={"name": "Acme", "workspace_name": "Research"}
             )
         assert created.status_code == 201, created.text
         async with _client(
-            _app(session_factory), ada, created.json()["workspace"]["id"]
+            _app(session_factory, one_organization_one_workspace=False),
+            ada,
+            created.json()["workspace"]["id"],
         ) as client:
             another = await client.post(
                 "/organizations/current/workspaces", json={"name": "Design"}
@@ -877,7 +888,9 @@ class TestCreatingAWorkspace:
         ada = _name("ada")
         tenant_id = await _workspace(session_factory, {ada: ("member", "org_admin")})
 
-        async with _client(_app(session_factory), ada, tenant_id) as client:
+        async with _client(
+            _app(session_factory, one_organization_one_workspace=False), ada, tenant_id
+        ) as client:
             response = await client.post(
                 "/organizations/current/workspaces", json={"name": "Second"}
             )
@@ -933,7 +946,11 @@ class TestCreatingAWorkspace:
         ada = _name("ada")
         tenant_id = await _workspace(session_factory, {ada: ("admin", "org_admin")})
 
-        app = _app(session_factory, signup_mode="invite_only")
+        app = _app(
+            session_factory,
+            signup_mode="invite_only",
+            one_organization_one_workspace=False,
+        )
         async with _client(app, ada, tenant_id) as client:
             response = await client.post(
                 "/organizations/current/workspaces", json={"name": "Second"}
@@ -947,7 +964,11 @@ class TestCreatingAWorkspace:
         ada = _name("ada")
         tenant_id = await _workspace(session_factory, {ada: ("admin", "org_admin")})
 
-        app = _app(session_factory, max_workspaces_per_user=1)
+        app = _app(
+            session_factory,
+            max_workspaces_per_user=1,
+            one_organization_one_workspace=False,
+        )
         async with _client(app, ada, tenant_id) as client:
             first = await client.post(
                 "/organizations/current/workspaces", json={"name": "Second"}
@@ -960,6 +981,130 @@ class TestCreatingAWorkspace:
         assert second.status_code == 403
 
 
+async def _organizations_created(
+    session_factory: async_sessionmaker[AsyncSession], user_id: str
+) -> int:
+    async with session_factory() as session:
+        user = await session.get(User, user_id)
+    assert user is not None
+    return user.organizations_created
+
+
+async def _organizations_named(
+    session_factory: async_sessionmaker[AsyncSession], name: str
+) -> int:
+    async with session_factory() as session:
+        return len(
+            (
+                await session.scalars(
+                    select(Organization).where(Organization.name == name)
+                )
+            ).all()
+        )
+
+
+class TestOneOrganizationOneWorkspace:
+    async def test_someone_who_created_one_is_refused_another(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        ada = await _user(session_factory, "user")
+        again = _name("Again")
+        app = _app(session_factory)
+
+        async with _client(app, ada, None) as client:
+            first = await client.post("/organizations", json={"name": "Acme"})
+        assert first.status_code == 201, first.text
+        async with _client(app, ada, first.json()["workspace"]["id"]) as client:
+            second = await client.post("/organizations", json={"name": again})
+            legacy = await client.post("/tenants", json={"name": again})
+
+        assert (second.status_code, second.json()["detail"]) == (
+            409,
+            SECOND_ORGANIZATION_REFUSAL,
+        )
+        assert (legacy.status_code, legacy.json()["detail"]) == (
+            409,
+            SECOND_ORGANIZATION_REFUSAL,
+        )
+        assert await _organizations_named(session_factory, again) == 0
+        assert await _organizations_created(session_factory, ada) == 1
+        assert await _workspaces_created(session_factory, ada) == 1
+
+    async def test_belonging_to_another_organization_does_not_count(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        """Invited in, and even made its `org_admin`, someone has still
+        created none, so they may create their own."""
+        ada = _name("ada")
+        tenant_id = await _workspace(session_factory, {ada: ("member", "org_admin")})
+
+        async with _client(_app(session_factory), ada, tenant_id) as client:
+            response = await client.post("/organizations", json={"name": "Globex"})
+
+        assert response.status_code == 201, response.text
+        assert await _organizations_created(session_factory, ada) == 1
+
+    async def test_an_org_admin_is_refused_a_second_workspace(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        ada = _name("ada")
+        tenant_id = await _workspace(session_factory, {ada: ("admin", "org_admin")})
+        name = _name("Second")
+
+        async with _client(_app(session_factory), ada, tenant_id) as client:
+            response = await client.post(
+                "/organizations/current/workspaces", json={"name": name}
+            )
+
+        assert (response.status_code, response.json()["detail"]) == (
+            409,
+            SECOND_WORKSPACE_REFUSAL,
+        )
+        async with session_factory() as session:
+            assert (
+                await session.scalar(select(Tenant).where(Tenant.name == name))
+            ) is None
+        assert await _workspaces_created(session_factory, ada) == 0
+
+    async def test_the_operator_may_still_create_both(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        operator = await _operator(session_factory)
+        app = _app(session_factory)
+
+        async with _client(app, operator, None) as client:
+            first = await client.post("/organizations", json={"name": "Initech"})
+            second = await client.post("/organizations", json={"name": "Umbrella"})
+        assert first.status_code == 201, first.text
+        assert second.status_code == 201, second.text
+        async with _client(app, operator, first.json()["workspace"]["id"]) as client:
+            added = await client.post(
+                "/organizations/current/workspaces", json={"name": "Second"}
+            )
+
+        assert added.status_code == 201, added.text
+        assert added.json()["organization_id"] == first.json()["organization"]["id"]
+
+    async def test_turned_off_an_org_admin_adds_workspaces_and_organizations(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        ada = await _user(session_factory, "user")
+        app = _app(session_factory, one_organization_one_workspace=False)
+
+        async with _client(app, ada, None) as client:
+            acme = await client.post("/organizations", json={"name": "Acme"})
+        assert acme.status_code == 201, acme.text
+        async with _client(app, ada, acme.json()["workspace"]["id"]) as client:
+            added = await client.post(
+                "/organizations/current/workspaces", json={"name": "Second"}
+            )
+            globex = await client.post("/organizations", json={"name": "Globex"})
+
+        assert added.status_code == 201, added.text
+        assert globex.status_code == 201, globex.text
+        assert await _organizations_created(session_factory, ada) == 2
+
+
 class TestListingOrganizationsAndWorkspaces:
     async def test_an_org_admin_sees_every_workspace_and_a_member_their_own(
         self, session_factory: async_sessionmaker[AsyncSession]
@@ -968,7 +1113,7 @@ class TestListingOrganizationsAndWorkspaces:
         tenant_id = await _workspace(
             session_factory, {ada: ("admin", "org_admin"), bob: ("member", "member")}
         )
-        app = _app(session_factory)
+        app = _app(session_factory, one_organization_one_workspace=False)
         async with _client(app, ada, tenant_id) as client:
             created = await client.post(
                 "/organizations/current/workspaces", json={"name": "Second"}
@@ -1071,7 +1216,7 @@ class TestListingOrganizationsAndWorkspaces:
         workspace of the organization, and is shown each as its admin."""
         ada = _name("ada")
         tenant_id = await _workspace(session_factory, {ada: ("admin", "org_admin")})
-        app = _app(session_factory)
+        app = _app(session_factory, one_organization_one_workspace=False)
         async with _client(app, ada, tenant_id) as client:
             created = await client.post(
                 "/organizations/current/workspaces", json={"name": "Second"}
@@ -1091,20 +1236,35 @@ class TestListingOrganizationsAndWorkspaces:
     async def test_the_caller_sees_each_of_their_organizations_once(
         self, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:
+        """Made before one organization with one workspace was the rule, and
+        listed, and entered, as before once it is."""
         ada = await _user(session_factory, "user")
-        app = _app(session_factory)
-        async with _client(app, ada, None) as client:
+        before = _app(session_factory, one_organization_one_workspace=False)
+        async with _client(before, ada, None) as client:
             acme = await client.post("/organizations", json={"name": "Acme"})
             assert acme.status_code == 201, acme.text
         acme_workspace = acme.json()["workspace"]["id"]
-        async with _client(app, ada, acme_workspace) as client:
+        async with _client(before, ada, acme_workspace) as client:
             second = await client.post(
                 "/organizations/current/workspaces", json={"name": "Second"}
             )
             assert second.status_code == 201, second.text
             globex = await client.post("/organizations", json={"name": "Globex"})
             assert globex.status_code == 201, globex.text
+        ruled = _app(session_factory)
+        async with _client(ruled, ada, acme_workspace) as client:
             listed = await client.get("/organizations")
+            workspaces = await client.get("/organizations/current/workspaces")
+        async with _client(ruled, ada, globex.json()["workspace"]["id"]) as client:
+            entered = await client.get("/organizations/current")
+
+        assert workspaces.status_code == 200, workspaces.text
+        assert {row["id"] for row in workspaces.json()} == {
+            acme_workspace,
+            second.json()["id"],
+        }
+        assert entered.status_code == 200, entered.text
+        assert entered.json()["name"] == "Globex"
 
         assert listed.status_code == 200, listed.text
         assert [(row["name"], row["role"]) for row in listed.json()] == [

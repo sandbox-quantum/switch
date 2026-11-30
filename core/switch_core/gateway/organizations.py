@@ -81,6 +81,7 @@ from switch_core.gateway.auth import (
     organization_workspaces_bindable_by,
     organizations_bindable_by,
     rebind_if_left,
+    second_workspace_refusal,
     session_signed_in,
     workspaces_in_organization,
     workspaces_reached_through_organization,
@@ -484,7 +485,8 @@ async def create_organization(
 
     Anyone signed in may, as `workspace_creation_refusal` decides: sign-up
     mode, and a per-person cap on workspaces created, with the platform
-    operator exempt. Authenticated with `get_authenticated_caller`, because
+    operator exempt. Someone who has created an organization already is
+    refused with 409 under `gateway_one_organization_one_workspace`. Authenticated with `get_authenticated_caller`, because
     the caller who most needs this, someone who has just signed up, has no
     workspace for `get_current_user` to bind.
     """
@@ -699,14 +701,18 @@ async def create_organization_workspace(
     becomes its `admin`. The session stays where it is: an `org_admin` adds
     workspaces for others as often as for themselves.
 
-    Counts against the creator's allowance as every workspace does, and is
-    refused where the deployment allows none, but not by `invite_only`
-    sign-up, which governs who comes onto the server rather than what an
-    organization adds. The platform operator is exempt, as everywhere.
+    Refused with 409 under `gateway_one_organization_one_workspace`, since
+    the organization has its workspace already. Otherwise counts against the
+    creator's allowance as every workspace does, and is refused where the
+    deployment allows none, but not by `invite_only` sign-up, which governs
+    who comes onto the server rather than what an organization adds. The
+    platform operator is exempt, as everywhere.
     """
     access = await require_organization_admin(
         session, user_store, organization_store, user, operator_restores=False
     )
+    if refusal := second_workspace_refusal(config, is_operator=user.role == "admin"):
+        raise HTTPException(status_code=409, detail=refusal)
     organization_id = access.organization_id
     await refuse_a_workspace_name_taken(
         session, session_factory, organization_id, req.name, renaming=None

@@ -1362,6 +1362,37 @@ def workspace_creation_refusal(
     return None
 
 
+SECOND_ORGANIZATION_REFUSAL = (
+    "You already have an organization, and each person can create one. "
+    "Invite people to yours, or ask another organization's admin to invite you."
+)
+SECOND_WORKSPACE_REFUSAL = (
+    "This organization already has its workspace, and each organization has "
+    "one. Invite people to it instead."
+)
+
+
+def second_organization_refusal(
+    config: SwitchConfig, *, is_operator: bool, organizations_created: int
+) -> str | None:
+    """Why this caller may not create an organization under
+    `gateway_one_organization_one_workspace`, or None if they may: they have
+    created one already. The operator is exempt, as from every self-service
+    bound."""
+    if is_operator or not config.gateway_one_organization_one_workspace:
+        return None
+    return SECOND_ORGANIZATION_REFUSAL if organizations_created > 0 else None
+
+
+def second_workspace_refusal(config: SwitchConfig, *, is_operator: bool) -> str | None:
+    """Why this caller may not add a workspace to the organization their
+    session is in, or None if they may. Their session is bound to one of its
+    workspaces, so it always has its one."""
+    if is_operator or not config.gateway_one_organization_one_workspace:
+        return None
+    return SECOND_WORKSPACE_REFUSAL
+
+
 def describe_session_state(
     config: SwitchConfig,
     user: User,
@@ -1422,11 +1453,19 @@ def describe_session_state(
         state=state,
         # A deployment that is not isolating tenants keeps to the one it has,
         # for operators too: creating would refuse any name.
-        can_create_workspace=tenants_isolated and refusal(True) is None,
+        can_create_workspace=tenants_isolated
+        and refusal(True) is None
+        and second_organization_refusal(
+            config,
+            is_operator=is_operator,
+            organizations_created=user.organizations_created,
+        )
+        is None,
         can_add_workspace=tenants_isolated
         and tenant is not None
         and tenant.organization_role == ORGANIZATION_ADMIN_ROLE
-        and refusal(False) is None,
+        and refusal(False) is None
+        and second_workspace_refusal(config, is_operator=is_operator) is None,
         invite_email_enabled=config.invite_email_enabled,
         can_manage_connector_apps=can_manage_connector_apps,
         connector_apps_in_dashboard=connector_apps_in_dashboard,

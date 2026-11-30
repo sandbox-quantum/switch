@@ -556,6 +556,15 @@ class SwitchConfig(BaseSettings):
     # docs/old/multi-tenancy-phase2-tenants.md, §5.
     gateway_max_workspaces_per_user: int = 3
 
+    # Each person may create one organization (`users.organizations_created`),
+    # and each organization has one workspace: anyone else joins by
+    # invitation. Bounds self-service only, so the platform operator may
+    # still create either, and organizations and workspaces that already
+    # exist are left as they are. Off restores the older model, where an
+    # organization's `org_admin` adds workspaces to it and a person creates
+    # organizations up to gateway_max_workspaces_per_user.
+    gateway_one_organization_one_workspace: bool = True
+
     # Test and canary servers only. Lets a person wipe their own account
     # through `POST /auth/me/reset-test-account`: the messaging apps, rooms,
     # agents, machines, workspaces and organization they alone are in, and

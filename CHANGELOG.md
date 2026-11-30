@@ -53,6 +53,13 @@ version of their own to them without also giving them a release of their own.
 ### [Unreleased]
 
 #### Changed
+- **Each person creates one organization, and each organization has one
+  workspace.** Creating a second organization, or adding a workspace to an
+  organization, is refused with a 409 that says so; people join others by
+  invitation. The platform operator is exempt, and organizations and
+  workspaces that already exist stay as they are. The dashboard no longer
+  offers either. A server that relies on several workspaces per organization
+  sets `GATEWAY_ONE_ORGANIZATION_ONE_WORKSPACE=false`.
 - **Hosted agents v1 is frozen: every new cloud machine is a box.** There's no
   longer a setting to choose between v1 and boxes. A person who already has a
   v1 cloud machine (an EC2 VM the hosted controller runs) keeps it: it is

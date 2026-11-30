@@ -137,6 +137,7 @@ def _with(
         gateway_tenant_choice_enabled=False,
         gateway_signup_mode="open",
         gateway_max_workspaces_per_user=3,
+        gateway_one_organization_one_workspace=True,
         frontend_base_url=None,
     )
     return app

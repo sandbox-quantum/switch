@@ -165,6 +165,7 @@ def _session_app(
     tenants_isolated: bool = True,
     operators: OperatorList | None = None,
     hosted_v2: bool = True,
+    one_organization_one_workspace: bool = True,
 ) -> FastAPI:
     """A route-scoped app for `GET /auth/session`, stubbed as `_app` is."""
 
@@ -184,6 +185,7 @@ def _session_app(
         keyring=_KEYRING,
         gateway_signup_mode=signup_mode,
         gateway_max_workspaces_per_user=3,
+        gateway_one_organization_one_workspace=one_organization_one_workspace,
         invite_email_enabled=invite_email_enabled,
         hosted_box_provisioning=hosted_v2,
     )
@@ -428,6 +430,7 @@ class TestSessionStateEndpoint:
         tenants_isolated: bool = True,
         operators: OperatorList | None = None,
         hosted_v2: bool = True,
+        one_organization_one_workspace: bool = True,
     ) -> httpx.Response:
         async with _client(
             _session_app(
@@ -437,6 +440,7 @@ class TestSessionStateEndpoint:
                 tenants_isolated=tenants_isolated,
                 operators=operators,
                 hosted_v2=hosted_v2,
+                one_organization_one_workspace=one_organization_one_workspace,
             ),
             token,
         ) as client:
@@ -739,7 +743,8 @@ class TestSessionStateEndpoint:
         self, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:
         """`invite_only` refuses new organizations, not a workspace an
-        `org_admin` adds to theirs, and the session state says both."""
+        `org_admin` adds to theirs, and the session state says both, where
+        organizations may have more than one workspace."""
         admin_id = await _make_user(
             session_factory, name="org-admin", tenant_id=TENANT_ZERO_ID
         )
@@ -775,6 +780,7 @@ class TestSessionStateEndpoint:
                     session_id=secrets.token_urlsafe(16),
                 ),
                 signup_mode="invite_only",
+                one_organization_one_workspace=False,
             )
         ).json()
         as_member = (
@@ -791,6 +797,7 @@ class TestSessionStateEndpoint:
                     session_id=secrets.token_urlsafe(16),
                 ),
                 signup_mode="invite_only",
+                one_organization_one_workspace=False,
             )
         ).json()
 
@@ -866,6 +873,76 @@ class TestSessionStateEndpoint:
         assert covered["role"] == "admin"
         assert covered["organization_role"] == "org_admin"
         assert {t["id"] for t in as_member["tenants"]} == {TENANT_ZERO_ID}
+
+    async def test_someone_who_created_an_organization_is_offered_no_other(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        user_id = await _make_user_with_memberships(
+            session_factory, name="founded", tenant_ids=[]
+        )
+        async with session_factory() as session:
+            user = await session.get(User, user_id)
+            assert user is not None
+            user.organizations_created = 1
+            await session.commit()
+        token = create_jwt(
+            user_id,
+            "founded@example.invalid",
+            "user",
+            _KEYRING,
+            None,
+            session_version=0,
+            auth_time=datetime.now(UTC),
+            session_id=secrets.token_urlsafe(16),
+        )
+
+        ruled = (await self._get(session_factory, token, signup_mode="open")).json()
+        unruled = (
+            await self._get(
+                session_factory,
+                token,
+                signup_mode="open",
+                one_organization_one_workspace=False,
+            )
+        ).json()
+
+        assert ruled["can_create_workspace"] is False
+        assert unruled["can_create_workspace"] is True
+
+    async def test_an_org_admin_is_offered_no_second_workspace(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        admin_id = await _make_user(
+            session_factory, name="sole-org-admin", tenant_id=TENANT_ZERO_ID
+        )
+        async with session_factory() as session:
+            member = await session.get(OrganizationMember, (TENANT_ZERO_ID, admin_id))
+            if member is None:
+                session.add(
+                    OrganizationMember(
+                        organization_id=TENANT_ZERO_ID,
+                        user_id=admin_id,
+                        role="org_admin",
+                    )
+                )
+            else:
+                member.role = "org_admin"
+            await session.commit()
+        token = create_jwt(
+            admin_id,
+            "a@example.invalid",
+            "user",
+            _KEYRING,
+            TENANT_ZERO_ID,
+            session_version=0,
+            auth_time=datetime.now(UTC),
+            session_id=secrets.token_urlsafe(16),
+        )
+
+        body = (await self._get(session_factory, token, signup_mode="open")).json()
+
+        assert body["state"] == "ready"
+        assert body["can_add_workspace"] is False
 
     async def test_invite_only_offers_no_workspace_creation(
         self, session_factory: async_sessionmaker[AsyncSession]
