@@ -132,6 +132,7 @@ from switch_core.db.tenant_lookup import (
     tenants_of_user,
 )
 from switch_core.tenant_context import tenant_scope
+from switch_core.visibility.box_removal import removal_state
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -515,14 +516,51 @@ class OrganizationPurge:
         """Set the account's live cloud machines to be deleted, as `run` does
         for an account it deletes. Raises `PurgeRefused` for one that also
         serves a workspace outside `tenant_ids`. Unfinished while any is
-        still being torn down."""
+        still being torn down, and while a box of the account's is deleted
+        but its disk not yet confirmed removed (`_boxes_being_removed`): its
+        row has to outlive the removal, which works from it, and a row whose
+        removal was claimed is never revived, so the account's next box is a
+        new one."""
         machines, _, refusals = await self._machines(set(), {user_id}, tenant_ids)
         if refusals:
             raise PurgeRefused(" ".join(refusals))
         outcome = PurgeOutcome(finished=False)
         await self._tear_down_machines(machines, outcome)
+        await self._boxes_being_removed(user_id, outcome)
         outcome.finished = not outcome.waiting
         return outcome
+
+    async def _boxes_being_removed(self, user_id: str, outcome: PurgeOutcome) -> None:
+        """A wait for each of the account's deleted boxes whose disk the
+        removal step hasn't confirmed gone. A deleted box never named for
+        removal (from before the removal step) has nothing that would remove
+        it: it's left out, with a warning to remove it by hand."""
+        async with self.session_factory() as session:
+            boxes = list(
+                await session.scalars(
+                    select(CloudMachine.id)
+                    .where(
+                        CloudMachine.owner_id == user_id,
+                        CloudMachine.backend == "box",
+                        CloudMachine.state == "deleted",
+                    )
+                    .order_by(CloudMachine.id)
+                )
+            )
+            for machine_id in boxes:
+                state = await removal_state(session, machine_id)
+                if state == "gone":
+                    continue
+                if state == "none":
+                    outcome.warnings.append(
+                        f"Cloud box {machine_id} was deleted before boxes were "
+                        "removed automatically: remove its disk by hand."
+                    )
+                    continue
+                outcome.waiting.append(
+                    f"Cloud box {machine_id} is stopped; its disk is being "
+                    f"removed (removal {state})."
+                )
 
     # ── Planning ─────────────────────────────────────────────────────────────
 

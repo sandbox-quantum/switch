@@ -105,6 +105,11 @@ version of their own to them without also giving them a release of their own.
   and which field failed and how, never the value sent, at most once per route
   and failure every ten minutes, with a count of the rest. A client repeating a
   bad body could not be told from a real refusal before.
+- **Resetting a test account, or starting over, removes the person's cloud box
+  for good.** It waits until the box's disk is confirmed removed, and the next
+  sign-in gets a new box. Before, starting over brought the old box back on its
+  old disk, and a reset that deleted the account left the disk in the cluster
+  with nothing to remove it.
 - **`switch.hosted.provider_login_problems` counts only providers an agent on
   the machine runs.** Cloud machines have every provider installed, so a login
   nobody had given for a provider no agent used kept the "AI provider logins
