@@ -112,6 +112,13 @@ switch-agent-controller update [--check]
 - `status` reads only local state. It makes no network call.
 - Logging goes to stderr. Set the level with `SWITCH_CONTROLLER_LOG_LEVEL`
   (`debug`, `info`, `warn`, `error`; the default is `info`).
+- Outside a box, the machine runs only as many agent hosts, and as many
+  sessions awake at once, as its memory has room for: (memory − 250 MiB − a
+  quarter of memory) ÷ 350 MiB, at least one. `SWITCH_MAX_AGENT_HOSTS` and
+  `SWITCH_MAX_LIVE_SESSIONS` replace either number. An agent past the first
+  reports `failed` with `capacity_exceeded` until another stops. A room
+  message past the second waits, and its room is told; it is let go with a
+  line after 10 minutes, or when 20 messages already wait.
 - Exit codes:
 
   | Code | Meaning | Restart? |
