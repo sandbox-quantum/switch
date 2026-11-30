@@ -201,9 +201,7 @@ async def _most_sessions_for_first_passes(
         _ChatStream(chats.service, TENANT, user, {}) for user in _people(chats, 10)
     ]
     try:
-        results = await asyncio.gather(
-            *(stream.refresh(None, initial=True) for stream in streams)
-        )
+        results = await asyncio.gather(*(stream.first_pass() for stream in streams))
     finally:
         chats.service.session_factory = live._factory
         for stream in streams:
