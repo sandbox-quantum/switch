@@ -73,7 +73,11 @@ from switch_core.transport.observer import (
     ParticipantMessage,
     ParticipantMessageObserver,
 )
-from switch_core.transport.postgres import DELIVERY_PAGE, PostgresTransport
+from switch_core.transport.postgres import (
+    DELIVERY_PAGE,
+    ExtraRooms,
+    PostgresTransport,
+)
 from switch_core.transport.room_cache import RoomCacheLimits, RoomDeliveryCache
 from switch_core.trust.client import TrustCheckResult, trust_annotation
 from tests.conftest import RLSHarness
@@ -244,6 +248,7 @@ def _transport(
     actor_role: str = "agent",
     message_observer: ParticipantMessageObserver | None = None,
     send_limits: SendLimits | None = None,
+    extra_rooms: ExtraRooms | None = None,
 ) -> PostgresTransport:
     """A transport for `client_id`, acting in `tenant_id`.
 
@@ -272,6 +277,7 @@ def _transport(
         room_cache=_room_cache(session_factory),
         message_observer=message_observer or IgnoreParticipantMessages(),
         router=router_on(session_factory, send_limits=send_limits),
+        extra_rooms=extra_rooms or ExtraRooms(8),
     )
 
 
@@ -1230,6 +1236,7 @@ class TestMedia:
                 room_cache=_room_cache(session_factory),
                 message_observer=IgnoreParticipantMessages(),
                 router=router_on(session_factory),
+                extra_rooms=ExtraRooms(0),
             )
 
 
@@ -1725,6 +1732,7 @@ class TestOneRoomCannotStallAnother:
         rooms: int,
         rooms_at_once: int,
         on_message: object,
+        extra_rooms: ExtraRooms | None = None,
     ) -> tuple[PostgresTransport, list[str]]:
         """A client in `rooms` rooms, receiving. Returns it and its rooms'
         transport ids, in the order made."""
@@ -1732,7 +1740,12 @@ class TestOneRoomCannotStallAnother:
             made = [await _make_room(session) for _ in range(rooms)]
             await session.commit()
         _, _, client_id, user_id = made[0]
-        transport = _transport(session_factory, client_id=client_id, user_id=user_id)
+        transport = _transport(
+            session_factory,
+            client_id=client_id,
+            user_id=user_id,
+            extra_rooms=extra_rooms,
+        )
         transport.register_handlers(_Received().handlers(on_message=on_message))
         for _, room, _, _ in made:
             await transport.join_room(room)
@@ -1824,6 +1837,63 @@ class TestOneRoomCannotStallAnother:
 
         assert handed == said
         assert widest == {"rooms": 2, "in_one_room": 1}
+
+    async def test_clients_of_one_process_share_one_cap_on_extra_rooms(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        """Two bridges each allowed two rooms at once, in a process that
+        allows one room beyond each client's first: three rooms in hand, not
+        four, until the one holding the place gives it back."""
+        shared = ExtraRooms(1)
+        gates: dict[str, asyncio.Event] = {}
+        in_hand: dict[str, str] = {}
+
+        async def on_message(room: RoomRef, event: InboundMessage) -> None:
+            in_hand[room.room_id] = event.body
+            await gates[room.room_id].wait()
+
+        first, first_rooms = await self._reading(
+            session_factory,
+            rooms=2,
+            rooms_at_once=2,
+            on_message=on_message,
+            extra_rooms=shared,
+        )
+        second, second_rooms = await self._reading(
+            session_factory,
+            rooms=2,
+            rooms_at_once=2,
+            on_message=on_message,
+            extra_rooms=shared,
+        )
+        for transport, rooms in ((first, first_rooms), (second, second_rooms)):
+            for room in rooms:
+                gates[room] = asyncio.Event()
+                await transport.send_message(room, room, sender_name="a", metered=False)
+        for transport, rooms in ((first, first_rooms), (second, second_rooms)):
+            for room in rooms:
+                await self._wake(transport, room)
+
+        async with asyncio.timeout(5):
+            while len(in_hand) < 3:
+                await asyncio.sleep(0.01)
+        await asyncio.sleep(0.1)
+        assert len(in_hand) == 3
+        wide = first if len(first._draining) == 2 else second
+        assert {len(first._draining), len(second._draining)} == {1, 2}
+
+        # The wider client's rooms end, and its place goes to the other.
+        for room in wide._draining.copy():
+            gates[wide._watching[room]].set()
+        async with asyncio.timeout(5):
+            while len(in_hand) < 4:
+                await asyncio.sleep(0.01)
+
+        for gate in gates.values():
+            gate.set()
+        await _settled(first)
+        await _settled(second)
+        assert sorted(in_hand) == sorted(first_rooms + second_rooms)
 
     async def test_a_deferred_row_is_handed_over_again_ahead_of_later_ones(
         self, session_factory: async_sessionmaker[AsyncSession]

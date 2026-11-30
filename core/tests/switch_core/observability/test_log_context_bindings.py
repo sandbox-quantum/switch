@@ -25,7 +25,7 @@ from switch_core.bridges.agent.protocol.agent_connections import (
 from switch_core.bridges.agent.protocol.positions import OWN_EVENTS
 from switch_core.bridges.collaboration.collaboration_core import CollaborationCore
 from switch_core.logging_context import LogContextFilter, current_log_context
-from switch_core.transport.postgres import PostgresTransport
+from switch_core.transport.postgres import ExtraRooms, PostgresTransport
 
 
 class _Capture(logging.Handler):
@@ -69,6 +69,8 @@ class TestTheDeliveryLoopBindsItsRoom:
         transport._pending = {"room-7": None}  # type: ignore[attr-defined]
         transport._draining = set()  # type: ignore[attr-defined]
         transport._rooms_at_once = 1  # type: ignore[attr-defined]
+        transport._extra_rooms = ExtraRooms(0)  # type: ignore[attr-defined]
+        transport._holding_extra = set()  # type: ignore[attr-defined]
         transport._stopping = False  # type: ignore[attr-defined]
 
         async def _boom(room_id: str) -> None:
@@ -100,6 +102,8 @@ class TestTheDeliveryLoopBindsItsRoom:
         transport._pending = {"room-7": None}  # type: ignore[attr-defined]
         transport._draining = set()  # type: ignore[attr-defined]
         transport._rooms_at_once = 1  # type: ignore[attr-defined]
+        transport._extra_rooms = ExtraRooms(0)  # type: ignore[attr-defined]
+        transport._holding_extra = set()  # type: ignore[attr-defined]
         transport._stopping = False  # type: ignore[attr-defined]
 
         async def _ok(room_id: str) -> None:

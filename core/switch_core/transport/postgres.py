@@ -182,6 +182,52 @@ STOP_GRACE_SECONDS = 5.0
 RECHECK_SECONDS = 30.0
 
 
+class ExtraRooms:
+    """Rooms the process's transports deliver at once beyond each one's
+    first, shared by all of them.
+
+    Each client is always handed one room at a time; that is what every
+    client did before any could go wider, and it is not counted here. A
+    client allowed more (`receive_forever`'s `rooms_at_once`, a bridge) takes
+    a place here for every further room it reads at once, and gives it back
+    when that room's pass ends. Every pass reads and writes through the
+    process's one pool, so without a cap shared by every client, each bridge
+    the process holds would add its own.
+
+    A client that finds no place free reads its rooms one at a time and is
+    woken when a place is given back.
+    """
+
+    def __init__(self, limit: int) -> None:
+        if limit < 0:
+            raise ValueError(f"The limit on extra rooms cannot be negative: {limit}")
+        self._limit = limit
+        self._taken = 0
+        self._waiting: set[asyncio.Event] = set()
+
+    def take(self, wake: asyncio.Event) -> bool:
+        """Take a place, or say there is none and set `wake` once one is
+        given back."""
+        if self._taken < self._limit:
+            self._taken += 1
+            self._waiting.discard(wake)
+            return True
+        self._waiting.add(wake)
+        return False
+
+    def give_back(self) -> None:
+        """Give a place back, and wake every client waiting for one: the
+        first to look takes it, and the rest find none and wait again."""
+        self._taken -= 1
+        waiting, self._waiting = self._waiting, set()
+        for wake in waiting:
+            wake.set()
+
+    def stop_waiting(self, wake: asyncio.Event) -> None:
+        """A client that stopped reading is no longer waiting for a place."""
+        self._waiting.discard(wake)
+
+
 class RoomIds:
     """The room id behind each transport room id a process's transports
     have resolved, by tenant, shared between them.
@@ -279,6 +325,7 @@ class PostgresTransport:
         room_cache: RoomDeliveryCache,
         message_observer: ParticipantMessageObserver,
         router: MessageRouter,
+        extra_rooms: ExtraRooms,
         room_ids: RoomIds | None = None,
     ) -> None:
         self.user_id = user_id
@@ -371,9 +418,12 @@ class PostgresTransport:
         self._pending: dict[str, None] = {}
         self._wake = asyncio.Event()
         # Rooms being read and handed over right now, at most `_rooms_at_once`
-        # of them (`receive_forever`).
+        # of them (`receive_forever`), and of those the ones holding a place
+        # in the process's `ExtraRooms`: every one but this client's first.
         self._draining: set[str] = set()
         self._rooms_at_once = 1
+        self._extra_rooms = extra_rooms
+        self._holding_extra: set[str] = set()
         # Rooms whose next row a handler could not act on yet
         # (`DeliveryDeferred`), each with the timer that reads it again. A
         # wake-up for one of them waits for its timer.
@@ -572,9 +622,10 @@ class PostgresTransport:
 
         Across rooms a client may go wider (`rooms_at_once`): a bridge posts
         every room of its workspace, and a channel the platform is slow with
-        or throttling would otherwise hold up every other channel. The bound
-        keeps one client from taking more than its share of the process's
-        database connections.
+        or throttling would otherwise hold up every other channel. Every room
+        past its first takes a place in the process's `ExtraRooms`, so the
+        clients of one process together never read more rooms at once than
+        that leaves room for in the pool.
 
         `no_tenant` because this is a task and a task keeps its creator's
         context. `receive_forever` is itself reached from a task that unbound
@@ -585,22 +636,31 @@ class PostgresTransport:
             await self._deliver_forever_unbound()
 
     async def _deliver_forever_unbound(self) -> None:
-        # Leaving the group waits for the rooms in hand, which stop after the
-        # row in hand once `_stopping` is set; cancelling it cancels them.
-        async with asyncio.TaskGroup() as rooms:
-            while not self._stopping:
-                await self._wake.wait()
-                self._wake.clear()
-                if self._stopping:
-                    break
-                for room_id in list(self._pending):
-                    if len(self._draining) >= self._rooms_at_once:
+        try:
+            # Leaving the group waits for the rooms in hand, which stop after
+            # the row in hand once `_stopping` is set; cancelling it cancels
+            # them.
+            async with asyncio.TaskGroup() as rooms:
+                while not self._stopping:
+                    await self._wake.wait()
+                    self._wake.clear()
+                    if self._stopping:
                         break
-                    if room_id in self._draining:
-                        continue
-                    del self._pending[room_id]
-                    self._draining.add(room_id)
-                    rooms.create_task(self._drain_one(room_id))
+                    for room_id in list(self._pending):
+                        if len(self._draining) >= self._rooms_at_once:
+                            break
+                        if room_id in self._draining:
+                            continue
+                        extra = len(self._draining) > len(self._holding_extra)
+                        if extra and not self._extra_rooms.take(self._wake):
+                            break
+                        del self._pending[room_id]
+                        self._draining.add(room_id)
+                        if extra:
+                            self._holding_extra.add(room_id)
+                        rooms.create_task(self._drain_one(room_id))
+        finally:
+            self._extra_rooms.stop_waiting(self._wake)
 
     async def _drain_one(self, room_id: str) -> None:
         """One pass over one room, as a task of the delivery loop. Frees the
@@ -629,6 +689,9 @@ class PostgresTransport:
                     )
         finally:
             self._draining.discard(room_id)
+            if room_id in self._holding_extra:
+                self._holding_extra.discard(room_id)
+                self._extra_rooms.give_back()
             self._wake.set()
 
     async def _on_invited(self, transport_room_id: str) -> None:
