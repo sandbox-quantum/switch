@@ -72,6 +72,14 @@ from switch_core.gateway.dependencies import (
     get_template_store,
     get_user_store,
 )
+from switch_core.gateway.paging import (
+    LIST_PAGE_MAX,
+    Cursor,
+    Limit,
+    decode_cursor,
+    next_cursor,
+    say_next,
+)
 from switch_core.gateway.schemas import (
     BulkArchiveRequest,
     BulkArchiveResponse,
@@ -503,15 +511,30 @@ async def list_rooms(
     user_store: Annotated[UserStore, Depends(get_user_store)],
     user: Annotated[User, Depends(get_current_user)],
     is_admin: Annotated[bool, Depends(get_tenant_is_admin)],
+    response: Response,
     search: Annotated[str | None, Query()] = None,
     include_archived: Annotated[bool, Query()] = False,
+    limit: Limit = LIST_PAGE_MAX,
+    cursor: Cursor = None,
 ) -> list[RoomSummary]:
-    rooms = await room_store.list_readable(
-        session,
-        user.id,
-        is_admin=is_admin,
-        include_archived=include_archived,
+    """The rooms the caller may read, oldest first, a page at a time
+    (`gateway/paging.py`)."""
+    rooms, next_page = next_cursor(
+        await room_store.page_readable(
+            session,
+            user.id,
+            is_admin=is_admin,
+            include_archived=include_archived,
+            search=search,
+            after=decode_cursor(cursor, by_time=True) if cursor else None,
+            limit=limit,
+        ),
+        limit,
+        lambda room: (room.created_at, room.id),
+        what="rooms",
+        cursor=cursor,
     )
+    say_next(response, next_page)
 
     group_names = {g.id: g.name for g in await room_group_store.get_all(session)}
 
@@ -521,12 +544,6 @@ async def list_rooms(
         eu.client_id: eu.external_username
         for eu in await external_user_store.get_by_bridges(session, bridge_ids)
     }
-
-    if search:
-        term = search.lower()
-        rooms = [
-            r for r in rooms if term in r.name.lower() or term in r.description.lower()
-        ]
 
     owner_names = await user_store.names_by_id(
         session, {r.owner_id for r in rooms if r.owner_id}

@@ -1,6 +1,6 @@
 from collections.abc import Collection
 
-from sqlalchemy import delete, func, or_, select, text, update
+from sqlalchemy import delete, func, literal, or_, select, text, tuple_, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from switch_core.db.models import (
@@ -124,6 +124,22 @@ class AgentStore:
 
     async def get_all(self, session: AsyncSession) -> list[Agent]:
         result = await session.execute(select(Agent))
+        return list(result.scalars().all())
+
+    async def page(
+        self, session: AsyncSession, *, after: tuple[str, str] | None, limit: int
+    ) -> list[Agent]:
+        """`get_all` by name, past `after` (an agent's name and id): `limit`
+        agents and one more, so the caller knows whether a page follows."""
+        stmt = select(Agent)
+        if after is not None:
+            stmt = stmt.where(
+                tuple_(Agent.name, Agent.id)
+                > tuple_(literal(after[0]), literal(after[1]))
+            )
+        result = await session.execute(
+            stmt.order_by(Agent.name, Agent.id).limit(limit + 1)
+        )
         return list(result.scalars().all())
 
     async def count(self, session: AsyncSession) -> int:

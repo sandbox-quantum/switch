@@ -3,7 +3,7 @@ from __future__ import annotations
 import logging
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -36,8 +36,8 @@ from switch_core.bridges.agent.protocol.agent_detail import (
     agent_room_memberships,
     apply_agent_options,
     assemble_agent_detail,
+    build_agent_summaries,
     build_agent_summary,
-    list_agent_summaries,
     shown_to,
 )
 from switch_core.bridges.agent.protocol.statuses import overall_statuses
@@ -67,6 +67,14 @@ from switch_core.gateway.dependencies import (
     get_user_store,
 )
 from switch_core.gateway.known_agents import known_agent, offered_known_agents
+from switch_core.gateway.paging import (
+    LIST_PAGE_MAX,
+    Cursor,
+    Limit,
+    decode_cursor,
+    next_cursor,
+    say_next,
+)
 from switch_core.gateway.schemas import (
     AgentCapabilities,
     AgentDetail,
@@ -266,8 +274,31 @@ async def list_agents(
     protocol: Annotated[AgentCore, Depends(get_protocol)],
     user: Annotated[User, Depends(get_current_user)],
     is_admin: Annotated[bool, Depends(get_tenant_is_admin)],
+    response: Response,
+    limit: Limit = LIST_PAGE_MAX,
+    cursor: Cursor = None,
 ) -> list[GatewayAgentListEntry]:
-    summaries = await list_agent_summaries(session, agent_store, user_store)
+    """The workspace's agents by name, a page at a time (`gateway/paging.py`)."""
+    page, next_page = next_cursor(
+        await agent_store.page(
+            session,
+            after=decode_cursor(cursor, by_time=False) if cursor else None,
+            limit=limit,
+        ),
+        limit,
+        lambda agent: (agent.name, agent.id),
+        what="agents",
+        cursor=cursor,
+    )
+    say_next(response, next_page)
+    summaries = await build_agent_summaries(
+        session,
+        agent_store,
+        page,
+        await user_store.names_by_id(
+            session, {agent.owner_id for agent in page if agent.owner_id}
+        ),
+    )
     agents = await _summaries_for_caller(session, summaries, user, is_admin)
     statuses = await overall_statuses(
         session,
