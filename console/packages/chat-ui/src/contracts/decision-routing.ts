@@ -1,42 +1,50 @@
 /**
- * Decision routing wire types: how a workspace chooses which agent answers
- * untagged messages in auto-route rooms.
+ * A workspace's message routing as Settings → Message routing shows it: the
+ * routing its rooms follow by default, and where Auto-route's decisions come
+ * from. The model is the server's choice, never the workspace's; a
+ * self-hosted server may let a workspace use its own decision endpoint
+ * instead.
  */
+import type { DefaultRoutingMode } from './room-settings';
 
-export type DecisionBackend = 'none' | 'endpoint' | 'haiku_anthropic' | 'haiku_bedrock';
+/** Where Auto-route's decisions come from: the server's model, or the workspace's own endpoint. */
+export type DecisionBackend = 'server_default' | 'endpoint';
 
+/**
+ * A workspace's decision settings (`GET /decision-settings`). The key is
+ * never returned, only whether one is stored. `endpointAllowed` is false on
+ * Switch Cloud, where only the server's model is used.
+ */
 export type DecisionSettings = {
-  source: 'workspace' | 'server_default';
-  effective: {
-    backend: DecisionBackend;
-    endpoint: string | null;
-    threshold: number | null;
-    available: boolean;
-    reason: string | null;
-  };
-  workspace: {
-    backend: DecisionBackend;
-    endpoint: string | null;
-    threshold: number | null;
-    hasApiKey: boolean;
-    apiKeyLast4: string | null;
-    apiKeyUnreadable: boolean;
-    updatedAt: string;
-  } | null;
-  serverDefault: { configured: boolean; endpoint: string | null; hasApiKey: boolean };
-  options: { haikuAnthropic: boolean; haikuBedrock: boolean };
-};
-
-export type DecisionSettingsInput = {
   backend: DecisionBackend;
-  endpoint?: string | null;
-  apiKey?: string;
-  clearApiKey?: boolean;
-  threshold?: number | null;
+  endpoint: string | null;
+  hasKey: boolean;
+  threshold: number | null;
+  endpointAllowed: boolean;
+  /** The server's model as people read it; either is null where the server does not say. */
+  serverDefault: { label: string | null; model: string | null };
 };
 
-export type DecisionTestInput = DecisionSettingsInput | { backend: 'default' };
+/**
+ * What a save sends (`PUT /decision-settings`). A blank key is left out, so
+ * the stored one is kept; `clearApiKey` removes it.
+ */
+export type DecisionSettingsInput =
+  | { backend: 'server_default' }
+  | {
+      backend: 'endpoint';
+      endpoint: string;
+      apiKey?: string;
+      clearApiKey?: boolean;
+      threshold: number | null;
+    };
 
+/** What a test runs against: the endpoint as entered, or the server's own model. */
+export type DecisionTestInput =
+  | { backend: 'default' }
+  | Extract<DecisionSettingsInput, { backend: 'endpoint' }>;
+
+/** One sample decision: the pick (null for nobody), its confidence and latency, or why it failed. */
 export type DecisionTestOutcome = {
   ok: boolean;
   agent: string | null;
@@ -47,26 +55,20 @@ export type DecisionTestOutcome = {
   error: { code: string; message: string } | null;
 };
 
-export type GetDecisionSettingsResult =
-  | { kind: 'loaded'; settings: DecisionSettings }
-  | { kind: 'unauthenticated'; message?: string }
-  | { kind: 'forbidden'; message?: string }
-  | { kind: 'unsupported'; message?: string };
+/**
+ * A save the server refused for its values, with its machine-readable reason
+ * where it gave one: `endpoint_not_allowed` (this server does not take an own
+ * endpoint) or `backend_not_offered` (a model was named; the server chooses).
+ */
+export type DecisionRefusal = { code: string | null; message: string };
 
-export type UpdateDecisionSettingsResult =
+/** The answer to a save: the settings as they now stand, or why they were refused. */
+export type DecisionSaveResult =
   | { kind: 'saved'; settings: DecisionSettings }
-  | { kind: 'unauthenticated'; message?: string }
-  | { kind: 'forbidden'; message?: string }
-  | { kind: 'unsupported'; message?: string };
+  | { kind: 'refused'; refusal: DecisionRefusal };
 
-export type ClearDecisionSettingsResult =
-  | { kind: 'cleared'; settings: DecisionSettings }
-  | { kind: 'unauthenticated'; message?: string }
-  | { kind: 'forbidden'; message?: string }
-  | { kind: 'unsupported'; message?: string };
-
-export type TestDecisionSettingsResult =
-  | { kind: 'tested'; outcome: DecisionTestOutcome }
-  | { kind: 'unauthenticated'; message?: string }
-  | { kind: 'forbidden'; message?: string }
-  | { kind: 'unsupported'; message?: string };
+/**
+ * A workspace's default routing (`GET/PUT /decision-settings/default-routing`):
+ * a mode, or null to follow the server's default.
+ */
+export type DefaultRouting = { mode: DefaultRoutingMode | null };

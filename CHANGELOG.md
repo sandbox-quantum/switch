@@ -53,6 +53,13 @@ version of their own to them without also giving them a release of their own.
 ### [Unreleased]
 
 #### Changed
+- **The web dashboard's room page and Settings → Message routing match
+  Switch Console's.** A room's page shows its routing (the workspace default
+  or one of Auto-route, Follow-ups, Mentions only and One agent) with the
+  same control as Console's room panel, through `PUT /gateway/rooms/{id}/routing`.
+  Message routing sets the workspace's default routing and shows the model the
+  server uses, with no model list; a self-hosted server still offers the
+  workspace's own endpoint.
 - **Hosted agents v1 is frozen: every new cloud machine is a box.** There's no
   longer a setting to choose between v1 and boxes. A person who already has a
   v1 cloud machine (an EC2 VM the hosted controller runs) keeps it: it is
@@ -5282,17 +5289,20 @@ version of their own to them without also giving them a release of their own.
   `antigravity-acp` runtime queues the message as before. Any other ACP
   provider can opt in with the new `steersRunningTurn` hook.
 
-- **Settings → Message routing names the server default and each choice by
-  its model, and offers the server's self-hosted model and Gemini.** The
-  server default reads, for instance, "Server default: Qwen3 235B (Bedrock)";
-  the choices are the server's self-hosted model, Gemini (with the model it
-  falls back to when slow, and after how long), Claude Haiku on Bedrock,
-  Claude Haiku with your Anthropic key, your own endpoint and none, each
-  offered where the server's decision service runs it. Each choice shows its
-  model and the confidence threshold it uses by default, and the threshold
-  field shows the one that applies when left blank. When the server can't
-  read its decision service, the page says so and keeps the saved choice.
-  "Self-hosted endpoint" is now "Your own endpoint".
+- **Each room has one routing setting, shown and set the same way in Console
+  and the web dashboard.** A room's settings offer "Workspace default
+  (currently …)" and four modes for a message that tags no agent: Auto-route,
+  Follow-ups, Mentions only and One agent, which asks for its agent before
+  anything is saved. The page says whether the room follows the workspace
+  default or has its own choice, and the triage agent stays with Auto-route.
+  It replaces the room's auto-route switch, and writes what `!routing` does.
+- **Settings → Message routing sets the workspace's default routing, and no
+  longer offers a list of models.** Rooms that haven't chosen their own
+  routing follow the default chosen there, or the server's. The model
+  Auto-route uses is named, and chosen by the server. On a self-hosted server
+  a workspace can still use its own decision endpoint, with its key and a
+  test; on Switch Cloud there is no endpoint to set. A save the server refuses
+  says why in plain words.
 
 #### Security
 
