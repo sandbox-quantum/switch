@@ -1449,3 +1449,50 @@ def test_the_removals_list_is_read_by_name_and_a_missing_one_is_empty() -> None:
 
     answers.append(HTTPError("u", 404, "x", None, None))  # type: ignore[arg-type]
     assert api.box_removals() == {}
+
+
+# ── A full round reports only what changed ───────────────────────────────────
+
+
+def test_a_full_round_with_nothing_changed_reports_no_box(tmp_path: Path) -> None:
+    """One report a box per round was one call to Core a box every round, for every box, changed or not."""
+    core, kube = FakeCore([_running(M1), _running(M2)]), FakeKube()
+    workers = _workers(tmp_path, SCALER, {M1: NS1, M2: NS2}, core=core, kube=kube)
+    workers.run_round()
+    assert sorted(machine for machine, _ in core.observed) == [M1, M2]
+    for _ in range(3):
+        workers.run_round()
+    assert len(core.observed) == 2
+
+
+def test_a_box_is_reported_again_when_core_moves_its_revision_or_state(tmp_path: Path) -> None:
+    """Core needs `running` at a new revision, or it times the start out; and a state Core changed on its own (an
+    error it timed out) is told what the box is doing, as before."""
+    core, kube = FakeCore([_running(M1)]), FakeKube()
+    workers = _workers(tmp_path, SCALER, {M1: NS1}, core=core, kube=kube)
+    workers.run_round()
+    core.listed = [{**_running(M1), "revision": 4}]
+    workers.run_round()
+    core.listed = [{**_running(M1), "revision": 4, "state": "error"}]
+    workers.run_round()
+    workers.run_round()
+    assert core.observed == [(M1, {"state": "running"})] * 3
+
+
+def test_a_report_core_did_not_take_is_sent_again_next_round(tmp_path: Path) -> None:
+    class OnceRefused(FakeCore):
+        refused = False
+
+        def observe(self, machine_id: str, state: str, revision: int, error=None, **extra) -> None:  # type: ignore[no-untyped-def]
+            if not self.refused:
+                self.refused = True
+                raise RuntimeError("Core call failed")
+            super().observe(machine_id, state, revision, error, **extra)
+
+    core, kube = OnceRefused([_running(M1)]), FakeKube()
+    workers = _workers(tmp_path, SCALER, {M1: NS1}, core=core, kube=kube)
+    workers.run_round()
+    assert core.observed == []
+    workers.run_round()
+    workers.run_round()
+    assert core.observed == [(M1, {"state": "running"})]
