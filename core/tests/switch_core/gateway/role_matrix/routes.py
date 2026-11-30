@@ -454,7 +454,10 @@ ROUTES: dict[str, Case] = {
         f"{G}/organizations/current/workspaces", anyone()
     ),
     "POST /gateway/organizations/current/workspaces": post(
-        f"{G}/organizations/current/workspaces", org_admin(), json={"name": "{tag}-ws"}
+        f"{G}/organizations/current/workspaces",
+        org_admin(ok=409),
+        json={"name": "{tag}-ws"},
+        why="The organization's admin, who is told it already has its one workspace.",
     ),
     "PATCH /gateway/organizations/current": patch(
         f"{G}/organizations/current", org_admin(), json={"name": "{tag}-org"}

@@ -45,6 +45,8 @@ from switch_core.connections.adapters import (
     AccessToken,
     ConnectionNotRevocable,
     ConnectionSecret,
+    GrantResourceAdapter,
+    GrantResources,
     IssuedToken,
     IssueRequest,
     PastingAdapter,
@@ -2277,6 +2279,41 @@ class ServiceBroker:
             resources=checked,
         )
 
+    async def list_grant_resources(
+        self, session: AsyncSession, *, owner_id: str, service: str
+    ) -> GrantResources | None:
+        """Selectable resources the owner can grant for `service`, or None when
+        grants for `service` reach the whole connected account. Ends `session`'s
+        transaction; never exposes credentials."""
+        terms = await self._grant_terms(
+            session,
+            owner_id=owner_id,
+            service=service,
+            access=None,
+            tool_mode=None,
+            tools=None,
+        )
+        await session.commit()
+        if not isinstance(terms.adapter, GrantResourceAdapter):
+            return None
+        owner_token = await self._access_token(
+            owner_id, service, terms.adapter, reader="owner"
+        )
+        try:
+            return await terms.adapter.list_grant_resources(
+                owner_token.token, pasted=terms.pasted
+            )
+        except ReauthorizationRequiredError as error:
+            raise await self._needs_reauthorization(
+                owner_id, service, error, reader="owner"
+            ) from None
+        except ServiceUnavailableError as error:
+            raise ServiceError(503, INTERNAL, str(error), retryable=True) from None
+        except ServiceAdapterError as error:
+            raise ServiceError(
+                422, VALIDATION_ERROR, str(error), retryable=False
+            ) from None
+
     async def set_grant(
         self,
         session: AsyncSession,
@@ -2320,14 +2357,21 @@ class ServiceBroker:
         owner_token = await self._access_token(
             actor_id, service, adapter, reader="owner"
         )
-        request = IssueRequest(
-            service=service,
-            access=level_name,
-            reach=reach,
-            resources=resources,
-            pasted=terms.pasted,
-        )
         try:
+            resolved_resources = (
+                await adapter.resolve_grant_resources(
+                    owner_token.token, resources, pasted=terms.pasted
+                )
+                if resources and isinstance(adapter, GrantResourceAdapter)
+                else resources
+            )
+            request = IssueRequest(
+                service=service,
+                access=level_name,
+                reach=reach,
+                resources=resolved_resources,
+                pasted=terms.pasted,
+            )
             checked = await adapter.check_grant(owner_token.token, request)
         except ReauthorizationRequiredError as error:
             raise await self._needs_reauthorization(

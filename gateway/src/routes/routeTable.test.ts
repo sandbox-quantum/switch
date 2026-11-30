@@ -72,6 +72,10 @@ describe("areaOf", () => {
     expect(areaOf("/settings/org/connector-apps")).toBe("organization");
   });
 
+  it("names the area of a page reached by its own address within it", () => {
+    expect(areaOf("/settings/devices/c1")).toBe("workspace");
+  });
+
   it("names none for a page outside them, or a URL that only redirects", () => {
     expect(areaOf("/rooms")).toBeNull();
     expect(areaOf("/organization")).toBeNull();

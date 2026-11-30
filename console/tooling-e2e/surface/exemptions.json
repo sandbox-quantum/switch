@@ -170,6 +170,7 @@
     "list_references",
     "list_roles",
     "list_room_groups",
+    "list_service_resources",
     "list_templates",
     "load_internal_documents",
     "release_role",
