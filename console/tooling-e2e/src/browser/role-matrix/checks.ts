@@ -22,6 +22,12 @@ import type { PageObjects } from './world.ts';
 /** A catalogue slug for the connector detail page. */
 const CONNECTOR = 'github';
 
+/**
+ * A device for the device page: no persona enrolls one, and the page opens
+ * for whoever may see Devices, saying the device is not one of theirs.
+ */
+const DEVICE = 'no-such-device';
+
 /** The object an `:id` parameter names, by what the path starts with. */
 const ID_BY_PREFIX: readonly [string, Exclude<keyof PageObjects, 'names'>][] = [
   ['/resources/references/', 'referenceId'],
@@ -37,7 +43,8 @@ export function fill(path: string, objects: PageObjects): string {
     .replace(':roomId', objects.roomId)
     .replace(':documentId', objects.documentId)
     .replace(':agentId', objects.agentId)
-    .replace(':connectorId', CONNECTOR);
+    .replace(':connectorId', CONNECTOR)
+    .replace(':deviceId', DEVICE);
   if (filled.includes(':id')) {
     const entry = ID_BY_PREFIX.find(([prefix]) => path.startsWith(prefix));
     if (entry === undefined) {

@@ -182,6 +182,19 @@ describe("AIProvidersPage", () => {
     expect(screen.getByRole("button", { name: "Recheck Codex on laptop" })).toBeTruthy();
   });
 
+  it("offers no way to add a device of its own, and leads to Devices when you have none", async () => {
+    answer({
+      "GET /management/controllers": [200, []],
+      "GET /management/providers": [200, PROVIDERS],
+      "GET /hosted-machines": [200, { available: false, machines: [] }],
+    });
+    renderPage();
+
+    expect(await screen.findByText("You have no devices yet")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Add device" })).toBeNull();
+    expect(screen.getByRole("link", { name: "Go to Devices" }).getAttribute("href")).toBe("/settings/devices");
+  });
+
   it("leads to setting up Switch Cloud where there is one to have and you have none yet", async () => {
     answer({
       "GET /management/controllers": [200, []],

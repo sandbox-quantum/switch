@@ -9,7 +9,10 @@ import type { Fixtures } from '../../fixtures/fixtures.ts';
  * scenario over HTTP, as the matrix describes them (`Persona`):
  *
  * - an organization, made by its organization admin, with its first
- *   workspace (where the matrix is checked) and a second one;
+ *   workspace (where the matrix is checked); or, where a scenario needs a
+ *   second workspace, one the platform operator makes with both and hands to
+ *   its organization admin, since each organization has one workspace and
+ *   only the operator may make one with more;
  * - a workspace admin and a member, each brought into the first workspace by
  *   an invitation link, as people join today;
  * - the platform operator, who is the harness's own gateway admin, holds no
@@ -83,12 +86,39 @@ export class RoleWorld {
   }
 
   /**
-   * Another workspace in the organization `creator`'s session is in, named
-   * for `role`. Only an organization admin may add one, and becomes its admin.
+   * An organization with two workspaces, the second named for `secondRole`.
+   * Each organization has one workspace and its own admins are refused
+   * another, so the platform operator makes it with both, on a session of
+   * its own, brings in a new account named for `role` as the first's admin
+   * by invitation and makes them the organization's admin. The operator's
+   * choice of workspace is put back, as `operatorIn` does.
    */
-  async addWorkspace(creator: Account, role: string): Promise<Workspace> {
-    const workspace = await creator.client.createOrganizationWorkspace(this.names.name(role));
-    return { id: workspace.id, name: workspace.name };
+  async organizationWithTwoWorkspaces(
+    role: string,
+    secondRole: string
+  ): Promise<{ organization: Organization; second: Workspace }> {
+    const email = this.operatorLogin.gatewayAdminEmail;
+    const password = this.operatorLogin.gatewayAdminPassword;
+    const home = await this.admin.tenantId();
+    const chooser = this.admin.as(email, password);
+    this.fixtures.defer(`the operator's choice of workspace (${home})`, () =>
+      chooser.switchTenant(home)
+    );
+    const operator = this.admin.as(email, password);
+    const { workspace } = await operator.createOrganization(this.names.name(`${role}-org`));
+    const second = await operator.createOrganizationWorkspace(this.names.name(secondRole));
+    const admin = await this.account(role, 'organization admin');
+    await admin.client.acceptInvitation(await operator.createInvitation(workspace.id, 'admin'));
+    await operator.setOrganizationRole(admin.id, 'org_admin');
+    await chooser.switchTenant(home);
+    return {
+      organization: {
+        name: workspace.name,
+        workspace: { id: workspace.id, name: workspace.name },
+        admin,
+      },
+      second: { id: second.id, name: second.name },
+    };
   }
 
   /**

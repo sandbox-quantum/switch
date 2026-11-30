@@ -1,3 +1,4 @@
+import { toDiscoverText } from '@switch-console/chat-ui/components/connectors-catalog';
 import { describe, expect, it } from 'vitest';
 import {
   type ConnectFlowState,
@@ -37,7 +38,6 @@ import {
   profileConnectAction,
   reconnectNote,
   signInLabel,
-  toDiscoverText,
   tokenLifetimeLabel,
   workspaceOffNotice,
 } from '@renderer/features/connectors/connectors-catalog';
