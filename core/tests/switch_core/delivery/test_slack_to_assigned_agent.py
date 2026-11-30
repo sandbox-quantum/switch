@@ -107,6 +107,7 @@ class SlackRoom:
             _session_factory=world.session_factory,
             _room_tenant=AsyncMock(return_value="tenant-1"),
             _already_handed_in=_not_handed_in,
+            _max_attachment_bytes=20 * 1024 * 1024,
         )
         return core
 

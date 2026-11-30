@@ -19,7 +19,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
-from typing import TYPE_CHECKING, TypeVar
+from typing import TYPE_CHECKING, TypeVar, cast
 
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -41,8 +41,16 @@ from switch_core.bridges.collaboration.adapter import (
     SupportsSharedConnection,
     agent_identity,
 )
+from switch_core.bridges.collaboration.inbound_files import FileTooLarge
+from switch_core.bridges.collaboration.inbound_limits import (
+    DEFAULT_INBOUND_LIMITS,
+    BridgeLimitReached,
+    InboundLimits,
+)
 from switch_core.bridges.collaboration.link_prompts import answer_prompt
 from switch_core.bridges.collaboration.models import (
+    Attachment,
+    AttachmentFailure,
     ChannelInUse,
     ChannelType,
     InboundAgentJoin,
@@ -56,6 +64,7 @@ from switch_core.bridges.collaboration.models import (
     InboundUserJoin,
     InboundUserLeave,
     OutboundAttachment,
+    PendingFile,
 )
 from switch_core.bridges.collaboration.session.refusal import InboundActor, Refused
 from switch_core.bridges.collaboration.session.renderers import INTERRUPT_ACTION
@@ -158,6 +167,7 @@ if TYPE_CHECKING:
     )
     from switch_core.clients.client_lifecycle_service import ClientLifecycleService
     from switch_core.clients.workspace_consumer import WorkspaceConsumer
+    from switch_core.db.models import Room
     from switch_core.events import CommandEvent
     from switch_core.room_service import RoomService
 
@@ -447,6 +457,8 @@ class CollaborationCore:
     _read_back_done: asyncio.Event | None = None
     _identities_begun: asyncio.Event | None = None
     _receipts = MessagingEventReceiptStore()
+    _inbound_limits: InboundLimits = DEFAULT_INBOUND_LIMITS
+    _downloads: asyncio.Semaphore | None = None
 
     def __init__(
         self,
@@ -2017,13 +2029,17 @@ class CollaborationCore:
             async with lock:
                 room_ids = self._channel_to_room.get(msg.channel_id)
                 if room_ids is None:
-                    room_ids = await self._create_room_for_channel(
-                        channel_id=msg.channel_id,
-                        channel_type=msg.channel_type,
-                        agent_name=msg.agent_name,
-                        sender_name=msg.sender_name,
-                        channel_name=msg.channel_name,
-                    )
+                    try:
+                        room_ids = await self._create_room_for_channel(
+                            channel_id=msg.channel_id,
+                            channel_type=msg.channel_type,
+                            agent_name=msg.agent_name,
+                            sender_name=msg.sender_name,
+                            channel_name=msg.channel_name,
+                        )
+                    except BridgeLimitReached as reached:
+                        await self._tell_limit_reached(msg, reached)
+                        return None
             if room_ids is None:
                 _warn_no_room(_log_platform(self), msg.channel_id, msg.message_ref)
                 return None
@@ -2041,12 +2057,16 @@ class CollaborationCore:
                 await self._maybe_guide_self_mention(msg, room_id)
 
         await self._repair_placeholder_username(msg.sender_id, msg.sender_name)
-        human_actor = await self._ensure_human_in_room(
-            external_user_id=msg.sender_id,
-            external_username=msg.sender_name,
-            room_id=room_id,
-            transport_room_id=transport_room_id,
-        )
+        try:
+            human_actor = await self._ensure_human_in_room(
+                external_user_id=msg.sender_id,
+                external_username=msg.sender_name,
+                room_id=room_id,
+                transport_room_id=transport_room_id,
+            )
+        except BridgeLimitReached as reached:
+            await self._tell_limit_reached(msg, reached)
+            return None
         if human_actor is None:
             logger.warning(
                 "[BRIDGE-IN] hand-in dropped: platform=%s channel=%s post=%s "
@@ -2070,6 +2090,8 @@ class CollaborationCore:
         except MessageRefused as refused:
             await self._tell_message_refused(msg, refused, transport_room_id)
             return None
+        if msg.pending_files:
+            msg = await self._with_downloads(msg)
 
         # Bridge threads inbound: if the external post replied into a thread,
         # resolve that external root to the room event we bridged for it.
@@ -2373,6 +2395,95 @@ class CollaborationCore:
                 external_post_id=msg.message_ref,
             )
         return first_event_id
+
+    async def _tell_limit_reached(
+        self, msg: InboundMessage, reached: BridgeLimitReached
+    ) -> None:
+        """Tell the sender their message was not relayed because the bridge is
+        at a limit its operator set."""
+        logger.warning(
+            "[BRIDGE-IN] message from %s in channel %s not relayed: %s",
+            msg.sender_name,
+            msg.channel_id,
+            reached,
+        )
+        await self._post_sender_notice(
+            msg,
+            f"🚫 Your message was not delivered. {reached}",
+            AdminMessageType.MESSAGE_REFUSED,
+        )
+
+    def set_inbound_limits(self, limits: InboundLimits) -> None:
+        """What this bridge takes in from its platform (`inbound_limits.py`).
+        Set by the lifecycle before the bridge starts."""
+        self._inbound_limits = limits
+        self._downloads = asyncio.Semaphore(limits.downloads_at_once)
+
+    async def _with_downloads(self, msg: InboundMessage) -> InboundMessage:
+        """`msg` with the files it named downloaded, once it is admitted.
+
+        A message's files past `files_per_message` are not downloaded, and
+        each file is held to the size limit: one the platform reports over it
+        is not fetched, and one that runs past it is stopped as it is read.
+        The bridge runs at most `downloads_at_once` downloads, whoever sent
+        them. Every file not relayed is told in the room, with why."""
+        limits = self._inbound_limits
+        if self._downloads is None:
+            self._downloads = asyncio.Semaphore(limits.downloads_at_once)
+        taken = msg.pending_files[: limits.files_per_message]
+        failures = list(msg.attachment_failures)
+        for file in msg.pending_files[limits.files_per_message :]:
+            failures.append(
+                AttachmentFailure(
+                    filename=file.filename,
+                    reason=f"a message brings at most {limits.files_per_message} "
+                    "files into Switch; send the rest in another message",
+                )
+            )
+        attachments = list(msg.attachments)
+        for file in taken:
+            downloaded = await self._download(file)
+            if isinstance(downloaded, AttachmentFailure):
+                failures.append(downloaded)
+            else:
+                attachments.append(downloaded)
+        return msg.model_copy(
+            update={
+                "attachments": attachments,
+                "attachment_failures": failures,
+                "pending_files": [],
+            }
+        )
+
+    async def _download(self, file: PendingFile) -> Attachment | AttachmentFailure:
+        limit = self._max_attachment_bytes
+        if file.size is not None and file.size > limit:
+            logger.info(
+                "[BRIDGE-IN] %s attachment %s is %d bytes, over the %d cap",
+                _log_platform(self),
+                file.filename,
+                file.size,
+                limit,
+            )
+            return AttachmentFailure(
+                filename=file.filename,
+                reason=f"{file.size} bytes exceeds the {limit} byte limit",
+            )
+        assert self._downloads is not None
+        try:
+            async with self._downloads:
+                return await self._adapter.download_inbound_file(file)
+        except FileTooLarge as refused:
+            return AttachmentFailure(filename=file.filename, reason=str(refused))
+        except Exception as exc:
+            logger.exception(
+                "[BRIDGE-IN] failed to download %s attachment %s",
+                _log_platform(self),
+                file.filename,
+            )
+            return AttachmentFailure(
+                filename=file.filename, reason=f"download failed: {exc}"
+            )
 
     async def _tell_message_refused(
         self, msg: InboundMessage, refused: MessageRefused, transport_room_id: str
@@ -2975,6 +3086,9 @@ class CollaborationCore:
         instead of the old, in place, and nobody is handed it again. An edit
         does not address anyone afresh.
 
+        The edit is admitted first, as a new message is (`_admit_edit`): one
+        refused leaves the message as it was, and its author is told.
+
         The new words pass Switch Trust as a new message would. Words it
         refuses are not kept, and nor are the old ones, which the author has
         withdrawn: the message is deleted.
@@ -3003,6 +3117,21 @@ class CollaborationCore:
             )
             return
         content = self._adapter.translate_inbound(event.content)
+        async with tenant_session(self._session_factory, tenant_id) as session:
+            author = await self._external_user_store.get_by_transport_user_id(
+                session, self._bridge_id, written_there.sender_id
+            )
+            room = await self._room_store.get(session, room_id)
+        if author is None or room is None:
+            raise RuntimeError(
+                f"{event.message_ref} edited in channel {event.channel_id}: its "
+                f"room {room_id} or its author {written_there.sender_id} is gone"
+            )
+        try:
+            self._admit_edit(author, content)
+        except MessageRefused as edit_refused:
+            await self._tell_edit_refused(event, room, author, edit_refused)
+            return
         check = await check_message(
             self._trust_client,
             self._session_factory,
@@ -3061,6 +3190,54 @@ class CollaborationCore:
             event.message_ref,
             event.channel_id,
             room_id,
+        )
+
+    def _admit_edit(self, author: ExternalUser, content: str) -> None:
+        """Let `author` change a message to `content`, or raise why not, as a
+        new message is admitted: held to the length limit, and drawn from the
+        same allowance, since an edit costs a Switch Trust check and a rewrite
+        of every agent's copy as a message does."""
+        actor = self._client_lifecycle.get(author.client_id)
+        if actor is None:
+            raise RuntimeError(
+                f"The human actor {author.client_id} of {author.external_user_id} "
+                f"on bridge {self._bridge_id} is not running here, so its edit "
+                "cannot be held to its allowance"
+            )
+        actor.admit_message(content)
+
+    async def _tell_edit_refused(
+        self,
+        event: InboundMessageEdited,
+        room: Room,
+        author: ExternalUser,
+        refused: MessageRefused,
+    ) -> None:
+        """Tell the author why their edit was not applied, as a refused
+        message is told (`_tell_message_refused`): once for a run of edits
+        refused for pace, and for each one refused for its length."""
+        logger.warning(
+            "[BRIDGE-IN] edit of %s by %s not applied in room %s: %s",
+            event.message_ref,
+            author.external_username,
+            room.id,
+            refused.reason,
+        )
+        if isinstance(refused, SendRateLimited) and not refused.first:
+            return
+        notice_for = InboundMessage(
+            channel_id=event.channel_id,
+            channel_type=cast(ChannelType, room.channel_type or "channel_public"),
+            sender_id=author.external_user_id,
+            sender_name=author.external_username,
+            content=event.content,
+            message_ref=event.message_ref,
+        )
+        await self._post_sender_notice(
+            notice_for,
+            f"🚫 Your edit was not applied; the room still has your message as "
+            f"it was. {refused}",
+            AdminMessageType.MESSAGE_REFUSED,
         )
 
     async def _handle_channel_removed(self, event: InboundChannelRemoved) -> None:
@@ -3144,6 +3321,22 @@ class CollaborationCore:
         existing = await self._adopt_existing_room(channel_id)
         if existing is not None:
             return existing
+
+        rooms_max = self._inbound_limits.auto_rooms_max
+        if rooms_max is not None:
+            async with tenant_session(
+                self._session_factory, self._bridge_tenant_id
+            ) as session:
+                rooms = len(
+                    await self._room_store.get_by_bridge(session, self._bridge_id)
+                )
+            if rooms >= rooms_max:
+                raise BridgeLimitReached(
+                    f"This messaging app already has {rooms} rooms in Switch, the "
+                    f"most it makes on its own ({rooms_max}), so this channel gets "
+                    "no room. A Switch admin can link it to a room by hand, or "
+                    "raise BRIDGE_AUTO_ROOMS_MAX."
+                )
 
         agent_ids = await self._resolve_agents_for_channel(channel_id, channel_type)
         owner_id = await self._owner_from_platform_account(
@@ -4127,6 +4320,20 @@ class CollaborationCore:
                 f"{self._bridge_id}: name collides with a registered Switch agent"
                 " (likely a bridged agent bot misclassified as a user)"
             )
+
+        people_max = self._inbound_limits.people_max
+        if people_max is not None:
+            async with self._session_factory() as session:
+                known = await self._external_user_store.count_by_bridge(
+                    session, self._bridge_id
+                )
+            if known >= people_max:
+                raise BridgeLimitReached(
+                    f"This messaging app already knows {known} people, the most "
+                    f"this Switch server takes from it ({people_max}), so "
+                    "messages from anyone new are not relayed. A Switch admin "
+                    "can raise BRIDGE_PEOPLE_MAX."
+                )
 
         sanitized = re.sub(r"[^a-z0-9_-]", "-", external_username.lower()).strip("-")
         # Scope to the bridge: the same username on two bridges of the same

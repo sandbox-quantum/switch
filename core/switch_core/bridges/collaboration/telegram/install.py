@@ -20,6 +20,7 @@ import asyncio
 import hmac
 import json
 import logging
+import time
 from collections.abc import Awaitable, Callable, Mapping
 from typing import Any, ClassVar
 
@@ -143,6 +144,12 @@ DIRECT_MESSAGE_REPLY = (
     "👋 Direct messages to this bot aren't routed to anyone. Connect a group "
     "or channel from Switch, then mention an agent there."
 )
+# One chat is told that direct messages reach no one at most once in this
+# long, however often it writes.
+DIRECT_MESSAGE_REPLY_WINDOW_S = 3600.0
+# Past this many chats remembered, the ones whose window has passed are
+# forgotten.
+_FORGET_DIRECT_REPLIES_PAST = 10_000
 
 
 def _as_dict(value: object) -> dict[str, Any] | None:
@@ -223,6 +230,10 @@ class TelegramAppInstaller(MessagingAppInstaller):
         # not to be told so. In memory: the app runs on one pod, and a restart
         # only risks a needless notice.
         self._proposed: set[str] = set()
+        # When each private chat was last told its messages reach no one. In
+        # memory for the same reason.
+        self._direct_replies: dict[str, float] = {}
+        self._clock: Callable[[], float] = time.monotonic
 
     def authorize_url(self, *, state: str, redirect_uri: str) -> str:
         """The link that adds the bot to a group and claims it.
@@ -560,8 +571,9 @@ class TelegramAppInstaller(MessagingAppInstaller):
         period, and only if no claim has landed by then. A channel is not
         answered: every channel is added unclaimed, because its code can only
         be posted once the bot is in, and a notice there would reach every
-        subscriber. A direct message is answered each time, as the
-        self-registered bridge answers one. Everything else from an unowned
+        subscriber. A direct message is answered at most once a
+        `DIRECT_MESSAGE_REPLY_WINDOW_S` per chat, so writing to the bot fast
+        cannot make it write back as fast. Everything else from an unowned
         chat gets no answer: the bot stays, and stays quiet.
         """
         member = _as_dict(payload.get("my_chat_member"))
@@ -580,9 +592,33 @@ class TelegramAppInstaller(MessagingAppInstaller):
         message = _as_dict(payload.get("message"))
         sent_in = _as_dict(message.get("chat")) if message is not None else None
         if sent_in is not None and sent_in.get("type") == "private":
+            if not self._take_direct_reply(workspace_id):
+                logger.debug(
+                    "Not answering direct message in chat %s again: it was "
+                    "answered within the last %.0f s",
+                    workspace_id,
+                    DIRECT_MESSAGE_REPLY_WINDOW_S,
+                )
+                return
             await self._client.bot.send_message(
                 chat_id=int(workspace_id), text=DIRECT_MESSAGE_REPLY
             )
+
+    def _take_direct_reply(self, chat_id: str) -> bool:
+        """Whether `chat_id` may be answered now, noting it as answered when
+        it may."""
+        now = self._clock()
+        last = self._direct_replies.get(chat_id)
+        if last is not None and now - last < DIRECT_MESSAGE_REPLY_WINDOW_S:
+            return False
+        if len(self._direct_replies) >= _FORGET_DIRECT_REPLIES_PAST:
+            self._direct_replies = {
+                chat: at
+                for chat, at in self._direct_replies.items()
+                if now - at < DIRECT_MESSAGE_REPLY_WINDOW_S
+            }
+        self._direct_replies[chat_id] = now
+        return True
 
     def shared_connection(self) -> TelegramAppClient:
         """The shared bot, once it has said who it is.
