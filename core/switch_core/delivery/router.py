@@ -2329,6 +2329,7 @@ class MessageRouter:
             )
         )
         deliveries = []
+        routes: list[ConversationRoute] = []
         for recipient in recipients:
 
             async def decide(recipient: AgentRecipient = recipient) -> Delivery:
@@ -2341,7 +2342,7 @@ class MessageRouter:
                         agent_user_id=recipient.transport_user_id,
                     )
                 )
-                return await recipient.decide_post(
+                delivery = await recipient.decide_post(
                     session,
                     files,
                     named=named[recipient.agent.id],
@@ -2351,19 +2352,38 @@ class MessageRouter:
                     follow=follow,
                     routed_reason=None,
                 )
+                if (
+                    delivery.own_event is not None
+                    and follow is not None
+                    and follow.route is not None
+                ):
+                    routes.append(follow.route)
+                return delivery
 
             deliveries.append((recipient, await _decided(recipient, lead, decide)))
-        if (
-            conversation is None
-            or not conversation.auto_route_on
-            or any(delivery.own_event is not None for _, delivery in deliveries)
-        ):
+        if conversation is None:
+            return deliveries, False
+        if any(delivery.own_event is not None for _, delivery in deliveries):
+            if routes:
+                count_untagged(_ROUTE_OUTCOMES[routes[0]])
+            return deliveries, False
+        if not conversation.auto_route_on:
+            if await conversation.from_a_person(session):
+                if conversation.mode is RoutingMode.MENTIONS_ONLY:
+                    count_untagged("mentions_only")
+                elif await self._gate_held_back(session, reads):
+                    count_untagged("gate_closed")
             return deliveries, False
         if not conversation.message.body.strip():
             if await conversation.from_a_person(session):
                 _count_untagged_skipped_file_without_text(reads.room_id, lead)
             return deliveries, False
-        return deliveries, await self._asks_for_a_decision(session, conversation)
+        if await self._asks_for_a_decision(session, conversation):
+            count_untagged("decided")
+            return deliveries, True
+        if await conversation.from_a_person(session):
+            count_untagged("skipped_small_talk")
+        return deliveries, False
 
     async def _decide_arrival(
         self,

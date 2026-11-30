@@ -59,6 +59,7 @@ from switch_core.logging_context import STRUCTURED_FIELDS, LogContextFilter
 from switch_core.observability.catalogue import (
     DECISION_NOTICES,
     DECISION_SETTLED,
+    DECISION_UNTAGGED,
     DECISION_WAIT,
 )
 from switch_core.outbound import OutboundPolicy
@@ -880,6 +881,36 @@ class TestPostsWithFiles:
         assert record["message_key"] == told
         assert record["attachments"] == 1
         assert await _pending(world) == []
+
+    async def test_a_captioned_post_is_counted_as_decided(
+        self, room: Journey, service: DecisionService
+    ) -> None:
+        service.pick = "reviewer"
+
+        with recording_metrics() as registry:
+            await room.send_file(
+                "bob", "screenshot.png", at=10, caption="why is this page blank?"
+            )
+            readings = Readings(registry)
+
+        assert readings.total(DECISION_UNTAGGED.name) == 1
+        assert readings.total(DECISION_UNTAGGED.name, outcome="decided") == 1
+
+    async def test_a_post_for_the_rooms_one_agent_is_counted_as_one_agent(
+        self, room: Journey, service: DecisionService
+    ) -> None:
+        await room.command("alice", "assign-agent", "@helper", at=5)
+
+        with recording_metrics() as registry:
+            told = await room.send_file(
+                "bob", "screenshot.png", at=10, caption="why is this page blank?"
+            )
+            readings = Readings(registry)
+
+        assert await room.reached(told) == {"helper"}
+        assert service.requests == []
+        assert readings.total(DECISION_UNTAGGED.name) == 1
+        assert readings.total(DECISION_UNTAGGED.name, outcome="one_agent") == 1
 
     async def test_two_images_in_one_post_are_delivered_together(
         self, room: Journey, service: DecisionService
