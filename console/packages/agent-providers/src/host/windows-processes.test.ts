@@ -1,8 +1,34 @@
+import type * as childProcessModule from 'node:child_process';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { fenceDeadOwner, killProcessTree, processCommandLine } from './process-fence';
-import { descendants, listWindowsProcesses, type WindowsProcess } from './windows-processes';
+import {
+  descendants,
+  listWindowsProcesses,
+  windowsProcess,
+  type WindowsProcess,
+} from './windows-processes';
+
+let mockExecFile: ((file: string, args: string[], options: any, callback: any) => void) | null =
+  null;
+
+vi.mock('node:child_process', async (importOriginal) => {
+  const actual = await importOriginal<typeof childProcessModule>();
+  return {
+    ...actual,
+    execFile: (file: string, ...rest: any[]) => {
+      if (mockExecFile) {
+        const callback =
+          typeof rest[rest.length - 1] === 'function' ? rest[rest.length - 1] : undefined;
+        const options = rest.length > 1 && typeof rest[1] === 'object' ? rest[1] : {};
+        const args = Array.isArray(rest[0]) ? rest[0] : [];
+        return mockExecFile(file, args, options, callback);
+      }
+      return (actual.execFile as any)(file, ...rest);
+    },
+  };
+});
 
 const at = (seconds: number) => Date.UTC(2026, 0, 1) + seconds * 1000;
 const proc = (pid: number, ppid: number, created: number): WindowsProcess => ({
@@ -37,6 +63,76 @@ describe('descendants', () => {
   it('survives a parent cycle', () => {
     const processes = [proc(11, 12, 5), proc(12, 11, 6)];
     expect(descendants(processes, 11, at(0)).map((entry) => entry.pid)).toEqual([12]);
+  });
+});
+
+describe('listWindowsProcesses', () => {
+  it('constructs a command without filter when omitted', async () => {
+    let capturedArgs: string[] = [];
+    mockExecFile = (_file, args, _options, callback) => {
+      capturedArgs = args;
+      callback?.(null, { stdout: '[]', stderr: '' });
+    };
+    try {
+      const result = await listWindowsProcesses();
+      expect(result).toEqual([]);
+      const commandArg = capturedArgs[capturedArgs.indexOf('-Command') + 1];
+      expect(commandArg).toContain('Get-CimInstance Win32_Process |');
+      expect(commandArg).not.toContain('$filter =');
+    } finally {
+      mockExecFile = null;
+    }
+  });
+
+  it('safely encodes filter to prevent command injection', async () => {
+    let capturedArgs: string[] = [];
+    mockExecFile = (_file, args, _options, callback) => {
+      capturedArgs = args;
+      callback?.(null, { stdout: '[]', stderr: '' });
+    };
+    try {
+      const maliciousFilter = "Name = 'node.exe'; Start-Process calc.exe; #";
+      const result = await listWindowsProcesses(maliciousFilter);
+      expect(result).toEqual([]);
+      const commandArg = capturedArgs[capturedArgs.indexOf('-Command') + 1];
+      expect(commandArg).toContain('Get-CimInstance Win32_Process -Filter $filter');
+      expect(commandArg).not.toContain('Start-Process calc.exe');
+      const expectedBase64 = Buffer.from(maliciousFilter, 'utf8').toString('base64');
+      expect(commandArg).toContain(expectedBase64);
+    } finally {
+      mockExecFile = null;
+    }
+  });
+
+  it('rejects filters containing null bytes', async () => {
+    await expect(listWindowsProcesses('Name = \0test')).rejects.toThrow('null bytes');
+  });
+
+  it('queries a single process by id via windowsProcess', async () => {
+    let capturedArgs: string[] = [];
+    mockExecFile = (_file, args, _options, callback) => {
+      capturedArgs = args;
+      callback?.(null, {
+        stdout: JSON.stringify([
+          { p: 1234, pp: 5678, c: '2026-01-01T00:00:00.000Z', l: 'node.exe' },
+        ]),
+        stderr: '',
+      });
+    };
+    try {
+      const proc = await windowsProcess(1234);
+      expect(proc).toEqual({
+        pid: 1234,
+        ppid: 5678,
+        createdAt: Date.parse('2026-01-01T00:00:00.000Z'),
+        commandLine: 'node.exe',
+      });
+      const commandArg = capturedArgs[capturedArgs.indexOf('-Command') + 1];
+      expect(commandArg).toContain('Get-CimInstance Win32_Process -Filter $filter');
+      expect(commandArg).toContain(Buffer.from('ProcessId = 1234', 'utf8').toString('base64'));
+    } finally {
+      mockExecFile = null;
+    }
   });
 });
 

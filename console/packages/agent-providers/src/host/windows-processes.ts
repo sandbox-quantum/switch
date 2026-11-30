@@ -47,12 +47,20 @@ function powershell(): string {
  * condition; omitted, every process is listed.
  */
 export async function listWindowsProcesses(filter?: string): Promise<WindowsProcess[]> {
-  const query = filter
-    ? `Get-CimInstance Win32_Process -Filter '${filter}'`
+  const trimmed = filter?.trim();
+  if (trimmed && trimmed.includes('\0')) {
+    throw new Error('Invalid filter: null bytes are not allowed.');
+  }
+  const setupFilter = trimmed
+    ? `$filter = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String('${Buffer.from(trimmed, 'utf8').toString('base64')}'))`
+    : null;
+  const query = trimmed
+    ? 'Get-CimInstance Win32_Process -Filter $filter'
     : 'Get-CimInstance Win32_Process';
   const script = [
     "$ErrorActionPreference = 'Stop'",
     '[Console]::OutputEncoding = [System.Text.Encoding]::UTF8',
+    ...(setupFilter ? [setupFilter] : []),
     `$rows = @(${query} | ForEach-Object { [pscustomobject]@{ p = [int]$_.ProcessId; pp = [int]$_.ParentProcessId; c = $(if ($_.CreationDate) { $_.CreationDate.ToUniversalTime().ToString('o') } else { $null }); l = $_.CommandLine } })`,
     'ConvertTo-Json -InputObject $rows -Compress',
   ].join('; ');
