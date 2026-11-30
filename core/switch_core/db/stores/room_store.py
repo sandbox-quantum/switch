@@ -1203,6 +1203,35 @@ class RoomStore:
             members.sort(key=lambda member: (member[1], member[0]))
         return by_room
 
+    async def external_user_names_by_room(
+        self,
+        session: AsyncSession,
+        room_ids: Collection[str],
+        bridge_ids: Collection[str],
+    ) -> dict[str, list[str]]:
+        """The platform usernames of each room's members known to one of
+        `bridge_ids`, one per member client, sorted, for many rooms in one
+        query. A room with no such members has no key.
+
+        Read through the rooms' memberships, so it costs what the rooms hold
+        and not what the bridges' directories do."""
+        if not room_ids or not bridge_ids:
+            return {}
+        result = await session.execute(
+            select(
+                ClientRoom.room_id, ClientRoom.client_id, ExternalUser.external_username
+            )
+            .join(ExternalUser, ExternalUser.client_id == ClientRoom.client_id)
+            .where(
+                any_of(ClientRoom.room_id, room_ids),
+                any_of(ExternalUser.bridge_id, bridge_ids),
+            )
+        )
+        by_room: dict[str, dict[str, str]] = {}
+        for room_id, client_id, username in result.all():
+            by_room.setdefault(room_id, {}).setdefault(client_id, username)
+        return {room_id: sorted(names.values()) for room_id, names in by_room.items()}
+
     async def get_member_agent_clients(
         self, session: AsyncSession, room_id: str
     ) -> dict[str, str]:
