@@ -124,6 +124,7 @@ from switch_core.delivery.decision import (
     DECISION_NOTICE_EVERY_SECONDS,
     decision_request,
 )
+from switch_core.delivery.media_limits import MediaLimits
 from switch_core.delivery.recipient import (
     NOTHING,
     AgentRecipient,
@@ -1027,15 +1028,18 @@ class MessageRouter:
         decisions: DynamicDecisionClient | None,
         decision_max_age_seconds: float,
         send_limits: SendLimits,
+        media_limits: MediaLimits,
     ) -> None:
         """`decisions` is the decision client, None when this server does
         not route by decision (the `decision_routing` flag is off). A message
         still waiting for a decision after `decision_max_age_seconds` is
         dropped. `send_limits` are what every sender is held to: each row
         stored is held to its length here, and the paths a person or an agent
-        sends by admit their messages through it first."""
+        sends by admit their messages through it first. `media_limits` are
+        what each post's files are held to before they are stored."""
         self.services = services
         self.send_limits = send_limits
+        self.media_limits = media_limits
         self._messages = message_store
         self._conversation = conversation
         self._decisions = decisions

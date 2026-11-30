@@ -38,6 +38,9 @@ class _HumanActor:
     def __init__(self) -> None:
         self.sent: list[tuple[str, str | None]] = []
 
+    async def admit_media(self, sizes: list[int]) -> None:
+        return None
+
     def admit_message(self, authored: str | None) -> None:
         return None
 

@@ -520,6 +520,12 @@ link, which could be the same file as one elsewhere. To send another file, a
 screenshot in `/tmp` say, copy it into the working directory first and send
 the copy.
 
+One send carries at most 10 files and 64 MiB in all, one sender stores at
+most 256 MiB of files an hour, and a workspace has a quota for all the files
+it stores (each by default, server-configurable). A send past any of them is
+refused whole, with which limit it met: split it, wait the time it names, or
+ask the workspace's admin to free space.
+
 The files enter the room as native image/file events; bridges relay them out
 as platform file uploads, and a multi-file send lands as a single post with
 several attachments. On Slack the upload renders under the Switch app identity

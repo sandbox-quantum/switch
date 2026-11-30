@@ -45,7 +45,7 @@ import contextlib
 import logging
 import random
 import uuid
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, cast
 
@@ -1134,6 +1134,12 @@ class PostgresTransport:
 
     def admit_message(self, authored: str | None) -> None:
         self._router.send_limits.admit(self.client_id, authored, actor=self._actor_role)
+
+    async def admit_media(self, sizes: Sequence[int]) -> None:
+        async with tenant_session(self._session_factory, self.tenant_id) as session:
+            await self._router.media_limits.admit(
+                session, self.client_id, sizes, actor=self._actor_role
+            )
 
     async def send_message(
         self,

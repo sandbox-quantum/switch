@@ -36,6 +36,9 @@ class _HumanActor:
         self._transport = process.transport(client)
         self._name = client.display_name
 
+    async def admit_media(self, sizes: list[int]) -> None:
+        return None
+
     def admit_message(self, authored: str | None) -> None:
         self._transport.admit_message(authored)
 

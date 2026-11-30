@@ -2168,7 +2168,9 @@ class AgentCore:
 
         Raises `MessageRefused` for a caption too long or a post sent faster
         than the agent's allowance, before Switch Trust checks anything or a
-        file is stored (`send_limits.py`). Raises GuardrailBlockedError if
+        file is stored (`send_limits.py`), and for files past the limits on
+        one post, one sender's bytes or the workspace's stored total
+        (`media_limits.py`). Raises GuardrailBlockedError if
         Switch Trust blocks the caption or any file's text; a notice is
         posted to the room and nothing is sent. A
         file Switch Trust cannot read is sent with a notice saying so. When it
@@ -2195,6 +2197,7 @@ class AgentCore:
         if client is None:
             raise ValueError("Agent client not running")
         client.admit_message(caption)
+        await client.admit_media([len(data) for data, _, _ in files])
         thread_root_id: str | None = None
         if thread_id is not None:
             thread_root_id = await self._resolve_thread_root(

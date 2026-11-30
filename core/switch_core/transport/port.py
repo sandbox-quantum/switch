@@ -12,7 +12,7 @@ error object.
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
@@ -110,6 +110,14 @@ class MessageTransport(Protocol):
         neither. Every metered send is admitted first: the send holds the
         rows to the length limit again and takes nothing more from the
         allowance."""
+        ...
+
+    async def admit_media(self, sizes: Sequence[int]) -> None:
+        """Let this connection's participant store one post's files, of
+        `sizes` bytes, or raise why not: `MediaPostTooLarge`,
+        `WorkspaceMediaFull` or `MediaRateLimited` (`media_limits.py`).
+        Called once per post with files, after `admit_message` and before
+        any of its files is stored."""
         ...
 
     async def send_message(
