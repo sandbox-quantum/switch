@@ -87,6 +87,7 @@ from switch_core.bridges.agent.protocol.stream import (
     encode_ws,
     event_frames,
 )
+from switch_core.bridges.agent.protocol.types import ReportRefused
 from switch_core.bridges.agent.registration_bootstrap import (
     BOOTSTRAP_KEY_TYPE,
     REGISTRATION_KEY_TYPES,
@@ -1753,6 +1754,10 @@ async def report_events(
 
     try:
         await protocol.report_events(agent.id, req.room_id, req.events)
+    except ReportRefused as e:
+        raise HTTPException(status_code=422, detail=str(e)) from e
+    except SendRateLimited as e:
+        raise HTTPException(status_code=429, detail=str(e)) from e
     except ValueError as e:
         raise HTTPException(status_code=404, detail=str(e)) from e
     except PermissionError as e:

@@ -969,6 +969,13 @@ class SwitchConfig(BaseSettings):
     message_rate_burst: int = Field(default=30, ge=1)
     message_rate_per_second: float = Field(default=2.0, gt=0)
 
+    # What one report of an agent's tool and model calls
+    # (`POST /agents/{id}/events/report`) may carry: this many events, each at
+    # most this many bytes as stored. Each report is one row per event in the
+    # room's log and draws one from the agent's message allowance above.
+    agent_report_max_events: int = Field(default=50, ge=1)
+    agent_report_max_event_bytes: int = Field(default=64 * 1024, ge=1)
+
     # Development only. No agent host speaks the session interaction contract
     # yet, so there is no session whose requests could reach a channel. With
     # this set, `!session-demo` in a bridged Slack channel posts the recorded
