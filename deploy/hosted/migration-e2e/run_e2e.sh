@@ -259,8 +259,21 @@ maybe_rollback() { # after reaching step $1
     out=$(cli rollback "$person" --operator "$operator" --execute) || fail "rollback refused"
   fi
   echo "$out" | grep -q -- "-> rolled_back" || fail "rollback didn't finish: $out"
-  cli plan "$person" | grep -q "next: Freeze again" || fail "after the rollback, a new move can't start"
-  pass "rolled back from $1; the person can be moved again"
+  case "$1" in
+    freezing|frozen|snapshot)
+      # Before the flip: the v1 machine is just unfrozen; a new move may start.
+      cli plan "$person" | grep -q "next: Freeze again" || fail "after a rollback before the flip, a new move can't start"
+      pass "rolled back from $1 (before the flip); the person can be moved again" ;;
+    *)
+      # Past the flip: the box is named for removal and its name is retired,
+      # so a second move is refused until the lead decides (#2337).
+      cli plan "$person" | grep -q "box_name_retired" || fail "after a rollback past the flip, plan doesn't say box_name_retired"
+      if cli run "$person" --operator "$operator" --execute >/dev/null; then
+        fail "after a rollback past the flip, a new move started; it must be refused (box_name_retired)"
+      fi
+      grep -q "refused (box_name_retired)" "$log" || fail "the second move was refused, but not as box_name_retired"
+      pass "rolled back from $1 (past the flip); a second move is refused (box_name_retired)" ;;
+  esac
   exit 0
 }
 
@@ -665,7 +678,7 @@ def role(argv, log, **extra):
     # Identity and network checks off: not root here, and this machine has a
     # network (the in-pod network check is the cluster run's, and --net-trap's).
     if "check_network" in m.main.__code__.co_varnames:
-        extra["check_network"] = lambda: None
+        extra["check_network"] = lambda *_args, **_kwargs: None
     sys.exit(m.main(argv, termination_log=log, check_identity=False, **extra))
 writer = multiprocessing.Process(target=role, args=(
     ["write", "--manifest", str(work / "manifest.json"), "--target", str(work / "box"),

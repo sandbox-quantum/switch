@@ -33,6 +33,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from switch_core import hosted_migration_cli as cli
 from switch_core.db.models import User
 from switch_core.visibility.hosted_migration import (
+    BEFORE_FLIP,
     ROLLBACK_WINDOW,
     MigrationRefused,
 )
@@ -353,9 +354,11 @@ async def test_a_copy_failing_halfway_is_recorded_then_rolled_back(
     # The v1 controller stays revoked: the snapshot holds a copy of its
     # credential (Finding 46), so the v1 machine enrols again afresh.
     assert v1_controller in world.revoked()
-    # A move can start again after a rollback.
-    planned = await run("plan", ada.id)
-    assert "next: Freeze again" in planned.out
+    # Rolled back past the flip: the box's name is retired, so a second move
+    # is refused until the lead decides.
+    assert "box_name_retired" in (await run("plan", ada.id)).out
+    again = await run("run", ada.id, "--operator", op, "--execute")
+    assert again.code == 2 and "refused (box_name_retired)" in again.err
 
 
 async def test_a_full_disk_fails_the_copy_and_a_second_run_completes_it(
@@ -689,8 +692,15 @@ async def test_a_rollback_from_each_step_gives_the_v1_machine_back(
     machine = await world.machine(machine_id)
     assert machine.backend == "vm" and machine.stop_reason is None
     assert (machine.instance_id, machine.data_volume_id) == (INSTANCE, VOLUME)
-    # The same person can be moved again from the start.
-    assert "next: Freeze again" in (await run("plan", ada.id)).out
+    if step in BEFORE_FLIP:
+        # Only unfrozen: the same person can be moved again from the start.
+        assert "next: Freeze again" in (await run("plan", ada.id)).out
+    else:
+        # Past the flip the box was named for removal and its name retired:
+        # a second move is refused until the lead decides.
+        assert "box_name_retired" in (await run("plan", ada.id)).out
+        again = await run("run", ada.id, "--operator", op, "--execute")
+        assert again.code == 2 and "refused (box_name_retired)" in again.err
 
 
 # ── main itself ──────────────────────────────────────────────────────────
