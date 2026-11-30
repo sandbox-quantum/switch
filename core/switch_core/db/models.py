@@ -433,6 +433,12 @@ class User(Base):
     workspaces_created: Mapped[int] = mapped_column(
         Integer, server_default=text("0"), nullable=False
     )
+    # Organizations this person has created through self-service, which is
+    # what `GATEWAY_ONE_ORGANIZATION_ONE_WORKSPACE` bounds to one. Only ever
+    # goes up, for the same reason as `workspaces_created`.
+    organizations_created: Mapped[int] = mapped_column(
+        Integer, server_default=text("0"), nullable=False
+    )
     # Every session cookie carries the value it was minted with, and one that
     # no longer matches is refused, so incrementing it signs the person out
     # everywhere. `db/session_version_ddl.py` increments it on a password or

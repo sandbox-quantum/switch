@@ -221,6 +221,13 @@ export type SwitchAuthConfig = {
   testAccountResetEnabled: boolean;
 };
 
+/**
+ * Where resetting a test account has got to: `finished` once it is wiped and
+ * this Console signed out of it; otherwise `waiting` says what it waits on (a
+ * cloud machine still being torn down), and asking again carries on.
+ */
+export type TestAccountResetProgress = { finished: boolean; waiting: string | null };
+
 /** What a switch-core says about itself to an authenticated client (CHOO-1865).
  *
  * `version` is null when the server cannot read its own version. Null means
