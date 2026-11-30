@@ -83,7 +83,10 @@ _FOURTEENTH_MERGE = "4899866041ab"
 _MAIN_FIFTEENTH = "df57881f482a"
 _FIFTEENTH_MERGE = "5c50c7ae76dd"
 # Ours after the fifteenth merge, in order; the last is the head.
-_AFTER_FIFTEENTH = ("b7e4a2c9d1f3",)  # a migration retry's attempt and box generation
+_AFTER_FIFTEENTH = (
+    "b7e4a2c9d1f3",  # a migration retry's attempt and box generation
+    "c7e1a4b9d2f3",  # a box's claimed_at, for the onboarding grace
+)
 _HEAD = _AFTER_FIFTEENTH[-1]
 _EIGHTH_MAIN_MERGE = "97c1c62e3ca3"
 _MAIN_ARCHIVE_HEAD = "e2c7a94f1b38"
