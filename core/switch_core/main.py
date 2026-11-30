@@ -1114,6 +1114,7 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
         session_factory,
         client_lifecycle,
         ScheduleLimits.from_config(config),
+        telemetry,
     )
     # Every process runs each tenant's admin actor, so the process that wrote
     # a message posts the heads-up it owes (`clients/mention_warnings.py`).
