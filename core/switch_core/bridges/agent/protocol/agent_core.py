@@ -154,6 +154,7 @@ from switch_core.room_read_only import RoomReadOnly
 from switch_core.room_schedules import (
     TEXT_LIMIT,
     ScheduleError,
+    ScheduleLimits,
     addressed_first_run,
     first_run,
     report_schedule_created,
@@ -4500,7 +4501,15 @@ class AgentCore:
             agent_ids = await self._schedule_audience(session, room_id, agents)
             _check_schedule_text(text)
             next_run_at = await _scheduled_first_run(
-                session, self.room_store, room_id, agent_ids, cron, run_at, timezone
+                session,
+                self.room_store,
+                room_id,
+                agent_ids,
+                cron,
+                run_at,
+                timezone,
+                ScheduleLimits.from_config(self.config),
+                adding=True,
             )
             assert caller.owner_id is not None
             schedule = await RoomScheduleStore().create(
@@ -4542,7 +4551,15 @@ class AgentCore:
             agent_ids = await self._schedule_audience(session, room_id, agents)
             _check_schedule_text(text)
             schedule.next_run_at = await _scheduled_first_run(
-                session, self.room_store, room_id, agent_ids, cron, run_at, timezone
+                session,
+                self.room_store,
+                room_id,
+                agent_ids,
+                cron,
+                run_at,
+                timezone,
+                ScheduleLimits.from_config(self.config),
+                adding=False,
             )
             schedule.agent_ids = agent_ids
             schedule.text = text
@@ -4693,6 +4710,10 @@ class AgentCore:
             "last_run_at": schedule.last_run_at.isoformat()
             if schedule.last_run_at
             else None,
+            "last_skipped_at": schedule.last_skipped_at.isoformat()
+            if schedule.last_skipped_at
+            else None,
+            "last_skip_reason": schedule.last_skip_reason,
             "set_up_by_you": schedule.author_agent_id == agent_id,
         }
 
@@ -5529,6 +5550,9 @@ async def _scheduled_first_run(
     cron: str | None,
     run_at: datetime | None,
     timezone: str,
+    limits: ScheduleLimits,
+    *,
+    adding: bool,
 ) -> datetime:
     try:
         return await addressed_first_run(
@@ -5540,6 +5564,8 @@ async def _scheduled_first_run(
             run_at=run_at,
             timezone=timezone,
             now=datetime.now(UTC),
+            limits=limits,
+            adding=adding,
         )
     except ScheduleError as e:
         raise ValueError(str(e)) from e

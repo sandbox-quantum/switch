@@ -1016,6 +1016,28 @@ class SwitchConfig(BaseSettings):
     agent_report_max_events: int = Field(default=50, ge=1)
     agent_report_max_event_bytes: int = Field(default=64 * 1024, ge=1)
 
+    # Room schedules (`room_schedules.py`). How many one room and one
+    # workspace may hold, paused ones and one-offs already sent included; how
+    # many agents one may address; and how close together a recurring one's runs may fall (cron's
+    # own floor is a minute). Set on the gateway route and the agent tool
+    # alike; a schedule kept from before a cap was lowered goes on firing
+    # until it is next edited.
+    room_schedules_per_room: int = Field(default=50, ge=1)
+    room_schedules_per_workspace: int = Field(default=1000, ge=1)
+    room_schedule_max_agents: int = Field(default=20, ge=1)
+    room_schedule_min_interval_seconds: int = Field(default=300, ge=60)
+    # The allowance one room's scheduled posts draw on, as one sender's
+    # messages draw on theirs: `burst` at once, then `per_minute`. A run that
+    # finds it spent is skipped, not retried, and the schedule records why.
+    # Kept by the process running the loop, so it starts full when another
+    # process takes the loop over.
+    room_schedule_posts_burst: int = Field(default=20, ge=1)
+    room_schedule_posts_per_minute: float = Field(default=2.0, gt=0)
+    # The most runs one workspace has fired in one pass of the loop (every
+    # ten seconds): the rest of a backlog waits for the next pass, so one
+    # workspace's backlog cannot hold up the others'.
+    room_schedule_runs_per_workspace_per_pass: int = Field(default=50, ge=1)
+
     # Development only. No agent host speaks the session interaction contract
     # yet, so there is no session whose requests could reach a channel. With
     # this set, `!session-demo` in a bridged Slack channel posts the recorded
