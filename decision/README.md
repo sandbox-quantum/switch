@@ -55,7 +55,7 @@ switch-core talks only to this contract; the backend behind it is configuration.
 - **`GET /health`** returns `200 {"ok": true, "backend", "model", "model_server",
   "model_server_status", "confidence_threshold", "min_lead", "backends_available",
   "fallback_backend", "fallback_model", "fallback_after_s",
-  "fallback_confidence_threshold", "backends"}`, or
+  "fallback_confidence_threshold", "backends", "deadline_s", "keepwarm_s"}`, or
   `503 {"detail"}` when the default backend's model server is down (the
   fallback and the backends a request may name are not checked and never make
   the service unready). A model server whose `/health` answers 200 with an
@@ -98,11 +98,15 @@ switch-core talks only to this contract; the backend behind it is configuration.
   any other model. `threshold` is the one that backend's answers are held to
   (see [Thresholds per backend](#thresholds-per-backend)); a request's own
   `confidence_threshold` still wins. `default` mirrors the default backend's
-  entry and adds `"is_default": true`. It never needs a token.
+  entry and adds `"is_default": true`. `deadline_s` is the deadline over a
+  whole decision (see [Deadline](#deadline)) and `keepwarm_s` keep-warm's
+  interval, or null when it is off (see [Keep-warm](#keep-warm)). It never
+  needs a token.
 - **`POST /decide`** takes `room` (`name`, `instructions`), `message` (`sender`,
-  `text`, `thread_id`), `agents` (`name`, `description`, `role`), `thread`,
-  `recent` and an optional `confidence_threshold`. It returns
-  `{"agent", "model_choice", "confidence", "threshold", "rule", "min_lead", "lead", "reason", "model", "backend", "latency_ms"}`.
+  `text`, `thread_id`, `attachments`), `agents` (`name`, `description`,
+  `role`), `thread` and `recent` (each item `sender`, `sender_kind`, `text`,
+  `addressed`, `attachments`) and an optional `confidence_threshold`. It returns
+  `{"agent", "model_choice", "confidence", "threshold", "rule", "min_lead", "lead", "reason", "model", "backend", "latency_ms", "fallback", "answered_by", "prompt_tokens", "output_tokens"}`.
   `agent` is null for "none", for a pick the rule turned down (`rule` says
   which: `threshold` or `lead`), and for an answer that names an agent who is
   not a candidate (logged as an error). `lead` is the chosen option's
@@ -110,7 +114,74 @@ switch-core talks only to this contract; the backend behind it is configuration.
   `model` and `backend` are the ones that answered: the configured backend,
   the per-request override, or the fallback (see
   [Fallback](#fallback-after-n-seconds)). `latency_ms` is that backend's own
-  call time, which switch-core records as the model time.
+  call time, which switch-core records as the model time. `fallback` is how
+  the fallback race went (`not_needed`, `won`, `lost` or `primary_failed`, as
+  in the log line), or null when the backend asked has no fallback;
+  `answered_by` names the backend that answered (the same as `backend`);
+  `prompt_tokens` and `output_tokens` are what the answering call used, or
+  null when its backend does not say (SystemOne, the Decisions API, or an
+  answer naming no candidate).
+- **Attachments.** `attachments` is a list of `{"name", "kind"}`, `kind`
+  `image` or `file`, on the message and on any `thread` or `recent` item; it
+  is left out (or empty) for a message with no files. The prompt shows them
+  after the text, `- sara [person]: why is this blank? (attached: image
+  screenshot.png)`. A message whose text is only its files' names (a file
+  posted with no caption) shows as the attachments alone, `- tom [person]:
+  (attached: file report.pdf)`. A request without attachments reaches the
+  model exactly as before.
+- **Rooms of up to 25 agents.** The letter backends (`bedrock_openai`,
+  `llamacpp`) label each agent with a letter, every letter but `N`, which is
+  "none". Rooms of 13 or fewer agents get A to M, exactly the request they got
+  before the alphabet was extended; larger rooms go on with O to Z. Bedrock
+  returns at most 20 top logprobs, so in a room of more than 19 agents some
+  letters may be missing from them: those options get no probability, which
+  is right, since only the leader and its probability decide. Above 25
+  agents the letter backends fail with a `model_server_error` naming the
+  limit (`at most 25 agents can be lettered, got 26`), so the backend's
+  fallback answers it at once. The other backends have no such limit.
+
+### Deadline
+
+`DECISION_DEADLINE_S` (default 6) bounds a whole decision: one backend
+call, or the race with its fallback. When it passes with no answer, the
+service stops waiting and answers `502` with `error_kind:
+"model_server_timeout"` and `"deadline_exceeded": true`, and the `decide
+failed` line says `error=deadline deadline_exceeded=true deadline_s=…
+elapsed_ms=…` (with `fallback=deadline` when the backend has a fallback). A
+Bedrock call runs in a thread that cannot be stopped; its late answer is
+dropped.
+
+It is not `DECISION_TIMEOUT_S`, which is each call's own read timeout (and
+Bedrock's client retries once, so one call can take twice that). The deadline
+must stay below switch-core's `DECISION_TIMEOUT_SECONDS` (7 s by default), so
+the service never answers after switch-core has given up and posted "Auto-route
+is unavailable". The sizes come from a week of real traffic: the fallback
+starts at 2 s (Qwen's p99 was 1.95 s), Haiku's p99 is about 2.6 to 3 s, so
+6 s leaves a margin; switch-core's queue, claim and HTTP add 0.2 s typically
+and 0.7 s at worst, hence its 7 s. The service refuses to start with a
+deadline that is not more than 0, or a `DECISION_FALLBACK_AFTER_S` that is
+not below it.
+
+### Keep-warm
+
+The first call to Qwen on Bedrock after a quiet spell is slow (1.2 s at the
+median after 10 idle minutes, against 0.33 s when busy). With keep-warm on,
+the service sends its default backend a minimal call (one agent, one line,
+one output token for the letter backends) whenever nothing has called it for
+`DECISION_KEEPWARM_S` seconds. Decisions reset the timer, so a busy service
+sends none.
+
+- **Default:** 90 s when `DECISION_BACKEND=bedrock_openai`, off for any other
+  backend. Set it (at least 10) to turn it on elsewhere, or to `0` to turn it
+  off.
+- **Kept apart from decisions:** it does not go through `/decide`, so it
+  writes no `decide` line and switch-core never sees it. It is counted under
+  `decision.keepwarm`, never `decision.calls` or `decision.tokens`.
+- **Failures** are a warning naming the error kind, at most one a minute
+  (with how many were not logged); `/health` and decisions are unaffected.
+  Each call is bounded by the deadline.
+- **Cost:** at most 960 calls a day of about 120 tokens, about $0.03 a day
+  for Qwen.
 
 ### Fallback after N seconds
 
@@ -128,6 +199,13 @@ slow:
    other is waited for. If both fail, the request fails with the primary
    backend's error (its `error_kind`), and the log line names the fallback's
    failure too.
+
+Qwen's fallback is Haiku: with `DECISION_BACKEND=bedrock_openai`,
+`DECISION_FALLBACKS=gemini_decision:bedrock,bedrock_openai:bedrock` and
+`DECISION_FALLBACK_AFTER_S=2`, a default decision asks Haiku too once Qwen
+has not answered in 2 s, and at once for a room Qwen cannot score (more than
+25 agents). Each answer is held to its own backend's threshold
+(`DECISION_THRESHOLD_BEDROCK_OPENAI=0.89`, `DECISION_THRESHOLD_BEDROCK=0.65`).
 
 `DECISION_FALLBACK_BACKEND`, from before, is still read: it is the default
 backend's fallback, the same as `<DECISION_BACKEND>:<fallback>` in
@@ -163,11 +241,11 @@ backend or that no request can get (`bedrock_openai`, `systemone`, `bedrock`,
 request), a primary named twice, any other fallback, a fallback the same as
 its primary, `DECISION_FALLBACK_BACKEND` and `DECISION_FALLBACKS` disagreeing
 about the default backend, or a delay that is not more than 0 and less than
-`DECISION_TIMEOUT_S`.
+both `DECISION_TIMEOUT_S` and `DECISION_DEADLINE_S`.
 
 Why: Google's Decisions API usually answers in 0.3 to 0.5 s, but in some
 periods 15 to 45% of its calls take 5 to 30 s, and a retry is just as slow,
-while switch-core gives up on a decision after 5 s. Haiku on Bedrock answered
+while switch-core gave up on a decision after 5 s (now 7 s). Haiku on Bedrock answered
 real decide requests in 1.7 s at the median, 2.0 s at p95 and 2.5 s at most,
 with nearly the same accuracy. A cancelled Bedrock call cannot be stopped
 mid-flight (boto3 runs in a thread); its answer is dropped.
@@ -246,7 +324,8 @@ When none of these holds, the request is exactly as it was without this context.
 
 Why: auto-route rooms skip switch-core's thread follow-up rule, and a short reply to the agent a person was talking to ("ok what else", "yes", "merged") often had "none" scored above that agent. On a labelled set of real messages, the context and the sentence turned misses into deliveries without adding wrong picks elsewhere. A room's people count was tried and left out: it changed nothing on real traffic, and misled the model when the history was short.
 - **Status codes:** `422` for a bad body, `502 {"detail", "error_kind"}` when
-  the backend failed (see "Error kinds" below), `401` when a service token is
+  the backend failed (see "Error kinds" below; a decision stopped by the
+  deadline adds `"deadline_exceeded": true`), `401` when a service token is
   set and the request lacks it, and `400 {"detail", "code": "backend_unavailable"}`
   for an unknown or unavailable backend override.
 - **`X-Request-Id`:** switch-core sends its decision id in this header. The
@@ -299,11 +378,12 @@ before) and `error_kind`, one of a fixed set. switch-core counts failures by
 | `error_kind` | What happened |
 |---|---|
 | `model_server_unreachable` | could not connect to the model server or API (refused, DNS, connect timeout, connection dropped) |
-| `model_server_timeout` | connected, but no answer within `DECISION_TIMEOUT_S` (read timeout, `504`, Bedrock `ModelTimeoutException`) |
+| `model_server_timeout` | connected, but no answer within `DECISION_TIMEOUT_S` (read timeout, `504`, Bedrock `ModelTimeoutException`), or none within the deadline (`DECISION_DEADLINE_S`, with `"deadline_exceeded": true`) |
 | `model_server_error` | the server answered with an error (`5xx`, `400`), or with something that is not a decision (not JSON, no pick, no option letter) |
 | `model_unavailable` | the model is not there yet or at all: llama.cpp `503` while loading, Ollama `404` for a model not pulled, Anthropic `404`/`529`, Bedrock `ResourceNotFoundException`/`ModelNotReadyException` |
 | `credentials_missing` | no `ANTHROPIC_API_KEY` for the `anthropic` backend, no Google key for `gemini_decision`, or no AWS credentials for Bedrock |
-| `backend_refused` | the server refused the call: `401`/`403` (a wrong `MODEL_SERVER_TOKEN` or key), `429`, Bedrock access denied or throttled, the model declined to answer (a refusal or guardrail), or Google's `400` for a key it won't take or an input it blocked (`safety`, `blocklist`, ...) |
+| `backend_refused` | the server refused the call: `401`/`403` (a wrong `MODEL_SERVER_TOKEN` or key), Bedrock access denied or an expired token, the model declined to answer (a refusal or guardrail), or Google's `400` for a key it won't take or an input it blocked (`safety`, `blocklist`, ...) |
+| `throttled` | rate-limited or out of quota: `429`, Bedrock `ThrottlingException` or `ServiceQuotaExceededException` |
 
 An answer that names an agent who is not a candidate is not a failure: it is
 `200` with `agent: null`.
@@ -331,7 +411,9 @@ An answer that names an agent who is not a candidate is not a failure: it is
 | `OLLAMA_URL` | `http://localhost:11434` | Ollama |
 | `DECISION_CONFIDENCE_THRESHOLD` | `0.6` | 0 to 1; a request can override it |
 | `DECISION_MIN_LEAD` | unset | 0 to 1. Set, the lead rule replaces the threshold for a backend that scores every option (`systemone`, `llamacpp`): see [Who gets the message](#who-gets-the-message) |
-| `DECISION_TIMEOUT_S` | `30` | per backend call |
+| `DECISION_TIMEOUT_S` | `30` | per backend call (a read timeout; not the deadline) |
+| `DECISION_DEADLINE_S` | `6` | seconds a whole decision (one call or the race) may take; more than 0, and keep it below switch-core's `DECISION_TIMEOUT_SECONDS` (7). See [Deadline](#deadline) |
+| `DECISION_KEEPWARM_S` | `90` with `DECISION_BACKEND=bedrock_openai`, else off | seconds the default backend may sit idle before a keep-warm call; `0` is off, otherwise at least 10. See [Keep-warm](#keep-warm) |
 | `DECISION_HISTORY_LIMIT` | `8` | recent and thread messages kept, each (8 recent + 8 thread). Measured on an L4: a room at switch-core's full limits took 0.55 s with 30 and 0.23 s with 8, with the same accuracy |
 | `DECISION_WITH_REASON` | `1` | `0` drops the reason from Haiku's tool call |
 | `DECISION_SERVICE_TOKEN` | unset | bearer token for everything but `/health` |
@@ -346,7 +428,7 @@ An answer that names an agent who is not a candidate is not a failure: it is
 | `DECISION_THRESHOLD_<BACKEND>` | unset | 0 to 1: the threshold that backend's answers are held to. See [Thresholds per backend](#thresholds-per-backend) |
 | `DECISION_FALLBACKS` | unset | `primary:fallback` pairs, comma-separated; the fallback is `bedrock` or `bedrock_openai`. See [Fallback](#fallback-after-n-seconds) |
 | `DECISION_FALLBACK_BACKEND` | unset | the default backend's fallback (`bedrock` or `bedrock_openai`), as in `DECISION_FALLBACKS`; unset or empty, none |
-| `DECISION_FALLBACK_AFTER_S` | `2` | seconds a primary backend has before its fallback is asked too; more than 0 and less than `DECISION_TIMEOUT_S`. Read only with a fallback |
+| `DECISION_FALLBACK_AFTER_S` | `2` | seconds a primary backend has before its fallback is asked too; more than 0 and less than `DECISION_TIMEOUT_S` and `DECISION_DEADLINE_S`. Read only with a fallback |
 | `DECISION_FALLBACK_CONFIDENCE_THRESHOLD` | unset | 0 to 1: the threshold any fallback's answer is held to (plain threshold rule, no lead). Unset, the fallback backend's own threshold, else the primary's rule. A request's own threshold wins over it. Read only with a fallback |
 | `AWS_REGION`, `AWS_PROFILE` | `us-east-1`, unset | standard AWS credential chain |
 | `ANTHROPIC_API_KEY` | unset | service-wide key when `DECISION_BACKEND=anthropic` |
@@ -359,11 +441,12 @@ An answer that names an agent who is not a candidate is not a failure: it is
 | `SERVICE_NAME` | `switch-decision` | `service` on every JSON line and in shipped logs |
 | `ENVIRONMENT` | unset | `env` on every JSON line (the deployment: pilot, development, …) |
 | `POD_NAME` | unset | the pod (from the downward API); the host name stands in when unset |
-| `OTLP_ENDPOINT` | unset | an OTLP/HTTP collector's base URL, with no path; logs go to `/v1/logs` |
+| `OTLP_ENDPOINT` | unset | an OTLP/HTTP collector's base URL, with no path; logs go to `/v1/logs`, metrics to `/v1/metrics` |
 | `OTLP_LOGS_ENABLED` | `false` | with `OTLP_ENDPOINT`, also ship logs to the collector |
+| `OTLP_METRICS_ENABLED` | `true` | with `OTLP_ENDPOINT`, send the service's metrics (see [Metrics](#metrics)); `false` turns them off |
 | `OTLP_HEADERS` | unset | `key=value` pairs, comma-separated, on every request to the collector |
 | `OTLP_TIMEOUT_SECONDS` | `10` | per request to the collector |
-| `DEPLOYMENT_ID` | unset | a UUID naming the deployment; required when logs are shipped |
+| `DEPLOYMENT_ID` | unset | a UUID naming the deployment; required when logs or metrics are shipped |
 
 The logging and OTLP settings are switch-core's, read the same way, so a
 deployment sets them once for both.
@@ -402,6 +485,12 @@ switch-core's:
   `fallback_reason=`, `fallback_backend=`, `fallback_model=`,
   `fallback_error_kind=`, `fallback_error=` and `total_ms=`. For a backend
   without a fallback none of these appear.
+- A decision stopped by the deadline writes `decide failed … error_kind=model_server_timeout
+  error=deadline deadline_exceeded=true deadline_s=6 elapsed_ms=…`, adding
+  `fallback=deadline`, `fallback_backend=` and `fallback_model=` when the
+  backend has a fallback.
+- Keep-warm writes no `decide` line: only a warning when a call fails, at
+  most once a minute (`keep-warm call failed outcome=… error=…`).
 - uvicorn's own lines go through the same handler. Its access log leaves out
   `GET /health` (the probes) and cuts the query string off every other path.
 - Never logged: message text, room names and instructions, keys and tokens,
@@ -420,6 +509,28 @@ a failed export is a warning on stderr and is never itself shipped; logging
 never waits on the collector. On shutdown it tries to send what is left for
 up to 2 seconds and reports anything it could not. With no `OTLP_ENDPOINT`
 nothing is sent and nothing is logged about it.
+
+## Metrics
+
+With `OTLP_ENDPOINT` set (and `DEPLOYMENT_ID`), the service sends its own
+counters to `<OTLP_ENDPOINT>/v1/metrics` as OTLP/HTTP JSON, every 15 seconds
+and once more on shutdown (for up to 2 seconds), in switch-core's shape:
+delta sums, the same resource attributes as the logs, and `pod_name` on
+every point. `OTLP_METRICS_ENABLED=false` turns them off; with no endpoint
+nothing is sent. A failed export loses that interval, with a warning.
+
+| Metric | Attributes | Counts |
+|---|---|---|
+| `decision.calls` | `backend`, `model`, `outcome` | model calls made for decisions, by how each ended: `answered`, `invalid_choice`, `cancelled` (the race or the deadline stopped it), `error`, or the failure's error kind |
+| `decision.fallback` | `outcome` | decisions whose backend has a fallback: `not_needed`, `won`, `lost`, `primary_failed`, `failed` (both failed) or `deadline` |
+| `decision.deadline_exceeded` | | decisions stopped by the deadline |
+| `decision.backend_errors` | `kind`, `backend`, `model` | failed model calls by error kind; `throttled` is apart from `backend_refused` |
+| `decision.retries` | `backend`, `model` | retries Bedrock's client made, as it reported them |
+| `decision.tokens` | `direction` (`input`, `output`), `model` | tokens used by decision calls that answered; keep-warm calls are not counted |
+| `decision.keepwarm` | `outcome` | keep-warm calls: `ok`, `deadline`, `error`, or the failure's error kind |
+
+switch-core counts decisions on its side too (`switch.decision.*`), from the
+response's `fallback` and `answered_by`.
 
 ## Run locally
 

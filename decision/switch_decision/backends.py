@@ -5,7 +5,7 @@ import hashlib
 import json
 import math
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Literal, get_args
 
 import anthropic
@@ -53,6 +53,7 @@ ErrorKind = Literal[
     "model_unavailable",
     "credentials_missing",
     "backend_refused",
+    "throttled",
 ]
 ERROR_KINDS: tuple[str, ...] = get_args(ErrorKind)
 
@@ -62,17 +63,28 @@ class ModelServerError(Exception):
 
     `kind` classifies the failure. `log_text` is what the service logs: the same
     as the message, minus anything the backend sent back (an error body could
-    echo room content)."""
+    echo room content). `retries` is how many times the client retried the call
+    before giving up, when it says."""
 
-    def __init__(self, message: str, *, kind: ErrorKind, log_text: str | None = None):
+    def __init__(
+        self,
+        message: str,
+        *,
+        kind: ErrorKind,
+        log_text: str | None = None,
+        retries: int = 0,
+    ):
         super().__init__(message)
         self.kind = kind
         self.log_text = log_text if log_text is not None else message
+        self.retries = retries
 
 
 def kind_of_status(status: int) -> ErrorKind:
     """An HTTP error status from a model server or API, classified."""
-    if status in (401, 403, 429):
+    if status == 429:
+        return "throttled"
+    if status in (401, 403):
         return "backend_refused"
     if status in (404, 503, 529):
         # Ollama answers 404 for a model it has not pulled, llama.cpp 503
@@ -107,9 +119,8 @@ _BEDROCK_REFUSED = {
     "UnrecognizedClientException",
     "ExpiredTokenException",
     "InvalidSignatureException",
-    "ThrottlingException",
-    "ServiceQuotaExceededException",
 }
+_BEDROCK_THROTTLED = {"ThrottlingException", "ServiceQuotaExceededException"}
 _BEDROCK_UNAVAILABLE = {"ResourceNotFoundException", "ModelNotReadyException"}
 
 # What a Converse answer says when a guardrail or content filter stopped it.
@@ -121,6 +132,8 @@ def kind_of_bedrock_error(exc: BotoCoreError | ClientError) -> ErrorKind:
         code = exc.response.get("Error", {}).get("Code", "")
         if code in _BEDROCK_REFUSED:
             return "backend_refused"
+        if code in _BEDROCK_THROTTLED:
+            return "throttled"
         if code in _BEDROCK_UNAVAILABLE:
             return "model_unavailable"
         if code == "ModelTimeoutException":
@@ -167,6 +180,31 @@ class ModelAnswer:
     # scores every option (SystemOne, llama.cpp letters). None for one that
     # reports a single self-rated confidence (Haiku, Ollama).
     runner_up: float | None = None
+    # What the call cost, when the backend reports it.
+    prompt_tokens: int | None = None
+    output_tokens: int | None = None
+    # How many times the client retried the call before this answer.
+    retries: int = 0
+
+
+def _count(value: object) -> int | None:
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
+def openai_usage(body: object) -> tuple[int | None, int | None]:
+    """An OpenAI-style body's `usage`: prompt and completion tokens."""
+    usage = body.get("usage") if isinstance(body, dict) else None
+    if not isinstance(usage, dict):
+        return None, None
+    return _count(usage.get("prompt_tokens")), _count(usage.get("completion_tokens"))
+
+
+def bedrock_retries(response: object) -> int:
+    """How many retries botocore made, from a response's (or a ClientError's)
+    ResponseMetadata."""
+    meta = response.get("ResponseMetadata") if isinstance(response, dict) else None
+    retries = meta.get("RetryAttempts") if isinstance(meta, dict) else None
+    return _count(retries) or 0
 
 
 def _runner_up(probabilities: dict[str, float], choice: str) -> float:
@@ -324,6 +362,7 @@ def _bedrock_failure(where: str, exc: BotoCoreError | ClientError) -> ModelServe
         f"{where} failed: {type(exc).__name__}: {exc}",
         kind=kind_of_bedrock_error(exc),
         log_text=f"{where} failed: {type(exc).__name__} {code}".rstrip(),
+        retries=bedrock_retries(exc.response) if isinstance(exc, ClientError) else 0,
     )
 
 
@@ -342,9 +381,17 @@ async def ask_bedrock(settings: Settings, req: DecideRequest) -> ModelAnswer:
     stop = body.get("stopReason")
     if stop in _BEDROCK_REFUSAL_STOPS:
         raise ModelServerError(
-            f"{where} declined to answer (stopReason={stop})", kind="backend_refused"
+            f"{where} declined to answer (stopReason={stop})",
+            kind="backend_refused",
+            retries=bedrock_retries(body),
         )
-    return read_bedrock(body, options)
+    usage = body.get("usage") if isinstance(body.get("usage"), dict) else {}
+    return replace(
+        read_bedrock(body, options),
+        prompt_tokens=_count(usage.get("inputTokens")),
+        output_tokens=_count(usage.get("outputTokens")),
+        retries=bedrock_retries(body),
+    )
 
 
 def read_letter_logprobs(body: dict, options: dict[str, str]) -> ModelAnswer:
@@ -380,7 +427,10 @@ def read_letter_logprobs(body: dict, options: dict[str, str]) -> ModelAnswer:
 
 
 # The most top_logprobs each backend takes: llama.cpp and vLLM default to 20,
-# and Bedrock refuses more than 20. A room has at most 13 agents and "none".
+# and Bedrock refuses more than 20. A room has up to 25 agents and "none", so
+# with more than 19 agents some option letters can be missing from the top 20:
+# they get no probability, which is right, since only the leader and its
+# probability decide.
 TOP_LOGPROBS = 20
 
 
@@ -413,7 +463,7 @@ async def ask_bedrock_openai(settings: Settings, req: DecideRequest) -> ModelAns
     payload, letters = letter_request(req, settings)
     body_text = json.dumps(payload)
 
-    def invoke() -> bytes:
+    def invoke() -> tuple[bytes, int]:
         # The client is made in the thread too: the first one resolves AWS
         # credentials, which can block on the network.
         response = bedrock_openai_client(settings).invoke_model(
@@ -422,17 +472,17 @@ async def ask_bedrock_openai(settings: Settings, req: DecideRequest) -> ModelAns
             contentType="application/json",
             accept="application/json",
         )
-        return response["body"].read()
+        return response["body"].read(), bedrock_retries(response)
 
     try:
-        raw = await asyncio.to_thread(invoke)
+        raw, retries = await asyncio.to_thread(invoke)
     except (BotoCoreError, ClientError) as exc:
         raise _bedrock_failure(where, exc) from exc
     try:
         body = json.loads(raw)
     except ValueError as exc:
         raise ModelServerError(
-            f"{where} returned non-JSON", kind="model_server_error"
+            f"{where} returned non-JSON", kind="model_server_error", retries=retries
         ) from exc
     try:
         finish = body["choices"][0].get("finish_reason")
@@ -442,8 +492,15 @@ async def ask_bedrock_openai(settings: Settings, req: DecideRequest) -> ModelAns
         raise ModelServerError(
             f"{where} declined to answer (finish_reason={finish})",
             kind="backend_refused",
+            retries=retries,
         )
-    return read_letter_logprobs(body, letters)
+    prompt_tokens, output_tokens = openai_usage(body)
+    return replace(
+        read_letter_logprobs(body, letters),
+        prompt_tokens=prompt_tokens,
+        output_tokens=output_tokens,
+        retries=retries,
+    )
 
 
 def anthropic_request(req: DecideRequest, settings: Settings) -> dict:
@@ -562,7 +619,12 @@ async def ask_anthropic(
             kind=kind_of_status(exc.status_code),
             log_text=f"Anthropic API returned {exc.status_code} for {settings.model}",
         ) from exc
-    return read_anthropic(message, options)
+    usage = getattr(message, "usage", None)
+    return replace(
+        read_anthropic(message, options),
+        prompt_tokens=_count(getattr(usage, "input_tokens", None)),
+        output_tokens=_count(getattr(usage, "output_tokens", None)),
+    )
 
 
 # ── Google's Decisions API (gemini-decision-1) ──────────────────────────────
@@ -755,7 +817,12 @@ async def ask(
             raise ModelServerError(
                 f"model server {url} returned non-JSON", kind="model_server_error"
             ) from exc
-        return read_letter_logprobs(body, letters)
+        prompt_tokens, output_tokens = openai_usage(body)
+        return replace(
+            read_letter_logprobs(body, letters),
+            prompt_tokens=prompt_tokens,
+            output_tokens=output_tokens,
+        )
     options = [a.name for a in req.agents] + [NONE]
     headers: dict[str, str] = {}
     if settings.backend == "systemone":
@@ -793,10 +860,12 @@ async def ask(
         raise ModelServerError(
             f"model server {url} returned non-JSON", kind="model_server_error"
         ) from exc
-    return (
-        read_systemone(body, options)
-        if settings.backend == "systemone"
-        else read_ollama(body, options)
+    if settings.backend == "systemone":
+        return read_systemone(body, options)
+    return replace(
+        read_ollama(body, options),
+        prompt_tokens=_count(body.get("prompt_eval_count")),
+        output_tokens=_count(body.get("eval_count")),
     )
 
 

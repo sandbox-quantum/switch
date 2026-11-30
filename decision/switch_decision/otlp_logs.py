@@ -78,15 +78,22 @@ def exporting_window() -> Iterator[None]:
 
 @dataclass(frozen=True)
 class OtlpLogSettings:
+    """The OTLP settings, for logs and for the metrics `otlp_metrics.py` sends."""
+
     endpoint: str | None
     logs_enabled: bool
     headers: Mapping[str, str]
     timeout_seconds: float
     deployment_id: str | None
+    metrics_enabled: bool
 
     @property
     def shipping(self) -> bool:
         return self.endpoint is not None and self.logs_enabled
+
+    @property
+    def metrics_shipping(self) -> bool:
+        return self.endpoint is not None and self.metrics_enabled
 
 
 def _parse_bool(name: str, raw: str) -> bool:
@@ -138,9 +145,10 @@ def _validate_endpoint(endpoint: str) -> None:
 
 
 def load_otlp_settings() -> OtlpLogSettings:
-    """The same variables, defaults and checks as switch-core.
+    """The same variables, defaults and checks as switch-core: logs off and
+    metrics on unless set, both only with OTLP_ENDPOINT.
 
-    DEPLOYMENT_ID is required only when logs are actually shipped: the
+    DEPLOYMENT_ID is required only when something is actually shipped: the
     collector drops a payload without one silently, but a service that ships
     nothing has no use for it.
     """
@@ -148,6 +156,12 @@ def load_otlp_settings() -> OtlpLogSettings:
     raw_enabled = os.environ.get("OTLP_LOGS_ENABLED")
     logs_enabled = (
         False if raw_enabled is None else _parse_bool("OTLP_LOGS_ENABLED", raw_enabled)
+    )
+    raw_metrics = os.environ.get("OTLP_METRICS_ENABLED")
+    metrics_enabled = (
+        True
+        if raw_metrics is None
+        else _parse_bool("OTLP_METRICS_ENABLED", raw_metrics)
     )
     timeout_seconds = float(os.environ.get("OTLP_TIMEOUT_SECONDS", "10"))
     deployment_id = os.environ.get("DEPLOYMENT_ID")
@@ -166,10 +180,11 @@ def load_otlp_settings() -> OtlpLogSettings:
             raise ValueError(
                 f"OTLP_TIMEOUT_SECONDS must be greater than 0, got {timeout_seconds!r}."
             )
-        if logs_enabled and not deployment_id:
+        if (logs_enabled or metrics_enabled) and not deployment_id:
             raise ValueError(
-                "DEPLOYMENT_ID must be set when OTLP_ENDPOINT and OTLP_LOGS_ENABLED "
-                "are: the collector drops payloads that do not identify the "
+                "DEPLOYMENT_ID must be set when OTLP_ENDPOINT is and logs or metrics "
+                "are shipped (OTLP_LOGS_ENABLED, OTLP_METRICS_ENABLED, on unless "
+                "false): the collector drops payloads that do not identify the "
                 "deployment, silently."
             )
     return OtlpLogSettings(
@@ -178,6 +193,7 @@ def load_otlp_settings() -> OtlpLogSettings:
         headers=headers,
         timeout_seconds=timeout_seconds,
         deployment_id=deployment_id,
+        metrics_enabled=metrics_enabled,
     )
 
 
@@ -315,7 +331,7 @@ def _raise_on_partial_rejection(url: str, response: httpx.Response) -> None:
     partial = body.get("partialSuccess")
     if not isinstance(partial, dict):
         return
-    rejected = partial.get("rejectedLogRecords")
+    rejected = partial.get("rejectedLogRecords") or partial.get("rejectedDataPoints")
     if not rejected or int(rejected) == 0:
         return
     raise OtlpSendError(

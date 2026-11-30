@@ -1,6 +1,6 @@
 from collections import Counter
 
-from switch_decision.models import DecideRequest, Message
+from switch_decision.models import Attachment, DecideRequest, Message
 
 NONE = "none"
 
@@ -24,10 +24,30 @@ Give a short reason first, then your choice, then your confidence from 0 to 1 th
 choice is right (for "none", your confidence that no agent should answer)."""
 
 
+def _attached(attachments: list[Attachment]) -> str:
+    return "(attached: " + ", ".join(f"{a.kind} {a.name}" for a in attachments) + ")"
+
+
+def _only_file_names(text: str, attachments: list[Attachment]) -> bool:
+    """Whether `text` says nothing but the attachments' file names, as a post
+    with a file and no caption reads."""
+    names = {a.name for a in attachments}
+    words = text.replace(",", " ").split()
+    return not words or text.strip() in names or all(w in names for w in words)
+
+
+def _text_with_attachments(text: str, attachments: list[Attachment]) -> str:
+    if not attachments:
+        return text
+    if _only_file_names(text, attachments):
+        return _attached(attachments)
+    return f"{text} {_attached(attachments)}"
+
+
 def _line(m: Message) -> str:
     kind = "agent" if m.sender_kind == "agent" else "person"
     to = f" (to {', '.join(m.addressed)})" if m.addressed else ""
-    return f"- {m.sender} [{kind}]{to}: {m.text}"
+    return f"- {m.sender} [{kind}]{to}: {_text_with_attachments(m.text, m.attachments)}"
 
 
 def _interactions(messages: list[Message]) -> list[str]:
@@ -174,9 +194,8 @@ def build_state(req: DecideRequest, history_limit: int) -> str:
         if req.message.thread_id
         else "at the top level of the room"
     )
-    parts.append(
-        f"Latest message, {where}:\n- {req.message.sender} [person]: {req.message.text}"
-    )
+    text = _text_with_attachments(req.message.text, req.message.attachments)
+    parts.append(f"Latest message, {where}:\n- {req.message.sender} [person]: {text}")
     return "\n\n".join(parts)
 
 
@@ -271,14 +290,17 @@ def pick_tool(agent_names: list[str]) -> dict:
 
 
 NONE_LETTER = "N"
-AGENT_LETTERS = "ABCDEFGHIJKLM"  # N is none
+# Every letter but N, which is none. The first 13 come first so that a room of
+# 13 or fewer agents is asked exactly as before the alphabet was extended.
+AGENT_LETTERS = "ABCDEFGHIJKLMOPQRSTUVWXYZ"
+MAX_LETTERED_AGENTS = len(AGENT_LETTERS)
 
 
 def lettered_options(agent_names: list[str]) -> dict[str, str]:
     """Letter -> option name: one single-token letter per agent, and N for none."""
-    if len(agent_names) > len(AGENT_LETTERS):
+    if len(agent_names) > MAX_LETTERED_AGENTS:
         raise ValueError(
-            f"at most {len(AGENT_LETTERS)} agents can be lettered, got {len(agent_names)}"
+            f"at most {MAX_LETTERED_AGENTS} agents can be lettered, got {len(agent_names)}"
         )
     return {**dict(zip(AGENT_LETTERS, agent_names)), NONE_LETTER: NONE}
 
