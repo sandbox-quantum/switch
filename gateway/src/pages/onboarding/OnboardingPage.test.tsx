@@ -44,8 +44,8 @@ function signedIn(isOperator: boolean) {
 
 const NONE_LEFT: Answer = [200, []];
 
-/** Nobody invited them, and no workspace is open to their domain. */
-const NO_OFFERS = { "GET /invitations/mine": NONE_LEFT, "GET /joinable-tenants": NONE_LEFT };
+/** Nobody invited them. */
+const NO_OFFERS = { "GET /invitations/mine": NONE_LEFT };
 
 const realLocation = window.location;
 
@@ -63,7 +63,7 @@ function captureNavigation(): { assign: ReturnType<typeof vi.fn> } {
 
 describe("OnboardingPage", () => {
   it.each([false, true])(
-    "asks for an invite link, platform operator or not (%s)",
+    "asks for an invite link, platform operator or not (%s), and offers no workspace by email domain",
     async (isOperator) => {
       const asked = answer({ "GET /organizations/without-workspace": NONE_LEFT, ...NO_OFFERS });
       signedIn(isOperator);
@@ -73,7 +73,6 @@ describe("OnboardingPage", () => {
       await waitFor(() =>
         expect([...asked].sort()).toEqual([
           "GET /invitations/mine",
-          "GET /joinable-tenants",
           "GET /organizations/without-workspace",
         ]),
       );
@@ -123,7 +122,6 @@ describe("OnboardingPage", () => {
           },
         ],
       ],
-      "GET /joinable-tenants": NONE_LEFT,
       "POST /invitations/mine/accept": [200, { id: "t1", name: "Acme", role: "member", already_member: false }],
     });
     const location = captureNavigation();
@@ -140,27 +138,6 @@ describe("OnboardingPage", () => {
     expect(asked).toContain("POST /invitations/mine/accept");
   });
 
-  it("joins a workspace open to their email domain", async () => {
-    const asked = answer({
-      "GET /organizations/without-workspace": NONE_LEFT,
-      "GET /invitations/mine": NONE_LEFT,
-      "GET /joinable-tenants": [
-        200,
-        [{ tenant_id: "t2", tenant_slug: "example", tenant_name: "Example", domain: "example.com" }],
-      ],
-      "POST /joinable-tenants/t2/join": [200, { id: "t2", name: "Example", role: "member" }],
-    });
-    const location = captureNavigation();
-    signedIn(false);
-    render(<OnboardingPage />);
-
-    expect(await screen.findByText("Open to anyone at example.com")).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: /Example.*Join/ }));
-
-    await waitFor(() => expect(location.assign).toHaveBeenCalledWith("/"));
-    expect(asked).toContain("POST /joinable-tenants/t2/join");
-  });
-
   it("says when it could not check for invitations, and checks again on Retry", async () => {
     const asked = answer({
       "GET /organizations/without-workspace": NONE_LEFT,
@@ -168,7 +145,6 @@ describe("OnboardingPage", () => {
         [500, { detail: "The invitations could not be read." }],
         [200, []],
       ],
-      "GET /joinable-tenants": NONE_LEFT,
     });
     signedIn(false);
     render(<OnboardingPage />);

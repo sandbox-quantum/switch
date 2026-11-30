@@ -7,6 +7,7 @@ import SettingsOutlined from "@mui/icons-material/SettingsOutlined";
 import SmartToyOutlined from "@mui/icons-material/SmartToyOutlined";
 import ViewQuiltOutlined from "@mui/icons-material/ViewQuiltOutlined";
 import { type ComponentType, type ReactNode, Suspense, lazy } from "react";
+import { matchPath } from "react-router";
 import {
   type Access,
   type Capabilities,
@@ -38,6 +39,7 @@ import ConnectorPage from "../pages/connectors/ConnectorPage";
 import ConnectorsPage from "../pages/connectors/ConnectorsPage";
 import {
   OrganizationAuditLogPage,
+  OrganizationBillingPage,
   OrganizationConnectorsPage,
   OrganizationGeneralPage,
   OrganizationDevicesPage,
@@ -51,6 +53,7 @@ import PackageDetailPage from "../pages/resources/PackageDetailPage";
 import ReferenceDetailPage from "../pages/resources/ReferenceDetailPage";
 import ResourcesPage from "../pages/resources/ResourcesPage";
 import TemplateDetailPage from "../pages/resources/TemplateDetailPage";
+import DevicePage from "../pages/devices/DevicePage";
 import DevicesPage from "../pages/devices/DevicesPage";
 import WorkspaceGuardrailsPage from "../pages/guardrails/WorkspaceGuardrailsPage";
 import CreateRoomPage from "../pages/rooms/CreateRoomPage";
@@ -289,6 +292,8 @@ export const ROUTES: readonly AppRoute[] = [
   redirect("/usage", "/settings"),
   settingsPage("/settings/ai-providers", "workspace", "AI providers", agentManagement, <AIProvidersPage />),
   settingsPage("/settings/devices", "workspace", "Devices", agentManagement, <DevicesPage />),
+  // Opened from a device's card in Devices.
+  withinArea(page("/settings/devices/:deviceId", agentManagement, <DevicePage />), "workspace"),
   personalSettingsPage("/settings/account", "Your account", everyone, <AccountPage />),
 
   // Organization settings: the area admits the organization's admins, the
@@ -354,6 +359,13 @@ export const ROUTES: readonly AppRoute[] = [
     organizationAdminsOnly,
     <OrganizationAuditLogPage />,
   ),
+  settingsPage(
+    "/settings/org/billing",
+    "organization",
+    "Plans & billing",
+    organizationAdminsOnly,
+    <OrganizationBillingPage />,
+  ),
 ];
 
 /** Whether `path` (a page's own URL, not a pattern) may be opened: its
@@ -373,7 +385,7 @@ export function accessTo(path: string, caps: Capabilities): Access | null {
  * in none. */
 export function areaOf(pathname: string): SettingsArea | null {
   for (const route of ROUTES) {
-    if (route.kind === "redirect" || route.path !== pathname) continue;
+    if (route.kind === "redirect" || matchPath(route.path, pathname) === null) continue;
     return route.area ?? null;
   }
   return null;

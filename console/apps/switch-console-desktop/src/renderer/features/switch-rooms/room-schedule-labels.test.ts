@@ -1,4 +1,3 @@
-import { describe, expect, it } from 'vitest';
 import {
   describeCron,
   describeTiming,
@@ -6,7 +5,8 @@ import {
   momentIn,
   scheduleState,
   wallTimeIn,
-} from './room-schedule-labels';
+} from '@switch-console/chat-ui/model/room-schedule-labels';
+import { describe, expect, it } from 'vitest';
 
 describe('describeCron', () => {
   it.each([
