@@ -71,6 +71,11 @@ version of their own to them without also giving them a release of their own.
   interval (at least 10 s), turns it on for another backend, or turns it off
   with `0`. It writes no decide line, counts as no decision, and a failure is
   at most one warning a minute. `/health` reports it as `keepwarm_s`.
+- **The decision prompt keeps the whole thread.** A prompt now keeps the
+  thread's latest 30 messages (`DECISION_THREAD_HISTORY_LIMIT`), while the
+  room's stays at 8 (`DECISION_HISTORY_LIMIT`); on a week of real decisions
+  this added a point of accuracy at no cost in latency. Threads of 8 messages
+  or fewer are asked exactly as before. `/health` shows both limits.
 - **Decision requests can say a message carries files.** `message`,
   `thread[]` and `recent[]` items take `attachments` (`name`, `kind`: image
   or file); the prompt shows them as `(attached: image screenshot.png)`, and

@@ -12,8 +12,17 @@ import pytest
 from switch_decision import backends, prompt
 from switch_decision.backends import ModelServerError, read_letter_logprobs
 from switch_decision.models import DecideRequest
-from switch_decision.prompt import AGENT_LETTERS, NONE, NONE_LETTER, lettered_options
+from switch_decision.prompt import (
+    AGENT_LETTERS,
+    NONE,
+    NONE_LETTER,
+    HistoryLimits,
+    lettered_options,
+)
 from tests.helpers import settings_for
+
+# The defaults: the room's latest 8 messages and the thread's latest 30.
+LIMITS = HistoryLimits(recent=8, thread=30)
 
 GOLDEN = json.loads(
     (Path(__file__).parent / "fixtures" / "prompt_golden_main.json").read_text()
@@ -30,11 +39,11 @@ def _bodies(r: DecideRequest, n: str) -> dict:
         f"anthropic_{n}": backends.anthropic_request(
             r, settings_for(history_limit=8, model="claude-haiku-5-5")
         ),
-        f"systemone_{n}": prompt.systemone_request(r, "m", 8),
+        f"systemone_{n}": prompt.systemone_request(r, "m", LIMITS),
         f"gemini_{n}": prompt.gemini_decision_request(
-            r, "gemini-decision-1", 8, "nobody"
+            r, "gemini-decision-1", LIMITS, "nobody"
         ),
-        f"ollama_{n}": prompt.build_messages(r, 8),
+        f"ollama_{n}": prompt.build_messages(r, LIMITS),
     }
 
 
@@ -153,14 +162,14 @@ def _with_attachments(**kw) -> DecideRequest:
 
 
 def test_the_latest_message_says_what_it_carries():
-    state = prompt.build_state(_with_attachments(), 8)
+    state = prompt.build_state(_with_attachments(), LIMITS)
     assert state.endswith(
         "- sara [person]: why is this page blank? (attached: image screenshot.png)"
     )
 
 
 def test_a_file_only_context_message_is_shown_as_the_attachment():
-    state = prompt.build_state(_with_attachments(), 8)
+    state = prompt.build_state(_with_attachments(), LIMITS)
     assert "- tom [person]: (attached: file report.pdf)" in state
     assert "report.pdf (attached" not in state
     assert "- tom [person]: two shots (attached: image a.png, image b.png)" in state
@@ -181,7 +190,7 @@ def test_a_message_of_several_file_names_is_shown_as_its_attachments():
         ]
     )
     assert "- tom [person]: (attached: image a.png, file b.pdf)" in prompt.build_state(
-        r, 8
+        r, LIMITS
     )
 
 
@@ -189,15 +198,18 @@ def test_attachments_reach_every_prompt_shape():
     r = _with_attachments()
     body, _ = backends.letter_request(r, settings_for())
     assert "(attached: image screenshot.png)" in body["messages"][1]["content"]
-    assert "(attached: file report.pdf)" in prompt.systemone_request(r, "m", 8)["state"]
-    assert "(attached: file report.pdf)" in prompt.gemini_input(r, 8)
+    assert (
+        "(attached: file report.pdf)"
+        in prompt.systemone_request(r, "m", LIMITS)["state"]
+    )
+    assert "(attached: file report.pdf)" in prompt.gemini_input(r, LIMITS)
 
 
 def test_no_attachments_means_no_attachment_text():
     r = _with_attachments(
         message={"sender": "sara", "text": "why is this page blank?"}, recent=[]
     )
-    assert "attached" not in prompt.build_state(r, 8)
+    assert "attached" not in prompt.build_state(r, LIMITS)
 
 
 def test_an_attachment_kind_must_be_image_or_file():
@@ -211,3 +223,44 @@ def test_an_attachment_kind_must_be_image_or_file():
             },
             agents=[{"name": "a", "description": "d"}],
         )
+
+
+# ── the thread's own history limit ──────────────────────────────────────────
+
+
+def _threaded(thread_items: int, recent_items: int) -> DecideRequest:
+    return DecideRequest(
+        room={"name": "eng"},
+        message={"sender": "sara", "text": "and now?", "thread_id": "t1"},
+        agents=[{"name": "deploy-bot", "description": "CI and deploys"}],
+        thread=[
+            {"sender": "tom", "text": f"thread line {i}"} for i in range(thread_items)
+        ],
+        recent=[
+            {"sender": "ann", "text": f"room line {i}"} for i in range(recent_items)
+        ],
+    )
+
+
+def test_a_thread_of_eight_or_fewer_is_asked_as_before():
+    for n in (0, 3, 8):
+        r = _threaded(n, 12)
+        old = HistoryLimits(recent=8, thread=8)
+        assert (
+            backends.letter_request(r, settings_for(history_limit=8))[0]
+            == (
+                backends.letter_request(
+                    r, settings_for(history_limit=8, thread_history_limit=8)
+                )[0]
+            )
+        )
+        assert prompt.build_state(r, LIMITS) == prompt.build_state(r, old)
+
+
+def test_the_thread_keeps_its_latest_30_and_the_room_its_latest_8():
+    state = prompt.build_state(_threaded(40, 12), LIMITS)
+    assert "thread line 9\n" not in state and "thread line 10\n" in state
+    assert "thread line 39" in state
+    assert "room line 3\n" not in state and "room line 4\n" in state
+    twelve = prompt.build_state(_threaded(12, 0), LIMITS)
+    assert all(f"thread line {i}\n" in twelve for i in range(12))

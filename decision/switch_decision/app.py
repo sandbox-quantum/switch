@@ -314,6 +314,8 @@ async def health() -> dict:
         if fallback
         else None,
         "backends": {name: backend_entry(settings, name) for name in names},
+        "history_limit": settings.history_limit,
+        "thread_history_limit": settings.thread_history_limit,
         "deadline_s": settings.deadline_s,
         "keepwarm_s": settings.keepwarm_s,
     }
@@ -508,7 +510,7 @@ async def decide(req: DecideRequest, request: Request) -> DecideResponse:
         latency_ms,
         rule,
         "-" if lead is None else f"{lead:.2f}",
-        "exchange" if conversation_state(req, answered.history_limit) else "none",
+        "exchange" if conversation_state(req, answered.history_limits) else "none",
         *race_args,
     )
     return DecideResponse(

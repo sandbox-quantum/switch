@@ -1,8 +1,19 @@
 from collections import Counter
+from dataclasses import dataclass
 
 from switch_decision.models import Attachment, DecideRequest, Message
 
 NONE = "none"
+
+
+@dataclass(frozen=True)
+class HistoryLimits:
+    """How many of the latest room messages (`recent`) and thread messages a
+    prompt keeps."""
+
+    recent: int
+    thread: int
+
 
 SYSTEM = """You decide which single agent in a team chat room, if any, should answer the latest message.
 
@@ -115,14 +126,14 @@ def _thread_agent(thread: list[Message], agents: set[str]) -> str | None:
     return None
 
 
-def conversation_state(req: DecideRequest, history_limit: int) -> list[str]:
+def conversation_state(req: DecideRequest, limits: HistoryLimits) -> list[str]:
     """What the visible conversation says about the sender being mid-exchange
     with an agent, one line per fact; empty when they aren't."""
     agents = {a.name for a in req.agents}
     sender = req.message.sender
-    thread = req.thread[-history_limit:]
+    thread = req.thread[-limits.thread :]
     in_thread = bool(req.message.thread_id and thread)
-    messages = thread if in_thread else req.recent[-history_limit:]
+    messages = thread if in_thread else req.recent[-limits.recent :]
     lines = []
     exchange = _back_and_forth(messages, sender, agents)
     if exchange:
@@ -161,14 +172,14 @@ def conversation_state(req: DecideRequest, history_limit: int) -> list[str]:
     return lines
 
 
-def build_state(req: DecideRequest, history_limit: int) -> str:
+def build_state(req: DecideRequest, limits: HistoryLimits) -> str:
     """The room's context as one text block: what a decision model reads."""
     agents = "\n".join(
         f"- {a.name}: {a.description}" + (f" (role: {a.role})" if a.role else "")
         for a in req.agents
     )
-    recent = req.recent[-history_limit:]
-    thread = req.thread[-history_limit:]
+    recent = req.recent[-limits.recent :]
+    thread = req.thread[-limits.thread :]
     parts = [f"Room: {req.room.name}"]
     if req.room.instructions:
         parts.append(f"Room instructions:\n{req.room.instructions}")
@@ -186,7 +197,7 @@ def build_state(req: DecideRequest, history_limit: int) -> str:
     talked = _interactions(recent + thread)
     if talked:
         parts.append("Who talked to whom recently:\n" + "\n".join(talked))
-    state = conversation_state(req, history_limit)
+    state = conversation_state(req, limits)
     if state:
         parts.append("Conversation state:\n" + "\n".join(state))
     where = (
@@ -202,17 +213,17 @@ def build_state(req: DecideRequest, history_limit: int) -> str:
 _SYSTEM_RULES, _SYSTEM_FORMAT = SYSTEM.split("\n\nGive a short reason first")
 
 
-def system_prompt(req: DecideRequest, history_limit: int) -> str:
+def system_prompt(req: DecideRequest, limits: HistoryLimits) -> str:
     """SYSTEM, with SYSTEM_CONVERSATION_RULE when the sender is mid-exchange."""
-    if not conversation_state(req, history_limit):
+    if not conversation_state(req, limits):
         return SYSTEM
     return f"{_SYSTEM_RULES}\n{SYSTEM_CONVERSATION_RULE}\n\nGive a short reason first{_SYSTEM_FORMAT}"
 
 
-def build_messages(req: DecideRequest, history_limit: int) -> list[dict[str, str]]:
+def build_messages(req: DecideRequest, limits: HistoryLimits) -> list[dict[str, str]]:
     return [
-        {"role": "system", "content": system_prompt(req, history_limit)},
-        {"role": "user", "content": build_state(req, history_limit)},
+        {"role": "system", "content": system_prompt(req, limits)},
+        {"role": "user", "content": build_state(req, limits)},
     ]
 
 
@@ -237,14 +248,14 @@ NONE_CRITERION = (
 )
 
 
-def speaker_instructions(req: DecideRequest, history_limit: int) -> str:
+def speaker_instructions(req: DecideRequest, limits: HistoryLimits) -> str:
     """SPEAKER_INSTRUCTIONS, with the conversation rule when the sender is mid-exchange."""
-    if not conversation_state(req, history_limit):
+    if not conversation_state(req, limits):
         return SPEAKER_INSTRUCTIONS
     return f"{SPEAKER_INSTRUCTIONS} {CONVERSATION_RULE}"
 
 
-def systemone_request(req: DecideRequest, model: str, history_limit: int) -> dict:
+def systemone_request(req: DecideRequest, model: str, limits: HistoryLimits) -> dict:
     criteria = {
         a.name: f"{a.name}: {a.description}" + (f" (role: {a.role})" if a.role else "")
         for a in req.agents
@@ -252,11 +263,11 @@ def systemone_request(req: DecideRequest, model: str, history_limit: int) -> dic
     criteria[NONE] = NONE_CRITERION
     return {
         "model": model,
-        "state": build_state(req, history_limit),
+        "state": build_state(req, limits),
         "questions": {
             SPEAKER_QUESTION: {
                 "type": "choice",
-                "instructions": speaker_instructions(req, history_limit),
+                "instructions": speaker_instructions(req, limits),
                 "criteria": criteria,
             }
         },
@@ -311,9 +322,9 @@ LETTER_SYSTEM = (
 )
 
 
-def letter_system(req: DecideRequest, history_limit: int) -> str:
+def letter_system(req: DecideRequest, limits: HistoryLimits) -> str:
     """LETTER_SYSTEM, with the conversation rule when the sender is mid-exchange."""
-    if not conversation_state(req, history_limit):
+    if not conversation_state(req, limits):
         return LETTER_SYSTEM
     return LETTER_SYSTEM.replace(
         "\n\nAnswer with the letter", f"\n{CONVERSATION_RULE}\n\nAnswer with the letter"
@@ -321,7 +332,7 @@ def letter_system(req: DecideRequest, history_limit: int) -> str:
 
 
 def letter_messages(
-    req: DecideRequest, history_limit: int
+    req: DecideRequest, limits: HistoryLimits
 ) -> tuple[list[dict[str, str]], dict[str, str]]:
     options = lettered_options([a.name for a in req.agents])
     by_name = {a.name: a for a in req.agents}
@@ -336,13 +347,13 @@ def letter_messages(
                 + (f" (role: {a.role})" if a.role else "")
             )
     user = (
-        build_state(req, history_limit)
+        build_state(req, limits)
         + "\n\nWho should answer the latest message?\n"
         + "\n".join(lines)
         + "\n\nAnswer:"
     )
     return [
-        {"role": "system", "content": letter_system(req, history_limit)},
+        {"role": "system", "content": letter_system(req, limits)},
         {"role": "user", "content": user},
     ], options
 
@@ -365,15 +376,15 @@ def gemini_nobody_key(agent_names: list[str], preferred: str = GEMINI_NOBODY) ->
     return key
 
 
-def gemini_input(req: DecideRequest, history_limit: int) -> str:
+def gemini_input(req: DecideRequest, limits: HistoryLimits) -> str:
     """The routing rules (without the answer format, which the API fixes) and
     the room's state, as one text."""
-    rules = system_prompt(req, history_limit).split("\n\nGive a short reason first")[0]
-    return f"{rules}\n\n{build_state(req, history_limit)}"
+    rules = system_prompt(req, limits).split("\n\nGive a short reason first")[0]
+    return f"{rules}\n\n{build_state(req, limits)}"
 
 
 def gemini_decision_request(
-    req: DecideRequest, model: str, history_limit: int, nobody_key: str
+    req: DecideRequest, model: str, limits: HistoryLimits, nobody_key: str
 ) -> dict:
     criteria = {
         a.name: f"{a.name}: {a.description}" + (f" (role: {a.role})" if a.role else "")
@@ -382,11 +393,11 @@ def gemini_decision_request(
     criteria[nobody_key] = GEMINI_NOBODY_CRITERION
     return {
         "model": model,
-        "input": gemini_input(req, history_limit),
+        "input": gemini_input(req, limits),
         "questions": {
             SPEAKER_QUESTION: {
                 "type": "choice",
-                "instructions": speaker_instructions(req, history_limit),
+                "instructions": speaker_instructions(req, limits),
                 "criteria": criteria,
             }
         },

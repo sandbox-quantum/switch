@@ -239,6 +239,7 @@ def test_a_failure_before_the_deadline_has_no_deadline_flag(make_client, plan):
 def test_health_shows_the_deadline_and_keepwarm(make_client):
     body = make_client(settings_for()).get("/health").json()
     assert (body["deadline_s"], body["keepwarm_s"]) == (6.0, None)
+    assert (body["history_limit"], body["thread_history_limit"]) == (30, 30)
     # Keep-warm's interval is long enough that no call is made in the test.
     tc = make_client(settings_for(deadline_s=4.0, keepwarm_s=90.0))
     body = tc.get("/health").json()

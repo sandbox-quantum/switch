@@ -305,11 +305,11 @@ def bedrock_request(req: DecideRequest, settings: Settings) -> dict:
     names = [a.name for a in req.agents]
     body: dict[str, Any] = {
         "modelId": settings.model,
-        "system": [{"text": system_prompt(req, settings.history_limit)}],
+        "system": [{"text": system_prompt(req, settings.history_limits)}],
         "messages": [
             {
                 "role": "user",
-                "content": [{"text": build_state(req, settings.history_limit)}],
+                "content": [{"text": build_state(req, settings.history_limits)}],
             }
         ],
         "inferenceConfig": {"temperature": 0, "maxTokens": 200},
@@ -441,7 +441,7 @@ def letter_request(
     letter each option goes by. A room with more agents than letters is a
     failure, so a fallback can answer it."""
     try:
-        messages, letters = letter_messages(req, settings.history_limit)
+        messages, letters = letter_messages(req, settings.history_limits)
     except ValueError as exc:
         raise ModelServerError(
             f"the letter prompt cannot ask {settings.model}: {exc}",
@@ -522,9 +522,9 @@ def anthropic_request(req: DecideRequest, settings: Settings) -> dict:
     return {
         "model": settings.model,
         "max_tokens": 256,
-        "system": system_prompt(req, settings.history_limit),
+        "system": system_prompt(req, settings.history_limits),
         "messages": [
-            {"role": "user", "content": build_state(req, settings.history_limit)}
+            {"role": "user", "content": build_state(req, settings.history_limits)}
         ],
         "tools": [
             {
@@ -722,7 +722,7 @@ async def ask_gemini_decision(
         r = await client.post(
             url,
             json=gemini_decision_request(
-                req, settings.model, settings.history_limit, nobody
+                req, settings.model, settings.history_limits, nobody
             ),
             headers={"x-goog-api-key": key},
             timeout=settings.timeout_s,
@@ -827,13 +827,13 @@ async def ask(
     headers: dict[str, str] = {}
     if settings.backend == "systemone":
         url = settings.systemone_url
-        payload = systemone_request(req, settings.model, settings.history_limit)
+        payload = systemone_request(req, settings.model, settings.history_limits)
         headers = model_server_headers(settings)
     else:
         url = f"{settings.ollama_url}/api/chat"
         payload = {
             "model": settings.model,
-            "messages": build_messages(req, settings.history_limit),
+            "messages": build_messages(req, settings.history_limits),
             "format": output_schema([a.name for a in req.agents]),
             "think": False,
             "stream": False,

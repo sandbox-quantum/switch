@@ -55,7 +55,8 @@ switch-core talks only to this contract; the backend behind it is configuration.
 - **`GET /health`** returns `200 {"ok": true, "backend", "model", "model_server",
   "model_server_status", "confidence_threshold", "min_lead", "backends_available",
   "fallback_backend", "fallback_model", "fallback_after_s",
-  "fallback_confidence_threshold", "backends", "deadline_s", "keepwarm_s"}`, or
+  "fallback_confidence_threshold", "backends", "history_limit",
+  "thread_history_limit", "deadline_s", "keepwarm_s"}`, or
   `503 {"detail"}` when the default backend's model server is down (the
   fallback and the backends a request may name are not checked and never make
   the service unready). A model server whose `/health` answers 200 with an
@@ -414,7 +415,8 @@ An answer that names an agent who is not a candidate is not a failure: it is
 | `DECISION_TIMEOUT_S` | `30` | per backend call (a read timeout; not the deadline) |
 | `DECISION_DEADLINE_S` | `6` | seconds a whole decision (one call or the race) may take; more than 0, and keep it below switch-core's `DECISION_TIMEOUT_SECONDS` (7). See [Deadline](#deadline) |
 | `DECISION_KEEPWARM_S` | `90` with `DECISION_BACKEND=bedrock_openai`, else off | seconds the default backend may sit idle before a keep-warm call; `0` is off, otherwise at least 10. See [Keep-warm](#keep-warm) |
-| `DECISION_HISTORY_LIMIT` | `8` | recent and thread messages kept, each (8 recent + 8 thread). Measured on an L4: a room at switch-core's full limits took 0.55 s with 30 and 0.23 s with 8, with the same accuracy |
+| `DECISION_HISTORY_LIMIT` | `8` | the room's latest messages (`recent`) a prompt keeps. Measured on an L4: a room at switch-core's full limits took 0.55 s with 30 and 0.23 s with 8, with the same accuracy |
+| `DECISION_THREAD_HISTORY_LIMIT` | `30` | the thread's latest messages a prompt keeps (switch-core sends up to 30), at least 1. On a week of real decisions with Qwen, keeping the whole thread instead of 8 added 1 point of accuracy and 8% prompt tokens, with no change in latency. A thread of 8 messages or fewer is asked exactly as before |
 | `DECISION_WITH_REASON` | `1` | `0` drops the reason from Haiku's tool call |
 | `DECISION_SERVICE_TOKEN` | unset | bearer token for everything but `/health` |
 | `MODEL_SERVER_TOKEN` | unset | bearer token sent to the llama.cpp or SystemOne server |

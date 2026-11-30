@@ -3,6 +3,8 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 from typing import Literal, get_args
 
+from switch_decision.prompt import HistoryLimits
+
 Backend = Literal[
     "systemone",
     "ollama",
@@ -46,6 +48,9 @@ DEFAULT_FALLBACK_AFTER_S = 2.0
 # switch-core's DECISION_TIMEOUT_SECONDS (7 s), so the service never answers
 # after core has given up.
 DEFAULT_DECISION_DEADLINE_S = 6.0
+# switch-core sends up to 30 thread messages; a prompt keeps them all, and the
+# room's latest DECISION_HISTORY_LIMIT (8).
+DEFAULT_THREAD_HISTORY_LIMIT = 30
 # Keep-warm is on by default for this backend only, at this interval.
 KEEPWARM_DEFAULT_BACKEND = "bedrock_openai"
 DEFAULT_KEEPWARM_S = 90.0
@@ -130,6 +135,15 @@ class Settings:
     # How long the default backend may sit idle before a keep-warm call is
     # sent to it. None: no keep-warm calls.
     keepwarm_s: float | None = None
+    # How many of the thread's latest messages a prompt keeps; history_limit
+    # is the room's (`recent`).
+    thread_history_limit: int = DEFAULT_THREAD_HISTORY_LIMIT
+
+    @property
+    def history_limits(self) -> HistoryLimits:
+        return HistoryLimits(
+            recent=self.history_limit, thread=self.thread_history_limit
+        )
 
 
 def backend_settings(s: Settings, backend: str, model: str) -> Settings:
@@ -263,6 +277,23 @@ def _deadline() -> float:
     if not deadline_s > 0:
         raise ValueError(f"DECISION_DEADLINE_S must be more than 0, got {deadline_s}")
     return deadline_s
+
+
+def _thread_history_limit() -> int:
+    raw = os.environ.get("DECISION_THREAD_HISTORY_LIMIT", "").strip()
+    if not raw:
+        return DEFAULT_THREAD_HISTORY_LIMIT
+    try:
+        value = int(raw)
+    except ValueError:
+        raise ValueError(
+            f"DECISION_THREAD_HISTORY_LIMIT must be a whole number, got {raw!r}"
+        ) from None
+    if value < 1:
+        raise ValueError(
+            f"DECISION_THREAD_HISTORY_LIMIT must be at least 1, got {value}"
+        )
+    return value
 
 
 def _keepwarm(backend: str) -> float | None:
@@ -411,6 +442,7 @@ def load_settings() -> Settings:
         fallback_confidence_threshold=fallback_threshold,
         deadline_s=deadline_s,
         keepwarm_s=_keepwarm(backend),
+        thread_history_limit=_thread_history_limit(),
     )
     _check_fallback_primaries(settings)
     return settings
