@@ -267,5 +267,7 @@ async def workspace_devices(
     return {
         "devices": devices,
         "managed_agents": managed_agents,
-        "operations": [operation_view(operation) for operation in operations],
+        "operations": [
+            operation_view(operation, with_output=False) for operation in operations
+        ],
     }

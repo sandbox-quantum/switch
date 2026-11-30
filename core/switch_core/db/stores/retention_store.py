@@ -29,6 +29,7 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from switch_core.db.models import (
+    AgentControllerOperation,
     AgentEventRow,
     ApprovalRequest,
     BridgeMessageMap,
@@ -40,6 +41,7 @@ from switch_core.db.models import (
     TenantRetentionPolicy,
     require_tenant_id,
 )
+from switch_core.db.stores.agent_controller_operation_store import OPEN_STATES
 
 #: A stored file no attachment names and no staged chat upload is still
 #: waiting to send, for a `media_blobs` row aliased `b`. Shared with erasing a
@@ -296,6 +298,22 @@ class RetentionStore:
             delete(Invitation).where(
                 Invitation.tenant_id == require_tenant_id(),
                 (Invitation.expires_at < before) | (Invitation.revoked_at < before),
+            )
+        )
+        return _rowcount(result)
+
+    async def delete_finished_operations(
+        self, session: AsyncSession, before: datetime
+    ) -> int:
+        """Delete controller operations that finished before `before`, and any
+        still open that were created before it: an open operation expires an
+        hour after it was created, so one that old is not going to finish."""
+        result = await session.execute(
+            delete(AgentControllerOperation).where(
+                AgentControllerOperation.tenant_id == require_tenant_id(),
+                AgentControllerOperation.updated_at < before,
+                AgentControllerOperation.state.not_in(OPEN_STATES)
+                | (AgentControllerOperation.created_at < before),
             )
         )
         return _rowcount(result)

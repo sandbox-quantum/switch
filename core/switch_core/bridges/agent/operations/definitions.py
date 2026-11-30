@@ -93,6 +93,13 @@ from switch_core.template_runs import (
     room_ids_of,
 )
 from switch_core.template_v2 import is_v2_text
+from switch_core.text_limits import (
+    DESCRIPTION_MAX_CHARS,
+    INSTRUCTIONS_MAX_CHARS,
+    check_document_content,
+    check_length,
+    check_reference_value,
+)
 from switch_core.ui_spec import parse_ui_spec
 
 logger = logging.getLogger(__name__)
@@ -582,7 +589,12 @@ async def load_internal_documents(ids: list[str]) -> list[dict[str, Any]]:
     )
 
 
-_ROOM_DOCUMENT_MAX_CONTENT_BYTES = 1_048_576
+def _check_document(
+    description: str | None, instructions: str | None, content: str | None
+) -> None:
+    check_length("description", description, DESCRIPTION_MAX_CHARS)
+    check_length("instructions", instructions, INSTRUCTIONS_MAX_CHARS)
+    check_document_content(content)
 
 
 @operation
@@ -611,8 +623,7 @@ async def create_room_document(
     Returns:
         ``{"document_id": "..."}``.
     """
-    if len(content.encode("utf-8")) > _ROOM_DOCUMENT_MAX_CONTENT_BYTES:
-        raise ValueError(f"content exceeds {_ROOM_DOCUMENT_MAX_CONTENT_BYTES} bytes")
+    _check_document(description, instructions, content)
     agent_id = get_agent_id()
     room_id = await require_connected_room()
     protocol = get_protocol()
@@ -641,11 +652,7 @@ async def update_room_document(
     room's template made, by an agent whose owner can edit the room. Pass
     only the fields you want to change; omit (or set to None) the others.
     """
-    if (
-        content is not None
-        and len(content.encode("utf-8")) > _ROOM_DOCUMENT_MAX_CONTENT_BYTES
-    ):
-        raise ValueError(f"content exceeds {_ROOM_DOCUMENT_MAX_CONTENT_BYTES} bytes")
+    _check_document(description, instructions, content)
     agent_id = get_agent_id()
     room_id = await require_connected_room()
     protocol = get_protocol()
@@ -1106,6 +1113,8 @@ async def create_room(
         errors like missing ids abort creation upfront).
     """
     refuse_hidden_characters(name)
+    check_length("description", description, DESCRIPTION_MAX_CHARS)
+    check_length("instructions", instructions, INSTRUCTIONS_MAX_CHARS)
     agent_id = get_agent_id()
     protocol = get_protocol()
     async with _refusals_reported("create_room"):
@@ -1345,6 +1354,9 @@ async def create_reference(
         `{"id", "type", "name", "read_visibility", "write_visibility"}` of the
         created reference.
     """
+    check_length("description", description, DESCRIPTION_MAX_CHARS)
+    check_length("instructions", instructions, INSTRUCTIONS_MAX_CHARS)
+    check_reference_value(value)
     agent_id = get_agent_id()
     protocol = get_protocol()
     ref = await protocol.create_reference(
@@ -3033,6 +3045,8 @@ async def update_room(
     """
     if name is not None:
         refuse_hidden_characters(name)
+    check_length("description", description, DESCRIPTION_MAX_CHARS)
+    check_length("instructions", instructions, INSTRUCTIONS_MAX_CHARS)
     agent_id = get_agent_id()
     protocol = get_protocol()
     detail = await protocol.update_room(

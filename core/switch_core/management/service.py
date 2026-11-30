@@ -1750,7 +1750,7 @@ class ManagementService:
             params={"provider": provider, "method": "sealed", "revision": row.revision},
             created_by=owner_id,
         )
-        view = operation_view(operation)
+        view = operation_view(operation, with_output=True)
         await session.commit()
         logger.info(
             "Gave agent controller %s a sealed %s login (revision %s)",
@@ -2643,7 +2643,7 @@ class ManagementService:
             params=params,
             created_by=owner_id,
         )
-        view = operation_view(operation)
+        view = operation_view(operation, with_output=True)
         await session.commit()
         self.signals.operation_pending(
             controller_id, operation_id=operation.id, kind=kind, agent_id=agent_id
@@ -2656,6 +2656,8 @@ class ManagementService:
         tenant_id: str,
         owner_id: str,
         controller_id: str | None,
+        *,
+        with_output: bool,
     ) -> list[dict[str, Any]]:
         if controller_id is not None:
             await self.owned_controller(session, tenant_id, owner_id, controller_id)
@@ -2670,7 +2672,10 @@ class ManagementService:
         operations = await self.operations.list_for_controllers(
             session, tenant_id, controller_ids, OPERATION_LIST_LIMIT
         )
-        return [operation_view(operation) for operation in operations]
+        return [
+            operation_view(operation, with_output=with_output)
+            for operation in operations
+        ]
 
 
 # Why a connection ended for good: a socket going for any of these leaves

@@ -37,6 +37,8 @@ from switch_core.management.bindings import (
 from switch_core.management.controller_routes import ASSIGNMENT_FORMAT
 from switch_core.management.errors import ManagementError
 from switch_core.management.schemas import (
+    MAX_OPERATION_MESSAGE_CHARS,
+    MAX_OPERATION_OUTPUT_BYTES,
     ControllerDescription,
     CreateManagedAgentRequest,
 )
@@ -921,7 +923,7 @@ class TestOperations:
             claim_after = await client.post(claim_path, headers=controller.headers)
             history = await client.get(
                 "/gateway/management/operations",
-                params={"controller_id": controller.controller_id},
+                params={"controller_id": controller.controller_id, "full": "true"},
                 cookies=cookies_for(owner),
             )
 
@@ -941,6 +943,93 @@ class TestOperations:
         [op] = history.json()
         assert op["state"] == "succeeded"
         assert op["result"] == fixture("operation_result_succeeded.json")
+
+    async def test_a_list_leaves_out_outputs_unless_asked(
+        self, harness: Harness
+    ) -> None:
+        owner = await add_member(harness.session_factory, "ada")
+        async with harness.client() as client:
+            controller = await enroll_console(harness, client, owner)
+            agent_id = await _placed_agent(harness, client, controller)
+            created = await _operation(
+                client, controller, kind="agent.restart", agent_id=agent_id
+            )
+            await client.post(
+                f"/v1/management/operations/{created['id']}/claim",
+                headers=controller.headers,
+            )
+            await client.post(
+                f"/v1/management/operations/{created['id']}/result",
+                json=fixture("operation_result_succeeded.json"),
+                headers=controller.headers,
+            )
+            listed = await client.get(
+                "/gateway/management/operations", cookies=cookies_for(owner)
+            )
+            full = await client.get(
+                "/gateway/management/operations",
+                params={"full": "true"},
+                cookies=cookies_for(owner),
+            )
+
+        assert listed.json()[0]["result"] == {"outcome": "succeeded"}
+        assert full.json()[0]["result"] == fixture("operation_result_succeeded.json")
+
+    @pytest.mark.parametrize(
+        ("result", "names"),
+        [
+            (
+                {
+                    "outcome": "succeeded",
+                    "output": {"log": "x" * MAX_OPERATION_OUTPUT_BYTES},
+                },
+                "The operation's output",
+            ),
+            (
+                {
+                    "outcome": "failed",
+                    "error": {
+                        "code": "internal",
+                        "message": "x" * (MAX_OPERATION_MESSAGE_CHARS + 1),
+                    },
+                },
+                "The operation's error message",
+            ),
+        ],
+    )
+    async def test_an_oversize_result_is_refused_and_the_operation_fails(
+        self, harness: Harness, result: dict, names: str
+    ) -> None:
+        owner = await add_member(harness.session_factory, "ada")
+        async with harness.client() as client:
+            controller = await enroll_console(harness, client, owner)
+            agent_id = await _placed_agent(harness, client, controller)
+            created = await _operation(
+                client, controller, kind="agent.restart", agent_id=agent_id
+            )
+            await client.post(
+                f"/v1/management/operations/{created['id']}/claim",
+                headers=controller.headers,
+            )
+            refused = await client.post(
+                f"/v1/management/operations/{created['id']}/result",
+                json=result,
+                headers=controller.headers,
+            )
+            history = await client.get(
+                "/gateway/management/operations",
+                params={"full": "true"},
+                cookies=cookies_for(owner),
+            )
+
+        assert refused.status_code == 413
+        assert refused.json()["error"]["code"] == "validation_error"
+        assert names in refused.json()["error"]["message"]
+        [op] = history.json()
+        assert op["state"] == "failed"
+        assert op["result"]["error"]["code"] == "validation_error"
+        assert names in op["result"]["error"]["message"]
+        assert "output" not in op["result"]
 
     async def test_an_expired_lease_is_offered_again(self, harness: Harness) -> None:
         owner = await add_member(harness.session_factory, "ada")
