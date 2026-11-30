@@ -2692,6 +2692,23 @@ class ManagementService:
         return [operation_view(operation) for operation in operations]
 
 
+async def sweep_login_checks(session: AsyncSession, now: datetime) -> None:
+    """Expire every check left open past `CHECK_LOGIN_TTL` and cut the sealed
+    copy from every finished one, on every controller: so a check on a box
+    that never polls again (asleep, or gone) holds it no longer than that.
+    Run with no tenant bound, from the hosted sweep."""
+    expired, cut = await AgentControllerOperationStore().cut_sealed_everywhere(
+        session, CHECK_LOGIN_KIND, now - CHECK_LOGIN_TTL
+    )
+    if expired or cut:
+        logger.info(
+            "Login checks: expired %d left open past %s, cut the sealed login from %d",
+            expired,
+            CHECK_LOGIN_TTL,
+            cut,
+        )
+
+
 def _without_sealed(params: dict[str, Any] | None) -> dict[str, Any]:
     """An operation's params with any sealed login cut out."""
     return {k: v for k, v in (params or {}).items() if k != "sealed"}

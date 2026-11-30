@@ -491,3 +491,57 @@ class TestCheckingALogin:
         assert eleventh.json()["error"]["code"] == "rate_limited"
         assert given.status_code == 200, given.text
         assert later == 200
+
+    async def test_the_owner_never_sees_the_sealed_copy_even_while_it_is_open(
+        self, harness: Harness
+    ) -> None:
+        owner = await add_member(harness.session_factory, "ada")
+        key = _b64(32)
+        async with harness.client() as client:
+            controller = await enroll_console(harness, client, owner)
+            await _register_key(client, controller, key)
+            asked = await client.post(
+                _check_path(controller, "codex"),
+                json={"sealed": _sealed(key)},
+                cookies=cookies_for(owner),
+            )
+            listed = await client.get(
+                "/gateway/management/operations",
+                params={"controller_id": controller.controller_id},
+                cookies=cookies_for(owner),
+            )
+        assert asked.json()["operation"]["params"] == {"provider": "codex"}
+        [open_check] = listed.json()
+        assert open_check["state"] == "pending"
+        assert open_check["params"] == {"provider": "codex"}
+        assert "ciphertext" not in listed.text
+
+    async def test_the_sweep_cuts_a_check_on_a_box_that_never_polls_again(
+        self, harness: Harness
+    ) -> None:
+        from switch_core.management.service import sweep_login_checks
+        from switch_core.tenant_context import no_tenant
+
+        owner = await add_member(harness.session_factory, "ada")
+        key = _b64(32)
+        async with harness.client() as client:
+            controller = await enroll_console(harness, client, owner)
+            await _register_key(client, controller, key)
+            asked = await client.post(
+                _check_path(controller, "codex"),
+                json={"sealed": _sealed(key)},
+                cookies=cookies_for(owner),
+            )
+        operation_id = asked.json()["operation"]["id"]
+        with no_tenant():
+            async with harness.session_factory() as session:
+                # Not yet 15 minutes: left alone.
+                await sweep_login_checks(session, harness.clock.now)
+                await session.commit()
+        assert "sealed" in await _stored_params(harness, operation_id)
+        harness.clock.advance(minutes=16)
+        with no_tenant():
+            async with harness.session_factory() as session:
+                await sweep_login_checks(session, harness.clock.now)
+                await session.commit()
+        assert await _stored_params(harness, operation_id) == {"provider": "codex"}

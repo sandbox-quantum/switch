@@ -42,6 +42,7 @@ async def sweep_once(
     runs it. Nothing without a box cluster (then no box can be claimed). True
     when it ran."""
     from switch_core.gateway.hosted_controller import sweep_hosted_machines
+    from switch_core.management.service import sweep_login_checks
 
     current = settings()
     if not box_cluster_on() or current is None:
@@ -51,6 +52,10 @@ async def sweep_once(
             await sweep_hosted_machines(
                 session, session_factory, config, current, now()
             )
+            await session.commit()
+        # Its own transaction: a failure here leaves the machines' pass done.
+        async with session_factory() as session:
+            await sweep_login_checks(session, now())
             await session.commit()
     return True
 

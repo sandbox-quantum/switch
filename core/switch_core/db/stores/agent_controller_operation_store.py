@@ -215,6 +215,37 @@ class AgentControllerOperationStore:
                 cut += 1
         return cut
 
+    async def cut_sealed_everywhere(
+        self, session: AsyncSession, kind: str, created_before: datetime
+    ) -> tuple[int, int]:
+        """On every controller, of every tenant (run with none bound): expire
+        open operations of `kind` created before `created_before`, then cut
+        `sealed` from every finished one still carrying it. Returns how many
+        were expired and how many cut."""
+        expired = await session.execute(
+            update(AgentControllerOperation)
+            .where(
+                AgentControllerOperation.kind == kind,
+                AgentControllerOperation.state.in_(OPEN_STATES),
+                AgentControllerOperation.created_at < created_before,
+            )
+            .values(state="expired", lease_expires_at=None)
+            .returning(AgentControllerOperation.id)
+            .execution_options(synchronize_session=False)
+        )
+        cut = await session.execute(
+            update(AgentControllerOperation)
+            .where(
+                AgentControllerOperation.kind == kind,
+                AgentControllerOperation.state.not_in(OPEN_STATES),
+                AgentControllerOperation.params.has_key("sealed"),
+            )
+            .values(params=AgentControllerOperation.params.op("-")("sealed"))
+            .returning(AgentControllerOperation.id)
+            .execution_options(synchronize_session=False)
+        )
+        return len(expired.scalars().all()), len(cut.scalars().all())
+
     async def _set_params(
         self,
         session: AsyncSession,
