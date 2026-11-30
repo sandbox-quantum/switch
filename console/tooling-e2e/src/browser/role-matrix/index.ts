@@ -327,7 +327,7 @@ const twoOrganizations: BrowserScenario = {
     for (const organization of [ours, theirs]) {
       if (!headings.includes(organization.name)) {
         wrong.push(
-          `the switcher has no heading for ${organization.name} (it has ${headings.join(', ') || 'none'})`
+          `the switcher does not list ${organization.name} (it lists ${headings.join(', ') || 'nothing'})`
         );
       }
     }

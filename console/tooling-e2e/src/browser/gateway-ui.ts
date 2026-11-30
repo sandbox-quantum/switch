@@ -195,14 +195,18 @@ export class GatewayUi {
     return offers;
   }
 
-  /** The organizations the switcher groups workspaces under, by name. */
+  /** The organizations the switcher lists, by name: a heading over several
+   * workspaces, or the one row an organization with a single workspace is. */
   async switcherOrganizations(): Promise<string[]> {
     const menu = await this.openSwitcher();
     const headings = (await menu.locator('.MuiListSubheader-root').allInnerTexts()).map((t) =>
       t.trim()
     );
+    const rows = (await menu.getByRole('menuitem').allInnerTexts()).map(
+      (t) => t.trim().split('\n')[0]?.trim() ?? ''
+    );
     await this.closeMenu(menu);
-    return headings;
+    return [...headings, ...rows];
   }
 
   /** The page signing in lands on. */
