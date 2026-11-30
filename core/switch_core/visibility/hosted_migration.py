@@ -91,10 +91,9 @@ from switch_core.visibility.alerts import (
 )
 from switch_core.visibility.box_identity import box_keyed_id, box_keyed_id_at
 from switch_core.visibility.box_provision import (
-    _recorded_namespace,
     box_namespace_for,
     boxes_made,
-    namespace_for,
+    current_box_namespace,
 )
 from switch_core.visibility.box_removal import removal_state
 from switch_core.visibility.keyed_id import KeyedIdKey, KeyedIdKind
@@ -879,13 +878,9 @@ class HostedMigrations:
         the person-keyed one a first move's box would have had."""
         if self._key is None:
             raise MigrationRefused("no_key", "The keyed-id key isn't loaded.")
-        box = box_keyed_id(self._key, machine)
-        recorded = await _recorded_namespace(session, machine.id, box)
-        if recorded is not None:
-            return recorded
-        if machine.box_generation > 0:
-            return box_namespace_for(box)
-        return namespace_for(self._key.keyed_id(KeyedIdKind.USER, owner_id))
+        if machine.owner_id != owner_id:
+            raise MigrationRefused("target_mismatch", "The box isn't this person's.")
+        return await current_box_namespace(session, self._key, machine)
 
     async def _planned_namespace(
         self,
