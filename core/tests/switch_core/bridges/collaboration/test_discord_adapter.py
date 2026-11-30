@@ -64,6 +64,7 @@ class _FakeMessage:
         self.channel = channel
         self.content = ""
         self.threads_created: list[str] = []
+        self.archive_durations: list[int] = []
 
     @property
     def clean_content(self) -> str:
@@ -73,8 +74,9 @@ class _FakeMessage:
     async def edit(self, *, content: str, **kwargs: Any) -> None:
         self.edited = content
 
-    async def create_thread(self, *, name: str) -> Any:
+    async def create_thread(self, *, name: str, auto_archive_duration: int) -> Any:
         self.threads_created.append(name)
+        self.archive_durations.append(auto_archive_duration)
         return _FakeThread(parent=self.channel, thread_id=self.id)
 
 
@@ -86,7 +88,7 @@ class _FakePartialMessage:
     async def delete(self) -> None:
         self._channel.deleted_ids.append(self.id)
 
-    async def create_thread(self, *, name: str) -> Any:
+    async def create_thread(self, *, name: str, auto_archive_duration: int) -> Any:
         return _FakeThread(parent=self._channel, thread_id=self.id)
 
 
@@ -976,6 +978,8 @@ def test_send_message_with_thread_root_posts_into_thread() -> None:
     )
 
     assert root.threads_created == ["the root message"]
+    # Out of the sidebar an hour after the exchange goes quiet.
+    assert root.archive_durations == [60]
     thread = webhook.sent[0]["thread"]
     assert thread.id == 4000
     assert ref == "4000:901"

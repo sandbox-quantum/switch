@@ -7,6 +7,7 @@ import io
 import logging
 import re
 import time
+import unicodedata
 from collections import OrderedDict
 from collections.abc import (
     Awaitable,
@@ -5157,7 +5158,10 @@ class DiscordAdapter(PlatformAdapter):
 
         On Discord a thread is a channel whose id equals the id of the message
         it was created from, so an existing thread is a straight channel
-        lookup. When none exists yet, one is created from the root message.
+        lookup. When none exists yet, one is created from the root message,
+        named from its text (`_thread_title`) and archived after an hour
+        without a message, so it leaves the sidebar of everyone it was added
+        to once the exchange is over.
         """
         _, root_mid = self._parse_message_ref(thread_root_ref)
         root_message_id = int(root_mid if root_mid else thread_root_ref)
@@ -5178,9 +5182,11 @@ class DiscordAdapter(PlatformAdapter):
 
         try:
             if root_message is not None:
-                return await root_message.create_thread(name=name)
+                return await root_message.create_thread(
+                    name=name, auto_archive_duration=_THREAD_ARCHIVES_AFTER_MINUTES
+                )
             return await channel.get_partial_message(root_message_id).create_thread(
-                name=name
+                name=name, auto_archive_duration=_THREAD_ARCHIVES_AFTER_MINUTES
             )
         except discord.HTTPException:
             # A thread already exists for this message — fetch it by id.
@@ -5197,13 +5203,43 @@ class DiscordAdapter(PlatformAdapter):
         return parts[0], parts[1]
 
 
-# A user, role or channel mention as Discord writes it in a message's text.
-_MENTION_TOKEN = re.compile(r"<(?:@[!&]?|#)\d+>")
+# How long a thread Switch opens stays in the sidebar after its last message,
+# in minutes: the shortest of the durations Discord offers.
+_THREAD_ARCHIVES_AFTER_MINUTES: Literal[60] = 60
+
+# A user, role or channel mention as Discord writes it in a message's text, and
+# a custom emoji (`<:name:id>`, `<a:name:id>` when animated).
+_MENTION_TOKEN = re.compile(r"<(?:@[!&]?|#)\d+>|<a?:\w+:\d+>")
+# A masked link, `[label](url)`, which reads as its label.
+_MASKED_LINK = re.compile(r"\[([^\]]*)\]\(<?[^)\s]*>?\)")
+# Block markup at the start of a line: a heading or subtext, a quote, a list item.
+_LINE_MARKUP = re.compile(
+    r"^[ \t]*(?:#{1,3}[ \t]+|-#[ \t]+|>>>[ \t]?|>[ \t]?|[-*+][ \t]+|\d+\.[ \t]+)",
+    re.MULTILINE,
+)
+# Bold, underline, strikethrough, spoiler and code markers, which never belong
+# to a word.
+_PAIRED_MARKUP = re.compile(r"\*\*|__|~~|\|\||`+")
+# A single `*` or `_` of emphasis, at the edge of a word: the one inside
+# `snake_case` or `2*3` stays.
+_EMPHASIS = re.compile(r"(?<!\w)[*_](?=\S)|(?<=\S)[*_](?!\w)")
+# What an emoji is made of: the symbol itself, a skin tone, the variation
+# selector that asks for colour, a keycap, the joiner between parts.
+_EMOJI_CATEGORIES = frozenset({"So", "Sk", "Mn", "Me", "Cf"})
 
 
 def _thread_title(message: Any) -> str:
-    """A thread's name from the message it starts at: its text with mentions
+    """A thread's name from the message it starts at, as plain text: mentions
     as people read them (`@name`, `#channel`), any Discord could not resolve
-    dropped, at most 60 characters."""
-    text = _MENTION_TOKEN.sub("", str(message.clean_content or ""))
-    return " ".join(text.split())[:60]
+    dropped, no Markdown, no emoji in front of the first word, at most 60
+    characters."""
+    text = _LINE_MARKUP.sub("", str(message.clean_content or ""))
+    text = _MASKED_LINK.sub(r"\1", _MENTION_TOKEN.sub("", text))
+    text = _EMPHASIS.sub("", _PAIRED_MARKUP.sub("", text))
+    text = " ".join(text.split())
+    start = 0
+    while start < len(text) and (
+        text[start].isspace() or unicodedata.category(text[start]) in _EMOJI_CATEGORIES
+    ):
+        start += 1
+    return text[start:][:60].rstrip()

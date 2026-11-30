@@ -112,7 +112,7 @@ class _Message:
         self.deleted = True
         self.channel.deleted_ids.append(self.id)
 
-    async def create_thread(self, *, name: str) -> Any:
+    async def create_thread(self, *, name: str, auto_archive_duration: int) -> Any:
         return self.channel.open_thread(self.id, name)
 
 
@@ -121,7 +121,7 @@ class _PartialMessage:
         self.id = message_id
         self._channel = channel
 
-    async def create_thread(self, *, name: str) -> Any:
+    async def create_thread(self, *, name: str, auto_archive_duration: int) -> Any:
         return self._channel.open_thread(self.id, name)
 
     async def delete(self) -> None:
