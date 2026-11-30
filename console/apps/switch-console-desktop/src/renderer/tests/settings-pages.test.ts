@@ -1,11 +1,11 @@
-import { parseConsoleLink } from '@switch-console/chat-ui/model/console-links';
-import { describe, expect, it } from 'vitest';
 import {
   describeCreatedKeyExpiry,
   formatKeyExpiry,
   keyLifetime,
   splitApiKeys,
-} from '@renderer/features/settings/pages/api-keys';
+} from '@switch-console/chat-ui/model/api-keys';
+import { parseConsoleLink } from '@switch-console/chat-ui/model/console-links';
+import { describe, expect, it } from 'vitest';
 import {
   resolveSettingsTab,
   type SettingsAudience,

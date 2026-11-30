@@ -30,7 +30,6 @@ ROLES = (
     "Security / Compliance",
     "Other",
 )
-AGENT_COUNTS = ("1-5", "6-20", "21-50", "51-100", "100+")
 USE_CASES = (
     "Coding agents for my team",
     "Agents in Slack or Teams",
@@ -61,7 +60,6 @@ def _distinct_use_cases(values: list[str]) -> list[str]:
 class TeamSurveyAnswers(BaseModel):
     company_size: Annotated[str, AfterValidator(_one_of(COMPANY_SIZES))]
     role: Annotated[str, AfterValidator(_one_of(ROLES))]
-    agent_count: Annotated[str, AfterValidator(_one_of(AGENT_COUNTS))]
     use_cases: Annotated[
         list[str], Field(min_length=1), AfterValidator(_distinct_use_cases)
     ]
@@ -70,7 +68,6 @@ class TeamSurveyAnswers(BaseModel):
 class TeamSurveyChoices(BaseModel):
     company_size: list[str]
     role: list[str]
-    agent_count: list[str]
     use_cases: list[str]
 
 
@@ -85,7 +82,6 @@ def _view(user: User) -> TeamSurveyView:
         choices=TeamSurveyChoices(
             company_size=list(COMPANY_SIZES),
             role=list(ROLES),
-            agent_count=list(AGENT_COUNTS),
             use_cases=list(USE_CASES),
         ),
         # Read back unchecked: a choice retired since it was given stays as given.
