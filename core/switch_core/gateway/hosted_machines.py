@@ -47,7 +47,12 @@ from switch_core.gateway.dependencies import (
     get_session,
     get_session_factory,
 )
-from switch_core.observability.hosted import record_machine_event, record_pool_claim
+from switch_core.gateway.hosted_refusals import refusal
+from switch_core.observability.hosted import (
+    record_machine_event,
+    record_pool_claim,
+    record_route_refusal,
+)
 from switch_core.providers.hosted import (
     NOT_AVAILABLE,
     HostedControllerSettings,
@@ -467,9 +472,9 @@ async def ensure(
             session, factory, user.id, config, settings
         )
     except MachineUnavailable as error:
-        raise HTTPException(503, str(error)) from None
+        raise refusal("ensure", "unavailable", 503, str(error)) from None
     except CloudMachineConflict as error:
-        raise HTTPException(409, str(error)) from None
+        raise refusal("ensure", "conflict", 409, str(error)) from None
     # The person opening hosted agents starts a box start's clock.
     note_start_click(machine, datetime.now(UTC))
     await session.commit()
@@ -511,15 +516,20 @@ async def lifecycle(
     factory: Annotated[async_sessionmaker[AsyncSession], Depends(get_session_factory)],
 ) -> dict:
     machines = CloudMachineStore()
-    _machine, workspace = await _owned(session, machine_id, user.id)
+    route = body.action
+    try:
+        _machine, workspace = await _owned(session, machine_id, user.id)
+    except HTTPException:
+        record_route_refusal(route, "not_found")
+        raise
     machine = await machines.locked(session, machine_id)
     assert machine is not None
     if admin_stopped(machine):
-        raise HTTPException(409, MACHINE_STOPPED_BY_ADMIN)
+        raise refusal(route, "admin_stopped", 409, MACHINE_STOPPED_BY_ADMIN)
     if machine.revision != body.revision and not (
         idle_sleeping(machine) and machine.revision == body.revision + 1
     ):
-        raise HTTPException(409, "revision mismatch")
+        raise refusal(route, "revision_mismatch", 409, "revision mismatch")
     retrying_retire = (
         body.action == "retry"
         and machine.state == "error"
@@ -528,7 +538,12 @@ async def lifecycle(
     if not retrying_retire and (
         machine.state in RETIRED_STATES or machine.desired_state in RETIRED_STATES
     ):
-        raise HTTPException(409, f"machine is {machine.desired_state}")
+        raise refusal(
+            route,
+            "deleted" if machine.desired_state == "deleted" else "retained",
+            409,
+            f"machine is {machine.desired_state}",
+        )
     # Paused, or turned off here: every action is refused, so the owner can't
     # undo an operator's pause or an admin's switch.
     blocked = (
@@ -537,13 +552,13 @@ async def lifecycle(
         else None
     )
     if blocked is StopReason.PAUSED_BY_SWITCH:
-        raise HTTPException(409, MACHINE_PAUSED)
+        raise refusal(route, "paused", 409, MACHINE_PAUSED)
     if blocked is StopReason.TURNED_OFF_BY_ADMIN:
-        raise HTTPException(409, MACHINE_TURNED_OFF)
+        raise refusal(route, "turned_off", 409, MACHINE_TURNED_OFF)
     # Frozen for an operator's move to a v2 box: no owner action until the
     # move goes on or is rolled back.
     if machine.stop_reason == "migration":
-        raise HTTPException(409, MACHINE_MIGRATING)
+        raise refusal(route, "migrating", 409, MACHINE_MIGRATING)
     now = datetime.now(UTC)
     if body.action == "stop":
         if machine.desired_state != "stopped":
@@ -563,7 +578,9 @@ async def lifecycle(
         note_start_click(machine, now)
     else:
         if machine.state != "error":
-            raise HTTPException(409, "Only a machine in error can be retried.")
+            raise refusal(
+                route, "not_in_error", 409, "Only a machine in error can be retried."
+            )
         if machine.error_code == BOX_MISSING and machine.backend == "box":
             # Its box is gone: the new one enrols afresh, as on Core's re-ask.
             await forget_missing_box(

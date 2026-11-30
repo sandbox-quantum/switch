@@ -322,7 +322,9 @@ database query duration, pool hold and wait time (`switch.db.pool.hold.duration`
 the agent buffer's scan length and duration, garbage-collection pauses
 (`switch.runtime.gc_pause`), cloud machine memory (`switch.hosted.box_memory_used`),
 hosted box anonymous memory (`switch.hosted.box_anon_memory`),
-hosted box start times (`switch.hosted.start_seconds`),
+hosted box start times (`switch.hosted.start_seconds`) and the cluster's
+own start steps (`switch.hosted.box_start_step_seconds`), hosted box CPU
+(`switch.hosted.box_cpu_used`),
 and decision duration, model time, confidence
 and wait (`switch.decision.duration`, `switch.decision.model_time`,
 `switch.decision.confidence`, `switch.decision.wait`) are OTLP histograms, and the
@@ -613,6 +615,27 @@ machine: `vm` for a v1 machine, `box` for a hosted agents v2 box.
   `switch.event: hosted.provider_login_problem`.
 - `switch.hosted.provision_seconds` (from request to first report, new machines
   only) and `switch.hosted.disk_used` are histograms, like memory.
+- `switch.hosted.boxes` counts owned boxes by `state` (`in_use`,
+  `awake_idle`, `asleep`, `retained`, `starting`, `error`), and
+  `switch.hosted.boxes_by_agents` by how many agents each last reported (a
+  bucket word), with `switch.hosted.agents_per_box_max` the most on one box.
+  Sleep and wake are `switch.hosted.machine_events` (`event:stopped
+  reason:idle`, and `event:woken`).
+- `switch.hosted.box_cpu_used` is how busy a box's processors were since its
+  previous report, as a share of the processors it sees (its `/proc/stat`;
+  on dev, check that a box sees as many processors as its limit). The box sends it, like its
+  memory and disk, so it is for charts only: never bill, limit or place on it
+  without the cluster's own figures.
+- `switch.hosted.box_start_step_seconds` times the cluster's own steps
+  inside a box start's `box_running` stage, as the box scaler read them from
+  the pod's status: `scaled_to_pod_created`, `pod_created_to_scheduled`,
+  `scheduled_to_initialized`, `initialized_to_started` (the image pull and the
+  container start) and `started_to_ready`. `switch.hosted.start_seconds` has
+  a `controller_enrolled` stage between `box_running` and
+  `controller_reported` on a first start.
+- `switch.hosted.route_refusals` counts the box routes' 4xx and 503 refusals
+  by `route` and `reason`, both fixed words. Their 5xx and overall rate are in
+  `switch.http.requests` by route template.
 - `switch.observability.sample_failures` counts samples the hosted sampler
   couldn't take: its own warnings never reach Datadog, since the observability
   package's logs are kept out of the export.

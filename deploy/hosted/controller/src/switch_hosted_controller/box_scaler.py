@@ -33,6 +33,7 @@ from .box_names import KNOWN_BOX_NAMESPACE_RE, is_box_keyed
 from .cluster_watch import ClusterWatch, RestartCounter, box_node
 from .evictions import EvictionWatch, status_document
 from .registration_codes import REGISTERED_KEY, REGISTERED_VALUE, RegistrationCodes
+from .start_steps import StartStepWatch
 
 logger = logging.getLogger(__name__)
 
@@ -193,6 +194,7 @@ class Core(Protocol):
         restarts: int | None = None,
         node: str | None = None,
         error_code: str | None = None,
+        start_steps: dict[str, float] | None = None,
     ) -> None: ...
 
 
@@ -308,6 +310,8 @@ def _observe(
     room: RoomSignal | None = None,
     error_code: str | None = None,
     code_signal: RoomSignal | None = None,
+    start_steps: dict[str, float] | None = None,
+    steps_signal: RoomSignal | None = None,
 ) -> None:
     """Tell Core what the box is doing. With hosted agents v2 off, Core refuses v2's fields (`evictions`, `restarts`,
     `node`) with a 422, as upstream refuses any unknown field: the observation then goes again with upstream's fields
@@ -318,8 +322,11 @@ def _observe(
         if error and error_code and (code_signal is None or code_signal.allowed())
         else None
     )
+    steps = (
+        start_steps if start_steps and (steps_signal is None or steps_signal.allowed()) else None
+    )
     try:
-        if evictions is None and not facts and not room_field and code is None:
+        if evictions is None and not facts and not room_field and code is None and steps is None:
             core.observe(machine_id, observed, revision, error)
             return
         try:
@@ -332,12 +339,15 @@ def _observe(
                 **facts,
                 **({"waiting_for_room": True} if room_field else {}),
                 **({"error_code": code} if code is not None else {}),
+                **({"start_steps": steps} if steps is not None else {}),
             )
         except CoreRefused as refused:
             if refused.status != 422:
                 raise
             if room_field and room is not None:
                 room.refused()
+            if steps is not None and steps_signal is not None:
+                steps_signal.refused()
             if code is not None and code_signal is not None:
                 code_signal.refused()
             core.observe(machine_id, observed, revision, error)
@@ -353,6 +363,24 @@ def _observe(
             machine_id,
             type(exc).__name__,
         )
+
+
+def _pods_of(kube: Any, watch: Any, machine_id: str, namespace: str) -> list[dict[str, Any]] | None:
+    """The box's pod as the eviction watch just listed it, or read by its name. None when neither can: then
+    there are no steps to send, and the start still goes on."""
+    if watch is not None and machine_id in watch.last_pods:
+        return list(watch.last_pods[machine_id])
+    if not hasattr(kube, "box_pods"):
+        return None
+    try:
+        return list(kube.box_pods(namespace))
+    except Exception as exc:
+        logger.warning(
+            "Machine %s: its pod wasn't readable for its start steps (%s).",
+            machine_id,
+            type(exc).__name__,
+        )
+        return None
 
 
 def reconcile_once(
@@ -376,6 +404,8 @@ def reconcile_once(
     room: RoomSignal | None = None,
     no_room: RoomSignal | None = None,
     held: set[str] | None = None,
+    start_steps: StartStepWatch | None = None,
+    steps_signal: RoomSignal | None = None,
 ) -> list[Step]:
     """One pass over the machines Core lists that map to a box namespace.
 
@@ -417,6 +447,11 @@ def reconcile_once(
     `codes`, when given, gives a box a live registration code just before its
     first start, restarts one stuck with a dead code, and empties the Secret
     once the box is registered. It never raises.
+
+    `start_steps`, when given, remembers the boxes it saw starting (and when it
+    scaled each up), and sends Core each one's cluster steps once, with the
+    observation that first reports it running (`start_steps.py`). An older
+    Core refuses the field (422): `steps_signal` then holds it back for an hour.
     """
     waiting = {} if waiting is None else waiting
     steps: list[Step] = []
@@ -485,6 +520,8 @@ def reconcile_once(
                             type(exc).__name__,
                         )
                 kube.set_replicas(namespace, 1)
+                if start_steps is not None:
+                    start_steps.scaled(machine_id)
             elif action == "scale_down":
                 kube.set_replicas(namespace, 0)
             if action:
@@ -509,7 +546,10 @@ def reconcile_once(
             error = None
             error_code = None
             waiting_for_room = False
+            cluster_steps: dict[str, float] | None = None
             if desired == RUNNING and observed != RUNNING:
+                if start_steps is not None:
+                    start_steps.starting(machine_id)
                 since = waiting.setdefault(machine_id, now())
                 pods = None
                 if room_since is not None and replicas >= 1:
@@ -576,6 +616,12 @@ def reconcile_once(
                     room_since.pop(machine_id, None)
                 if codes is not None and desired == RUNNING and observed == RUNNING:
                     codes.ready(machine_id, namespace)
+                if start_steps is not None and desired != RUNNING:
+                    start_steps.forget(machine_id)
+                elif start_steps is not None:
+                    cluster_steps = start_steps.take(
+                        machine_id, lambda: _pods_of(kube, watch, machine_id, namespace)
+                    )
             seen = observed + (":room" if waiting_for_room else "")
             unchanged = (
                 last_observed is not None
@@ -583,6 +629,7 @@ def reconcile_once(
                 and error is None
                 and evictions is None
                 and not facts
+                and not cluster_steps
             )
             if not unchanged:
                 _observe(
@@ -599,6 +646,8 @@ def reconcile_once(
                     room,
                     error_code,
                     no_room,
+                    cluster_steps,
+                    steps_signal,
                 )
             if last_observed is not None:
                 last_observed[machine_id] = seen
@@ -907,6 +956,7 @@ class CoreApi:
         node: str | None = None,
         error_code: str | None = None,
         waiting_for_room: bool = False,
+        start_steps: dict[str, float] | None = None,
     ) -> None:
         self._call(
             f"/machines/{machine_id}/observation",
@@ -916,6 +966,7 @@ class CoreApi:
                 **({"restarts": restarts} if restarts is not None else {}),
                 **({"node": node} if node is not None else {}),
                 **({"waiting_for_room": True} if waiting_for_room else {}),
+                **({"start_steps": start_steps} if start_steps else {}),
                 "state": state,
                 "revision": revision,
                 "error": error,

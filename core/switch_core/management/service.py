@@ -24,7 +24,7 @@ import ntpath
 import posixpath
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 
 from pydantic import ValidationError
@@ -89,6 +89,7 @@ from switch_core.db.stores.switch_core_process_store import SwitchCoreProcessSto
 from switch_core.db.stores.template_install_store import TemplateInstallStore
 from switch_core.gateway.cloud_controllers import (
     enroll_revoked_again,
+    note_enrolled,
     record_controller_status,
     wake_controller_machine,
 )
@@ -686,6 +687,8 @@ class ManagementService:
         if workspace is not None:
             replaced = workspace.controller_id
             workspace.controller_id = controller.id
+            if machine is not None:
+                note_enrolled(machine, datetime.now(UTC))
             # The code is spent: forget the encrypted copy kept for retried
             # prepares. A box's only: a v1 machine keeps it, as upstream.
             if machine is not None and machine.backend == "box":

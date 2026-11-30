@@ -99,6 +99,7 @@ from .cluster_watch import (
 from .evictions import Eviction, EvictionWatch
 from .registration_codes import RegistrationCodes
 from .restart_actions import RestartCoreApi, RestartKubeApi, RestartWorker
+from .start_steps import StartStepWatch
 
 logger = logging.getLogger(__name__)
 
@@ -346,6 +347,9 @@ class Workers:
         self._room_since: dict[str, float] = {}
         self._room = RoomSignal()
         self._no_room = RoomSignal()  # whether Core takes the `no_room` code
+        # The boxes seen starting, for their cluster steps (`start_steps.py`), and whether Core takes the field.
+        self._start_steps = StartStepWatch()
+        self._steps_signal = RoomSignal()
         self._check_wait = CHECK_S
         self._next_check = 0.0
         self._interval = MAX_INTERVAL_S
@@ -427,6 +431,8 @@ class Workers:
             room_since=self._room_since,
             room=self._room,
             no_room=self._no_room,
+            start_steps=self._start_steps,
+            steps_signal=self._steps_signal,
             held=held,
         )
         if self._map_read and hasattr(self.kube, "write_egress_held"):
@@ -575,6 +581,8 @@ class Workers:
             room_since=self._room_since,
             room=self._room,
             no_room=self._no_room,
+            start_steps=self._start_steps,
+            steps_signal=self._steps_signal,
         )
         acted = sum(1 for step in steps if step.action)
         if acted:

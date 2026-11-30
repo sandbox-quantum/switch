@@ -1193,6 +1193,70 @@ HOSTED_DISK_USED = _spec(
     "backend",
     bounds=(25.0, 50.0, 60.0, 70.0, 75.0, 80.0, 85.0, 90.0, 92.0, 95.0, 98.0),
 )
+HOSTED_BOXES = _spec(
+    "switch.hosted.boxes",
+    "gauge",
+    "{box}",
+    "Hosted agents v2 boxes that have an owner, by `state`: `in_use` (ready "
+    "with a session running), `awake_idle` (ready, no session running), "
+    "`asleep` (wanted stopped: for idleness, by its owner or by an operator), "
+    "`retained`, `starting` (wanted running, not yet ready) and `error`. A box "
+    "being deleted is left out. Warm pool boxes nobody "
+    "owns yet are in switch.hosted.pool.boxes. Never which box.",
+    "state",
+)
+HOSTED_BOXES_BY_AGENTS = _spec(
+    "switch.hosted.boxes_by_agents",
+    "gauge",
+    "{box}",
+    "Hosted agents v2 boxes by how many agents each last reported, as a "
+    "bucket word in `agents` (`observability.hosted.AGENT_BUCKETS`). A box "
+    "asleep counts by its last report; one that has never reported is left "
+    "out. Never which box.",
+    "agents",
+)
+HOSTED_AGENTS_PER_BOX_MAX = _spec(
+    "switch.hosted.agents_per_box_max",
+    "gauge",
+    "{agent}",
+    "The most agents any one hosted agents v2 box last reported, counted as "
+    "for switch.hosted.boxes_by_agents.",
+)
+HOSTED_BOX_CPU_USED = _spec(
+    "switch.hosted.box_cpu_used",
+    "histogram",
+    "%",
+    "How busy a hosted agents v2 box's processors were since its previous "
+    "status report, as a share (0 to 100) of the processors it sees, from its "
+    "/proc/stat, per report where the box sends it. The box can make it up: "
+    "for charts only.",
+    bounds=(5.0, 10.0, 25.0, 50.0, 60.0, 70.0, 75.0, 80.0, 85.0, 90.0, 95.0, 98.0),
+)
+HOSTED_BOX_START_STEP_SECONDS = _spec(
+    "switch.hosted.box_start_step_seconds",
+    "histogram",
+    "s",
+    "The cluster's own steps in a hosted agents v2 box start, as the box "
+    "scaler read them from the box pod's status, by `case` (first_start or "
+    "wake) and `step` (`observability.hosted.START_STEPS`), both fixed words. "
+    "They sit inside switch.hosted.start_seconds' `box_running` stage and are "
+    "not part of its `total`. Never a user, workspace, machine, pod or node.",
+    "case",
+    "step",
+    bounds=(0.5, 1.0, 2.0, 3.0, 5.0, 7.5, 10.0, 15.0, 20.0, 30.0, 60.0, 120.0, 300.0),
+)
+HOSTED_ROUTE_REFUSALS = _spec(
+    "switch.hosted.route_refusals",
+    "sum",
+    "{request}",
+    "Requests on the hosted box routes refused with a 4xx or 503 that the "
+    "status class alone can't tell apart, by `route` and `reason`, both fixed "
+    "words (`observability.hosted.REFUSED_ROUTES` and `ROUTE_REFUSALS`) "
+    "chosen by the branch that refused, never the message. 5xx and the "
+    "overall rate are in switch.http.requests.",
+    "route",
+    "reason",
+)
 OBSERVABILITY_SAMPLE_FAILURES = _spec(
     "switch.observability.sample_failures",
     "sum",
@@ -1407,6 +1471,12 @@ CATALOGUE: dict[str, MetricSpec] = {
         HOSTED_PROVISION_SECONDS,
         HOSTED_START_SECONDS,
         HOSTED_DISK_USED,
+        HOSTED_BOXES,
+        HOSTED_BOXES_BY_AGENTS,
+        HOSTED_AGENTS_PER_BOX_MAX,
+        HOSTED_BOX_CPU_USED,
+        HOSTED_BOX_START_STEP_SECONDS,
+        HOSTED_ROUTE_REFUSALS,
         OBSERVABILITY_SAMPLE_FAILURES,
         HOSTED_CLOUD_ERRORS,
         HOSTED_CONTROLLER_ERRORS,
