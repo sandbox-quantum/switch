@@ -133,6 +133,9 @@ fi
 # hourly cap well above the accounts a run makes, since the cap counts every
 # account created and a --keep stack may be run against again.
 printf 'GATEWAY_SIGNUP_ENABLED=true\nGATEWAY_SIGNUP_MAX_PER_HOUR=1000\n' >>"$ENV_FILE"
+# One organization per person and one workspace per organization, as on
+# Switch Cloud: the organizations and role-matrix scenarios expect the refusals.
+printf 'GATEWAY_ONE_ORGANIZATION_ONE_WORKSPACE=true\n' >>"$ENV_FILE"
 chmod 600 "$ENV_FILE"
 set -a; source "$ENV_FILE"; set +a
 

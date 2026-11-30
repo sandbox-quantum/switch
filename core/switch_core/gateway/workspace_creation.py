@@ -43,6 +43,7 @@ from switch_core.gateway.auth import (
     AuthenticatedCaller,
     SignedIn,
     every_workspace_of,
+    second_organization_refusal,
     set_session_cookie,
     workspace_creation_refusal,
 )
@@ -166,7 +167,9 @@ async def lock_workspace_allowance(
     new_organization: bool,
 ) -> User:
     """Lock the caller's row and raise 403 unless they may create one more
-    workspace. Returns the locked row, for the caller to count the creation on.
+    workspace, or 409 for a `new_organization` when they have created one
+    already (`second_organization_refusal`). Returns the locked row, for the
+    caller to count the creation on.
 
     Creating a workspace is not just a row: `all_tenant_ids()` drives a fan-out
     per tenant at boot and a sweep every few seconds, so unbounded creation
@@ -209,6 +212,14 @@ async def lock_workspace_allowance(
         ) from exc
     if user is None:
         raise HTTPException(status_code=401, detail="Unknown user")
+    if new_organization and (
+        second := second_organization_refusal(
+            config,
+            is_operator=False,
+            organizations_created=user.organizations_created,
+        )
+    ):
+        raise HTTPException(status_code=409, detail=second)
     refusal = workspace_creation_refusal(
         config,
         is_operator=False,
@@ -272,6 +283,7 @@ async def create_organization_for(
         raise directory_failed(error, NOTHING_CHANGED) from None
     if allowance is not None:
         allowance.workspaces_created += 1
+        allowance.organizations_created += 1
         await session.commit()
 
     await user_store.record_last_tenant(session, user, tenant.id)

@@ -34,7 +34,7 @@ def _workspaces(listed: list[dict], user_id: str) -> list[tuple[str, str, bool]]
 async def test_each_person_comes_with_the_workspaces_they_are_in(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
-    app = _app(session_factory)
+    app = _app(session_factory, one_organization_one_workspace=False)
     _with_archive(app)
     org = await _organization(session_factory, app)
     async with _client(app, org.ada, org.first) as client:
@@ -57,7 +57,7 @@ async def test_each_person_comes_with_the_workspaces_they_are_in(
 async def test_an_org_admin_adds_someone_in_the_organization_to_another_workspace(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
-    app = _app(session_factory)
+    app = _app(session_factory, one_organization_one_workspace=False)
     _with_archive(app)
     org = await _organization(session_factory, app)
 
@@ -115,7 +115,7 @@ async def test_an_org_admin_adds_someone_in_the_organization_to_another_workspac
 async def test_someone_outside_the_organization_is_invited_instead(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
-    app = _app(session_factory)
+    app = _app(session_factory, one_organization_one_workspace=False)
     _with_archive(app)
     org = await _organization(session_factory, app)
     stranger = _name("stranger")
@@ -143,7 +143,7 @@ async def test_someone_outside_the_organization_is_invited_instead(
 async def test_nobody_is_added_to_an_archived_workspace(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
-    app = _app(session_factory)
+    app = _app(session_factory, one_organization_one_workspace=False)
     _with_archive(app)
     org = await _organization(session_factory, app)
     async with _client(app, org.ada, org.first) as client:
@@ -160,7 +160,7 @@ async def test_nobody_is_added_to_an_archived_workspace(
 async def test_a_workspace_admin_who_is_no_org_admin_adds_nobody(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
-    app = _app(session_factory)
+    app = _app(session_factory, one_organization_one_workspace=False)
     _with_archive(app)
     org = await _organization(session_factory, app)
 

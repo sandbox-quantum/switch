@@ -1,4 +1,5 @@
 import '@renderer/index.css';
+import { LIST_PAGE_WIDTH } from '@switch-console/chat-ui/components/list-toolbar';
 /**
  * The Templates page and a template's page as Console draws them, in real CSS
  * and in both themes: each card carries its corner tint. Saves screenshots
@@ -21,7 +22,6 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, expect, it } from 'vitest';
 import { page } from 'vitest/browser';
-import { LIST_PAGE_WIDTH } from '@renderer/lib/components/list-toolbar';
 import { SearchInput } from '@renderer/lib/ui/search-input';
 
 const SHOTS = '../../../../build/acceptance/templates';

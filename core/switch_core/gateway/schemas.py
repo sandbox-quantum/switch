@@ -1661,6 +1661,10 @@ class SessionStateResponse(BaseModel):
     # organization (`POST /organizations/current/workspaces`): its
     # `org_admin`, within their allowance. False with no workspace bound.
     can_add_workspace: bool
+    # Whether no organization may get another workspace from the caller
+    # (`GATEWAY_ONE_ORGANIZATION_ONE_WORKSPACE`), whichever organization they
+    # run: `can_add_workspace` answers for the bound one alone.
+    one_workspace_per_organization: bool
     # Whether an invitation addressed to an e-mail is sent there, or only
     # minted for the admin to share.
     invite_email_enabled: bool
