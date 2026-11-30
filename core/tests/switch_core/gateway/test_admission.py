@@ -8,6 +8,7 @@ import asyncio
 import importlib
 import pkgutil
 import secrets
+from collections.abc import AsyncIterator
 from datetime import UTC, datetime
 from typing import Any
 
@@ -18,9 +19,15 @@ from fastapi.routing import APIRoute
 from starlette.types import Receive, Scope, Send
 
 import switch_core.gateway
+from switch_core.config import SwitchConfig
 from switch_core.db.statement_timeout import current_statement_timeout
 from switch_core.gateway import admission
-from switch_core.gateway.admission import GatewayAdmission, _Line, writes_on_get
+from switch_core.gateway.admission import (
+    GatewayAdmission,
+    _Line,
+    caller_key,
+    writes_on_get,
+)
 from switch_core.gateway.auth import create_jwt
 from switch_core.keys import Keyring
 
@@ -64,21 +71,30 @@ _CONTROLLER_TOKEN = "controller-" + secrets.token_hex(8)
 
 
 def _admission(
-    gateway: _Gateway, *, limit: int = 10, per_caller: int = 2
+    gateway: _Gateway,
+    *,
+    limit: int = 10,
+    per_caller: int = 2,
+    anonymous: int = 5,
+    body_timeout_s: float = 10.0,
 ) -> GatewayAdmission:
     return GatewayAdmission(
         gateway,  # type: ignore[arg-type]
         limit=limit,
         per_caller=per_caller,
+        anonymous=anonymous,
+        body_timeout_s=body_timeout_s,
         read_timeout="10s",
         keyring=_KEYRING,
         controller_token=_CONTROLLER_TOKEN,
     )
 
 
-def _client(app: Any, session: str | None = None) -> httpx.AsyncClient:
+def _client(
+    app: Any, session: str | None = None, address: str = "127.0.0.1"
+) -> httpx.AsyncClient:
     return httpx.AsyncClient(
-        transport=httpx.ASGITransport(app=app),
+        transport=httpx.ASGITransport(app=app, client=(address, 123)),
         base_url="http://test",
         cookies={"switch_auth": session} if session else None,
     )
@@ -315,6 +331,147 @@ async def test_a_turn_handed_to_a_request_that_went_away_passes_to_the_next() ->
         await leaving
     line.give_back()
     assert line.idle
+
+
+# A body that does not arrive in time.
+
+
+def _posting_app() -> FastAPI:
+    api = FastAPI()
+
+    @api.post("/rooms")
+    async def create(body: dict[str, str]) -> dict[str, str]:
+        return body
+
+    return api
+
+
+async def _trickle(stop: asyncio.Event) -> AsyncIterator[bytes]:
+    yield b'{"name": '
+    await stop.wait()
+    yield b'"late"}'
+
+
+async def test_a_body_that_trickles_in_loses_its_turn() -> None:
+    app = _admission(_posting_app(), per_caller=1, body_timeout_s=0.2)  # type: ignore[arg-type]
+    stop = asyncio.Event()
+    async with _client(app, _session("ada")) as client:
+        slow = await client.post(
+            "/rooms",
+            content=_trickle(stop),
+            headers={"content-type": "application/json"},
+        )
+        stop.set()
+        # Its turn was given back: the caller's next request is served.
+        after = await client.post("/rooms", json={"name": "on time"})
+
+    assert slow.status_code == 408
+    assert "did not finish arriving within 0.2 seconds" in slow.json()["detail"]
+    assert after.status_code == 200
+    assert app._callers == {} and app._process.idle
+
+
+async def test_an_app_reading_the_body_itself_is_answered_408_too() -> None:
+    async def reader(scope: Scope, receive: Receive, send: Send) -> None:
+        while (await receive()).get("more_body"):
+            pass
+        await send({"type": "http.response.start", "status": 200, "headers": []})
+        await send({"type": "http.response.body", "body": b""})
+
+    app = _admission(reader, body_timeout_s=0.2)  # type: ignore[arg-type]
+    stop = asyncio.Event()
+    async with _client(app, _session("ada")) as client:
+        slow = await client.post("/upload", content=_trickle(stop))
+        stop.set()
+
+    assert slow.status_code == 408
+    assert app._callers == {} and app._process.idle
+
+
+async def test_a_body_that_arrives_in_time_is_served() -> None:
+    async def in_parts() -> AsyncIterator[bytes]:
+        for part in (b'{"name": ', b'"on ', b'time"}'):
+            await asyncio.sleep(0.02)
+            yield part
+
+    app = _admission(_posting_app(), body_timeout_s=1.0)  # type: ignore[arg-type]
+    async with _client(app, _session("ada")) as client:
+        answer = await client.post(
+            "/rooms", content=in_parts(), headers={"content-type": "application/json"}
+        )
+
+    assert answer.status_code == 200
+    assert answer.json() == {"name": "on time"}
+
+
+# Requests without a session, and how many callers it takes to fill the share.
+
+
+async def test_requests_without_a_session_at_their_budget_leave_signed_in_people_served() -> (
+    None
+):
+    gateway = _Gateway()
+    app = _admission(gateway, limit=4, per_caller=1, anonymous=2)
+    async with (
+        _client(app, address="192.0.2.1") as first,
+        _client(app, address="192.0.2.2") as second,
+        _client(app, address="192.0.2.3") as third,
+        _client(app, _session("ada"), address="192.0.2.4") as ada,
+    ):
+        held = [
+            asyncio.create_task(first.get("/hold/1")),
+            asyncio.create_task(second.get("/hold/2")),
+        ]
+        await _until(lambda: len(gateway.started) == 2)
+        # A new address is a new caller, but not a new budget.
+        refused = await third.get("/auth/login")
+        served = await ada.get("/rooms")
+        gateway.release.set()
+        await asyncio.gather(*held)
+
+    assert refused.status_code == 503
+    assert "not signed in" in refused.json()["detail"]
+    assert "/auth/login" not in gateway.started
+    assert served.status_code == 200
+
+
+async def test_callers_at_their_share_leave_room_for_one_more() -> None:
+    defaults = SwitchConfig.model_fields
+    pool = defaults["db_pool_size"].default + defaults["db_max_overflow"].default
+    limit = int(pool * defaults["gateway_pool_share"].default)
+    each = defaults["gateway_requests_per_caller"].default
+    callers = (limit - 1) // each
+    gateway = _Gateway()
+    app = _admission(gateway, limit=limit, per_caller=each)
+    clients = [_client(app, _session(f"user-{n}")) for n in range(callers + 1)]
+    held = [
+        asyncio.create_task(client.get(f"/hold/{n}/{i}"))
+        for n, client in enumerate(clients[:-1])
+        for i in range(each)
+    ]
+    await _until(lambda: len(gateway.started) == callers * each)
+    one_more = await clients[-1].get("/rooms")
+    gateway.release.set()
+    await asyncio.gather(*held)
+    await asyncio.gather(*(c.aclose() for c in clients))
+
+    assert callers >= 7
+    assert one_more.status_code == 200
+
+
+def _from(address: str) -> Scope:
+    return {"type": "http", "headers": [], "client": (address, 123)}
+
+
+def test_two_addresses_in_one_ipv6_64_are_one_caller() -> None:
+    def key(address: str) -> str:
+        return caller_key(_from(address), _KEYRING)
+
+    assert key("2001:db8:1:2::1") == key("2001:db8:1:2:ffff:ffff:ffff:ffff")
+    assert key("2001:db8:1:2::1") == "address:2001:db8:1:2::/64"
+    assert key("2001:db8:1:3::1") != key("2001:db8:1:2::1")
+    assert key("::ffff:192.0.2.10") == key("192.0.2.10") == "address:192.0.2.10"
+    assert key("testclient") == "address:testclient"
 
 
 # GET routes that write (`writes_on_get`).

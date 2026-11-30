@@ -1027,12 +1027,26 @@ class SwitchConfig(BaseSettings):
     # drops the process's agents. 0.75 of 30 + 10 is 30, leaving 10.
     gateway_pool_share: float = Field(default=0.75, gt=0, le=1)
     # Gateway requests one caller (a signed-in person, a bearer token, or an
-    # address) may run at once in a process, so one caller cannot take the
+    # address) may run at once in a process, so a few callers cannot take the
     # share everyone's requests run in. Past it, its requests wait their turn
-    # and then are answered 429. A Switch Console sidebar sends two at a
-    # time; one from before `GET /gateway/agents/rooms` sends one per agent,
-    # which queue.
-    gateway_requests_per_caller: int = Field(default=8, ge=1)
+    # and then are answered 429. With the share at 30, 4 takes 8 callers to
+    # fill it (7 at 4 hold 28 and leave 2), where 8 took 4. A Switch Console
+    # sidebar sends two at a time; one from before `GET /gateway/agents/rooms`
+    # sends one per agent, which queue.
+    gateway_requests_per_caller: int = Field(default=4, ge=1)
+    # The part of the gateway's share (`gateway_pool_share`) requests with no
+    # valid session or cloud controller's bearer may hold at once, however
+    # many addresses they come from. Past it they wait their turn and then
+    # are answered 503, while signed-in people are still served: 0.25 of 30
+    # is 7, leaving 23 to them.
+    gateway_anonymous_share: float = Field(default=0.25, gt=0, lt=1)
+    # How long a gateway request's body may take to arrive once the request
+    # has its turn, in seconds. It holds its turn meanwhile, so a client
+    # trickling bodies in would otherwise hold turns for as long as it liked.
+    # Past it the request is answered 408 and gives its turn back. 60 s
+    # lets a 20 MiB attachment (`agent_media_max_bytes`) arrive at about
+    # 3 Mbit/s.
+    gateway_request_body_timeout_s: float = Field(default=60.0, gt=0)
     # The longest one statement of a gateway read (GET or HEAD) may run, a
     # Postgres interval. A read that slow is a bug or someone loading the
     # database on purpose, and its client gave up well before: the tailnet's
@@ -1740,6 +1754,12 @@ class SwitchConfig(BaseSettings):
         """Gateway requests a process runs at once (`gateway_pool_share`)."""
         pool = self.db_pool_size + self.db_max_overflow
         return max(1, int(pool * self.gateway_pool_share))
+
+    @property
+    def gateway_anonymous_requests_at_once(self) -> int:
+        """Gateway requests without a session a process runs at once
+        (`gateway_anonymous_share`)."""
+        return max(1, int(self.gateway_requests_at_once * self.gateway_anonymous_share))
 
     @model_validator(mode="after")
     def _validate_github_app(self) -> "SwitchConfig":
