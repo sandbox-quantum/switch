@@ -208,7 +208,7 @@ async def update_decision_settings(
     saved = await _STORE.save(
         session,
         tenant_id,
-        backend=req.backend,
+        backend="endpoint" if req.backend == "endpoint" else None,
         endpoint=req.endpoint if req.backend == "endpoint" else None,
         api_key_encrypted=api_key_encrypted,
         threshold=req.threshold,

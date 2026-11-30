@@ -15,6 +15,7 @@ import asyncio
 import json
 import logging
 from collections.abc import Awaitable, Callable
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 
@@ -39,11 +40,14 @@ from switch_core.db.models import (
     Room,
     RoomRole,
 )
+from switch_core.db.session_scope import tenant_session
 from switch_core.db.stores.decision_settings_store import DecisionSettingsStore
 from switch_core.db.stores.pending_decision_store import PendingDecisionStore
 from switch_core.db.stores.room_store import DECISION_NOTICE_AT_KEY, RoomStore
 from switch_core.db.tenant_lookup import tenants_with_pending_decisions
 from switch_core.decision.client import DynamicDecisionClient
+from switch_core.decision.gate import DecisionGate
+from switch_core.decision.routing import RoomRouting, RoutingMode
 from switch_core.decision.settings import DecisionAvailability, ServerDefault
 from switch_core.delivery import router as router_module
 from switch_core.delivery.decision import DECISION_NOTICE, THREAD_CONTEXT
@@ -95,7 +99,7 @@ class DecisionService:
         self.error: Exception | None = None
         self.during: Callable[[], Awaitable[None]] | None = None
         self.headers: list[dict[str, str]] = []
-        self.rooms_on_by_default = False
+        self.default_routing = RoutingMode.FOLLOW_UPS
 
     async def handle(self, request: httpx.Request) -> httpx.Response:
         self.requests.append(json.loads(request.content))
@@ -132,7 +136,7 @@ class DecisionService:
                     endpoint_allowed=True,
                 ),
                 store=DecisionSettingsStore(),
-                rooms_on_by_default=self.rooms_on_by_default,
+                default_routing=self.default_routing,
             ),
             keyring=TEST_KEYRING,
             client=httpx.AsyncClient(transport=httpx.MockTransport(self.handle)),
@@ -155,7 +159,7 @@ def service() -> DecisionService:
 async def room(world: World, service: DecisionService) -> Journey:
     journey = await Journey(world, ON, service.client(world.session_factory)).start()
     reply = await journey.command("alice", "auto-route", "on", at=0)
-    assert "Automatic routing is **on**" in reply
+    assert reply.startswith("Routing here is now **Auto-route**")
     return journey
 
 
@@ -183,13 +187,17 @@ async def _owner_only(world: World, agent: str) -> None:
 
 
 class TestTheServerDefault:
-    """`DECISION_AUTO_ROUTE_DEFAULT_ON`: a room that never ran `!auto-route`
-    routes by decision, and one that turned it off stays off."""
+    """`DECISION_DEFAULT_ROUTING=auto_route`: a room that never chose a mode
+    routes by decision, and one that chose Follow-ups does not."""
 
     @pytest.fixture
     async def default_on(self, world: World, service: DecisionService) -> Journey:
-        service.rooms_on_by_default = True
-        return await Journey(world, ON, service.client(world.session_factory)).start()
+        service.default_routing = RoutingMode.AUTO_ROUTE
+        return await Journey(
+            world,
+            replace(ON, default_routing=RoutingMode.AUTO_ROUTE),
+            service.client(world.session_factory),
+        ).start()
 
     async def test_a_room_that_never_chose_is_asked(
         self, default_on: Journey, service: DecisionService
@@ -204,11 +212,80 @@ class TestTheServerDefault:
         self, default_on: Journey, service: DecisionService
     ) -> None:
         reply = await default_on.command("alice", "auto-route", "off", at=0)
-        assert "Automatic routing is **off**" in reply
+        assert reply.startswith("Routing here is now **Follow-ups**")
 
         await default_on.say("bob", "can someone check the deploy?", at=10)
 
         assert service.requests == []
+
+
+class GateClosed(DecisionGate):
+    """The kill switch or the breaker, refusing decisions."""
+
+    def allows_decisions(self) -> bool:
+        return False
+
+
+class TestTheRoutingMode:
+    async def test_a_workspace_default_reaches_rooms_that_never_chose(
+        self, world: World, service: DecisionService
+    ) -> None:
+        room = await Journey(world, ON, service.client(world.session_factory)).start()
+        before = await room.say("bob", "can someone check the deploy?", at=0)
+        async with tenant_session(world.session_factory, TENANT_ZERO_ID) as session:
+            await DecisionSettingsStore().set_default_routing(
+                session, TENANT_ZERO_ID, RoutingMode.AUTO_ROUTE
+            )
+            await session.commit()
+
+        after = await room.say("bob", "can someone check the build?", at=10)
+
+        assert await room.reached(before) == set()
+        assert [r["message"]["text"] for r in service.requests] == [
+            "can someone check the build?"
+        ]
+        assert await room.reached(after) == set()
+
+    async def test_a_room_s_own_mode_wins_over_the_workspace_default(
+        self, room: Journey, world: World, service: DecisionService
+    ) -> None:
+        async with tenant_session(world.session_factory, TENANT_ZERO_ID) as session:
+            await DecisionSettingsStore().set_default_routing(
+                session, TENANT_ZERO_ID, RoutingMode.MENTIONS_ONLY
+            )
+            await session.commit()
+
+        await room.say("bob", "can someone check the deploy?", at=10)
+
+        assert len(service.requests) == 1
+
+    async def test_mentions_only_asks_nothing(
+        self, room: Journey, service: DecisionService
+    ) -> None:
+        await room.command("alice", "follow-ups", "off", at=5)
+
+        told = await room.say("bob", "can someone check the deploy?", at=10)
+
+        assert await room.reached(told) == set()
+        assert service.requests == []
+        assert await _pending(room.world) == []
+
+    async def test_a_closed_gate_acts_as_follow_ups(
+        self, world: World, service: DecisionService
+    ) -> None:
+        journey = Journey(world, ON, service.client(world.session_factory))
+        journey.gate = GateClosed()
+        room = await journey.start()
+        await room.command("alice", "auto-route", "on", at=0)
+        answer = await room.post("helper", "It starts the stack", at=5)
+
+        told = await room.say("bob", "can someone check the deploy?", at=10)
+        in_thread = await room.say("alice", "why?", at=20, thread=answer)
+
+        assert await room.reached(told) == set()
+        assert await room.reached(in_thread) == {"helper"}
+        assert service.requests == []
+        assert await _pending(world) == []
 
 
 class TestWhichMessagesAreAsked:
@@ -386,7 +463,9 @@ class TestWhichMessagesAreAsked:
     ) -> None:
         room = await Journey(world, ON).start()
         async with world.session_factory() as session:
-            await RoomStore().set_auto_route_on(session, world.room_id, True)
+            await RoomStore().set_routing(
+                session, world.room_id, RoomRouting(RoutingMode.AUTO_ROUTE, None)
+            )
             await session.commit()
         answer = await room.post("helper", "It starts the stack", at=0)
 
@@ -1329,7 +1408,7 @@ class TestTheTriageAgent:
 
         reply = await room.command("alice", "auto-route", "fallback @reviewer", at=6)
 
-        assert "assigned agent" in reply
+        assert "this room's one agent" in reply
         assert "Nothing was changed" in reply
 
     async def test_off_clears_it(self, room: Journey, service: DecisionService) -> None:

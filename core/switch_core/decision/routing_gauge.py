@@ -29,12 +29,14 @@ from sqlalchemy import or_, select
 
 from switch_core.db.models import Room
 from switch_core.db.session_scope import tenant_session
-from switch_core.db.stores.room_store import (
+from switch_core.db.tenant_lookup import all_tenant_ids
+from switch_core.decision.routing import (
     AUTO_ROUTE_ON_KEY,
     FOLLOW_UPS_OFF_KEY,
     MAIN_AGENT_KEY,
+    ROUTING_KEY,
+    RoutingMode,
 )
-from switch_core.db.tenant_lookup import all_tenant_ids
 from switch_core.observability.catalogue import ROOMS_ROUTING
 from switch_core.observability.metrics import GaugeReading
 
@@ -45,17 +47,14 @@ ROUTING_SAMPLE_SECONDS = 60.0
 # Intervals a sample may be behind before it is no longer reported.
 _STALE_AFTER_SAMPLES = 4
 
-# The room metadata key holding a room's own routing:
-# `{"mode": ..., "agent_id": ... | null}`.
-ROUTING_KEY = "routing"
-
 Mode = Literal["auto_route", "follow_ups", "mentions_only", "one_agent"]
 Source = Literal["own", "workspace_default", "server_default"]
 MODES: tuple[str, ...] = get_args(Mode)
 SOURCES: tuple[str, ...] = get_args(Source)
 
-# A workspace's default routing, None when it has not chosen one.
-WorkspaceDefault = Callable[["AsyncSession", str], Awaitable[str | None]]
+# A workspace's default routing, None when it has not chosen one
+# (`DecisionSettingsStore.default_routing`).
+WorkspaceDefault = Callable[["AsyncSession", str], Awaitable[RoutingMode | None]]
 
 
 @dataclass(frozen=True)
@@ -69,7 +68,10 @@ class _RoomKeys:
 
 
 def room_routing(
-    keys: _RoomKeys, *, workspace_default: str | None, server_default: Mode
+    keys: _RoomKeys,
+    *,
+    workspace_default: RoutingMode | None,
+    server_default: RoutingMode,
 ) -> tuple[Mode, Source]:
     """A room's routing mode and where it comes from."""
     if keys.mode in MODES:
@@ -82,9 +84,9 @@ def room_routing(
         return (
             "mentions_only" if keys.follow_ups_off == "true" else "follow_ups"
         ), "own"
-    if workspace_default in MODES:
-        return workspace_default, "workspace_default"  # type: ignore[return-value]
-    return server_default, "server_default"
+    if workspace_default is not None:
+        return workspace_default.value, "workspace_default"  # type: ignore[return-value]
+    return server_default.value, "server_default"  # type: ignore[return-value]
 
 
 @dataclass(frozen=True)
@@ -97,7 +99,7 @@ class RoomRoutingGauge:
     def __init__(
         self,
         *,
-        server_default: Mode,
+        server_default: RoutingMode,
         workspace_default: WorkspaceDefault,
         sample_seconds: float,
         clock: Callable[[], float],
@@ -157,9 +159,3 @@ class RoomRoutingGauge:
                     float(sample.counts[(mode, source)]),
                     {"mode": mode, "source": source},
                 )
-
-
-def server_default_routing(auto_route_default_on: bool) -> Mode:
-    """The server's default routing for a room that never chose and whose
-    workspace has no default of its own."""
-    return "auto_route" if auto_route_default_on else "follow_ups"

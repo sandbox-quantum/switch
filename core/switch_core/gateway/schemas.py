@@ -156,9 +156,9 @@ class RoomAutoRoute(BaseModel):
     room (the server's flag and the workspace's decision backend), with
     `reason` saying why not and who can fix it; `fallback_agent` the id of
     the room's triage agent, if any, and `fallback_agent_name` its name;
-    `assigned_agent` and `assigned_agent_name` the room's assigned agent,
-    which gets every message first, so auto-route cannot be turned on, and
-    does not act, while it is set."""
+    `assigned_agent` and `assigned_agent_name` the room's One agent, while
+    its routing mode is One agent. Deprecated for the room's `routing`, from
+    which it is derived: `on` while the mode is Auto-route."""
 
     on: bool
     available: bool
@@ -169,9 +169,62 @@ class RoomAutoRoute(BaseModel):
     assigned_agent_name: str | None
 
 
+class RoutingAgentRef(BaseModel):
+    id: str
+    # Null for an agent that no longer exists.
+    name: str | None
+
+
+class RoomRoutingDetail(BaseModel):
+    """A room's routing mode (`decision/routing.py`), the same one `!routing`
+    shows and sets. `mode` is what the room follows; `source` whether that is
+    its own choice or a default; `agent` the One agent; `fallback_agent` the
+    triage agent auto-route uses while the decision service is failing.
+    `default_mode` is what the room follows without a choice of its own, and
+    `default_source` whose default that is. `available` is whether
+    auto-route can act in the room, and `reason` why not (as the older
+    `auto_route.available` and `reason`): an Auto-route room acts as
+    Follow-ups while it cannot, and setting Auto-route is refused."""
+
+    mode: Literal["auto_route", "follow_ups", "mentions_only", "one_agent"]
+    agent: RoutingAgentRef | None
+    source: Literal["own", "workspace_default", "server_default"]
+    fallback_agent: RoutingAgentRef | None
+    default_mode: Literal["auto_route", "follow_ups", "mentions_only"]
+    default_source: Literal["workspace_default", "server_default"]
+    available: bool
+    reason: str | None
+
+
+class RoomRoutingRequest(BaseModel):
+    """`PUT /rooms/{id}/routing`. `default` returns the room to its
+    workspace's default. `agent` names the One agent (its name, alias here or
+    id), and is required for `one_agent` and refused otherwise."""
+
+    mode: Literal["auto_route", "follow_ups", "mentions_only", "one_agent", "default"]
+    agent: str | None = None
+
+
+class DefaultRoutingRequest(BaseModel):
+    """`PUT /decision-settings/default-routing`: the mode rooms in the
+    workspace follow until they choose their own; null follows the server's
+    default."""
+
+    mode: Literal["auto_route", "follow_ups", "mentions_only"] | None
+
+
+class DefaultRoutingResponse(BaseModel):
+    """The workspace's default routing mode, null while it follows the
+    server's, and the server's default (`DECISION_DEFAULT_ROUTING`)."""
+
+    mode: Literal["auto_route", "follow_ups", "mentions_only"] | None
+    server_default: Literal["auto_route", "follow_ups", "mentions_only"]
+
+
 class RoomAutoRouteRequest(BaseModel):
-    """`PUT /rooms/{id}/auto-route`. Either field may be left out to leave it
-    as it is. `fallback_agent` is the id of an agent in the room (its name
+    """`PUT /rooms/{id}/auto-route`, kept for a release: `on` sets the room's
+    routing mode to Auto-route, off to Follow-ups. Either field may be left
+    out to leave it as it is. `fallback_agent` is the id of an agent in the room (its name
     or alias here is accepted too); null clears it."""
 
     on: bool | None = None
@@ -245,8 +298,9 @@ class RoomDetail(RoomSummary):
     # it with `POST /rooms/{id}/sync-name`.
     linked_channel_name: str | None = None
     # Null on a server with the `decision_routing` flag off, where rooms have
-    # no auto-route to show.
+    # no auto-route to show. Deprecated for `routing`, and derived from it.
     auto_route: RoomAutoRoute | None
+    routing: RoomRoutingDetail
 
 
 class RoomCreateRequest(BaseModel):

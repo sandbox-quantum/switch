@@ -161,6 +161,7 @@ from switch_core.db.stores.bridge_message_map_store import BridgeMessageMapStore
 from switch_core.db.stores.budget_store import BudgetStore
 from switch_core.db.stores.client_store import ClientStore
 from switch_core.db.stores.collaboration_bridge_store import CollaborationBridgeStore
+from switch_core.db.stores.decision_settings_store import DecisionSettingsStore
 from switch_core.db.stores.delivery_cursor_store import DeliveryCursorStore
 from switch_core.db.stores.document_store import DocumentStore
 from switch_core.db.stores.external_user_store import ExternalUserStore
@@ -203,7 +204,6 @@ from switch_core.decision.pending_gauge import PendingDecisionGauge
 from switch_core.decision.routing_gauge import (
     ROUTING_SAMPLE_SECONDS,
     RoomRoutingGauge,
-    server_default_routing,
 )
 from switch_core.decision.setup import build_decision_client
 from switch_core.delivery.conversation import ConversationRules, ConversationSettings
@@ -466,14 +466,6 @@ async def _routing_gauge_loop(
                     "quiet until a count succeeds"
                 )
             await asyncio.sleep(ROUTING_SAMPLE_SECONDS)
-
-
-async def _no_workspace_default_routing(
-    _session: AsyncSession, _tenant_id: str
-) -> str | None:
-    """No workspace chooses a default routing yet; every room that has not
-    chosen follows the server's."""
-    return None
 
 
 async def _recheck_agent_rooms(
@@ -1778,10 +1770,8 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
                 metrics().register_observer(pending_gauge.readings)
                 metrics().register_observer(decision_gate.readings)
                 routing_gauge = RoomRoutingGauge(
-                    server_default=server_default_routing(
-                        config.decision_auto_route_default_on
-                    ),
-                    workspace_default=_no_workspace_default_routing,
+                    server_default=config.default_routing,
+                    workspace_default=DecisionSettingsStore().default_routing,
                     sample_seconds=ROUTING_SAMPLE_SECONDS,
                     clock=time.monotonic,
                 )

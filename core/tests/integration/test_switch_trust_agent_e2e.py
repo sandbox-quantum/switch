@@ -17,6 +17,7 @@ from switch_core.clients.actor import SystemActor
 from switch_core.clients.command_consumer import CommandConsumer
 from switch_core.db.models import Message
 from switch_core.db.stores.decision_settings_store import DecisionSettingsStore
+from switch_core.decision.routing import RoutingMode
 from switch_core.decision.settings import DecisionAvailability, ServerDefault
 from switch_core.room_service import RoomCreateConfig
 from switch_core.trust.client import (
@@ -104,7 +105,7 @@ async def _wire_admin_client(harness: Harness, session_env: SessionEnv) -> None:
                 endpoint_url=None, api_key=None, endpoint_allowed=True
             ),
             store=DecisionSettingsStore(),
-            rooms_on_by_default=False,
+            default_routing=RoutingMode.FOLLOW_UPS,
         ),
     )
     await harness.client_lifecycle.ensure_system_client("admin")

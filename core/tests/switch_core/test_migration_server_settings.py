@@ -15,7 +15,7 @@ from tests.switch_core.test_migration_cloud_machine_backend import (
 )
 
 _DB = "migration_server_settings"
-_BEFORE = "8e3f1a6c2d94"
+_BEFORE = "3f7ef60b3c12"
 _UNDER_TEST = "b3e7d1a9c4f2"
 
 

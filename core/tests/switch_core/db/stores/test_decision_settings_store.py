@@ -44,7 +44,7 @@ async def test_two_workspaces_rows_stay_separate(
         await STORE.save(
             session,
             TENANT_B,
-            backend="server_default",
+            backend=None,
             endpoint=None,
             api_key_encrypted=None,
             threshold=0.7,
@@ -61,7 +61,7 @@ async def test_two_workspaces_rows_stay_separate(
             "enc-a",
             0.6,
         )
-        assert (b.backend, b.endpoint, b.threshold) == ("server_default", None, 0.7)
+        assert (b.backend, b.endpoint, b.threshold) == (None, None, 0.7)
 
         await STORE.clear(session, TENANT_ZERO_ID)
         await session.commit()
@@ -72,7 +72,7 @@ async def test_two_workspaces_rows_stay_separate(
             cleared.endpoint,
             cleared.api_key_encrypted,
             cleared.threshold,
-        ) == ("server_default", None, None, None)
+        ) == (None, None, None, None)
         b = await STORE.get(session, TENANT_B)
         assert b is not None and b.threshold == 0.7
 
@@ -87,7 +87,7 @@ async def test_a_row_written_without_a_backend_uses_the_server_default(
         )
         await session.commit()
         row = await STORE.get(session, TENANT_ZERO_ID)
-    assert row is not None and row.backend == "server_default"
+    assert row is not None and row.backend is None
 
 
 async def test_a_save_replaces_the_row_in_place(
@@ -127,13 +127,14 @@ async def test_a_save_replaces_the_row_in_place(
         ("none", None),
         ("haiku_anthropic", None),
         ("gemini", None),
-        ("server_default", 1.5),
-        ("server_default", -0.1),
+        ("server_default", None),
+        (None, 1.5),
+        (None, -0.1),
     ],
 )
 async def test_the_database_refuses_what_the_routes_refuse(
     session_factory: async_sessionmaker[AsyncSession],
-    backend: str,
+    backend: str | None,
     threshold: float | None,
 ) -> None:
     async with session_factory() as session:

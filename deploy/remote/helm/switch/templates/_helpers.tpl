@@ -937,8 +937,17 @@ this one. Drop it once the oldest supported image reads ID_SERVER_NAME. */}}
 - name: DECISION_BREAKER_COOLOFF_S
   value: {{ . | quote }}
 {{- end }}
-- name: DECISION_AUTO_ROUTE_DEFAULT_ON
-  value: {{ .Values.switchCore.decision.autoRouteDefaultOn | toString | quote }}
+{{- $defaultRouting := .Values.switchCore.decision.defaultRouting }}
+{{- if and (not $defaultRouting) (eq (toString .Values.switchCore.decision.autoRouteDefaultOn) "false") }}
+{{- $defaultRouting = "follow_ups" }}
+{{- end }}
+{{- with $defaultRouting }}
+{{- if not (has . (list "auto_route" "follow_ups" "mentions_only")) }}
+{{- fail (printf "switchCore.decision.defaultRouting must be auto_route, follow_ups or mentions_only. Got %q." .) }}
+{{- end }}
+- name: DECISION_DEFAULT_ROUTING
+  value: {{ . | quote }}
+{{- end }}
 {{- if not (or .Values.gateway.enabled .Values.switchCore.serveDashboard) }}
 {{- fail "gateway.enabled and switchCore.serveDashboard are both off, so nothing serves the operator dashboard. Turn one of them on." }}
 {{- end }}

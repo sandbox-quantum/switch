@@ -1,9 +1,10 @@
 # Decision routing (auto-route): setting it up and what rooms do
 
 Auto-route lets Switch pick the agent that answers a message that tags nobody.
-In a room with `!auto-route on`, a person's untagged message that no follow-up
-or assigned agent took is sent, with the room's recent context, to a decision
-service, which names one of the room's agents or nobody. The service itself
+It is one of a room's four routing modes (below). In an Auto-route room, a
+person's untagged message that no channel follow-up took is sent, with the
+room's recent context, to a decision service, which names one of the room's
+agents or nobody. The service itself
 (`decision/`, image `switch-decision`) is documented in `decision/README.md`;
 this page covers how a server sets one up, what a workspace may set, and what
 a room does when there is none or it fails.
@@ -18,16 +19,18 @@ without anyone seeing it:
 - nothing is ever sent to a decision service;
 - the decision settings routes (`/gateway/decision-settings`, its `/test`) and
   `PUT /gateway/rooms/{id}/auto-route` are not mounted, so they answer 404;
-- a room's detail carries no `auto_route`, so Console and the dashboard show
-  no auto-route section;
-- Console offers no **Settings → Message routing**;
+- a room's detail carries no `auto_route`, and its `routing` offers no
+  Auto-route (`available` false): setting it is refused;
 - `!auto-route` is not a command: it gets "Unknown command", and it is missing
   from `!help`, Console chat's command list, the Slack manifest Switch offers
-  for a team's own app, and the Discord and Telegram command menus.
+  for a team's own app, and the Discord and Telegram command menus;
+  `!routing auto` says auto-route isn't switched on;
+- the server's default routing mode is Follow-ups where it would be
+  Auto-route.
 
-Turning the flag off deletes nothing. A workspace's settings and each room's
-auto-route and triage agent are kept, and apply again once the flag is back
-on.
+Turning the flag off deletes nothing. A workspace's settings and default
+routing mode, and each room's mode and triage agent, are kept, and apply again
+once the flag is back on; meanwhile an Auto-route room works as Follow-ups.
 
 ## The server default
 
@@ -45,6 +48,8 @@ workspace on a self-hosted server that set its own endpoint (below).
 | `DECISION_BREAKER_FAILURES`, `DECISION_BREAKER_COOLOFF_S` | The breaker in front of the decision service: after this many decisions in a row get no usable answer (default 5), each process stops asking for this many seconds (default 300). See "Turning auto-route off". |
 | `DECISION_PENDING_MAX_AGE_SECONDS` | How long a message may wait for a decision, across a restart or an outage, before it is dropped rather than answered late (default 120). |
 | `DECISION_SWEEP_CONCURRENCY` | How many workspaces' waiting decisions each process's sweep settles at once (default 4, 1 to 64). |
+| `DECISION_DEFAULT_ROUTING` | The routing mode of a room that has not chosen one, in a workspace without a default of its own: `auto_route` (the default), `follow_ups` or `mentions_only`. Helm: `switchCore.decision.defaultRouting`. |
+| `DECISION_AUTO_ROUTE_DEFAULT_ON` | Deprecated, replaced by `DECISION_DEFAULT_ROUTING`, and logged as such at startup. `false`, with `DECISION_DEFAULT_ROUTING` unset, reads as `follow_ups`; ignored when `DECISION_DEFAULT_ROUTING` is set. |
 
 With no `DECISION_ENDPOINT_URL`, there is no server default: auto-route is
 unavailable in every workspace, except one whose admins set their own
@@ -156,33 +161,74 @@ a model's name included, is refused with 422 `{"detail": {"code":
 422 code `endpoint_not_allowed`. `DELETE` returns the workspace to the server
 default too.
 
-## In a room
+## In a room: the routing mode
 
-`!auto-route on` and the auto-route toggle on the room page (Console and the
-gateway, `PUT /gateway/rooms/{id}/auto-route`) set the same switch. Turning it
-on is refused, with the reason and who can fix it, where it cannot act: the
-workspace resolves to no backend. A room's detail reports
-`auto_route: {on, available, reason, fallback_agent, fallback_agent_name}`,
-or null on a server with the flag off.
+Each room has one routing mode, deciding what happens to a person's message
+that tags nobody (`decision/routing.py`, `delivery/conversation.py`). A
+message that tags an agent always reaches it, whatever the mode.
+
+| Mode | An untagged message |
+| --- | --- |
+| **Auto-route** (`auto_route`) | First the channel follow-up (the sender's next message in an exchange an agent has just answered) and the one-to-one rule (the only agent, in a room whose only person sent it); then the decision service picks the agent, or nobody. Thread replies are decided too, rather than followed up. |
+| **Follow-ups** (`follow_ups`) | The thread and channel follow-ups, and the one-to-one rule. The decision service is not asked. |
+| **Mentions only** (`mentions_only`) | Reaches nobody. |
+| **One agent** (`one_agent`) | Reaches the named agent, and no other rule applies. |
+
+Where auto-route cannot act (the server's flag is off, the workspace resolves
+to no backend, or whoever runs Switch has paused decisions with the kill
+switch or the breaker has opened), an Auto-route room works exactly as
+Follow-ups, and no decision is requested; its mode is still shown as
+Auto-route, with `available: false` and the reason.
+
+### Where the mode comes from
+
+The room's own choice is its metadata key `routing`
+(`{"mode": ..., "agent_id": ...}`). A room without one follows its
+workspace's default (`decision_settings.default_routing`, set by a workspace
+admin), and a workspace without one follows the server's
+(`DECISION_DEFAULT_ROUTING`, default `auto_route`). It is resolved whenever
+it is read, so changing a default moves every room that never chose, at
+once. A default cannot be One agent. An agent leaving a One agent room
+returns the room to the default.
+
+### Setting it
+
+- **In the room**: `!routing` shows the mode and whether it is the room's own
+  choice, the workspace default or the server default.
+  `!routing auto|follow-ups|mentions|one-agent @agent|default` sets it, and
+  the reply names the new mode. The older commands are aliases:
+  `!auto-route on` / `off` set Auto-route / Follow-ups, `!follow-ups on` /
+  `off` set Follow-ups / Mentions only, `!assign-agent @agent` sets One agent
+  and `!unassign-agent` returns a One agent room to the default.
+- **Console and the dashboard**: the room's routing control, and the
+  workspace default on Settings → Message routing.
+- **API**: `GET/PUT /gateway/rooms/{id}/routing`, body
+  `{"mode": "auto_route"|"follow_ups"|"mentions_only"|"one_agent"|"default",
+  "agent": "<agent name>"|null}`, returning the room's `routing`
+  (`{mode, agent: {id, name}|null, source: "own"|"workspace_default"|
+  "server_default", fallback_agent, default_mode, default_source, available,
+  reason}`, also in the room's detail). Refusals carry
+  `{"detail": {"code", "message"}}`: 409 `auto_route_unavailable`, 422
+  `agent_required`, `agent_not_for_mode` or `agent_not_in_room`. The
+  workspace default is `GET/PUT /gateway/decision-settings/default-routing`,
+  `{"mode": ...|null}` (null follows the server's), answered with
+  `server_default` beside it. `PUT /gateway/rooms/{id}/auto-route` is kept
+  for a release, mapped onto modes (`on` true is Auto-route, false
+  Follow-ups); a body with only `fallback_agent` changes only the triage
+  agent. The room detail's `auto_route` is kept for a release too, derived
+  from the mode.
+
+Auto-route is refused, with the reason and who can fix it, where it cannot
+act.
 
 ### Who can change it
 
-- **Turning auto-route on or off** takes write access to the room, the same as
-  `!follow-ups` and `!assign-agent`: its owner, a workspace admin, or anyone
-  on a room everyone may write to. In chat, anyone who can post in the room
-  may send `!auto-route on|off`. In Console and on the gateway's room page the
-  toggle follows the room's `can_write`, and is shown disabled, with the
-  reason, to someone who can see the room but not write to it. The API
-  answers 403 without write access.
-- **Naming or clearing the triage agent** takes the room's owner or a
-  workspace admin (the room's `can_manage`), because it chooses an agent that
-  gets messages nobody addressed to it. `!auto-route fallback @agent|off` from
-  anyone else is refused with a reply saying who can; the picker in Console
-  and on the gateway is read-only for them ("Only the room's owner or a
-  workspace admin can change this"); and a `PUT` carrying `fallback_agent`
-  answers 403. Anyone may see which agent it is.
-- **Setting the workspace's own endpoint or threshold** stays with workspace
-  admins (above).
+- **A room's mode**, and **its triage agent**, take the room's owner, a room
+  admin or a workspace admin (`room_policy`'s "configure"). Anyone else who
+  tries in chat is told who can, and the API answers 403. Anyone who can see
+  the room may read them.
+- **The workspace default**, and the workspace's decision settings, take a
+  workspace admin.
 
 ### Posts with files
 
@@ -196,16 +242,37 @@ The decision service is told the files' names and whether each is an image
 carried files; one with no caption goes as its files alone.
 
 A post with no caption follows the room's other rules (follow-ups, the
-one-to-one rule, the assigned agent) and otherwise reaches nobody: the
+one-to-one rule, the room's one agent) and otherwise reaches nobody: the
 decision service is not asked about a post with no words. It is counted as
 skipped (`switch.decision.untagged`, outcome `skipped_file_without_text`) and
 logged.
 
+### Upgrading
+
+Before routing modes a room had three switches in its metadata:
+`auto_route_on` (on, off, or not chosen), `follow_ups_off` and
+`main_agent_id`. Migration `3f7ef60b3c12` gives every room the mode that
+behaves the same: an assigned agent is One agent (auto-route on beside it did
+not act); auto-route on is Auto-route; off is Follow-ups, or Mentions only
+where follow-ups were off too; a room that never chose follows the defaults.
+The older keys are left in place, and every change of mode writes them to
+match, so a release from before it reads each room the same way during a
+rolling deploy or after a rollback; a room without `routing` is read from
+them for one release. Before upgrading, print what the migration will do to
+each room, changing nothing:
+
+    uv run --project core python -m switch_core.routing_migration_dryrun
+
+It lists each workspace's default and backend, each room's switches and the
+mode it gets, and a note wherever the mode behaves differently (follow-ups
+off dropped under Auto-route or the defaults, auto-route on beside an
+assigned agent, an assigned agent that is gone).
+
 ### When there is no backend
 
-Nothing changes from a room without auto-route: tags, aliases, roles, direct
-rooms, follow-ups (in threads too) and the assigned agent all work, and no
-message content is sent anywhere.
+An Auto-route room works as Follow-ups: tags, aliases, roles, direct rooms
+and follow-ups (in threads too) all work, and no message content is sent
+anywhere.
 
 ### When the backend fails
 
@@ -222,15 +289,15 @@ a failure. A decision of nobody is not.
   `!auto-route fallback @agent` (or from the toggle). While the backend fails,
   the message goes to that agent instead, through the same addressing-policy
   and budget checks as any routed message, marked `routed_reason: "fallback"`
-  so it knows why it got it. It cannot be the room's assigned agent, which
-  already gets every untagged message before auto-route is asked.
+  so it knows why it got it. It cannot be the room's One agent, which
+  already gets every untagged message.
   `!auto-route fallback off` clears it.
-- **Thread replies too.** In a room with auto-route on, a reply in a thread
+- **Thread replies too.** In an Auto-route room, a reply in a thread
   is decided like any other untagged message: the follow-up rule that sends
   it to the agent that spoke there last is skipped. So while the backend is
   failing, a reply in an agent's thread that doesn't tag it goes to the
   room's triage agent if one is named, and otherwise to nobody, with the
-  notice above; in a room without auto-route it would have reached that
+  notice above; in a Follow-ups room it would have reached that
   agent. People reach it meanwhile by tagging it, which works as always.
 
 ### Across a restart
@@ -248,7 +315,7 @@ workspace whose backend is slow or failing holds up only its own messages.
 
 Two things hold auto-route back without anyone changing a room. While either
 does, an auto-route room behaves exactly as a Follow-ups room: follow-ups (in
-threads too), the assigned agent and one-to-one rooms work, tags work as
+threads too) and the one-to-one rule work, tags work as
 always, no message is sent to any decision service, and no "Auto-route is
 unavailable" notice is posted. Rooms' own settings are untouched, so when it
 lets go, auto-route comes back wherever it was on.
@@ -358,9 +425,9 @@ the waiting queue, and the "unavailable" notices posted. Decisions also carry
 the decision service's fallback outcome and the backend that answered
 (`fallback`, `answered_by` on `switch.decision.requests`).
 `switch.decision.untagged` counts every person's untagged message once by
-what happened to it (decided, a follow-up or one-to-one rule, the assigned
-agent, or skipped and why, including `gate_closed` while the switch or the
-breaker held auto-route back); `switch.decision.killswitch_off` and
+what happened to it (decided, a follow-up or one-to-one rule, the room's one
+agent, nobody in a Mentions only room, or skipped and why, including
+`gate_closed` while the switch or the breaker held auto-route back); `switch.decision.killswitch_off` and
 `switch.decision.breaker_open` show the switch and the breaker; and
 `switch.rooms.routing` counts rooms by routing mode and whether each chose it
 or follows a default. None carries a room, agent, workspace or message.

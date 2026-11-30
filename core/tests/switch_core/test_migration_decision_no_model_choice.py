@@ -1,8 +1,8 @@
 """`7b4d2e9c1a30` gives a pending decision a post's group, and `5f2c8e1a9d47`
-leaves `decision_settings.backend` the server default or the workspace's
-endpoint: saved model choices become the server default, an older release's
-`none` becomes the server default with the workspace's default routing
-`follow_ups`, and the downgrade gives the old schema back."""
+leaves `decision_settings.backend` the server default (NULL) or the
+workspace's endpoint: saved model choices become the server default, an older
+release's `none` becomes the server default with the workspace's default
+routing `follow_ups`, and the downgrade gives the old CHECK back."""
 
 from __future__ import annotations
 
@@ -108,7 +108,7 @@ async def test_model_choices_become_the_server_default_and_back(
     engine = create_async_engine(database_url)
     try:
         async with engine.begin() as connection:
-            await connection.run_sync(_migrate(_BEFORE, downgrade=False))
+            await connection.run_sync(_migrate(_PENDING_POSTS, downgrade=False))
             await _tenants(connection, "a", "b", "c", "d", "e")
             await _insert(
                 connection, "a", "haiku_anthropic", key="enc-a", threshold=0.7
@@ -120,16 +120,17 @@ async def test_model_choices_become_the_server_default_and_back(
             await _insert(connection, "d", "self_hosted", threshold=0.5)
             await _insert(connection, "e", "haiku_bedrock")
 
+        migrated = {
+            "a": (None, None, None, 0.7),
+            "b": (None, None, None, None),
+            "c": ("endpoint", "http://c.test", "enc-c", None),
+            "d": (None, None, None, 0.5),
+            "e": (None, None, None, None),
+        }
         async with engine.begin() as connection:
             await connection.run_sync(_migrate(_NO_MODEL_CHOICE, downgrade=False))
-            assert await _rows(connection) == {
-                "a": ("server_default", None, None, 0.7),
-                "b": ("server_default", None, None, None),
-                "c": ("endpoint", "http://c.test", "enc-c", None),
-                "d": ("server_default", None, None, 0.5),
-                "e": ("server_default", None, None, None),
-            }
-            for refused in ("gemini", "none", "haiku_anthropic"):
+            assert await _rows(connection) == migrated
+            for refused in ("gemini", "none", "haiku_anthropic", "server_default"):
                 with pytest.raises(Exception, match="ck_decision_settings_backend"):
                     async with connection.begin_nested():
                         await connection.execute(
@@ -139,22 +140,24 @@ async def test_model_choices_become_the_server_default_and_back(
                             ),
                             {"b": refused},
                         )
-            # A row written for another setting uses the server default.
-            await _tenants(connection, "f")
-            await connection.execute(
-                text("INSERT INTO decision_settings (tenant_id) VALUES ('f')")
-            )
-            assert (await _rows(connection))["f"][0] == "server_default"
 
+        async with engine.begin() as connection:
+            await connection.run_sync(_migrate(_PENDING_POSTS, downgrade=True))
+            assert await _rows(connection) == migrated
+            await _tenants(connection, "f")
+            await _insert(connection, "f", "gemini")
+            with pytest.raises(Exception, match="ck_decision_settings_backend"):
+                async with connection.begin_nested():
+                    await _insert(connection, "b", "server_default")
+
+        # Below the room routing migration a row has a backend again: those
+        # left with none (the server default) go, as no row meant it there.
         async with engine.begin() as connection:
             await connection.run_sync(_migrate(_BEFORE, downgrade=True))
             assert await _rows(connection) == {
                 "c": ("endpoint", "http://c.test", "enc-c", None),
+                "f": ("gemini", None, None, None),
             }
-            await _insert(connection, "a", "gemini")
-            with pytest.raises(Exception, match="ck_decision_settings_backend"):
-                async with connection.begin_nested():
-                    await _insert(connection, "b", "server_default")
     finally:
         await engine.dispose()
 
@@ -169,20 +172,6 @@ async def test_none_becomes_the_server_default_routing_follow_ups(
             await _tenants(connection, "a", "b")
             await _insert(connection, "a", "none", threshold=0.4)
             await _insert(connection, "b", "endpoint", endpoint="http://b.test")
-            # The room routing migration adds the column; it comes first in
-            # the chain.
-            columns = await connection.execute(
-                text(
-                    "SELECT 1 FROM information_schema.columns WHERE table_name = "
-                    "'decision_settings' AND column_name = 'default_routing'"
-                )
-            )
-            if columns.first() is None:
-                await connection.execute(
-                    text(
-                        "ALTER TABLE decision_settings ADD COLUMN default_routing TEXT"
-                    )
-                )
 
         async with engine.begin() as connection:
             await connection.run_sync(_migrate(_NO_MODEL_CHOICE, downgrade=False))
@@ -193,37 +182,9 @@ async def test_none_becomes_the_server_default_routing_follow_ups(
                 )
             )
             assert [tuple(row) for row in rows] == [
-                ("a", "server_default", 0.4, "follow_ups"),
+                ("a", None, 0.4, "follow_ups"),
                 ("b", "endpoint", None, None),
             ]
-    finally:
-        await engine.dispose()
-
-
-async def test_none_without_the_default_routing_column_stops_the_migration(
-    database_url: str,
-) -> None:
-    engine = create_async_engine(database_url)
-    try:
-        async with engine.begin() as connection:
-            await connection.run_sync(_migrate(_PENDING_POSTS, downgrade=False))
-            columns = await connection.execute(
-                text(
-                    "SELECT 1 FROM information_schema.columns WHERE table_name = "
-                    "'decision_settings' AND column_name = 'default_routing'"
-                )
-            )
-            if columns.first() is not None:
-                pytest.skip("the room routing migration has added the column")
-            await _tenants(connection, "a")
-            await _insert(connection, "a", "none")
-
-        with pytest.raises(RuntimeError, match="default_routing"):
-            async with engine.begin() as connection:
-                await connection.run_sync(_migrate(_NO_MODEL_CHOICE, downgrade=False))
-
-        async with engine.begin() as connection:
-            assert await _rows(connection) == {"a": ("none", None, None, None)}
     finally:
         await engine.dispose()
 

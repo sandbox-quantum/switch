@@ -32,6 +32,7 @@ from switch_core.db.models import (
 from switch_core.db.stores.decision_settings_store import DecisionSettingsStore
 from switch_core.db.stores.user_store import UserStore
 from switch_core.decision.client import DynamicDecisionClient
+from switch_core.decision.routing import RoutingMode
 from switch_core.decision.settings import DecisionAvailability, ServerDefault
 from switch_core.gateway import dependencies as gw_deps
 from switch_core.gateway.auth import create_jwt
@@ -127,7 +128,7 @@ def _app(
                 endpoint_allowed=not cloud,
             ),
             store=DecisionSettingsStore(),
-            rooms_on_by_default=False,
+            default_routing=RoutingMode.FOLLOW_UPS,
         ),
         keyring=KEYRING,
         client=httpx.AsyncClient(transport=httpx.MockTransport(service.handle)),
@@ -267,7 +268,7 @@ async def test_a_threshold_is_saved_with_the_server_default(
     assert saved.json()["backend"] == "server_default"
     assert saved.json()["threshold"] == 0.8
     row = await _row(session_factory, TENANT_ZERO_ID)
-    assert row is not None and (row.backend, row.threshold) == ("server_default", 0.8)
+    assert row is not None and (row.backend, row.threshold) == (None, 0.8)
 
 
 @pytest.mark.parametrize(
@@ -296,7 +297,7 @@ async def test_a_model_choice_is_refused_as_the_servers(
         assert tested.status_code == 422
         assert tested.json()["detail"]["code"] == "backend_not_offered"
     row = await _row(session_factory, TENANT_ZERO_ID)
-    assert row is not None and row.backend == "server_default"
+    assert row is not None and row.backend is None
     assert service.calls == [] or backend == "default"
 
 
@@ -478,7 +479,7 @@ async def test_an_endpoint_key_is_kept_only_for_the_same_url(
     row = await _row(session_factory, TENANT_ZERO_ID)
     assert row is not None
     assert (row.backend, row.endpoint, row.api_key_encrypted) == (
-        "server_default",
+        None,
         None,
         None,
     )
@@ -508,7 +509,7 @@ async def test_bad_values_are_refused_and_the_setting_stays(
 
     assert refused.status_code == 422
     row = await _row(session_factory, TENANT_ZERO_ID)
-    assert row is not None and row.backend == "server_default"
+    assert row is not None and row.backend is None
     assert row.threshold is None
 
 
@@ -570,7 +571,7 @@ async def test_delete_returns_the_workspace_to_the_server_default(
     assert body["backend"] == "server_default"
     assert body["threshold"] is None and body["has_key"] is False
     row = await _row(session_factory, TENANT_ZERO_ID)
-    assert row is not None and row.backend == "server_default"
+    assert row is not None and row.backend is None
     # The save dropped the process's cached setting, so it applies at once.
     async with session_factory() as session:
         settings = await app.state.client.settings(session, TENANT_ZERO_ID)

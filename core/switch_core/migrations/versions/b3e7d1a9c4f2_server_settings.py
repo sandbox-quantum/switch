@@ -1,7 +1,7 @@
 """server_settings: what the operator turns on or off for the whole server
 
 Revision ID: b3e7d1a9c4f2
-Revises: 8e3f1a6c2d94
+Revises: 3f7ef60b3c12
 
 One global table, carrying no tenant and no policy (`db/rls_ddl.py`,
 GLOBAL_TABLES): a row per setting, `value` in the shape its key's owner reads.
@@ -19,7 +19,7 @@ from alembic import op
 from sqlalchemy.dialects import postgresql
 
 revision: str = "b3e7d1a9c4f2"
-down_revision: str | Sequence[str] | None = "8e3f1a6c2d94"
+down_revision: str | Sequence[str] | None = "3f7ef60b3c12"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 expand_only: bool = True

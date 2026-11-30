@@ -15,7 +15,7 @@ not write them, and reads a post's row as the text of its file at
 the rollout finishes.
 
 Revision ID: 7b4d2e9c1a30
-Revises: 8e3f1a6c2d94
+Revises: b3e7d1a9c4f2
 Create Date: 2026-11-30 11:00:00.000000
 
 """
@@ -26,7 +26,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision: str = "7b4d2e9c1a30"
-down_revision: str | Sequence[str] | None = "8e3f1a6c2d94"
+down_revision: str | Sequence[str] | None = "b3e7d1a9c4f2"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 expand_only: bool = True

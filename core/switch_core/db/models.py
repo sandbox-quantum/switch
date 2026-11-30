@@ -3252,45 +3252,43 @@ class OrganizationTrustSettings(OrganizationScoped, Base):
     )
 
 
-# What a workspace may save for decision routing (`decision/settings.py`):
-# the server's decision service, or (on a self-hosted server) its own
-# endpoint. The model is the operator's choice, never the workspace's.
-DECISION_BACKENDS = ("server_default", "endpoint")
-
-
 class DecisionSettings(TenantScoped, Base):
-    """A workspace's decision routing settings (`decision/settings.py`): at
-    most one row per workspace.
+    """A workspace's decision routing settings (`decision/settings.py`) and
+    its default routing mode for rooms (`decision/routing.py`): at most one
+    row per workspace.
 
-    No row, or a row with backend `server_default`, means the workspace uses
-    the server's decision service (`DECISION_ENDPOINT_URL`); `endpoint` is
-    the workspace's own decision service, allowed only on a self-hosted
-    server. `api_key_encrypted` is under `config.keyring`: the bearer token
-    for an `endpoint`, never set otherwise. `threshold` is sent to the service
-    as the confidence it needs to name an agent; None leaves it to the
-    service. `backend` defaults to `server_default`, so a row written only for
-    another of the workspace's settings uses the server's service.
+    No row, or a row with no `backend` (NULL), means the workspace uses the
+    server's decision service (`DECISION_ENDPOINT_URL`); `endpoint` is the
+    workspace's own decision service, allowed only on a self-hosted server.
+    `api_key_encrypted` is under `config.keyring`: the bearer token for an
+    `endpoint`, never set otherwise. `threshold` is sent to the service as the
+    confidence it needs to name an agent; None leaves it to the service.
+    `default_routing` is the mode the workspace's rooms follow until they
+    choose their own; None follows the server's (`DECISION_DEFAULT_ROUTING`).
     """
 
     __tablename__ = "decision_settings"
     __table_args__ = (
         PrimaryKeyConstraint("tenant_id", name="pk_decision_settings"),
         CheckConstraint(
-            "backend IN ('server_default', 'endpoint')",
+            "backend = 'endpoint'",
             name="ck_decision_settings_backend",
         ),
         CheckConstraint(
             "threshold IS NULL OR (threshold >= 0 AND threshold <= 1)",
             name="ck_decision_settings_threshold",
         ),
+        CheckConstraint(
+            "default_routing IN ('auto_route', 'follow_ups', 'mentions_only')",
+            name="ck_decision_settings_default_routing",
+        ),
     )
 
-    backend: Mapped[str] = mapped_column(
-        Text, nullable=False, server_default=text("'server_default'")
-    )
+    backend: Mapped[str | None] = mapped_column(Text, nullable=True)
     endpoint: Mapped[str | None] = mapped_column(Text, nullable=True)
     api_key_encrypted: Mapped[str | None] = mapped_column(Text, nullable=True)
     threshold: Mapped[float | None] = mapped_column(Float, nullable=True)
+    default_routing: Mapped[str | None] = mapped_column(Text, nullable=True)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         server_default=func.now(),

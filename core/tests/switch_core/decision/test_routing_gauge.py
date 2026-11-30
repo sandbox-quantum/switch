@@ -12,6 +12,7 @@ import pytest
 from sqlalchemy import func
 
 from switch_core.db.models import TENANT_ZERO_ID, Room, Tenant
+from switch_core.decision.routing import RoutingMode
 from switch_core.decision.routing_gauge import (
     RoomRoutingGauge,
     _RoomKeys,
@@ -42,7 +43,11 @@ def _keys(
 @pytest.mark.parametrize(
     ("keys", "workspace_default", "expected"),
     [
-        (_keys(mode="mentions_only"), "auto_route", ("mentions_only", "own")),
+        (
+            _keys(mode="mentions_only"),
+            RoutingMode.AUTO_ROUTE,
+            ("mentions_only", "own"),
+        ),
         (_keys(mode="one_agent", assigned=True), None, ("one_agent", "own")),
         # Before the routing migration: the old keys, read as it maps them.
         (_keys(assigned=True, auto_route_on="true"), None, ("one_agent", "own")),
@@ -53,17 +58,25 @@ def _keys(
             None,
             ("mentions_only", "own"),
         ),
-        (_keys(), "mentions_only", ("mentions_only", "workspace_default")),
+        (
+            _keys(),
+            RoutingMode.MENTIONS_ONLY,
+            ("mentions_only", "workspace_default"),
+        ),
         (_keys(), None, ("auto_route", "server_default")),
         (_keys(mode="from_the_future"), None, ("auto_route", "server_default")),
     ],
 )
 def test_a_rooms_routing(
-    keys: _RoomKeys, workspace_default: str | None, expected: tuple[str, str]
+    keys: _RoomKeys,
+    workspace_default: RoutingMode | None,
+    expected: tuple[str, str],
 ) -> None:
     assert (
         room_routing(
-            keys, workspace_default=workspace_default, server_default="auto_route"
+            keys,
+            workspace_default=workspace_default,
+            server_default=RoutingMode.AUTO_ROUTE,
         )
         == expected
     )
@@ -105,11 +118,11 @@ async def test_every_workspaces_rooms_are_counted(rls_harness: RLSHarness) -> No
                 )
                 await session.commit()
 
-    async def workspace_default(_session: object, tenant_id: str) -> str | None:
-        return "follow_ups" if tenant_id == other else None
+    async def workspace_default(_session: object, tenant_id: str) -> RoutingMode | None:
+        return RoutingMode.FOLLOW_UPS if tenant_id == other else None
 
     gauge = RoomRoutingGauge(
-        server_default="auto_route",
+        server_default=RoutingMode.AUTO_ROUTE,
         workspace_default=workspace_default,  # type: ignore[arg-type]
         sample_seconds=60,
         clock=time.monotonic,
@@ -132,14 +145,14 @@ async def test_every_workspaces_rooms_are_counted(rls_harness: RLSHarness) -> No
     assert len(readings) == 12
 
 
-async def _no_default(_session: object, _tenant_id: str) -> str | None:
+async def _no_default(_session: object, _tenant_id: str) -> RoutingMode | None:
     return None
 
 
 def test_a_stale_sample_is_not_reported() -> None:
     now = [0.0]
     gauge = RoomRoutingGauge(
-        server_default="follow_ups",
+        server_default=RoutingMode.FOLLOW_UPS,
         workspace_default=_no_default,  # type: ignore[arg-type]
         sample_seconds=60,
         clock=lambda: now[0],

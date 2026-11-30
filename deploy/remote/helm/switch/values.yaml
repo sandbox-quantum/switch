@@ -560,10 +560,10 @@ switchCore:
     # 1 to 3600.
     windowSeconds: 300
   # Auto-route's server default: the decision service switch-core asks who
-  # should answer an untagged message in a room with auto-route on (the
+  # should answer an untagged message in an Auto-route room (the
   # "decision_routing" feature flag, featureFlags.enabled below). Every
-  # workspace that has not chosen its own backend in Switch Console's Decision
-  # routing settings uses it. With decision.enabled (below) the chart runs the
+  # workspace uses it, unless (not on Switch Cloud) it set its own endpoint in
+  # Switch Console's Settings → Message routing. With decision.enabled (below) the chart runs the
   # service itself and points switch-core at it; leave endpointUrl empty then.
   # Set endpointUrl instead to use a decision service run elsewhere.
   decision:
@@ -587,11 +587,16 @@ switchCore:
     # switch-core's defaults, 5 failures and 300 s.
     breakerFailures: ""
     breakerCooloffSeconds: ""
-    # DECISION_AUTO_ROUTE_DEFAULT_ON: auto-route is on in every room that has
-    # not turned it on or off itself (`!auto-route`, or the room's toggle in
-    # the dashboard), wherever the room's workspace has a decision service.
-    # false leaves it off until a room turns it on.
-    autoRouteDefaultOn: true
+    # DECISION_DEFAULT_ROUTING: the routing mode of every room that has not
+    # chosen its own (`!routing`, or the room's routing in Console or the
+    # dashboard) in a workspace that has not set a default: auto_route,
+    # follow_ups or mentions_only. Empty keeps switch-core's default,
+    # auto_route (which acts as follow_ups where the room's workspace has no
+    # decision service).
+    defaultRouting: ""
+    # Deprecated, replaced by defaultRouting: false, with defaultRouting
+    # empty, sets it to follow_ups.
+    autoRouteDefaultOn: null
   # The agent controller release switch-core tells every controller to run
   # (CONTROLLER_RELEASE_VERSION / _URL / _SHA256), except Switch Console's own,
   # which updates with Console. A controller that runs

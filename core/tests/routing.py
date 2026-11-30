@@ -58,6 +58,7 @@ from switch_core.db.stores.room_store import RoomStore
 from switch_core.db.stores.usage_store import UsageStore
 from switch_core.decision.client import DynamicDecisionClient
 from switch_core.decision.gate import DecisionGate
+from switch_core.decision.routing import RoutingMode
 from switch_core.delivery.conversation import ConversationRules, ConversationSettings
 from switch_core.delivery.recipient import RecipientServices
 from switch_core.delivery.router import MessageRouter
@@ -212,7 +213,8 @@ def router_on(
     """A router on the test database with real stores. A test that has no
     agent in its rooms can write through it with nothing else set up.
     Following the conversation is off unless `conversation` turns it on, and
-    routing by decision unless `decisions` is the decision service.
+    routing by decision unless `decisions` is the decision service, whose
+    gate always allows decisions unless `decision_gate` is another.
     With `announcer`, it announces its rows after their commits, as the
     server's does; without, the triggers announce them."""
     return MessageRouter(
@@ -244,7 +246,11 @@ def router_on(
         conversation=ConversationRules(
             settings=conversation
             if conversation is not None
-            else ConversationSettings(enabled=False, window_seconds=300),
+            else ConversationSettings(
+                enabled=False,
+                window_seconds=300,
+                default_routing=RoutingMode.FOLLOW_UPS,
+            ),
             message_store=MessageStore(),
             room_store=RoomStore(),
             agent_store=AgentStore(),

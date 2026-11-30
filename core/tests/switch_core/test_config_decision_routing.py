@@ -1,7 +1,8 @@
 """Decision routing's settings: the `decision_routing` flag, the server
 default decision service's endpoint, key and timeout, whether workspaces may
 use their own endpoint (not on Switch Cloud), how long a decision may wait,
-and the breaker in front of the decision service."""
+the breaker in front of the decision service, and the server's default
+routing mode."""
 
 from __future__ import annotations
 
@@ -10,8 +11,9 @@ from typing import Any
 import pytest
 from pydantic import ValidationError
 
-from switch_core.config import SwitchConfig
+from switch_core.config import SwitchConfig, deprecated_env_names
 from switch_core.decision.gate import DecisionGate
+from switch_core.decision.routing import RoutingMode
 from switch_core.decision.setup import build_decision_client
 from switch_core.feature_flags import (
     DECISION_ROUTING,
@@ -49,6 +51,7 @@ def _no_ambient_settings(monkeypatch: pytest.MonkeyPatch) -> None:
         "DECISION_AUTO_ROUTE_DEFAULT_ON",
         "DECISION_BREAKER_FAILURES",
         "DECISION_BREAKER_COOLOFF_S",
+        "DECISION_DEFAULT_ROUTING",
     ):
         monkeypatch.delenv(name, raising=False)
 
@@ -70,21 +73,87 @@ def test_off_by_default_with_nothing_configured() -> None:
     assert config.decision_breaker_cooloff_s == 300.0
     assert config.decision_pending_max_age_seconds == 120
     assert config.decision_sweep_concurrency == 4
-    assert config.decision_auto_route_default_on is True
+    assert config.decision_default_routing is None
+    assert config.decision_auto_route_default_on is None
+    # Auto-route could not act on a server without decision routing.
+    assert config.default_routing is RoutingMode.FOLLOW_UPS
     client = build_decision_client(config, _NO_DB, None)
     assert client.availability.enabled is False
-    assert client.availability.rooms_on_by_default is True
+    assert client.availability.default_routing is RoutingMode.FOLLOW_UPS
     assert client.server.configured is False
     assert client.server.endpoint_allowed is True
 
 
-def test_rooms_can_start_with_auto_route_off(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("DECISION_AUTO_ROUTE_DEFAULT_ON", "false")
-    config = _config(feature_flags_enabled=_BOTH)
+class TestTheDefaultRouting:
+    def test_auto_route_by_default_with_decision_routing(self) -> None:
+        config = _config(feature_flags_enabled=_BOTH)
 
-    assert config.decision_auto_route_default_on is False
-    client = build_decision_client(config, _NO_DB, None)
-    assert client.availability.rooms_on_by_default is False
+        assert config.default_routing is RoutingMode.AUTO_ROUTE
+        client = build_decision_client(config, _NO_DB, None)
+        assert client.availability.default_routing is RoutingMode.AUTO_ROUTE
+        assert deprecated_env_names() == []
+
+    @pytest.mark.parametrize("mode", ["auto_route", "follow_ups", "mentions_only"])
+    def test_each_default_mode(
+        self, monkeypatch: pytest.MonkeyPatch, mode: str
+    ) -> None:
+        monkeypatch.setenv("DECISION_DEFAULT_ROUTING", mode)
+        config = _config(feature_flags_enabled=_BOTH)
+
+        assert config.default_routing is RoutingMode(mode)
+
+    def test_one_agent_is_not_a_default(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv("DECISION_DEFAULT_ROUTING", "one_agent")
+
+        with pytest.raises(ValidationError, match="decision_default_routing"):
+            _config(feature_flags_enabled=_BOTH)
+
+    def test_blank_is_unset(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv("DECISION_DEFAULT_ROUTING", " ")
+
+        assert _config(feature_flags_enabled=_BOTH).default_routing is (
+            RoutingMode.AUTO_ROUTE
+        )
+
+    def test_without_decision_routing_auto_route_reads_as_follow_ups(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("DECISION_DEFAULT_ROUTING", "auto_route")
+
+        assert _config(
+            feature_flags_enabled=FOLLOW_THE_CONVERSATION
+        ).default_routing is (RoutingMode.FOLLOW_UPS)
+
+    def test_the_deprecated_switch_off_is_follow_ups_with_a_warning(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("DECISION_AUTO_ROUTE_DEFAULT_ON", "false")
+        config = _config(feature_flags_enabled=_BOTH)
+
+        assert config.default_routing is RoutingMode.FOLLOW_UPS
+        [warning] = deprecated_env_names()
+        assert "DECISION_AUTO_ROUTE_DEFAULT_ON is deprecated" in warning
+        assert "DECISION_DEFAULT_ROUTING" in warning
+
+    def test_the_deprecated_switch_on_is_auto_route(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("DECISION_AUTO_ROUTE_DEFAULT_ON", "true")
+
+        assert _config(feature_flags_enabled=_BOTH).default_routing is (
+            RoutingMode.AUTO_ROUTE
+        )
+
+    def test_the_new_setting_wins_and_the_old_is_called_ignored(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("DECISION_AUTO_ROUTE_DEFAULT_ON", "false")
+        monkeypatch.setenv("DECISION_DEFAULT_ROUTING", "mentions_only")
+        config = _config(feature_flags_enabled=_BOTH)
+
+        assert config.default_routing is RoutingMode.MENTIONS_ONLY
+        [warning] = deprecated_env_names()
+        assert "ignored while DECISION_DEFAULT_ROUTING is set" in warning
 
 
 def test_the_flag_needs_follow_the_conversation() -> None:

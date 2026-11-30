@@ -81,22 +81,32 @@ version of their own to them without also giving them a release of their own.
   breaker staying open and auto-route left turned off.
 
 #### Changed
-- **The web dashboard's room page and Settings → Message routing match
-  Switch Console's.** A room's page shows its routing (the workspace default
-  or one of Auto-route, Follow-ups, Mentions only and One agent) with the
-  same control as Console's room panel, through `PUT /gateway/rooms/{id}/routing`.
-  Message routing sets the workspace's default routing and shows the model the
-  server uses, with no model list; a self-hosted server still offers the
-  workspace's own endpoint.
-- **switch-core waits 7 s for a decision, not 5.** `DECISION_TIMEOUT_SECONDS`
-  defaults to 7: the decision service's own 6-second deadline plus about a
-  second for the queue and the network, so an answer the service gives at 5 to
-  6 s, or its fallback's, is no longer lost to an "Auto-route is unavailable"
-  notice. A deployment that sets it explicitly keeps its value; keep it above
-  the decision service's deadline.
-- **The "decisions are slow" monitor can go critical.** Its critical threshold
-  was 120 s, past any timeout, so it never could; it is now 3 s (p95 for 30
-  minutes), with the 1.5 s warning kept.
+- **Each room has one routing mode: Auto-route, Follow-ups, Mentions only or
+  One agent.** It replaces the separate auto-route, follow-ups and
+  assigned-agent switches, and decides what a person's message that tags
+  nobody does. Follow-ups now includes the one-to-one rule (a room with one
+  agent and one person); Mentions only delivers nothing untagged; One agent
+  sends every such message to the named agent and nothing else; Auto-route
+  works as before, and as Follow-ups wherever auto-route can't act (no
+  decision service, or the operator's kill switch or the breaker holding it
+  back). Set it
+  with `!routing auto|follow-ups|mentions|one-agent @agent|default`, or
+  `GET/PUT /gateway/rooms/{id}/routing`; a room's detail carries `routing`
+  (mode, agent, where it comes from, the default it would follow, whether
+  Auto-route can act). `!auto-route on|off`, `!follow-ups on|off`,
+  `!assign-agent` and `!unassign-agent` keep working as aliases and reply
+  with the new mode; Slack, Discord and Telegram menus list `!routing`.
+- **A workspace default routing mode**, which every room that has not chosen
+  its own follows, including when it changes: `GET/PUT
+  /gateway/decision-settings/default-routing` (workspace admins). Without
+  one, rooms follow the server's `DECISION_DEFAULT_ROUTING` (`auto_route` by
+  default; Helm `switchCore.decision.defaultRouting`).
+- **Upgrading maps every room's settings to the mode that behaves the same**
+  (migration `3f7ef60b3c12`): an assigned agent becomes One agent, auto-route
+  on Auto-route, off Follow-ups (Mentions only where follow-ups were off), and
+  a room that never chose follows the defaults. The older keys stay readable
+  for this release. `python -m switch_core.routing_migration_dryrun` prints
+  each room's before and after without changing anything.
 - **The model behind auto-route is chosen by whoever runs Switch, not by a
   workspace.** Settings → Message routing and `GET/PUT
   /gateway/decision-settings` no longer offer a list of models (the decision
@@ -116,7 +126,15 @@ version of their own to them without also giving them a release of their own.
   to the server default, keeping its threshold and dropping a stored Anthropic
   key, turns a saved "None" into the server default with the workspace's
   default routing set to Follow-ups, and narrows the check on
-  `decision_settings.backend` to `server_default` and `endpoint`.
+  `decision_settings.backend` to `endpoint`: the server default is stored as
+  no backend.
+- **The web dashboard's room page and Settings → Message routing match
+  Switch Console's.** A room's page shows its routing (the workspace default
+  or one of Auto-route, Follow-ups, Mentions only and One agent) with the
+  same control as Console's room panel, through `PUT /gateway/rooms/{id}/routing`.
+  Message routing sets the workspace's default routing and shows the model the
+  server uses, with no model list; a self-hosted server still offers the
+  workspace's own endpoint.
 - **A post with files and a caption is decided like a text message in an
   auto-route room.** The agent the decision service picks gets the whole post,
   its caption and every file, as one message, and a post of several files is
@@ -128,6 +146,15 @@ version of their own to them without also giving them a release of their own.
   decision service, and is logged as `skipped_file_without_text`. Migration
   `7b4d2e9c1a30` (expand only) adds `group_id` and `from_seq` to
   `pending_decisions`.
+- **switch-core waits 7 s for a decision, not 5.** `DECISION_TIMEOUT_SECONDS`
+  defaults to 7: the decision service's own 6-second deadline plus about a
+  second for the queue and the network, so an answer the service gives at 5 to
+  6 s, or its fallback's, is no longer lost to an "Auto-route is unavailable"
+  notice. A deployment that sets it explicitly keeps its value; keep it above
+  the decision service's deadline.
+- **The "decisions are slow" monitor can go critical.** Its critical threshold
+  was 120 s, past any timeout, so it never could; it is now 3 s (p95 for 30
+  minutes), with the 1.5 s warning kept.
 - **The decision service has a deadline over each whole decision.**
   `DECISION_DEADLINE_S` (default 6 s) bounds the call, or the race with its
   fallback; when it passes, the service answers 502 with `error_kind:
@@ -165,8 +192,6 @@ version of their own to them without also giving them a release of their own.
   `decision.tokens`, `decision.keepwarm`), every 15 s; `OTLP_METRICS_ENABLED=false`
   turns them off. `DEPLOYMENT_ID` is now required whenever `OTLP_ENDPOINT` is
   set and metrics or logs are on.
-
-#### Changed
 - **The decision service keeps more Bedrock calls in flight.** Each Bedrock
   client's connection pool and a thread pool of its own for Bedrock calls are
   sized by `DECISION_AWS_MAX_POOL` (default 50, up from botocore's 10
@@ -193,6 +218,15 @@ version of their own to them without also giving them a release of their own.
   is told to remove it from one of them to add it here.** This applies to v1
   machines and boxes alike, and no longer tells them to contact their server
   administrator.
+
+#### Deprecated
+- **`DECISION_AUTO_ROUTE_DEFAULT_ON`**, replaced by `DECISION_DEFAULT_ROUTING`.
+  `false` still reads as `follow_ups`, with a warning at startup; Helm's
+  `switchCore.decision.autoRouteDefaultOn` likewise sets `defaultRouting`.
+- **`PUT /gateway/rooms/{id}/auto-route` and the room detail's `auto_route`**
+  are kept for one release, mapped onto routing modes: turning auto-route on
+  sets Auto-route (replacing One agent rather than being refused), off sets
+  Follow-ups.
 
 #### Fixed
 - **Resetting a test account that waits on a cloud machine's teardown says it's
@@ -5460,6 +5494,10 @@ version of their own to them without also giving them a release of their own.
 
 #### Changed
 
+- **The Switch skill and room prompt describe rooms' routing modes.**
+  Agents are told a room has one mode (Auto-route, Follow-ups, Mentions only or
+  One agent), set with `!routing` or a default, with the older commands as
+  aliases; a message delivered because the room is set to One agent says so.
 - **The usage-data identifier changes every 30 days and is deleted when you
   stop sharing.** Usage data is tagged with a random identifier that is now
   replaced every 30 days; turning sharing off stops sending at once, including
@@ -8646,6 +8684,11 @@ The Switch protocol client and MCP runtime
 (`console/packages/switch-agent-runtime/`). Version lives in its `package.json`.
 
 ### [Unreleased]
+
+#### Changed
+- **Hosted sessions are told about rooms' routing modes**: a room set to One
+  agent sends every untagged message to that agent, and Auto-route is named as
+  a mode (`!routing auto`) rather than only `!auto-route on`.
 
 #### Added
 - **`send_attachment` tells the agent what Switch Trust did.** When Switch

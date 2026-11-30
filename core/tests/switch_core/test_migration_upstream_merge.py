@@ -85,6 +85,7 @@ _FIFTEENTH_MERGE = "5c50c7ae76dd"
 # Revisions after the fifteenth merge, in order; the last is the head.
 _AFTER_FIFTEENTH = (
     "8e3f1a6c2d94",  # users.organizations_created
+    "3f7ef60b3c12",  # rooms.metadata routing, decision_settings.default_routing
     "b3e7d1a9c4f2",  # server_settings
     "7b4d2e9c1a30",  # pending_decisions: posts of files
     "5f2c8e1a9d47",  # decision_settings: no model choice

@@ -8,7 +8,9 @@ with. A workspace cannot pick among models. What a workspace admin may save in
 Switch Console (`gateway/decision_settings.py`, stored in `decision_settings`):
 
 - `server_default`: the server's decision service (also what a workspace with
-  no row uses), optionally with the confidence threshold it needs.
+  no row uses), optionally with the confidence threshold it needs. Stored as
+  no backend (NULL), so a row that holds only the workspace's default routing
+  mode (`decision/routing.py`) or threshold uses the server's service.
 - `endpoint`: the workspace's own decision service, with an optional bearer
   key. Only on a self-hosted server: on Switch Cloud (the `switch_cloud`
   feature flag) it is neither offered nor accepted, and a row saved before
@@ -35,7 +37,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal, get_args
 
 from switch_core.db.stores.decision_settings_store import DecisionSettingsStore
-from switch_core.db.stores.room_store import auto_route_on_in
+from switch_core.decision.routing import RoutingMode
 from switch_core.feature_flags import SWITCH_CLOUD
 
 if TYPE_CHECKING:
@@ -46,7 +48,8 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-# What a workspace may save (`decision_settings.backend`).
+# What a workspace may save; `server_default` is stored as a NULL
+# `decision_settings.backend`.
 Choice = Literal["server_default", "endpoint"]
 CHOICES: frozenset[str] = frozenset(get_args(Choice))
 # What a workspace's decisions resolve to: a decision service (the server's
@@ -175,7 +178,7 @@ def resolve(row: DecisionSettings | None, server: ServerDefault) -> ResolvedSett
     if row is None:
         return _server_default(server, None)
     backend = row.backend
-    if backend == "server_default":
+    if backend is None:
         return _server_default(server, row.threshold)
     if backend in LEGACY_MODEL_CHOICES:
         logger.warning(
@@ -236,13 +239,13 @@ def availability(enabled: bool, settings: ResolvedSettings) -> Availability:
 class DecisionAvailability:
     """The one availability check, for the room detail, the room toggle and
     `!auto-route`: the server's flag and default, and the workspace's row.
-    `rooms_on_by_default` is whether auto-route is on in a room that has not
-    chosen (`DECISION_AUTO_ROUTE_DEFAULT_ON`)."""
+    `default_routing` is the server's default routing mode, for rooms whose
+    workspace has none (`SwitchConfig.default_routing`)."""
 
     enabled: bool
     server: ServerDefault
     store: DecisionSettingsStore
-    rooms_on_by_default: bool
+    default_routing: RoutingMode
 
     @classmethod
     def from_config(cls, config: SwitchConfig) -> DecisionAvailability:
@@ -250,13 +253,8 @@ class DecisionAvailability:
             enabled=config.decision_routing_enabled,
             server=ServerDefault.from_config(config),
             store=DecisionSettingsStore(),
-            rooms_on_by_default=config.decision_auto_route_default_on,
+            default_routing=config.default_routing,
         )
-
-    def room_on(self, metadata: dict | None) -> bool:
-        """Whether a room with this metadata has auto-route on: its own
-        choice, or the server's default while it has none."""
-        return auto_route_on_in(metadata, self.rooms_on_by_default)
 
     async def settings(self, session: AsyncSession, tenant_id: str) -> ResolvedSettings:
         return resolve(await self.store.get(session, tenant_id), self.server)
