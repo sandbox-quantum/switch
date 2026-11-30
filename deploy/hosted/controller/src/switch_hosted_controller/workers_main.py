@@ -7,7 +7,10 @@ turned on by its own switch (`1` or `0`, off when unset):
   box to what Core wants and reports what it sees. With it, the registration
   codes (`registration_codes.py`): a box made empty gets its one-time
   code from Core's `prepare` just before it first starts, and the code is
-  cleared once the box has registered.
+  cleared once the box has registered. With it, `SWITCH_SCALER_NUDGE=1` sets
+  a running box's nudge annotation while its starter waits, so its code and
+  proxy login show at once (`starter_nudge.py`): only once the cluster grants
+  the patch and admission fences it to that one annotation.
 - `SWITCH_HOSTED_WORKERS_EVICTIONS`: the eviction watch (`evictions.py`) alerts
   each box pushed off its machine. With it, `SWITCH_SCALER_REPORT_EVICTIONS=1`
   sends the count to Core, and `SWITCH_SCALER_REPORT_BOX_FACTS=1` sends each
@@ -100,6 +103,7 @@ from .evictions import Eviction, EvictionWatch
 from .registration_codes import RegistrationCodes
 from .restart_actions import RestartCoreApi, RestartKubeApi, RestartWorker
 from .start_steps import StartStepWatch
+from .starter_nudge import StarterNudge
 
 logger = logging.getLogger(__name__)
 
@@ -350,6 +354,9 @@ class Workers:
         # The boxes seen starting, for their cluster steps (`start_steps.py`), and whether Core takes the field.
         self._start_steps = StartStepWatch()
         self._steps_signal = RoomSignal()
+        # Sets a waiting box's nudge annotation, so its Secrets show at once (`starter_nudge.py`). Off unless
+        # SWITCH_SCALER_NUDGE=1, since it needs the patch grant and napoleon's fence on the cluster first.
+        self._nudge = StarterNudge(kube) if env.get("SWITCH_SCALER_NUDGE") == "1" else None
         self._check_wait = CHECK_S
         self._next_check = 0.0
         self._interval = MAX_INTERVAL_S
@@ -433,6 +440,7 @@ class Workers:
             no_room=self._no_room,
             start_steps=self._start_steps,
             steps_signal=self._steps_signal,
+            nudge=self._nudge,
             held=held,
         )
         if self._map_read and hasattr(self.kube, "write_egress_held"):
@@ -583,6 +591,7 @@ class Workers:
             no_room=self._no_room,
             start_steps=self._start_steps,
             steps_signal=self._steps_signal,
+            nudge=self._nudge,
         )
         acted = sum(1 for step in steps if step.action)
         if acted:

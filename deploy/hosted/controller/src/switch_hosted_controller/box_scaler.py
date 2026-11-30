@@ -34,6 +34,7 @@ from .cluster_watch import ClusterWatch, RestartCounter, box_node
 from .evictions import EvictionWatch, status_document
 from .registration_codes import REGISTERED_KEY, REGISTERED_VALUE, RegistrationCodes
 from .start_steps import StartStepWatch
+from .starter_nudge import StarterNudge
 
 logger = logging.getLogger(__name__)
 
@@ -43,6 +44,9 @@ BOX_POD = "box-0"
 ENROL_SECRET = "switch-enrol"  # the box reads its one-time registration code from here at boot
 ENROL_KEY = "code"
 STARTER = "starter"  # template t2's init container (`box_operator._starter`)
+# The one annotation the scaler may set on a box pod (`starter_nudge.py`): a time in whole seconds, never a value
+# from the Secrets it nudges for. Napoleon's admission fence lets this identity change it and nothing else.
+NUDGE_ANNOTATION = "switch.dev/nudge"
 ENROL_TIMEOUT_S = 10.0
 RUNNING, STOPPED = "running", "stopped"
 # What the readers accept from the box map: exact box-keyed names, and person-keyed ones as before (`box_names`).
@@ -406,6 +410,7 @@ def reconcile_once(
     held: set[str] | None = None,
     start_steps: StartStepWatch | None = None,
     steps_signal: RoomSignal | None = None,
+    nudge: StarterNudge | None = None,
 ) -> list[Step]:
     """One pass over the machines Core lists that map to a box namespace.
 
@@ -452,6 +457,9 @@ def reconcile_once(
     scaled each up), and sends Core each one's cluster steps once, with the
     observation that first reports it running (`start_steps.py`). An older
     Core refuses the field (422): `steps_signal` then holds it back for an hour.
+
+    `nudge`, when given with `codes`, sets a running box's nudge annotation while its starter waits, so the kubelet
+    shows it a code or login just written now rather than at its next sync (`starter_nudge.py`). It never raises.
     """
     waiting = {} if waiting is None else waiting
     steps: list[Step] = []
@@ -588,6 +596,10 @@ def reconcile_once(
                             pods = kube.box_pods(namespace)
                     if pods and starter_waiting(pods):
                         codes.starter_waiting(machine_id, namespace)
+                        if nudge is not None:
+                            nudge.waiting(machine_id, namespace)
+                    elif nudge is not None:
+                        nudge.done(machine_id)
                 if error is not None or waiting_for_room:
                     pass
                 elif (
@@ -616,6 +628,8 @@ def reconcile_once(
                     room_since.pop(machine_id, None)
                 if codes is not None and desired == RUNNING and observed == RUNNING:
                     codes.ready(machine_id, namespace)
+                if nudge is not None:
+                    nudge.done(machine_id)
                 if start_steps is not None and desired != RUNNING:
                     start_steps.forget(machine_id)
                 elif start_steps is not None:
@@ -792,6 +806,20 @@ class KubeApi:
         else:
             data = {ENROL_KEY: base64.b64encode(code.encode()).decode(), REGISTERED_KEY: None}
         self._call("PATCH", self._enrol_path(namespace), {"data": data}, timeout=ENROL_TIMEOUT_S)
+
+    def nudge_box(self, namespace: str, stamp: int) -> None:
+        """Sets the box pod's one nudge annotation to `stamp` (whole seconds), so the kubelet syncs the pod at once
+        and its Secret volumes show a code or proxy login just written, instead of at its next sync a minute or
+        more later. Nothing else on the pod is touched, and admission refuses this identity any other change."""
+        if not NAMESPACE_RE.fullmatch(namespace):
+            raise ValueError("not a user box namespace")
+        if isinstance(stamp, bool) or not isinstance(stamp, int) or stamp <= 0:
+            raise ValueError("the nudge is a positive whole number")
+        self._call(
+            "PATCH",
+            f"/api/v1/namespaces/{namespace}/pods/{BOX_POD}",
+            {"metadata": {"annotations": {NUDGE_ANNOTATION: str(stamp)}}},
+        )
 
     def box_pods(self, namespace: str) -> list[dict[str, Any]]:
         """The box's one pod, read by its fixed name (`box-0`), so the

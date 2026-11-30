@@ -760,6 +760,10 @@ def run_services() -> Cluster:
         report.deployment(HOME, "switch-hosted-controller")
         report.deployment("egress-proxy", "squid")
 
+    # The scaler: a running box's starter waiting, its pod nudged so the kubelet shows it the code at once.
+    with cluster.acting(ACCOUNT["controller"], "scaler: a waiting box nudged"):
+        scaler.nudge_box(base, 1_800_000_000)
+
     # The restart worker: a box's pod deleted, so its StatefulSet makes it again.
     restart = _client(restart_actions.RestartKubeApi, cluster, ("_token", ""))
     with cluster.acting(ACCOUNT["controller"], "restart worker: a box's pod restarted"):
@@ -1268,6 +1272,7 @@ REMOVE = G + "remover-a-listed-box-s-namespace-deleted-delete-namespace-box-name
 ENROL_CODE = G + "scaler-a-box-s-enrolment-code-set-patch-secret-switch-enrol.json"
 SCALE = G + "scaler-a-box-started-patch-statefulset-scale-box.json"
 RESTART = G + "restart-worker-a-box-s-pod-restarted-delete-pod-box-0.json"
+NUDGE = G + "scaler-a-waiting-box-nudged-patch-pod-box-0.json"
 LOGIN = G + "egress-lists-a-box-s-proxy-login-written-patch-secret-switch-proxy-login.json"
 CORDON = G + "drain-worker-an-agents-node-cordoned-patch-node-contract-agents-node-1.json"
 EVICT = G + "drain-worker-a-box-evicted-post-pod-eviction-box-0.json"
@@ -1319,6 +1324,8 @@ M7 = "switch-migration-m7-no-scale-in-window"
 M8 = "switch-migration-m8-runner-stays-in-box-namespaces"
 GVISOR, CORDON_ONLY = "switch-gvisor-class-scope", "switch-operator-cordon-only"
 EVICT_ONLY, PLACEHOLDER = "switch-operator-evict-boxes-only", "switch-operator-placeholder-shape"
+# The scaler's nudge (`starter_nudge.py`): on box-0, in a box namespace, one annotation set to a time, nothing else.
+NUDGE_ONLY = "switch-scaler-nudge-only"
 
 
 def _window(value: str) -> Callable[[dict], None]:
@@ -1543,6 +1550,34 @@ def _evict_outside_a_box_namespace(s: dict) -> None:
     _to(s, "POST", "/api/v1/namespaces/contract-plain/pods/box-0/eviction", body)
 
 
+def _nudge_annotation(key: str, value: str) -> Callable[[dict], None]:
+    return lambda s: _body(s)["metadata"]["annotations"].__setitem__(key, value)
+
+
+def _nudge_other_pod(s: dict) -> None:
+    ns = parse_path(s["request"]["path"]).namespace
+    pod = copy.deepcopy(_setup(s, f"/namespaces/{ns}/pods/box-0"))
+    pod["metadata"]["name"] = "box-1"
+    s["setup"].append({"path": f"/api/v1/namespaces/{ns}/pods/box-1", "object": pod})
+    s["request"]["path"] = s["request"]["path"].replace("/pods/box-0", "/pods/box-1")
+
+
+def _nudge_outside_a_box_namespace(s: dict) -> None:
+    """The scaler's nudge, aimed at a pod named box-0 in a namespace that isn't a box's: only the fence refuses it,
+    if the grant reaches past the box namespaces."""
+    pod = {
+        "apiVersion": "v1",
+        "kind": "Pod",
+        "metadata": {"name": "box-0", "namespace": "contract-plain"},
+        "spec": {"containers": [{"name": "c", "image": IMAGE["pause"]}]},
+    }
+    s["setup"] = [
+        {"path": "/api/v1/namespaces/contract-plain", "object": _ns_obj("contract-plain")},
+        {"path": "/api/v1/namespaces/contract-plain/pods/box-0", "object": pod},
+    ]
+    s["request"]["path"] = "/api/v1/namespaces/contract-plain/pods/box-0"
+
+
 def _scale_elsewhere(s: dict) -> None:
     """The scaler's start, aimed at a StatefulSet named box in a namespace that isn't a box's."""
     ns = parse_path(s["request"]["path"]).namespace
@@ -1675,6 +1710,13 @@ BAD: list[Bad] = [
     Bad("cordon-and-label", CORDON, _set(("metadata", "labels"), {"example.com/x": "y"}), (CORDON_ONLY,), "the operator may not change a node's labels"),
     Bad("evict-another-pod", EVICT, _evict_other_pod, rbac=True),  # the eviction grant names box-0 only
     Bad("evict-outside-a-box-namespace", EVICT, _evict_outside_a_box_namespace, (EVICT_ONLY,), "the operator may only evict box-0 in a box namespace"),
+    # The scaler's nudge: one annotation on box-0, set to a time, and nothing else.
+    Bad("nudge-another-annotation", NUDGE, _nudge_annotation("example.com/extra", "x"), (NUDGE_ONLY,), "the scaler may change only the switch.dev/nudge annotation on box-0"),
+    Bad("nudge-a-label", NUDGE, lambda s: _body(s)["metadata"].__setitem__("labels", {"app": "other"}), (NUDGE_ONLY,), "the scaler may change only the switch.dev/nudge annotation on box-0"),
+    Bad("nudge-the-spec", NUDGE, lambda s: _body(s).__setitem__("spec", {"activeDeadlineSeconds": 1}), (NUDGE_ONLY,), "the scaler may change only the switch.dev/nudge annotation on box-0"),
+    Bad("nudge-a-value-not-a-time", NUDGE, _nudge_annotation("switch.dev/nudge", "contract-enrolment-code"), (NUDGE_ONLY,), "the nudge is a time in whole seconds"),
+    Bad("nudge-another-pod", NUDGE, _nudge_other_pod, rbac=True),  # the grant names box-0 only
+    Bad("nudge-outside-a-box-namespace", NUDGE, _nudge_outside_a_box_namespace, (NUDGE_ONLY,), "the scaler may nudge only box-0 in a box namespace"),
     Bad("placeholder-elsewhere", ROOM, lambda s: _to(s, "POST", f"/api/v1/namespaces/{HOME}/pods", _body(s)), rbac=True),
     Bad("placeholder-a-long-name", ROOM, _set(("metadata", "name"), "drain-room-" + "a" * 21), (PLACEHOLDER,), "a placeholder is named drain-room-<id>"),
     Bad("placeholder-with-env", ROOM, _room_container("env", [{"name": "X", "value": "y"}]), (PLACEHOLDER,), "a placeholder is one pause container"),

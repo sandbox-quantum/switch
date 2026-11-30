@@ -503,6 +503,14 @@
       },
       {
         "group": "",
+        "name": "box-0",
+        "namespace": "(box)",
+        "resource": "pods",
+        "subresource": "",
+        "verb": "patch"
+      },
+      {
+        "group": "",
         "name": "switch-enrol",
         "namespace": "(box)",
         "resource": "secrets",
