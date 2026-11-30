@@ -1,3 +1,4 @@
+import { AbsoluteTime } from '@switch-console/chat-ui/primitives/absolute-time';
 import { Alert, AlertDescription } from '@switch-console/chat-ui/primitives/alert';
 import { Badge } from '@switch-console/chat-ui/primitives/badge';
 import { Button } from '@switch-console/chat-ui/primitives/button';
@@ -32,7 +33,6 @@ import { workspacesStore } from '@renderer/features/workspaces/workspaces-store'
 import { failureText } from '@renderer/lib/errors/describe-failure';
 import { rpc } from '@renderer/lib/ipc';
 import { useModalContext, type BaseModalProps } from '@renderer/lib/modal/modal-provider';
-import { AbsoluteTime } from '@renderer/lib/ui/absolute-time';
 import { ConfirmButton } from '@renderer/lib/ui/confirm-button';
 import { runsOnThisComputer } from '@shared/core/switch-servers/switch-servers';
 import {

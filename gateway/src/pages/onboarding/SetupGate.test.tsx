@@ -26,13 +26,11 @@ vi.mock("../../data/AuthContext", () => ({ useAuth: () => auth }));
 const choices = {
   company_size: ["1-10", "11-50", "51-200", "201-1,000", "1,000+"],
   role: ["AI / ML Engineer", "Platform / DevOps", "Other"],
-  agent_count: ["1-5", "6-20", "100+"],
   use_cases: ["Coding agents for my team", "Agents in Slack or Teams", "Internal tools"],
 };
 const answers = {
   company_size: "51-200",
   role: "AI / ML Engineer",
-  agent_count: "6-20",
   use_cases: ["Agents in Slack or Teams", "Internal tools"],
 };
 
@@ -89,7 +87,7 @@ describe("SetupGate", () => {
     pick("Company size", "1-10");
     pick("Company size", "51-200");
     pick("Your role", "AI / ML Engineer");
-    pick("Number of AI agents", "6-20");
+    expect(screen.queryByText("Number of AI agents")).toBeNull();
     expect(submit.disabled).toBe(true);
     fireEvent.click(screen.getByRole("checkbox", { name: "Coding agents for my team" }));
     fireEvent.click(screen.getByRole("checkbox", { name: "Agents in Slack or Teams" }));
@@ -137,7 +135,6 @@ describe("SetupGate", () => {
     for (const [group, choice] of [
       ["Company size", "1-10"],
       ["Your role", "Other"],
-      ["Number of AI agents", "1-5"],
     ])
       fireEvent.click(within(screen.getByRole("radiogroup", { name: group })).getByRole("radio", { name: choice }));
     fireEvent.click(screen.getByRole("checkbox", { name: "Internal tools" }));

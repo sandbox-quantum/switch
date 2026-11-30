@@ -2,6 +2,7 @@ import {
   NO_PROVIDER_PERMISSIONS,
   useNewAgentForm,
 } from '@switch-console/chat-ui/model/new-agent-form';
+import { defaultAgentPolicy } from '@switch-console/chat-ui/model/owner-policy';
 import { useState } from 'react';
 import { useThirdPartyAvatarsEnabled } from '@renderer/lib/stores/use-avatar-settings';
 import { AGENT_NAME_PATTERN, slugifyAgentNamePart } from '@shared/core/agents/agent-slug';
@@ -12,7 +13,6 @@ import {
   providerDisplayName,
   providerSupportsAutoMode,
 } from '@shared/core/providers/agent-provider-registry';
-import { defaultAgentPolicy } from '@shared/core/switch-servers/owner-policy';
 
 export function usePickMode() {
   const [path, setPath] = useState('');
