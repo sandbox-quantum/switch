@@ -789,7 +789,8 @@ DECISION_BACKEND_ERRORS = _spec(
     "{error}",
     "Failed answers by what the backend said went wrong behind it: the model "
     "server unreachable, timing out or erroring, the model not loaded, "
-    "credentials missing, the upstream refusing, or `unknown`. No answer came "
+    "credentials missing, the upstream refusing, the model provider throttling "
+    "the service (`throttled`), or `unknown`. No answer came "
     "back, so `model` is `unknown` (or `workspace_endpoint`).",
     "backend",
     "model",

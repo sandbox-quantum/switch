@@ -200,7 +200,8 @@ version of their own to them without also giving them a release of their own.
 - **Throttling is its own decision error kind.** Bedrock's
   `ThrottlingException` and `ServiceQuotaExceededException`, and any `429`,
   are `error_kind: "throttled"` instead of `backend_refused`, which now means
-  refused credentials, access or content only.
+  refused credentials, access or content only. switch-core counts it as
+  `switch.decision.backend_errors{kind:throttled}` rather than `unknown`.
 - **Hosted agents v1 is frozen: every new cloud machine is a box.** There's no
   longer a setting to choose between v1 and boxes. A person who already has a
   v1 cloud machine (an EC2 VM the hosted controller runs) keeps it: it is

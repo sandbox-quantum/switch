@@ -271,6 +271,7 @@ BackendErrorKind = Literal[
     "model_unavailable",
     "credentials_missing",
     "backend_refused",
+    "throttled",
     "unknown",
 ]
 _BACKEND_ERROR_KINDS: frozenset[str] = frozenset(
@@ -281,6 +282,7 @@ _BACKEND_ERROR_KINDS: frozenset[str] = frozenset(
         "model_unavailable",
         "credentials_missing",
         "backend_refused",
+        "throttled",
     }
 )
 

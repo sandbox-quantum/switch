@@ -1316,6 +1316,10 @@ class TestBackendErrorKind:
                 "credentials_missing",
             ),
             (
+                b'{"detail": "the words of the endpoint", "error_kind": "throttled"}',
+                "throttled",
+            ),
+            (
                 b'{"detail": "the words of the endpoint", "error_kind": "the words of the endpoint"}',
                 "unknown",
             ),
