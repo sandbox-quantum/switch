@@ -726,8 +726,8 @@ class OperatorActions:
                     raise ActionRefused(409, "This action has ended.")
                 expires = datetime.fromisoformat((event.details or {})["expires_at"])
                 if expires <= self.now():
-                    await session.commit()
                     await self._expire(action_id, done_steps.get("last"))
+                    await session.commit()
                     raise ActionRefused(409, "This action has expired.")
                 reached = done_steps["seen"]
                 if step == "claimed" and "claimed" in reached and state != "failed":
@@ -745,35 +745,39 @@ class OperatorActions:
                         409, f"Only {steps[-1]} can finish this action."
                     )
                 await self._check_counts(session, kind, action_id, step, state, counts)
+                request = await load_operator_request(
+                    self.session_factory, action_id, self.key
+                )
+                if request is None:
+                    raise ActionRefused(404, "Not found")
+                numbers = {"moved": counts[0], "total": counts[1]} if counts else {}
+                if state == "running":
+                    await record_operator_progress(
+                        self.session_factory, request, step=step, extra=numbers or None
+                    )
+                elif state == "done":
+                    await record_operator_progress(
+                        self.session_factory, request, step=step, extra=numbers or None
+                    )
+                    await record_operator_result(
+                        self.session_factory, request, result="done"
+                    )
+                else:
+                    # A drain's failure names the step it reached, and its counts
+                    # where it has them.
+                    reached_extra: dict[str, str | int] = {}
+                    if kind == "drain":
+                        if done_steps.get("last"):
+                            reached_extra["reached"] = done_steps["last"]
+                        reached_extra.update(numbers)
+                    await record_operator_result(
+                        self.session_factory,
+                        request,
+                        result="failed",
+                        step=step,
+                        extra=reached_extra or None,
+                    )
                 await session.commit()
-        request = await load_operator_request(self.session_factory, action_id, self.key)
-        if request is None:
-            raise ActionRefused(404, "Not found")
-        numbers = {"moved": counts[0], "total": counts[1]} if counts else {}
-        if state == "running":
-            await record_operator_progress(
-                self.session_factory, request, step=step, extra=numbers or None
-            )
-        elif state == "done":
-            await record_operator_progress(
-                self.session_factory, request, step=step, extra=numbers or None
-            )
-            await record_operator_result(self.session_factory, request, result="done")
-        else:
-            # A drain's failure names the step it reached, and its counts
-            # where it has them.
-            reached_extra: dict[str, str | int] = {}
-            if kind == "drain":
-                if done_steps.get("last"):
-                    reached_extra["reached"] = done_steps["last"]
-                reached_extra.update(numbers)
-            await record_operator_result(
-                self.session_factory,
-                request,
-                result="failed",
-                step=step,
-                extra=reached_extra or None,
-            )
 
     @staticmethod
     def _check_order(
