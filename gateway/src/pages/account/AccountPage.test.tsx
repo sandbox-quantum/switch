@@ -303,6 +303,34 @@ describe("Deleting your account", () => {
     expect(auth.logout).toHaveBeenCalledTimes(1);
   });
 
+  it("says what a test-account reset waits on, keeping the dialog and the session", async () => {
+    signedIn();
+    answer({
+      "GET /auth/config": { password_login_enabled: true, test_account_reset_enabled: true },
+      "GET /auth/me": me(),
+      "GET /auth/me/deletion": { refusal: null },
+      "POST /auth/me/reset-test-account": {
+        finished: false,
+        waiting: "Your cloud machine is being torn down.",
+      },
+    });
+    render(<AccountPage />);
+    fireEvent.click(await screen.findByRole("button", { name: "Reset test account" }));
+    const dialog = within(await screen.findByRole("dialog"));
+    fireEvent.change(await dialog.findByLabelText("Type ada@example.test to confirm"), {
+      target: { value: "ada@example.test" },
+    });
+    fireEvent.click(dialog.getByRole("button", { name: "Reset test account" }));
+    expect(
+      await dialog.findByText(
+        "Your cloud machine is being torn down. Confirm again in a minute to finish it.",
+      ),
+    ).toBeTruthy();
+    expect(dialog.queryByText("Your test account is reset")).toBeNull();
+    expect(dialog.queryByRole("alert")).toBeNull();
+    expect(auth.logout).not.toHaveBeenCalled();
+  });
+
   it("offers no test-account reset outside test servers", async () => {
     signedIn();
     answer({ "GET /auth/me": me() });

@@ -38,7 +38,6 @@ _REPO = Path(__file__).resolve().parents[4]
 _ANSWERS = {
     "company_size": "11-50",
     "role": "Platform / DevOps",
-    "agent_count": "6-20",
     "use_cases": ["Coding agents for my team", "Internal tools"],
 }
 
@@ -116,7 +115,7 @@ class TestTeamSurvey:
             "1,000+",
         ]
         assert "Security / Compliance" in body["choices"]["role"]
-        assert body["choices"]["agent_count"][-1] == "100+"
+        assert set(body["choices"]) == {"company_size", "role", "use_cases"}
         assert "Agents in Slack or Teams" in body["choices"]["use_cases"]
 
     async def test_keeps_the_answers_on_the_person(
@@ -137,6 +136,22 @@ class TestTeamSurvey:
         assert read["answers"] == _ANSWERS
         assert read["answered_at"] is not None
 
+    async def test_reads_back_answers_given_to_a_question_since_retired(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        user_id = await _seed_user(session_factory)
+        async with session_factory() as session:
+            user = await _USER_STORE.get(session, user_id)
+            assert user is not None
+            await _USER_STORE.record_team_survey(
+                session, user, {**_ANSWERS, "agent_count": "6-20"}
+            )
+            await session.commit()
+        async with _client(_app(session_factory), user_id) as client:
+            read = await client.get("/auth/me/team-survey")
+        assert read.status_code == 200, read.text
+        assert read.json()["answers"] == _ANSWERS
+
     async def test_refuses_an_answer_that_is_not_a_choice_and_keeps_nothing(
         self, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:
@@ -144,7 +159,6 @@ class TestTeamSurvey:
         refused = [
             {**_ANSWERS, "company_size": "5000"},
             {**_ANSWERS, "role": "Astronaut"},
-            {**_ANSWERS, "agent_count": "0"},
             {**_ANSWERS, "use_cases": []},
             {**_ANSWERS, "use_cases": ["Mining"]},
             {**_ANSWERS, "use_cases": ["Internal tools", "Internal tools"]},

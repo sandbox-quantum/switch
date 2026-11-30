@@ -1,20 +1,20 @@
+import { AddressingPolicyControl } from '@switch-console/chat-ui/components/addressing-policy-control';
+import type { OptionItem } from '@switch-console/chat-ui/components/addressing-policy-editor';
 import {
   NewAgentIdentityFields,
   NewAgentSettingsSection,
 } from '@switch-console/chat-ui/components/new-agent-form';
+import { policyNamesOwner } from '@switch-console/chat-ui/model/owner-policy';
 import { Button } from '@switch-console/chat-ui/primitives/button';
 import { useQuery } from '@tanstack/react-query';
 import { CircleAlert } from 'lucide-react';
 import { observer } from 'mobx-react-lite';
 import { type ReactNode, useEffect } from 'react';
-import { AddressingPolicyControl } from '@renderer/features/switch-servers/addressing-policy-control';
-import type { OptionItem } from '@renderer/features/switch-servers/addressing-policy-editor';
 import { switchServersStore } from '@renderer/features/switch-servers/switch-servers-store';
 import { useMyIdentities } from '@renderer/features/switch-servers/use-my-identities';
 import { AgentIconPicker } from '@renderer/lib/components/agent-icon-picker';
 import { rpc } from '@renderer/lib/ipc';
 import { useWorkspaceAgents } from '@renderer/lib/stores/use-workspace-agents';
-import { policyNamesOwner } from '@shared/core/switch-servers/owner-policy';
 import type { ConfigureAgentFormState } from './modes';
 
 /**

@@ -244,6 +244,32 @@ describe('NewAgentDialog', () => {
     );
   });
 
+  it('holds Add agent while an addressing rule can never match', async () => {
+    show(
+      hostWith({
+        initialPolicy: () => ({
+          rules: [{ rooms: '*', room_groups: '*', users: [], agents: [] }],
+        }),
+        addressing: (form) => (
+          <button type="button" onClick={() => form.setAddressingPolicy(null)}>
+            Let anyone in
+          </button>
+        ),
+      })
+    );
+    fill('helper', 'Helps');
+    const add = screen.getByRole('button', { name: 'Add agent' }) as HTMLButtonElement;
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: /^Claude/ }).getAttribute('aria-pressed')).toBe(
+        'true'
+      )
+    );
+    expect(add.disabled).toBe(true);
+    fireEvent.click(screen.getByRole('button', { name: /Settings/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'Let anyone in' }));
+    expect(add.disabled).toBe(false);
+  });
+
   it('keeps the dialog open and says what Switch refused, creating nothing', async () => {
     const host = hostWith({
       createAgent: vi.fn(async () => {
