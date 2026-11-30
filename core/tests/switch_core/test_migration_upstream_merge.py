@@ -88,6 +88,7 @@ _AFTER_FIFTEENTH = (
     "6ad4b2e3b0ea",  # lookups for the sweeps with work due
     "fe9cf47d119d",  # the session-activity writer announces
     "a6f3c2d91e07",  # room schedules' skipped runs
+    "5a3eb69967ad",  # the orphaned-file sweep's index
 )
 _HEAD = _AFTER_FIFTEENTH[-1]
 _EIGHTH_MAIN_MERGE = "97c1c62e3ca3"
