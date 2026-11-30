@@ -258,6 +258,32 @@ async def test_set_default_does_not_demote_another_tenants_default(
 
 
 @pytest.mark.asyncio
+async def test_set_default_another_tenants_bridge_raises(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """A tenant cannot nominate another tenant's bridge as default."""
+    store = CollaborationBridgeStore()
+    other_tenant = f"tenant-{uuid.uuid4().hex[:8]}"
+
+    async with session_factory() as session:
+        session.add(Tenant(id=other_tenant, slug=other_tenant, name=other_tenant))
+        await session.commit()
+
+    async with tenant_session(session_factory, other_tenant) as other_session:
+        other_bridge = await _make_bridge(other_session)
+        await other_session.commit()
+
+    async with session_factory() as session:
+        with pytest.raises(ValueError, match="Bridge not found"):
+            await store.set_default(session, other_bridge)
+
+    async with tenant_session(session_factory, other_tenant) as other_session:
+        other_bridge_row = await store.get(other_session, other_bridge)
+        assert other_bridge_row is not None
+        assert other_bridge_row.is_default is False
+
+
+@pytest.mark.asyncio
 async def test_get_all_and_get_active_return_only_the_bound_tenants_bridges(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
@@ -313,6 +339,10 @@ async def test_listing_bridges_with_no_tenant_bound_raises(
                 await store.get_all(session)
             with pytest.raises(TenantNotBoundError):
                 await store.get_active(session)
+            with pytest.raises(TenantNotBoundError):
+                await store.get_default(session)
+            with pytest.raises(TenantNotBoundError):
+                await store.set_default(session, "any-id")
 
 
 @pytest.mark.asyncio

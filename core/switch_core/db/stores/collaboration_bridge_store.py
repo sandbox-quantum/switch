@@ -111,7 +111,13 @@ class CollaborationBridgeStore:
         `get_default` would read *another* tenant's default as "the current
         one" whenever the bound tenant had none of its own yet, and this
         method would then demote a bridge it was never asked about."""
-        bridge = await session.get(CollaborationBridge, bridge_id)
+        result = await session.execute(
+            select(CollaborationBridge).where(
+                CollaborationBridge.id == bridge_id,
+                CollaborationBridge.tenant_id == require_tenant_id(),
+            )
+        )
+        bridge = result.scalars().one_or_none()
         if bridge is None:
             raise ValueError(f"Bridge not found: {bridge_id}")
 
