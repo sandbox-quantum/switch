@@ -474,7 +474,6 @@ rather than as one install, one browser and one server.
   id in the shape the server makes (letters, digits, `-` and `_`, 5 to 64
   characters); anything else a server returned is dropped, not sent.
 
-<!-- CHOO-4627: option B would say: "It is replaced every 30 days. The server derives it from the current 30-day period as well as the account, so the same person has a new, unrelated id each period, and nobody can be followed for longer than the install id allows." — and the "What it is, honestly" paragraph below would keep its 30-day bound. -->
 **What it is, honestly.** It is a stable pseudonym. Amplitude links an
 installation's rotating install ids (§5) to the person whenever an event
 carries both, so a person's Console usage can be followed across install ids

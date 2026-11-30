@@ -451,7 +451,8 @@ pnpm run lint
   a product decision, and so is what identifies an install (today, only a random id that
   is replaced every `TELEMETRY_ID_LIFETIME_DAYS` days and deleted on opt-out —
   `src/main/core/telemetry/install-id.ts` — and, on events about one server, that
-  server's pseudonym for the person, decided in CHOO-4627). Changing either is a
+  server's pseudonym for the person, a stable keyed hash the server makes —
+  `docs/TELEMETRY.md` §5.1). Changing either is a
   product and privacy call, not a code change. Because that id makes the data pseudonymous, the copy never
   calls it anonymous.
 - **What a telemetry payload may contain.** Add an event only by adding it to the closed
