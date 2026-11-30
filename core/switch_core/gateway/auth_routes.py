@@ -842,8 +842,11 @@ async def reset_test_account(
     allows it (`gateway_allow_test_account_reset`): an organization nobody
     else is in is purged whole; elsewhere only the workspaces the caller is
     alone in are purged, and the caller leaves the rest, the server's default
-    workspace included (`accounts/account_reset.py`). Refused with a 409,
-    before anything changes, for anything `DELETE /auth/me` refuses. While a
+    workspace included (`accounts/account_reset.py`). Refused with a 409 for
+    anything `DELETE /auth/me` refuses. A refusal found before the teardown
+    changes nothing; one raised later (rare: someone's role changing mid-reset,
+    say) can leave the reset part-done, and asking again finishes it or says
+    what still stands in the way. While a
     cloud machine is still being torn down it answers `finished: false` with
     what it waits on, having signed nobody out; asking again finishes it."""
     reset, user, workspaces = await _test_reset(
