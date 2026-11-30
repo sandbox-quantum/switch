@@ -83,12 +83,16 @@ from switch_core.db.stores.agent_controller_store import AgentControllerStore
 from switch_core.db.stores.agent_definition_store import AgentDefinitionStore
 from switch_core.db.stores.agent_store import AgentStore
 from switch_core.db.stores.api_key_store import ApiKeyStore
-from switch_core.db.stores.hosted_machine_store import CloudMachineStore
+from switch_core.db.stores.hosted_machine_store import (
+    CloudMachineStore,
+    note_onboarding_activity,
+)
 from switch_core.db.stores.service_connection_store import ServiceConnectionStore
 from switch_core.db.stores.switch_core_process_store import SwitchCoreProcessStore
 from switch_core.db.stores.template_install_store import TemplateInstallStore
 from switch_core.gateway.cloud_controllers import (
     enroll_revoked_again,
+    machine_of_controller,
     note_enrolled,
     record_controller_status,
     wake_controller_machine,
@@ -1642,6 +1646,18 @@ class ManagementService:
         rows = await self.controllers.sealed_logins(session, tenant_id, controller_id)
         return [sealed_login_view(row) for row in rows]
 
+    async def _note_setup(
+        self, session: AsyncSession, controller: AgentController
+    ) -> None:
+        """Its owner setting up a cloud box (giving, withdrawing or checking a
+        provider login on it) is activity on a box with no agents yet: it keeps
+        the idle clock from running out mid-onboarding."""
+        if controller.kind != "ec2":
+            return
+        found = await machine_of_controller(session, controller.id)
+        if found is not None:
+            await note_onboarding_activity(session, *found, self.now())
+
     async def give_sealed_login(
         self,
         session: AsyncSession,
@@ -1654,9 +1670,10 @@ class ManagementService:
         """Give the owner's machine a provider login the owner's client sealed
         to it, and have the controller take it up now: a `provider.login`
         operation, whose result says whether the provider signs in with it."""
-        await self._sealed_to(
+        controller = await self._sealed_to(
             session, tenant_id, owner_id, controller_id, provider, sealed
         )
+        await self._note_setup(session, controller)
         row = await self.controllers.put_sealed_login(
             session,
             tenant_id,
@@ -2030,6 +2047,10 @@ class ManagementService:
                 now=self.now(),
                 interval_seconds=self.settings.status_interval_seconds,
                 waking=machine is not None
+                and machine.desired_state == "running"
+                and machine.state != "ready",
+                box_starting=machine is not None
+                and machine.backend == "box"
                 and machine.desired_state == "running"
                 and machine.state != "ready",
             )
@@ -2654,6 +2675,7 @@ class ManagementService:
                     "provider.recheck takes no agent_id and params.provider naming "
                     f"one of {', '.join(sorted(provider_ids()))}.",
                 )
+        await self._note_setup(session, controller)
         operation = await self.operations.create(
             session,
             controller_id=controller_id,

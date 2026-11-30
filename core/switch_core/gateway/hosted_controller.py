@@ -32,6 +32,7 @@ from switch_core.db.stores.hosted_machine_store import (
     bump_revision,
     ever_hosted,
     idle_sleeping,
+    onboarding,
     retention_expired,
     revoke_box_controllers,
     workspace_on,
@@ -438,8 +439,12 @@ async def _sweep(
     retention_days: int,
     now: datetime,
     factory: async_sessionmaker[AsyncSession],
+    onboarding_grace: timedelta = timedelta(0),
 ) -> None:
     store = CloudMachineStore()
+    # Its person is still setting up (no agent yet, claimed within the grace):
+    # never retained or removed, and an idle one sleeps instead.
+    setting_up = onboarding(machine, workspaces, onboarding_grace, now)
     if admin_stopped(machine):
         return
     if machine.state == "queued" and now - machine.updated_at > QUEUED_TIMEOUT:
@@ -485,11 +490,15 @@ async def _sweep(
         machine.desired_state = "deleted"
         bump_revision(machine, now)
         await _revoke_box_controllers(factory, machine, workspaces)
-    elif _errored_unclaimed(machine, now, idle_minutes) and not ever_hosted(workspaces):
+    elif (
+        _errored_unclaimed(machine, now, idle_minutes)
+        and not ever_hosted(workspaces)
+        and not setting_up
+    ):
         await store.release_if_empty(
             machine, workspaces, retention_days=retention_days, now=now
         )
-    elif idle_sleeping(machine):
+    elif idle_sleeping(machine) and not setting_up:
         await store.release_if_empty(
             machine, workspaces, retention_days=retention_days, now=now
         )
@@ -506,7 +515,7 @@ async def _sweep(
             or await owner_is_suspended(session, machine.owner_id)
         )
     ):
-        if await store.release_if_empty(
+        if not setting_up and await store.release_if_empty(
             machine, workspaces, retention_days=retention_days, now=now
         ):
             # Idle with no agents left: released with its disk kept rather
@@ -691,6 +700,7 @@ async def sweep_hosted_machines(
                 config.hosted_disk_retention_days,
                 now,
                 factory,
+                timedelta(hours=config.hosted_onboarding_grace_hours),
             )
         await session.commit()
     if not boxes:

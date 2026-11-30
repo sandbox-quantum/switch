@@ -214,6 +214,40 @@ async def managed_agent_ids(
     )
 
 
+#: How often onboarding activity moves a box's idle clock: a screen polling
+#: every few seconds writes at most once a minute.
+ONBOARDING_ACTIVITY_EVERY = timedelta(seconds=60)
+
+
+async def note_onboarding_activity(
+    session: AsyncSession,
+    machine: CloudMachine,
+    workspace: MachineWorkspace,
+    now: datetime,
+) -> bool:
+    """Its owner setting up counts as activity: for a running box with no
+    managed agent yet in the bound workspace, the idle clock (`active_at`)
+    moves to now. Boxes with agents are left to their sessions and messages,
+    so a screen left open never keeps one awake. Returns whether it moved;
+    the caller commits."""
+    if (
+        machine.backend != "box"
+        or machine.desired_state != "running"
+        or now - machine.active_at < ONBOARDING_ACTIVITY_EVERY
+        or await managed_agent_ids(session, workspace.controller_id)
+    ):
+        return False
+    # One column, by statement: no lock needed (the sweep reads it under the
+    # machine's lock and only ever finds it later).
+    await session.execute(
+        update(CloudMachine)
+        .where(CloudMachine.id == machine.id, CloudMachine.active_at < now)
+        .values(active_at=now)
+    )
+    machine.active_at = now
+    return True
+
+
 def idle_sleeping(machine: CloudMachine) -> bool:
     return machine.desired_state == "stopped" and machine.stop_reason == "idle"
 
@@ -651,6 +685,7 @@ class CloudMachineStore:
                 machine.retain_until = None
                 machine.stop_reason = None
                 machine.active_at = now
+                machine.claimed_at = now
                 bump_revision(machine, now)
                 await_reconnect(machine)
                 change = change or "unretained"
@@ -706,6 +741,7 @@ class CloudMachineStore:
             desired_state="running",
             backend="box",
             active_at=now,
+            claimed_at=now,
             created_at=now,
             updated_at=now,
         )
@@ -811,6 +847,7 @@ class CloudMachineStore:
         machine.error = None
         machine.error_code = None
         machine.active_at = now
+        machine.claimed_at = now
         bump_revision(machine, now)
         workspace = await workspace_on(session, machine.id)
         if workspace is None:
@@ -1245,6 +1282,25 @@ class CloudMachineStore:
         if not ever_hosted(workspaces):
             machine.retain_until = now
         return True
+
+
+def onboarding(
+    machine: CloudMachine,
+    workspaces: list[WorkspaceOnMachine],
+    grace: timedelta,
+    now: datetime,
+) -> bool:
+    """Whether the box's person is still setting up: it has no managed agent
+    yet and was claimed, new or brought back, less than `grace` ago. Core then
+    never retains or removes it, and an idle one sleeps instead; past `grace`
+    the usual rules apply, so an onboarding never finished can't keep a box."""
+    return (
+        grace > timedelta(0)
+        and machine.backend == "box"
+        and machine.claimed_at is not None
+        and now - machine.claimed_at < grace
+        and not any(workspace.agent_count for workspace in workspaces)
+    )
 
 
 def ever_hosted(workspaces: list[WorkspaceOnMachine]) -> bool:

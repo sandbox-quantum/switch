@@ -467,6 +467,20 @@ async def ensure(
     config: Annotated[SwitchConfig, Depends(get_config)],
     settings: Annotated[HostedControllerSettings | None, Depends(hosted_settings)],
 ) -> dict:
+    return await _ensure_for(session, factory, user, config, settings)
+
+
+async def _ensure_for(
+    session: AsyncSession,
+    factory: async_sessionmaker[AsyncSession],
+    user: User,
+    config: SwitchConfig,
+    settings: HostedControllerSettings | None,
+) -> dict:
+    """The owner's claim, as `/ensure` makes it: every gate of a claim (the
+    owner's own machine only, pause and suspension, the launch capacity, the
+    per-workspace limit, the box ceiling), then the box asked for. A retained
+    box comes back this way, whether from `/ensure` or its Start."""
     try:
         machine, workspace = await ensure_machine(
             session, factory, user.id, config, settings
@@ -514,6 +528,8 @@ async def lifecycle(
     user: Annotated[User, Depends(get_current_user)],
     session: Annotated[AsyncSession, Depends(get_session)],
     factory: Annotated[async_sessionmaker[AsyncSession], Depends(get_session_factory)],
+    config: Annotated[SwitchConfig, Depends(get_config)],
+    settings: Annotated[HostedControllerSettings | None, Depends(hosted_settings)],
 ) -> dict:
     machines = CloudMachineStore()
     route = body.action
@@ -522,6 +538,18 @@ async def lifecycle(
     except HTTPException:
         record_route_refusal(route, "not_found")
         raise
+    if (
+        body.action == "start"
+        and _machine.backend == "box"
+        and _machine.desired_state == "retained"
+        and _machine.state != "error"
+    ):
+        # Start on a box that was put away brings it back as `/ensure` does,
+        # through the same claim and every one of its limits, rather than
+        # refusing it. A v1 machine, and a box in error (Retry's), are as
+        # before. Before taking the machine's lock: a claim takes the
+        # claims lock first, then the machine's.
+        return {"machine": await _ensure_for(session, factory, user, config, settings)}
     machine = await machines.locked(session, machine_id)
     assert machine is not None
     if admin_stopped(machine):

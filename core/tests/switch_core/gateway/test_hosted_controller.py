@@ -170,6 +170,8 @@ async def controller_app(session_factory):
         keyring=TEST_KEYRING,
         hosted_idle_stop_minutes=0,
         hosted_disk_retention_days=7,
+        # No onboarding grace unless a test asks: today's rules.
+        hosted_onboarding_grace_hours=0,
         hosted_launch_capacity=2,
         hosted_agents_enabled=True,
         # The rest of what a claim reads, at `SwitchConfig`'s defaults.

@@ -122,6 +122,8 @@ async def provisioner_app(session_factory):
         keyring=TEST_KEYRING,
         hosted_idle_stop_minutes=0,
         hosted_disk_retention_days=7,
+        # No onboarding grace unless a test asks: today's rules.
+        hosted_onboarding_grace_hours=0,
         hosted_launch_capacity=5,
         hosted_launch_capacity_per_workspace=0,
         hosted_pool_size=0,
