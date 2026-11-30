@@ -3,16 +3,17 @@
 
 switch-core decides whether it runs hosted agents from the hosted controller
 config (its provisioner_token), never from the chart, so no render sets
-HOSTED_BOX_PROVISIONING any more. `hostedBoxProvisioning` is still accepted:
-values that set it render, and with it true the warm pool's size is passed, as
-before. With the values deploy/remote/helm/switch/values-hosted-v2.example.yaml
-shows, switch-core gets the keyed-id key's path. These are the promises the
+HOSTED_BOX_PROVISIONING. `hostedBoxProvisioning` is still accepted, and ignored:
+values that set it render. The warm pool's size is passed only with the hosted
+controller config, and is 0 unless a server sets it. With the values
+deploy/remote/helm/switch/values-hosted.example.yaml shows, switch-core gets
+the keyed-id key's path. These are the promises the
 chart README's "Hosted agents" section makes; a render that breaks one fails
 here, before a cluster finds out.
 
 Needs `helm` on PATH and PyYAML. Run from the repo root:
 
-    python3 scripts/check_chart_hosted_v2.py
+    python3 scripts/check_chart_hosted.py
 """
 
 from __future__ import annotations
@@ -25,11 +26,11 @@ import yaml
 
 CHART = "deploy/remote/helm/switch"
 BASE = "deploy/remote/helm/render-check-values.yaml"
-V2 = "deploy/remote/helm/switch/values-hosted-v2.example.yaml"
+HOSTED = "deploy/remote/helm/switch/values-hosted.example.yaml"
 RELEASE = "rel"
-#: v2 on, as the example file turns it on. The agent_management flag it needs
+#: Hosted agents' values, as the example file gives them. The agent_management flag it needs
 #: also needs a controller token of 32+ characters (a placeholder here).
-ON = ["-f", V2, "--set", "secrets.controllerTokenSecret=render-check-" + "0" * 32]
+ON = ["-f", HOSTED, "--set", "secrets.controllerTokenSecret=render-check-" + "0" * 32]
 
 
 def _helm(*args: str) -> subprocess.CompletedProcess[str]:
@@ -83,7 +84,7 @@ def test_no_render_sets_the_old_switch() -> None:
 
 #: What only hosted agents' values add to switch-core's pod. Without them, none
 #: of it may appear.
-V2_ENV = (
+HOSTED_ENV = (
     "HOSTED_BOX_PROVISIONING",
     "HOSTED_PROVISIONS_PER_MINUTE",
     "HOSTED_BOX_CEILING",
@@ -93,7 +94,7 @@ V2_ENV = (
     "VISIBILITY_KEYED_ID_KEY_VERSION",
     "VISIBILITY_OPERATORS_PATH",
 )
-V2_VOLUMES = ("visibility-keyed-id-key", "visibility-operators")
+HOSTED_VOLUMES = ("visibility-keyed-id-key", "visibility-operators")
 OPTIONAL = "deploy/remote/helm/render-check-optional-values.yaml"
 
 
@@ -109,14 +110,14 @@ def core_volumes(docs: list[dict[str, Any]]) -> set[str]:
     }
 
 
-def test_off_renders_nothing_of_v2() -> None:
+def test_off_renders_nothing_hosted() -> None:
     """The default render, and the render with the optional workloads on, carry
     no hosted agents setting, volume or mount."""
     for args in ([], ["-f", OPTIONAL]):
         docs = render(*args)
         env = core_env(docs)
-        assert not [name for name in V2_ENV if name in env], args
-        assert not core_volumes(docs) & set(V2_VOLUMES), args
+        assert not [name for name in HOSTED_ENV if name in env], args
+        assert not core_volumes(docs) & set(HOSTED_VOLUMES), args
 
 
 def test_the_example_values_render_the_key() -> None:
@@ -125,7 +126,7 @@ def test_the_example_values_render_the_key() -> None:
 
 
 def test_the_pool_and_per_workspace_limit_render_only_when_set() -> None:
-    """The warm pool's size (10 by default) and the per-workspace limit reach
+    """The warm pool's size (the example's 10) and the per-workspace limit reach
     switch-core as given, and are left out (switch-core's defaults) when empty
     or 0."""
     env = core_env(render(*ON))
@@ -147,23 +148,29 @@ def test_the_pool_and_per_workspace_limit_render_only_when_set() -> None:
         assert "HOSTED_POOL_SIZE" not in env, empty
 
 
-def test_without_the_old_switch_the_default_pool_renders_nothing() -> None:
-    """The pool's size is passed only with `hostedBoxProvisioning` true, so
-    values that never set it render no HOSTED_POOL_SIZE, whatever the pool is
-    set to, and no refusal for a small capacity."""
+def test_the_pool_needs_the_controller_config_and_ignores_the_old_switch() -> None:
+    """The pool's size is passed only with `hostedControllerSecret` set
+    (switch-core refuses a pool larger than its launch capacity, 0 without
+    it), whatever `hostedBoxProvisioning` says, and the chart's default pool is
+    0: a server with no pool set gets none, and no refusal for a small
+    capacity."""
     for args in (
         [],
         ["--set", "switchCore.hostedPoolSize=10"],
-        [*ON, "--set", "switchCore.hostedBoxProvisioning=false"],
+        [*ON, "--set", "switchCore.hostedControllerSecret="],
         [
-            *ON,
             "--set",
-            "switchCore.hostedBoxProvisioning=false",
+            "switchCore.hostedControllerSecret=switch-hosted-controller",
             "--set",
             "switchCore.hostedLaunchCapacity=3",
         ],
     ):
         assert "HOSTED_POOL_SIZE" not in core_env(render(*args)), args
+    for flag in ("true", "false"):
+        env = core_env(
+            render(*ON, "--set", f"switchCore.hostedBoxProvisioning={flag}")
+        )
+        assert env["HOSTED_POOL_SIZE"] == "10", flag
 
 
 #: A pool must leave 2 of the capacity and the ceiling for people.
@@ -239,10 +246,10 @@ def test_the_old_switch_refuses_no_render() -> None:
 
 TESTS = [
     test_no_render_sets_the_old_switch,
-    test_off_renders_nothing_of_v2,
+    test_off_renders_nothing_hosted,
     test_the_example_values_render_the_key,
     test_the_pool_and_per_workspace_limit_render_only_when_set,
-    test_without_the_old_switch_the_default_pool_renders_nothing,
+    test_the_pool_needs_the_controller_config_and_ignores_the_old_switch,
     test_a_pool_leaving_fewer_than_two_for_people_refuses,
     test_a_pool_leaving_exactly_two_renders,
     test_the_old_switch_refuses_no_render,
