@@ -462,7 +462,11 @@ class SharedConnections:
                 session, tenant_id, process_id=self.process_id, lease_ttl=LEASE_TTL
             )
             relayed = await self._store.take_relays(
-                session, tenant_id, process_id=self.process_id, agent_id=None
+                session,
+                tenant_id,
+                process_id=self.process_id,
+                agent_id=None,
+                kept=RELAY_KEPT,
             )
             # An archived workspace's agents hold no connection. Archiving ends
             # those there are (`workspace_archive.py`), but one opened as it
@@ -578,7 +582,11 @@ class SharedConnections:
         tenant_id, agent_id = key
         async with tenant_session(self._session_factory, tenant_id) as session:
             relayed = await self._store.take_relays(
-                session, tenant_id, process_id=self.process_id, agent_id=agent_id
+                session,
+                tenant_id,
+                process_id=self.process_id,
+                agent_id=agent_id,
+                kept=RELAY_KEPT,
             )
             await session.commit()
         self._deliver(relayed)

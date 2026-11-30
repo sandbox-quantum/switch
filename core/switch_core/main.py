@@ -42,9 +42,7 @@ from switch_core.bridges.agent.protocol.agent_connections import (
 )
 from switch_core.bridges.agent.protocol.agent_core import AgentCore
 from switch_core.bridges.agent.protocol.agent_event_listener import AgentEventListener
-from switch_core.bridges.agent.protocol.connection_rows import (
-    SharedConnections,
-)
+from switch_core.bridges.agent.protocol.connection_rows import SharedConnections
 from switch_core.bridges.agent.protocol.connection_rows import (
     own_prune as own_connection_prune,
 )

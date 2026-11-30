@@ -48,6 +48,7 @@ from switch_core.bridges.agent.protocol.agent_connections import (
     UnknownConnectionError,
 )
 from switch_core.bridges.agent.protocol.connection_rows import (
+    RELAY_KEPT,
     SharedConnections,
     prune_once,
 )
@@ -64,6 +65,7 @@ from switch_core.db.models import (
     AgentConnectionRecord,
     AgentConnectionRoom,
     AgentRoomRead,
+    AgentSessionCommandRelay,
     AgentSessionPlacement,
     Client,
     Room,
@@ -1716,3 +1718,35 @@ class TestTheRecheck:
             )
 
         assert (kept, left) == (1, 0)
+
+    async def test_a_session_command_older_than_it_is_kept_for_is_not_taken(
+        self,
+        processes: tuple[Process, Process],
+        session_factory: SessionFactory,
+    ) -> None:
+        """A command relayed to this process is taken by the next read of the
+        tenant, unless it was written more than `RELAY_KEPT` ago: the turn it
+        was meant for may have ended, and the prune deletes it instead."""
+        _, b = processes
+        async with session_factory() as session:
+            for relay_id, age in (
+                ("fresh", timedelta(0)),
+                ("stale", RELAY_KEPT + timedelta(seconds=5)),
+            ):
+                session.add(
+                    AgentSessionCommandRelay(
+                        id=relay_id,
+                        tenant_id=TENANT_ZERO_ID,
+                        agent_id=AGENT,
+                        process_id=b.shared.process_id,
+                        frame={"type": "interrupt"},
+                        created_at=func.now() - age,
+                    )
+                )
+            await session.commit()
+
+        await b.shared.recheck_all()
+
+        async with session_factory() as session:
+            left = set(await session.scalars(select(AgentSessionCommandRelay.id)))
+        assert left == {"stale"}

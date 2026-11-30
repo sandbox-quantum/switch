@@ -540,13 +540,16 @@ class AgentConnectionStore:
         *,
         process_id: str,
         agent_id: str | None,
+        kept: timedelta,
     ) -> list[tuple[str, dict[str, Any]]]:
         """Delete and return the commands waiting for this process, for one
         agent or for every agent of the tenant, oldest first, as (agent id,
-        frame)."""
+        frame). A command written more than `kept` ago is left for the prune:
+        it was meant for a turn that may have ended since."""
         where = [
             AgentSessionCommandRelay.tenant_id == tenant_id,
             AgentSessionCommandRelay.process_id == process_id,
+            AgentSessionCommandRelay.created_at >= func.now() - literal(kept),
         ]
         if agent_id is not None:
             where.append(AgentSessionCommandRelay.agent_id == agent_id)
