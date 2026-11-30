@@ -54,9 +54,12 @@ from switch_core.visibility.hosted_migration import (
     RETRY_CAUSES,
     CopyReport,
     HostedMigrations,
+    Leftovers,
     MigrationRecord,
     MigrationRefused,
     Plan,
+    open_leftovers,
+    record_leftovers_destroyed,
 )
 from switch_core.visibility.operators import OperatorList
 
@@ -77,6 +80,16 @@ def _parser() -> argparse.ArgumentParser:
     manifest.add_argument("person")
     record = commands.add_parser("record")
     record.add_argument("person")
+    commands.add_parser(
+        "leftovers", help="deleted accounts' v1 copies still to destroy, as JSON"
+    )
+    destroyed = commands.add_parser(
+        "leftovers-destroyed",
+        help="record that a machine's leftovers were destroyed and read back gone",
+    )
+    destroyed.add_argument("machine_id")
+    destroyed.add_argument("--operator", required=True)
+    destroyed.add_argument("--execute", action="store_true")
     for name in ("run", "rollback", "retry", "clean-up"):
         command = commands.add_parser(name)
         command.add_argument("person")
@@ -134,6 +147,16 @@ def read_copy_report(path: Path) -> CopyReport:
         source_volume_id=body["source_volume_id"],
         seconds=body["seconds"],
     )
+
+
+def leftovers_body(item: Leftovers) -> dict[str, Any]:
+    """`leftovers`' JSON for one item: the machine, when it was handed over,
+    and the v1 resources to destroy."""
+    return {
+        "machine_id": item.machine_id,
+        "handed_over_at": item.handed_over_at.isoformat(),
+        **item.resources,
+    }
 
 
 def record_body(record: MigrationRecord) -> dict[str, Any]:
@@ -226,7 +249,30 @@ async def _run(config: SwitchConfig, arguments: argparse.Namespace) -> int:
     )
     engine = create_engine_from_config(config)
     try:
-        migrations = _migrations(config, create_session_factory(engine))
+        factory = create_session_factory(engine)
+        migrations = _migrations(config, factory)
+        if arguments.command == "leftovers":
+            async with factory() as session:
+                items = await open_leftovers(session)
+            print(json.dumps([leftovers_body(item) for item in items], indent=2))
+            return 0
+        if arguments.command == "leftovers-destroyed":
+            assert operator is not None
+            item = await record_leftovers_destroyed(
+                factory,
+                arguments.machine_id,
+                operator_id=operator,
+                execute=bool(arguments.execute),
+            )
+            print(
+                (
+                    "recorded destroyed: "
+                    if arguments.execute
+                    else "dry run (pass --execute): "
+                )
+                + json.dumps(leftovers_body(item))
+            )
+            return 0
         person = arguments.person
         if arguments.command == "plan":
             _print_plan(await migrations.plan(person))

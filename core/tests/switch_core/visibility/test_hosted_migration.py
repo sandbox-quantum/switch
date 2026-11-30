@@ -46,6 +46,7 @@ from switch_core.gateway.cloud_controllers import (
 from switch_core.hosted_migration_cli import record_body
 from switch_core.tenant_context import no_tenant, tenant_scope
 from switch_core.visibility import dependencies
+from switch_core.visibility.alerts import Condition, open_alerts
 from switch_core.visibility.box_identity import box_keyed_id_at
 from switch_core.visibility.box_provision import (
     _namespace_to_issue,
@@ -71,7 +72,10 @@ from switch_core.visibility.hosted_migration import (
     HostedMigrations,
     MigrationRefused,
     hand_over_leftovers,
+    leftovers_alerts,
     moving_refusals,
+    open_leftovers,
+    record_leftovers_destroyed,
 )
 from switch_core.visibility.keyed_id import KeyedIdKey, KeyedIdKind
 from switch_core.visibility.operator_actions import ActionRefused, OperatorActions
@@ -1995,3 +1999,95 @@ async def test_a_cleaned_move_hands_nothing_over_but_its_row_still_goes(
         async with session_factory() as session:
             assert await session.get(HostedMigration, ada.id) is None
     assert await _leftover_events(session_factory) == []
+
+
+async def _handed_over(
+    session_factory: async_sessionmaker[AsyncSession], people: dict[str, Any]
+) -> tuple[World, str]:
+    world = World(session_factory)
+    ada, op = people["ada"], people["op"].id
+    machine_id, _controller, _agent = await world.v1_machine(ada)
+    await world.to_done(ada, machine_id, op)
+    with no_tenant():
+        async with session_factory() as session:
+            assert await hand_over_leftovers(session, ada.id, op)
+            await session.commit()
+    return world, machine_id
+
+
+async def test_leftovers_wait_on_the_queue_until_recorded_destroyed(
+    session_factory: async_sessionmaker[AsyncSession], people: dict[str, Any]
+) -> None:
+    _world, machine_id = await _handed_over(session_factory, people)
+    op = people["op"].id
+    async with session_factory() as session:
+        [item] = await open_leftovers(session)
+    assert item.machine_id == machine_id
+    assert item.resources["snapshot_id"] == SNAPSHOT
+
+    # A dry run says what it would close and closes nothing.
+    assert (
+        await record_leftovers_destroyed(session_factory, machine_id, operator_id=op)
+    ).machine_id == machine_id
+    async with session_factory() as session:
+        assert len(await open_leftovers(session)) == 1
+    with pytest.raises(MigrationRefused) as refused:
+        await record_leftovers_destroyed(
+            session_factory, "another-machine", operator_id=op, execute=True
+        )
+    assert refused.value.code == "no_leftovers"
+
+    await record_leftovers_destroyed(
+        session_factory, machine_id, operator_id=op, execute=True
+    )
+    async with session_factory() as session:
+        assert await open_leftovers(session) == []
+    with pytest.raises(MigrationRefused):
+        await record_leftovers_destroyed(
+            session_factory, machine_id, operator_id=op, execute=True
+        )
+    [closed] = [
+        e
+        for e in await _audit(session_factory)
+        if e.action == "hosted.migration_leftovers_destroyed"
+    ]
+    assert (closed.target_id, closed.actor_user_id) == (machine_id, op)
+
+
+async def test_leftovers_alert_after_a_day_critically_past_seven_and_clear_once_destroyed(
+    session_factory: async_sessionmaker[AsyncSession], people: dict[str, Any]
+) -> None:
+    _world, machine_id = await _handed_over(session_factory, people)
+    async with session_factory() as session:
+        [item] = await open_leftovers(session)
+    target = KEY.keyed_id(KeyedIdKind.MACHINE, machine_id)
+
+    async def open_now() -> set[tuple[str, str]]:
+        with no_tenant():
+            async with session_factory() as session:
+                return {
+                    (a.condition.value, a.target_id)
+                    for a in await open_alerts(
+                        session,
+                        (
+                            Condition.V1_LEFTOVERS_WAITING,
+                            Condition.V1_LEFTOVERS_OVERDUE,
+                        ),
+                    )
+                }
+
+    start = item.handed_over_at
+    await leftovers_alerts(session_factory, KEY, start + timedelta(hours=23))
+    assert await open_now() == set()
+    await leftovers_alerts(session_factory, KEY, start + timedelta(hours=25))
+    assert await open_now() == {("v1_leftovers_waiting", target)}
+    await leftovers_alerts(session_factory, KEY, start + timedelta(days=7, hours=1))
+    assert await open_now() == {
+        ("v1_leftovers_waiting", target),
+        ("v1_leftovers_overdue", target),
+    }
+    await record_leftovers_destroyed(
+        session_factory, machine_id, operator_id=people["op"].id, execute=True
+    )
+    await leftovers_alerts(session_factory, KEY, start + timedelta(days=8))
+    assert await open_now() == set()

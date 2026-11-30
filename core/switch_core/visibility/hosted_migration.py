@@ -68,6 +68,7 @@ from switch_core.db.models import (
     CloudMachine,
     HostedMigration,
     SealedProviderLogin,
+    ServerAuditEvent,
     TenantMember,
 )
 from switch_core.db.session_scope import tenant_session
@@ -82,6 +83,12 @@ from switch_core.db.stores.hosted_machine_store import (
 )
 from switch_core.db.tenant_lookup import tenants_of_cloud_machine
 from switch_core.tenant_context import no_tenant
+from switch_core.visibility.alerts import (
+    Condition,
+    Verdict,
+    apply_alert,
+    open_alerts,
+)
 from switch_core.visibility.box_identity import box_keyed_id, box_keyed_id_at
 from switch_core.visibility.box_provision import (
     _recorded_namespace,
@@ -1328,3 +1335,134 @@ async def hand_over_leftovers(
         await session.delete(record)
         await session.flush()
     return True
+
+
+# ── the leftovers queue ──────────────────────────────────────────────────
+
+# An item is open from its `hosted.migration_leftovers` event until a later
+# `hosted.migration_leftovers_destroyed` for the same machine. The operator
+# is alerted after a day, and critically past the 7 days the person is told.
+LEFTOVERS_WARN_AFTER = timedelta(days=1)
+LEFTOVERS_DEADLINE = timedelta(days=7)
+
+
+@dataclass(frozen=True)
+class Leftovers:
+    machine_id: str
+    handed_over_at: datetime
+    resources: dict[str, str | None]
+
+
+async def open_leftovers(session: AsyncSession) -> list[Leftovers]:
+    """The leftovers handed over and not yet recorded destroyed, oldest first."""
+    with no_tenant():
+        rows = list(
+            await session.scalars(
+                select(ServerAuditEvent)
+                .where(
+                    ServerAuditEvent.action.in_(
+                        (
+                            ServerAuditAction.HOSTED_MIGRATION_LEFTOVERS.value,
+                            ServerAuditAction.HOSTED_MIGRATION_LEFTOVERS_DESTROYED.value,
+                        )
+                    ),
+                    ServerAuditEvent.target_type == "cloud_machine",
+                )
+                .order_by(ServerAuditEvent.occurred_at, ServerAuditEvent.id)
+            )
+        )
+    items: dict[str, Leftovers] = {}
+    for row in rows:
+        machine_id = str(row.target_id)
+        if row.action == ServerAuditAction.HOSTED_MIGRATION_LEFTOVERS.value:
+            details = row.details or {}
+            items[machine_id] = Leftovers(
+                machine_id,
+                row.occurred_at,
+                {
+                    name: details.get(name)
+                    for name in (
+                        "instance_id",
+                        "data_volume_id",
+                        "snapshot_id",
+                        "copy_source_volume_id",
+                    )
+                },
+            )
+        else:
+            items.pop(machine_id, None)
+    return sorted(items.values(), key=lambda item: item.handed_over_at)
+
+
+async def record_leftovers_destroyed(
+    factory: async_sessionmaker[AsyncSession],
+    machine_id: str,
+    *,
+    operator_id: str,
+    execute: bool = False,
+) -> Leftovers:
+    """Record that the operator destroyed a machine's leftovers and read each
+    back as gone, which takes the item off the queue. Refused for a machine
+    with no open item. A dry run unless `execute`."""
+    with no_tenant():
+        async with factory() as session:
+            await session.execute(
+                text("SELECT pg_advisory_xact_lock(hashtext(:name))"),
+                {"name": "switch-migration-leftovers"},
+            )
+            item = next(
+                (
+                    i
+                    for i in await open_leftovers(session)
+                    if i.machine_id == machine_id
+                ),
+                None,
+            )
+            if item is None:
+                raise MigrationRefused(
+                    "no_leftovers", "That machine has no leftovers waiting."
+                )
+            if not execute:
+                return item
+            await record_server_audit_event(
+                session,
+                actor_user_id=operator_id,
+                action=ServerAuditAction.HOSTED_MIGRATION_LEFTOVERS_DESTROYED,
+                target_type="cloud_machine",
+                target_id=machine_id,
+                details={"machine_id": machine_id, **item.resources},
+            )
+            await session.commit()
+    return item
+
+
+async def leftovers_alerts(
+    factory: async_sessionmaker[AsyncSession], key: KeyedIdKey, now: datetime
+) -> None:
+    """Raise A15 for each item open over a day and A16 for each past its 7
+    days, by the machine's keyed id, and clear either once it no longer
+    holds. An alert that fails is logged and the rest carry on."""
+    conditions = (Condition.V1_LEFTOVERS_WAITING, Condition.V1_LEFTOVERS_OVERDUE)
+    with no_tenant():
+        async with factory() as session:
+            items = await open_leftovers(session)
+            raised = {
+                (alert.condition, alert.target_id)
+                for alert in await open_alerts(session, conditions)
+            }
+    wanted: set[tuple[Condition, str]] = set()
+    for item in items:
+        target = key.keyed_id(KeyedIdKind.MACHINE, item.machine_id)
+        age = now - item.handed_over_at
+        if age > LEFTOVERS_WARN_AFTER:
+            wanted.add((Condition.V1_LEFTOVERS_WAITING, target))
+        if age > LEFTOVERS_DEADLINE:
+            wanted.add((Condition.V1_LEFTOVERS_OVERDUE, target))
+    changes = [(c, t, True) for c, t in wanted - raised] + [
+        (c, t, False) for c, t in raised - wanted
+    ]
+    for condition, target, on in changes:
+        try:
+            await apply_alert(factory, Verdict(condition, target, on, None), now)
+        except Exception:  # noqa: BLE001 -- the rest carry on
+            logger.exception("Could not update a v1 leftovers alert")
