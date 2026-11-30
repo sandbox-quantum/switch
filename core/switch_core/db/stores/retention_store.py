@@ -260,6 +260,24 @@ class RetentionStore:
         )
         return _rowcount(result)
 
+    async def media_span(
+        self, session: AsyncSession
+    ) -> tuple[datetime, datetime] | None:
+        """When the bound tenant's oldest and newest stored files were made, or
+        None when it has none: two ends of `ix_media_blobs_tenant_created`."""
+        oldest, newest = (
+            await session.execute(
+                text(
+                    "SELECT min(created_at), max(created_at) FROM media_blobs "
+                    "WHERE tenant_id = :tenant_id"
+                ),
+                {"tenant_id": require_tenant_id()},
+            )
+        ).one()
+        if oldest is None or newest is None:
+            return None
+        return oldest, newest
+
     async def delete_unreferenced_media(
         self,
         session: AsyncSession,

@@ -15,6 +15,8 @@ never holds a long lock, and each whether or not the others failed:
    where the last pass stopped, and starts again from the oldest once it
    reaches the newest: with nothing to delete it reads that many rows, not
    every file, and every file is still looked at again within a few passes.
+   A process that takes retention over starts each tenant at a random place,
+   so handovers do not keep the sweep at the oldest files.
 3. Deletes settled approval requests, lapsed invitations and expired install
    links once `SETTLED_GRACE` has passed.
 
@@ -29,6 +31,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import random
 import time
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -91,10 +94,12 @@ class RetentionService:
         media_places: dict[str, MediaPlace] | None = None,
     ) -> None:
         """`media_places` keeps where the file sweep got to in each tenant
-        from one pass to the next; without it a pass starts at the oldest."""
+        from one pass to the next, and a tenant not in it yet starts at a
+        random place (`_media_start`). Without it a pass starts at the oldest."""
         self._sessions = session_factory
         self._messages = MessageStore()
         self._retention = RetentionStore()
+        self._remembers = media_places is not None
         self._media_places = {} if media_places is None else media_places
 
     async def apply(self, now: datetime, budget: timedelta) -> RetentionPass:
@@ -190,13 +195,31 @@ class RetentionService:
             if time.monotonic() >= deadline:
                 return deleted, True
 
+    async def _media_start(self, tenant_id: str) -> MediaPlace:
+        """Where a tenant's file sweep starts when this process has no place for
+        it: the oldest file for a one-off pass, and a random point between the
+        oldest and the newest for the owned loop. Each process that takes
+        retention over starts with no places, so starting each at the oldest
+        would look at the oldest files again on every handover and could reach
+        the newest only if handovers were rare."""
+        if not self._remembers:
+            return MEDIA_START
+        async with tenant_session(self._sessions, tenant_id) as db:
+            span = await self._retention.media_span(db)
+        if span is None:
+            return MEDIA_START
+        oldest, newest = span
+        return MediaPlace(oldest + (newest - oldest) * random.random(), "")
+
     async def _delete_media(
         self, tenant_id: str, created_before: datetime, deadline: float
     ) -> tuple[int, bool]:
         """From where the last pass stopped, up to `MEDIA_EXAMINED_PER_PASS`
         files; past the newest, the next pass starts again at the oldest."""
         deleted = examined = 0
-        after = self._media_places.get(tenant_id, MEDIA_START)
+        after = self._media_places.get(tenant_id)
+        if after is None:
+            after = await self._media_start(tenant_id)
         while True:
             async with tenant_session(self._sessions, tenant_id) as db, db.begin():
                 page = await self._retention.delete_unreferenced_media(
@@ -205,7 +228,8 @@ class RetentionService:
             deleted += page.deleted
             examined += page.examined
             if page.last is None or page.examined < MEDIA_BATCH:
-                self._media_places.pop(tenant_id, None)
+                if self._remembers:
+                    self._media_places[tenant_id] = MEDIA_START
                 return deleted, False
             after = self._media_places[tenant_id] = page.last
             if examined >= MEDIA_EXAMINED_PER_PASS:

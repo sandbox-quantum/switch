@@ -18,13 +18,18 @@ from sqlalchemy import delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.db.models import (
+    TENANT_ZERO_ID,
     MediaBlob,
     Message,
     MessageAttachment,
     SwitchCoreProcess,
 )
 from switch_core.db.stores.ownership_lease_store import OwnershipLeaseStore
-from switch_core.db.stores.retention_store import MediaPlace, RetentionStore
+from switch_core.db.stores.retention_store import (
+    MEDIA_START,
+    MediaPlace,
+    RetentionStore,
+)
 from switch_core.db.stores.switch_core_process_store import SwitchCoreProcessStore
 from switch_core.ownership import Ownership
 from switch_core.process_lease import LEASE_TTL
@@ -78,7 +83,7 @@ class TestABoundedSweep:
         monkeypatch.setattr(retention_service, "MEDIA_EXAMINED_PER_PASS", 4)
         await _quoted_files(session_factory, 10)
         per_page = _counting_examined(monkeypatch)
-        places: dict[str, MediaPlace] = {}
+        places: dict[str, MediaPlace] = {TENANT_ZERO_ID: MEDIA_START}
 
         looked: list[int] = []
         for _ in range(4):
@@ -99,7 +104,7 @@ class TestABoundedSweep:
         monkeypatch.setattr(retention_service, "MEDIA_BATCH", 2)
         monkeypatch.setattr(retention_service, "MEDIA_EXAMINED_PER_PASS", 4)
         await _quoted_files(session_factory, 6)
-        places: dict[str, MediaPlace] = {}
+        places: dict[str, MediaPlace] = {TENANT_ZERO_ID: MEDIA_START}
         await RetentionService(session_factory, places).apply(NOW, BUDGET)
         # The oldest file stops being quoted, behind where the sweep has got to.
         await _unquote(session_factory, "$m0")
@@ -128,6 +133,44 @@ async def _unquote(
             delete(MessageAttachment).where(MessageAttachment.message_id == message_id)
         )
         await session.commit()
+
+
+class TestANewOwner:
+    async def test_it_starts_each_tenant_at_a_random_place_not_the_oldest(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """A process that takes retention over has no places. Starting each
+        tenant at the oldest would look at the oldest files again on every
+        handover."""
+        await _quoted_files(session_factory, 10)
+        per_page = _counting_examined(monkeypatch)
+        monkeypatch.setattr(retention_service.random, "random", lambda: 0.5)
+        places: dict[str, MediaPlace] = {}
+
+        looked: list[int] = []
+        for _ in range(2):
+            before = len(per_page)
+            await RetentionService(session_factory, places).apply(NOW, BUDGET)
+            looked.append(sum(per_page[before:]))
+
+        # From halfway to the newest, then round again from the oldest.
+        assert 0 < looked[0] < 10
+        assert looked[1] == 10
+
+    async def test_a_one_off_pass_still_starts_at_the_oldest(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        await _quoted_files(session_factory, 10)
+        per_page = _counting_examined(monkeypatch)
+        monkeypatch.setattr(retention_service.random, "random", lambda: 0.5)
+
+        await RetentionService(session_factory).apply(NOW, BUDGET)
+
+        assert sum(per_page) == 10
 
 
 def _never_listening() -> Any:
