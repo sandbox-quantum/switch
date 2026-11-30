@@ -540,7 +540,7 @@
         "show_legend": true,
         "requests": [
           {
-            "q": "p50:switch.hosted.start_seconds{$service,$flint_env,$version,!version:0.27.0,stage IN (box_requested,box_claimed,box_provisioned,box_running,controller_reported,ready)} by {case,stage}",
+            "q": "p50:switch.hosted.start_seconds{$service,$flint_env,$version,!version:0.27.0,stage IN (box_requested,box_claimed,box_provisioned,box_running,controller_enrolled,controller_reported,ready)} by {case,stage}",
             "display_type": "bars"
           }
         ]

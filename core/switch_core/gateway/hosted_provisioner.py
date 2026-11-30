@@ -28,7 +28,7 @@ from collections.abc import AsyncIterator
 from datetime import UTC, datetime
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
+from fastapi import APIRouter, Depends, Query, Request, Response
 from fastapi import Path as PathParam
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -40,6 +40,7 @@ from switch_core.db.stores import hosted_pool_store
 from switch_core.gateway.dependencies import get_config, get_session_factory
 from switch_core.gateway.hosted_controller import _refuse, revoke_owned_box_controllers
 from switch_core.gateway.hosted_machines import controller_settings
+from switch_core.gateway.hosted_refusals import refusal
 from switch_core.observability.hosted import record_box_removal
 from switch_core.providers.hosted import HostedControllerSettings
 from switch_core.tenant_context import no_tenant
@@ -157,6 +158,11 @@ class ProvisionResult(BaseModel):
 MAX_WAIT_S = 25
 # How often a waiting claim looks again.
 _POLL_S = 0.5
+
+
+def _refusal_reason(status: int) -> str:
+    """A provisioner refusal's word: a stale or closed claim is Core's 409."""
+    return {404: "not_found", 409: "stale_claim"}.get(status, "other")
 
 
 @router.post("/claim", response_model=None)
@@ -286,7 +292,12 @@ async def result(
         )
     except ProvisionRefused as refused:
         await session.rollback()
-        raise HTTPException(refused.status, str(refused)) from None
+        raise refusal(
+            "provisioner_result",
+            _refusal_reason(refused.status),
+            refused.status,
+            str(refused),
+        ) from None
     await session.commit()
     if owned is not None:
         # A bind that failed after its owner was written: the box is the
@@ -334,7 +345,12 @@ async def step(
         )
     except ProvisionRefused as refused:
         await session.rollback()
-        raise HTTPException(refused.status, str(refused)) from None
+        raise refusal(
+            "provisioner_step",
+            _refusal_reason(refused.status),
+            refused.status,
+            str(refused),
+        ) from None
     await session.commit()
     return Response(status_code=204)
 
@@ -414,7 +430,9 @@ async def pool_gone(
         await record_pool_box_gone(session, pool_box_id, datetime.now(UTC))
     except ProvisionRefused as refused:
         await session.rollback()
-        raise HTTPException(refused.status, str(refused)) from None
+        raise refusal(
+            "pool_gone", _refusal_reason(refused.status), refused.status, str(refused)
+        ) from None
     await session.commit()
     return Response(status_code=204)
 
@@ -534,7 +552,12 @@ async def removal_gone(
         logger.error("A box removal confirmation was refused: %s", refused)
         record_box_removal("refused")
         await _alert_unjustified(factory, [machine_id])
-        raise HTTPException(refused.status, str(refused)) from None
+        raise refusal(
+            "removal_gone",
+            _refusal_reason(refused.status),
+            refused.status,
+            str(refused),
+        ) from None
     await session.commit()
     if wrote:
         record_box_removal("removed")

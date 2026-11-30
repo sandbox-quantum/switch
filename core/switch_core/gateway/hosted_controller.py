@@ -49,6 +49,7 @@ from switch_core.gateway.cloud_controllers import (
     given_up,
     live_controller,
     note_start_click,
+    note_start_steps,
     note_waiting_for_room,
     ready_if_both_signals,
     recover_late_start,
@@ -59,6 +60,7 @@ from switch_core.gateway.dependencies import (
     get_session_factory,
 )
 from switch_core.gateway.hosted_machines import controller_settings
+from switch_core.gateway.hosted_refusals import refusal
 from switch_core.logging_context import STRUCTURED_FIELDS
 from switch_core.observability.hosted import (
     after_commit,
@@ -68,6 +70,7 @@ from switch_core.observability.hosted import (
     record_credential_refusal,
     record_evictions,
     record_machine_event,
+    record_start_steps,
 )
 from switch_core.providers.hosted import (
     HostedControllerSettings,
@@ -811,14 +814,14 @@ BOX_NOT_BOUND = "The box is still being handed to its person; try again shortly.
 
 
 async def _locked_machine(
-    session: AsyncSession, machine_id: str, scope: ControllerScope
+    session: AsyncSession, machine_id: str, scope: ControllerScope, route: str
 ) -> CloudMachine:
     """The machine, locked, if the calling controller may act on it. One of the
     other kind is answered exactly as a machine that doesn't exist, before
     anything about its state, so the answer doesn't say it's there."""
     machine = await CloudMachineStore().locked(session, machine_id)
     if machine is None or (scope is not None and machine.backend != scope):
-        raise HTTPException(404, "Cloud machine not found.")
+        raise refusal(route, "not_found", 404, "Cloud machine not found.")
     return machine
 
 
@@ -837,14 +840,14 @@ async def prepare(
     not revoked, a one-time code to enroll with. Never a long-lived credential:
     the machine keeps the ones it enrolls with on its own disk."""
     response.headers["Cache-Control"] = "no-store"
-    machine = await _locked_machine(session, machine_id, scope)
+    machine = await _locked_machine(session, machine_id, scope, "prepare")
     if machine.state == "deleted" or machine.desired_state == "deleted":
-        raise HTTPException(409, "machine is deleted")
+        raise refusal("prepare", "deleted", 409, "machine is deleted")
     if machine.backend == "box" and not await owner_written(session, machine.id):
         # A warm pool box given to its person whose owner isn't written yet
         # (it could still go to the reaper): no code, so nothing can enrol.
         await session.commit()
-        raise HTTPException(409, BOX_NOT_BOUND)
+        raise refusal("prepare", "not_bound", 409, BOX_NOT_BOUND)
     now = datetime.now(UTC)
     controllers = []
     # Why each served workspace got no controller, when it was a pause or turn-off block.
@@ -894,7 +897,9 @@ async def prepare(
                         )
                     )
                 except CloudEnrollmentUnavailable as error:
-                    raise HTTPException(409, str(error)) from None
+                    raise refusal(
+                        "prepare", "enrollment_unavailable", 409, str(error)
+                    ) from None
                 await scoped.commit()
                 controllers.append(
                     {
@@ -919,11 +924,12 @@ async def prepare(
         # to boot, but the box isn't broken. It's left as it is (never marked
         # in error, which the clean-up would act on), and stays stopped.
         await session.commit()
-        raise HTTPException(
+        paused = StopReason.PAUSED_BY_SWITCH in blocked_reasons
+        raise refusal(
+            "prepare",
+            "paused" if paused else "turned_off",
             409,
-            MACHINE_PAUSED
-            if StopReason.PAUSED_BY_SWITCH in blocked_reasons
-            else MACHINE_TURNED_OFF,
+            MACHINE_PAUSED if paused else MACHINE_TURNED_OFF,
         )
     if not controllers:
         if machine.state != "error":
@@ -932,7 +938,7 @@ async def prepare(
         machine.error = "The cloud machine's owner is no longer a member of any workspace it serves."
         machine.updated_at = now
         await session.commit()
-        raise HTTPException(409, machine.error)
+        raise refusal("prepare", "owner_left", 409, machine.error)
     if machine.state == "queued":
         machine.state = "provisioning"
         machine.updated_at = now
@@ -991,6 +997,15 @@ class _UpstreamObservation(BaseModel):
     ) = None
 
 
+class StartSteps(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    scaled_to_pod_created: float | None = Field(default=None, ge=0, le=3600)
+    pod_created_to_scheduled: float | None = Field(default=None, ge=0, le=3600)
+    scheduled_to_initialized: float | None = Field(default=None, ge=0, le=3600)
+    initialized_to_started: float | None = Field(default=None, ge=0, le=3600)
+    started_to_ready: float | None = Field(default=None, ge=0, le=3600)
+
+
 class Observation(_UpstreamObservation):
     # v2 adds `box_missing`: the box scaler found a made box gone from the
     # cluster (`_box_missing`).
@@ -1012,6 +1027,10 @@ class Observation(_UpstreamObservation):
     # limit. A field, not a state: Core keeps the box provisioning and says
     # so in the owner's `start` (`start.waiting_for_room`).
     waiting_for_room: bool | None = None
+    # The box scaler: the cluster's own steps in this box's start, read from
+    # its pod's status, sent once with the observation that first reports it
+    # running (`observability.hosted.START_STEPS`). Durations only.
+    start_steps: StartSteps | None = None
 
 
 ERROR_REPLACING_STATES = {"error", "retained", "deleting", "deleted"}
@@ -1040,7 +1059,7 @@ async def observe(
     scope: Annotated[ControllerScope, Depends(controller_scope)],
 ) -> dict:
     reconciler_heard()
-    machine = await _locked_machine(session, machine_id, scope)
+    machine = await _locked_machine(session, machine_id, scope, "observation")
     # Counted once this answer's transaction commits. Every answer from here
     # is a 200 and commits, so the reconciler forgets only what was counted;
     # a batch counts twice only if Core's answer is lost after the commit.
@@ -1077,6 +1096,10 @@ async def observe(
             evictions=body.evictions,
             now=now,
         )
+    steps = body.start_steps.model_dump(exclude_none=True) if body.start_steps else {}
+    case = note_start_steps(machine, body.revision) if steps else None
+    if case is not None:
+        after_commit(session, lambda: record_start_steps(case, steps))
     if body.revision != machine.revision:
         if body.revision > machine.revision:
             logger.warning(
@@ -1121,7 +1144,7 @@ async def observe(
         await session.commit()
         if ask_again:
             await _ask_again_for_missing_box(factory, machine.id, config, settings, now)
-            machine = await _locked_machine(session, machine_id, scope)
+            machine = await _locked_machine(session, machine_id, scope, "observation")
             await session.commit()
         return machine_item(machine)
     if (

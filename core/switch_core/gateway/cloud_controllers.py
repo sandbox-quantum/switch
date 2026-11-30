@@ -480,6 +480,48 @@ START_KEY = "start"
 # When the person's first request for this machine came, ever (cleared when
 # the row is revived): a box already ready then is a first start of 0 s.
 FIRST_CLICK_KEY = "first_click"
+# When a box's controller first enrolled at the machine's revision, for the
+# start's `controller_enrolled` stage.
+ENROLLED_KEY = "enrolled"
+# The revision whose cluster steps (`start_steps`) were counted, so a resent
+# observation doesn't count them twice.
+STEPS_KEY = "start_steps_revision"
+
+
+def note_enrolled(machine: CloudMachine, now: datetime) -> None:
+    """A box's controller just enrolled: its first enrolment at this
+    revision, for the start's stages. The caller holds the machine's lock and
+    commits. Nothing for a v1 machine."""
+    if machine.backend != "box":
+        return
+    previous = (machine.heartbeat or {}).get(ENROLLED_KEY)
+    if isinstance(previous, dict) and previous.get("revision") == machine.revision:
+        return
+    machine.heartbeat = {
+        **(machine.heartbeat or {}),
+        ENROLLED_KEY: {"revision": machine.revision, "at": now.isoformat()},
+    }
+
+
+def note_start_steps(machine: CloudMachine, revision: int) -> str | None:
+    """Whether the box scaler's cluster steps for a box's start at `revision`
+    are to be counted: the start's case the first time at that revision, and
+    None after (or for a v1 machine or another revision). The caller holds
+    the machine's lock, commits, and counts them once it has."""
+    if machine.backend != "box" or revision != machine.revision:
+        return None
+    heartbeat = dict(machine.heartbeat or {})
+    if heartbeat.get(STEPS_KEY) == revision:
+        return None
+    heartbeat[STEPS_KEY] = revision
+    machine.heartbeat = heartbeat
+    started = heartbeat.get(START_KEY)
+    case = (
+        str(started["case"])
+        if isinstance(started, dict) and started.get("revision") == revision
+        else ("first_start" if machine.first_ready_at is None else "wake")
+    )
+    return case
 
 
 def _first_report_at(heartbeat: Any, revision: int, now: datetime) -> str:
@@ -641,8 +683,15 @@ async def _record_start_timings(
             ("box_claimed", claimed),
             ("box_provisioned", provisioned),
         ]
+    enrolled = heartbeat.get(ENROLLED_KEY)
+    enrolled_at = (
+        _when(enrolled.get("at"))
+        if isinstance(enrolled, dict) and enrolled.get("revision") == machine.revision
+        else None
+    )
     marks += [
         ("box_running", machine.running_observed_at),
+        ("controller_enrolled", enrolled_at),
         ("controller_reported", reported_at),
         ("ready", now),
     ]
