@@ -4704,23 +4704,123 @@ class DiscordAdapter(PlatformAdapter):
         thread_ref: str | None,
         text: str,
     ) -> None:
-        """Tell one person their answer did not land, where they can see it.
+        """Tell one person something about the answer they gave a card, where
+        only they can see it.
 
         A press is told in a follow-up to the press itself: visible to them
         alone, which costs the channel nothing and reaches them without the bot
         having to be able to open a DM with them.
 
-        A typed answer has no press to follow up, so it falls back to the base:
-        said in the card's own thread, where everyone reading it sees a notice
-        addressed to someone else. That is the platform's limit rather than a
-        choice — nothing but an interaction gives a bot a private reply in a
-        channel.
+        A typed message has no press to follow up, and nothing but an
+        interaction gives a bot a reply in a channel that one member alone
+        sees, so it is told the way `private_notice_delivery` says: a direct
+        message from the bot. Someone who takes no direct messages from the
+        server's members is told beside the card instead (`_tell_beside_card`),
+        where everyone reading sees it. In a DM the card's own channel is
+        already private, so that is where it goes.
+
+        Never raises, for the base's reason: this runs on the inbound path of
+        every message, ahead of the relay.
         """
         notices = _PRESS_NOTICE.get()
         if notices is not None:
             notices.append(text)
             return
-        await super().tell_actor(channel_id, actor_ref, actor_name, thread_ref, text)
+        try:
+            target = await self._get_channel(int(channel_id))
+            lobby = self._channel_type_of(target) == "lobby"
+        except Exception:
+            logger.warning(
+                "Could not tell whether Discord channel %s is a DM; telling %s "
+                "about their answer by direct message.",
+                channel_id,
+                actor_ref,
+                exc_info=True,
+            )
+            lobby = False
+        if not lobby:
+            try:
+                await self.notify_privately(
+                    channel_id=channel_id,
+                    channel_name=None,
+                    user_id=actor_ref,
+                    content=self.escape_label_for_body(text),
+                    thread_root_id=thread_ref,
+                )
+                return
+            except PrivateNoticeRefused as refused:
+                logger.warning(
+                    "Discord would not let the bot reach %s privately (%s): "
+                    "telling them beside the card in channel %s instead, where "
+                    "everyone reading sees it",
+                    actor_ref,
+                    refused,
+                    channel_id,
+                )
+            except Exception:
+                logger.warning(
+                    "Could not tell %s privately on Discord: telling them beside "
+                    "the card in channel %s instead, where everyone reading sees it",
+                    actor_ref,
+                    channel_id,
+                    exc_info=True,
+                )
+        await self._tell_beside_card(
+            channel_id, actor_ref, actor_name, thread_ref, text
+        )
+
+    async def _tell_beside_card(
+        self,
+        channel_id: str,
+        actor_ref: str,
+        actor_name: str,
+        thread_ref: str | None,
+        text: str,
+    ) -> None:
+        """`tell_actor` in public: in the card's thread where it has one,
+        otherwise in the channel the card is in, never in a thread made for it.
+
+        `thread_ref` is the thread's root or, for a card at the channel root,
+        the card itself, and the two cannot be told apart by their shape, so
+        the question is put to Discord: is there a thread under that message.
+        Opening one under a card at the channel root to hold one notice would
+        be a sidebar entry and a subscription for everyone in the channel.
+
+        Named, because everyone reading it needs to know whose answer this is.
+        A thread Discord will not say anything about is left alone rather than
+        swapped for the channel: it may be private, and its parent is then a
+        different audience.
+        """
+        place: str | None = None
+        if thread_ref is not None:
+            try:
+                thread = await self._reachable_thread(int(channel_id), thread_ref, text)
+            except Exception as error:
+                logger.warning(
+                    "Could not tell %s in %s about their answer: Discord will not "
+                    "say what is under %s (%s). The notice was: %s",
+                    actor_ref,
+                    channel_id,
+                    thread_ref,
+                    error,
+                    text,
+                )
+                return
+            place = thread_ref if thread is not None else None
+        notice = (
+            f"{self.escape_label_for_body(actor_name)}: "
+            f"{self.escape_label_for_body(text)}"
+        )
+        try:
+            await self.admin_message(channel_id, notice, place)
+        except Exception as error:
+            logger.warning(
+                "Could not tell %s in %s about their answer: %s. The notice was: %s",
+                actor_ref,
+                channel_id,
+                error,
+                text,
+            )
 
     # ── Slash commands ───────────────────────────────────────────────────────
 

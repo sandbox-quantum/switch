@@ -14,7 +14,12 @@ says sent it. Nothing is remembered between the post and the press, which is
 what makes a card outlive a restart.
 
 A refusal is private. It reaches the presser as a follow-up on the press
-itself, so a channel does not watch somebody be told no.
+itself, so a channel does not watch somebody be told no. A typed answer has no
+press to follow up, so its notice goes by direct message, and only someone who
+takes none is told beside the card.
+
+A settled card keeps its place as one line saying what became of it and who
+decided, with its buttons gone, rather than vanishing.
 """
 
 from __future__ import annotations
@@ -885,21 +890,135 @@ async def test_a_refusal_discord_will_not_carry_is_logged_and_left(
     assert "Not yours to answer." in caplog.text
 
 
-async def test_a_typed_answers_refusal_is_still_said_in_the_cards_thread() -> None:
-    """There is no press to follow up, so it falls back to the base: said where
-    the card is, which is the only reply Discord gives a bot unprompted."""
-    adapter, _channel, thread, _webhook, _seen = _answering()
+class _Member:
+    """The account a direct message goes to, or is refused for."""
 
+    def __init__(self) -> None:
+        self.sent: list[dict[str, Any]] = []
+        self.error: Exception | None = None
+
+    async def send(self, content: str, **kwargs: Any) -> None:
+        if self.error is not None:
+            raise self.error
+        self.sent.append({"content": content, **kwargs})
+
+
+def _reachable(adapter: DiscordAdapter, *, takes_dms: bool = True) -> _Member:
+    """Make the presser someone the bot can look up, and return them."""
+    member = _Member()
+    if not takes_dms:
+        member.error = discord.Forbidden(
+            _HttpResponse(),  # type: ignore[arg-type]
+            "Cannot send messages to this user",
+        )
+    client: Any = adapter._connection._client
+    client.get_user = lambda user_id: member if user_id == PRESSER_ID else None
+    return member
+
+
+async def _tell_typed(
+    adapter: DiscordAdapter, thread_ref: str | None, channel_id: int = CHANNEL_ID
+) -> None:
     await adapter.tell_actor(
-        str(CHANNEL_ID),
-        str(PRESSER_ID),
-        PRESSER_NAME,
-        f"{CHANNEL_ID}:{ROOT_MESSAGE_ID}",
-        "Not this one.",
+        str(channel_id), str(PRESSER_ID), PRESSER_NAME, thread_ref, "Not this one."
     )
 
-    assert thread.sent
-    assert "Not this one." in thread.sent[0]["content"]
+
+async def test_a_typed_answers_notice_goes_to_the_person_alone() -> None:
+    """There is no press to follow up, and nothing but an interaction gives a
+    bot a reply in a channel that one member sees. A direct message is the
+    private route Discord has; the thread does not watch somebody be told no."""
+    adapter, channel, thread, _webhook, _seen = _answering()
+    member = _reachable(adapter)
+
+    await _tell_typed(adapter, f"{CHANNEL_ID}:{ROOT_MESSAGE_ID}")
+
+    assert member.sent[0]["content"] == (
+        f"About your message in <#{CHANNEL_ID}>:\nNot this one."
+    )
+    assert channel.sent == []
+    assert thread.sent == []
+
+
+async def test_someone_who_takes_no_direct_messages_is_told_in_the_cards_thread(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Named, because everyone reading the thread needs to know whose answer
+    it was, and logged, because it was meant for one person."""
+    adapter, channel, thread, _webhook, _seen = _answering()
+    _reachable(adapter, takes_dms=False)
+
+    with caplog.at_level(logging.WARNING):
+        await _tell_typed(adapter, f"{CHANNEL_ID}:{ROOT_MESSAGE_ID}")
+
+    assert thread.sent[0]["content"] == f"{PRESSER_NAME}: Not this one."
+    assert channel.sent == []
+    assert "where everyone reading sees it" in caplog.text
+
+
+async def test_a_card_at_the_channel_root_is_answered_beside_it_not_in_a_new_thread() -> (
+    None
+):
+    """A card asked at the root names itself as its thread, and there is no
+    thread under it. Opening one to hold a notice would be a sidebar entry and
+    a subscription for everyone in the channel."""
+    adapter, channel, _thread, _webhook, _seen = _answering()
+    _reachable(adapter, takes_dms=False)
+    client: Any = adapter._connection._client
+
+    await _tell_typed(adapter, f"{CHANNEL_ID}:{CARD_MESSAGE_ID}")
+
+    assert channel.sent[0]["content"] == f"{PRESSER_NAME}: Not this one."
+    assert client.get_channel(CARD_MESSAGE_ID) is None
+
+
+async def test_a_thread_discord_will_not_describe_is_not_swapped_for_the_channel(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """It may be private, and the channel is then a different audience. The
+    notice goes unsaid, and the log says so."""
+    channel = _Channel()
+    channel.existing_webhooks = [
+        _Webhook(_WEBHOOK_NAME),
+        _Webhook(_PUBLICATION_WEBHOOK_NAME),
+    ]
+    adapter = _adapter({CHANNEL_ID: channel})
+    _reachable(adapter, takes_dms=False)
+    client: Any = adapter._connection._client
+    client.fetch_errors[ROOT_MESSAGE_ID] = _http_error(403)
+
+    with caplog.at_level(logging.WARNING):
+        await _tell_typed(adapter, f"{CHANNEL_ID}:{ROOT_MESSAGE_ID}")
+
+    assert channel.sent == []
+    assert "The notice was: Not this one." in caplog.text
+
+
+async def test_a_notice_about_a_card_in_a_dm_is_said_in_that_dm() -> None:
+    """The DM is already private, and a second one would arrive in the same
+    conversation announcing itself as about a message somewhere else."""
+    dm = _DMChannel()
+    adapter = _adapter({DM_CHANNEL_ID: dm})
+    member = _reachable(adapter)
+
+    await _tell_typed(adapter, f"{DM_CHANNEL_ID}:501", channel_id=DM_CHANNEL_ID)
+
+    assert member.sent == []
+    assert dm.sent[0]["content"] == f"{PRESSER_NAME}: Not this one."
+
+
+async def test_a_notice_that_could_not_be_said_anywhere_does_not_raise(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """It runs on the inbound path of every message, ahead of the relay."""
+    adapter, channel, thread, _webhook, _seen = _answering()
+    _reachable(adapter, takes_dms=False)
+    thread.send_error = _http_error(500)
+
+    with caplog.at_level(logging.WARNING):
+        await _tell_typed(adapter, f"{CHANNEL_ID}:{ROOT_MESSAGE_ID}")
+
+    assert channel.sent == []
 
 
 # ── A press that is not ours ─────────────────────────────────────────────────
