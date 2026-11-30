@@ -1027,8 +1027,22 @@ describe("the layout", () => {
       expect(account.getAttribute("href")).toBe("/settings/account");
       expect(screen.queryByText("Switch to Beta Co")).toBeNull();
       expect(screen.queryByRole("menuitem", { name: "Change password" })).toBeNull();
-      expect(screen.getByRole("menuitem", { name: "Create organization" })).toBeTruthy();
       expect(screen.getByRole("menuitem", { name: "Sign out" })).toBeTruthy();
+    });
+
+    it("does not offer to create an organization to someone who already belongs to one", async () => {
+      mockFetch(signedInAs("org_admin"));
+      renderAt("/agents");
+      fireEvent.click(await screen.findByRole("button", { name: "Account menu" }));
+      await screen.findByRole("menuitem", { name: "Your account" });
+      expect(screen.queryByRole("menuitem", { name: "Create organization" })).toBeNull();
+    });
+
+    it("offers to create an organization to someone whose workspace has none", async () => {
+      mockFetch(signedInAs("member", { inOrganization: false }));
+      renderAt("/agents");
+      fireEvent.click(await screen.findByRole("button", { name: "Account menu" }));
+      expect(await screen.findByRole("menuitem", { name: "Create organization" })).toBeTruthy();
     });
   });
 
