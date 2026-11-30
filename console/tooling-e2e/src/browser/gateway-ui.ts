@@ -146,7 +146,11 @@ export class GatewayUi {
 
   /** Open the workspace switcher: the top bar's breadcrumb. */
   private async openSwitcher(): Promise<Locator> {
-    await this.page.locator('button[aria-haspopup="menu"]').click();
+    // The product badge before it ("Rooms") opens a menu too.
+    await this.page
+      .locator('button[aria-haspopup="menu"]')
+      .filter({ hasNotText: /^Rooms$/ })
+      .click();
     const menu = this.page.getByRole('menu', { name: 'Workspaces' });
     await expect.poll(() => menu.isVisible(), { timeout: 15_000 }).toBe(true);
     return menu;
