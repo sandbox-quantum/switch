@@ -96,6 +96,7 @@ describe('user changes', () => {
     socket.frame('hello', { kinds: ['managed_agent', 'machine'], ping_interval_s: 25 });
     socket.frame('changed', { changes: [{ kind: 'managed_agent', id: 'a1' }] });
     expect(service.isLive('s1')).toBe(true);
+    expect(service.liveKinds('s1')).toEqual(['managed_agent', 'machine']);
     expect(emitted).toEqual([
       { serverId: 's1', workspaceId: null, type: 'live', kinds: ['managed_agent', 'machine'] },
       {
@@ -143,8 +144,10 @@ describe('user changes', () => {
     const socket = FakeSocket.opened[0];
     socket.fire('open');
     socket.frame('hello', { kinds: ['machine'], ping_interval_s: 25 });
+    expect(service.liveKinds('s1')).toEqual(['machine']);
     socket.fire('close', { code: 1012 });
     expect(service.isLive('s1')).toBe(false);
+    expect(service.liveKinds('s1')).toBeNull();
     expect(emitted.at(-1)).toEqual({ serverId: 's1', workspaceId: null, type: 'down' });
     const retry = timers.at(-1)!;
     expect(retry.ms).toBeLessThanOrEqual(1000);

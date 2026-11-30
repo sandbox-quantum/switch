@@ -317,7 +317,7 @@ export class SwitchRoomsStore {
    * reporting on one you are not looking at is both wasted work and, worse,
    * someone else's problem presented as yours.
    */
-  private get workspaceIdsInScope(): string[] {
+  get workspaceIdsInScope(): string[] {
     const activeId = workspacesStore.activeId;
     if (activeId) return [activeId];
     return workspacesStore.workspaces.map((w) => w.id);

@@ -1,6 +1,8 @@
 import { agentsStore } from '@renderer/features/locations/stores/agents-store';
 import type { LocationStore } from '@renderer/features/locations/stores/location';
+import { refreshEvery } from '@renderer/features/managed-agents/use-managed-agents';
 import { MANAGED_AGENTS_KEY } from '@renderer/features/managed-agents/use-managed-agents-key';
+import { pushesChanges } from '@renderer/features/managed-agents/use-user-changes';
 import type { SessionStore } from '@renderer/features/sessions/stores/session-store';
 import { serverAvailability } from '@renderer/features/switch-servers/server-availability';
 import { switchRoomsStore } from '@renderer/features/switch-servers/switch-rooms-store';
@@ -158,6 +160,7 @@ export function managedIdentities(): { workspaceId: string; switchAgentId: strin
  * would skip the new agent, and it would surface only at the next reconcile.
  */
 export async function refreshSidebarRoomState(force: boolean): Promise<void> {
+  roomStateReadAt = Date.now();
   await agentsStore.load();
   await Promise.all([
     switchRoomsStore.ensureMembershipsFor([...switchIdentities(), ...managedIdentities()], {
@@ -168,13 +171,92 @@ export async function refreshSidebarRoomState(force: boolean): Promise<void> {
   void giveExistingAgentsAnIcon();
 }
 
-/** Refresh as soon as a server says a room of this user's changed, ahead of the reconcile timer. */
-export function refreshSidebarOnRoomChanges(): () => void {
-  return events.on(userChangesChannel, (event) => {
-    if (event.type === 'changed' && event.changes.some((change) => change.kind === 'room')) {
-      void refreshSidebarRoomState(true);
-    }
+/** The change-socket notice kind for a room of the user's (`switch_core.user_changes`). */
+const ROOM_CHANGE_KIND = 'room';
+
+/**
+ * How often the room state is read again on its own while the window is
+ * visible and some server it comes from does not push room changes. A server
+ * that does tells this window when to read, so the reconcile then drops to the
+ * managed-agents list's rate (`refreshEvery`): a safety net for a notice that
+ * was lost, not the primary path.
+ */
+export const ROOM_STATE_RECONCILE_MS = 20_000;
+
+/** When the room state was last read, by any trigger. */
+let roomStateReadAt = 0;
+
+/**
+ * Whether every connected workspace the sidebar reads rooms from has a live
+ * change socket in this window that sends room notices. One that does not (an
+ * older server, a socket between connections, or a workspace no socket here is
+ * bound to) keeps the whole room state on the short poll.
+ */
+function roomChangesPushed(): boolean {
+  const connected = switchRoomsStore.workspaceIdsInScope.flatMap((workspaceId) => {
+    const serverId = workspacesStore.serverIdFor(workspaceId);
+    return serverId !== null && switchServersStore.isConnected(serverId)
+      ? [{ serverId, workspaceId }]
+      : [];
   });
+  return (
+    connected.length > 0 &&
+    connected.every(({ serverId, workspaceId }) =>
+      pushesChanges(serverId, workspaceId, ROOM_CHANGE_KIND)
+    )
+  );
+}
+
+/**
+ * Whether the background reconcile should read the room state now. A read
+ * that failed is tried again at the short rate even while rooms are pushed,
+ * since no notice may come to retry it.
+ */
+export function roomStateReconcileDue(now: number): boolean {
+  const failed =
+    switchRoomsStore.workspacesThatFailedToLoad.length > 0 || switchRoomsStore.errors.size > 0;
+  const every = refreshEvery(ROOM_STATE_RECONCILE_MS, roomChangesPushed(), failed);
+  return every <= ROOM_STATE_RECONCILE_MS || now - roomStateReadAt >= every;
+}
+
+/**
+ * How long a room notice waits before the room state is read again, plus up
+ * to `ROOM_NOTICE_JITTER_MS` more at random. Notices that arrive meanwhile ride
+ * on the same read, so a burst costs one, and the random part keeps every
+ * Console one change concerns from reading in the same instant.
+ */
+const ROOM_NOTICE_DELAY_MS = 1_000;
+const ROOM_NOTICE_JITTER_MS = 4_000;
+
+/**
+ * Refresh soon after a server says a room of this user's changed, ahead of
+ * the reconcile timer, and once when a socket that sends room notices opens,
+ * since changes made while it was closed were never announced.
+ */
+export function refreshSidebarOnRoomChanges(): () => void {
+  let pending: ReturnType<typeof setTimeout> | null = null;
+  const schedule = () => {
+    if (pending !== null) return;
+    pending = setTimeout(
+      () => {
+        pending = null;
+        void refreshSidebarRoomState(true);
+      },
+      ROOM_NOTICE_DELAY_MS + Math.random() * ROOM_NOTICE_JITTER_MS
+    );
+  };
+  const off = events.on(userChangesChannel, (event) => {
+    const aboutRooms =
+      event.type === 'live'
+        ? event.kinds.includes(ROOM_CHANGE_KIND)
+        : event.type === 'changed' &&
+          event.changes.some((change) => change.kind === ROOM_CHANGE_KIND);
+    if (aboutRooms) schedule();
+  });
+  return () => {
+    off();
+    if (pending !== null) clearTimeout(pending);
+  };
 }
 
 /**
