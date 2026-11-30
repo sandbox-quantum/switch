@@ -123,12 +123,16 @@ class AccountReset:
             try:
                 outcome = await self.purge.run(plan, request)
             except PurgeRefused as refused:
+                # Refused after the teardown: the account can claim again.
+                await self.deletion.clear_deleting(user.id)
                 raise AccountDeletionRefused(str(refused)) from None
             _finished(outcome, user.id)
         if alone:
             try:
                 outcome = await self.purge.purge_workspaces(alone, request)
             except PurgeRefused as refused:
+                # Refused after the teardown: the account can claim again.
+                await self.deletion.clear_deleting(user.id)
                 raise AccountDeletionRefused(str(refused)) from None
             _finished(outcome, user.id)
         if keep_login:

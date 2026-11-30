@@ -684,6 +684,11 @@ class AccountDeletion:
                         ServerAuditEvent.action
                         == ServerAuditAction.USER_MACHINES_TEARDOWN,
                         ServerAuditEvent.target_id == user_id,
+                        # This deletion's, not an earlier reset's.
+                        ServerAuditEvent.occurred_at
+                        >= select(User.hosted_deleting_at)
+                        .where(User.id == user_id)
+                        .scalar_subquery(),
                     )
                     .limit(1)
                 )
