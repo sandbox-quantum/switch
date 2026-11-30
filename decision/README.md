@@ -323,9 +323,31 @@ The model's instructions also gain a rule: a message right after an agent answer
 
 Why the two wordings: Gemini gave a colleague's short reply in an agent's thread ("yeah", "yes let's do that") to that agent, getting 1 of the 8 such cases in `scenarios_followups` right. Spelled out, it gets 6 of 8 with a lead of 0.10 and 8 of 8 (up from 5) with a 0.8 threshold, with no other change on the synthetic sets and none for the worse on the clear-label real decisions. Haiku got the same or better. Strands with the longer wording missed real continuations it had delivered, so its instructions keep the one sentence.
 
-When none of these holds, the request is exactly as it was without this context. The decide log line ends with `context=exchange` or `context=none`.
+When none of these holds, the request is exactly as it was without this context.
 
 Why: auto-route rooms skip switch-core's thread follow-up rule, and a short reply to the agent a person was talking to ("ok what else", "yes", "merged") often had "none" scored above that agent. On a labelled set of real messages, the context and the sentence turned misses into deliveries without adding wrong picks elsewhere. A room's people count was tried and left out: it changed nothing on real traffic, and misled the model when the history was short.
+
+### When people are talking to each other
+
+The opposite case gets its own facts, read from the same conversation. One line is added to the "Conversation state" block for each that holds:
+
+- the sender's own previous message was to a person, not an agent;
+- the message just before this one, or before the sender's own messages in a row, is from a person and not to any agent;
+- the sender's current back-and-forth is with that person;
+- an agent last spoke N messages ago and only people have spoken since, none of it to an agent;
+- someone told an agent to stop answering ("stop responding", "don't reply"), naming it, addressing it, or right after it spoke.
+
+```
+Conversation state:
+- The message just before this one is from sam, a person, to no one in particular, not to any agent.
+- deploy-bot last spoke 3 messages ago; since then only people spoke, not to an agent.
+```
+
+With them, every backend's rules gain one more: when the state says the sender's last message was to a person, the message before is a person's and not to an agent, or the sender's back-and-forth is with a person, the latest message is part of a conversation between people and is for nobody, even if an agent spoke earlier in the thread, unless it names an agent. A message of the sender's addressed only to people also ends a back-and-forth with an agent.
+
+Why: most wrong deliveries on a week of labelled pilot decisions were a person's reply inside an exchange between people ("approved", "done", "nor in dev") handed to the agent that had spoken earlier in the thread, plus thread headers and link or PR posts meant for people. On 477 labelled real decisions with Qwen (two passes), wrong deliveries fell from 4.6 % to 1.4 % and right answers rose from 93.5 % to 96.8 %, losing one real continuation (a request to an agent right after two people talked). Haiku's wrong deliveries fell from about 1 % to about 0.3 %. Rewording the rule alone changed almost nothing; examples in the prompt broke real continuations. A deterministic pre-filter with the same facts did no better than the prompt.
+
+The decide log line ends with `context=exchange`, `context=people`, `context=exchange+people` or `context=none`, saying which facts the prompt carried.
 - **Status codes:** `422` for a bad body, `502 {"detail", "error_kind"}` when
   the backend failed (see "Error kinds" below; a decision stopped by the
   deadline adds `"deadline_exceeded": true`), `401` when a service token is

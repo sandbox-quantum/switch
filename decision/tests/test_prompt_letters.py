@@ -1,7 +1,8 @@
 """Rooms of up to 25 agents, and attachments in the prompt. Requests that fit
 the old limit and carry no attachments are byte-identical to what the service
 sent before (prompt_golden_main.json, taken from the code before either
-change)."""
+change), apart from the people-talking facts and rule (people_state), which
+are added on purpose and switched off here to compare."""
 
 import json
 import math
@@ -48,7 +49,8 @@ def _bodies(r: DecideRequest, n: str) -> dict:
 
 
 @pytest.mark.parametrize("n", ["1", "5", "13"])
-def test_small_rooms_get_the_same_request_bytes_as_before(n):
+def test_small_rooms_get_the_same_request_bytes_as_before(n, monkeypatch):
+    monkeypatch.setattr(prompt, "people_state", lambda req, limits: [])
     r = DecideRequest(**GOLDEN["requests"][n])
     for key, body in _bodies(r, n).items():
         assert json.dumps(body, sort_keys=True) == json.dumps(

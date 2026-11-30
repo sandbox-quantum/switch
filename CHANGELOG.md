@@ -178,6 +178,17 @@ version of their own to them without also giving them a release of their own.
   room's stays at 8 (`DECISION_HISTORY_LIMIT`); on a week of real decisions
   this added a point of accuracy at no cost in latency. Threads of 8 messages
   or fewer are asked exactly as before. `/health` shows both limits.
+- **Fewer messages between people handed to an agent.** When the latest
+  message is part of an exchange between people (the sender's last message
+  was to a person, the message before it is a person's and not to an agent,
+  or the sender is going back and forth with a person), every backend's
+  prompt now states those facts, plus how long ago an agent last spoke and
+  whether someone told an agent to stop answering, with a rule that such a
+  message is for nobody unless it names an agent. On 477 labelled real
+  decisions with Qwen, wrong deliveries fell from 4.6 % to 1.4 % and right
+  answers rose from 93.5 % to 96.8 %. The decide log line's `context` field
+  can now also be `people` or `exchange+people`. Requests with none of these
+  facts are unchanged.
 - **Decision requests can say a message carries files.** `message`,
   `thread[]` and `recent[]` items take `attachments` (`name`, `kind`: image
   or file); the prompt shows them as `(attached: image screenshot.png)`, and

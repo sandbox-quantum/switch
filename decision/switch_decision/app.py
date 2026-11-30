@@ -52,9 +52,25 @@ from switch_decision.otlp_metrics import (
     METRICS,
     start_metric_shipping,
 )
-from switch_decision.prompt import NONE, conversation_state
+from switch_decision.prompt import NONE, HistoryLimits, conversation_state, people_state
 
 logger = logging.getLogger("switch_decision")
+
+
+def _context_kind(req: DecideRequest, limits: HistoryLimits) -> str:
+    """Which conversation facts the prompt carried, for the decide log line:
+    exchange (mid-exchange with an agent), people (inside an exchange between
+    people), both joined by +, or none."""
+    kinds = [
+        name
+        for name, facts in (
+            ("exchange", conversation_state(req, limits)),
+            ("people", people_state(req, limits)),
+        )
+        if facts
+    ]
+    return "+".join(kinds) or "none"
+
 
 log_settings = load_log_settings()
 process_id = new_process_id(log_settings.pod_name)
@@ -510,7 +526,7 @@ async def decide(req: DecideRequest, request: Request) -> DecideResponse:
         latency_ms,
         rule,
         "-" if lead is None else f"{lead:.2f}",
-        "exchange" if conversation_state(req, answered.history_limits) else "none",
+        _context_kind(req, answered.history_limits),
         *race_args,
     )
     return DecideResponse(

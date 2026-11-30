@@ -107,8 +107,8 @@ def test_agent_message_to_someone_else_is_not_an_exchange_with_the_sender():
 
 def test_no_exchange_gives_no_block():
     r = req(
-        "priya, did you hear back about the invoice?",
-        recent=[P("tom", "standup at 10:30"), P("ivy", "ok")],
+        "can someone look at the invoice export?",
+        recent=[P("tom", "export broke", ["worker"]), A("worker", "on it", ["tom"])],
     )
     assert conversation_state(r, L8) == []
     assert "Conversation state" not in build_state(r, L8)
@@ -135,9 +135,7 @@ def test_block_sits_just_before_the_latest_message():
     )
 
 
-NO_EXCHANGE = req(
-    "priya, did you hear back about the invoice?", recent=[P("tom", "standup at 10:30")]
-)
+NO_EXCHANGE = req("priya, did you hear back about the invoice?")
 EXCHANGE = req(
     thread=[P("nora", "manager whats up", ["manager"]), A("manager", "nothing new")]
 )

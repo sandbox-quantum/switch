@@ -1,3 +1,4 @@
+import re
 from collections import Counter
 from dataclasses import dataclass
 
@@ -96,12 +97,22 @@ SYSTEM_CONVERSATION_RULE = (
 )
 
 
+def _is_agent(m: Message, agents: set[str]) -> bool:
+    return m.sender_kind == "agent" or m.sender in agents
+
+
+def _to_agent(m: Message, agents: set[str]) -> bool:
+    return any(a in agents for a in m.addressed)
+
+
 def _back_and_forth(
     messages: list[Message], sender: str, agents: set[str]
 ) -> tuple[str, int] | None:
     """The agent the sender has been going back and forth with at the end of
     `messages`, with nobody else in between, and how many times it spoke. The
-    sender must have spoken in that stretch, or the agent addressed them."""
+    sender must have spoken in that stretch, or the agent addressed them. A
+    message of the sender's addressed only to people is not part of an
+    exchange with the agent: the stretch ends there."""
     partner = next((m.sender for m in reversed(messages) if m.sender != sender), None)
     if partner not in agents:
         return None
@@ -110,9 +121,11 @@ def _back_and_forth(
     for m in reversed(messages):
         if m.sender not in (sender, partner):
             break
+        if m.sender == sender and m.addressed and not _to_agent(m, agents):
+            break
         turns += m.sender == partner
         involved = involved or m.sender == sender or sender in m.addressed
-    return (partner, turns) if involved else None
+    return (partner, turns) if involved and turns else None
 
 
 def _thread_agent(thread: list[Message], agents: set[str]) -> str | None:
@@ -172,6 +185,115 @@ def conversation_state(req: DecideRequest, limits: HistoryLimits) -> list[str]:
     return lines
 
 
+# Someone telling an agent to stop answering ("stop responding", "don't reply").
+STOP_WORDS = re.compile(
+    r"\b(stop|quit)\s+(respond|answer|repl|ping|post|talk|jump)"
+    r"|\b(don'?t|do not|no need to)\s+(respond|answer|reply)\b"
+    r"|\bstay (quiet|out)\b|\bshut up\b",
+    re.IGNORECASE,
+)
+
+
+def _named_agent(text: str, agents: list[str]) -> str | None:
+    """An agent the text names: its whole name (spaces, @, - and _ ignored), or
+    the last part of its name as a word of four letters or more."""
+    flat = re.sub(r"[\s@_-]", "", text.lower())
+    for a in agents:
+        if re.sub(r"[\s@_-]", "", a.lower()) in flat:
+            return a
+    words = set(re.findall(r"[a-z0-9]+", text.lower()))
+    for a in agents:
+        last = re.split(r"[-_ ]", a.lower())[-1]
+        if len(last) >= 4 and last in words:
+            return a
+    return None
+
+
+def people_state(req: DecideRequest, limits: HistoryLimits) -> list[str]:
+    """What the visible conversation says about the latest message being part
+    of an exchange between people, one line per fact; empty when it isn't.
+    Read from the thread when the message is in one, else from the room."""
+    agents = {a.name for a in req.agents}
+    sender = req.message.sender
+    thread = req.thread[-limits.thread :]
+    messages = (
+        thread if req.message.thread_id and thread else req.recent[-limits.recent :]
+    )
+    lines = []
+    # The sender's own messages just before this one, and what came before them.
+    k = len(messages)
+    while k and messages[k - 1].sender == sender:
+        k -= 1
+    own = [m for m in messages[k:] if m.addressed]
+    if own and not _to_agent(own[-1], agents):
+        lines.append(
+            f"- {sender}'s own previous message was to {', '.join(own[-1].addressed)}, "
+            "a person, not to an agent."
+        )
+    if (
+        k
+        and not _is_agent(prev := messages[k - 1], agents)
+        and not _to_agent(prev, agents)
+    ):
+        where = (
+            "The message just before this one"
+            if k == len(messages)
+            else f"Before {sender}'s own messages above, the last message"
+        )
+        to = (
+            f"to {', '.join(prev.addressed)}"
+            if prev.addressed
+            else "to no one in particular"
+        )
+        lines.append(
+            f"- {where} is from {prev.sender}, a person, {to}, not to any agent."
+        )
+        # Going back and forth with that person: only the two of them at the
+        # end, none of it to an agent, and the sender spoke or was addressed.
+        involved = sender in prev.addressed
+        for m in reversed(messages):
+            if m.sender not in (sender, prev.sender) or _to_agent(m, agents):
+                break
+            involved = involved or m.sender == sender or sender in m.addressed
+        if involved:
+            lines.append(
+                f"- {sender}'s current back-and-forth is with {prev.sender}, a person, "
+                "not an agent."
+            )
+    last_agent = next(
+        (j for j in range(len(messages) - 1, -1, -1) if _is_agent(messages[j], agents)),
+        None,
+    )
+    if last_agent is not None and last_agent < len(messages) - 1:
+        after = messages[last_agent + 1 :]
+        people_only = any(m.sender != sender for m in after) or any(
+            m.addressed and not _to_agent(m, agents) for m in after
+        )
+        if people_only and not any(_to_agent(m, agents) for m in after):
+            lines.append(
+                f"- {messages[last_agent].sender} last spoke {len(messages) - last_agent} "
+                "messages ago; since then only people spoke, not to an agent."
+            )
+    stopped = None
+    for i, m in enumerate(messages):
+        if _is_agent(m, agents) or not STOP_WORDS.search(m.text):
+            continue
+        target = (
+            next((a for a in m.addressed if a in agents), None)
+            or _named_agent(m.text, sorted(agents))
+            or next(
+                (x.sender for x in reversed(messages[:i]) if _is_agent(x, agents)), None
+            )
+        )
+        if target:
+            stopped = (m.sender, target)
+    if stopped:
+        lines.append(
+            f"- In this conversation {stopped[0]} told {stopped[1]} to stop answering."
+        )
+    return lines
+
+
 def build_state(req: DecideRequest, limits: HistoryLimits) -> str:
     """The room's context as one text block: what a decision model reads."""
     agents = "\n".join(
@@ -197,7 +319,7 @@ def build_state(req: DecideRequest, limits: HistoryLimits) -> str:
     talked = _interactions(recent + thread)
     if talked:
         parts.append("Who talked to whom recently:\n" + "\n".join(talked))
-    state = conversation_state(req, limits)
+    state = conversation_state(req, limits) + people_state(req, limits)
     if state:
         parts.append("Conversation state:\n" + "\n".join(state))
     where = (
@@ -210,14 +332,36 @@ def build_state(req: DecideRequest, limits: HistoryLimits) -> str:
     return "\n\n".join(parts)
 
 
+# Added to the rules when people_state finds the latest message inside an
+# exchange between people. Wording alone ("a reply to another person is for
+# nobody") barely moved Qwen; pointing it at the stated facts is what works.
+PEOPLE_RULE = (
+    "When the conversation state says the sender's own previous message was to a "
+    "person, or the message before this one is from a person and not to an agent, "
+    "or the sender's back-and-forth is with a person, the latest message is part of "
+    "a conversation between people: it is for nobody, even if an agent spoke earlier "
+    "in the thread, unless it names an agent."
+)
+
 _SYSTEM_RULES, _SYSTEM_FORMAT = SYSTEM.split("\n\nGive a short reason first")
 
 
+def _rules(req: DecideRequest, limits: HistoryLimits, conversation_rule: str) -> str:
+    """SYSTEM's rules (without its answer format), with `conversation_rule` when
+    the sender is mid-exchange with an agent and PEOPLE_RULE when the message
+    is inside an exchange between people."""
+    rules = _SYSTEM_RULES
+    if conversation_state(req, limits):
+        rules += f"\n{conversation_rule}"
+    if people_state(req, limits):
+        rules += f"\n{PEOPLE_RULE}"
+    return rules
+
+
 def system_prompt(req: DecideRequest, limits: HistoryLimits) -> str:
-    """SYSTEM, with SYSTEM_CONVERSATION_RULE when the sender is mid-exchange."""
-    if not conversation_state(req, limits):
-        return SYSTEM
-    return f"{_SYSTEM_RULES}\n{SYSTEM_CONVERSATION_RULE}\n\nGive a short reason first{_SYSTEM_FORMAT}"
+    """SYSTEM, with SYSTEM_CONVERSATION_RULE when the sender is mid-exchange
+    and PEOPLE_RULE when people are talking among themselves."""
+    return f"{_rules(req, limits, SYSTEM_CONVERSATION_RULE)}\n\nGive a short reason first{_SYSTEM_FORMAT}"
 
 
 def build_messages(req: DecideRequest, limits: HistoryLimits) -> list[dict[str, str]]:
@@ -323,12 +467,9 @@ LETTER_SYSTEM = (
 
 
 def letter_system(req: DecideRequest, limits: HistoryLimits) -> str:
-    """LETTER_SYSTEM, with the conversation rule when the sender is mid-exchange."""
-    if not conversation_state(req, limits):
-        return LETTER_SYSTEM
-    return LETTER_SYSTEM.replace(
-        "\n\nAnswer with the letter", f"\n{CONVERSATION_RULE}\n\nAnswer with the letter"
-    )
+    """LETTER_SYSTEM, with the conversation rule when the sender is mid-exchange
+    and PEOPLE_RULE when people are talking among themselves."""
+    return f"{_rules(req, limits, CONVERSATION_RULE)}\n\nAnswer with the letter of your choice only."
 
 
 def letter_messages(
