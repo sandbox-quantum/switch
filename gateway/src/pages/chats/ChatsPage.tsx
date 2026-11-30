@@ -60,7 +60,7 @@ import {
 import { closeUnlessBusy } from "../../components/closeUnlessBusy";
 import { useAuth } from "../../data/AuthContext";
 import type { RoomsNotice } from "../rooms/RoomDetailPage";
-import { agentsClient, useManagedAgent } from "../../data/useManagedAgent";
+import { agentsClient, useManagedAgent, useWorkspaceManagedAgent } from "../../data/useManagedAgent";
 import { NewRoomDialog } from "./NewRoomDialog";
 import { RoomChat } from "./RoomChat";
 import { WebBuddySetupCards } from "./WebBuddySetupCards";
@@ -385,20 +385,21 @@ const RoomPane = observer(function RoomPane({ roomId }: { roomId: string }) {
   return <NotYourChat roomId={roomId} />;
 });
 
-/** Where an agent runs, or whose it is when it runs on no device Switch knows of. */
+/** Where the person's own agent runs, or whose agent it is. */
 function agentLine(agent: AgentListEntry, userId: string | null): AgentLine {
   const status = agent.status === "offline" ? "Offline" : null;
+  const own = agent.owner_id === userId;
+  const owner = agent.owner_name === null ? "Shared agent" : `Owned by ${agent.owner_name}`;
   if (agent.device)
     return {
       icon: Laptop,
-      text: agent.device.name,
+      text: own ? agent.device.name : owner,
       status,
       title: `Runs on ${agent.device.owner_name}'s ${agent.device.name}`,
     };
-  const own = agent.owner_id === userId;
   return {
     icon: UserRound,
-    text: own ? "Your agent" : (agent.owner_name ?? "Shared agent"),
+    text: own ? "Your agent" : owner,
     status,
     title: own ? "You own this agent." : `Owned by ${agent.owner_name ?? "someone else"}`,
   };
@@ -527,7 +528,13 @@ const AgentPage = observer(function AgentPage({ agent }: { agent: AgentListEntry
   const setupCards = buddySetupCardsEnabled(capabilities.features);
   const agentId = agent.id;
   const agentRooms = useAgentRooms(agentId);
-  const managedAgent = useManagedAgent(agent.owner_id === userId ? agentId : null);
+  const own = agent.owner_id === userId;
+  const managedAgent = useManagedAgent(own ? agentId : null);
+  // Only a workspace admin may manage someone else's agent, and only they see the workspace's managed agents.
+  const runForOwner = useWorkspaceManagedAgent(
+    !own && agent.can_manage && capabilities.features.agent_management ? agentId : null,
+  );
+  const managementError = managedAgent.error ?? runForOwner.error;
   const [updating, setUpdating] = useState(false);
   const [toggleError, setToggleError] = useState<string | null>(null);
   const [moveModalOpen, setMoveModalOpen] = useState(false);
@@ -650,9 +657,9 @@ const AgentPage = observer(function AgentPage({ agent }: { agent: AgentListEntry
                 }
               />
             )}
-            {managedAgent.error && (
+            {managementError && (
               <Alert severity="error" sx={{ mx: 2, mt: 2 }}>
-                Could not read agent management status: {managedAgent.error.message}
+                Could not read agent management status: {managementError.message}
               </Alert>
             )}
             {toggleError && (
@@ -735,6 +742,7 @@ const AgentPage = observer(function AgentPage({ agent }: { agent: AgentListEntry
           <AgentSettingsView
             agentId={agentId}
             managedAgent={managedAgent.data ?? null}
+            runForOwner={runForOwner.data ?? null}
             onManagedChanged={managedAgent.refetch}
             onMove={openMove}
           />
