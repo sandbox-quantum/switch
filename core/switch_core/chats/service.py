@@ -219,12 +219,14 @@ class ChatService:
         message_observer: ParticipantMessageObserver,
         telemetry: TelemetryService | None,
         stream_slots: int | None = None,
+        first_pass_slots: int | None = None,
     ) -> None:
         self.session_factory = session_factory
         # What this process's Console streams share: the slots their passes
-        # hold a connection in (`stream_slots`, None for no limit) and the
-        # pages of rooms' new rows they read (`chats/stream_reads.py`).
-        self.stream_reads = StreamReads(stream_slots)
+        # hold a connection in (`stream_slots` and, for first passes,
+        # `first_pass_slots`; None for no limit) and the pages of rooms' new
+        # rows they read (`chats/stream_reads.py`).
+        self.stream_reads = StreamReads(stream_slots, first_pass_slots)
         self._trust_client = trust_client
         # A post is stored straight through the router rather than sent by a
         # transport, so it is told to the observer here, as the transport

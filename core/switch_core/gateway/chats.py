@@ -882,11 +882,14 @@ class _ChatStream:
         agent-owner memberships up to date.
         """
         service = self.service
-        # A first catch-up is not held to the slots: it pages through every
-        # room that moved, so after a deploy reconnects every Console the
-        # catch-ups would take every slot and hold up the open streams' wakes.
-        slot: contextlib.AbstractAsyncContextManager[None] = (
-            contextlib.nullcontext() if initial else service.stream_reads.slot()
+        # A first catch-up takes a slot of its own kind: it pages through
+        # every room that moved, so after a deploy reconnects every Console the
+        # catch-ups would otherwise take every slot and hold up the open
+        # streams' wakes.
+        slot = (
+            service.stream_reads.first_slot()
+            if initial
+            else service.stream_reads.slot()
         )
         async with slot:
             if read is None:
@@ -1131,9 +1134,9 @@ async def chat_activity_events(
     leaving a room stops its frames at once. `resync` means changes may have
     been missed (the listener reconnected, this connection fell behind, or the
     caller joined a room): reload snapshots. Each re-read first ends the
-    stream if the caller's session no longer `session_current`. The re-reads
-    after the first hold their connection in a slot shared with the chat
-    streams (`ChatService.stream_reads`). A change's own read does not: steps
+    stream if the caller's session no longer `session_current`. The first read
+    holds its connection in a first-pass slot and the re-reads after it in a
+    slot, each shared with the chat streams (`ChatService.stream_reads`). A change's own read does not: steps
     posted quickly would queue past `queue_max` behind the chat streams' wakes,
     and the resync that follows costs more than the reads it saved.
     """
@@ -1202,7 +1205,7 @@ async def chat_activity_events(
                 next_recheck = now + recheck_seconds
             if recheck or item is _RESYNC or item is _MEMBERSHIPS:
                 current = await finish_shielded(
-                    _readable_room_ids(service, tenant_id, user, slotted=True)
+                    _readable_room_ids(service, tenant_id, user, recheck=True)
                 )
                 if current is None:
                     return
@@ -1230,14 +1233,12 @@ async def chat_activity_events(
 
 
 async def _readable_room_ids(
-    service: ChatService, tenant_id: str, user: User, *, slotted: bool = False
+    service: ChatService, tenant_id: str, user: User, *, recheck: bool = False
 ) -> set[str] | None:
     """The rooms the caller may read now; None once the caller has no tenant
-    role, which ends the stream. In a slot when `slotted`: a stream's first
-    read is not, as a chat stream's first catch-up is not."""
-    slot: contextlib.AbstractAsyncContextManager[None] = (
-        service.stream_reads.slot() if slotted else contextlib.nullcontext()
-    )
+    role, which ends the stream. A stream's first read takes a first-pass
+    slot, as a chat stream's first catch-up does; a `recheck` takes a slot."""
+    slot = service.stream_reads.slot() if recheck else service.stream_reads.first_slot()
     async with (
         slot,
         tenant_session(service.session_factory, tenant_id) as session,
