@@ -780,7 +780,8 @@ async def test_the_reset_check_lets_a_cloud_machine_and_a_slack_install_through(
         for_deletion = await client.get("/auth/me/deletion")
 
     assert for_reset.status_code == 200, for_reset.text
-    assert for_reset.json() == {"refusal": None}
+    assert for_reset.json()["refusal"] is None
+    assert for_reset.json()["machine"] == "cloud_machine"
     assert for_deletion.json()["refusal"] is not None
     async with session_factory() as session:
         assert await session.get(User, user_id) is not None

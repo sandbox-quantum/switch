@@ -109,6 +109,7 @@ from switch_core.gateway.schemas import (
     AccountDeletionCheck,
     AuthConfigResponse,
     ChangePasswordRequest,
+    DeleteAccountProgress,
     DeleteAccountRequest,
     LinkedIdentity,
     LoginRequest,
@@ -723,6 +724,11 @@ async def check_my_account_deletion(
     workspaces = await _workspaces_to_delete(
         deletion, session_factory, user_store, user.id
     )
+    notice = await deletion.machine_notice(user.id)
+    machine: Literal["box", "cloud_machine"] | None = (
+        "cloud_machine" if notice.kind == "vm" else notice.kind
+    )
+    moved_recently = notice.pre_move_copy
     if mode == "reset":
         reset = AccountReset(
             session_factory=session_factory,
@@ -730,10 +736,14 @@ async def check_my_account_deletion(
             deletion=deletion,
         )
         return AccountDeletionCheck(
-            refusal=await reset.refusal(user, workspaces, keep_login=False)
+            refusal=await reset.refusal(user, workspaces, keep_login=False),
+            machine=machine,
+            moved_recently=moved_recently,
         )
     return AccountDeletionCheck(
-        refusal=await deletion.refusal(session, user, workspaces)
+        refusal=await deletion.refusal(session, user, workspaces),
+        machine=machine,
+        moved_recently=moved_recently,
     )
 
 
@@ -762,8 +772,17 @@ async def delete_my_account(
         OrganizationAdminNotices, Depends(get_organization_admin_notices)
     ],
     config: Annotated[SwitchConfig, Depends(get_config)],
-) -> dict[str, bool]:
+    progress: bool = False,
+) -> DeleteAccountProgress:
     """Delete the caller's own account, everywhere on this server.
+
+    The account's cloud machines go first: marked deleted, their controllers
+    revoked, and each box's removal confirmed gone, before anything of the
+    account itself changes. While that is still under way nothing else is
+    deleted, and asking again carries on. With `progress=1` (today's web
+    dialog) a deletion still waiting answers 200 `finished: false` with what
+    it waits on; without it, as every older client asks, it answers 409 with
+    the same words, so no client ever reports a deletion that hasn't happened.
 
     Binds no tenant because it acts on every workspace the caller is in, each
     in a `tenant_session` of its own (`accounts/deletion.py`); `session`, with
@@ -803,6 +822,11 @@ async def delete_my_account(
     await session.commit()
     try:
         changes = await deletion.delete(session, user, workspaces, actor_id=user.id)
+    except AccountDeletionWaiting as waiting:
+        # Still removing the cloud machine: nothing of the account has gone.
+        if not progress:
+            raise HTTPException(status_code=409, detail=str(waiting)) from None
+        return DeleteAccountProgress(ok=False, finished=False, waiting=str(waiting))
     except AccountDeletionRefused as refused:
         raise HTTPException(status_code=409, detail=str(refused)) from None
     except AccountDeletionIncomplete as incomplete:
@@ -810,7 +834,7 @@ async def delete_my_account(
         raise
     background.add_task(notices.send_all, changes)
     response.delete_cookie("switch_auth", path="/")
-    return {"ok": True}
+    return DeleteAccountProgress(ok=True, finished=True, waiting=None)
 
 
 @router.post("/auth/me/reset-test-account")
