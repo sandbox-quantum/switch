@@ -769,6 +769,11 @@ class TestGivingAgentsServices:
                                     label="acme/app",
                                     writable=True,
                                 ),
+                                GrantResourceItem(
+                                    id="acme/docs",
+                                    label="acme/docs",
+                                    writable=False,
+                                ),
                             ),
                         ),
                     ),
@@ -818,12 +823,38 @@ class TestGivingAgentsServices:
                     "id": str(INSTALLATION_ID),
                     "label": "acme",
                     "items": [
-                        {"id": "acme/app", "label": "acme/app", "writable": True}
+                        {"id": "acme/app", "label": "acme/app", "writable": True},
+                        {"id": "acme/docs", "label": "acme/docs", "writable": False},
                     ],
                 }
             ],
+            "truncated": False,
             "hint": 'Pass resources={"repositories": ["owner/name"]}.',
         }
+
+        filtered = await _op(
+            client,
+            buddy_id,
+            key,
+            "list_service_resources",
+            {"service": "github", "query": "docs"},
+        )
+        assert filtered.status_code == 200, filtered.text
+        assert filtered.json()["result"]["groups"][0]["items"] == [
+            {"id": "acme/docs", "label": "acme/docs", "writable": False}
+        ]
+        assert filtered.json()["result"]["truncated"] is False
+
+        capped = await _op(
+            client,
+            buddy_id,
+            key,
+            "list_service_resources",
+            {"service": "github", "limit": 1},
+        )
+        assert capped.status_code == 200, capped.text
+        assert len(capped.json()["result"]["groups"][0]["items"]) == 1
+        assert capped.json()["result"]["truncated"] is True
 
         granted = await _op(
             client,
@@ -878,6 +909,7 @@ class TestGivingAgentsServices:
             "resource_kind": None,
             "resource_key": None,
             "groups": [],
+            "truncated": False,
             "hint": None,
         }
 

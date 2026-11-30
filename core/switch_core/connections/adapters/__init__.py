@@ -181,6 +181,7 @@ class GrantResources:
     resource_key: str
     groups: tuple[GrantResourceGroup, ...]
     hint: str | None = None
+    truncated: bool = False
 
 
 @runtime_checkable

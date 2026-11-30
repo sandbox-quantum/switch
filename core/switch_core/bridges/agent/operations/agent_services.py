@@ -112,8 +112,16 @@ async def set_agent_service(
         }
 
 
+_DEFAULT_RESOURCE_LIMIT = 100
+_MAX_RESOURCE_LIMIT = 200
+
+
 @operation
-async def list_service_resources(service: str) -> dict[str, Any]:
+async def list_service_resources(
+    service: str,
+    query: str | None = None,
+    limit: int = _DEFAULT_RESOURCE_LIMIT,
+) -> dict[str, Any]:
     """List the selectable resources your owner's connection to `service` can grant.
 
     Use this before `set_agent_service` when a connector scopes grants to
@@ -127,11 +135,17 @@ async def list_service_resources(service: str) -> dict[str, Any]:
 
     Args:
         service: The service's slug, as `get_my_context` lists it ("github").
+        query: Optional case-insensitive substring to filter items by id or
+            label (helpful when an org has many repositories).
+        limit: Maximum number of items returned across all groups (1–200,
+            default 100). `truncated` is true when more items matched.
 
     Returns:
-        {service, selectable, resource_kind, resource_key, groups, hint}:
-        each group carries {id, label, items: [{id, label, writable?}]}.
+        {service, selectable, resource_kind, resource_key, groups, truncated,
+        hint}: each group carries {id, label, items: [{id, label, writable?}]}.
     """
+    if limit < 1 or limit > _MAX_RESOURCE_LIMIT:
+        raise ValueError(f"limit must be between 1 and {_MAX_RESOURCE_LIMIT}.")
     permitted = await permitted_to_manage()
     broker = _broker()
     protocol = get_protocol()
@@ -149,14 +163,32 @@ async def list_service_resources(service: str) -> dict[str, Any]:
             "resource_kind": None,
             "resource_key": None,
             "groups": [],
+            "truncated": False,
             "hint": None,
         }
-    return {
-        "service": service,
-        "selectable": True,
-        "resource_kind": found.resource_kind,
-        "resource_key": found.resource_key,
-        "groups": [
+    needle = query.strip().lower() if query else ""
+    groups_out: list[dict[str, Any]] = []
+    remaining = limit
+    truncated = found.truncated
+    for group in found.groups:
+        matched = [
+            item
+            for item in group.items
+            if not needle
+            or needle in item.id.lower()
+            or needle in item.label.lower()
+            or needle in group.label.lower()
+        ]
+        if not matched:
+            continue
+        if remaining <= 0:
+            truncated = True
+            break
+        if len(matched) > remaining:
+            matched = matched[:remaining]
+            truncated = True
+        remaining -= len(matched)
+        groups_out.append(
             {
                 "id": group.id,
                 "label": group.label,
@@ -170,11 +202,17 @@ async def list_service_resources(service: str) -> dict[str, Any]:
                             else {}
                         ),
                     }
-                    for item in group.items
+                    for item in matched
                 ],
             }
-            for group in found.groups
-        ],
+        )
+    return {
+        "service": service,
+        "selectable": True,
+        "resource_kind": found.resource_kind,
+        "resource_key": found.resource_key,
+        "groups": groups_out,
+        "truncated": truncated,
         "hint": found.hint,
     }
 

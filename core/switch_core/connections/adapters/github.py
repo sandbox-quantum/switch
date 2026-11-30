@@ -347,15 +347,21 @@ class GitHubAdapter:
             )
             for installation in reach.installations
         )
+        hint = (
+            'Pass resources={"repositories": ["owner/name", ...]} to '
+            "set_agent_service (repositories in one grant must belong to "
+            "one GitHub account)."
+        )
+        if reach.sso_hidden:
+            hint += (
+                " Some organizations hide repositories until you authorize "
+                "SSO for the GitHub App."
+            )
         return GrantResources(
             resource_kind="repositories",
             resource_key="repositories",
             groups=groups,
-            hint=(
-                'Pass resources={"repositories": ["owner/name", ...]} to '
-                "set_agent_service (repositories in one grant must belong to "
-                "one GitHub account)."
-            ),
+            hint=hint,
         )
 
     async def resolve_grant_resources(
@@ -376,10 +382,12 @@ class GitHubAdapter:
         if (
             not isinstance(raw, list)
             or not raw
+            or len(raw) > MAX_REPOSITORIES
             or not all(isinstance(name, str) and name.strip() for name in raw)
         ):
             raise ServiceAdapterError(
-                'Choose 1 to 50 GitHub repositories as "owner/name" strings.'
+                f"Choose 1 to {MAX_REPOSITORIES} GitHub repositories as "
+                '"owner/name" strings.'
             )
         return await self.resolve_repositories(
             access_token, [name.strip() for name in raw]

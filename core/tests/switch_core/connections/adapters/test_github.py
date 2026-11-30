@@ -562,6 +562,16 @@ class TestGrantResources:
             ("example-org/app", True),
             ("example-org/docs", False),
         ]
+        assert "SSO" not in (found.hint or "")
+
+        github.repositories = AsyncMock(
+            return_value=github_provider.GitHubReach(
+                installations=INSTALLATIONS, sso_hidden=True
+            )
+        )
+        sso_found = await adapter.list_grant_resources("gho_x", pasted=False)
+        assert sso_found is not None
+        assert "SSO" in (sso_found.hint or "")
 
     async def test_pasted_token_is_not_resource_selectable(
         self, adapter: GitHubAdapter, github: AsyncMock
