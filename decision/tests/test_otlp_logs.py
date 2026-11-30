@@ -373,6 +373,7 @@ OTLP_VARS = (
     "OTLP_HEADERS",
     "OTLP_TIMEOUT_SECONDS",
     "DEPLOYMENT_ID",
+    "OTLP_METRICS_ENABLED",
 )
 
 
@@ -396,8 +397,9 @@ def test_nothing_is_shipped_by_default(otlp_env):
         headers={},
         timeout_seconds=10.0,
         deployment_id=None,
+        metrics_enabled=True,
     )
-    assert not settings.shipping
+    assert not settings.shipping and not settings.metrics_shipping
 
 
 def test_shipping_needs_the_endpoint_and_the_flag(otlp_env):
@@ -423,9 +425,20 @@ def test_the_flag_is_read_as_switch_core_reads_it(otlp_env, raw, expected):
     assert load_otlp_settings().logs_enabled is expected
 
 
-def test_metrics_only_settings_need_no_deployment_id(otlp_env):
-    otlp_env(OTLP_ENDPOINT="https://collector.example", OTLP_LOGS_ENABLED="false")
-    assert not load_otlp_settings().shipping
+def test_an_endpoint_with_nothing_shipped_needs_no_deployment_id(otlp_env):
+    otlp_env(
+        OTLP_ENDPOINT="https://collector.example",
+        OTLP_LOGS_ENABLED="false",
+        OTLP_METRICS_ENABLED="false",
+    )
+    settings = load_otlp_settings()
+    assert not settings.shipping and not settings.metrics_shipping
+
+
+def test_metrics_are_on_with_an_endpoint_unless_turned_off(otlp_env):
+    otlp_env(OTLP_ENDPOINT="https://collector.example", DEPLOYMENT_ID=DEPLOYMENT_ID)
+    settings = load_otlp_settings()
+    assert settings.metrics_shipping and not settings.shipping
 
 
 @pytest.mark.parametrize(
@@ -448,6 +461,8 @@ def test_metrics_only_settings_need_no_deployment_id(otlp_env):
             {"OTLP_ENDPOINT": "https://collector.example", "OTLP_LOGS_ENABLED": "1"},
             "DEPLOYMENT_ID must be set",
         ),
+        ({"OTLP_ENDPOINT": "https://collector.example"}, "DEPLOYMENT_ID must be set"),
+        ({"OTLP_METRICS_ENABLED": "maybe"}, "OTLP_METRICS_ENABLED"),
         ({"DEPLOYMENT_ID": "deployment-1"}, "UUID"),
     ],
     ids=[
@@ -459,6 +474,8 @@ def test_metrics_only_settings_need_no_deployment_id(otlp_env):
         "bad-header",
         "zero-timeout",
         "no-deployment-id",
+        "metrics-without-deployment-id",
+        "bad-metrics-flag",
         "bad-deployment-id",
     ],
 )
@@ -478,6 +495,7 @@ def _shipping_to(url: str) -> OtlpLogSettings:
         headers={"dd-api-key": "placeholder"},
         timeout_seconds=5.0,
         deployment_id=DEPLOYMENT_ID,
+        metrics_enabled=False,
     )
 
 
@@ -568,6 +586,7 @@ def test_without_an_endpoint_nothing_is_shipped_or_said(monkeypatch, json_log):
         headers={},
         timeout_seconds=10.0,
         deployment_id=None,
+        metrics_enabled=False,
     )
     with _service(monkeypatch, otlp) as tc:
         assert _otlp_handlers() == []
@@ -587,6 +606,7 @@ def test_an_endpoint_with_logs_off_sends_nothing(monkeypatch, collector):
         headers={},
         timeout_seconds=10.0,
         deployment_id=None,
+        metrics_enabled=False,
     )
     with _service(monkeypatch, otlp) as tc:
         assert _otlp_handlers() == []
