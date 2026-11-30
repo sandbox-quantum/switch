@@ -30,8 +30,11 @@ each service's direct web URL (`services[].url`).
     currently only be signed into inside Switch Console — say so up front and link
     `[Connectors](switchdash://open/connections)` instead of bouncing them through the
     gateway web UI first.
-- **Needs their choice** (such as which GitHub repositories): link the agent's
-  Connections, `switchdash://open/agent/<agent-id>?tab=connections`, once it exists.
+- **Needs their choice** (such as which GitHub repositories): link the connector's own
+  page (`services[].url` from `get_my_context`, or `[Connectors](switchdash://open/connections)`)
+  and point them to **Agents → Add agent** to pick the agent and repositories (the
+  agent's own page, `switchdash://open/agent/<agent-id>?tab=connections`, does not show
+  the repo picker on the web app). Never `curl` external APIs to look up private repo IDs.
 - **Not offered as a connector:** the machine's own access may cover it; see "Access the
   machine already has" below.
 
