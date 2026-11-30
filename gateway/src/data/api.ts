@@ -1793,17 +1793,33 @@ export async function deleteMyAccount(email: string): Promise<void> {
   await jsonRequest("/auth/me", "DELETE", { email });
 }
 
-/** Wipes a test account and everything it owns, on a test server that allows it, confirmed by its email. */
-export async function resetTestAccount(email: string): Promise<void> {
-  await jsonRequest("/auth/me/reset-test-account", "POST", { email });
-}
-
-/** Where wiping what a test account owns, keeping its login, has got to:
- * `finished` once it is done and the browser signed out; otherwise `waiting`
- * says what it waits on, and asking again carries on. */
+/** Where wiping a test account (or what it owns, keeping its login) has got
+ * to: `finished` once it is done and the browser signed out; otherwise
+ * `waiting` says what it waits on, and asking again carries on. */
 export interface StartOverProgress {
   finished: boolean;
   waiting: string | null;
+}
+
+/** Wipes a test account and everything it owns, on a test server that allows it, confirmed by its email.
+ * While a cloud machine is still being torn down it says what it waits on; a server older than that
+ * answer finished whenever it answered. */
+export async function resetTestAccount(email: string): Promise<StartOverProgress> {
+  const res = await gatewayFetch(
+    `${BASE}/auth/me/reset-test-account`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ email }),
+    },
+    LONG_REQUEST_TIMEOUT_MS,
+  );
+  if (!res.ok) throw await failure(res);
+  const body = (await res.json().catch(() => ({}))) as Partial<StartOverProgress>;
+  if (body.finished === false) {
+    return { finished: false, waiting: typeof body.waiting === "string" ? body.waiting : null };
+  }
+  return { finished: true, waiting: null };
 }
 
 export async function startOverTestAccount(email: string): Promise<StartOverProgress> {

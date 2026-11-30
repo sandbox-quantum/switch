@@ -1370,8 +1370,9 @@ class DeleteAccountRequest(BaseModel):
 
 
 class StartOverResponse(BaseModel):
-    """`POST /auth/me/start-over`: `finished` once the account is wiped and
-    signed out; otherwise `waiting` says what it waits on, to ask again."""
+    """`POST /auth/me/start-over` and `POST /auth/me/reset-test-account`:
+    `finished` once the account is wiped and signed out; otherwise `waiting`
+    says what it waits on, to ask again."""
 
     finished: bool
     waiting: str | None
