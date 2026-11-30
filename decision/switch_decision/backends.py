@@ -5,6 +5,8 @@ import hashlib
 import json
 import math
 import os
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
 from typing import Any, Literal, get_args
 
@@ -339,9 +341,33 @@ def _aws_client(region: str, settings: Settings) -> Any:
                 read_timeout=settings.timeout_s,
                 connect_timeout=5,
                 retries={"max_attempts": 2},
+                max_pool_connections=settings.aws_max_pool,
             ),
         )
     return _aws_clients[key]
+
+
+# boto3 blocks, so every Bedrock call runs on a worker thread from a pool of
+# its own, as large as the clients' connection pools (DECISION_AWS_MAX_POOL).
+# The event loop's default executor is min(32, CPUs + 4) threads, shared with
+# everything else, and a call abandoned at the deadline or by the race keeps
+# its thread until Bedrock answers.
+_bedrock_executors: dict[int, ThreadPoolExecutor] = {}
+
+
+def bedrock_executor(settings: Settings) -> ThreadPoolExecutor:
+    size = settings.aws_max_pool
+    if size not in _bedrock_executors:
+        _bedrock_executors[size] = ThreadPoolExecutor(
+            max_workers=size, thread_name_prefix="bedrock"
+        )
+    return _bedrock_executors[size]
+
+
+async def on_bedrock_thread[T](settings: Settings, call: Callable[[], T]) -> T:
+    return await asyncio.get_running_loop().run_in_executor(
+        bedrock_executor(settings), call
+    )
 
 
 def bedrock_client(settings: Settings) -> Any:
@@ -373,8 +399,8 @@ async def ask_bedrock(settings: Settings, req: DecideRequest) -> ModelAnswer:
         request = bedrock_request(req, settings)
         # The client is made in the thread too: the first one resolves AWS
         # credentials, which can block on the network.
-        body = await asyncio.to_thread(
-            lambda: bedrock_client(settings).converse(**request)
+        body = await on_bedrock_thread(
+            settings, lambda: bedrock_client(settings).converse(**request)
         )
     except (BotoCoreError, ClientError) as exc:
         raise _bedrock_failure(where, exc) from exc
@@ -475,7 +501,7 @@ async def ask_bedrock_openai(settings: Settings, req: DecideRequest) -> ModelAns
         return response["body"].read(), bedrock_retries(response)
 
     try:
-        raw, retries = await asyncio.to_thread(invoke)
+        raw, retries = await on_bedrock_thread(settings, invoke)
     except (BotoCoreError, ClientError) as exc:
         raise _bedrock_failure(where, exc) from exc
     try:

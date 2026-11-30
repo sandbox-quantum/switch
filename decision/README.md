@@ -150,7 +150,8 @@ service stops waiting and answers `502` with `error_kind:
 failed` line says `error=deadline deadline_exceeded=true deadline_s=…
 elapsed_ms=…` (with `fallback=deadline` when the backend has a fallback). A
 Bedrock call runs in a thread that cannot be stopped; its late answer is
-dropped.
+dropped, and the thread (one of `DECISION_AWS_MAX_POOL`) stays busy until
+Bedrock answers or the call's read timeout passes.
 
 It is not `DECISION_TIMEOUT_S`, which is each call's own read timeout (and
 Bedrock's client retries once, so one call can take twice that). The deadline
@@ -433,6 +434,7 @@ An answer that names an agent who is not a candidate is not a failure: it is
 | `DECISION_FALLBACK_AFTER_S` | `2` | seconds a primary backend has before its fallback is asked too; more than 0 and less than `DECISION_TIMEOUT_S` and `DECISION_DEADLINE_S`. Read only with a fallback |
 | `DECISION_FALLBACK_CONFIDENCE_THRESHOLD` | unset | 0 to 1: the threshold any fallback's answer is held to (plain threshold rule, no lead). Unset, the fallback backend's own threshold, else the primary's rule. A request's own threshold wins over it. Read only with a fallback |
 | `AWS_REGION`, `AWS_PROFILE` | `us-east-1`, unset | standard AWS credential chain |
+| `DECISION_AWS_MAX_POOL` | `50` | connections each Bedrock client keeps open (botocore's `max_pool_connections`, 10 by default), and the worker threads Bedrock calls run on, a pool of their own. At least 1. At 1,000 decisions a minute botocore's 10 filled repeatedly; a call abandoned at the deadline or by the race keeps its thread until Bedrock answers |
 | `ANTHROPIC_API_KEY` | unset | service-wide key when `DECISION_BACKEND=anthropic` |
 | `GEMINI_DECISION_API_KEY` | unset | Google API key for `gemini_decision`; required (startup fails without it) when `DECISION_BACKEND=gemini_decision`. Never logged |
 | `DECISION_GEMINI_MODEL` | `gemini-decision-1` | the Decisions API model |

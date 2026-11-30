@@ -92,6 +92,11 @@ version of their own to them without also giving them a release of their own.
   set and metrics or logs are on.
 
 #### Changed
+- **The decision service keeps more Bedrock calls in flight.** Each Bedrock
+  client's connection pool and a thread pool of its own for Bedrock calls are
+  sized by `DECISION_AWS_MAX_POOL` (default 50, up from botocore's 10
+  connections and the event loop's shared CPUs + 4 threads), which a load of
+  1,000 decisions a minute filled.
 - **Throttling is its own decision error kind.** Bedrock's
   `ThrottlingException` and `ServiceQuotaExceededException`, and any `429`,
   are `error_kind: "throttled"` instead of `backend_refused`, which now means

@@ -51,6 +51,9 @@ DEFAULT_DECISION_DEADLINE_S = 6.0
 # switch-core sends up to 30 thread messages; a prompt keeps them all, and the
 # room's latest DECISION_HISTORY_LIMIT (8).
 DEFAULT_THREAD_HISTORY_LIMIT = 30
+# Connections each Bedrock client may keep open, and threads Bedrock calls run
+# on. botocore's default pool of 10 filled at 1,000 decisions a minute.
+DEFAULT_AWS_MAX_POOL = 50
 # Keep-warm is on by default for this backend only, at this interval.
 KEEPWARM_DEFAULT_BACKEND = "bedrock_openai"
 DEFAULT_KEEPWARM_S = 90.0
@@ -138,6 +141,9 @@ class Settings:
     # How many of the thread's latest messages a prompt keeps; history_limit
     # is the room's (`recent`).
     thread_history_limit: int = DEFAULT_THREAD_HISTORY_LIMIT
+    # Each Bedrock client's connection pool, and the worker threads Bedrock
+    # calls run on.
+    aws_max_pool: int = DEFAULT_AWS_MAX_POOL
 
     @property
     def history_limits(self) -> HistoryLimits:
@@ -279,20 +285,17 @@ def _deadline() -> float:
     return deadline_s
 
 
-def _thread_history_limit() -> int:
-    raw = os.environ.get("DECISION_THREAD_HISTORY_LIMIT", "").strip()
+def _count_setting(name: str, default: int) -> int:
+    """A whole number of at least 1, or `default` when unset."""
+    raw = os.environ.get(name, "").strip()
     if not raw:
-        return DEFAULT_THREAD_HISTORY_LIMIT
+        return default
     try:
         value = int(raw)
     except ValueError:
-        raise ValueError(
-            f"DECISION_THREAD_HISTORY_LIMIT must be a whole number, got {raw!r}"
-        ) from None
+        raise ValueError(f"{name} must be a whole number, got {raw!r}") from None
     if value < 1:
-        raise ValueError(
-            f"DECISION_THREAD_HISTORY_LIMIT must be at least 1, got {value}"
-        )
+        raise ValueError(f"{name} must be at least 1, got {value}")
     return value
 
 
@@ -442,7 +445,10 @@ def load_settings() -> Settings:
         fallback_confidence_threshold=fallback_threshold,
         deadline_s=deadline_s,
         keepwarm_s=_keepwarm(backend),
-        thread_history_limit=_thread_history_limit(),
+        thread_history_limit=_count_setting(
+            "DECISION_THREAD_HISTORY_LIMIT", DEFAULT_THREAD_HISTORY_LIMIT
+        ),
+        aws_max_pool=_count_setting("DECISION_AWS_MAX_POOL", DEFAULT_AWS_MAX_POOL),
     )
     _check_fallback_primaries(settings)
     return settings
