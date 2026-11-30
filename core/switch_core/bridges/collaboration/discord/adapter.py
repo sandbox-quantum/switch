@@ -813,6 +813,11 @@ class DiscordAdapter(PlatformAdapter):
     # channel root is in none of those, so a reply that names nobody reaches
     # nobody.
     notifies_only_by_mention: ClassVar[bool] = True
+
+    # A thread on Discord is a sidebar entry and a subscription for everyone
+    # in it, so one per message asked at the channel root fills the sidebar.
+    # What answers such a message stays in the channel beside it.
+    threads_answers_to_root_messages: ClassVar[bool] = False
     channel_mention: ClassVar[str | None] = "@everyone"
     #: Discord shows a bot's message to one member of a channel only in answer
     #: to an interaction, and a posted message is not one, so a notice about

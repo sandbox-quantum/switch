@@ -589,6 +589,20 @@ class PlatformAdapter(ABC):
     #: knew about.
     broadcasts_thread_replies: ClassVar[bool] = False
 
+    #: Whether what Switch says in answer to a message at the channel root goes
+    #: in a thread under that message.
+    #:
+    #: True where a thread reply is the quiet place for it, as on Slack, which
+    #: shows it under the message without adding to the channel.
+    #:
+    #: False where every new thread is a conversation of its own that people are
+    #: subscribed to and shown in their sidebar, as on Discord. There a turn's
+    #: activity, a command's result and a notice Switch posts for an agent stay
+    #: in the channel beside the message they answer, and a thread is used only
+    #: when the person was already in one. Whatever an agent itself chooses to
+    #: thread is left where it put it.
+    threads_answers_to_root_messages: ClassVar[bool] = True
+
     #: The token that pages every member of a channel, for a room-wide mention.
     #:
     #: None where the platform has none a bot can send. A room-wide mention
