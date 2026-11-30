@@ -47,7 +47,6 @@ export const STABLE_MANAGED_SERVER_FLAGS: readonly string[] = [
   'service_connections',
   'group_chats',
   'buddy_slack_handoff',
-  'gateway_v2',
 ];
 
 /**
@@ -129,6 +128,7 @@ export function buildEnvFile(params: LocalServerEnvParams): string {
     `SWITCH_IMAGE_NAMESPACE=${namespace}`,
     `SWITCH_VERSION=${version}`,
     `SWITCH_BIND_ADDR=${LOCAL_SERVER_BIND_ADDR}`,
+    `POSTGRES_BIND_ADDR=${LOCAL_SERVER_BIND_ADDR}`,
     `GATEWAY_HOST_PORT=${ports.gateway}`,
     `API_HOST_PORT=${ports.api}`,
     `POSTGRES_HOST_PORT=${ports.postgres}`,

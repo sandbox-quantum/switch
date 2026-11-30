@@ -42,8 +42,8 @@ vi.mock('@renderer/lib/stores/app-state', () => ({
   appState: { navigation: { navigate } },
 }));
 
+import { Dialog, DialogContent } from '@switch-console/chat-ui/primitives/dialog';
 import { DeleteAccountModal } from '@renderer/features/switch-servers/delete-account-modal';
-import { Dialog, DialogContent } from '@renderer/lib/ui/dialog';
 import '@renderer/index.css';
 
 let container: HTMLDivElement | null = null;
@@ -156,7 +156,7 @@ describe('DeleteAccountModal in reset mode', () => {
     'resets, closes, and opens the sign-in page of the first-run flow (cloud: %s)',
     async (isCloud, via) => {
       cloud.is = isCloud;
-      resetTestAccount.mockResolvedValueOnce(undefined);
+      resetTestAccount.mockResolvedValueOnce({ finished: true, waiting: null });
       const onClose = await render('reset');
       await type('ada@example.test');
       await act(async () => button('Reset test account').click());
@@ -168,4 +168,21 @@ describe('DeleteAccountModal in reset mode', () => {
       expect(rehearse).not.toHaveBeenCalled();
     }
   );
+
+  it('says what the reset waits on and stays open, signing nothing out', async () => {
+    resetTestAccount.mockResolvedValueOnce({
+      finished: false,
+      waiting: 'Your cloud machine is being torn down.',
+    });
+    const onClose = await render('reset');
+    await type('ada@example.test');
+    await act(async () => button('Reset test account').click());
+    expect(document.querySelector('[role="status"]')?.textContent).toBe(
+      'Your cloud machine is being torn down. Ask again in a minute to finish it.'
+    );
+    expect(document.querySelector('[role="alert"]')).toBeNull();
+    expect(onClose).not.toHaveBeenCalled();
+    expect(navigate).not.toHaveBeenCalled();
+    expect(toastSuccess).not.toHaveBeenCalled();
+  });
 });

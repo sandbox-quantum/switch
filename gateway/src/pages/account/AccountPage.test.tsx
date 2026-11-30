@@ -29,6 +29,7 @@ const me = (overrides: Partial<Me> = {}): Me => ({
 interface Call {
   method: string;
   path: string;
+  query: string;
   body: unknown;
 }
 
@@ -38,9 +39,14 @@ function answer(routes: Record<string, unknown>): Call[] {
   vi.stubGlobal(
     "fetch",
     vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-      const path = String(input).replace(/^\/gateway/, "").split("?")[0];
+      const [path, query = ""] = String(input).replace(/^\/gateway/, "").split("?");
       const method = init?.method ?? "GET";
-      calls.push({ method, path, body: init?.body ? JSON.parse(String(init.body)) : undefined });
+      calls.push({
+        method,
+        path,
+        query,
+        body: init?.body ? JSON.parse(String(init.body)) : undefined,
+      });
       const key = `${method} ${path}`;
       if (!(key in routes))
         return new Response(JSON.stringify({ detail: `unmocked ${key}` }), { status: 404 });
@@ -178,7 +184,9 @@ describe("Your account", () => {
     expect((await card.findByRole("alert")).textContent).toBe(
       "Couldn't sign out of every device: Internal Server Error",
     );
-    const again = card.getByRole("button", { name: "Sign out of all devices" }) as HTMLButtonElement;
+    const again = card.getByRole("button", {
+      name: "Sign out of all devices",
+    }) as HTMLButtonElement;
     expect(again.disabled).toBe(false);
     fireEvent.click(again);
     expect(auth.logoutEverywhere).toHaveBeenCalledTimes(2);
@@ -250,7 +258,9 @@ describe("Deleting your account", () => {
     const dialog = within(await openDelete());
     const field = await dialog.findByLabelText("Type ada@example.test to confirm");
     expect(
-      dialog.getByText(/A workspace only you are in is deleted too, unless something is still in it/),
+      dialog.getByText(
+        /A workspace only you are in is deleted too, unless something is still in it/,
+      ),
     ).toBeTruthy();
     const confirm = dialog.getByRole("button", { name: "Delete account" }) as HTMLButtonElement;
     expect(confirm.disabled).toBe(true);
@@ -261,9 +271,72 @@ describe("Deleting your account", () => {
     fireEvent.click(confirm);
     expect(await dialog.findByText("Your account is deleted")).toBeTruthy();
     expect(calls.find((c) => c.method === "DELETE")?.body).toEqual({ email: "ADA@example.test" });
+    expect(calls.find((c) => c.path === "/auth/me/deletion")?.query).toBe("");
     expect(auth.logout).not.toHaveBeenCalled();
     fireEvent.click(dialog.getByRole("button", { name: "Done" }));
     expect(auth.logout).toHaveBeenCalledTimes(1);
+  });
+
+  it("resets a test account on a test server, then signs out on closing", async () => {
+    signedIn();
+    const calls = answer({
+      "GET /auth/config": { password_login_enabled: true, test_account_reset_enabled: true },
+      "GET /auth/me": me(),
+      "GET /auth/me/deletion": { refusal: null },
+      "POST /auth/me/reset-test-account": { ok: true },
+    });
+    render(<AccountPage />);
+    fireEvent.click(await screen.findByRole("button", { name: "Reset test account" }));
+    const dialog = within(await screen.findByRole("dialog"));
+    fireEvent.change(await dialog.findByLabelText("Type ada@example.test to confirm"), {
+      target: { value: "ada@example.test" },
+    });
+    fireEvent.click(dialog.getByRole("button", { name: "Reset test account" }));
+    expect(await dialog.findByText("Your test account is reset")).toBeTruthy();
+    expect(calls.find((c) => c.path === "/auth/me/reset-test-account")?.body).toEqual({
+      email: "ada@example.test",
+    });
+    // The reset's own check: a cloud machine doesn't stop a reset, which tears it down.
+    expect(calls.find((c) => c.path === "/auth/me/deletion")?.query).toBe("mode=reset");
+    expect(calls.some((c) => c.method === "DELETE")).toBe(false);
+    fireEvent.click(dialog.getByRole("button", { name: "Done" }));
+    expect(auth.logout).toHaveBeenCalledTimes(1);
+  });
+
+  it("says what a test-account reset waits on, keeping the dialog and the session", async () => {
+    signedIn();
+    answer({
+      "GET /auth/config": { password_login_enabled: true, test_account_reset_enabled: true },
+      "GET /auth/me": me(),
+      "GET /auth/me/deletion": { refusal: null },
+      "POST /auth/me/reset-test-account": {
+        finished: false,
+        waiting: "Your cloud machine is being torn down.",
+      },
+    });
+    render(<AccountPage />);
+    fireEvent.click(await screen.findByRole("button", { name: "Reset test account" }));
+    const dialog = within(await screen.findByRole("dialog"));
+    fireEvent.change(await dialog.findByLabelText("Type ada@example.test to confirm"), {
+      target: { value: "ada@example.test" },
+    });
+    fireEvent.click(dialog.getByRole("button", { name: "Reset test account" }));
+    expect(
+      await dialog.findByText(
+        "Your cloud machine is being torn down. Confirm again in a minute to finish it.",
+      ),
+    ).toBeTruthy();
+    expect(dialog.queryByText("Your test account is reset")).toBeNull();
+    expect(dialog.queryByRole("alert")).toBeNull();
+    expect(auth.logout).not.toHaveBeenCalled();
+  });
+
+  it("offers no test-account reset outside test servers", async () => {
+    signedIn();
+    answer({ "GET /auth/me": me() });
+    render(<AccountPage />);
+    await screen.findByRole("button", { name: "Delete account" });
+    expect(screen.queryByRole("button", { name: "Reset test account" })).toBeNull();
   });
 
   it("leaves the page by loading the app again when signing out afterwards fails", async () => {
@@ -291,7 +364,8 @@ describe("Deleting your account", () => {
 
   it("shows a refusal from the deletion itself as it shows the check's, in place of the form", async () => {
     signedIn();
-    const reason = "You're the only admin of Acme, which has other users. Make one of them an admin first.";
+    const reason =
+      "You're the only admin of Acme, which has other users. Make one of them an admin first.";
     answer({
       "GET /auth/me": me(),
       "GET /auth/me/deletion": { refusal: null },

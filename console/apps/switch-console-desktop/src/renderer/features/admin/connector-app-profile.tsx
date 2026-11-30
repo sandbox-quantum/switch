@@ -1,3 +1,14 @@
+import { Badge } from '@switch-console/chat-ui/primitives/badge';
+import { Button } from '@switch-console/chat-ui/primitives/button';
+import { CopyButton } from '@switch-console/chat-ui/primitives/copy-button';
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from '@switch-console/chat-ui/primitives/dropdown-menu';
+import { Spinner } from '@switch-console/chat-ui/primitives/spinner';
 import { format } from 'date-fns';
 import { ArrowLeft, CircleCheck, CircleX, ExternalLink, MoreHorizontal } from 'lucide-react';
 import { Fragment, useState } from 'react';
@@ -5,16 +16,6 @@ import { ConnectionIcon } from '@renderer/features/switch-servers/connection-ico
 import { failureText } from '@renderer/lib/errors/describe-failure';
 import { rpc } from '@renderer/lib/ipc';
 import { openExternalUrl } from '@renderer/lib/open-external';
-import { Badge } from '@renderer/lib/ui/badge';
-import { Button } from '@renderer/lib/ui/button';
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuSeparator,
-  DropdownMenuTrigger,
-} from '@renderer/lib/ui/dropdown-menu';
-import { Spinner } from '@renderer/lib/ui/spinner';
 import type { ConnectorApp } from '@shared/core/switch-servers/connector-apps';
 import {
   type DetailRow,
@@ -35,7 +36,6 @@ import {
 } from './connector-apps';
 import { useLastChecks, useReloadConnectorApps } from './connector-apps-queries';
 import { useConnectorAppDialogs } from './connector-apps-tab';
-import { CopyButton } from './copy-button';
 
 /**
  * One connector app on its own page, in front of the tiles: whether it is

@@ -111,10 +111,13 @@ cp "$REPO/.env.example" "$ENV_FILE"
 "$REPO/deploy/local/generate-env-secrets.sh" "$ENV_FILE" e2e
 if [ "$LANE" = browser ]; then
   # Every flag a page of the role matrix (gateway/src/routes/roleMatrix.ts)
-  # needs, so every page is there to open: connectors and the organization's
-  # connector apps (agent management is always on). Not follow-ups, nor their
-  # short window: only the fast lane's follow-ups scenario uses them.
-  FLAGS=service_connections,organization_connector_apps
+  # needs, so every page is there to open: connectors, the organization's
+  # connector apps, chats and getting started on the web, with the buddy and
+  # cloud machines it needs (agent management is always on). Not follow-ups,
+  # nor their short window: only the fast lane's follow-ups scenario uses them.
+  # Nor message routing: a page that names a flag is checked with the server's
+  # flags as they are, so its "not turned on" page is the one checked here.
+  FLAGS=service_connections,organization_connector_apps,gateway_chats,gateway_onboarding,switch_buddy,hosted_agents
   sed -i.bak -e "s|^FEATURE_FLAGS_ENABLED=.*|FEATURE_FLAGS_ENABLED=$FLAGS|" "$ENV_FILE"
   rm -f "$ENV_FILE.bak"
 elif [ "$NEEDS_CONTROLLER" = 0 ]; then
@@ -130,6 +133,9 @@ fi
 # hourly cap well above the accounts a run makes, since the cap counts every
 # account created and a --keep stack may be run against again.
 printf 'GATEWAY_SIGNUP_ENABLED=true\nGATEWAY_SIGNUP_MAX_PER_HOUR=1000\n' >>"$ENV_FILE"
+# One organization per person and one workspace per organization, as on
+# Switch Cloud: the organizations and role-matrix scenarios expect the refusals.
+printf 'GATEWAY_ONE_ORGANIZATION_ONE_WORKSPACE=true\n' >>"$ENV_FILE"
 chmod 600 "$ENV_FILE"
 set -a; source "$ENV_FILE"; set +a
 

@@ -36,6 +36,8 @@ const state = vi.hoisted(() => ({
   /** Servers that have organizations, and the ones that refuse adding a workspace. */
   organizations: new Set<string>(),
   noAdd: new Set<string>(),
+  /** Servers that give each organization one workspace. */
+  oneWorkspace: new Set<string>(),
   showModal: vi.fn(),
   listPendingInvitations: vi.fn(),
   acceptPendingInvitation: vi.fn(),
@@ -53,6 +55,7 @@ vi.mock('@renderer/lib/ipc', () => ({
         Promise.resolve({
           canCreate: !state.noCreate.has(serverId),
           canAddWorkspace: !state.noAdd.has(serverId),
+          oneWorkspacePerOrganization: state.oneWorkspace.has(serverId),
           organizations: state.organizations.has(serverId),
           workspaceId: state.activeId,
         }),
@@ -258,6 +261,7 @@ beforeEach(() => {
   state.noCreate.clear();
   state.organizations.clear();
   state.noAdd.clear();
+  state.oneWorkspace.clear();
   state.showModal.mockReset();
   state.listPendingInvitations.mockReset().mockResolvedValue({ kind: 'listed', invitations: [] });
   state.acceptPendingInvitation.mockReset();
@@ -586,6 +590,22 @@ describe('organizations in the switcher', () => {
     await openSwitcher(
       [server('srv-1', 'Cloud')],
       [workspace('ws-a', 'srv-1', { organization: ACME, role: 'admin' })],
+      'ws-a'
+    );
+    await settle();
+
+    expect(menuRows().some((text) => text.startsWith('Add workspace'))).toBe(false);
+  });
+
+  it('offers Add workspace in no organization where each has one workspace', async () => {
+    state.organizations.add('srv-1');
+    state.oneWorkspace.add('srv-1');
+    await openSwitcher(
+      [server('srv-1', 'Cloud')],
+      [
+        workspace('ws-a', 'srv-1', { organization: GLOBEX }),
+        workspace('ws-b', 'srv-1', { organization: ACME, role: 'admin' }),
+      ],
       'ws-a'
     );
     await settle();

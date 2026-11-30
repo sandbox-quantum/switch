@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { useAuth } from "../../data/AuthContext";
 import OnboardingPage from "./OnboardingPage";
@@ -38,26 +38,44 @@ function signedIn(isOperator: boolean) {
       can_create_workspace: false,
     },
     refresh: vi.fn(),
+    capabilities: { features: {} },
   } as unknown as ReturnType<typeof useAuth>);
 }
 
 const NONE_LEFT: Answer = [200, []];
 
+/** Nobody invited them. */
+const NO_OFFERS = { "GET /invitations/mine": NONE_LEFT };
+
+const realLocation = window.location;
+
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
+  Object.defineProperty(window, "location", { value: realLocation, configurable: true });
 });
+
+function captureNavigation(): { assign: ReturnType<typeof vi.fn> } {
+  const location = { assign: vi.fn() };
+  Object.defineProperty(window, "location", { value: location, configurable: true });
+  return location;
+}
 
 describe("OnboardingPage", () => {
   it.each([false, true])(
-    "asks for an invite link, platform operator or not (%s)",
+    "asks for an invite link, platform operator or not (%s), and offers no workspace by email domain",
     async (isOperator) => {
-      const asked = answer({ "GET /organizations/without-workspace": NONE_LEFT });
+      const asked = answer({ "GET /organizations/without-workspace": NONE_LEFT, ...NO_OFFERS });
       signedIn(isOperator);
       render(<OnboardingPage />);
 
       expect(await screen.findByText(/Ask a workspace admin for an invite link/)).toBeTruthy();
-      expect(asked).toEqual(["GET /organizations/without-workspace"]);
+      await waitFor(() =>
+        expect([...asked].sort()).toEqual([
+          "GET /invitations/mine",
+          "GET /organizations/without-workspace",
+        ]),
+      );
     },
   );
 
@@ -68,6 +86,7 @@ describe("OnboardingPage", () => {
         [200, []],
       ],
       "POST /organizations/o1/leave": [200, { ok: true }],
+      ...NO_OFFERS,
     });
     signedIn(false);
     render(<OnboardingPage />);
@@ -83,5 +102,56 @@ describe("OnboardingPage", () => {
     expect(await screen.findByText("You left Acme Inc.")).toBeTruthy();
     expect(asked).toContain("POST /organizations/o1/leave");
     expect(screen.queryByText(/You're still in Acme Inc/)).toBeNull();
+  });
+
+  it("accepts an invitation addressed to them, opening its workspace", async () => {
+    const asked = answer({
+      "GET /organizations/without-workspace": NONE_LEFT,
+      "GET /invitations/mine": [
+        200,
+        [
+          {
+            id: "i1",
+            tenant_id: "t1",
+            tenant_slug: "acme",
+            tenant_name: "Acme",
+            role: "member",
+            expires_at: "2099-01-01T00:00:00Z",
+            invited_by: "Ada",
+            created_at: "2026-01-01T00:00:00Z",
+          },
+        ],
+      ],
+      "POST /invitations/mine/accept": [200, { id: "t1", name: "Acme", role: "member", already_member: false }],
+    });
+    const location = captureNavigation();
+    signedIn(false);
+    render(<OnboardingPage />);
+
+    expect(await screen.findByText("Ada invited you as member")).toBeTruthy();
+    expect(screen.getByText(/^You can join these\./)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: /Acme.*Accept/ }));
+
+    await waitFor(() => expect(location.assign).toHaveBeenCalledWith("/"));
+    const sent = vi.mocked(fetch).mock.calls.find(([url]) => String(url).endsWith("/invitations/mine/accept"));
+    expect(JSON.parse(String(sent?.[1]?.body))).toEqual({ tenant_id: "t1", invitation_id: "i1" });
+    expect(asked).toContain("POST /invitations/mine/accept");
+  });
+
+  it("says when it could not check for invitations, and checks again on Retry", async () => {
+    const asked = answer({
+      "GET /organizations/without-workspace": NONE_LEFT,
+      "GET /invitations/mine": [
+        [500, { detail: "The invitations could not be read." }],
+        [200, []],
+      ],
+    });
+    signedIn(false);
+    render(<OnboardingPage />);
+
+    expect(await screen.findByText("The invitations could not be read.")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(screen.queryByText("The invitations could not be read.")).toBeNull());
+    expect(asked.filter((key) => key === "GET /invitations/mine")).toHaveLength(2);
   });
 });

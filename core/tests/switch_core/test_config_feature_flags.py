@@ -11,9 +11,12 @@ from switch_core.feature_flags import (
     AGENT_MANAGEMENT,
     ALWAYS_ON_FEATURE_FLAGS,
     ECOSYSTEM_SHOW_OWNERS,
-    GATEWAY_V2,
+    GATEWAY_CHATS,
+    GATEWAY_ONBOARDING,
     GROUP_CHATS,
+    HOSTED_AGENTS,
     KNOWN_FEATURE_FLAGS,
+    SWITCH_BUDDY,
 )
 
 _BASE_KWARGS = dict(
@@ -48,17 +51,6 @@ def test_listed_flags_are_on(monkeypatch: pytest.MonkeyPatch) -> None:
     }
 
 
-def test_the_dashboard_layout_flag_is_always_on_and_still_accepted(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    # Switch Console picks its links into the dashboard by gateway_v2, and
-    # deployments that turned it on still name it.
-    monkeypatch.setenv("FEATURE_FLAGS_ENABLED", GATEWAY_V2)
-    assert SwitchConfig(**_BASE_KWARGS).feature_flags[GATEWAY_V2] is True  # type: ignore[arg-type]
-    monkeypatch.setenv("FEATURE_FLAGS_ENABLED", "")
-    assert SwitchConfig(**_BASE_KWARGS).feature_flags[GATEWAY_V2] is True  # type: ignore[arg-type]
-
-
 def test_always_on_flags_listed_by_an_old_config_still_start(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -78,6 +70,21 @@ def test_an_unknown_flag_is_a_startup_error(monkeypatch: pytest.MonkeyPatch) -> 
     monkeypatch.setenv("FEATURE_FLAGS_ENABLED", "ecosystem.show_ownres")
     with pytest.raises(ValidationError, match="ecosystem.show_ownres"):
         SwitchConfig(**_BASE_KWARGS)  # type: ignore[arg-type]
+
+
+def test_getting_started_needs_chats_buddy_and_cloud_machines(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("FEATURE_FLAGS_ENABLED", f"{GATEWAY_ONBOARDING},{GATEWAY_CHATS}")
+    with pytest.raises(
+        ValidationError, match=rf"{GATEWAY_ONBOARDING}.*{HOSTED_AGENTS}.*{SWITCH_BUDDY}"
+    ):
+        SwitchConfig(**_BASE_KWARGS)  # type: ignore[arg-type]
+    monkeypatch.setenv(
+        "FEATURE_FLAGS_ENABLED",
+        f"{GATEWAY_ONBOARDING},{GATEWAY_CHATS},{SWITCH_BUDDY},{HOSTED_AGENTS}",
+    )
+    assert SwitchConfig(**_BASE_KWARGS).feature_flags[GATEWAY_ONBOARDING]  # type: ignore[arg-type]
 
 
 @pytest.mark.parametrize(
