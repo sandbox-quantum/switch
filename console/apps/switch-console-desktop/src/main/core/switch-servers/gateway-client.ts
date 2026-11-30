@@ -141,6 +141,7 @@ import {
   type NewRoomChannel,
   type RoomAccess,
   DEFAULT_DIRECTORY_SEARCH_HINT,
+  type TestAccountResetProgress,
 } from '@shared/core/switch-servers/switch-servers';
 import type {
   Invitation,
@@ -871,10 +872,36 @@ export async function deleteMyAccount(server: SwitchServer, email: string): Prom
 /**
  * Wipe the signed-in account and everything it owns on a server that allows
  * test-account resets, confirmed by its email. A server that does not, or
- * refuses, is raised with its own reason.
+ * refuses, is raised with its own reason. While a cloud machine is still being
+ * torn down the server answers with what it waits on; a server older than that
+ * answer finished whenever it answered at all.
  */
-export async function resetMyTestAccount(server: SwitchServer, email: string): Promise<void> {
-  await confirmByEmail(server, '/auth/me/reset-test-account', 'POST', email);
+export async function resetMyTestAccount(
+  server: SwitchServer,
+  email: string
+): Promise<TestAccountResetProgress> {
+  let response: Response;
+  try {
+    response = await gatewayFetch(server, '/auth/me/reset-test-account', {
+      authenticated: true,
+      method: 'POST',
+      body: { email },
+    });
+  } catch (error) {
+    if (error instanceof GatewayError && error.detail) throw new Error(error.detail);
+    throw error;
+  }
+  const body = (await response.json().catch(() => ({}))) as {
+    finished?: unknown;
+    waiting?: unknown;
+  };
+  if (body.finished === false) {
+    return {
+      finished: false,
+      waiting: typeof body.waiting === 'string' && body.waiting ? body.waiting : null,
+    };
+  }
+  return { finished: true, waiting: null };
 }
 
 async function confirmByEmail(
