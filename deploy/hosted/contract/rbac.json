@@ -774,6 +774,14 @@
         "resource": "secrets",
         "subresource": "",
         "verb": "update"
+      },
+      {
+        "group": "networking.k8s.io",
+        "name": "agent-egress",
+        "namespace": "(box)",
+        "resource": "networkpolicies",
+        "subresource": "",
+        "verb": "update"
       }
     ],
     "system:serviceaccount:switch-hosted:switch-hosted-reaper": [

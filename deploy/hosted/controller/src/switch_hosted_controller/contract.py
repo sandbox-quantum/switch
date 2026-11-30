@@ -564,6 +564,14 @@ def run_services() -> Cluster:
     # The same box asked for again (Core's retry): each object exists, so the operator reads it back and checks it.
     _provision(cluster, core, op, 1, "base", True)
 
+    # A box made under an older Switch server range (its `agent-egress` laid in as an administrator, as it was then):
+    # the operator's egress check replaces it with today's rule. Every other box's rule is current, and untouched.
+    _stale_egress(cluster, boxes["base"])
+    with cluster.acting(
+        ACCOUNT["provisioner"], "provisioner: a box's out-of-date agent-egress brought up to date"
+    ):
+        op.refresh_egress()
+
     # A warm pool box made, then bound to its person.
     pool_ns = box_namespace(_keyed(5 + 32))
     pool = {
@@ -782,6 +790,17 @@ def _edit_list(cluster: Cluster, name: str, add: dict[str, str]) -> None:
     data = cluster.objects[path].setdefault("data", {})
     for key, value in add.items():
         data[key] = base64.b64encode(value.encode()).decode()
+
+
+def _stale_egress(cluster: Cluster, namespace: str) -> None:
+    """`namespace`'s `agent-egress` as an older configuration made it: Core at another private range."""
+    path = _path_of(box_operator.egress_policy(namespace, operator_config()))
+    old = copy.deepcopy(cluster.objects[path])
+    for rule in old["spec"]["egress"]:
+        for peer in rule["to"]:
+            if "ipBlock" in peer:
+                peer["ipBlock"]["cidr"] = "198.51.100.0/28"
+    cluster.put(path, old)
 
 
 def _retry_takes_over_box_map(cluster: Cluster, core: _Core, op: box_operator.BoxOperator) -> None:
@@ -1278,6 +1297,10 @@ CORDON = G + "drain-worker-an-agents-node-cordoned-patch-node-contract-agents-no
 EVICT = G + "drain-worker-a-box-evicted-post-pod-eviction-box-0.json"
 ROOM = G + "drain-worker-a-placeholder-made-post-pod-drain-room-contract1.json"
 RETRY_MAP = G + "provisioner-a-migration-retry-s-box-takes-over-its-machine-put-secret-box-map.json"
+EGRESS_PUT = (
+    G
+    + "provisioner-a-box-s-out-of-date-agent-egress-brought-up-to-date-put-networkpolicy-agent-egress.json"
+)
 
 P1, P2, P3C, P3N = (
     "switch-v0-p1-namespaces",
@@ -1628,6 +1651,11 @@ BAD: list[Bad] = [
     Bad("p3-networkpolicy-deny-lets-egress-out", DENY, _set(("spec", "policyTypes"), ["Ingress"]), (P3N,), "default-deny must deny everything, in and out"),
     Bad("p3-networkpolicy-egress-to-another-port", EGRESS, _egress_port, (P3N,), "agent-egress must be exactly the template's"),
     Bad("p3-networkpolicy-core-another-range", EGRESS, _core_range("198.51.100.0/28"), (P3N,), "agent-egress must be exactly the template's"),
+    # Bringing an existing box's agent-egress up to date is held to the same shape as making it, and never runs
+    # inside a migration's copy window (the runner's rule then).
+    Bad("p3-networkpolicy-update-to-another-range", EGRESS_PUT, _core_range("198.51.100.0/28"), (P3N,), "agent-egress must be exactly the template's, updated too"),
+    Bad("p3-networkpolicy-update-to-another-port", EGRESS_PUT, _egress_port, (P3N,), "agent-egress must be exactly the template's, updated too"),
+    Bad("m2b-egress-updated-inside-the-window", EGRESS_PUT, _window("baseline"), (M2B,), "inside the copy window, only the migration runner may touch agent-egress"),
     Bad("p3-networkpolicy-core-a-wider-range", EGRESS, _core_range("192.0.2.0/24"), (P3N,), "agent-egress must be exactly the template's"),
     Bad("p3-quota-pods-allowed", QUOTA, _set(("spec", "hard"), {"pods": "1"}), (P3Q,), "the quota is the template's"),
     Bad("p3-disk-another-class", PVC, _set(("spec", "storageClassName"), "gp2"), (P3Q,), "a disk is gp3, ReadWriteOnce"),

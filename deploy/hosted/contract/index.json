@@ -85,6 +85,10 @@
       "sha256": "4e1566208c81230c215143c9acf22962a405b821c159110aee7493d10d491bcd"
     },
     {
+      "path": "admission/bad/m2b-egress-updated-inside-the-window.json",
+      "sha256": "270f7b380c2c7daaa140f3321f9931bdecfa921594898602ba8fc8bab58a4adb"
+    },
+    {
       "path": "admission/bad/m3-content-another-machine-label.json",
       "sha256": "c4241b283a81fa9baf29374b7e26a1cb9c9070a7b66fdc519118bcdb466f599f"
     },
@@ -263,6 +267,14 @@
     {
       "path": "admission/bad/p3-networkpolicy-ingress-allowed.json",
       "sha256": "5a5e6fa24c0ed691a9f1a2bb52c16dfa52aa76ff48a1f76edbcde320cb5610cc"
+    },
+    {
+      "path": "admission/bad/p3-networkpolicy-update-to-another-port.json",
+      "sha256": "cd4baf6b8d85cfbcd64cabe928f6bf3da172454e0ccfec7c0a600e52eb5e1ad5"
+    },
+    {
+      "path": "admission/bad/p3-networkpolicy-update-to-another-range.json",
+      "sha256": "e3178d3dcacd37afbcdeca2890048e8866986fcc7b8eac08229d0183ed60df4a"
     },
     {
       "path": "admission/bad/p3-quota-pods-allowed.json",
@@ -833,6 +845,10 @@
       "sha256": "c4c189a6472c42bd8c5a6e9a02107f9606b4e7d01b244eaceee07868ccf63d7f"
     },
     {
+      "path": "admission/good/provisioner-a-box-s-out-of-date-agent-egress-brought-up-to-date-put-networkpolicy-agent-egress.json",
+      "sha256": "d2d3adf6dffea219df44e099babc96927f9ca59e551219f03ad94ee640ad306f"
+    },
+    {
       "path": "admission/good/provisioner-a-max-box-box-keyed-post-configmap-claude-managed-settings.json",
       "sha256": "ed9d4a75fcacab5abbf4dc9c0d5f852f51a3520ecc84c164f876e099af3a6d99"
     },
@@ -1138,7 +1154,7 @@
     },
     {
       "path": "rbac.json",
-      "sha256": "71eab6421910673e3ddb0e0cdca16510ad8ec6b8ee21d38d21ce585199e7f446"
+      "sha256": "0b4b0491ec25b9dfc7b2dbafb68aa43cab030d11a484f5d85eafdf5d9d8789d9"
     },
     {
       "path": "tiers.json",
