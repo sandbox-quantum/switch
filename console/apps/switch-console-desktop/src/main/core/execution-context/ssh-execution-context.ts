@@ -35,11 +35,12 @@ function isTransportShaped(error: unknown): boolean {
 }
 
 function withNonInteractiveGitEnv(command: string): string {
-  if (command !== 'git') return command;
+  const quoted = quoteShellArg(command);
+  if (command !== 'git') return quoted;
   const envPrefix = Object.entries(NON_INTERACTIVE_GIT_ENV)
     .map(([key, value]) => `${key}=${quoteShellArg(value)}`)
     .join(' ');
-  return `${envPrefix} ${command}`;
+  return `${envPrefix} ${quoted}`;
 }
 
 /**

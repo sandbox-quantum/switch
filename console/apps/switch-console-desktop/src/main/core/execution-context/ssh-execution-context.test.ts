@@ -36,7 +36,7 @@ describe('buildSshCommand', () => {
     const command = buildSshCommand('/workspace/location', 'which', ['claude']);
 
     expect(command).toBe(
-      "'/bin/sh' -c 'cd '\\''/workspace/location'\\'' && which '\\''claude'\\'''"
+      "'/bin/sh' -c 'cd '\\''/workspace/location'\\'' && '\\''which'\\'' '\\''claude'\\'''"
     );
   });
 
@@ -51,7 +51,7 @@ describe('buildSshCommand', () => {
     const command = buildSshCommand('/workspace/location', 'which', ['claude'], profile);
 
     expect(command).toBe(
-      "'/bin/zsh' -lc 'export PATH='\\''/Users/jona/.local/bin:/opt/homebrew/bin:/usr/bin'\\''; cd '\\''/workspace/location'\\'' && which '\\''claude'\\'''"
+      "'/bin/zsh' -lc 'export PATH='\\''/Users/jona/.local/bin:/opt/homebrew/bin:/usr/bin'\\''; cd '\\''/workspace/location'\\'' && '\\''which'\\'' '\\''claude'\\'''"
     );
   });
 
@@ -59,7 +59,23 @@ describe('buildSshCommand', () => {
     const command = buildSshCommand('/workspace/location', 'git', ['fetch', 'origin']);
 
     expect(command).toBe(
-      "'/bin/sh' -c 'cd '\\''/workspace/location'\\'' && GIT_ASKPASS='\\'''\\'' GIT_TERMINAL_PROMPT='\\''0'\\'' GCM_INTERACTIVE='\\''never'\\'' SSH_ASKPASS='\\'''\\'' git '\\''fetch'\\'' '\\''origin'\\'''"
+      "'/bin/sh' -c 'cd '\\''/workspace/location'\\'' && GIT_ASKPASS='\\'''\\'' GIT_TERMINAL_PROMPT='\\''0'\\'' GCM_INTERACTIVE='\\''never'\\'' SSH_ASKPASS='\\'''\\'' '\\''git'\\'' '\\''fetch'\\'' '\\''origin'\\'''"
+    );
+  });
+
+  it('escapes commands containing shell metacharacters to prevent command injection', () => {
+    const command = buildSshCommand('/workspace/location', 'node; id; whoami', ['arg1']);
+
+    expect(command).toBe(
+      "'/bin/sh' -c 'cd '\\''/workspace/location'\\'' && '\\''node; id; whoami'\\'' '\\''arg1'\\'''"
+    );
+  });
+
+  it('escapes standalone command with no args and no root', () => {
+    const command = buildSshCommand(undefined, 'sleep 1; uname -a', []);
+
+    expect(command).toBe(
+      "'/bin/sh' -c ''\\''sleep 1; uname -a'\\'''"
     );
   });
 
