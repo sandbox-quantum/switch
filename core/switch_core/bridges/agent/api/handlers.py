@@ -60,6 +60,7 @@ from switch_core.bridges.agent.dependencies import (
     get_protocol,
     get_session,
 )
+from switch_core.bridges.agent.long_polls import held_long_poll
 from switch_core.bridges.agent.protocol import positions
 from switch_core.bridges.agent.protocol.agent_connections import (
     HEARTBEAT_INTERVAL_SECONDS,
@@ -744,7 +745,7 @@ async def poll_events(
     agent_id: str,
     agent: Annotated[Agent, Depends(get_agent_from_scope)],
     protocol: Annotated[AgentCore, Depends(get_protocol)],
-    timeout: Annotated[float, Query()] = 10,
+    timeout: Annotated[float, Depends(held_long_poll)],
     accept: Annotated[str | None, Header()] = None,
     connection_id: Annotated[str | None, Query()] = None,
     scope: Annotated[str, Query()] = "single",
@@ -1618,7 +1619,7 @@ async def poll_notifications(
     agent_id: str,
     agent: Annotated[Agent, Depends(get_agent_from_scope)],
     protocol: Annotated[AgentCore, Depends(get_protocol)],
-    timeout: Annotated[float, Query()] = 10,
+    timeout: Annotated[float, Depends(held_long_poll)],
 ) -> EventResponse | Response:
     """Long-poll the agent's notification stream across all its rooms.
 
@@ -1639,7 +1640,7 @@ async def poll_room_events(
     room_id: str,
     agent: Annotated[Agent, Depends(get_agent_from_scope)],
     protocol: Annotated[AgentCore, Depends(get_protocol)],
-    timeout: Annotated[float, Query()] = 10,
+    timeout: Annotated[float, Depends(held_long_poll)],
 ) -> EventResponse | Response:
     try:
         events = await protocol.poll_room_events(agent.id, room_id, timeout=timeout)

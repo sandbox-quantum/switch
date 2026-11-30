@@ -557,6 +557,18 @@ AGENT_OPENS_DEFERRED = _spec(
     "agent_socket, agent_event_stream, controller_open, controller_socket.",
     "route",
 )
+AGENT_REQUESTS_TURNED_AWAY = _spec(
+    "switch.agent.requests_turned_away",
+    "sum",
+    "{request}",
+    "Agent bridge requests answered at once without being served "
+    "(`bridges/agent/admission.py`): their caller (`caller`) or the process "
+    "(`process`) had as many running as it may for longer than they could "
+    "wait, their agent held as many long polls as it may (`long_poll`), or "
+    "the process was looking up as many unknown tokens as it may "
+    "(`token_lookup`).",
+    "reason",
+)
 AGENT_CONNECTIONS_EXPIRED = _spec(
     "switch.agent.connections_expired",
     "sum",
@@ -1348,6 +1360,7 @@ CATALOGUE: dict[str, MetricSpec] = {
         AGENT_CONNECTIONS_REFUSED,
         AGENT_CONNECTIONS_EXPIRED,
         AGENT_OPENS_DEFERRED,
+        AGENT_REQUESTS_TURNED_AWAY,
         AGENT_CONNECTIONS_OPENED,
         CONTROLLER_CONNECTIONS,
         AGENTS_CONNECTED,

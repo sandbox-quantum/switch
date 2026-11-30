@@ -20,6 +20,11 @@ slows down when the database does. A caller refused again before its time
 keeps that time, so a client that retries at once cannot push everyone else's
 back.
 
+No one caller holds more than `caller_share` of the slots, counting the opens
+it has waiting: past that, its next open is told when to come back at once,
+so a caller reopening many connections leaves slots for everyone else. The
+caller is the bearer token, and every open without one counts as one caller.
+
 An open is done when its first frame or response body goes out (the
 `connection_state`, or a refusal) or the request ends. What follows is the
 stream, which the event buffer's own cap paces. The state is this process's
@@ -105,6 +110,7 @@ class OpenGate:
         app: ASGIApp,
         *,
         limit: int,
+        caller_share: float,
         clock: Callable[[], float],
         rand: Callable[[], float] = random.random,
     ) -> None:
@@ -113,6 +119,9 @@ class OpenGate:
         self._clock = clock
         self._rand = rand
         self._slots = max(limit, 1)
+        self.per_caller = max(1, math.floor(self._slots * caller_share))
+        # The opens each caller has running or waiting.
+        self._held: dict[str | None, int] = {}
         self._running = 0
         self._waiting: deque[_Waiter] = deque()
         # How long the last `limit` opens took, from taking a slot to their
@@ -129,11 +138,20 @@ class OpenGate:
         if route is None:
             await self.app(scope, receive, send)
             return
-        retry_after_s = await self._enter(bearer_caller(scope))
+        caller = bearer_caller(scope)
+        retry_after_s = await self._enter_as(caller)
         if retry_after_s is not None:
             metrics().increment(AGENT_OPENS_DEFERRED, {"route": route})
             self._note_refused(retry_after_s)
-            await _refuse(scope, receive, send, retry_after_s)
+            await refuse_busy(
+                scope,
+                receive,
+                send,
+                status=_STATUS,
+                message="Switch is opening as many connections as it can take "
+                "right now.",
+                retry_after_s=retry_after_s,
+            )
             return
 
         started = self._clock()
@@ -143,6 +161,7 @@ class OpenGate:
             nonlocal released
             if not released:
                 released = True
+                self._let_go(caller)
                 self._release(max(self._clock() - started, 0.0))
 
         async def done_on_first_output(message: Message) -> None:
@@ -158,6 +177,28 @@ class OpenGate:
             await self.app(scope, receive, done_on_first_output)
         finally:
             release()
+
+    async def _enter_as(self, caller: str | None) -> float | None:
+        """`_enter`, for a caller holding less than its share of the slots;
+        a caller at its share is told when to come back at once."""
+        if self._held.get(caller, 0) >= self.per_caller:
+            return self._retry_after(caller, self._clock())
+        self._held[caller] = self._held.get(caller, 0) + 1
+        try:
+            retry_after_s = await self._enter(caller)
+        except BaseException:
+            self._let_go(caller)
+            raise
+        if retry_after_s is not None:
+            self._let_go(caller)
+        return retry_after_s
+
+    def _let_go(self, caller: str | None) -> None:
+        left = self._held.get(caller, 0) - 1
+        if left > 0:
+            self._held[caller] = left
+        else:
+            self._held.pop(caller, None)
 
     async def _enter(self, caller: str | None) -> float | None:
         """Take a slot, waiting up to `WAIT_S` for one. None once the open holds
@@ -283,17 +324,20 @@ class OpenGate:
         self._refused = 0
 
 
-async def _refuse(
-    scope: Scope, receive: Receive, send: Send, retry_after_s: float
+async def refuse_busy(
+    scope: Scope,
+    receive: Receive,
+    send: Send,
+    *,
+    status: int,
+    message: str,
+    retry_after_s: float,
 ) -> None:
-    """Refuse the open in the form its client reads refusals in, with when to
-    come back."""
+    """Refuse a request or socket on the agent app in the form its client
+    reads refusals in, with the code `busy` and when to come back."""
     # Rounded up to the millisecond clients wait in, so none comes back early.
     seconds = math.ceil(retry_after_s * 1000) / 1000
-    message = (
-        "Switch is opening as many connections as it can take right now. "
-        f"Open again in {seconds:g} s."
-    )
+    message = f"{message} Try again in {seconds:g} s."
     path = scope.get("path", "")
     if scope["type"] == "websocket":
         # As every refused agent or controller socket: accepted, a `refused`
@@ -303,7 +347,7 @@ async def _refuse(
         frame = {
             "event": "refused",
             "data": {
-                "status": _STATUS,
+                "status": status,
                 "detail": {
                     "code": BUSY,
                     "message": message,
@@ -312,7 +356,7 @@ async def _refuse(
             },
         }
         await send({"type": "websocket.send", "text": json.dumps(frame)})
-        await send({"type": "websocket.close", "code": 4000 + _STATUS})
+        await send({"type": "websocket.close", "code": 4000 + status})
         return
     if path.startswith(_MANAGEMENT_PREFIXES):
         body: dict[str, object] = {
@@ -329,7 +373,7 @@ async def _refuse(
     await send(
         {
             "type": "http.response.start",
-            "status": _STATUS,
+            "status": status,
             "headers": [
                 (b"content-type", b"application/json"),
                 (b"retry-after", str(math.ceil(retry_after_s)).encode()),

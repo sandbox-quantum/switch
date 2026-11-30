@@ -130,7 +130,7 @@ def short_wait(monkeypatch: pytest.MonkeyPatch) -> None:
 
 async def test_an_open_past_the_limit_waits_for_a_slot_and_then_runs() -> None:
     app = _Socket()
-    gate = OpenGate(app, limit=1, clock=_Clock())
+    gate = OpenGate(app, limit=1, caller_share=1.0, clock=_Clock())
     first = asyncio.create_task(_open(gate, _scope("a", "/agents/a1/connection/ws")))
     await _settle()
     second = asyncio.create_task(_open(gate, _scope("b", "/agents/b1/connection/ws")))
@@ -150,7 +150,7 @@ async def test_an_open_that_finds_no_slot_in_time_is_told_when_to_come_back(
     short_wait: None,
 ) -> None:
     app = _Held()
-    gate = OpenGate(app, limit=1, clock=_Clock(), rand=lambda: 0.0)
+    gate = OpenGate(app, limit=1, caller_share=1.0, clock=_Clock(), rand=lambda: 0.0)
     running = asyncio.create_task(_open(gate, _scope("a")))
     await _settle()
 
@@ -166,7 +166,7 @@ async def test_an_open_that_finds_no_slot_in_time_is_told_when_to_come_back(
 async def test_more_waiting_than_can_get_a_slot_in_time_are_refused_at_once() -> None:
     clock = _Clock()
     app = _Held()
-    gate = OpenGate(app, limit=1, clock=clock, rand=lambda: 0.0)
+    gate = OpenGate(app, limit=1, caller_share=1.0, clock=clock, rand=lambda: 0.0)
     await _measure(gate, app, clock, 0.5)
     # One slot, opens taking 0.5 s: four get a slot within the 2 s wait.
     line = [asyncio.create_task(_open(gate, _scope(c))) for c in "abcde"]
@@ -184,7 +184,7 @@ async def test_more_waiting_than_can_get_a_slot_in_time_are_refused_at_once() ->
 
 async def test_refused_opens_are_given_times_one_slot_apart_in_arrival_order() -> None:
     clock = _Clock()
-    gate = OpenGate(_Held(), limit=4, clock=clock, rand=lambda: 0.0)
+    gate = OpenGate(_Held(), limit=4, caller_share=1.0, clock=clock, rand=lambda: 0.0)
     gate._open_s.append(0.8)  # a slot frees every 0.8 s over 4
     times = [gate._retry_after(f"caller-{n}", clock.now) for n in range(4)]
     assert times == pytest.approx([0.2, 0.4, 0.6, 0.8])
@@ -192,7 +192,7 @@ async def test_refused_opens_are_given_times_one_slot_apart_in_arrival_order() -
 
 async def test_the_slots_follow_the_median_of_the_last_opens() -> None:
     clock = _Clock()
-    gate = OpenGate(_Held(), limit=3, clock=clock, rand=lambda: 0.0)
+    gate = OpenGate(_Held(), limit=3, caller_share=1.0, clock=clock, rand=lambda: 0.0)
     # One open that hung does not move the line.
     gate._open_s.extend([0.3, 30.0, 0.3])
     assert gate._retry_after("a", clock.now) == pytest.approx(0.1)
@@ -206,7 +206,7 @@ async def test_the_slots_follow_the_median_of_the_last_opens() -> None:
 
 async def test_a_caller_refused_again_before_its_time_keeps_its_time() -> None:
     clock = _Clock()
-    gate = OpenGate(_Held(), limit=1, clock=clock, rand=lambda: 0.0)
+    gate = OpenGate(_Held(), limit=1, caller_share=1.0, clock=clock, rand=lambda: 0.0)
     gate._open_s.append(1.0)
     for n in range(10):
         gate._retry_after(f"caller-{n}", clock.now)
@@ -224,7 +224,9 @@ async def test_callers_past_the_end_of_the_line_are_spread_within_it(
     monkeypatch.setattr(open_gate, "MAX_TRACKED", 4)
     clock = _Clock()
     draws = iter([0.0, 0.0, 0.0, 0.25, 0.75])
-    gate = OpenGate(_Held(), limit=1, clock=clock, rand=lambda: next(draws))
+    gate = OpenGate(
+        _Held(), limit=1, caller_share=1.0, clock=clock, rand=lambda: next(draws)
+    )
     gate._open_s.append(1.0)
     times = [gate._retry_after(f"caller-{n}", clock.now) for n in range(5)]
     # Four callers' worth of one-second slots, and past that a random point
@@ -236,7 +238,7 @@ async def test_callers_past_the_end_of_the_line_are_spread_within_it(
 
 async def test_an_open_that_goes_away_while_waiting_leaves_no_slot_taken() -> None:
     app = _Held()
-    gate = OpenGate(app, limit=1, clock=_Clock())
+    gate = OpenGate(app, limit=1, caller_share=1.0, clock=_Clock())
     running = asyncio.create_task(_open(gate, _scope("a")))
     await _settle()
     leaving = asyncio.create_task(_open(gate, _scope("b")))
@@ -258,7 +260,7 @@ async def test_an_open_that_goes_away_while_waiting_leaves_no_slot_taken() -> No
 
 async def test_an_open_handed_a_slot_as_it_goes_away_passes_the_slot_on() -> None:
     app = _Held()
-    gate = OpenGate(app, limit=1, clock=_Clock())
+    gate = OpenGate(app, limit=1, caller_share=1.0, clock=_Clock())
     leaving: asyncio.Task[list[Message]] | None = None
 
     async def send(message: Message) -> None:
@@ -287,7 +289,7 @@ async def test_a_controller_open_is_refused_in_the_management_envelope(
     short_wait: None,
 ) -> None:
     app = _Held()
-    gate = OpenGate(app, limit=1, clock=_Clock())
+    gate = OpenGate(app, limit=1, caller_share=1.0, clock=_Clock())
     running = asyncio.create_task(_open(gate, _scope("a")))
     await _settle()
 
@@ -304,7 +306,7 @@ async def test_a_controller_open_is_refused_in_the_management_envelope(
 
 async def test_other_routes_and_a_limit_of_0_are_not_paced() -> None:
     app = _Held()
-    gate = OpenGate(app, limit=1, clock=_Clock())
+    gate = OpenGate(app, limit=1, caller_share=1.0, clock=_Clock())
     running = asyncio.create_task(_open(gate, _scope("a")))
     await _settle()
 
@@ -313,7 +315,7 @@ async def test_other_routes_and_a_limit_of_0_are_not_paced() -> None:
     await _settle()
     assert app.calls == 2
 
-    off = OpenGate(app, limit=0, clock=_Clock())
+    off = OpenGate(app, limit=0, caller_share=1.0, clock=_Clock())
     opening = asyncio.create_task(_open(off, _scope("b")))
     await _settle()
     assert app.calls == 3
@@ -326,7 +328,7 @@ async def test_one_line_is_logged_when_refusing_starts_and_one_when_it_is_over(
 ) -> None:
     clock = _Clock()
     app = _Held()
-    gate = OpenGate(app, limit=1, clock=clock, rand=lambda: 0.0)
+    gate = OpenGate(app, limit=1, caller_share=1.0, clock=clock, rand=lambda: 0.0)
     await _measure(gate, app, clock, 0.5)
     running = asyncio.create_task(_open(gate, _scope("a")))
     await _settle()
@@ -340,3 +342,30 @@ async def test_one_line_is_logged_when_refusing_starts_and_one_when_it_is_over(
         await _answer_all(app, [running])
     assert len(caplog.records) == 2
     assert "3 were told to come back" in caplog.records[1].getMessage()
+
+
+async def test_no_caller_holds_more_than_its_share_of_the_slots() -> None:
+    app = _Held()
+    gate = OpenGate(app, limit=4, caller_share=0.5, clock=_Clock(), rand=lambda: 0.0)
+    assert gate.per_caller == 2
+    held = [asyncio.create_task(_open(gate, _scope("a"))) for _ in range(2)]
+    await _settle()
+    assert app.calls == 2
+
+    # The caller at its share is told when to come back at once, without
+    # waiting, while another caller still gets one of the free slots.
+    refused = await _open(gate, _scope("a"))
+    assert _told(refused) is not None
+    other = asyncio.create_task(_open(gate, _scope("b")))
+    await _settle()
+    assert app.calls == 3
+
+    for answer in app.answers:
+        answer.set()
+    await asyncio.gather(*held, other)
+    # Its opens done, the caller has its share again.
+    again = asyncio.create_task(_open(gate, _scope("a")))
+    await _settle()
+    assert app.calls == 4
+    app.answers[-1].set()
+    await again

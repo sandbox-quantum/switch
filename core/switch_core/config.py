@@ -1100,6 +1100,38 @@ class SwitchConfig(BaseSettings):
     # `AGENT_AUTH_CACHE_TTL_SECONDS` or while the signal connection listens.
     room_access_cache_max_entries: int = Field(default=20_000, ge=1)
 
+    # The share of a process's pool (its size and overflow) requests to the
+    # agent bridge (/agents, /agent-sessions, /mcp, /v1) may hold at once, so
+    # a client sending enough of them together cannot fill the pool the
+    # process's own work needs (`bridges/agent/admission.py`). Past it,
+    # requests wait their turn and then are answered 503. 0.5 of 30 + 10 is
+    # 20. Gateway requests have a line of their own (`gateway_pool_share`).
+    agent_pool_share: float = Field(default=0.5, gt=0, le=1)
+    # Agent bridge requests one caller may run at once in a process. The
+    # caller is the bearer token, and on an agent's routes the agent too, so
+    # a controller acting for many agents has a line for each. An agent makes
+    # one tool call at a time; 4 leaves room for a status report or a typing
+    # notice beside it. Past it, the caller's requests wait their turn and
+    # then are answered 429.
+    agent_requests_per_caller: int = Field(default=4, ge=1)
+    # Notification and event long polls one agent may hold at once in a
+    # process, and the longest one may wait. Every one held is woken into a
+    # database read by each event for the agent. Past the count, a new one is
+    # answered 429; a longer timeout is held to the ceiling, so the poll
+    # answers sooner and the client polls again.
+    agent_long_polls_per_agent: int = Field(default=4, ge=1)
+    agent_long_poll_max_timeout_s: float = Field(default=30.0, gt=0)
+    # Database lookups this process runs at once for bearer tokens it has not
+    # yet seen succeed. A stream of made-up tokens costs one lookup each; past
+    # this many at once, more are answered 503 at once. A token this process
+    # has seen succeed is looked up without waiting on this.
+    agent_unknown_token_lookups: int = Field(default=4, ge=1)
+    # The share of the open gate's slots (`agent_open_limit`) one caller may
+    # hold, counting its opens waiting for one. 0.5 of 8 is 4: a controller
+    # reopening every agent it runs after a pod goes away leaves the other
+    # half to everyone else.
+    agent_open_caller_share: float = Field(default=0.5, gt=0, le=1)
+
     # AGENT_MANAGEMENT_ENABLED, replaced: agent management is always on. Read
     # only to refuse a deployment that still turns it on.
     legacy_agent_management_enabled: bool | None = Field(
