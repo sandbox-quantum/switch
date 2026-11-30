@@ -247,7 +247,8 @@ both `DECISION_TIMEOUT_S` and `DECISION_DEADLINE_S`.
 
 Why: Google's Decisions API usually answers in 0.3 to 0.5 s, but in some
 periods 15 to 45% of its calls take 5 to 30 s, and a retry is just as slow,
-while switch-core gave up on a decision after 5 s (now 7 s). Haiku on Bedrock answered
+while switch-core gives up on a decision after `DECISION_TIMEOUT_SECONDS`
+(7 s by default; 5 s when this was measured). Haiku on Bedrock answered
 real decide requests in 1.7 s at the median, 2.0 s at p95 and 2.5 s at most,
 with nearly the same accuracy. A cancelled Bedrock call cannot be stopped
 mid-flight (boto3 runs in a thread); its answer is dropped.
