@@ -77,6 +77,17 @@ version of their own to them without also giving them a release of their own.
   messaging it, its replies (with how long the person waited), and the rooms
   and agents it makes are reported as its owner's, and message and session
   events say whether a buddy was involved.
+- **More of what people do is reported, and as them.** New events for
+  joining or leaving a workspace (and how), deleting a workspace or an
+  account, linking a chat account, running a template (which official one),
+  connecting a service or granting one to an agent, enrolling or removing a
+  device, starting or stopping a managed agent, giving a machine a provider
+  login, and room schedules. Agent and session events say where the agent
+  runs (`placement`), sign-up says what kind of email it used, and
+  invitations say their role and whether they made a new account. Agent
+  sessions and cloud machines count toward their owner, messaging app
+  connections toward whoever connected them, and a confirmed linked chat
+  account's messages toward that person.
 
 #### Changed
 - **Hosted agents v1 is frozen: every new cloud machine is a box.** There's no
@@ -5304,7 +5315,8 @@ version of their own to them without also giving them a release of their own.
 - **Usage data tells Switch Cloud from a server you run, and covers the whole
   first run.** Console asks each server what kind it is, falling back to its
   address only for a server too old to say, and carries the answer on agent,
-  session, switch-buddy, Home and first-run events. Every step of the first
+  session, switch-buddy, Home and first-run events; a managed agent on your
+  Switch Cloud machine reports its location as `cloud`. Every step of the first
   run now reports, including the intro, practice runs (marked as such), how
   the first run ended, creating or joining a workspace, the cloud machine
   warming up, provider sign-in results, and when switch-buddy is not offered.
