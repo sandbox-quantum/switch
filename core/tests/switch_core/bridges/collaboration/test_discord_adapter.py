@@ -497,6 +497,51 @@ def test_bang_command_routed_to_on_command() -> None:
     assert cmd.root_id == f"{CHANNEL_ID}:3000"
 
 
+@pytest.mark.parametrize("content", ["!!", "! nice", "!!!help", "!wow!", "!1st place"])
+def test_a_bang_that_is_no_command_is_an_ordinary_message(content: str) -> None:
+    """Only `!` with a command-shaped word straight after it is a command;
+    anything else is said in the channel, not answered "Unknown command"."""
+    adapter = _adapter()
+    messages = _capture_messages(adapter)
+    commands = _capture_commands(adapter)
+
+    _run(
+        adapter._handle_message(
+            _gateway_message(channel=_FakeChannel(), content=content)
+        )
+    )
+
+    assert commands == []
+    assert [m.content for m in messages] == [content]
+
+
+@pytest.mark.parametrize(
+    ("content", "command", "args"),
+    [
+        ("!help", "help", ""),
+        ("  !list-agents  ", "list-agents", ""),
+        ("!wow", "wow", ""),
+        ("!reset\n@helper", "reset", "@helper"),
+        ("!rename-agent @a b Two Words", "rename-agent", "@a b Two Words"),
+    ],
+)
+def test_a_command_shaped_word_after_the_bang_is_a_command(
+    content: str, command: str, args: str
+) -> None:
+    """A word that is no command still is one in shape, and is told it is
+    unknown, which is how a typo is noticed."""
+    adapter = _adapter()
+    commands = _capture_commands(adapter)
+
+    _run(
+        adapter._handle_message(
+            _gateway_message(channel=_FakeChannel(), content=content)
+        )
+    )
+
+    assert [(c.command, c.args) for c in commands] == [(command, args)]
+
+
 def test_a_command_argument_picked_from_the_at_menu_arrives_as_a_name() -> None:
     """A typed command branches off before the message translation downstream.
 

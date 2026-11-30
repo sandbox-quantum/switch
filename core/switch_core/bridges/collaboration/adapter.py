@@ -85,6 +85,22 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+# What a direct message to the app is answered with (`lobby_notice`). The
+# hello is for a platform where writing to the bot is how Switch comes to know
+# someone (Telegram's Start), where a reply to an agent's message is what
+# reaches it in a group.
+LOBBY_HELLO = (
+    "👋 Hello! Switch has seen your account. Go back to Switch Console to "
+    "finish linking it. Agents don't answer here: add one to a group and "
+    "reply to its messages there."
+)
+
+LOBBY_DEPRECATION_NOTICE = (
+    "👋 This isn't where you talk to agents — direct messages to the Switch "
+    "app aren't routed to anyone. Head to a channel and @-mention an agent "
+    "there to start collaborating."
+)
+
 
 @dataclass(frozen=True)
 class AgentIdentity:
@@ -1495,6 +1511,30 @@ class PlatformAdapter(ABC):
         ("tag @agent when you need me") by default; a platform where tagging
         an agent does not reach it in this channel says what does."""
         return greeting
+
+    def replies_and_commands_hint(self) -> str:
+        """How to get a message to an agent in a channel that hands the bot
+        only replies, mentions of it and commands
+        (`sees_only_replies_and_commands`), as the sentence that ends the
+        no-agents notice there. By default a reply to the agent's message,
+        which is what reaches a Telegram bot in a group with Group Privacy
+        on."""
+        return (
+            "This chat shows me only replies and commands, so once an agent is "
+            "in the room, reply to its messages to talk to it."
+        )
+
+    def lobby_notice(self, command: str | None) -> str:
+        """What a direct message to the app is answered with: the app's
+        direct chat is never a room. `command` is the in-room command the
+        message ran, or None for an ordinary message.
+
+        Where there is no directory (Telegram), writing to the bot is how
+        Switch comes to know someone and Start is how they first do, so it is
+        answered as the hello it is; elsewhere it is pointed at a channel."""
+        if command == "start" or not self.supports_directory_search:
+            return LOBBY_HELLO
+        return LOBBY_DEPRECATION_NOTICE
 
     def take_further_refs(self, message_ref: str) -> list[str]:
         """The platform's other posts for the message just posted as

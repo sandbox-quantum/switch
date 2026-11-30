@@ -7,6 +7,7 @@ from typing import Any
 
 import discord
 import pytest
+from discord import app_commands
 
 from switch_core.bridges.agent import commands
 from switch_core.bridges.agent.commands import (
@@ -15,15 +16,21 @@ from switch_core.bridges.agent.commands import (
     Command,
     CommandArg,
 )
+from switch_core.bridges.collaboration.adapter import AgentIdentity
 from switch_core.bridges.collaboration.discord.adapter import (
     DiscordAdapter,
     DiscordConnectionConfig,
 )
 from switch_core.bridges.collaboration.discord.slash import (
+    MANAGER_PERMISSIONS,
     MAX_DESCRIPTION,
+    MAX_SUGGESTIONS,
     SlashArgError,
+    agent_choices,
     build_app_commands,
     reassemble_args,
+    slash_form,
+    slash_forms_in,
     summarise_description,
     truncate_description,
     validate_args_spec,
@@ -180,8 +187,12 @@ async def _noop(interaction: Any, command: Any, values: Any) -> None:
     return None
 
 
+async def _no_suggestions(interaction: Any, current: str) -> list[Any]:
+    return []
+
+
 def test_every_visible_registry_command_is_registered() -> None:
-    built = {c.name for c in build_app_commands(_noop, ALL_ON)}
+    built = {c.name for c in build_app_commands(_noop, _no_suggestions, ALL_ON)}
     expected = {
         c.name
         for c in COMMANDS
@@ -247,26 +258,26 @@ def test_hidden_and_handlerless_commands_are_not_registered(
         ],
     )
 
-    built = {c.name for c in build_app_commands(_noop, ALL_ON)}
+    built = {c.name for c in build_app_commands(_noop, _no_suggestions, ALL_ON)}
     assert "kept-quiet" not in built
     assert "does-nothing" not in built
     assert "admin" not in built
 
 
 def test_every_registered_command_has_a_handler() -> None:
-    for command in build_app_commands(_noop, ALL_ON):
+    for command in build_app_commands(_noop, _no_suggestions, ALL_ON):
         assert COMMANDS_BY_NAME[command.name].handler is not None, command.name
 
 
 def test_registered_descriptions_fit_discord_cap() -> None:
-    for command in build_app_commands(_noop, ALL_ON):
+    for command in build_app_commands(_noop, _no_suggestions, ALL_ON):
         assert 1 <= len(command.description) <= MAX_DESCRIPTION, command.name
         for param in command.parameters:
             assert 1 <= len(param.description) <= MAX_DESCRIPTION, param.name
 
 
 def test_declared_options_match_the_registry_spec() -> None:
-    built = {c.name: c for c in build_app_commands(_noop, ALL_ON)}
+    built = {c.name: c for c in build_app_commands(_noop, _no_suggestions, ALL_ON)}
     for command in COMMANDS:
         if command.hidden or not command.description:
             continue
@@ -294,7 +305,7 @@ def test_registered_descriptions_never_teach_the_bang_form() -> None:
     # These render in Discord's command picker. Registry descriptions are
     # written for `!help` and end in a `Usage:` clause naming the `!` form —
     # telling someone who just typed `/reset` to type `!reset` instead.
-    for command in build_app_commands(_noop, ALL_ON):
+    for command in build_app_commands(_noop, _no_suggestions, ALL_ON):
         assert "!" not in command.description, command.name
         assert "Usage:" not in command.description, command.name
 
@@ -886,8 +897,212 @@ def test_free_text_must_come_last() -> None:
 
 def test_a_command_whose_flag_is_off_is_not_registered() -> None:
     """A server without auto-route registers no `/auto-route` with Discord."""
-    off = {c.name for c in build_app_commands(_noop, {})}
+    off = {c.name for c in build_app_commands(_noop, _no_suggestions, {})}
 
     assert "auto-route" not in off
     assert {"help", "follow-ups", "assign-agent"} <= off
-    assert "auto-route" in {c.name for c in build_app_commands(_noop, ALL_ON)}
+    assert "auto-route" in {
+        c.name for c in build_app_commands(_noop, _no_suggestions, ALL_ON)
+    }
+
+
+# ── What members are shown ───────────────────────────────────────────────────
+
+
+def _built() -> dict[str, app_commands.Command[Any, ..., Any]]:
+    return {c.name: c for c in build_app_commands(_noop, _no_suggestions, ALL_ON)}
+
+
+def _payload(app_command: app_commands.Command[Any, ..., Any]) -> dict[str, Any]:
+    """What is sent to Discord for the command."""
+    tree = app_commands.CommandTree(discord.Client(intents=discord.Intents.none()))
+    return app_command.to_dict(tree)
+
+
+def test_the_commands_for_the_people_who_run_the_room() -> None:
+    """Pinned, so a command moving in or out of ordinary members' menus is a
+    decision someone made rather than a side effect. Those an agent's owner
+    may run on their own agent (aliases, removing it from a room, renaming
+    it, confirming a change it asked for) stay visible: an agent's owner is
+    often an ordinary member."""
+    assert {c.name for c in COMMANDS if c.managers_only} == {
+        "reset-all-agents",
+        "compact-all-agents",
+        "interrupt-all-agents",
+        "assign-agent",
+        "unassign-agent",
+        "add-room-admin",
+        "remove-room-admin",
+        "remove-user",
+        "delete-agent",
+    }
+
+
+def test_those_commands_are_kept_out_of_ordinary_members_menus() -> None:
+    """Discord's default member permissions hide a command from members
+    without them, until a server admin grants it in Integrations. Switch's
+    own check of who may run it does not change."""
+    for name, app_command in _built().items():
+        if COMMANDS_BY_NAME[name].managers_only:
+            assert app_command.default_permissions == MANAGER_PERMISSIONS, name
+        else:
+            assert app_command.default_permissions is None, name
+    assert MANAGER_PERMISSIONS == discord.Permissions(manage_channels=True)
+
+
+def test_every_command_is_offered_in_servers_only() -> None:
+    """Global commands otherwise show in a direct message with the bot, where
+    each could only answer that it works in a server."""
+    for name, app_command in _built().items():
+        payload = _payload(app_command)
+        assert payload["dm_permission"] is False, name
+        assert payload["contexts"] == [0], name
+
+
+def test_an_argument_naming_an_agent_suggests_agents_and_no_other_does() -> None:
+    built = _built()
+    for name, app_command in built.items():
+        for arg in COMMANDS_BY_NAME[name].args_spec:
+            option = next(
+                o for o in _payload(app_command)["options"] if o["name"] == arg.name
+            )
+            assert option.get("autocomplete", False) is arg.names_agent, (
+                name,
+                arg.name,
+            )
+    assert built["invite-agent"]._params["agent"].autocomplete is not None
+
+
+def test_a_suggestion_is_asked_of_the_bridge_and_capped_at_discord_s_limit() -> None:
+    asked: list[tuple[Any, str]] = []
+
+    async def suggest(interaction: Any, current: str) -> list[Any]:
+        asked.append((interaction, current))
+        return [app_commands.Choice(name=f"a{i}", value=f"a{i}") for i in range(40)]
+
+    reset = {c.name: c for c in build_app_commands(_noop, suggest, ALL_ON)}["reset"]
+    interaction = object()
+
+    choices = _run(reset._params["target"].autocomplete(interaction, "re"))
+
+    assert asked == [(interaction, "re")]
+    assert len(choices) == MAX_SUGGESTIONS
+
+
+def test_agents_are_suggested_by_name_or_by_the_name_people_see() -> None:
+    agents = {"code-reviewer": "Code Reviewer", "alice": "alice", "rex": "Rex"}
+
+    assert [(c.name, c.value) for c in agent_choices(agents, "@code")] == [
+        ("Code Reviewer (@code-reviewer)", "code-reviewer")
+    ]
+    # The ones that start with what was typed come first, then the rest.
+    assert [c.value for c in agent_choices(agents, "re")] == [
+        "rex",
+        "code-reviewer",
+    ]
+    assert [c.value for c in agent_choices(agents, "")] == [
+        "alice",
+        "code-reviewer",
+        "rex",
+    ]
+    assert agent_choices(agents, "zzz") == []
+
+
+def test_a_suggestion_fits_discord_s_limits() -> None:
+    long_label = "L" * 64
+    long_name = "n" * 101
+    choices = agent_choices({"a" * 60: long_label, long_name: long_name}, "")
+
+    # A name past Discord's 100 characters cannot be a value: it is still
+    # typed in full, just not suggested.
+    assert [c.value for c in choices] == ["a" * 60]
+    assert len(choices[0].name) <= 100
+    assert len(agent_choices({f"agent-{i}": f"agent-{i}" for i in range(40)}, "")) == (
+        MAX_SUGGESTIONS
+    )
+
+
+def test_suggestions_follow_the_workspace_s_agents() -> None:
+    """Fed by the identity calls, which name every agent at start and each
+    one as it is renamed, relabelled or removed; with agent roles off too."""
+    adapter = DiscordAdapter(
+        config=DiscordConnectionConfig(
+            bot_token="token", guild_id=str(GUILD_ID), agent_roles=False
+        )
+    )
+
+    def offered() -> list[tuple[str, str]]:
+        return [(c.name, c.value) for c in _run(adapter.suggest_agents(object(), ""))]
+
+    _run(
+        adapter.sync_agent_identities(
+            [
+                AgentIdentity("1", "code-reviewer", "", "Code Reviewer"),
+                AgentIdentity("2", "alice", "", None),
+            ]
+        )
+    )
+    assert offered() == [
+        ("@alice", "alice"),
+        ("Code Reviewer (@code-reviewer)", "code-reviewer"),
+    ]
+
+    _run(
+        adapter.rename_agent_identity(
+            "code-reviewer", AgentIdentity("1", "reviewer", "", "Code Reviewer")
+        )
+    )
+    _run(adapter.update_agent_identity(AgentIdentity("2", "alice", "", "Alice")))
+    assert offered() == [
+        ("Alice (@alice)", "alice"),
+        ("Code Reviewer (@reviewer)", "reviewer"),
+    ]
+
+    _run(adapter.remove_agent_identity(AgentIdentity("2", "alice", "", "Alice")))
+    assert offered() == [("Code Reviewer (@reviewer)", "reviewer")]
+
+
+# ── Commands named as the slash command ──────────────────────────────────────
+
+
+def test_a_command_is_written_as_discord_fills_it_in() -> None:
+    assert slash_form("help", "") == "/help"
+    assert slash_form("invite-agent", "@agent-name") == "/invite-agent agent:agent-name"
+    assert slash_form("set-alias", "@bot @rev") == "/set-alias agent:bot alias:rev"
+    assert (
+        slash_form("rename-agent", "@agent new-name Display Name")
+        == "/rename-agent agent:agent new_name:new-name display_name:Display Name"
+    )
+    # Words the declared options cannot hold are kept, not dropped.
+    assert (
+        slash_form("auto-route", "fallback @agent|off")
+        == "/auto-route state:fallback @agent|off"
+    )
+
+
+def test_typed_commands_in_inline_code_become_slash_commands() -> None:
+    text = (
+        "Usage: `!reset @agent-name` or `!reset @role`. Use "
+        "`!reset-all-agents` for everyone; `!retry @a 1` is Console's."
+    )
+    assert slash_forms_in(text) == (
+        "Usage: `/reset target:agent-name` or `/reset target:role`. Use "
+        "`/reset-all-agents` for everyone; `!retry @a 1` is Console's."
+    )
+
+
+def test_inline_code_that_is_no_command_is_left_alone() -> None:
+    text = "`!important` and `!nope here`, and !help outside code"
+    assert slash_forms_in(text) == text
+
+
+def test_the_typed_form_on_the_shared_app_is_the_slash_form() -> None:
+    shared = {"event_delivery": "shared"}
+    assert (
+        DiscordAdapter.typed_command("invite-agent", "@helper", shared)
+        == "/invite-agent agent:helper"
+    )
+    assert (
+        DiscordAdapter.typed_command("invite-agent", "@helper", {})
+        == "!invite-agent @helper"
+    )

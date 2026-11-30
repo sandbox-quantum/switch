@@ -316,17 +316,11 @@ class _PendingOutboundGroup:
     caption: str | None = None
 
 
-_LOBBY_HELLO = (
-    "👋 Hello! Switch has seen your account. Go back to Switch Console to "
-    "finish linking it. Agents don't answer here: add one to a group and "
-    "reply to its messages there."
-)
-
-_LOBBY_DEPRECATION_NOTICE = (
-    "👋 This isn't where you talk to agents — direct messages to the Switch "
-    "app aren't routed to anyone. Head to a channel and @-mention an agent "
-    "there to start collaborating."
-)
+# How long someone who wrote to the app directly goes without being told
+# again that agents don't answer there, and how many such people a bridge
+# remembers at once. A conversation is one notice rather than one per message.
+LOBBY_NOTICE_EVERY_SECONDS = 600.0
+_LOBBY_NOTICE_SENDERS_MAX = 4096
 
 
 # How long a channel the app was just added to waits before saying it has no
@@ -350,9 +344,7 @@ _HANDLING_MEMBERSHIP: ContextVar[bool] = ContextVar(
 )
 
 
-def _no_agents_notice(
-    slash_hint: str | None, *, replies_and_commands_only: bool
-) -> str:
+def _no_agents_notice(slash_hint: str | None, replies_and_commands: str | None) -> str:
     """The agentless-room notice, carrying only the invite forms this bridge has.
 
     The `!` form works everywhere the bot sees ordinary messages. The slash
@@ -360,19 +352,19 @@ def _no_agents_notice(
     are both per-platform — so the adapter supplies that line, or none on a
     platform with no slash commands.
 
-    `replies_and_commands_only` is a chat that hands the bot nothing else (a
-    Telegram group with Group Privacy on): there a typed `!invite-agent` and
-    an @-mention of an agent never arrive, so only the slash command is
-    offered, and the way to talk to an agent is to reply to it.
+    `replies_and_commands` is set for a chat that hands the bot nothing else
+    (a Telegram group with Group Privacy on, a Discord server whose app may
+    not read messages): there a typed `!invite-agent` and an @-mention of an
+    agent never arrive, so only the slash command is offered, and the
+    adapter's sentence says what does reach an agent.
     """
-    if replies_and_commands_only and slash_hint:
+    if replies_and_commands is not None and slash_hint:
         return (
             "👋 I've linked this channel to a new Switch room, but there are no "
             "agents in it yet — so no one is here to respond to messages.\n\n"
             "**To add an agent**, send the command from the menu (swap in the "
             f"agent you want):\n• {slash_hint}.\n\n"
-            "This chat shows me only replies and commands, so once an agent is "
-            "in the room, reply to its messages to talk to it."
+            f"{replies_and_commands}"
         )
     typed = "• `!invite-agent @agent-name` — type it here in the channel"
     invites = f"{typed}, or\n• {slash_hint}." if slash_hint else f"{typed}."
@@ -543,6 +535,9 @@ class CollaborationCore:
         self._not_human_user_ids: set[str] = set()
         self._channel_locks: dict[str, asyncio.Lock] = {}
         self._human_actor_locks: dict[str, asyncio.Lock] = {}
+        # Who wrote to the app directly and was told agents don't answer
+        # there, and when (`_lobby_notice_due`).
+        self._lobby_notice_sent: dict[str, float] = {}
         # Channels Switch is itself provisioning right now (outbound room
         # creation / bridge change). The bot auto-joins a channel the instant
         # it is created, which fires an inbound join before the room↔channel
@@ -1785,6 +1780,12 @@ class CollaborationCore:
                 if agent is not None:
                     agents.append((agent.name, agent.description))
 
+        named = mentionable_text(self._adapter.translate_inbound(msg.content))
+        if any(mention_regex(name).search(named) for name, _ in agents):
+            # It names an agent here as well, and reaches that agent: the
+            # app's mention is how it got through, on a platform that shows
+            # the bot only the messages that mention it.
+            return
         app_mention = self._adapter.render_app_mention(token)
         if agents:
             agent_list = "\n".join(
@@ -1792,10 +1793,15 @@ class CollaborationCore:
             )
         else:
             agent_list = "_No agents are in this channel yet._"
+        heading = (
+            f"Mention {app_mention} together with one of these agents"
+            if await self._adapter.sees_only_replies_and_commands(msg.channel_id)
+            else "Agents you can tag directly"
+        )
         content = (
             f"👋 You tagged {app_mention} directly — I'm not linked to an agent "
             "in this channel yet.\n\n"
-            f"**Agents you can tag directly:**\n{agent_list}"
+            f"**{heading}:**\n{agent_list}"
         )
         # The `!set-alias` shortcut only makes sense when the bot handle is a
         # valid alias token. Some platforms (e.g. Teams) use a bot id containing
@@ -1909,17 +1915,37 @@ class CollaborationCore:
         return agents[0].name if len(agents) == 1 else None
 
     async def _handle_lobby_message(self, msg: InboundMessage) -> None:
-        """The Slack app's DM ("lobby") is deprecated for talking to agents.
-        Reply with a pointer to the onboarding docs instead of routing."""
+        """The app's direct messages ("lobby") are not for talking to agents.
+        Reply with a pointer to where agents are instead of routing, once per
+        sender in `LOBBY_NOTICE_EVERY_SECONDS`: the direct chat may carry link
+        prompts and other notices too, and each message someone writes there
+        need not be answered with the same pointer."""
+        if not self._lobby_notice_due(msg.sender_id):
+            logger.debug(
+                "[BRIDGE-IN] direct message from %s left unanswered: told "
+                "within the last %.0fs that agents don't answer there",
+                _log_id(msg.sender_id),
+                LOBBY_NOTICE_EVERY_SECONDS,
+            )
+            return
         thread_root_id = msg.root_id or msg.message_ref
-        # Where saying hello here is how Switch comes to know someone, it is
-        # answered as the hello it is rather than as a mistake.
-        notice = (
-            _LOBBY_DEPRECATION_NOTICE
-            if self._adapter.supports_directory_search
-            else _LOBBY_HELLO
+        await self._adapter.admin_message(
+            msg.channel_id, self._adapter.lobby_notice(None), thread_root_id
         )
-        await self._adapter.admin_message(msg.channel_id, notice, thread_root_id)
+
+    def _lobby_notice_due(self, sender_id: str) -> bool:
+        """Whether `sender_id` is due the lobby notice, and if so, that it is
+        now taken as told. In memory: another process, or a restart, tells
+        them again, which is the safe way to be wrong."""
+        now = time.monotonic()
+        told = self._lobby_notice_sent.get(sender_id)
+        if told is not None and now - told < LOBBY_NOTICE_EVERY_SECONDS:
+            return False
+        self._lobby_notice_sent.pop(sender_id, None)
+        if len(self._lobby_notice_sent) >= _LOBBY_NOTICE_SENDERS_MAX:
+            self._lobby_notice_sent.pop(next(iter(self._lobby_notice_sent)))
+        self._lobby_notice_sent[sender_id] = now
+        return True
 
     async def _handle_post(self, msg: InboundMessage) -> str | None:
         """`_handle_inbound_message`, once for each post, however often it is
@@ -2634,15 +2660,11 @@ class CollaborationCore:
             return
         if cmd.channel_type == "lobby":
             # A direct chat with the app is never a room: making one would put
-            # every agent in it. Start is how a person first says hello there.
+            # every agent in it. A command is answered every time, since it
+            # was run on purpose (Start is how a person first says hello).
             await self._adapter.admin_message(
                 cmd.channel_id,
-                # Where there is no directory (Telegram) the hello's advice
-                # is the one that works: an @-mention alone does not reach a
-                # bot with Group Privacy on, a reply to an agent's message does.
-                _LOBBY_HELLO
-                if cmd.command == "start" or not self._adapter.supports_directory_search
-                else _LOBBY_DEPRECATION_NOTICE,
+                self._adapter.lobby_notice(cmd.command),
                 cmd.root_id or cmd.message_ref,
             )
             return
@@ -3250,9 +3272,9 @@ class CollaborationCore:
             channel_id,
             _no_agents_notice(
                 self._adapter.slash_invite_hint(),
-                replies_and_commands_only=await self._adapter.sees_only_replies_and_commands(
-                    channel_id
-                ),
+                self._adapter.replies_and_commands_hint()
+                if await self._adapter.sees_only_replies_and_commands(channel_id)
+                else None,
             ),
             message_type=AdminMessageType.NO_AGENTS,
         )

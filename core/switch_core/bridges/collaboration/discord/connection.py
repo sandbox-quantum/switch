@@ -212,6 +212,14 @@ class DiscordConnection:
         intent, which live member events and whole member lists need."""
         return bool(self._intents.members)
 
+    @property
+    def has_message_content_intent(self) -> bool:
+        """Whether this connection asks Discord for the message-content
+        intent. Without it Discord sends the text of a server message only
+        when the message mentions the bot or replies to one of the bot's own
+        posts, and a slash command is the one other way in."""
+        return bool(self._intents.message_content)
+
     def register_message_handler(
         self, guild_id: int, handler: Callable[[discord.Message], Awaitable[None]]
     ) -> None:

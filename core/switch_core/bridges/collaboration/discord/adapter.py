@@ -24,6 +24,7 @@ from typing import Any, ClassVar, Literal
 
 import aiohttp
 import discord
+from discord import app_commands
 from discord.http import Route
 from pydantic import ConfigDict, Field, model_validator
 from pydantic.json_schema import SkipJsonSchema
@@ -62,8 +63,11 @@ from switch_core.bridges.collaboration.discord.members import (
 )
 from switch_core.bridges.collaboration.discord.slash import (
     SlashArgError,
+    agent_choices,
     build_app_commands,
     reassemble_args,
+    slash_form,
+    slash_forms_in,
 )
 from switch_core.bridges.collaboration.discord.ui_embeds import (
     parse_card_custom_id,
@@ -211,6 +215,10 @@ _ROLE_MENTION = re.compile(r"<@&(\d+)>")
 _MENTION_OPENING = re.compile(r"<(?=@[!&]?\d+>)")
 # Discord takes at most this many ids in each list of `allowed_mentions`.
 _ALLOWED_MENTION_IDS_MAX = 100
+
+# A typed in-room command: `!` with a command-shaped word straight after it,
+# then whatever arguments follow. "!!" or "! nice" is a message like any other.
+_TYPED_COMMAND = re.compile(r"!([A-Za-z][A-Za-z0-9_-]*)(?:\s+(.*))?", re.DOTALL)
 
 # Inserted after the `<` of anything that looks like a Discord entity. Discord
 # has no escape for `<`, so the syntax is broken rather than escaped — the same
@@ -976,6 +984,11 @@ class DiscordAdapter(PlatformAdapter):
         # so anything wider would risk turning a passing "@moderators" into a
         # real ping of somebody's real role.
         self._agent_role_ids: dict[str, int] = {}
+        # Every agent of the workspace, by name, with the name people see for
+        # it: what an argument naming an agent suggests (`suggest_agents`).
+        # Kept from the identity calls, which name every agent at start and
+        # each one as it changes.
+        self._agent_labels: dict[str, str] = {}
         # Account commands run as slash commands, acknowledged privately and
         # waiting on their answer (`answer_command`), by interaction id.
         self._held_commands: dict[str, discord.Interaction] = {}
@@ -1058,7 +1071,9 @@ class DiscordAdapter(PlatformAdapter):
             on_thread_delete=self.dispatch_thread_delete,
         )
         await conn.connect(
-            commands=build_app_commands(self._handle_slash_command, self.feature_flags),
+            commands=build_app_commands(
+                self._handle_slash_command, self.suggest_agents, self.feature_flags
+            ),
         )
         logger.info(
             "Discord adapter connected as %s (guild %s)",
@@ -2039,8 +2054,7 @@ class DiscordAdapter(PlatformAdapter):
             return f"!{name} {argument}"
         # The shared connection is not given message text, so only the slash
         # command reaches Switch. Discord names each argument as its own field.
-        option = COMMANDS_BY_NAME[name].args_spec[0].name
-        return f"/{name} {option}:{argument.removeprefix('@')}"
+        return slash_form(name, argument)
 
     @classmethod
     def link_code_instructions(
@@ -2063,6 +2077,57 @@ class DiscordAdapter(PlatformAdapter):
     ) -> str:
         option = COMMANDS_BY_NAME["unlink-account"].args_spec[0].name
         return f"run `/unlink-account {option}:{name}` in a server channel Switch is in"
+
+    def _hears_only_mentions(self) -> bool:
+        """Whether Discord withholds a server message's text from this bridge
+        unless it mentions the bot or replies to one of the bot's own posts.
+
+        So it is for the distributed app's shared connection while it goes
+        without the message-content intent (`discord_app_message_content`).
+        A typed `!command`, a mention of an agent's role and a reply to an
+        agent's message (a webhook's post, not the bot's) then arrive with no
+        text, and what reaches Switch is a message that mentions the bot and
+        a slash command."""
+        return not self._require_connection().has_message_content_intent
+
+    def _app_mention(self) -> str:
+        return self.render_app_mention(str(self._require_connection().bot_user_id))
+
+    async def sees_only_replies_and_commands(self, channel_id: str) -> bool:
+        return self._hears_only_mentions()
+
+    async def agent_greeting(
+        self, channel_id: str, agent_name: str, greeting: str
+    ) -> str:
+        """Where Discord shows the bridge only messages that mention the bot,
+        a mention of the agent's role alone arrives empty, so the greeting
+        says to mention the bot with it."""
+        if not self._hears_only_mentions():
+            return greeting
+        app = self._app_mention()
+        return (
+            f"Hi! Switch only sees messages here that mention {app}, so mention "
+            f"{app} and @{agent_name} together when you need me."
+        )
+
+    def replies_and_commands_hint(self) -> str:
+        app = self._app_mention()
+        return (
+            f"Switch only sees messages here that mention {app}, so once an "
+            f"agent is in the room, mention {app} together with the agent's "
+            "@name to talk to it."
+        )
+
+    def lobby_notice(self, command: str | None) -> str:
+        """Discord has no Start, and the bot writes here itself: link prompts
+        and private notices about a message. Only a bridge with its own
+        connection hears a direct message at all; the shared connection asks
+        Discord for none."""
+        return (
+            "👋 I only send notices and link prompts here: agents don't answer "
+            "direct messages. To talk to one, @-mention it in a channel of a "
+            "server Switch is in."
+        )
 
     async def answer_command(self, command: InboundCommand, text: str) -> None:
         """Answer an account command where only its sender sees it.
@@ -2212,6 +2277,10 @@ class DiscordAdapter(PlatformAdapter):
             )
             return None
 
+        if self._hears_only_mentions():
+            # A typed `!command` never reaches Switch here, so `!help` and
+            # every notice name the slash command instead.
+            content = slash_forms_in(content)
         body = self._admin_body(self.translate_outbound(content), drawn)
         mentions = self._mentions_allowed(body, everyone=False)
         return await self._send_chunked(
@@ -3901,6 +3970,7 @@ class DiscordAdapter(PlatformAdapter):
         completable and to arrive as a structured mention, and mentioning it
         notifies nobody.
         """
+        self._agent_labels[agent.name] = agent.display_name or agent.name
         if not self._agent_roles_available():
             return
         agent_name = agent.name
@@ -3960,6 +4030,8 @@ class DiscordAdapter(PlatformAdapter):
 
         Falls back to provisioning a fresh role when the old one cannot be
         found, as on a server where the agent never had one."""
+        self._agent_labels.pop(old_name, None)
+        self._agent_labels[agent.name] = agent.display_name or agent.name
         if not self._agent_roles_available():
             return
         if not self._listening:
@@ -3994,6 +4066,7 @@ class DiscordAdapter(PlatformAdapter):
         name may be somebody's real role. One with members is therefore left
         alone and said so, since an agent's own role never has any.
         """
+        self._agent_labels.pop(agent.name, None)
         if not self._agent_roles_available():
             return
         agent_name = agent.name
@@ -4031,6 +4104,18 @@ class DiscordAdapter(PlatformAdapter):
             )
             return
         logger.info("Deleted Discord role %s for agent %s", role.id, agent_name)
+
+    async def update_agent_identity(self, agent: AgentIdentity) -> None:
+        """The role keeps the agent's name, which is what it is found by;
+        only what an argument naming the agent suggests changes."""
+        self._agent_labels[agent.name] = agent.display_name or agent.name
+
+    async def suggest_agents(
+        self, interaction: discord.Interaction, current: str
+    ) -> list[app_commands.Choice[str]]:
+        """The workspace's agents to suggest for an argument that names one,
+        matching what has been typed so far (`agent_choices`)."""
+        return agent_choices(self._agent_labels, current)
 
     # ── Agent roles ──────────────────────────────────────────────────────────
 
@@ -4266,21 +4351,21 @@ class DiscordAdapter(PlatformAdapter):
         channel_type = self._channel_type_of(channel)
         message_ref = f"{channel.id}:{message.id}"
 
-        stripped = content.strip()
-        if stripped.startswith("!") and self._on_command:
-            parts = stripped.split(None, 1)
+        typed = _TYPED_COMMAND.fullmatch(content.strip())
+        if typed is not None and self._on_command:
             # An ordinary message is translated downstream, but a command
             # branches off before that — and its arguments are exactly where a
             # mention picked from the `@` menu lands, as `<@&123>` markup the
             # dispatcher cannot match a name against.
-            args = self.translate_inbound(parts[1].strip()) if len(parts) > 1 else ""
+            raw_args = (typed.group(2) or "").strip()
+            args = self.translate_inbound(raw_args) if raw_args else ""
             await self._on_command(
                 InboundCommand(
                     channel_id=channel_id,
                     channel_type=channel_type,
                     sender_id=str(author.id),
                     sender_name=username,
-                    command=parts[0].lstrip("!"),
+                    command=typed.group(1),
                     args=args,
                     message_ref=message_ref,
                     root_id=root_id,
