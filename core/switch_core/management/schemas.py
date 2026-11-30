@@ -41,6 +41,7 @@ from switch_core.management.device_identity import DEVICE_ID_PATTERN
 from switch_core.management.sealed_logins import PublicKey, key_id
 from switch_core.process_lease import ProcessLeases
 from switch_core.providers.registry import AgentProviderId, with_new_agent_auto_mode
+from switch_core.text_limits import bytes_refusal, json_bytes, length_refusal
 from switch_core.working_directory import check_directory
 
 Provider = AgentProviderId
@@ -52,6 +53,12 @@ MAX_INSTRUCTIONS_BYTES = 32 * 1024
 MAX_CONTROLLER_NAME_CHARS = 200
 MAX_CONTROLLER_DESCRIPTION_CHARS = 500
 MAX_STATUS_BYTES = 64 * 1024
+# What a controller's result for one operation may hold: its output as
+# compact JSON, and its failure's message. An output carries a provider's
+# status, which a status report carries too, so it gets a report's budget.
+MAX_OPERATION_OUTPUT_BYTES = 64 * 1024
+MAX_OPERATION_MESSAGE_CHARS = 2_000
+MAX_OPERATION_CODE_CHARS = 64
 
 # Process states that must carry a reason code.
 FAILED_PROCESS_STATES = frozenset({"crashed", "failed"})
@@ -451,7 +458,7 @@ class ProgressRequest(_ControllerBody):
 
 
 class OperationFailure(_ControllerBody):
-    code: str
+    code: str = Field(max_length=MAX_OPERATION_CODE_CHARS)
     message: str
 
 
@@ -467,6 +474,26 @@ class OperationResultRequest(_ControllerBody):
         if self.outcome == "succeeded" and self.error is not None:
             raise ValueError("a succeeded result carries no error")
         return self
+
+    def refusal(self) -> str | None:
+        """Why the result is too large to store, or None when it fits. The
+        route refuses it with this and records the operation as failed, so
+        it does not wait out its lease for a result that will never fit."""
+        if self.output is not None:
+            refusal = bytes_refusal(
+                "The operation's output",
+                json_bytes(self.output),
+                MAX_OPERATION_OUTPUT_BYTES,
+            )
+            if refusal is not None:
+                return refusal
+        if self.error is not None:
+            return length_refusal(
+                "The operation's error message",
+                self.error.message,
+                MAX_OPERATION_MESSAGE_CHARS,
+            )
+        return None
 
     def stored(self) -> dict[str, Any]:
         if self.outcome == "failed":
@@ -699,8 +726,15 @@ def operation_wire(operation: AgentControllerOperation) -> dict[str, Any]:
     return wire
 
 
-def operation_view(operation: AgentControllerOperation) -> dict[str, Any]:
-    """An operation as its owner sees it in the gateway: everything, state included."""
+def operation_view(
+    operation: AgentControllerOperation, *, with_output: bool
+) -> dict[str, Any]:
+    """An operation as its owner sees it in the gateway: everything, state
+    included. Without `with_output`, its result leaves out the output, as a
+    list of operations does unless asked: its outcome and error stay."""
+    result = operation.result
+    if not with_output and result is not None and "output" in result:
+        result = {key: value for key, value in result.items() if key != "output"}
     return {
         "id": operation.id,
         "controller_id": operation.controller_id,
@@ -709,7 +743,7 @@ def operation_view(operation: AgentControllerOperation) -> dict[str, Any]:
         "params": operation.params,
         "state": operation.state,
         "lease_expires_at": wire_time_or_none(operation.lease_expires_at),
-        "result": operation.result,
+        "result": result,
         "created_by": operation.created_by,
         "created_at": wire_time(operation.created_at),
         "updated_at": wire_time(operation.updated_at),

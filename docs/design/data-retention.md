@@ -158,6 +158,9 @@ After a 30-day grace period, every pass also deletes:
 - invitations that expired or were revoked
 - messaging install links that expired. Once expired, a replayed link is
   refused whether or not the row exists.
+- agent-controller operations that finished (succeeded, failed, cancelled or
+  expired), and any still open that are older than the grace period: an open
+  operation expires an hour after it is created.
 
 ### What is deliberately not touched
 
@@ -505,4 +508,4 @@ personal-data processing.
   removes the rows for the messages it deletes, but not these.
 - Expired controller enrolment codes. Each is tied to an `api_keys` row that
   needs to go with it.
-- `tasks` and agent-controller operation history.
+- `tasks`.

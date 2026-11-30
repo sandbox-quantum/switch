@@ -20,6 +20,8 @@ from switch_core.attachments import ATTACHMENT_GROUP_KEY
 from switch_core.db.models import (
     TENANT_ZERO_ID,
     Agent,
+    AgentController,
+    AgentControllerOperation,
     AgentEventRow,
     ApiKey,
     ApprovalRequest,
@@ -569,6 +571,52 @@ class TestLeftovers:
         assert hashes == {"expired-recent", "live"}
         assert states == 1
         assert (result.invitations, result.install_states) == (2, 1)
+
+    async def test_finished_controller_operations_go_after_the_grace(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        old = NOW - timedelta(days=31)
+        recent = NOW - timedelta(days=1)
+        async with session_factory() as session:
+            owner = await _user(session, "owner")
+            controller = AgentController(
+                owner_id=owner.id, name="laptop", kind="console"
+            )
+            session.add(controller)
+            await session.flush()
+            for kind, state, created, updated in (
+                ("succeeded-old", "succeeded", old, old),
+                ("failed-old", "failed", old, old),
+                ("expired-old", "expired", old, old),
+                ("cancelled-old", "cancelled", old, old),
+                ("pending-old", "pending", old, old),
+                ("succeeded-recent", "succeeded", old, recent),
+                ("claimed-recent", "claimed", recent, recent),
+            ):
+                session.add(
+                    AgentControllerOperation(
+                        controller_id=controller.id,
+                        kind=kind,
+                        params={},
+                        state=state,
+                        result={"outcome": "succeeded", "output": {"log": "x" * 1000}}
+                        if state == "succeeded"
+                        else None,
+                        created_by=owner.id,
+                        created_at=created,
+                        updated_at=updated,
+                    )
+                )
+            await session.commit()
+
+        result = await RetentionService(session_factory).apply(NOW, BUDGET)
+
+        async with session_factory() as session:
+            left = set(
+                (await session.execute(select(AgentControllerOperation.kind))).scalars()
+            )
+        assert left == {"succeeded-recent", "claimed-recent"}
+        assert result.operations == 5
 
 
 class TestPass:
