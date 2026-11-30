@@ -2054,6 +2054,11 @@ class EventBuffer:
     # Retention
     # ------------------------------------------------------------------
 
+    def retention_cutoff(self) -> datetime:
+        """The edge of the retention window now: what was created before it
+        is old enough for `expire` to delete."""
+        return datetime.now(UTC) - timedelta(seconds=self._retention_seconds)
+
     async def expire(self, tenant_id: str) -> int:
         """Delete one tenant's own events and tickets older than the retention window.
 
@@ -2063,7 +2068,7 @@ class EventBuffer:
         event stays readable for its window whether or not somebody has already
         consumed it, so a reader that arrives late still sees recent history.
         """
-        cutoff = datetime.now(UTC) - timedelta(seconds=self._retention_seconds)
+        cutoff = self.retention_cutoff()
         async with tenant_session(self._session_factory, tenant_id) as session:
             deleted = (
                 await session.execute(

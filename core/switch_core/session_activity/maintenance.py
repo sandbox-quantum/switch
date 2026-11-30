@@ -14,11 +14,11 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from switch_core.db.tenant_lookup import all_tenant_ids
+from switch_core.db.tenant_lookup import all_tenant_ids, tenants_with_approvals_due
 from switch_core.ownership import Fence, OwnedKind, Ownership
 from switch_core.session_activity.restart_sweep import (
     OFFLINE_AFTER,
@@ -40,9 +40,17 @@ ACTIVITY_RETENTION = timedelta(days=7)
 async def maintain_once(
     session_factory: async_sessionmaker[AsyncSession], *, prune: bool
 ) -> None:
-    """One pass over every tenant: expire overdue requests, and prune if asked."""
+    """Expire overdue requests, and prune if asked. A pass that prunes
+    visits every tenant; one that does not visits only the tenants with a
+    request past its expiry."""
     service = AgentSessionActivityService(session_factory)
-    for tenant_id in await all_tenant_ids(session_factory):
+    if prune:
+        tenant_ids = await all_tenant_ids(session_factory)
+    else:
+        tenant_ids = await tenants_with_approvals_due(
+            session_factory, datetime.now(UTC)
+        )
+    for tenant_id in tenant_ids:
         with tenant_scope(tenant_id):
             try:
                 expired = await service.expire_due()
