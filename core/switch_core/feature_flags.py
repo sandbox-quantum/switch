@@ -170,10 +170,11 @@ ALWAYS_ON_FEATURE_FLAGS: frozenset[str] = frozenset(
     {GATEWAY_V2, AGENT_MANAGEMENT, AGENT_CHATS, GROUP_CHATS}
 )
 
+# Flags only a server with a box cluster has: a list of flags leaves them out
+# without one, so it is exactly as before boxes.
+BOX_CLUSTER_ONLY_FLAGS: frozenset[str] = frozenset({HOSTED_AWAKE_BUDGETS})
+
 # Every flag the server recognises.
-# Flags only hosted agents v2 has, absent upstream: a list of flags leaves
-# them out with v2 off, so it is upstream's exactly.
-V2_ONLY_FLAGS: frozenset[str] = frozenset({HOSTED_AWAKE_BUDGETS})
 
 KNOWN_FEATURE_FLAGS: frozenset[str] = frozenset(
     {
