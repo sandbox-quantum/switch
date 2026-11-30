@@ -365,6 +365,26 @@ def test_shutdown_is_bounded_by_a_hanging_collector(caplog, monkeypatch):
     assert "never exported" in caplog.text
 
 
+def test_a_batch_whose_post_the_shutdown_cuts_short_is_counted_lost(caplog):
+    """Everything was taken by a post still hanging when shutdown came: the
+    queue is empty, and that batch is what was lost."""
+    handler = _filled(3)
+
+    async def cancel_mid_post() -> None:
+        exporter = LogExporter(handler, _Client(delay=30), RESOURCE, 0.01, 500)
+        task = asyncio.create_task(exporter.run_forever())
+        while handler.pending():
+            await asyncio.sleep(0.005)
+        await asyncio.sleep(0.01)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    with caplog.at_level(logging.ERROR):
+        asyncio.run(cancel_mid_post())
+    assert "3 log record(s) never exported" in caplog.text
+
+
 # ── settings ───────────────────────────────────────────────────────────────
 
 OTLP_VARS = (

@@ -438,6 +438,9 @@ class LogExporter:
         self._resource = resource
         self._interval_seconds = interval_seconds
         self._batch_size = batch_size
+        # Records taken for a post that has not finished: lost if shutdown
+        # cancels it.
+        self._in_flight = 0
 
     async def flush_once(self) -> None:
         batch, dropped = self._handler.take(self._batch_size)
@@ -450,12 +453,14 @@ class LogExporter:
             )
         if not batch:
             return
+        self._in_flight = len(batch)
         try:
             await self._client.post("logs", build_logs_payload(batch, self._resource))
         except OtlpSendError as error:
             logger.warning(
                 "Log export failed, dropping %d record(s): %s", len(batch), error
             )
+        self._in_flight = 0
 
     async def run_forever(self) -> None:
         while True:
@@ -472,9 +477,11 @@ class LogExporter:
         """Drain the queue under one deadline and report whatever did not go.
 
         A batch leaves the queue before it is posted, so the loss is counted
-        from what was taken, not from what is left.
+        from what was taken, not from what is left, including a batch whose
+        post the shutdown cut short.
         """
-        lost = 0
+        lost = self._in_flight
+        self._in_flight = 0
         try:
             async with asyncio.timeout(SHUTDOWN_FLUSH_SECONDS):
                 while True:
