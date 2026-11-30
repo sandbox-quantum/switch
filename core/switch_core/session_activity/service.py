@@ -17,9 +17,11 @@ from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.addressing import allows_on_behalf_of, parse_policy
+from switch_core.box_cluster import box_cluster_on
 from switch_core.db.models import (
     APPROVAL_REQUEST_KINDS,
     SESSION_ACTIVITY_KINDS,
@@ -201,6 +203,7 @@ class AgentSessionActivityService:
         occurred_at: datetime,
         usage: list[TokenSpend],
         subagent: bool = False,
+        delivery: str | None = None,
     ) -> bool:
         """Record one step of a turn. False when a revision at least as new is stored.
 
@@ -212,6 +215,13 @@ class AgentSessionActivityService:
         if subagent and kind != "tool-activity":
             raise SessionError(
                 "INVALID_EVENT", "Only tool activity can describe a subagent."
+            )
+        if delivery is not None and (
+            kind != "user-message" or delivery not in ("steered", "queued")
+        ):
+            raise SessionError(
+                "INVALID_EVENT",
+                "Only a person's message says how it was delivered: steered or queued.",
             )
         if status not in ITEM_STATUSES[kind]:
             raise SessionError(
@@ -253,27 +263,46 @@ class AgentSessionActivityService:
                 if kind == "turn"
                 else None
             )
-            moved = await self._activity.upsert(
-                db,
-                AgentSessionActivityItem(
-                    tenant_id=tenant_id,
-                    agent_id=agent_id,
-                    session_id=session_id,
-                    turn_id=turn_id,
-                    item_id=item_id,
-                    kind=kind,
-                    subagent=subagent,
-                    revision=revision,
-                    status=status,
-                    title=title,
-                    text=text,
-                    command_id=command_id,
-                    room_id=room_id,
-                    thread_id=thread_id,
-                    message_id=message_id,
-                    occurred_at=occurred_at,
-                ),
-            )
+            if (
+                kind == "turn"
+                and prior_status in TURN_ENDED
+                and status not in TURN_ENDED
+                and box_cluster_on()
+            ):
+                # An ended turn stays ended: Core may have closed it for a box
+                # that went away (session_activity/restart_sweep.py), and that
+                # box's late report of the turn still running must not reopen
+                # its card. That sweep runs only with a box cluster, so without
+                # one a turn's report is taken as before boxes.
+                return False
+            try:
+                moved = await self._activity.upsert(
+                    db,
+                    AgentSessionActivityItem(
+                        tenant_id=tenant_id,
+                        agent_id=agent_id,
+                        session_id=session_id,
+                        turn_id=turn_id,
+                        item_id=item_id,
+                        kind=kind,
+                        subagent=subagent,
+                        delivery=delivery,
+                        revision=revision,
+                        status=status,
+                        title=title,
+                        text=text,
+                        command_id=command_id,
+                        room_id=room_id,
+                        thread_id=thread_id,
+                        message_id=message_id,
+                        occurred_at=occurred_at,
+                    ),
+                )
+            except IntegrityError:
+                if room_id is None:
+                    raise
+                # The room was deleted between the membership check and the insert.
+                raise SessionError("NOT_FOUND", f"Room not found: {room_id}") from None
             if moved and kind == "turn":
                 if prior_status is None:
                     await self._meter_turn(db, tenant_id, agent_id)

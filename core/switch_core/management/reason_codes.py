@@ -18,6 +18,8 @@ STALE_GENERATION = "stale_generation"
 UNKNOWN_CONNECTION = "unknown_connection"
 NO_STREAM = "no_stream"
 MANAGED_BY_CONTROLLER = "managed_by_controller"
+# Switch names and removes a cloud device, not its owner or an admin.
+CLOUD_MANAGED = "cloud_managed"
 ALREADY_CLAIMED = "already_claimed"
 CANCELLED = "cancelled"
 LEASE_EXPIRED = "lease_expired"
@@ -44,6 +46,29 @@ ENROLLMENT_CODE_INVALID = "enrollment_code_invalid"
 OPERATION_UNSUPPORTED = "operation_unsupported"
 NOT_FOUND = "not_found"
 VALIDATION_ERROR = "validation_error"
+# The workspace is archived: nothing new is set up in it until it is restored.
+WORKSPACE_ARCHIVED = "workspace_archived"
+# The agent, or the account, is suspended (`accounts/suspension.py`); Core's
+# bearer middleware names the same strings.
+AGENT_SUSPENDED = "agent_suspended"
+ACCOUNT_SUSPENDED = "account_suspended"
+# The server runs agent management, but not for this workspace (the hosted
+# config's `management_tenant_ids`).
+WORKSPACE_NOT_ENABLED = "workspace_not_enabled"
+# An operator paused this user, or a workspace admin turned hosted agents off
+# for them in this workspace: their cloud box's controllers
+# get no new credential, token or placement until it's undone.
+HOSTED_PAUSED = "paused_by_switch"
+HOSTED_TURNED_OFF = "turned_off_by_admin"
+# No box cluster is configured on this server, so a box's controller is
+# refused for now. Nothing about it is revoked: a box controller keeps its
+# identity and backs off, and carries on once a box cluster is configured. The
+# name is kept: released box controllers read it.
+HOSTED_V2_OFF = "hosted_v2_off"
+# An operator is moving this machine from v1 to a v2 box: no login is given to
+# it until the move is done, so none is sealed to a box before its files and
+# agents are there.
+HOSTED_MIGRATING = "migration_in_progress"
 
 ALL_REASON_CODES = frozenset(
     {
@@ -56,6 +81,7 @@ ALL_REASON_CODES = frozenset(
         UNKNOWN_CONNECTION,
         NO_STREAM,
         MANAGED_BY_CONTROLLER,
+        CLOUD_MANAGED,
         ALREADY_CLAIMED,
         CANCELLED,
         LEASE_EXPIRED,
@@ -81,5 +107,13 @@ ALL_REASON_CODES = frozenset(
         OPERATION_UNSUPPORTED,
         NOT_FOUND,
         VALIDATION_ERROR,
+        WORKSPACE_ARCHIVED,
+        AGENT_SUSPENDED,
+        ACCOUNT_SUSPENDED,
+        WORKSPACE_NOT_ENABLED,
+        HOSTED_PAUSED,
+        HOSTED_TURNED_OFF,
+        HOSTED_V2_OFF,
+        HOSTED_MIGRATING,
     }
 )

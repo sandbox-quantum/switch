@@ -8,16 +8,25 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
+import {
+  DEVICE_CONSENT_NEEDED_KIND,
+  DEVICE_POLICY_CHANGED_KIND,
+  type DeviceConsentNeed,
+  readDevicePolicy,
+} from '@switch-console/agent-providers';
 import { afterEach, beforeEach, describe, expect, it, type Mock, vi } from 'vitest';
 import { MovedAgentsHereError } from '@shared/core/agent-migration/agent-migration';
 import type {
+  DeviceConsentEvent,
   EmbeddedControllerPhase,
   EmbeddedControllerStateEvent,
 } from '@shared/core/embedded-controller/embedded-controller';
 import {
+  changeControllerPolicy,
   controllerDataDir,
   credentialSecretKey,
+  DeviceConsentDenialFile,
   EnrollmentFile,
   turnOffWatchers,
   wipeControllerIdentity,
@@ -39,10 +48,12 @@ const CREDENTIAL = 'swcc_credential-placeholder-value';
 const SERVER = 'server-1';
 const WORKSPACE = 'workspace-1';
 const NOW = Date.parse('2026-01-01T00:00:00Z');
+const DEVICE_ID = 'd'.repeat(64);
 
 let base: string;
 let secrets: Map<string, string>;
 let events: EmbeddedControllerStateEvent[];
+let consent: DeviceConsentEvent[];
 let calls: SpawnCall[];
 let management: { [K in keyof ManagementPort]: Mock<ManagementPort[K]> };
 let services: EmbeddedControllerService[];
@@ -73,19 +84,24 @@ function service(overrides: Partial<EmbeddedControllerDeps> = {}): EmbeddedContr
       dataDir: (serverId) => controllerDataDir(base, serverId),
       turnOffWatchers,
       wipeIdentity: wipeControllerIdentity,
+      readPolicy: readDevicePolicy,
+      changePolicy: changeControllerPolicy,
     },
     bundles: {
       controller: () => '/app/dist-sidecar/agent-controller.mjs',
       sharedHost: () => '/app/dist-sidecar/shared-host.mjs',
     },
     controllerVersion: async () => '0.1.0',
+    controllerDeviceId: async () => DEVICE_ID,
+    deviceRoot: () => '/user-data',
     spawn: spawned.spawn,
     execPath: '/app/electron',
     env: () => ({ PATH: '/usr/bin', HOME: '/home/someone' }),
     emit: (event) => events.push(event),
+    emitConsent: (event) => consent.push(event),
+    denials: new DeviceConsentDenialFile(() => join(base, 'device-consent-denials.json')),
     log: { info: () => {}, warn: () => {}, error: () => {} },
     controllerLine: () => {},
-    sessionStarted: () => {},
     now: () => NOW,
     backoff: { initialMs: 10, maxMs: 40, stableMs: 10_000 },
     revokeGraceMs: 200,
@@ -150,6 +166,7 @@ beforeEach(() => {
   base = mkdtempSync(join(tmpdir(), 'embedded-controller-'));
   secrets = new Map();
   events = [];
+  consent = [];
   services = [];
   apiUrl = 'https://switch.example.com';
   moved = [];
@@ -159,6 +176,7 @@ beforeEach(() => {
       apiUrl: 'https://switch.example.com',
       controllerId: 'controller-1',
       credential: CREDENTIAL,
+      adopted: false,
     })),
     read: vi.fn<ManagementPort['read']>(async () => ({ kind: 'ok', controller: null, agents: [] })),
     update: vi.fn<ManagementPort['update']>(async () => {}),
@@ -186,6 +204,7 @@ describe('EmbeddedControllerService', () => {
       name: 'build-box',
       platform: { os: 'linux', arch: 'x64', os_version: '6.1.0' },
       version: '0.1.0',
+      deviceId: DEVICE_ID,
     });
     expect(secrets.get(credentialSecretKey(SERVER))).toBe(CREDENTIAL);
 
@@ -205,6 +224,8 @@ describe('EmbeddedControllerService', () => {
       '--credential-stdin',
       '--shared-host-bundle',
       '/app/dist-sidecar/shared-host.mjs',
+      '--device-root',
+      '/user-data',
     ]);
     expect(call.env).toEqual({
       PATH: '/usr/bin',
@@ -234,6 +255,36 @@ describe('EmbeddedControllerService', () => {
     expect(events.map((event) => event.phase.kind)).toEqual(['enrolling', 'running']);
   });
 
+  it('enrolls as the device this computer already was, when Switch takes it over', async () => {
+    management.enroll.mockResolvedValueOnce({
+      serverId: SERVER,
+      apiUrl: 'https://switch.example.com',
+      controllerId: 'controller-before',
+      credential: CREDENTIAL,
+      adopted: true,
+    });
+    await enabled();
+    expect(storedRecord()).toMatchObject({ kind: 'enrolled', controllerId: 'controller-before' });
+    expect(calls[0]!.args).toContain('controller-before');
+  });
+
+  it('names this Console’s data folder in its device id, as every run does', async () => {
+    const controllerDeviceId = vi.fn(async () => DEVICE_ID);
+    await enabled({ controllerDeviceId });
+    expect(controllerDeviceId).toHaveBeenCalledWith(
+      '/app/dist-sidecar/agent-controller.mjs',
+      '/user-data'
+    );
+  });
+
+  it('enrolls with no device id when the controller cannot tell which computer this is', async () => {
+    await enabled({ controllerDeviceId: async () => null });
+    expect(management.enroll).toHaveBeenCalledWith(
+      WORKSPACE,
+      expect.objectContaining({ deviceId: null })
+    );
+  });
+
   it('enrolls again when Switch no longer lists the machine, forgetting the old identity', async () => {
     const running = await enabled();
     management.enroll.mockResolvedValueOnce({
@@ -241,6 +292,7 @@ describe('EmbeddedControllerService', () => {
       apiUrl: 'https://switch.example.com',
       controllerId: 'controller-2',
       credential: 'swcc_second',
+      adopted: false,
     });
     await running.enrollAgain(SERVER);
     expect(management.revoke).not.toHaveBeenCalled();
@@ -262,6 +314,7 @@ describe('EmbeddedControllerService', () => {
       apiUrl: 'https://switch.example.com',
       controllerId: 'controller-3',
       credential: 'swcc_third',
+      adopted: false,
     });
     await running.enrollAgain(SERVER);
     expect(storedRecord()).toMatchObject({ kind: 'enrolled', controllerId: 'controller-3' });
@@ -606,5 +659,96 @@ describe('EmbeddedControllerService', () => {
       message: 'Console no longer knows this Switch server, so it cannot say where to connect.',
     });
     expect(calls).toHaveLength(0);
+  });
+});
+
+describe('what agents ask of this device', () => {
+  const ASK: DeviceConsentNeed = {
+    agentId: 'agent-1',
+    name: 'scout',
+    displayName: 'Scout',
+    bypass: true,
+    directory: null,
+  };
+
+  function policyFile(): { mode: number; body: unknown } {
+    const path = join(dataDir(), 'device-policy.json');
+    return { mode: statSync(path).mode & 0o777, body: JSON.parse(readFileSync(path, 'utf8')) };
+  }
+
+  async function asked(needs: DeviceConsentNeed[]): Promise<DeviceConsentEvent> {
+    const before = consent.length;
+    calls[0]!.child.emit('message', { kind: DEVICE_CONSENT_NEEDED_KIND, needs });
+    await waitFor(() => consent.length > before, 'the asks passed on');
+    return consent.at(-1)!;
+  }
+
+  it('allows an agent by writing the device policy and telling the controller', async () => {
+    const created = await enabled();
+    await created.allowForAgent(SERVER, 'agent-1', { bypass: true, directory: '/srv/repo' });
+    const written = policyFile();
+    if (process.platform !== 'win32') expect(written.mode).toBe(0o600);
+    expect(written.body).toEqual({
+      version: 1,
+      agents: { 'agent-1': { bypass: true, directories: [resolve('/srv/repo')] } },
+    });
+    expect(calls[0]!.child.sent).toContainEqual({ kind: DEVICE_POLICY_CHANGED_KIND });
+    expect(await created.deviceGrants(SERVER)).toEqual([
+      { agentId: 'agent-1', bypass: true, directories: [resolve('/srv/repo')] },
+    ]);
+  });
+
+  it('takes back what it allowed, and tells the controller', async () => {
+    const created = await enabled();
+    await created.allowForAgent(SERVER, 'agent-1', { bypass: true, directory: '/srv/repo' });
+    calls[0]!.child.sent.length = 0;
+    await created.revokeForAgent(SERVER, 'agent-1', { bypass: true, directory: null });
+    expect(policyFile().body).toEqual({
+      version: 1,
+      agents: { 'agent-1': { directories: [resolve('/srv/repo')] } },
+    });
+    await created.revokeForAgent(SERVER, 'agent-1', 'all');
+    expect(policyFile().body).toEqual({ version: 1, agents: {} });
+    expect(calls[0]!.child.sent).toEqual([
+      { kind: DEVICE_POLICY_CHANGED_KIND },
+      { kind: DEVICE_POLICY_CHANGED_KIND },
+    ]);
+  });
+
+  it('allows nothing for a server this computer does not run agents for', async () => {
+    const created = service();
+    await expect(
+      created.allowForAgent(SERVER, 'agent-1', { bypass: true, directory: null })
+    ).rejects.toThrow(/does not run managed agents/);
+  });
+
+  it('does not put an ask the person said no to again, but does put a new one', async () => {
+    const created = await enabled();
+    expect((await asked([ASK])).asks).toEqual([ASK]);
+
+    await created.denyForAgent(SERVER, 'agent-1', { bypass: true, directory: null });
+    expect(consent.at(-1)).toEqual({ serverId: SERVER, asks: [] });
+    expect((await asked([ASK])).asks).toEqual([]);
+    expect(await created.consentAsks()).toEqual([]);
+
+    const wider = { ...ASK, directory: '/srv/repo' };
+    expect((await asked([wider])).asks).toEqual([{ ...wider, bypass: false }]);
+    expect(await created.consentAsks()).toEqual([
+      { serverId: SERVER, asks: [{ ...wider, bypass: false }] },
+    ]);
+
+    // Kept by Console across restarts, not in the policy the controller reads.
+    const again = service();
+    await again.denyForAgent(SERVER, 'agent-1', { bypass: false, directory: '/srv/repo' });
+    expect(readFileSync(join(base, 'device-consent-denials.json'), 'utf8')).toContain('/srv/repo');
+  });
+
+  it('asks again for what was refused once the person allows it after all and takes it back', async () => {
+    const created = await enabled();
+    await asked([ASK]);
+    await created.denyForAgent(SERVER, 'agent-1', { bypass: true, directory: null });
+    await created.allowForAgent(SERVER, 'agent-1', { bypass: true, directory: null });
+    await created.revokeForAgent(SERVER, 'agent-1', 'all');
+    expect((await asked([ASK])).asks).toEqual([ASK]);
   });
 });

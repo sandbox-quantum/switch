@@ -1,8 +1,10 @@
 // Agent management: the machines (agent controllers) that run managed agents,
 // the agents placed on them, and the operations sent to them. Served under
-// /gateway/management only when the server turns on its agent_management flag,
-// except the provider list and advanced-configuration fields, which are always
+// /gateway/management, except the provider list and advanced-configuration fields, which are always
 // served; every failure comes back as {"error": {"code", "message", "retryable"}}.
+
+import type { CloudMachine as CloudMachineContract } from "@switch-console/chat-ui/contracts/switch-servers";
+import { gatewayFetch } from "./gatewayFetch";
 
 const BASE = "/gateway/management";
 
@@ -65,6 +67,8 @@ export interface ProviderStatus {
   auth_source: string | null;
   checked_at: string;
   reason?: string | null;
+  /** What went wrong signing it in, in the controller's words. */
+  auth_problem?: string | null;
 }
 
 export interface AgentStatus {
@@ -144,6 +148,10 @@ export interface Controller {
    * its providers; and revoke it. */
   can_edit: boolean;
   can_remove: boolean;
+  /** The key a provider login is sealed to for it; null for a controller that keeps none. Absent from older servers. */
+  public_key?: { alg: string; key: string; key_id: string } | null;
+  /** Where it makes agents' folders (an agent's is `<workspaces_dir>/<name>`); null before it has said. */
+  workspaces_dir?: string | null;
 }
 
 export interface Definition {
@@ -174,6 +182,8 @@ export interface ManagedAgent {
   status: AgentStatus | null;
   created_at: string;
   updated_at: string;
+  /** The template run that created it, as the server vouches for it; absent from older servers. */
+  template?: { id: string; key: string; revision?: number | null } | null;
   /** What the caller may do to it: start, stop, restart and edit it; and
    * stop managing it. */
   can_edit: boolean;
@@ -203,6 +213,13 @@ export interface EnrollmentCode {
    * page's own address is no stand-in: a gateway need not serve the agent API.
    */
   server_url: string | null;
+  /**
+   * Whether a device other than the one Switch runs on could enroll here at
+   * all, and if not, why, in Switch's own words: Switch Console runs it, or
+   * its public address only reaches the computer it runs on. Absent from a
+   * server from before it said, where any device may try.
+   */
+  remote_devices?: { supported: boolean; reason: string | null };
 }
 
 /** A refusal from a management route, with the contract's reason code. */
@@ -233,7 +250,7 @@ export async function managementError(res: Response): Promise<ManagementApiError
 }
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(`${BASE}${path}`, {
+  const res = await gatewayFetch(`${BASE}${path}`, {
     ...init,
     credentials: "include",
     headers: init?.body ? { "Content-Type": "application/json" } : undefined,
@@ -283,6 +300,24 @@ export function providerLabel(providers: ProviderInfo[], provider: Provider): st
   return providers.find((p) => p.id === provider)?.label ?? provider;
 }
 
+// shortcut: Cursor is the one provider Switch runs with no automatic review of
+// its own; read it from Switch once the providers list says which have one.
+const WITHOUT_AUTO_MODE = new Set(["cursor"]);
+
+/** Whether the provider reviews each action itself, so an agent of it can run in auto mode. */
+export function providerHasAutoMode(provider: Provider): boolean {
+  return !WITHOUT_AUTO_MODE.has(provider);
+}
+
+// shortcut: OpenCode is the one provider whose auto mode nothing reviews (Switch's
+// `new_agent_auto_mode`); read it from Switch once the providers list says.
+const UNREVIEWED_AUTO_MODE = new Set(["opencode"]);
+
+/** Whether auto mode on the provider runs every action unreviewed, so a new agent starts with it off. */
+export function providerAutoModeUnreviewed(provider: Provider): boolean {
+  return UNREVIEWED_AUTO_MODE.has(provider);
+}
+
 export function fetchManagedAgents(): Promise<ManagedAgent[]> {
   return request<ManagedAgent[]>("/agents");
 }
@@ -291,6 +326,8 @@ export function createManagedAgent(body: {
   name: string;
   description: string;
   display_name: string | null;
+  /** Null for the icon its name generates. */
+  icon_url: string | null;
   controller_id: string | null;
   desired_state: DesiredState;
   definition: Definition;
@@ -314,17 +351,215 @@ export async function unmanageAgent(agentId: string): Promise<void> {
   });
 }
 
-export function fetchOperations(): Promise<Operation[]> {
-  return request<Operation[]>("/operations");
-}
-
 export function createOperation(body: {
   controller_id: string;
   agent_id: string | null;
-  kind: "agent.restart" | "provider.recheck";
+  kind: "agent.restart" | "provider.recheck" | "controller.restart";
   params: Record<string, unknown>;
 }): Promise<Operation> {
   return request<Operation>("/operations", { method: "POST", body: JSON.stringify(body) });
+}
+
+/** Where an operation sent to a device stands: still being worked on, done, or why not. */
+export type OperationOutcome =
+  | { state: "pending" }
+  | { state: "succeeded" }
+  | { state: "failed"; message: string };
+
+/**
+ * How the device took up an operation, by its id, among those sent to it:
+ * the device's own reason for one that failed, else `words` for one that ran
+ * out of time (`expired`) or failed saying nothing (`failed`).
+ */
+export async function operationOutcome(
+  controllerId: string,
+  operationId: string,
+  words: { expired: string; failed: string },
+): Promise<OperationOutcome> {
+  const listed = await request<Operation[]>(`/operations?controller_id=${encodeURIComponent(controllerId)}`);
+  const found = listed.find((operation) => operation.id === operationId);
+  if (!found || found.state === "pending" || found.state === "claimed") return { state: "pending" };
+  const error = found.result?.error as { message?: string } | undefined;
+  if (found.state === "succeeded" && !error) return { state: "succeeded" };
+  return {
+    state: "failed",
+    message: error?.message ?? (found.state === "expired" ? words.expired : words.failed),
+  };
+}
+
+/** What a device is, as people tell them apart. */
+export type DeviceType = "computer" | "remote_ssh" | "cloud";
+
+/** A device in the workspace's list, as the caller may see it: everyone's to
+ *  an admin, their own to anyone else. Removed devices are left out. */
+export interface WorkspaceDevice {
+  id: string;
+  name: string;
+  description: string | null;
+  kind: Controller["kind"];
+  type: DeviceType;
+  platform: Platform | null;
+  version: string | null;
+  state: ControllerState;
+  last_seen_at: string | null;
+  created_at: string;
+  owner_id: string;
+  owner_name: string;
+  /** The providers it last reported, by id. */
+  providers: Provider[];
+  agents_total: number;
+  agents_running: number;
+  /** Null when it has never connected. */
+  connection: ControllerConnection | null;
+  /** Null when Switch names no release for it (`updated_by_console`). */
+  release: ControllerReleaseState | null;
+  /** Where it last said it stands in moving to the release; null when it said nothing. */
+  update: ControllerUpdate | null;
+  /** Switch Console updates its controller, so it follows no release Switch names. */
+  updated_by_console: boolean;
+  /** Each provider as it last reported it: installed or not, and its sign-in. */
+  provider_reports: ProviderStatus[];
+  /** Rename and describe it; ask it to re-check its providers; remove it.
+   *  Its owner does the first two, and its owner or an admin removes it, but
+   *  nobody renames or removes a cloud device: Switch does. */
+  can_edit: boolean;
+  can_recheck: boolean;
+  can_remove: boolean;
+}
+
+/** A managed agent in the workspace's list, as the caller may see it. */
+export interface WorkspaceManagedAgent {
+  agent_id: string;
+  name: string;
+  display_name: string | null;
+  provider: Provider;
+  controller_id: string | null;
+  controller_name: string | null;
+  controller_kind: Controller["kind"] | null;
+  controller_state: ControllerState | null;
+  desired_state: DesiredState;
+  /** What its device last reported of it; null before it has, and for one
+   *  placed nowhere. */
+  process: string | null;
+  /** Why it is in that state, and more on it, when its device said. */
+  process_reason: string | null;
+  process_detail: string | null;
+  /** Its device runs an older revision of its definition than the latest. */
+  updating: boolean;
+  owner_id: string;
+  owner_name: string;
+  /** Start, stop, restart and edit it: its owner. Stop managing it, or delete
+   *  it: its owner or an admin. */
+  can_edit: boolean;
+  can_delete: boolean;
+}
+
+export interface WorkspaceDevices {
+  devices: WorkspaceDevice[];
+  managed_agents: WorkspaceManagedAgent[];
+  operations: Operation[];
+}
+
+export function fetchWorkspaceDevices(): Promise<WorkspaceDevices> {
+  return request<WorkspaceDevices>("/workspace");
+}
+
+/** Which of the organization's workspaces a row of Organization › Devices is in. */
+interface InWorkspace {
+  workspace_id: string;
+  workspace_name: string;
+}
+
+/** Every device and managed agent in the organization's workspaces, as an
+ *  admin of each sees them, each saying which workspace it is in. */
+export interface OrganizationDevices {
+  devices: (WorkspaceDevice & InWorkspace)[];
+  managed_agents: (WorkspaceManagedAgent & InWorkspace)[];
+}
+
+const ORGANIZATION = "/gateway/organizations/current";
+
+/** A refusal from an Organization › Devices route: the gateway's `detail`
+ *  from the checks made first (not an organization admin, a workspace
+ *  elsewhere), or the management envelope from the route's own. */
+async function organizationError(res: Response): Promise<ManagementApiError> {
+  const body: unknown = await res
+    .clone()
+    .json()
+    .catch(() => null);
+  const detail = body && typeof body === "object" && "detail" in body ? (body as { detail: unknown }).detail : null;
+  if (typeof detail === "string") return new ManagementApiError(res.status, "http_error", detail);
+  return managementError(res);
+}
+
+async function organizationRequest<T>(path: string, init?: RequestInit): Promise<T> {
+  const res = await gatewayFetch(`${ORGANIZATION}${path}`, { ...init, credentials: "include" });
+  if (!res.ok) throw await organizationError(res);
+  return (await res.json()) as T;
+}
+
+export function fetchOrganizationDevices(): Promise<OrganizationDevices> {
+  return organizationRequest<OrganizationDevices>("/devices");
+}
+
+/** Remove a device in one of the organization's workspaces. */
+export async function removeOrganizationDevice(workspaceId: string, controllerId: string): Promise<void> {
+  await organizationRequest<{ ok: boolean }>(
+    `/workspaces/${encodeURIComponent(workspaceId)}/devices/${encodeURIComponent(controllerId)}`,
+    { method: "DELETE" },
+  );
+}
+
+/** Stop managing an agent in one of the organization's workspaces. */
+export async function unmanageOrganizationAgent(workspaceId: string, agentId: string): Promise<void> {
+  await organizationRequest<{ ok: boolean }>(
+    `/workspaces/${encodeURIComponent(workspaceId)}/managed-agents/${encodeURIComponent(agentId)}`,
+    { method: "DELETE" },
+  );
+}
+
+/** The caller's cloud machine, as its owner sees it from this workspace. */
+export type CloudMachine = CloudMachineContract;
+
+export type CloudMachineAction = "stop" | "start" | "retry";
+
+const HOSTED = "/gateway/hosted-machines";
+
+async function hostedRequest<T>(path: string, init?: RequestInit): Promise<T> {
+  const res = await gatewayFetch(`${HOSTED}${path}`, {
+    ...init,
+    credentials: "include",
+    headers: init?.body ? { "Content-Type": "application/json" } : undefined,
+  });
+  if (!res.ok) {
+    const body: unknown = await res.json().catch(() => null);
+    const detail = body && typeof body === "object" && "detail" in body ? (body as { detail: unknown }).detail : null;
+    throw new ManagementApiError(
+      res.status,
+      "http_error",
+      typeof detail === "string" ? detail : `${res.status} ${res.statusText}`,
+    );
+  }
+  return (await res.json()) as T;
+}
+
+/** The caller's cloud machine, when it serves this workspace. */
+export async function fetchCloudMachines(): Promise<CloudMachine[]> {
+  return (await hostedRequest<{ available: boolean; machines: CloudMachine[] }>("")).machines;
+}
+
+/** Stop, start or retry the caller's cloud machine, at the revision they saw. */
+export async function cloudMachineLifecycle(
+  machineId: string,
+  action: CloudMachineAction,
+  revision: number,
+): Promise<CloudMachine> {
+  return (
+    await hostedRequest<{ machine: CloudMachine }>(`/${encodeURIComponent(machineId)}/lifecycle`, {
+      method: "POST",
+      body: JSON.stringify({ action, revision }),
+    })
+  ).machine;
 }
 
 /** One word for a POSIX shell: as it is when nothing in it is special, else single-quoted. */

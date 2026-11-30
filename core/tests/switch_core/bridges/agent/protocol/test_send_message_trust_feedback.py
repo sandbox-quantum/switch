@@ -5,10 +5,13 @@ and nothing when it let it through untouched."""
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.bridges.agent.operations import definitions
 from switch_core.bridges.agent.protocol.agent_core import AgentCore, _trust_feedback
@@ -18,14 +21,34 @@ from switch_core.bridges.agent.protocol.types import (
     TrustFeedback,
 )
 from switch_core.clients.actor import SystemActor
+from switch_core.db.audit import AuditAction
+from switch_core.db.models import AuditEvent
+from switch_core.delivery.send_limits import SendLimits, SendRateLimited
 from switch_core.tenant_context import tenant_scope
-from switch_core.trust.client import TrustCheckResult, TrustFinding
+from switch_core.trust.client import (
+    GuardrailBlockedError,
+    TrustCheckResult,
+    TrustFinding,
+)
+from switch_core.ui_spec import UI_CONTENT_KEY, UISpecError, parse_ui_spec
 
 _FINDING = (TrustFinding(category="secrets", detector_name="s", severity="high"),)
 
 
+@pytest.fixture(autouse=True)
+def _bound_workspace() -> Iterator[None]:
+    """A workspace bound, as agent authentication binds one before any send:
+    each check names the workspace whose organization's policy applies."""
+    with tenant_scope("tenant-a"):
+        yield
+
+
 class _ContentTrustClient:
-    async def check(self, *, role: str, content: str, room_id: str) -> TrustCheckResult:
+    async def check(
+        self, *, tenant_id: str, role: str, content: str, room_id: str
+    ) -> TrustCheckResult:
+        if "forbidden" in content:
+            return TrustCheckResult("blocked", "p", "policy", _FINDING)
         if "nothing-to-cut" in content:
             return TrustCheckResult("redacted", "p", "policy", _FINDING, content)
         if "token-123" in content:
@@ -44,14 +67,22 @@ class _ContentTrustClient:
 class _FakeClient:
     def __init__(self) -> None:
         self.sent: list[str] = []
+        self.extra: list[Any] = []
         self.agent = SimpleNamespace(name="helper")
+        self.limits: SendLimits | None = None
 
-    async def send_message(self, room_id: str, content: str, **_kw: Any) -> str:
+    def admit_message(self, authored: str | None) -> None:
+        if self.limits is not None:
+            self.limits.admit("helper-client", authored, actor="agent")
+
+    async def send_message(self, room_id: str, content: str, **kw: Any) -> str:
         self.sent.append(content)
+        self.extra.append(kw.get("extra_content"))
         return f"$event-{len(self.sent)}"
 
 
 def _build(
+    session_factory: async_sessionmaker[AsyncSession],
     notice_error: str | None = None,
 ) -> tuple[AgentCore, _FakeClient, list[Any]]:
     """`notice_error` is what the alert notice answers: None when it was
@@ -70,6 +101,7 @@ def _build(
         return None
 
     svc = object.__new__(AgentCore)
+    svc.session_factory = session_factory  # type: ignore[assignment]
     svc.require_room_poster = _require  # type: ignore[assignment]
     svc.require_room_member = _require  # type: ignore[assignment]
     svc.client_lifecycle = SimpleNamespace(  # type: ignore[assignment]
@@ -81,8 +113,54 @@ def _build(
     return svc, client, notices
 
 
-async def test_a_redacted_message_reports_what_the_room_received() -> None:
-    svc, client, _ = _build()
+class _CountingTrustClient(_ContentTrustClient):
+    def __init__(self) -> None:
+        self.checked: list[str] = []
+
+    async def check(
+        self, *, tenant_id: str, role: str, content: str, room_id: str
+    ) -> TrustCheckResult:
+        self.checked.append(content)
+        return await super().check(
+            tenant_id=tenant_id, role=role, content=content, room_id=room_id
+        )
+
+
+async def test_a_blocked_loop_past_the_agents_allowance_costs_no_check_or_notice(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """A message or status update past the agent's allowance is refused
+    before Switch Trust is asked, so a loop of blocked sends costs one check
+    and one notice, not one of each per send."""
+    svc, client, _ = _build(session_factory)
+    client.limits = SendLimits(
+        max_message_chars=100, burst=1, per_second=0.001, clock=lambda: 0.0
+    )
+    trust = _CountingTrustClient()
+    svc.trust_client = trust  # type: ignore[assignment]
+    blocked: list[str] = []
+
+    async def _blocked_notice(room, _thread_root_id, _client) -> None:  # noqa: ANN001
+        blocked.append(room.id)
+
+    svc._post_trust_blocked_notice = _blocked_notice  # type: ignore[method-assign]
+
+    with pytest.raises(GuardrailBlockedError):
+        await svc.send_message("agent-1", "room-1", "forbidden")
+    with pytest.raises(SendRateLimited):
+        await svc.send_message("agent-1", "room-1", "forbidden")
+    with pytest.raises(SendRateLimited):
+        await svc.update_status("agent-1", "room-1", "forbidden")
+
+    assert trust.checked == ["forbidden"]
+    assert blocked == ["room-1"]
+    assert client.sent == []
+
+
+async def test_a_redacted_message_reports_what_the_room_received(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    svc, client, _ = _build(session_factory)
 
     sent = await svc.send_message("agent-1", "room-1", "the key is token-123")
 
@@ -98,10 +176,12 @@ async def test_a_redacted_message_reports_what_the_room_received() -> None:
     )
 
 
-async def test_a_redaction_that_changed_nothing_is_still_reported() -> None:
+async def test_a_redaction_that_changed_nothing_is_still_reported(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
     """A redacted verdict with nothing it could cut sends the words as they
     were; the agent is told all the same."""
-    svc, client, _ = _build()
+    svc, client, _ = _build(session_factory)
 
     sent = await svc.send_message("agent-1", "room-1", "nothing-to-cut here")
 
@@ -118,7 +198,11 @@ def test_a_redaction_does_not_hide_a_file_that_was_flagged_or_not_checked() -> N
     """A caption redacted beside a file Switch Trust could not check: the
     outcome is the redaction, and `alert` keeps the file's side visible."""
     feedback = _trust_feedback(
-        "redacted", "see [redacted]", ("the file was not checked", "errored"), None
+        "redacted",
+        "see [redacted]",
+        ("the file was not checked", "errored"),
+        None,
+        False,
     )
 
     assert feedback is not None
@@ -130,8 +214,10 @@ def test_a_redaction_does_not_hide_a_file_that_was_flagged_or_not_checked() -> N
     }
 
 
-async def test_a_redacted_status_update_reports_what_the_room_received() -> None:
-    svc, client, _ = _build()
+async def test_a_redacted_status_update_reports_what_the_room_received(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    svc, client, _ = _build(session_factory)
 
     feedback = await svc.update_status("agent-1", "room-1", "reading token-123")
 
@@ -144,8 +230,10 @@ async def test_a_redacted_status_update_reports_what_the_room_received() -> None
     )
 
 
-async def test_a_flagged_status_update_reports_the_notice_posted_under_it() -> None:
-    svc, _, notices = _build()
+async def test_a_flagged_status_update_reports_the_notice_posted_under_it(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    svc, _, notices = _build(session_factory)
 
     feedback = await svc.update_status("agent-1", "room-1", "something suspicious")
 
@@ -154,14 +242,18 @@ async def test_a_flagged_status_update_reports_the_notice_posted_under_it() -> N
     assert feedback.note == notices[0][1]
 
 
-async def test_a_clean_status_update_reports_nothing_about_trust() -> None:
-    svc, _, _ = _build()
+async def test_a_clean_status_update_reports_nothing_about_trust(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    svc, _, _ = _build(session_factory)
 
     assert await svc.update_status("agent-1", "room-1", "working on it") is None
 
 
-async def test_a_flagged_message_reports_the_notice_posted_under_it() -> None:
-    svc, client, notices = _build()
+async def test_a_flagged_message_reports_the_notice_posted_under_it(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    svc, client, notices = _build(session_factory)
 
     sent = await svc.send_message("agent-1", "room-1", "something suspicious")
 
@@ -172,8 +264,12 @@ async def test_a_flagged_message_reports_the_notice_posted_under_it() -> None:
     assert sent.trust.note == notices[0][1]
 
 
-async def test_a_flagged_message_whose_notice_failed_says_so() -> None:
-    svc, client, notices = _build(notice_error="no admin client is running to post it")
+async def test_a_flagged_message_whose_notice_failed_says_so(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    svc, client, notices = _build(
+        session_factory, notice_error="no admin client is running to post it"
+    )
 
     sent = await svc.send_message("agent-1", "room-1", "something suspicious")
 
@@ -245,8 +341,10 @@ async def test_an_alert_notice_not_posted_says_why(
     assert "Switch Trust" in caplog.text
 
 
-async def test_a_clean_message_reports_nothing_about_trust() -> None:
-    svc, _, _ = _build()
+async def test_a_clean_message_reports_nothing_about_trust(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    svc, _, _ = _build(session_factory)
 
     sent = await svc.send_message("agent-1", "room-1", "hello")
 
@@ -334,3 +432,204 @@ async def test_send_targeted_message_result_carries_the_redaction(
     result = await definitions.send_targeted_message("token-123", target_names=["bob"])
 
     assert result["trust"] == {"outcome": "redacted", "delivered": "@bob [redacted]"}
+
+
+# ── A message carrying a card ────────────────────────────────────────────────
+
+
+def _card(text: str) -> dict[str, Any]:
+    return {
+        "root": "c",
+        "elements": {
+            "c": {"type": "Card", "props": {"title": "Status"}, "children": ["t"]},
+            "t": {"type": "Text", "props": {"content": text}, "children": []},
+        },
+    }
+
+
+async def test_a_clean_card_is_sent_with_the_body(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    svc, client, _ = _build(session_factory)
+    spec = parse_ui_spec(_card("all good"))
+
+    sent = await svc.send_message("agent-1", "room-1", "status", ui=spec)
+
+    assert client.sent == ["status"]
+    assert parse_ui_spec(client.extra[0][UI_CONTENT_KEY]) == spec
+    assert sent.trust is None
+
+
+async def test_a_blocked_card_blocks_the_send(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    svc, client, _ = _build(session_factory)
+    blocked: list[Any] = []
+
+    async def _blocked_notice(*args: Any) -> None:
+        blocked.append(args)
+
+    svc._post_trust_blocked_notice = _blocked_notice  # type: ignore[method-assign]
+
+    with pytest.raises(GuardrailBlockedError):
+        await svc.send_message(
+            "agent-1", "room-1", "status", ui=parse_ui_spec(_card("forbidden"))
+        )
+
+    assert client.sent == []
+    assert len(blocked) == 1
+    async with session_factory() as session:
+        [row] = (await session.execute(select(AuditEvent))).scalars().all()
+    assert row.action == AuditAction.TRUST_MESSAGE_BLOCKED
+    assert (row.target_type, row.target_id) == ("room", "room-1")
+    assert row.details is not None
+    assert row.details["role"] == "assistant"
+    assert "forbidden" not in str(row.details)
+
+
+async def test_a_redacted_card_is_dropped_and_the_body_sent_alone(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    svc, client, _ = _build(session_factory)
+
+    sent = await svc.send_message(
+        "agent-1", "room-1", "status", ui=parse_ui_spec(_card("key token-123"))
+    )
+
+    assert client.sent == ["status"]
+    assert client.extra == [None]
+    assert sent.trust is not None
+    assert sent.trust.to_result() == {
+        "outcome": "redacted",
+        "delivered": "status",
+        "card": "dropped",
+    }
+
+
+def _button_card(button_id: str) -> dict[str, Any]:
+    return {
+        "root": "c",
+        "elements": {
+            "c": {"type": "Card", "props": {"title": "Status"}, "children": ["a"]},
+            "a": {"type": "Actions", "props": {}, "children": ["b"]},
+            "b": {
+                "type": "Button",
+                "props": {"id": button_id, "label": "Approve"},
+                "children": [],
+            },
+        },
+    }
+
+
+async def test_a_card_redacted_only_in_a_button_id_is_dropped(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """A button's id goes out as its action, and as its value when it has none."""
+    svc, client, _ = _build(session_factory)
+
+    sent = await svc.send_message(
+        "agent-1", "room-1", "status", ui=parse_ui_spec(_button_card("token-123"))
+    )
+
+    assert client.extra == [None]
+    assert sent.trust is not None
+    assert sent.trust.to_result()["card"] == "dropped"
+
+
+async def test_a_card_blocked_only_in_a_button_id_blocks_the_send(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    svc, client, _ = _build(session_factory)
+
+    async def _blocked_notice(*args: Any) -> None:
+        return None
+
+    svc._post_trust_blocked_notice = _blocked_notice  # type: ignore[method-assign]
+
+    with pytest.raises(GuardrailBlockedError):
+        await svc.send_message(
+            "agent-1", "room-1", "status", ui=parse_ui_spec(_button_card("forbidden"))
+        )
+
+    assert client.sent == []
+
+
+async def test_a_flagged_card_is_sent_with_a_notice(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    svc, client, notices = _build(session_factory)
+
+    sent = await svc.send_message(
+        "agent-1", "room-1", "status", ui=parse_ui_spec(_card("suspicious"))
+    )
+
+    assert UI_CONTENT_KEY in client.extra[0]
+    assert sent.trust is not None and sent.trust.outcome == "alerted"
+    assert notices[0][2] == "alerted"
+
+
+async def test_a_card_rides_beside_the_room_wide_marker(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    svc, client, _ = _build(session_factory)
+
+    await svc.send_message(
+        "agent-1",
+        "room-1",
+        "status",
+        extra_content={"com.switch.room_wide_mention": True},
+        ui=parse_ui_spec(_card("ok")),
+    )
+
+    assert set(client.extra[0]) == {"com.switch.room_wide_mention", UI_CONTENT_KEY}
+
+
+class _RecordingProtocol(_Protocol):
+    def __init__(self) -> None:
+        super().__init__(SentMessage(event_id="$e", trust=None))
+        self.kwargs: list[dict[str, Any]] = []
+
+    async def send_message(self, *_args: Any, **kwargs: Any) -> SentMessage:
+        self.kwargs.append(kwargs)
+        return self._sent
+
+    async def send_targeted_message(
+        self, *_args: Any, **kwargs: Any
+    ) -> SendTargetedResult:
+        self.kwargs.append(kwargs)
+        return await super().send_targeted_message()
+
+
+async def test_an_invalid_card_fails_the_call_and_posts_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    protocol = _RecordingProtocol()
+    _connected(monkeypatch, protocol)
+    bad = _card("x")
+    bad["elements"]["t"]["props"] = {}
+
+    with pytest.raises(UISpecError, match="elements.t.props.content: Field required"):
+        await definitions.post_message("status", ui=bad)
+    with pytest.raises(UISpecError):
+        await definitions.send_targeted_message("status", target_names=["bob"], ui=bad)
+
+    assert protocol.kwargs == []
+
+
+async def test_a_valid_card_reaches_the_protocol_parsed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    protocol = _RecordingProtocol()
+    _connected(monkeypatch, protocol)
+
+    await definitions.post_message("status", ui=_card("ok"))
+    await definitions.send_targeted_message(
+        "status", target_names=["bob"], ui=_card("ok")
+    )
+    await definitions.post_message("plain")
+
+    assert [k["ui"] for k in protocol.kwargs] == [
+        parse_ui_spec(_card("ok")),
+        parse_ui_spec(_card("ok")),
+        None,
+    ]

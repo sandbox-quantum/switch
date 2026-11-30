@@ -15,7 +15,19 @@ export type {
   StdioMcpServerSpec,
   TurnAttachment,
 } from './adapter';
-export { ProviderSessionError, ProviderUnavailableError, runtimeModeFor } from './adapter';
+export {
+  BOX_MARKER_PATH,
+  BoxModeMismatch,
+  hostBoxMode,
+  insideBox,
+  resolveControllerBoxMode,
+} from './box-mode';
+export {
+  ProviderSessionError,
+  ProviderUnavailableError,
+  runtimeModeFor,
+  sessionInput,
+} from './adapter';
 export type { ClaudeAdapterLogger, ClaudeAdapterOptions } from './claude/claude-adapter';
 export { ClaudeAdapter, createClaudeAdapter } from './claude/claude-adapter';
 export type {
@@ -58,6 +70,7 @@ export { cursorAcp, createCursorAdapter } from './cursor/cursor-adapter';
 export {
   createDeepseekHarnessAdapter,
   deepseekHarnessAcp,
+  DSH_GATE_VERSIONS,
 } from './deepseek-harness/deepseek-harness-acp';
 export { droidAcp, createDroidAdapter } from './droid/droid-adapter';
 export { gooseAcp, createGooseAdapter } from './goose/goose-adapter';
@@ -78,6 +91,8 @@ export {
   ensureSharedProcess,
   inProcessSupervision,
   liveSupervisor,
+  SDK_SESSIONS_DIR_ENV,
+  sessionsBaseIn,
   sharedSessionRoot,
 } from './host/launch';
 export type { Supervision } from './host/launch';
@@ -101,16 +116,29 @@ export {
   type ProviderRecheckRequest,
 } from './host/provider-recheck';
 export {
-  hostStartSources,
-  type HostStartSource,
-  type OwedSessionStart,
-} from './host/session-start';
-export {
-  isSessionStartedNotice,
-  reportedStartSource,
-  SESSION_STARTED_KIND,
-  type SessionStartedNotice,
-} from './host/session-started';
+  allowInPolicy,
+  changeDevicePolicy,
+  DEVICE_CONSENT_NEEDED_KIND,
+  DEVICE_POLICY_CHANGED_KIND,
+  DEVICE_POLICY_FILE,
+  type DeviceConsentNeed,
+  type DeviceConsentNeededMessage,
+  type DeviceGrant,
+  type DevicePolicy,
+  type DevicePolicyChangedMessage,
+  disallowInPolicy,
+  emptyDevicePolicy,
+  EVERY_AGENT,
+  isDeviceConsentNeededMessage,
+  isDevicePolicyChangedMessage,
+  policyAllowsBypass,
+  allowedDirectories,
+  policyAllowsDirectory,
+  readDevicePolicy,
+  withinDirectory,
+  writeDevicePolicy,
+} from './host/device-policy';
+export { hostStartSources, type HostStartSource } from './host/session-start';
 export {
   type AgentEventStream,
   type AgentStreamDeps,
@@ -128,6 +156,7 @@ export {
   openHubStream,
 } from './host/hub-stream';
 export { clearTakenOver, readTakenOver, type TakenOver } from './host/taken-over';
+export { parseUntrustedJson, readUntrusted } from './host/untrusted-file';
 export {
   bundleIdentity,
   recordWatcherHealth,
@@ -150,7 +179,7 @@ export {
   hostedCredentialSchema,
   providerLoginEnvironment,
 } from './host/provider-login';
-export { materializeHostedProvider } from './host/hosted-provider';
+export { clearHostedProvider, materializeHostedProvider } from './host/hosted-provider';
 export {
   generateSealingKeyPair,
   openProviderLogin,
@@ -159,6 +188,7 @@ export {
   SEALED_LOGIN_ALG,
   type SealedLogin,
   sealedLoginSchema,
+  sealingKeyFingerprint,
   sealingKeyId,
   sealProviderLogin,
   type SealingKeyPair,
@@ -168,7 +198,9 @@ export {
   googleCredentialsSchema,
   parseGoogleCredentials,
   parseVertexLogin,
+  signsInThroughVertex,
   VERTEX_CREDENTIALS_FILE,
+  VERTEX_PROVIDERS_ONLY,
   type VertexLogin,
   vertexLoginCredential,
   vertexLoginSchema,
@@ -188,11 +220,12 @@ export {
   watcherHealthSchema,
 } from './host/watcher-tools';
 
-export { codexSourceHome, prepareCodexSessionHome, withManagedCodexSandbox } from './codex/home';
+export { codexSourceHome, prepareCodexSessionHome } from './codex/home';
 export { readSharedCredentials, sharedConfigSchema } from './host/shared-config';
 export type { SharedHostConfig } from './host/shared-config';
 
 export { loginCommandOf, providerReadinessSchema } from './readiness';
+export { isSafeId, safeId } from './safe-id';
 export {
   cliConversationListSchema,
   deletedCliConversationCopiesSchema,
@@ -219,4 +252,11 @@ export type { ProviderRuntime, ProviderRuntimeOptions } from './providers/regist
 export { CONTROL_FILE, ControlClient, SidecarConnectionClosedError } from './host/control';
 export { hostSessions, hostSessionsByAgent, LIST_SCRIPT } from './host/session-list';
 export { JournalUnavailableError, replayJournal } from './host/journal-snapshot';
+export { loadNodeSqlite } from './node-sqlite';
 export { openCodeConsoleCredentialSchema } from './opencode/console-credential';
+export {
+  opencodeDataHome,
+  opencodeV1DatabaseEnv,
+  opencodeV1DatabasePath,
+} from './opencode/v1-database';
+export { windowsRegistryPath, withWindowsPathEntries } from './windows-registry-path';

@@ -40,6 +40,7 @@ import {
 import { coreStartedAt } from './compose';
 import { hostAccount, readRegister, writeRecord } from './console-register';
 import { readVersionStatus } from './deployed-version';
+import { followManagedServerAddress } from './follow-server-address';
 import { managedServerAddresses, type LocalServerPorts } from './free-port';
 import { createRemoteServerHost, type RemoteServerHost } from './host/remote-host';
 import { hostSlug, remoteSecretsKey } from './host/remote-identity';
@@ -733,7 +734,11 @@ export class RemoteServerService {
       from: record.url,
       to: addresses.url,
     });
-    await ensureManagedServer({ name: record.name, ...addresses }, { kind: 'remote', sshHost });
+    const server = await ensureManagedServer(
+      { name: record.name, ...addresses },
+      { kind: 'remote', sshHost }
+    );
+    await followManagedServerAddress(record.url, server);
     return true;
   }
 
@@ -859,7 +864,7 @@ export class RemoteServerService {
         this.removedHere.delete(sshHost);
         await this.record(sshHost, host, 'started');
       }
-      reportManagedServerStart('remote', result);
+      reportManagedServerStart('remote', activate ? 'user' : 'automatic', result);
       return result;
     } catch (error) {
       host?.dispose();
@@ -876,7 +881,7 @@ export class RemoteServerService {
       log.error(`remote-switch-server: start failed for ${sshHost}`, { error });
       this.setStatus(sshHost, { phase: 'error', error: message });
       this.failUpgrade(sshHost, message);
-      reportManagedServerStartThrew('remote');
+      reportManagedServerStartThrew('remote', activate ? 'user' : 'automatic');
       return { kind: 'error', message, failure: 'unexpected' };
     } finally {
       this.busy.delete(sshHost);

@@ -14,8 +14,9 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Literal
 
-from sqlalchemy import select
+from sqlalchemy import ColumnElement, select
 
+from switch_core import room_admins, room_policy
 from switch_core.addressing import (
     AddressingPolicy,
     can_address,
@@ -26,6 +27,7 @@ from switch_core.agent_display_name import (
     agent_label_with_identifier,
     normalise_display_name,
 )
+from switch_core.agent_exposure import others_can_address
 from switch_core.agent_icon import (
     drop_third_party_avatar,
     generated_icon_url,
@@ -36,16 +38,12 @@ from switch_core.agent_icon import (
 from switch_core.aliases import check_alias_collisions, validate_alias_format
 from switch_core.attachments import parse_attachment_group
 from switch_core.authz import (
-    Action,
     Principal,
-    can,
-    require,
     require_group_filing,
     require_manage,
 )
 from switch_core.bridges.agent.api.session_reporter import SessionReporter
 from switch_core.bridges.agent.api_key_cache import ApiKeyCache
-from switch_core.bridges.agent.mediation import MediationService
 from switch_core.bridges.agent.protocol.agent_connections import (
     AgentConnectionRegistry,
     ClientDeclaration,
@@ -56,8 +54,10 @@ from switch_core.bridges.agent.protocol.agent_detail import (
     assemble_agent_detail,
     describe_addressing,
     list_agent_summaries,
+    shown_to,
 )
 from switch_core.bridges.agent.protocol.event_buffer import EventBuffer
+from switch_core.bridges.agent.protocol.message_events import removed_by
 from switch_core.bridges.agent.protocol.presence import rooms_occupied
 from switch_core.bridges.agent.protocol.statuses import compute_agent_statuses
 from switch_core.bridges.agent.protocol.types import (
@@ -91,17 +91,19 @@ from switch_core.chats.service import ChatError
 from switch_core.clients.actor import AgentActor, SystemActor
 from switch_core.clients.admin_messages import PLATFORM_MARKER as _PLATFORM_MARKER
 from switch_core.clients.admin_messages import (
+    SAID_FOR_AGENT_FLAG,
     AdminMessageType,
     platform_on_behalf_of,
     platform_replies_in_channel,
 )
-from switch_core.clients.agent_admin import AgentDeletionRequests
+from switch_core.clients.agent_admin import AgentRequests
 from switch_core.db.audit import AuditAction, record_audit_event
 from switch_core.db.models import (
     Agent,
     AgentRuntimeState,
     ApiKey,
     Client,
+    CollaborationBridge,
     Message,
     MessageAttachment,
     Model,
@@ -129,6 +131,7 @@ from switch_core.db.stores.message_store import MessageStore
 from switch_core.db.stores.room_group_store import RoomGroupStore
 from switch_core.db.stores.room_role_store import RoomRoleStore
 from switch_core.db.stores.room_schedule_store import RoomScheduleStore
+from switch_core.db.stores.room_store import visible_to_agent
 from switch_core.db.stores.user_store import UserStore
 from switch_core.db.tenant_lookup import all_tenant_ids
 from switch_core.deeplinks import deeplink_for_platform
@@ -140,21 +143,33 @@ from switch_core.events import (
 )
 from switch_core.messages.recorded_types import MEMBERSHIP_EVENT_TYPE
 from switch_core.platform_access import administers_on_record
+from switch_core.room_invites import (
+    require_agent_may_add_to_new_room,
+    require_agent_may_invite,
+    with_subagents,
+)
+from switch_core.room_policy import RoomAction, RoomCaller, RoomPermissionError
+from switch_core.room_read_only import RoomReadOnly
 from switch_core.room_schedules import (
     TEXT_LIMIT,
     ScheduleError,
     addressed_first_run,
     first_run,
 )
-from switch_core.room_service import require_membership_changeable_from_outside
+from switch_core.room_service import (
+    RemovalMiss,
+    names_the_owner,
+    require_membership_changeable_from_outside,
+)
 from switch_core.room_wide_mention import (
     ROOM_WIDE_TARGET,
     is_reserved_mention_name,
     reject_reserved_mention_name,
     room_wide_mention_content,
 )
+from switch_core.security_events import SecuritySignal, log_security_event
 from switch_core.sessions.attachments import normalise_mime_type
-from switch_core.telemetry import TelemetryService, emit_safely
+from switch_core.telemetry import TelemetryService, emit_after_commit, emit_safely
 from switch_core.telemetry.ages import age_days
 from switch_core.telemetry.snapshot import normalise_known_agent_type
 from switch_core.tenant_context import current_tenant_id, tenant_scope
@@ -172,6 +187,7 @@ from switch_core.trust.client import (
     trust_annotation,
     trust_is_active,
 )
+from switch_core.ui_spec import UI_CONTENT_KEY, UISpec, trust_text
 
 if TYPE_CHECKING:
     from contextlib import AbstractAsyncContextManager
@@ -234,11 +250,6 @@ VALID_AGENT_NAME_RE = _VALID_NAME_RE
 # is the size of the response.
 HISTORY_MAX_LIMIT = 500
 
-# The post-invocation hooks answer in a different vocabulary from the
-# pre-invocation ones: `ok` / `blocked` / `redacted` rather than `proceed` /
-# `blocked`. Nothing currently returns anything but this.
-POST_INVOCATION_OK = "ok"
-
 
 def _epoch_ms(when: Any) -> int | None:
     """A stored timestamp as epoch milliseconds, which is what agents read."""
@@ -294,9 +305,11 @@ def _trust_feedback(
     delivered: str | None,
     alert: tuple[str, TrustOutcome] | None,
     notice_error: str | None,
+    card_dropped: bool,
 ) -> TrustFeedback | None:
     """What to tell an agent Switch Trust did to the text it sent, or None
-    when it let the text through unflagged.
+    when it let the text through unflagged. `card_dropped` is set when it
+    redacted the text of the message's card, which was then not sent.
 
     `verdict` is Switch Trust's outcome for the text (None when it was not
     checked), `alert` the notice due under the message, if any, and
@@ -307,13 +320,14 @@ def _trust_feedback(
     alerted: Literal["alerted", "errored"] | None = None
     if alert is not None:
         alerted = "alerted" if alert[1] == "alerted" else "errored"
-    if verdict == "redacted":
+    if verdict == "redacted" or card_dropped:
         return TrustFeedback(
             outcome="redacted",
             delivered=delivered,
             alert=alerted,
             note=note,
             notice_error=notice_error,
+            card="dropped" if card_dropped else None,
         )
     if alerted is None:
         return None
@@ -341,6 +355,12 @@ def _elided_root(root_id: str) -> dict[str, Any]:
         "timestamp": None,
         "elided": True,
     }
+
+
+class AgentClientNotRunning(ValueError):
+    """The agent's client is not running in Core yet (just after a restart):
+    a post can be sent again shortly. A ValueError, as before, for every
+    caller that already handles one."""
 
 
 class AgentExistsError(Exception):
@@ -387,8 +407,16 @@ def _describe_room(room: Room) -> RoomDescriptor:
         transport_room_id=room.transport_room_id,
         matrix_room_id=room.transport_room_id,
         archived=room.archived_at is not None,
+        frozen=room.frozen_at is not None,
         bridge_id=room.bridge_id,
     )
+
+
+def _require_postable(room: RoomDescriptor) -> None:
+    if room.frozen:
+        raise RoomReadOnly(room.name, "frozen")
+    if room.archived:
+        raise RoomReadOnly(room.name, "archived")
 
 
 class AgentCore:
@@ -415,16 +443,16 @@ class AgentCore:
     # The credential broker, set by the process wiring when service
     # connections are on; None means they are off, and nothing can be granted.
     service_broker: ServiceBroker | None = None
-    # Deletions agents have asked for, waiting for a person to confirm with
-    # `!delete-agent … confirm`. Set by the process wiring, shared with the
-    # admin client that runs that command.
-    deletion_requests: AgentDeletionRequests | None = None
+    # Deletions and changes agents have asked for, waiting for a person to
+    # confirm with `!delete-agent … confirm` or `!agent-change … confirm`. Set
+    # by the process wiring, shared with the admin client that runs those.
+    agent_requests: AgentRequests | None = None
     # The messaging apps this server registered as its own, set by the process
     # wiring; None when it registered none, the ordinary case.
     install_service: MessagingInstallService | None = None
     # Told (tenant_id, room_id) for each room a deleted agent was in, after it
     # is gone, so whatever follows rooms' agents can catch up at once.
-    _room_agents_listener: Callable[[str, str], Awaitable[None]] | None = None
+    _room_agents_listener: Callable[[str, list[str]], Awaitable[None]] | None = None
     # Told (tenant_id, agent_id) after an agent's icon or display name changes,
     # so whatever shows them can refresh.
     _agent_profile_listener: Callable[[str, str], Awaitable[None]] | None = None
@@ -486,9 +514,6 @@ class AgentCore:
         # connection set in two.
         self.connections = connections
         self.resource_service = resource_service
-        self.mediation = MediationService(
-            session_factory=session_factory, agent_store=agent_store
-        )
         self.api_key_store = api_key_store
         # Shared with the bearer-auth middleware for the same reason as
         # `connections`: a key this service rotates must stop authenticating
@@ -637,6 +662,7 @@ class AgentCore:
                     parent_agent_id=parent_agent_id,
                     tools=tool_specs,
                     models=model_specs,
+                    registration_path=registration_path,
                 )
                 logger.info("Re-registered agent: %s (%s)", name, agent_id)
             else:
@@ -662,6 +688,7 @@ class AgentCore:
                     tools=tool_specs,
                     models=model_specs,
                     addressing_policy=addressing_policy,
+                    registration_path=registration_path,
                 )
                 logger.info("Registered agent: %s (%s)", name, agent_id)
                 newly_registered = True
@@ -714,6 +741,7 @@ class AgentCore:
         tools: list[ToolSpec],
         models: list[ModelSpec],
         addressing_policy: AddressingPolicy | None,
+        registration_path: str,
     ) -> str:
         api_key_record = ApiKey(
             type="agent",
@@ -776,6 +804,21 @@ class AgentCore:
                 ),
             )
 
+        await record_audit_event(
+            session,
+            tenant_id=agent.tenant_id,
+            actor_user_id=owner_id,
+            action=AuditAction.AGENT_REGISTERED,
+            target_type="agent",
+            target_id=agent.id,
+            details={
+                "agent_name": name,
+                "agent_type": agent_type,
+                "connector_type": connector_type,
+                "registration_path": registration_path,
+                "parent_agent_id": parent_agent_id,
+            },
+        )
         await session.commit()
         self.client_lifecycle.start_client(client_record)
         self.client_lifecycle.announce(client_record.tenant_id, [client_record.id])
@@ -800,6 +843,7 @@ class AgentCore:
         parent_agent_id: str | None,
         tools: list[ToolSpec],
         models: list[ModelSpec],
+        registration_path: str,
     ) -> str:
         new_api_key_record = ApiKey(
             type="agent",
@@ -864,6 +908,20 @@ class AgentCore:
                 ),
             )
 
+        await record_audit_event(
+            session,
+            tenant_id=existing.tenant_id,
+            actor_user_id=owner_id,
+            action=AuditAction.AGENT_REREGISTERED,
+            target_type="agent",
+            target_id=existing.id,
+            details={
+                "agent_name": existing.name,
+                "agent_type": agent_type,
+                "connector_type": connector_type,
+                "registration_path": registration_path,
+            },
+        )
         await session.commit()
         self.api_key_cache.invalidate_agent(existing.id)
         if profile_changed:
@@ -876,7 +934,7 @@ class AgentCore:
         self._agent_removal_listener = listener
 
     def set_room_agents_listener(
-        self, listener: Callable[[str, str], Awaitable[None]]
+        self, listener: Callable[[str, list[str]], Awaitable[None]]
     ) -> None:
         self._room_agents_listener = listener
 
@@ -1273,7 +1331,7 @@ class AgentCore:
             ValueError: no such agent or room.
             RuntimeError: deletion requests are not wired in this process.
         """
-        if self.deletion_requests is None:
+        if self.agent_requests is None:
             raise RuntimeError(
                 "Agent deletion requests are not available: the process wiring "
                 "did not set them up"
@@ -1316,7 +1374,7 @@ class AgentCore:
             target_label = agent_label_with_identifier(target.display_name, target.name)
             transport_room_id = room.transport_room_id
 
-        self.deletion_requests.add(room_id, target_agent_id, caller_name)
+        self.agent_requests.add(room_id, target_agent_id, caller_name)
         admin = next(
             (
                 c
@@ -1453,7 +1511,7 @@ class AgentCore:
         # Captured before the row goes: afterwards there is nothing left to
         # describe what was removed, and "an agent was deleted" without its
         # runtime or its age says almost nothing.
-        removed: dict[str, str | int | float | bool] = {
+        removed: dict[str, str | int | float | bool | None] = {
             "known_agent_type": normalise_known_agent_type(agent.metadata_),
             "age_days": age_days(agent.created_at),
             "had_parent": agent.parent_agent_id is not None,
@@ -1497,8 +1555,7 @@ class AgentCore:
         # client told cannot open another.
         await self.connections.agent_deleted(resolved_id)
         if self._room_agents_listener is not None:
-            for room_id in room_ids:
-                await self._room_agents_listener(tenant_id, room_id)
+            await self._room_agents_listener(tenant_id, room_ids)
 
         emit_safely(self.telemetry, "agent_deleted", removed)
         return AgentDeletionResult(bridge_failures=bridge_failures)
@@ -1554,20 +1611,29 @@ class AgentCore:
         return tenant_session(self.session_factory, tenant_id)
 
     async def require_room_poster(self, agent_id: str, room_id: str) -> RoomDescriptor:
-        """`require_room_member`, and raise `BudgetExceeded` if the agent has
-        reached a budget covering it. One session for both, so a post still
-        costs one pool checkout."""
+        """`require_room_member`, and raise `RoomReadOnly` if the room is
+        frozen or archived and `BudgetExceeded` if the agent has reached a
+        budget covering it. One session for all of it, so a post still costs
+        one pool checkout.
+
+        The read-only check here is the early answer, before Switch Trust or
+        an upload runs; the router refuses the row itself as well
+        (`room_read_only.py`), so a descriptor held a moment too long cannot
+        let a post through."""
         tenant_id = require_tenant_id()
         access = self.room_access
         room = access.member(tenant_id, agent_id, room_id)
+        if room is not None:
+            _require_postable(room)
         if room is not None and access.unbudgeted(tenant_id, agent_id):
             return room
         async with self.session_factory() as session:
             if room is None:
                 room = await self._room_member_in(session, agent_id, room_id)
+                _require_postable(room)
             ticket = access.ticket()
             covered = await self.budget_guard.require_within(
-                session, tenant_id=tenant_id, agent_id=agent_id
+                session, tenant_id=tenant_id, agent_id=agent_id, room_id=room_id
             )
         if not covered:
             access.put_unbudgeted(tenant_id, agent_id, ticket)
@@ -1729,7 +1795,12 @@ class AgentCore:
         bridges — the resource manager isn't a bridge participant, so its own
         notices wouldn't reach Slack/Mattermost."""
         try:
-            await client.send_message(transport_room_id, body, metered=False)
+            await client.send_message(
+                transport_room_id,
+                body,
+                metered=False,
+                extra_content={SAID_FOR_AGENT_FLAG: True},
+            )
         except Exception:
             logger.exception(
                 "Failed to post agent activity notice to %s", transport_room_id
@@ -1758,6 +1829,8 @@ class AgentCore:
         content."""
         check = await check_message(
             self.trust_client,
+            self.session_factory,
+            tenant_id=require_tenant_id(),
             role="assistant",
             content=content,
             room_id=room.id,
@@ -1787,6 +1860,60 @@ class AgentCore:
         annotation = trust_annotation(check)
         pending_alert = (annotation, check.outcome) if annotation is not None else None
         return content, pending_alert, check.outcome
+
+    async def _enforce_card_trust(
+        self,
+        room: RoomDescriptor,
+        content: str,
+        ui: UISpec,
+        thread_root_id: str | None,
+        client: AgentActor,
+    ) -> tuple[str, tuple[str, TrustOutcome] | None, TrustOutcome, UISpec | None]:
+        """`_enforce_trust` for a message carrying a card: every string in the
+        card (`trust_text`) is checked alongside the body. A card Switch Trust
+        blocks, or redacts with nothing to redact with, blocks the whole send
+        as the body would. A card it redacts is dropped (returned as None) —
+        a card has no redacted form, and its words must not reach the room —
+        and the body goes alone. Its alert or error notes join the body's."""
+        tenant_id = require_tenant_id()
+        body_check, card_check = await asyncio.gather(
+            check_message(
+                self.trust_client,
+                self.session_factory,
+                tenant_id=tenant_id,
+                role="assistant",
+                content=content,
+                room_id=room.id,
+            ),
+            check_message(
+                self.trust_client,
+                self.session_factory,
+                tenant_id=tenant_id,
+                role="assistant",
+                content=trust_text(ui),
+                room_id=room.id,
+            ),
+        )
+        if card_check.blocked or (
+            card_check.outcome == "redacted" and card_check.redacted_content is None
+        ):
+            await self._post_trust_blocked_notice(room, thread_root_id, client)
+            raise GuardrailBlockedError(card_check)
+        delivered, body_alert, verdict = await self._apply_trust_check(
+            room, content, body_check, thread_root_id, client
+        )
+        alerts = [body_alert] if body_alert is not None else []
+        card_annotation = trust_annotation(card_check)
+        if card_annotation is not None:
+            alerts.append((card_annotation, card_check.outcome))
+        pending_alert: tuple[str, TrustOutcome] | None = None
+        if alerts:
+            pending_alert = (
+                "\n".join(dict.fromkeys(note for note, _ in alerts)),
+                "alerted" if any(o == "alerted" for _, o in alerts) else "errored",
+            )
+        sent_ui = None if card_check.outcome == "redacted" else ui
+        return delivered, pending_alert, verdict, sent_ui
 
     async def _post_trust_blocked_notice(
         self, room: RoomDescriptor, thread_root_id: str | None, client: AgentActor
@@ -1828,7 +1955,7 @@ class AgentCore:
         checked), as its own notice threaded under the flagged reply's own
         event id — not the pre-send thread the agent happened to be posting
         in — rather than appended to the reply itself. Mirrors how
-        `CollaborationCore._post_trust_notice` threads an ALERTED/ERRORED
+        `CollaborationCore._post_sender_notice` threads an ALERTED/ERRORED
         human-authored message under the message that triggered it.
 
         Returns None once the notice is posted, or why it was not (logged as
@@ -1916,17 +2043,27 @@ class AgentCore:
         thread_id: str | None = None,
         *,
         extra_content: dict[str, object] | None = None,
+        client_txn_id: str | None = None,
+        ui: UISpec | None = None,
     ) -> SentMessage:
         """Send a message to a room. Returns its event_id and, when Switch
         Trust redacted or flagged it, what it did (`TrustFeedback`), so the
         agent learns its words changed.
 
+        `client_txn_id`, when given, makes the send idempotent for this agent:
+        a second send under the same key returns the first message's event id
+        and posts nothing.
+
         When thread_id is set the message is posted as a reply in that thread
         (the id is normalised to the thread root). `extra_content` carries
-        `com.switch.*` markers alongside the body. Raises ValueError if the
+        `com.switch.*` markers alongside the body, and `ui` a card shown with
+        it where the platform can draw one (`_enforce_card_trust`). Raises
+        ValueError if the
         agent is not a room member, the client is not running, or thread_id
         does not resolve to an event in the room.
         Raises PermissionError if auth fails (should not happen in same-process).
+        Raises `MessageRefused` for a message too long or sent faster than the
+        agent's allowance, before Switch Trust checks it (`send_limits.py`).
         Raises GuardrailBlockedError if Switch Trust blocks the content; a
         notice is posted to the room in place of it.
         """
@@ -1936,21 +2073,42 @@ class AgentCore:
         room = await self.require_room_poster(agent_id, room_id)
         client = self.client_lifecycle.get_by_agent_id(agent_id)
         if client is None:
-            raise ValueError("Agent client not running")
+            raise AgentClientNotRunning("Agent client not running")
+        if client_txn_id is not None:
+            # A resend of a post already made is that post: answered before
+            # Trust, so it is neither judged nor alerted on a second time.
+            already = await client.sent_under(room.transport_room_id, client_txn_id)
+            if already is not None:
+                return SentMessage(event_id=already, trust=None)
+        client.admit_message(content)
         thread_root_id: str | None = None
         if thread_id is not None:
             thread_root_id = await self._resolve_thread_root(
                 client, room.transport_room_id, thread_id
             )
-        delivered, pending_alert, verdict = await self._enforce_trust(
-            room, content, thread_root_id, client
-        )
+        ui_dropped = False
+        if ui is None:
+            delivered, pending_alert, verdict = await self._enforce_trust(
+                room, content, thread_root_id, client
+            )
+        else:
+            delivered, pending_alert, verdict, sent_ui = await self._enforce_card_trust(
+                room, content, ui, thread_root_id, client
+            )
+            ui_dropped = sent_ui is None
+            if sent_ui is not None:
+                extra_content = {
+                    **(extra_content or {}),
+                    UI_CONTENT_KEY: sent_ui.model_dump(mode="json", exclude_none=True),
+                }
         event_id = await client.send_message(
             room.transport_room_id,
             delivered,
             thread_root_id=thread_root_id,
             extra_content=extra_content,
             metered=True,
+            authored=content,
+            client_txn_id=client_txn_id,
         )
         if event_id is None:
             raise ValueError("Failed to send message")
@@ -1976,7 +2134,9 @@ class AgentCore:
             )
         return SentMessage(
             event_id=event_id,
-            trust=_trust_feedback(verdict, delivered, pending_alert, notice_error),
+            trust=_trust_feedback(
+                verdict, delivered, pending_alert, notice_error, ui_dropped
+            ),
         )
 
     async def send_media(
@@ -2006,8 +2166,11 @@ class AgentCore:
         receivers can coalesce them into one logical message, since a media
         event carries one file.
 
-        Raises GuardrailBlockedError if Switch Trust blocks the caption or any
-        file's text; a notice is posted to the room and nothing is sent. A
+        Raises `MessageRefused` for a caption too long or a post sent faster
+        than the agent's allowance, before Switch Trust checks anything or a
+        file is stored (`send_limits.py`). Raises GuardrailBlockedError if
+        Switch Trust blocks the caption or any file's text; a notice is
+        posted to the room and nothing is sent. A
         file Switch Trust cannot read is sent with a notice saying so. When it
         redacted the caption or noted anything, the result also carries
         `trust` (`TrustFeedback.to_result`).
@@ -2031,6 +2194,7 @@ class AgentCore:
         client = self.client_lifecycle.get_by_agent_id(agent_id)
         if client is None:
             raise ValueError("Agent client not running")
+        client.admit_message(caption)
         thread_root_id: str | None = None
         if thread_id is not None:
             thread_root_id = await self._resolve_thread_root(
@@ -2045,14 +2209,22 @@ class AgentCore:
         trust_notes: list[str] = []
         file_notes: tuple[str, ...] = ()
         flagged = False
-        if await trust_is_active(self.trust_client):
+        tenant_id = require_tenant_id()
+        if await trust_is_active(self.trust_client, tenant_id):
             files_check_task = check_attachments(
-                self.trust_client, role="assistant", files=files, room_id=room.id
+                self.trust_client,
+                self.session_factory,
+                tenant_id=tenant_id,
+                role="assistant",
+                files=files,
+                room_id=room.id,
             )
             if caption_text is not None:
                 caption_check, files_check = await asyncio.gather(
                     check_message(
                         self.trust_client,
+                        self.session_factory,
+                        tenant_id=tenant_id,
                         role="assistant",
                         content=caption_text,
                         room_id=room.id,
@@ -2098,6 +2270,16 @@ class AgentCore:
         try:
             for index, (data, filename, mimetype) in enumerate(files):
                 media_uri = await client.upload_media(data, mimetype, filename)
+                log_security_event(
+                    SecuritySignal.ATTACHMENT_UPLOADED,
+                    tenant_id=tenant_id,
+                    actor_user_id=None,
+                    target_type="room",
+                    target_id=room.id,
+                    agent_id=agent_id,
+                    room_id=room.id,
+                    details={"media_uri": media_uri, "size": len(data)},
+                )
                 msgtype = "m.image" if mimetype.startswith("image/") else "m.file"
                 event_id = await client.send_media(
                     room.transport_room_id,
@@ -2114,6 +2296,9 @@ class AgentCore:
                         else None
                     ),
                     metered=True,
+                    # Held to the length limit on the agent's own caption,
+                    # without the file notes Switch added under it.
+                    authored=caption if index == 0 else None,
                 )
                 if event_id is None:
                     raise ValueError(f"Failed to send media message for '{filename}'")
@@ -2139,7 +2324,7 @@ class AgentCore:
             "attachments": posted,
         }
         feedback = _trust_feedback(
-            caption_verdict, caption_text, media_alert, notice_error
+            caption_verdict, caption_text, media_alert, notice_error, False
         )
         if feedback is not None:
             result["trust"] = feedback.to_result()
@@ -2189,6 +2374,9 @@ class AgentCore:
         content: str,
         thread_id: str | None = None,
         target_roles: list[str] | None = None,
+        *,
+        client_txn_id: str | None = None,
+        ui: UISpec | None = None,
     ) -> SendTargetedResult:
         """Send a message addressed to specific agents/users and/or roles.
 
@@ -2331,6 +2519,8 @@ class AgentCore:
             body,
             thread_id=thread_id,
             extra_content=room_wide_mention_content() if room_wide else None,
+            client_txn_id=client_txn_id,
+            ui=ui,
         )
 
         # Reachability: direct agent name targets plus each role's live holders.
@@ -2464,17 +2654,25 @@ class AgentCore:
         """Send a status message to a room, and say what Switch Trust did to
         it, as `post_message` does (`_trust_feedback`).
 
+        Raises `MessageRefused` for one too long or sent faster than the
+        agent's allowance, before Switch Trust checks it (`send_limits.py`).
         Raises GuardrailBlockedError if Switch Trust blocks it.
         """
         room = await self.require_room_member(agent_id, room_id)
         client = self.client_lifecycle.get_by_agent_id(agent_id)
         if client is None:
             raise ValueError("Agent client not running")
+        client.admit_message(detail)
+        written = detail
         detail, pending_alert, verdict = await self._enforce_trust(
             room, detail, None, client
         )
         event_id = await client.send_message(
-            room.transport_room_id, f"*{detail}*", format="markdown", metered=True
+            room.transport_room_id,
+            f"*{detail}*",
+            format="markdown",
+            metered=True,
+            authored=written,
         )
         if event_id is None:
             if pending_alert is not None:
@@ -2492,7 +2690,7 @@ class AgentCore:
             notice_error = await self._post_trust_alert_notice(
                 room, event_id, annotation, outcome
             )
-        return _trust_feedback(verdict, detail, pending_alert, notice_error)
+        return _trust_feedback(verdict, detail, pending_alert, notice_error, False)
 
     async def set_runtime_state(
         self,
@@ -2752,6 +2950,22 @@ class AgentCore:
         if sender_kind is None and _PLATFORM_MARKER in (message.content or {}):
             sender_kind = "platform"
         if message.event_type == MEMBERSHIP_EVENT_TYPE:
+            content = message.content or {}
+            if content.get("membership") == "leave":
+                remover = removed_by(content)
+                return {
+                    "id": message.transport_event_id,
+                    "kind": "room_leave",
+                    "sender": message.sender_id,
+                    "sender_name": name,
+                    "body": (
+                        f"{name} was removed from the room by {remover}"
+                        if remover
+                        else f"{name} left the room"
+                    ),
+                    "timestamp": _epoch_ms(message.sent_at),
+                    "attachments": [],
+                }
             return {
                 "id": message.transport_event_id,
                 "kind": "room_join",
@@ -2822,7 +3036,8 @@ class AgentCore:
         "timestamp", "attachments"}, plus "sender_kind" ("platform" for a
         message the Switch app posted) and "on_behalf_of" (the person a
         platform message spoke for) when they apply. `kind` is "message" for
-        something someone said and "room_join" for an arrival. Top-level entries are roots with
+        something someone said, "room_join" for an arrival and "room_leave"
+        for a departure. Top-level entries are roots with
         an empty replies list; replies are ordered oldest-first within a
         thread. A root that falls outside the fetched window but has a reply
         inside it is fetched alongside; if no record of it exists it is
@@ -2925,6 +3140,16 @@ class AgentCore:
             resp = await client.transport.download_media(media_uri)
         except TransportError as exc:
             raise ValueError(f"Failed to download media {media_uri}: {exc}") from exc
+        log_security_event(
+            SecuritySignal.ATTACHMENT_DOWNLOADED,
+            tenant_id=client.tenant_id,
+            actor_user_id=None,
+            target_type="room",
+            target_id=room_id,
+            agent_id=agent_id,
+            room_id=room_id,
+            details={"media_uri": media_uri, "size": len(resp.body)},
+        )
         return resp.body, resp.content_type or "", resp.filename
 
     # ── Events ───────────────────────────────────────────────────────────────
@@ -3069,7 +3294,7 @@ class AgentCore:
         only the fields an agent needs to make a choice — not the raw
         connection_config."""
         async with self.session_factory() as session:
-            bridges = await self.bridge_store.get_all(session)
+            bridges = await self.bridge_store.get_listed(session)
         return [
             {
                 "id": b.id,
@@ -3077,12 +3302,14 @@ class AgentCore:
                 "display_name": b.display_name,
                 "status": b.status,
                 "is_default": b.is_default,
-                # The platform's ceiling and the operator's switch, ANDed: an
+                # The platform's ceiling, the operator's switch and what the
+                # connection still lacks (a Teams default team), ANDed: an
                 # agent asking "can I make a room here?" wants one answer, and
                 # gets it before spending a create_room call to find out.
                 "can_create_channels": (
                     b.channel_creation_enabled
                     and self.collab_lifecycle.supports_channel_creation(b.type)
+                    and self._channel_creation_unblocked(b)
                 ),
                 # Whether create_room may ask for channel_private here, and
                 # whether that needs the room's owner to have linked their
@@ -3091,6 +3318,7 @@ class AgentCore:
                 "can_create_private_channels": (
                     b.channel_creation_enabled
                     and self.collab_lifecycle.supports_private_channels(b.type)
+                    and self._channel_creation_unblocked(b)
                 ),
                 "private_channel_needs_linked_account": (
                     self.collab_lifecycle.supports_private_channels(b.type)
@@ -3098,6 +3326,14 @@ class AgentCore:
             }
             for b in bridges
         ]
+
+    def _channel_creation_unblocked(self, bridge: CollaborationBridge) -> bool:
+        return (
+            self.collab_lifecycle.channel_creation_blocker(
+                bridge.type, bridge.connection_config or {}
+            )
+            is None
+        )
 
     async def create_moderation_room(
         self,
@@ -3110,13 +3346,11 @@ class AgentCore:
         bridge_id: str | None,
         internal_only: bool = False,
         admin_mode: bool = False,
-        security_config: dict[str, Any] | None = None,
         instructions: str | None = None,
         reference_ids: list[str] | None = None,
         package_ids: list[str] | None = None,
         linked_rooms: list[dict[str, str]] | None = None,
-        read_visibility: str = "public",
-        write_visibility: str = "public",
+        read_visibility: str | None = None,
         group_name: str | None = None,
         roles: list[dict[str, Any]] | None = None,
         include_subagents_for: list[str] | None = None,
@@ -3156,6 +3390,20 @@ class AgentCore:
                 require_group_filing(owner_is_admin)
             group_id = await self._resolve_group_name(session, group_name)
             owner = await session.get(User, agent.owner_id) if agent.owner_id else None
+            # The invite rule, as for any agent put into a room: judged as the
+            # owner, who owns the new room (`room_invites`).
+            await require_agent_may_add_to_new_room(
+                session,
+                self.external_user_store,
+                targets=await with_subagents(
+                    session,
+                    self.agent_store,
+                    await self.agent_store.get_by_names(session, agent_names),
+                    include_subagents_for,
+                ),
+                caller=agent,
+                group_id=group_id,
+            )
         if include_owner:
             if not internal_only or bridge_id is not None:
                 raise ValueError(
@@ -3202,7 +3450,6 @@ class AgentCore:
                 bridge_id=bridge_id,
                 internal_only=internal_only,
                 admin_mode=admin_mode,
-                protection_config=security_config,
                 instructions=instructions,
                 created_by=agent.owner_id,
                 created_by_kind="agent",
@@ -3212,7 +3459,6 @@ class AgentCore:
                 owner_id=agent.owner_id,
                 group_id=group_id,
                 read_visibility=read_visibility,
-                write_visibility=write_visibility,
                 reference_ids=reference_ids,
                 package_ids=package_ids,
                 linked_rooms=(
@@ -3302,22 +3548,41 @@ class AgentCore:
         agent_name: str,
         include_subagents: bool = False,
     ) -> None:
-        """Invite an agent to a room. Requires room membership (or owner/admin).
+        """Invite an agent to a room, by the invite rule every path shares
+        (`room_invites`): judged as the caller's owner, who must be in the
+        room and allowed to address the agent — or the agent itself must be.
+        Never in a direct or group conversation.
 
         When ``include_subagents`` is set, the invited agent's subagents
         (child agents) are added alongside it.
         """
         include_for: list[str] | None = None
         async with self.session_factory() as session:
-            require_membership_changeable_from_outside(
-                await self._require_room_roster_change(session, agent_id, room_id)
+            caller, _owner_id, owner_is_admin = await self._resolve_acting_identity(
+                session, agent_id
+            )
+            room = await self.room_store.get(session, room_id)
+            if room is None:
+                raise ValueError(f"Room not found: {room_id}")
+            require_membership_changeable_from_outside(room)
+            target = await self.agent_store.get_by_name(session, agent_name)
+            if target is None:
+                raise ValueError(f"Failed to invite agent: unknown agent {agent_name}")
+            await require_agent_may_invite(
+                session,
+                self.room_store,
+                self.external_user_store,
+                room=room,
+                targets=await with_subagents(
+                    session,
+                    self.agent_store,
+                    [target],
+                    [target.id] if include_subagents else None,
+                ),
+                caller=caller,
+                owner_is_admin=owner_is_admin,
             )
             if include_subagents:
-                target = await self.agent_store.get_by_name(session, agent_name)
-                if target is None:
-                    raise ValueError(
-                        f"Failed to invite agent: unknown agent {agent_name}"
-                    )
                 include_for = [target.id]
         try:
             await self.room_service.add_agents_to_room(
@@ -3351,15 +3616,48 @@ class AgentCore:
         except ValueError as e:
             raise ValueError(f"Failed to add users: {str(e)}") from e
 
+    async def remove_users_from_room(
+        self, agent_id: str, room_id: str, user_names: list[str]
+    ) -> list[RemovalMiss]:
+        """Take people out of a bridged room by name, on the calling agent's
+        behalf: the room policy's "remove_member", so the owner or a workspace
+        admin, judged as the agent's owner. Never in a direct or group
+        conversation. The departure names the calling agent as who removed
+        them. Returns who did not go as asked (`RoomService.remove_users_from_room`).
+        """
+        async with self.session_factory() as session:
+            caller = await self.agent_store.get(session, agent_id)
+            if caller is None:
+                raise ValueError(f"Unknown agent: {agent_id}")
+            row = await self.room_store.get(session, room_id)
+            names_owner = row is not None and await names_the_owner(
+                session, row, user_names
+            )
+            room = await self._require_room_action(
+                session,
+                agent_id,
+                room_id,
+                "remove_owner" if names_owner else "remove_member",
+            )
+            require_membership_changeable_from_outside(room)
+        try:
+            return await self.room_service.remove_users_from_room(
+                room_id, user_names, removed_by=caller.name
+            )
+        except ValueError as e:
+            raise ValueError(f"Failed to remove users: {str(e)}") from e
+
     async def remove_agent_from_room(
         self, agent_id: str, room_id: str, agent_name: str
     ) -> None:
         """Remove an agent from a room on the calling agent's behalf.
 
-        Allowed when the caller may address the target in that room, or when
-        the caller can manage agents and the target belongs to the caller's
-        owner. Membership of the room is not required: an owner's assistant
-        tidies rooms it was never in. Never in a direct or group conversation
+        The room policy decides (`room_policy`): allowed when the caller's
+        owner is the room's owner or a workspace admin, or owns the target and
+        the target takes requests from the caller (or the caller can manage
+        agents).
+        Membership of the room is not required: an owner's assistant tidies
+        rooms it was never in. Never in a direct or group conversation
         (`require_membership_changeable_from_outside`).
         """
         async with self.session_factory() as session:
@@ -3377,25 +3675,11 @@ class AgentCore:
                 raise ValueError(
                     f"Failed to remove agent: {agent_name} is not in this room"
                 )
-            manages_target = (
-                caller.can_manage_agents
-                and caller.owner_id is not None
-                and caller.owner_id == target.owner_id
+            await self._require_action_on_agent(
+                session, agent_id, room, "remove_member", target
             )
-            if not manages_target and not await self._can_address(
-                session,
-                target,
-                room_id=room_id,
-                group_id=room.group_id,
-                sender_agent_id=agent_id,
-            ):
-                raise PermissionError(
-                    f"Not permitted to remove {agent_name}: you may not address "
-                    "it, and it is not an agent of your owner's that you manage "
-                    "(that needs 'can manage agents')."
-                )
         await self.room_service.remove_agents_from_room(
-            room_id, [target.id], removed_by_kind="agent"
+            room_id, [target.id], removed_by_kind="agent", removed_by=caller.name
         )
 
     def run_service(self) -> RunService:
@@ -3416,8 +3700,16 @@ class AgentCore:
         it the same way; a collaborator added to ``RoomYamlService`` is then
         added once.
         """
-        from switch_core.rooms_yaml import RoomYamlService
+        from switch_core.rooms_yaml import ConsoleRooms, RoomYamlService
 
+        console_rooms = (
+            ConsoleRooms(
+                add_member=self._member_adder,
+                require_can_join=self._member_join_check,
+            )
+            if self._member_adder is not None and self._member_join_check is not None
+            else None
+        )
         return RoomYamlService(
             room_service=self.room_service,
             resource_service=self.resource_service,
@@ -3428,7 +3720,9 @@ class AgentCore:
             room_role_store=self.room_role_store,
             session_factory=self.session_factory,
             room_group_store=self.room_group_store,
+            console_rooms=console_rooms,
             client_lifecycle=self.client_lifecycle,
+            telemetry=self.telemetry,
         )
 
     async def _resolve_acting_identity(
@@ -3463,23 +3757,153 @@ class AgentCore:
             )
         return agent, agent.owner_id, owner_is_admin
 
-    async def _require_room_action(
-        self, session: AsyncSession, agent_id: str, room_id: str, action: Action
-    ) -> Room:
-        """Authorize a room mutation on the calling agent's behalf.
-
-        The agent acts as its owner; the room is loaded and checked via
-        ``authz.require``. Raises ValueError if the room is missing and
-        PermissionError if the owner lacks the right.
-        """
+    async def _acting_principal(
+        self, session: AsyncSession, agent_id: str
+    ) -> Principal:
+        """Who the calling agent acts as: its owner, with the owner's standing
+        in this workspace (`_resolve_acting_identity`)."""
         _agent, owner_id, owner_is_admin = await self._resolve_acting_identity(
+            session, agent_id
+        )
+        return Principal(owner_id, owner_is_admin)
+
+    async def _require_room_action(
+        self,
+        session: AsyncSession,
+        agent_id: str,
+        room_id: str,
+        action: RoomAction,
+        *,
+        owns_target: bool = False,
+    ) -> Room:
+        """Authorize a room action on the calling agent's behalf, by the room
+        policy (`room_policy`).
+
+        The agent acts as its owner. Its owner is in the room when they take
+        part in it (`RoomStore.involves`, which counts an agent of theirs in
+        it); an agent nobody owns is in the rooms it is itself in. An agent
+        that takes requests from people other than its owner gets the "in the
+        room" tier at most (`others_can_address`): otherwise anyone who may
+        address it could change the room with its owner's rights.
+        `owns_target` is whether the owner owns the thing acted on. Raises
+        ValueError if the room is missing and `RoomPermissionError`, with the
+        reason, if the owner may not.
+        """
+        agent, owner_id, owner_is_admin = await self._resolve_acting_identity(
             session, agent_id
         )
         room = await self.room_store.get(session, room_id)
         if room is None:
             raise ValueError(f"Room not found: {room_id}")
-        require(Principal(owner_id, owner_is_admin), action, room)
+        principal = Principal(owner_id, owner_is_admin)
+        owner_rights = not await others_can_address(session, agent)
+        outside = RoomCaller(principal, in_room=False, owner_rights=owner_rights)
+        if room_policy.allows(outside, room, action, owns_target=owns_target):
+            return room
+        in_room = await self._acts_in_room(session, agent_id, owner_id, room_id)
+        # An agent of a room admin acts as a room admin, as it acts as its owner.
+        room_admin = in_room and await room_admins.is_room_admin(
+            session, self.room_store, room_id, owner_id
+        )
+        room_policy.require(
+            RoomCaller(
+                principal,
+                in_room=in_room,
+                owner_rights=owner_rights,
+                room_admin=room_admin,
+            ),
+            room,
+            action,
+            owns_target=owns_target,
+        )
         return room
+
+    async def _owner_writes_room(
+        self, session: AsyncSession, agent_id: str, room_id: str
+    ) -> bool:
+        """Whether the calling agent's owner may change the room's settings
+        (`room_policy`'s "configure", the owner tier), as a yes or no: the rule
+        room roles follow."""
+        agent, owner_id, owner_is_admin = await self._resolve_acting_identity(
+            session, agent_id
+        )
+        room = await self.room_store.get(session, room_id)
+        if room is None:
+            raise ValueError(f"Room not found: {room_id}")
+        return room_policy.allows(
+            RoomCaller(
+                Principal(owner_id, owner_is_admin),
+                in_room=False,
+                owner_rights=not await others_can_address(session, agent),
+            ),
+            room,
+            "configure",
+        )
+
+    async def _acts_in_room(
+        self, session: AsyncSession, agent_id: str, owner_id: str | None, room_id: str
+    ) -> bool:
+        """Whether an agent acting for `owner_id` is in the room, for the room
+        policy: the owner takes part in it, or, for an agent nobody owns, the
+        agent itself is in it."""
+        if owner_id is not None:
+            return bool(
+                await self.room_store.involved_room_ids(session, owner_id, [room_id])
+            )
+        return agent_id in await self.room_store.get_agent_ids(session, room_id)
+
+    async def _require_action_on_agent(
+        self,
+        session: AsyncSession,
+        agent_id: str,
+        room: Room,
+        action: RoomAction,
+        target: Agent | None,
+    ) -> None:
+        """Authorize an agent acting on another agent in `room` (removing or
+        aliasing it), by the room policy.
+
+        The room's owner tier may, as for anything in the room. Owning the
+        target counts only when the target takes requests from the calling
+        agent (its addressing policy admits it) or the caller can manage
+        agents: an owner who said "only me" did not let their other agents
+        act for them on this one.
+        """
+        caller = await self.agent_store.get(session, agent_id)
+        same_owner = (
+            caller is not None
+            and target is not None
+            and caller.owner_id is not None
+            and caller.owner_id == target.owner_id
+        )
+        admitted = same_owner and (
+            caller is not None
+            and target is not None
+            and (
+                target.id == caller.id
+                or caller.can_manage_agents
+                or await self._can_address(
+                    session,
+                    target,
+                    room_id=room.id,
+                    group_id=room.group_id,
+                    sender_agent_id=agent_id,
+                )
+            )
+        )
+        try:
+            await self._require_room_action(
+                session, agent_id, room.id, action, owns_target=bool(admitted)
+            )
+        except RoomPermissionError:
+            if same_owner and not admitted and target is not None:
+                raise RoomPermissionError(
+                    f"{target.name} belongs to your owner, but it doesn't take "
+                    "requests from you and you don't have 'can manage agents', "
+                    "so you can't change it in this room. Ask your owner, or "
+                    "the room's owner."
+                ) from None
+            raise
 
     async def _require_room_roster_change(
         self, session: AsyncSession, agent_id: str, room_id: str
@@ -3515,11 +3939,14 @@ class AgentCore:
         instructions: str,
         exclusive: bool,
     ) -> None:
-        """Define a new role in a room. Requires write access to the room."""
+        """Define a new role in a room: a room setting, so the owner tier."""
         async with self.session_factory() as session:
-            await self._require_room_action(session, agent_id, room_id, "write")
+            await self._require_room_action(session, agent_id, room_id, "configure")
             await self.room_role_store.define_role(
                 session, room_id, name, instructions, exclusive
+            )
+            emit_after_commit(
+                session, self.telemetry, "room_role_defined", {"exclusive": exclusive}
             )
             await session.commit()
 
@@ -3537,7 +3964,7 @@ class AgentCore:
         already received.
         """
         async with self.session_factory() as session:
-            await self._require_room_action(session, agent_id, room_id, "write")
+            await self._require_room_action(session, agent_id, room_id, "configure")
             await self.room_role_store.edit_role(
                 session, room_id, name, instructions, exclusive
             )
@@ -3546,8 +3973,9 @@ class AgentCore:
     async def delete_room_role(self, agent_id: str, room_id: str, name: str) -> None:
         """Delete a role (and any lease on it). Requires write access."""
         async with self.session_factory() as session:
-            await self._require_room_action(session, agent_id, room_id, "write")
+            await self._require_room_action(session, agent_id, room_id, "configure")
             await self.room_role_store.delete_role(session, room_id, name)
+            emit_after_commit(session, self.telemetry, "room_role_deleted", {})
             await session.commit()
 
     async def _build_role_entries(
@@ -3880,6 +4308,7 @@ class AgentCore:
                 description=description,
                 instructions=instructions,
                 value=value,
+                created_by_kind="agent",
             )
             await session.commit()
         return ref
@@ -3889,9 +4318,8 @@ class AgentCore:
     ) -> None:
         """Attach an existing Reference to a room on the agent's behalf.
 
-        This is the ``attach = read(reference) AND write(room)`` composition:
-        the agent's owner must be able to read the reference *and* write the
-        room.
+        The agent's owner must be able to read the reference and be in the
+        room (`room_policy`).
         """
         async with self.session_factory() as session:
             _agent, owner_id, is_admin = await self._resolve_acting_identity(
@@ -3901,7 +4329,7 @@ class AgentCore:
                 raise ValueError(
                     f"Agent {agent_id} has no owner_id and cannot attach references"
                 )
-            await self._require_room_action(session, agent_id, room_id, "write")
+            await self._require_room_action(session, agent_id, room_id, "attach")
             await self.resource_service.attach_reference_to_room(
                 session,
                 room_id,
@@ -3975,7 +4403,9 @@ class AgentCore:
         target, whose name and description the link shows.
         """
         async with self.session_factory() as session:
-            await self._require_room_action(session, agent_id, source_room_id, "write")
+            await self._require_room_action(
+                session, agent_id, source_room_id, "configure"
+            )
             await self._require_room_action(session, agent_id, target_room_id, "read")
             result = await self.resource_service.attach_linked_room(
                 session,
@@ -4000,7 +4430,9 @@ class AgentCore:
         Requires write access to the source room.
         """
         async with self.session_factory() as session:
-            await self._require_room_action(session, agent_id, source_room_id, "write")
+            await self._require_room_action(
+                session, agent_id, source_room_id, "configure"
+            )
             removed = await self.resource_service.detach_linked_room(
                 session,
                 source_room_id=source_room_id,
@@ -4148,10 +4580,23 @@ class AgentCore:
         room = await self.room_store.get(session, room_id)
         if room is None:
             raise ValueError(f"Room not found: {room_id}")
-        if not can(Principal(owner_id, owner_is_admin), "delete", room):
+        # A room setting (`room_policy`), so the room admin tier, and not for
+        # an agent others may address: a schedule carries its owner's authority.
+        where = await room_admins.standing(session, self.room_store, room_id, owner_id)
+        if not room_policy.allows(
+            RoomCaller(
+                Principal(owner_id, owner_is_admin),
+                in_room=where.in_room,
+                owner_rights=not await others_can_address(session, agent),
+                room_admin=where.room_admin,
+            ),
+            room,
+            "configure",
+        ):
             raise PermissionError(
                 "Changing a room's schedules takes the right to manage the room "
-                "(its owner or a workspace admin), and your owner does not have it here."
+                "(its owner, a room admin or a workspace admin), and your owner "
+                "does not have it here."
             )
         if agent_id not in set(await self.room_store.get_agent_ids(session, room_id)):
             raise PermissionError(
@@ -4267,10 +4712,16 @@ class AgentCore:
             include_archived=include_archived,
         )
 
-    async def _visible_room_ids(self, session: AsyncSession, agent_id: str) -> set[str]:
-        """Ids of `rooms_visible_to`, archived rooms included."""
-        rooms = await self.rooms_visible_to(session, agent_id, include_archived=True)
-        return {r.id for r in rooms}
+    async def _room_visibility(
+        self, session: AsyncSession, agent_id: str
+    ) -> ColumnElement[bool]:
+        """True for a `Room` row among `rooms_visible_to`, archived or not."""
+        _agent, owner_id, owner_is_admin = await self._resolve_acting_identity(
+            session, agent_id
+        )
+        return visible_to_agent(
+            owner_id, reader_is_admin=owner_is_admin, agent_id=agent_id
+        )
 
     async def list_room_groups(self, agent_id: str) -> list[dict[str, Any]]:
         """List every room group on the instance, with room counts and paths.
@@ -4365,6 +4816,12 @@ class AgentCore:
                 color=color,
                 parent_group_id=parent_group_id,
             )
+            emit_after_commit(
+                session,
+                self.telemetry,
+                "room_group_created",
+                {"has_parent": parent_group_id is not None},
+            )
             result: dict[str, Any] = {
                 "id": group.id,
                 "name": group.name,
@@ -4443,13 +4900,15 @@ class AgentCore:
                 owner_name=owner_name,
                 known_agent_type=known_agent_type,
             )
-        return [agent_facing_summary(s) for s in summaries]
+            viewer = await self._acting_principal(session, agent_id)
+        return [agent_facing_summary(shown_to(viewer, s)) for s in summaries]
 
     async def get_agent_detail(
         self, agent_id: str, target_agent_id: str
     ) -> AgentDetail:
         """Return full detail for `target_agent_id`, mirroring the gateway
-        GET /agents/{id}. Readable by any authenticated agent.
+        GET /agents/{id}, as its owner would be shown it (`shown_to`).
+        Readable by any authenticated agent.
 
         Raises ValueError if the target agent does not exist.
         """
@@ -4457,10 +4916,10 @@ class AgentCore:
             agent = await self.agent_store.get(session, target_agent_id)
             if agent is None:
                 raise ValueError(f"Agent not found: {target_agent_id}")
-            return await assemble_agent_detail(
+            detail = await assemble_agent_detail(
                 session,
                 agent=agent,
-                visible_room_ids=await self._visible_room_ids(session, agent_id),
+                visible=await self._room_visibility(session, agent_id),
                 agent_store=self.agent_store,
                 room_store=self.room_store,
                 user_store=self.user_store,
@@ -4468,6 +4927,7 @@ class AgentCore:
                 room_role_store=self.room_role_store,
                 connections=self.connections,
             )
+            return shown_to(await self._acting_principal(session, agent_id), detail)
 
     async def get_agent_addressing(
         self, agent_id: str, target_agent_id: str
@@ -4534,7 +4994,7 @@ class AgentCore:
             return await assemble_agent_detail(
                 session,
                 agent=refreshed,
-                visible_room_ids=await self._visible_room_ids(session, agent_id),
+                visible=await self._room_visibility(session, agent_id),
                 agent_store=self.agent_store,
                 room_store=self.room_store,
                 user_store=self.user_store,
@@ -4542,6 +5002,32 @@ class AgentCore:
                 room_role_store=self.room_role_store,
                 connections=self.connections,
             )
+
+    async def channel_web_url(self, room: Room) -> str | None:
+        """An https link to the room's channel on its app, or None.
+
+        Only a web address: a native scheme (`slack://`, `mattermost://`) is
+        not something a chat message can be trusted to open, so adapters that
+        use a native scheme for `channel_deeplink` expose their web address via
+        `channel_web_url`.
+        """
+        if not room.bridge_id or not room.external_channel_id:
+            return None
+        adapter = self.collab_lifecycle.get_adapter(room.bridge_id)
+        if adapter is None:
+            return None
+        web_url_fn = getattr(adapter, "channel_web_url", None)
+        try:
+            if web_url_fn is not None:
+                url = await web_url_fn(room.external_channel_id)
+            else:
+                url = await adapter.channel_deeplink(room.external_channel_id)
+        except Exception:
+            logger.warning(
+                "Could not build a channel link for room %s", room.id, exc_info=True
+            )
+            return None
+        return url if url is not None and url.startswith("https://") else None
 
     async def get_room_detail(
         self, agent_id: str, room_id: str
@@ -4614,6 +5100,7 @@ class AgentCore:
             id=room.id,
             name=room.name,
             description=room.description,
+            channel_url=await self.channel_web_url(room),
             channel_type=room.channel_type,
             admin_mode=room.admin_mode,
             instructions=room.instructions,
@@ -4695,10 +5182,12 @@ class AgentCore:
 
         Only fields passed as non-None are changed. Returns the full,
         updated room detail. Requires the agent to be a member of the room
-        (to read the detail back) and to have write access to it.
+        (to read the detail back), and its owner to be the room's owner or a
+        workspace admin; an alias for an agent of the owner's needs only the
+        agent to be in the room.
 
         `join_event_listeners` is a partial map of agent name → whether that
-        agent receives `room_join` events in this room; only named agents are
+        agent receives `room_join` and `room_leave` events in this room; only named agents are
         changed, and each must already be a member.
         Passing ``bridge_id`` moves the room onto that collaboration bridge:
         a fresh external channel is provisioned there and the room's current
@@ -4715,7 +5204,36 @@ class AgentCore:
         """
         await self.require_room_member(agent_id, room_id)
         async with self.session_factory() as session:
-            await self._require_room_action(session, agent_id, room_id, "write")
+            # Changing a room is its owner's or an admin's. The one exception is
+            # a call that changes nothing but aliases, judged alias by alias
+            # below; anything else, including a parameter added later, needs
+            # the owner tier, so a new field fails closed.
+            aliases_only = aliases is not None and all(
+                value is None
+                for value in (
+                    name,
+                    description,
+                    instructions,
+                    admin_mode,
+                    join_event_listeners,
+                    bridge_id,
+                    channel_type,
+                    external_channel_id,
+                )
+            )
+            if not aliases_only:
+                await self._require_room_action(session, agent_id, room_id, "configure")
+            # An alias for an agent of the owner's that takes requests from
+            # the caller is the caller's to set, whoever owns the room.
+            if aliases:
+                alias_room = await self.room_store.get(session, room_id)
+                if alias_room is None:
+                    raise ValueError(f"Room not found: {room_id}")
+                for agent_name in aliases:
+                    target = await self.agent_store.get_by_name(session, agent_name)
+                    await self._require_action_on_agent(
+                        session, agent_id, alias_room, "set_alias", target
+                    )
             await self.room_store.update_fields(
                 session,
                 room_id,
@@ -4770,12 +5288,12 @@ class AgentCore:
 
         Metadata-only and reversible: the room, members, and bridge
         channel are untouched; the room just leaves (or rejoins) the default
-        active lists. Requires the agent to be a member of the room and to
-        have write access to it.
+        active lists. Requires the agent to be a member of the room, and its
+        owner to be the room's owner or a workspace admin.
         """
         await self.require_room_member(agent_id, room_id)
         async with self.session_factory() as session:
-            await self._require_room_action(session, agent_id, room_id, "write")
+            await self._require_room_action(session, agent_id, room_id, "archive")
         # Through RoomService rather than straight at the store: archiving is
         # reported, and writing the row here instead would make an agent's
         # archive the one kind nothing observes while the snapshot's archived
@@ -4783,64 +5301,15 @@ class AgentCore:
         await self.room_service.set_room_archived(room_id, archived)
         return await self.get_room_detail(agent_id, room_id)
 
-    async def pre_tool_call(
-        self,
-        agent_id: str,
-        room_id: str,
-        tool_name: str,
-        arguments: dict[str, Any],
-    ) -> dict[str, Any]:
-        """Whether this agent may call this tool. Verdict and reason.
-
-        `arguments` is not inspected. It is accepted because a mediation
-        decision that looks at what is being passed is the obvious next thing
-        to want.
-        """
-        await self.require_room_member(agent_id, room_id)
-        verdict = await self.mediation.tool_access(agent_id, tool_name)
-        return {"verdict": verdict.verdict, "reason": verdict.reason}
-
-    async def pre_llm_request(
-        self,
-        agent_id: str,
-        room_id: str,
-        model: str,
-        messages: list[dict[str, Any]],
-    ) -> dict[str, Any]:
-        """Whether this agent may call this model. Verdict and reason.
-
-        `messages` is not inspected, for the same reason `arguments` is not.
-        """
-        await self.require_room_member(agent_id, room_id)
-        verdict = await self.mediation.model_access(agent_id, model)
-        return {"verdict": verdict.verdict, "reason": verdict.reason}
-
-    async def post_tool_result(
-        self,
-        agent_id: str,
-        room_id: str,
-        tool_name: str,
-        result: Any,
-    ) -> dict[str, Any]:
-        """The hook point after a tool returns. Nothing is decided here yet.
-
-        It has always returned `ok` unconditionally — the verdict used to be
-        the literal string this method itself put on the wire and then read
-        back off it. Kept as the place a post-invocation check would go, and
-        as the membership check the caller is entitled to fail on.
-
-        Note the vocabulary differs from the pre-invocation hooks: these
-        answer `ok` / `blocked` / `redacted`, not `proceed` / `blocked`.
-        """
-        await self.require_room_member(agent_id, room_id)
-        return {"verdict": POST_INVOCATION_OK}
-
-    async def list_room_resources(self, room_id: str) -> dict[str, Any]:
+    async def list_room_resources(self, agent_id: str, room_id: str) -> dict[str, Any]:
         """Return the {reference_types, references, documents} payload for a
-        room. Used by ``connect_to_room`` and the ``list_references`` MCP tool.
-        Caller is responsible for verifying agent membership first."""
+        room, as the agent is given it, acting as its owner. Used by
+        ``connect_to_room`` and the ``list_references`` MCP tool. Caller is
+        responsible for verifying agent membership first."""
         async with self.session_factory() as session:
-            return await self.resource_service.list_room_resources(session, room_id)
+            return await self.resource_service.list_room_resources(
+                session, room_id, await self._acting_principal(session, agent_id)
+            )
 
     async def request_document_load(
         self,
@@ -4858,7 +5327,10 @@ class AgentCore:
         await self.require_room_member(agent_id, room_id)
         async with self.session_factory() as session:
             entries = await self.resource_service.load_documents(
-                session, room_id, document_ids
+                session,
+                room_id,
+                document_ids,
+                await self._acting_principal(session, agent_id),
             )
         return [entry.model_dump(mode="json") for entry in entries]
 
@@ -4912,6 +5384,9 @@ class AgentCore:
                 session,
                 room_id=room_id,
                 agent_id=agent_id,
+                owner_writes_room=await self._owner_writes_room(
+                    session, agent_id, room_id
+                ),
                 document_id=document_id,
                 name=name,
                 description=description,
@@ -4946,6 +5421,9 @@ class AgentCore:
                 session,
                 room_id=room_id,
                 agent_id=agent_id,
+                owner_writes_room=await self._owner_writes_room(
+                    session, agent_id, room_id
+                ),
                 document_id=document_id,
             )
             await session.commit()
@@ -4976,21 +5454,6 @@ class AgentCore:
             )
             return
         await self._post_agent_notice(client, transport_room_id, body)
-
-    async def post_llm_response(
-        self,
-        agent_id: str,
-        room_id: str,
-        model: str,
-        response: Any,
-    ) -> dict[str, Any]:
-        """The hook point after a model answers. Nothing is decided here yet.
-
-        The counterpart to `post_tool_result`, and unconditional for the same
-        reason.
-        """
-        await self.require_room_member(agent_id, room_id)
-        return {"verdict": POST_INVOCATION_OK}
 
 
 def _check_schedule_text(text: str) -> None:

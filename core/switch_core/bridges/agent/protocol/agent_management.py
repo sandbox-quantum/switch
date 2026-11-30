@@ -38,7 +38,8 @@ class NewManagedAgent:
     """A managed agent an agent asks to have created for its owner.
 
     `machine` is the machine's id, or its exact name among the owner's
-    machines that are not revoked."""
+    machines that are not revoked. `auto_mode` None is the provider's default
+    for a new agent (`providers.registry.new_agent_auto_mode`)."""
 
     name: str
     description: str
@@ -50,7 +51,7 @@ class NewManagedAgent:
     advanced_config: dict[str, Any]
     instructions: str
     directory: str | None
-    auto_mode: bool
+    auto_mode: bool | None
     auto_approve: bool
     isolation: str
     start: bool
@@ -154,6 +155,20 @@ class AgentManagementPort(Protocol):
     ) -> dict[str, Any] | None:
         """One of the owner's managed agents as `list_managed_agents` shows it,
         or None when the agent is not managed."""
+        ...
+
+    async def check_managed_agent_changes(
+        self,
+        tenant_id: str,
+        owner_id: str,
+        agent_id: str,
+        changes: ManagedAgentChanges,
+    ) -> dict[str, Any]:
+        """Every check `update_managed_agent` makes before it changes anything
+        (the agent is one of the owner's managed agents, the machine is theirs
+        and can take it, the definition validates), without changing
+        anything. Returns the agent as `managed_agent` shows it now; refused
+        as `update_managed_agent` would be."""
         ...
 
     async def update_managed_agent(

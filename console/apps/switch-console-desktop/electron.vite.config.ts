@@ -11,7 +11,7 @@ export default defineConfig({
     // app otherwise resolves an externalized `glob` against a stale transitive
     // copy in the asar (v7, missing fs.realpath) instead of the declared v13.
     // Bundling glob inlines the correct version, matching `dev`.
-    plugins: [externalizeDepsPlugin({ exclude: ['glob'] })],
+    plugins: [externalizeDepsPlugin({ exclude: ['glob', '@switch-console/chat-ui'] })],
     resolve: {
       alias: {
         '@': resolve('src'),
@@ -34,10 +34,6 @@ export default defineConfig({
         input: {
           // The app's own preload, attached to the main window.
           index: resolve('src/preload/index.ts'),
-          // Guest preload for the embedded Mattermost webview. Built as a
-          // separate entry so it can be attached per-webview rather than to
-          // the app window.
-          'mattermost-guest': resolve('src/preload/mattermost-guest.ts'),
         },
       },
     },

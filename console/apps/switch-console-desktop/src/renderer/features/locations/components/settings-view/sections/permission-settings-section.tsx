@@ -1,34 +1,20 @@
+import {
+  AutoApproveRow,
+  AutoModeRow,
+  PERMISSION_COPY,
+} from '@switch-console/chat-ui/components/agent-permissions';
+import { Switch } from '@switch-console/chat-ui/primitives/switch';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { rpc } from '@renderer/lib/ipc';
-import { Badge } from '@renderer/lib/ui/badge';
-import { Switch } from '@renderer/lib/ui/switch';
 import { log } from '@renderer/utils/logger';
 import type { Agent } from '@shared/core/agents/agents';
-import { SettingRow } from './setting-row';
+import {
+  autoModeIsUnreviewed,
+  providerDisplayName,
+  providerSupportsAutoMode,
+} from '@shared/core/providers/agent-provider-registry';
 
 type PermissionSetting = 'autoApprove' | 'autoMode';
-
-/** What the two permission rows say, wherever they are shown. */
-export const PERMISSION_COPY = {
-  autoMode: {
-    title: 'Auto mode',
-    description: 'Safe actions run on their own; risky ones ask you first.',
-    overridden: 'Bypass permissions is on and overrides it.',
-    infoLabel: 'More info about auto mode',
-    info: "The agent's provider reviews each action before it runs: Claude, Codex, OpenCode, Cursor and Junie use their own automatic review, Antigravity and Pi approve edits and ask before commands, and DeepSeek Harness, which has no reviewer of its own, asks before every tool except those that only read or search files. Applies to every session, including ones started automatically.",
-  },
-  autoApprove: {
-    title: 'Bypass permissions',
-    description: 'Unsafe: every action runs without asking. Overrides auto mode.',
-    infoLabel: 'More info about bypassing permissions',
-    info: "Sessions start with the provider's auto-approve flag, including ones started automatically. Turn it on only for agents you trust to run unattended.",
-  },
-} as const;
-
-/** The "Unsafe" mark beside the bypass title. */
-export function UnsafeBadge() {
-  return <Badge variant="destructive">Unsafe</Badge>;
-}
 
 /**
  * Per-agent permission settings: auto mode (the provider's own automatic
@@ -60,28 +46,35 @@ export function PermissionSettingsSection({
   const perAgent = (setting: PermissionSetting) =>
     !single && (
       <div className="flex flex-col gap-2">
-        {list.map((agent) => (
-          <div
-            key={agent.id}
-            className="flex items-center justify-between gap-3 rounded-md border border-border px-2 py-1.5"
-          >
-            <span className="truncate text-sm">{agent.name}</span>
-            <PermissionSwitch agent={agent} setting={setting} locationId={locationId} />
-          </div>
-        ))}
+        {list
+          .filter((agent) => setting !== 'autoMode' || providerSupportsAutoMode(agent.providerId))
+          .map((agent) => (
+            <div
+              key={agent.id}
+              className="flex items-center justify-between gap-3 rounded-md border border-border px-2 py-1.5"
+            >
+              <span className="truncate text-sm">{agent.name}</span>
+              <PermissionSwitch agent={agent} setting={setting} locationId={locationId} />
+            </div>
+          ))}
       </div>
     );
 
   return (
     <>
-      <AutoModeRow
-        overridden={single?.autoApprove ?? false}
-        control={
-          single && <PermissionSwitch agent={single} setting="autoMode" locationId={locationId} />
-        }
-      >
-        {perAgent('autoMode')}
-      </AutoModeRow>
+      {list.some((agent) => providerSupportsAutoMode(agent.providerId)) && (
+        <AutoModeRow
+          unreviewed={list
+            .filter((agent) => autoModeIsUnreviewed(agent.providerId))
+            .map((agent) => providerDisplayName(agent.providerId) ?? agent.providerId)}
+          overridden={single?.autoApprove ?? false}
+          control={
+            single && <PermissionSwitch agent={single} setting="autoMode" locationId={locationId} />
+          }
+        >
+          {perAgent('autoMode')}
+        </AutoModeRow>
+      )}
       <AutoApproveRow
         control={
           single && (
@@ -92,56 +85,6 @@ export function PermissionSettingsSection({
         {perAgent('autoApprove')}
       </AutoApproveRow>
     </>
-  );
-}
-
-/** The "Auto mode" row itself, whatever holds the value its switch shows. */
-export function AutoModeRow({
-  overridden,
-  control,
-  children,
-}: {
-  /** Bypass is on, so auto mode has no effect for now. */
-  overridden: boolean;
-  control: React.ReactNode;
-  children?: React.ReactNode;
-}) {
-  const copy = PERMISSION_COPY.autoMode;
-  return (
-    <SettingRow
-      title={copy.title}
-      info={{ label: copy.infoLabel, content: copy.info }}
-      description={overridden ? `${copy.description} ${copy.overridden}` : copy.description}
-      control={control}
-    >
-      {children}
-    </SettingRow>
-  );
-}
-
-/** The "Bypass permissions" row itself, whatever holds the value its switch shows. */
-export function AutoApproveRow({
-  control,
-  children,
-}: {
-  control: React.ReactNode;
-  children?: React.ReactNode;
-}) {
-  const copy = PERMISSION_COPY.autoApprove;
-  return (
-    <SettingRow
-      title={
-        <>
-          {copy.title}
-          <UnsafeBadge />
-        </>
-      }
-      info={{ label: copy.infoLabel, content: copy.info }}
-      description={copy.description}
-      control={control}
-    >
-      {children}
-    </SettingRow>
   );
 }
 

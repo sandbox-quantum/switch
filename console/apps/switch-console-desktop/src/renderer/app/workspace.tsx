@@ -1,9 +1,12 @@
+import { Button } from '@switch-console/chat-ui/primitives/button';
+import { Spinner } from '@switch-console/chat-ui/primitives/spinner';
 import { observer } from 'mobx-react-lite';
 import { useEffect, useState, type ReactNode } from 'react';
 import { shouldCatchUpIntro } from '@renderer/features/onboarding/intro-catch-up';
 import { OnboardingFlow } from '@renderer/features/onboarding/onboarding-flow';
 import { OnboardingIntro } from '@renderer/features/onboarding/onboarding-intro';
 import { onboardingStore } from '@renderer/features/onboarding/onboarding-store';
+import { useAppSettingsKey } from '@renderer/features/settings/use-app-settings-key';
 import { LeftSidebar } from '@renderer/features/sidebar/left-sidebar';
 import { WorkspaceTopBar } from '@renderer/features/sidebar/workspace-top-bar';
 import { BuddyIntroDialog } from '@renderer/features/switch-buddy/buddy-intro-dialog';
@@ -15,6 +18,11 @@ import {
 } from '@renderer/features/switch-servers/gateway-compatibility-banner';
 import { FROZEN } from '@renderer/features/switch-servers/managed-server-state';
 import { switchServersStore } from '@renderer/features/switch-servers/switch-servers-store';
+import { TelemetryConsentGate } from '@renderer/features/telemetry/TelemetryConsentGate';
+import {
+  usageNoticeOwed,
+  workspaceShowsUsageNotice,
+} from '@renderer/features/telemetry/usage-notice';
 import { CommandShortcutBinder } from '@renderer/lib/commands/command-shortcut-binder';
 import { AppKeyboardShortcuts } from '@renderer/lib/components/app-keyboard-shortcuts';
 import { MonacoKeyboardBridge } from '@renderer/lib/components/monaco-keyboard-bridge';
@@ -23,8 +31,6 @@ import { useTheme } from '@renderer/lib/hooks/useTheme';
 import { useCurrentViewId, useWorkspaceWrapParams } from '@renderer/lib/layout/navigation-provider';
 import { WorkspaceContentLayout, WorkspaceLayout } from '@renderer/lib/layout/workspace-layout';
 import { useWorkspaceSlots } from '@renderer/lib/layout/workspace-slots';
-import { Button } from '@renderer/lib/ui/button';
-import { Spinner } from '@renderer/lib/ui/spinner';
 import { Toaster } from '@renderer/lib/ui/toaster';
 import { BUILD_FEATURE_FLAGS } from '@shared/core/feature-flags/feature-flags';
 import { shellShape } from './shell-shape';
@@ -99,13 +105,21 @@ function useFlagsReady(): boolean {
 const Shell = observer(function Shell({ mainContent }: { mainContent: ReactNode }) {
   const currentViewId = useCurrentViewId();
   const flagsReady = useFlagsReady();
+  const { value: telemetry } = useAppSettingsKey('telemetry');
+  const usageNotice = workspaceShowsUsageNotice({
+    onboardingEnabled: BUILD_FEATURE_FLAGS.onboarding,
+    loaded: switchServersStore.loaded,
+    installIsEmpty: switchServersStore.installIsEmpty,
+    onboardingInProgress: onboardingStore.inProgress,
+  });
   const shape = shellShape({
     loaded: switchServersStore.loaded,
     listError: switchServersStore.listError,
     installIsEmpty: switchServersStore.installIsEmpty,
     viewWorksWithoutServer: viewWorksWithoutServer(currentViewId),
     onboardingInProgress: onboardingStore.inProgress,
-    onboardingEnabled: BUILD_FEATURE_FLAGS.onboarding,
+    // A rehearsal asked for from Settings shows the pages even in a build that has them off.
+    onboardingEnabled: BUILD_FEATURE_FLAGS.onboarding || onboardingStore.rehearsal,
   });
   const catchUpIntro = shouldCatchUpIntro({
     shape,
@@ -156,7 +170,10 @@ const Shell = observer(function Shell({ mainContent }: { mainContent: ReactNode 
             }
             contentClassName={frozen ? FROZEN : undefined}
           />
-          {!frozen && <BuddyIntroDialog />}
+          {/* Builds without the first-run pages show it from App. An install that
+              had servers before them never saw the notice those pages carry. */}
+          {usageNotice && <TelemetryConsentGate />}
+          {!frozen && !(usageNotice && usageNoticeOwed(telemetry)) && <BuddyIntroDialog />}
         </>
       );
     }

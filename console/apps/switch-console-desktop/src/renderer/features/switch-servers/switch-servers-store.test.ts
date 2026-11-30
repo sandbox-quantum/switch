@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { SwitchServer } from '@shared/core/switch-servers/switch-servers';
+import { RpcError } from '@shared/lib/ipc/rpc-error';
 
 const getAuthConfig = vi.hoisted(() => vi.fn());
 const getConnectionStatus = vi.hoisted(() => vi.fn());
@@ -12,6 +13,7 @@ const removeServer = vi.hoisted(() => vi.fn());
 const addServer = vi.hoisted(() => vi.fn());
 const connectToSwitchCloud = vi.hoisted(() => vi.fn());
 const oidcLogin = vi.hoisted(() => vi.fn());
+const passwordLogin = vi.hoisted(() => vi.fn());
 /** SSH hosts the reachability manager currently considers down. */
 const blockedHosts = vi.hoisted(() => new Set<string>());
 
@@ -28,6 +30,7 @@ vi.mock('@renderer/lib/ipc', () => ({
       addServer,
       connectToSwitchCloud,
       oidcLogin,
+      passwordLogin,
     },
     onboarding: { installIsEmpty },
   },
@@ -394,7 +397,7 @@ describe('adding the first server', () => {
     addServer.mockResolvedValue(server('a'));
     listServers.mockResolvedValue([server('a')]);
     installIsEmpty.mockResolvedValue(false);
-    await store.addServer('a', 'https://a.example.com');
+    await store.addServer('a', 'https://a.example.com', false);
 
     expect(store.installIsEmpty).toBe(false);
   });
@@ -661,6 +664,68 @@ describe('a server that cannot be reached', () => {
   });
 });
 
+describe('why a server cannot be reached', () => {
+  const unreachable = () =>
+    new RpcError({
+      __switchConsoleRpcError: true,
+      code: 'GatewayError',
+      message: "Can't reach api.srv-a.example.com: the address doesn't resolve (ENOTFOUND).",
+      data: { kind: 'network' },
+    });
+
+  it('keeps the reason the sign-in read gave', async () => {
+    const store = newStore([server('srv-a')]);
+    getAuthConfig.mockRejectedValueOnce(unreachable());
+
+    await store.ensureAuthConfig('srv-a');
+
+    expect(store.authConfigFailure('srv-a')).toBe(
+      "Can't reach api.srv-a.example.com: the address doesn't resolve (ENOTFOUND)."
+    );
+    expect(store.unreachableReason('srv-a')).toBe(store.authConfigFailure('srv-a'));
+  });
+
+  it('keeps the reason the status read gave', async () => {
+    const store = newStore([server('srv-a')]);
+    getConnectionStatus.mockRejectedValueOnce(unreachable());
+
+    await store.refreshStatus('srv-a');
+
+    expect(store.unreachableReason('srv-a')).toMatch(/doesn't resolve/);
+  });
+
+  it('tells a redirect apart from no answer at all', async () => {
+    const store = newStore([server('srv-a')]);
+    getConnectionStatus.mockRejectedValueOnce(unreachable());
+    await store.refreshStatus('srv-a');
+    expect(store.unreachableKind('srv-a')).toBe('no-answer');
+
+    getConnectionStatus.mockRejectedValueOnce(
+      new RpcError({
+        __switchConsoleRpcError: true,
+        code: 'RedirectedAddressError',
+        message:
+          'srv-a.example.com only answers over https. Enter the address as https://srv-a.example.com.',
+        data: {},
+      })
+    );
+    await store.refreshStatus('srv-a');
+    expect(store.unreachableKind('srv-a')).toBe('not-switch');
+  });
+
+  it('forgets the reason once the server answers', async () => {
+    const store = newStore([server('srv-a')]);
+    getAuthConfig.mockRejectedValueOnce(unreachable());
+    getConnectionStatus.mockRejectedValueOnce(unreachable());
+    await store.refreshServer('srv-a');
+
+    await store.refreshServer('srv-a');
+
+    expect(store.unreachableReason('srv-a')).toBeNull();
+    expect(store.authConfigFailure('srv-a')).toBeNull();
+  });
+});
+
 /**
  * The switcher, the sidebar and the sessions under it all read the active
  * workspace, so "servers exist but none is active" is a state the UI cannot
@@ -715,7 +780,7 @@ describe('keeping a server active', () => {
     addServer.mockResolvedValue(created);
     listServers.mockResolvedValue([created]);
 
-    await store.addServer('New', created.url);
+    await store.addServer('New', created.url, false);
 
     expect(store.activeServerId).toBe('srv-new');
   });
@@ -730,7 +795,7 @@ describe('keeping a server active', () => {
     addServer.mockResolvedValue(created);
     listServers.mockResolvedValue([server('srv-a'), created]);
 
-    await store.addServer('B', created.url);
+    await store.addServer('B', created.url, false);
 
     expect(store.activeServerId).toBe('srv-a');
   });
@@ -749,15 +814,58 @@ describe('keeping a server active', () => {
 
 describe('the error banner', () => {
   it('survives a background refresh, which cannot tell whether it is stale', async () => {
-    // A rejected password lives in the same field. A background sweep clearing
-    // it would delete the one thing telling the user what went wrong.
+    // A background sweep clearing it would delete the one thing telling the
+    // user what went wrong.
     const store = newStore([server('srv-a')]);
     await store.ensureAuthConfig('srv-a');
-    store.error = 'Invalid email or password';
+    store.error = 'Could not rename the server.';
 
     await store.recoverStale();
 
-    expect(store.error).toBe('Invalid email or password');
+    expect(store.error).toBe('Could not rename the server.');
+  });
+});
+
+describe('a failed sign-in', () => {
+  const rejected = {
+    success: false,
+    error: { kind: 'invalid_credentials', message: 'Invalid email or password.' },
+  };
+
+  it('stays on its own server, so another workspace shows no error banner', async () => {
+    const store = newStore([server('srv-a'), server('srv-b')]);
+    passwordLogin.mockResolvedValueOnce(rejected);
+
+    expect(await store.passwordLogin('srv-a', 'ada@example.test', 'wrong')).toBe(false);
+
+    expect(store.signInError('srv-a')).toBe('Invalid email or password.');
+    expect(store.signInError('srv-b')).toBeNull();
+    expect(store.error).toBeNull();
+  });
+
+  it('is cleared when that server is signed in', async () => {
+    const store = newStore([server('srv-a')]);
+    passwordLogin.mockResolvedValueOnce(rejected);
+    await store.passwordLogin('srv-a', 'ada@example.test', 'wrong');
+
+    passwordLogin.mockResolvedValueOnce({ success: true, data: true });
+    expect(await store.passwordLogin('srv-a', 'ada@example.test', 'right')).toBe(true);
+
+    expect(store.signInError('srv-a')).toBeNull();
+  });
+
+  it('through the browser stays on its own server too', async () => {
+    const store = newStore([server('srv-a'), server('srv-b')]);
+    oidcLogin.mockResolvedValueOnce({
+      success: false,
+      error: { kind: 'failed', message: 'Sign-in failed.' },
+    });
+
+    await store.oidcLogin('srv-a', null);
+
+    expect(store.signInError('srv-a')).toBe('Sign-in failed.');
+    expect(store.signInError('srv-b')).toBeNull();
+    expect(store.error).toBeNull();
   });
 });
 

@@ -7,7 +7,7 @@ import { agentLaunchConfig } from '@main/core/agents/agent-launch-config';
 import { getAgentLocation } from '@main/core/agents/agent-location';
 import { resolveWorkdirFsFor } from '@main/core/agents/agent-workdir-fs';
 import { connectRemoteAgent } from '@main/core/agents/connect-remote-agent';
-import { deleteAgent } from '@main/core/agents/deleteAgent';
+import { pruneAgent } from '@main/core/agents/deleteAgent';
 import { getAgentById } from '@main/core/agents/getAgentById';
 import { getAgents } from '@main/core/agents/getAgents';
 import { agentSettingsRelativePath } from '@main/core/agents/switch-settings-paths';
@@ -555,7 +555,7 @@ const credentials: MigrationCredentialsPort = {
     }
     const workdir = await resolveWorkdirFsFor(agent.sshHost, agent.dir);
     try {
-      await writeNeutralAgentSettingsFs(workdir.fs, {
+      await writeNeutralAgentSettingsFs(workdir, {
         slug: identity.slug,
         apiEndpoint: endpoint,
         apiToken: token,
@@ -753,12 +753,7 @@ export const agentMigrationService = new AgentMigrationService({
       return agents;
     },
     stoppedByHand: async (agentId) => (await listStoppedControllerAgentIds()).includes(agentId),
-    forget: (agentId) =>
-      deleteAgent(agentId, {
-        deleteInSwitch: false,
-        removeProvisionedFiles: false,
-        trigger: 'server_teardown',
-      }),
+    forget: (agentId, cause) => pruneAgent(agentId, cause),
   },
   definitions: { build: buildDefinition },
   targets: {
@@ -768,13 +763,6 @@ export const agentMigrationService = new AgentMigrationService({
         workspaceId: agent.workspaceId,
         sshHost: agent.sshHost,
       }),
-    enable: async (agent) => {
-      if (!agent.serverId || !agent.workspaceId)
-        throw new Error(`${agent.name} is not on a Switch workspace.`);
-      if (agent.sshHost)
-        await hostControllerService.enable(agent.sshHost, agent.serverId, agent.workspaceId);
-      else await embeddedControllerService.enable(agent.serverId, agent.workspaceId);
-    },
     heal: (agent) => healMachine(agent),
   },
   management,

@@ -1,3 +1,11 @@
+import { ChatActivityBlock } from '@switch-console/chat-ui/components/chat-activity-block';
+import type { ChatActivityItem } from '@switch-console/chat-ui/contracts/activity';
+import { ChatHostProvider } from '@switch-console/chat-ui/host';
+import {
+  type ActivityApi,
+  AgentActivities,
+} from '@switch-console/chat-ui/stores/chat-activity-store';
+import { stubChatHost } from '@switch-console/chat-ui/testing';
 /**
  * A turn's tool calls: only the latest gets a full line, the ones before it
  * fold into one "N tool calls" line that names failures and opens in place.
@@ -6,12 +14,6 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, expect, it, vi } from 'vitest';
-import { ChatActivityBlock } from '@renderer/features/chats/components/chat-activity-block';
-import {
-  type ActivityApi,
-  AgentActivities,
-} from '@renderer/features/chats/stores/chat-activity-store';
-import type { ChatActivityItem } from '@shared/core/chats/activity';
 
 let container: HTMLDivElement | null = null;
 let root: Root | null = null;
@@ -72,14 +74,18 @@ async function render(items: ChatActivityItem[]): Promise<HTMLDivElement> {
   await act(async () =>
     root!.render(
       <QueryClientProvider client={new QueryClient()}>
-        <ChatActivityBlock
-          activity={activity}
-          turn={turn}
-          agent={{ name: 'helper', iconUrl: null }}
-          head
-          endReason={null}
-          serverId="server"
-        />
+        <ChatHostProvider host={stubChatHost()}>
+          <ChatActivityBlock
+            activity={activity}
+            turn={turn}
+            withReasoning
+            agent={{ id: 'agent-1', name: 'helper', uniqueName: null, iconUrl: null }}
+            asker={{ name: 'helper', ownerName: null, ownedByViewer: true }}
+            head
+            endReason={null}
+            serverId="server"
+          />
+        </ChatHostProvider>
       </QueryClientProvider>
     )
   );
@@ -100,7 +106,7 @@ it('folds the earlier calls of a running turn and keeps the latest on its own li
   const group = [...el.querySelectorAll('button')].find((b) =>
     b.textContent?.startsWith('3 tool calls')
   )!;
-  expect(group.textContent).toContain('· 1 failed');
+  expect(group.textContent).not.toContain('failed');
   expect(group.getAttribute('aria-expanded')).toBe('false');
   expect(rows(el).filter((r) => r.includes('git remote -v'))).toHaveLength(1);
   expect(el.textContent).not.toContain('git status');
@@ -115,4 +121,42 @@ it('shows a single call with no group line', async () => {
   const el = await render([item('turn', 'completed'), item('tool1', 'completed', 'Bash ls')]);
   expect(el.textContent).not.toMatch(/tool calls?/);
   expect(el.textContent).toContain('ls');
+});
+
+it('shows each message steered into the turn, including after it completed', async () => {
+  const el = await render([
+    item('turn', 'completed'),
+    { ...item('initial', 'completed'), kind: 'user-message', text: 'Initial request' },
+    {
+      ...item('steered1', 'completed'),
+      kind: 'user-message',
+      text: 'Use the other file',
+      delivery: 'steered',
+    },
+    {
+      ...item('steered2', 'completed'),
+      kind: 'user-message',
+      text: 'And skip the tests',
+      delivery: 'steered',
+    },
+  ]);
+  expect(rows(el)).toEqual([
+    'Steered into this turn: Use the other file',
+    'Steered into this turn: And skip the tests',
+  ]);
+  expect(el.textContent).not.toContain('Initial request');
+});
+
+it('says a queued turn waits behind the running one when its message arrived mid-turn', async () => {
+  const el = await render([
+    item('turn', 'queued'),
+    {
+      ...item('queued', 'completed'),
+      kind: 'user-message',
+      text: 'Run the tests next',
+      delivery: 'queued',
+    },
+  ]);
+  expect(el.textContent).toContain('Queued behind the running turn…');
+  expect(el.textContent).not.toContain('Steered');
 });

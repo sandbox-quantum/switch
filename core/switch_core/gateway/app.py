@@ -1,13 +1,13 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from pathlib import Path
 
-from fastapi import FastAPI
+from fastapi import Depends, FastAPI
 from fastapi.exceptions import RequestValidationError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from starlette.middleware.sessions import SessionMiddleware
 
+from switch_core.box_cluster import require_box_cluster, set_box_cluster
 from switch_core.bridges.agent.protocol.agent_core import AgentCore
 from switch_core.bridges.agent.protocol.event_buffer import EventBuffer
 from switch_core.bridges.collaboration.install_service import (
@@ -36,10 +36,13 @@ from switch_core.db.stores.room_store import RoomStore
 from switch_core.db.stores.template_store import TemplateStore
 from switch_core.db.stores.usage_store import UsageStore
 from switch_core.db.stores.user_store import UserStore
+from switch_core.gateway.admission import GatewayAdmission, controller_bearers
+from switch_core.gateway.agent_key_rotation import router as agent_key_rotation_router
 from switch_core.gateway.agent_sessions import router as agent_sessions_router
 from switch_core.gateway.agents import router as agents_router
 from switch_core.gateway.api_keys import router as api_keys_router
 from switch_core.gateway.auth_routes import router as auth_router
+from switch_core.gateway.browser_handoff import router as browser_handoff_router
 from switch_core.gateway.changes import router as changes_router
 from switch_core.gateway.chats import chat_error_response
 from switch_core.gateway.chats import router as chats_router
@@ -54,19 +57,33 @@ from switch_core.gateway.feature_flags import router as feature_flags_router
 from switch_core.gateway.github_connections import router as github_connections_router
 from switch_core.gateway.hosted_controller import router as hosted_controller_router
 from switch_core.gateway.hosted_machines import router as hosted_machines_router
+from switch_core.gateway.hosted_provisioner import router as hosted_provisioner_router
 from switch_core.gateway.invite_mail import InviteMailer
+from switch_core.gateway.license_acceptance import router as license_router
 from switch_core.gateway.messaging_installs import (
     router as messaging_installs_router,
 )
+from switch_core.gateway.moderation import router as moderation_router
 from switch_core.gateway.oidc_routes import register_oidc_client
 from switch_core.gateway.oidc_routes import router as oidc_router
 from switch_core.gateway.organization_connector_apps import (
     router as organization_connector_apps_router,
 )
+from switch_core.gateway.organization_guardrails import (
+    router as organization_guardrails_router,
+)
 from switch_core.gateway.organization_services import (
     router as organization_services_router,
 )
+from switch_core.gateway.organization_workspaces import (
+    router as organization_workspaces_router,
+)
 from switch_core.gateway.organizations import router as organizations_router
+from switch_core.gateway.origin_check import (
+    OriginCheckMiddleware,
+    allowed_origins,
+    log_origin_setup,
+)
 from switch_core.gateway.ownership import router as ownership_router
 from switch_core.gateway.packages import router as packages_router
 from switch_core.gateway.providers import router as providers_router
@@ -74,11 +91,15 @@ from switch_core.gateway.references import router as references_router
 from switch_core.gateway.room_groups import router as room_groups_router
 from switch_core.gateway.room_links import router as room_links_router
 from switch_core.gateway.room_schedules import router as room_schedules_router
+from switch_core.gateway.rooms import auto_route_router as room_auto_route_router
 from switch_core.gateway.rooms import router as rooms_router
 from switch_core.gateway.service_connections import (
     router as service_connections_router,
 )
 from switch_core.gateway.service_flows import router as service_flows_router
+from switch_core.gateway.stream_caps import GatewayStreamCaps
+from switch_core.gateway.suspension import router as suspension_router
+from switch_core.gateway.team_survey import router as team_survey_router
 from switch_core.gateway.teams_placements import router as teams_placements_router
 from switch_core.gateway.template_runs import router as template_runs_router
 from switch_core.gateway.templates import router as templates_router
@@ -87,17 +108,40 @@ from switch_core.gateway.trust_settings import router as trust_settings_router
 from switch_core.gateway.workos_sign_in_routes import (
     router as workos_sign_in_router,
 )
+from switch_core.gateway.workspace_guardrails import (
+    router as workspace_guardrails_router,
+)
 from switch_core.gateway.workspace_services import (
     router as workspace_services_router,
 )
 from switch_core.keys import Purpose
 from switch_core.organization_directory import OrganizationDirectory
-from switch_core.providers.hosted import HostedControllerSettings
+from switch_core.providers.hosted import (
+    load_hosted_settings,
+    log_operator_overlaps,
+    warn_if_no_per_workspace_limit,
+    warn_if_open_to_all,
+)
 from switch_core.request_validation import validation_error_response
 from switch_core.room_service import RoomService
 from switch_core.sessions.errors import SessionError
 from switch_core.sessions.http import session_error_response
+from switch_core.trust.connection_check import TrustConnectionCheck
 from switch_core.user_changes import LocalUserChanges
+from switch_core.visibility.audit_routes import router as operator_audit_router
+from switch_core.visibility.dependencies import (
+    load_keyed_id_key,
+    set_process_keyed_id_key,
+)
+from switch_core.visibility.hosted_access_routes import router as hosted_access_router
+from switch_core.visibility.operator_action_routes import (
+    router as operator_action_router,
+)
+from switch_core.visibility.operator_limits import configure_limits
+from switch_core.visibility.operators import OperatorList
+from switch_core.visibility.read_views import (
+    operator_router as visibility_operator_router,
+)
 
 
 def create_gateway_app(
@@ -129,7 +173,8 @@ def create_gateway_app(
     chat_service: ChatService,
     connector_apps: ConnectorApps,
     config: SwitchConfig,
-    trust_settings_changed: Callable[[], None] | None = None,
+    trust_connection_check: TrustConnectionCheck,
+    trust_settings_changed: Callable[[str], None] | None = None,
 ) -> FastAPI:
     init_dependencies(
         agent_store=agent_store,
@@ -157,24 +202,65 @@ def create_gateway_app(
         invite_mailer=invite_mailer,
         user_changes=user_changes,
         config=config,
+        trust_connection_check=trust_connection_check,
         trust_settings_changed=trust_settings_changed,
     )
 
     app = FastAPI(title="Switch Gateway API")
     app.state.chat_service = chat_service
-    app.state.hosted_controller_settings = (
-        HostedControllerSettings.model_validate_json(
-            Path(config.hosted_controller_config_path).read_text()
-        )
-        if config.hosted_controller_config_path
-        else None
+    app.state.hosted_controller_settings = load_hosted_settings(
+        config.hosted_controller_config_path
     )
     if config.hosted_launch_capacity and app.state.hosted_controller_settings is None:
         raise ValueError(
             "HOSTED_LAUNCH_CAPACITY above 0 requires HOSTED_CONTROLLER_CONFIG_PATH."
         )
+    # Before any route can need it; an unsafe key file stops the start here.
+    app.state.keyed_id_key = load_keyed_id_key(config)
+    set_process_keyed_id_key(app.state.keyed_id_key)
+    # Whether this server runs hosted agents, once per start, for every check
+    # that runs later.
+    box_cluster = set_box_cluster(
+        app.state.hosted_controller_settings, app.state.keyed_id_key
+    )
+    warn_if_open_to_all(
+        app.state.hosted_controller_settings, config.hosted_launch_capacity
+    )
+    if box_cluster:
+        warn_if_no_per_workspace_limit(
+            config.hosted_launch_capacity, config.hosted_launch_capacity_per_workspace
+        )
+    # The operator bearer's overlaps: open ones named with their
+    # end, lapsed ones still in the file warned about.
+    log_operator_overlaps(app.state.hosted_controller_settings)
+    app.state.operator_list = OperatorList(config.visibility_operators_path)
+    # Operator rate limits: the bulk-action alert's title takes its window from
+    # the setting, and a limit set looser than the default is named once at start.
+    configure_limits(config)
+    # Every box router answers 404 without a box cluster, before any
+    # authentication or work, exactly as a route that doesn't exist.
+    box_only = [Depends(require_box_cluster)]
+    app.include_router(
+        operator_audit_router, tags=["hosted-operator"], dependencies=box_only
+    )
+    app.include_router(
+        hosted_access_router, tags=["hosted-operator"], dependencies=box_only
+    )
+    app.include_router(
+        operator_action_router, tags=["hosted-operator"], dependencies=box_only
+    )
+    # These two serve existing v1 machines whatever the server has, so they
+    # stay up; their box routes are gated one by one.
     app.include_router(hosted_machines_router, tags=["hosted-machines"])
     app.include_router(hosted_controller_router, tags=["hosted-controller"])
+    app.include_router(
+        hosted_provisioner_router, tags=["hosted-provisioner"], dependencies=box_only
+    )
+    # The operator's overview and "Show name". They answer 503 until a
+    # keyed-id key is set.
+    app.include_router(
+        visibility_operator_router, tags=["visibility"], dependencies=box_only
+    )
     app.state.connector_apps = connector_apps
     install_github_app(app.state, connector_apps.github_app())
     app.include_router(
@@ -190,7 +276,9 @@ def create_gateway_app(
     # sent to WorkOS (`workos_sign_in.py`).
     app.state.workos_sign_in = None
     app.state.service_flows = ServiceFlows(
-        config.gateway_public_url, app.state.sign_in_flows
+        config.gateway_public_url,
+        config.service_sign_in_redirect,
+        app.state.sign_in_flows,
     )
     if config.service_connections_enabled:
         app.include_router(service_connections_router, tags=["service-connections"])
@@ -220,6 +308,30 @@ def create_gateway_app(
     )
     if config.gateway_oidc_enabled:
         register_oidc_client(config)
+    # One Origin check for every cookie-authenticated change, and
+    # `X-Frame-Options: DENY` on every answer.
+    origins = allowed_origins(config)
+    log_origin_setup(config, origins)
+    app.add_middleware(OriginCheckMiddleware, allowed=origins)
+    # Outside everything but admission, which lets streams through: a stream
+    # refused here does no other work.
+    app.add_middleware(
+        GatewayStreamCaps,
+        per_caller=config.gateway_streams_per_caller,
+        per_process=config.gateway_streams_per_process,
+        keyring=config.keyring,
+    )
+    # Last, so outermost: a request turned away does no other work.
+    app.add_middleware(
+        GatewayAdmission,
+        limit=config.gateway_requests_at_once,
+        per_caller=config.gateway_requests_per_caller,
+        read_timeout=config.gateway_read_statement_timeout,
+        keyring=config.keyring,
+        # The cloud controllers' bearers (`hosted_controller.py`): v1's
+        # controller and the box workers each get their own line.
+        controller_tokens=controller_bearers(app.state.hosted_controller_settings),
+    )
 
     app.add_exception_handler(RequestValidationError, validation_error_response)
     app.add_exception_handler(SessionError, session_error_response)
@@ -228,11 +340,18 @@ def create_gateway_app(
         agent_sessions_router, prefix="/agent-sessions", tags=["session activity"]
     )
     app.include_router(auth_router, tags=["auth"])
+    app.include_router(browser_handoff_router, tags=["auth"])
     app.include_router(oidc_router, tags=["auth"])
     app.include_router(workos_sign_in_router, tags=["auth"])
+    app.include_router(team_survey_router, tags=["auth"])
+    app.include_router(license_router, tags=["auth"])
     app.include_router(tenants_router, tags=["tenants"])
     app.include_router(organizations_router, tags=["organizations"])
+    app.include_router(organization_workspaces_router, tags=["organizations"])
     app.include_router(rooms_router, prefix="/rooms", tags=["rooms"])
+    if config.decision_routing_enabled:
+        app.include_router(room_auto_route_router, prefix="/rooms", tags=["rooms"])
+    app.include_router(moderation_router, tags=["moderation"])
     app.include_router(changes_router, tags=["changes"])
     app.include_router(chats_router, prefix="/chats", tags=["chats"])
     app.include_router(room_groups_router, prefix="/room-groups", tags=["room-groups"])
@@ -251,10 +370,15 @@ def create_gateway_app(
     app.include_router(packages_router, tags=["packages"])
     app.include_router(templates_router, tags=["templates"])
     app.include_router(ownership_router, tags=["ownership"])
+    app.include_router(suspension_router, tags=["suspension"])
+    app.include_router(agent_key_rotation_router, tags=["agents"])
     app.include_router(template_runs_router, tags=["templates"])
     app.include_router(ecosystem_router, prefix="/ecosystem", tags=["ecosystem"])
     app.include_router(trust_settings_router, tags=["trust-settings"])
-    app.include_router(decision_settings_router, tags=["decision-settings"])
+    app.include_router(organization_guardrails_router, tags=["organizations"])
+    app.include_router(workspace_guardrails_router, tags=["trust-settings"])
+    if config.decision_routing_enabled:
+        app.include_router(decision_settings_router, tags=["decision-settings"])
     app.include_router(feature_flags_router, tags=["feature-flags"])
     app.include_router(
         messaging_installs_router,

@@ -1,13 +1,14 @@
+import { oidcSignInButtons } from '@switch-console/chat-ui/model/sign-in-options';
+import { Button } from '@switch-console/chat-ui/primitives/button';
+import { Input } from '@switch-console/chat-ui/primitives/input';
+import { Label } from '@switch-console/chat-ui/primitives/label';
+import { Spinner } from '@switch-console/chat-ui/primitives/spinner';
 import { TriangleAlert } from 'lucide-react';
 import { observer } from 'mobx-react-lite';
 import { useEffect, useState } from 'react';
 import { failureText } from '@renderer/lib/errors/describe-failure';
 import { toast } from '@renderer/lib/hooks/use-toast';
 import { rpc } from '@renderer/lib/ipc';
-import { Button } from '@renderer/lib/ui/button';
-import { Input } from '@renderer/lib/ui/input';
-import { Label } from '@renderer/lib/ui/label';
-import { Spinner } from '@renderer/lib/ui/spinner';
 import type { SignupMachine, SwitchAuthConfig } from '@shared/core/switch-servers/switch-servers';
 import { SignInProviderLogo } from './sign-in-provider-logo';
 import { loadSwitchCloudOrigin, managedCloudServerId } from './switch-cloud-origin';
@@ -49,6 +50,10 @@ export type ServerSignIn = {
    * this is the only place that failure is visible — `config` may be a stale
    * answer from before the endpoint broke, or null if it never succeeded. */
   configCheckFailed: boolean;
+  /** Why that read failed, while `configCheckFailed` holds: for a server that
+   * cannot be reached, the address and the reason ("Can't reach host: the
+   * address doesn't resolve."). */
+  configFailure: string | null;
   /** Whether a sign-in-options read is in flight right now — checked before
    * `configCheckFailed` so a fresh retry after a failure is not reported as
    * still failing while it is still running. */
@@ -133,7 +138,7 @@ export function useServerSignIn(serverId: string): ServerSignIn {
     setError(null);
     try {
       const ok = await run();
-      if (!ok) setError(switchServersStore.errorText ?? 'Could not sign in.');
+      if (!ok) setError(switchServersStore.signInError(serverId) ?? 'Could not sign in.');
       if (ok) warmCloudMachine(serverId);
       return ok;
     } finally {
@@ -152,7 +157,8 @@ export function useServerSignIn(serverId: string): ServerSignIn {
     setSubmitting(true);
     try {
       const machine = await switchServersStore.signup({ serverId, email: email.trim(), password });
-      if (!machine) setError(switchServersStore.errorText ?? 'Could not create the account.');
+      if (!machine)
+        setError(switchServersStore.signInError(serverId) ?? 'Could not create the account.');
       return machine;
     } finally {
       setSubmitting(false);
@@ -164,6 +170,7 @@ export function useServerSignIn(serverId: string): ServerSignIn {
   return {
     config: switchServersStore.authConfigFor(serverId),
     configCheckFailed: switchServersStore.authConfigCheckFailed(serverId),
+    configFailure: switchServersStore.authConfigFailure(serverId),
     configChecking: switchServersStore.authConfigChecking(serverId),
     mode,
     setMode: (next) => {
@@ -258,16 +265,16 @@ export const ServerSignInFields = observer(function ServerSignInFields({
     if (signIn.submitting) return;
     if (await signIn.signInWithOidc(provider)) onSignedIn({ machine: null });
   };
-  const oidcButtons: { id: string | null; label: string }[] =
-    config && config.oidcLoginOptions.length > 0
-      ? config.oidcLoginOptions
-      : [{ id: null, label: config?.oidcProviderLabel ?? 'SSO' }];
+  const oidcButtons = oidcSignInButtons(
+    config?.oidcLoginOptions ?? [],
+    config?.oidcProviderLabel ?? null
+  );
 
   if (!config) {
     return (
       <p className="text-sm text-foreground-muted">
         {signIn.configCheckFailed && !signIn.configChecking
-          ? 'Could not check sign-in options.'
+          ? (signIn.configFailure ?? 'Could not check sign-in options.')
           : 'Checking sign-in options…'}
       </p>
     );

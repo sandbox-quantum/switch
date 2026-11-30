@@ -51,7 +51,7 @@ class _FakeProvisioning:
     async def invite_to_room(self, room_id: str, user_id: str) -> None:
         return None
 
-    async def kick_user(self, room_id: str, user_id: str) -> None:
+    async def kick_user(self, room_id: str, user_id: str, **_kwargs: object) -> None:
         return None
 
 
@@ -115,10 +115,21 @@ class _FakeLifecycle:
     def get(self, bridge_id: str) -> Any:
         return self._bridges.get(bridge_id)
 
+    def typed_commands(self, bridge_type, connection_config):
+        return {}
+
+    def channel_creation_blocker(
+        self, bridge_type: str, connection_config: object
+    ) -> str | None:
+        return None
+
 
 class _NoRunningClients:
     def get_by_agent_id(self, agent_id: str) -> Any:
         return None
+
+    def get_tenant_agent(self, agent_id: str, tenant_id: str) -> Any:
+        return self.get_by_agent_id(agent_id)
 
     def get_by_type(self, client_type: str, tenant_id: str) -> list[Any]:
         return []

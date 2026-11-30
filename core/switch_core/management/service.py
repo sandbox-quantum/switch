@@ -22,19 +22,24 @@ from __future__ import annotations
 import logging
 import ntpath
 import posixpath
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
-from typing import Any
+from typing import Any, Literal
 
+from pydantic import ValidationError
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from switch_core.accounts.suspension import owner_is_suspended
 from switch_core.agent_icon import (
     InvalidIconUrl,
     drop_third_party_avatar,
-    generated_icon_url,
+    new_icon_url,
     normalise_icon_url,
 )
+from switch_core.archived_workspace import WORKSPACE_ARCHIVED, is_archived
+from switch_core.box_cluster import box_cluster_on, controller_backend, on_box
 from switch_core.bridges.agent.auth import ControllerPrincipal
 from switch_core.bridges.agent.protocol.agent_core import AgentCore, AgentExistsError
 from switch_core.bridges.agent.protocol.controller_presence import (
@@ -50,14 +55,25 @@ from switch_core.bridges.agent.protocol.controller_presence import (
 )
 from switch_core.bridges.agent.protocol.liveness import HEARTBEAT_LAPSED, TAKEN_OVER
 from switch_core.config import ControllerRelease
+from switch_core.db.audit import (
+    AuditAction,
+    escalation_details,
+    record_audit_event,
+    request_actor,
+)
 from switch_core.db.models import (
     CONTROLLER_ENROLLMENT_KEY_TYPE,
     CONTROLLER_KEY_TYPE,
     Agent,
     AgentController,
+    AgentControllerEnrollmentCode,
     AgentControllerOperation,
     ApiKey,
+    CloudMachine,
+    HostedMigration,
     MachineWorkspace,
+    ServiceTokenIssuance,
+    require_tenant_id,
 )
 from switch_core.db.models import AgentDefinition as AgentDefinitionRow
 from switch_core.db.stores.agent_controller_operation_store import (
@@ -68,6 +84,7 @@ from switch_core.db.stores.agent_definition_store import AgentDefinitionStore
 from switch_core.db.stores.agent_store import AgentStore
 from switch_core.db.stores.api_key_store import ApiKeyStore
 from switch_core.db.stores.hosted_machine_store import CloudMachineStore
+from switch_core.db.stores.service_connection_store import ServiceConnectionStore
 from switch_core.db.stores.switch_core_process_store import SwitchCoreProcessStore
 from switch_core.db.stores.template_install_store import TemplateInstallStore
 from switch_core.gateway.cloud_controllers import (
@@ -78,6 +95,7 @@ from switch_core.gateway.cloud_controllers import (
 from switch_core.gateway.known_agents import KnownAgent, provider_known_agent
 from switch_core.management import reason_codes, tokens
 from switch_core.management.bindings import binding_of
+from switch_core.management.device_identity import device_hash, is_device_id
 from switch_core.management.errors import ManagementError, not_found
 from switch_core.management.placement import (
     ControllerState,
@@ -102,8 +120,20 @@ from switch_core.management.schemas import (
 from switch_core.management.sealed_logins import PublicKey, SealedLogin, key_id
 from switch_core.management.signals import ControllerSignals
 from switch_core.process_lease import ProcessLeases, read_leases
-from switch_core.providers.registry import provider_ids
+from switch_core.providers.registry import (
+    ProviderNotOffered,
+    provider_ids,
+    require_offered_provider,
+)
 from switch_core.user_changes import MACHINE, MANAGED_AGENT, UserChangePublisher
+from switch_core.visibility.awake_usage import (
+    record_awake_minutes,
+)
+from switch_core.visibility.stop_reason_sources import (
+    ReasonSignals,
+    agent_stop_reason,
+    load_reason_signals,
+)
 
 _INSTALLS = TemplateInstallStore()
 logger = logging.getLogger(__name__)
@@ -114,10 +144,29 @@ OPERATION_LEASE = timedelta(minutes=5)
 OPERATION_TTL = timedelta(hours=1)
 OPERATION_LIST_LIMIT = 200
 
-V1_OPERATION_KINDS = frozenset({"agent.restart", "provider.recheck"})
+V1_OPERATION_KINDS = frozenset(
+    {"agent.restart", "provider.recheck", "controller.restart"}
+)
 
-# What a Switch cloud machine's controller is called, whatever enrolled it.
-CLOUD_MACHINE_NAME = "Switch cloud"
+# What a Switch Cloud machine's controller is called, whatever enrolled it.
+CLOUD_MACHINE_NAME = "Switch Cloud"
+
+# How long a device just enrolled or taken over is left to the process that
+# did it, before another enrolling on the same device may take it over: long
+# enough for that process to start and report, so two enrolling at once do
+# not take it from each other.
+TAKE_OVER_GRACE = timedelta(minutes=1)
+
+
+@dataclass(frozen=True)
+class Enrolled:
+    """A controller enrolled, with the credential only its process holds.
+    `adopted`: an existing device of its owner's on the same machine and
+    account was taken over, agents and all, rather than a new one added."""
+
+    controller: AgentController
+    credential: str
+    adopted: bool
 
 
 @dataclass(frozen=True)
@@ -131,9 +180,15 @@ class ManagementSettings:
     # `THIRD_PARTY_AVATARS_ENABLED`. Off, a new agent with no chosen icon
     # stores none rather than the generated one, which carries its name.
     third_party_avatars: bool
+    # The deployment's feature flags (`FEATURE_FLAGS_ENABLED`), for the
+    # providers a new agent may name.
+    feature_flags: Mapping[str, bool]
     # The controller release every controller is told to run; None when the
     # deployment names none, and then controllers are told nothing.
     controller_release: ControllerRelease | None
+    # How long a box lets a message wait for room before it lets it go and its agent shows
+    # `waiting_too_long`: `hosted_wait_limit_minutes`, sent in every status answer.
+    wait_limit_seconds: int = 600
 
 
 @dataclass(frozen=True)
@@ -141,6 +196,55 @@ class _Placement:
     controller_id: str | None
     desired_state: str
     definition: dict[str, Any]
+
+
+async def revoke_controller_rows(
+    session: AsyncSession,
+    tenant_id: str,
+    controller_id: str,
+    *,
+    now: datetime,
+    controllers: AgentControllerStore,
+    api_keys: ApiKeyStore,
+    operations: AgentControllerOperationStore,
+    revoked_by: Literal["pause", "turn_off"] | None = None,
+) -> None:
+    """`ManagementService._revoke`'s rows, for a caller without the service
+    (the hosted migration's command): mark revoked, delete the credential,
+    audit the revoke, cancel open operations and drop sealed logins. Already
+    revoked is fine. The caller commits; nothing is announced."""
+    controller = await controllers.get(session, tenant_id, controller_id)
+    if controller is None:
+        return
+    if controller.revoked_at is not None:
+        if revoked_by is None and controller.revoked_by is not None:
+            await controllers.clear_revoked_by(session, tenant_id, controller_id)
+        return
+    actor_user_id, acting_agent_id = request_actor()
+    await record_audit_event(
+        session,
+        tenant_id=tenant_id,
+        actor_user_id=actor_user_id,
+        action=AuditAction.CONTROLLER_REVOKED,
+        target_type="controller",
+        target_id=controller_id,
+        details={
+            "name": controller.name,
+            "kind": controller.kind,
+            "owner_id": controller.owner_id,
+            "acting_agent_id": acting_agent_id,
+        },
+    )
+    key_id = controller.api_key_id
+    await controllers.mark_revoked(
+        session, tenant_id, controller_id, now, revoked_by=revoked_by
+    )
+    if key_id is not None:
+        await api_keys.delete(session, key_id)
+    await operations.cancel_open(
+        session, tenant_id, controller_id=controller_id, agent_id=None
+    )
+    await controllers.delete_sealed_logins(session, tenant_id, controller_id, None)
 
 
 class ManagementService:
@@ -174,6 +278,15 @@ class ManagementService:
 
     def now(self) -> datetime:
         return self._clock()
+
+    def _require_offered(self, provider: str) -> None:
+        """Refuses a provider this deployment's feature flags leave off, for
+        anything that would start using it; an agent already on it is not
+        checked."""
+        try:
+            require_offered_provider(provider, self.settings.feature_flags)
+        except ProviderNotOffered as exc:
+            raise ManagementError(422, reason_codes.VALIDATION_ERROR, str(exc)) from exc
 
     async def leases(self, session: AsyncSession) -> ProcessLeases:
         """Every switch-core process's lease, which a controller's state
@@ -211,8 +324,28 @@ class ManagementService:
         owner_id: str,
         description: ControllerDescription,
         public_key: PublicKey | None,
-    ) -> tuple[AgentController, str]:
-        """Create a controller and its credential, and commit. Returns both."""
+    ) -> Enrolled:
+        """Create a controller and its credential, or take over the owner's
+        device on the same machine, account and data folder (`_device_to_take_over`), and
+        commit."""
+        tenant_id = require_tenant_id()
+        await self._refuse_archived(session, tenant_id)
+        same_device = (
+            None
+            if description.device_id is None
+            else device_hash(owner_id, description.device_id)
+        )
+        twin = await self._device_to_take_over(
+            session, tenant_id, owner_id, description.kind, same_device
+        )
+        if twin is not None:
+            credential = await self._take_over(
+                session, tenant_id, twin, description, public_key
+            )
+            await session.commit()
+            self.signals.credential_replaced(twin.id)
+            self.user_changes.publish(tenant_id, owner_id, MACHINE, twin.id)
+            return Enrolled(twin, credential, adopted=True)
         key, credential = await self._new_hash_only_key(
             session,
             owner_id=owner_id,
@@ -229,7 +362,9 @@ class ManagementService:
             version=description.version,
             public_key=public_key.model_dump() if public_key is not None else None,
             api_key_id=key.id,
+            device_hash=same_device,
         )
+        await self._record_enrolled(session, controller, via="console")
         await session.commit()
         self.user_changes.publish(
             controller.tenant_id, owner_id, MACHINE, controller.id
@@ -240,11 +375,132 @@ class ManagementService:
             controller.kind,
             owner_id,
         )
-        return controller, credential
+        return Enrolled(controller, credential, adopted=False)
+
+    async def _device_to_take_over(
+        self,
+        session: AsyncSession,
+        tenant_id: str,
+        owner_id: str,
+        kind: str,
+        same_device: str | None,
+    ) -> AgentController | None:
+        """The owner's device in the workspace on the machine, account and
+        data folder `same_device` names, which a controller enrolling there
+        takes over: not revoked, not running, and not enrolled or taken over
+        in the last `TAKE_OVER_GRACE` without having reported since; the one
+        seen last.
+
+        A device running now has a process of its own on that data folder,
+        which is left to it: the new one is a device of its own. The rows are
+        locked until the caller commits.
+
+        A box's controller is never taken over, whatever device id is sent: a
+        box enrolls again only after its controller was revoked or lost, and
+        the box's own path (`_move_placed`, under the box's revocation and
+        removal rules) is the only one that moves its agents. A v1 machine's
+        controller (kind `ec2` too) is taken over as before boxes: hosted
+        agents v1 is frozen, not changed."""
+        if same_device is None:
+            return None
+        twins = [
+            twin
+            for twin in await self.controllers.lock_same_device(
+                session,
+                tenant_id,
+                owner_id=owner_id,
+                kind=kind,
+                device_hash=same_device,
+            )
+            if not (twin.kind == "ec2" and await on_box(session, tenant_id, twin.id))
+        ]
+        if not twins:
+            return None
+        leases = await self.leases(session)
+        # The database's clock, as it stamped `updated_at`: the app's need not
+        # agree with it.
+        database_now = (await session.execute(select(func.now()))).scalar_one()
+        settled_before = database_now - TAKE_OVER_GRACE
+        idle = [
+            twin
+            for twin in twins
+            if self.state_of(twin, leases) != "online"
+            and not (twin.status is None and twin.updated_at > settled_before)
+        ]
+        return max(
+            idle,
+            key=lambda twin: (twin.last_seen_at or twin.created_at, twin.created_at),
+            default=None,
+        )
+
+    async def _take_over(
+        self,
+        session: AsyncSession,
+        tenant_id: str,
+        controller: AgentController,
+        description: ControllerDescription,
+        public_key: PublicKey | None,
+    ) -> str:
+        """Give a device (`_device_to_take_over`) to the controller enrolling
+        on it: a new credential, the old one deleted, and the key its provider
+        logins are sealed to, or none until it registers one. What was given or
+        asked of the process that held it goes with that process: the logins
+        sealed to its key, its open operations, and the service tokens issued to
+        it, queued for revocation. The device keeps its id,
+        name, description and agents. The caller commits.
+
+        An access token the old process still holds names the old credential,
+        and is refused from now (`ManagementAuthenticator.current`), so that
+        process cannot act for the device again. Once the caller has
+        committed, `ControllerSignals.credential_replaced` has every process
+        end any stream the old holder still has there; each drops its cached
+        answer for the controller too, as it does on the row's credential
+        changing."""
+        key, credential = await self._new_hash_only_key(
+            session,
+            owner_id=controller.owner_id,
+            key_type=CONTROLLER_KEY_TYPE,
+            label=f"controller {controller.name}",
+        )
+        old_key_id = controller.api_key_id
+        await self.controllers.take_over(
+            session,
+            controller,
+            api_key_id=key.id,
+            platform=description.platform.model_dump(),
+            version=description.version,
+            public_key=public_key.model_dump() if public_key is not None else None,
+        )
+        if old_key_id is not None:
+            await self.api_keys.delete(session, old_key_id)
+        await self.operations.cancel_open(
+            session, tenant_id, controller_id=controller.id, agent_id=None
+        )
+        await self.controllers.delete_sealed_logins(
+            session, tenant_id, controller.id, None
+        )
+        # Its service tokens are the old process's too. Nothing else queues
+        # them, as the device keeps its grants, owner and agents; the route
+        # revokes them at the vendor once this commits.
+        await ServiceConnectionStore().queue_revocation(
+            session,
+            ServiceTokenIssuance.principal == "controller",
+            ServiceTokenIssuance.controller_id == controller.id,
+            ServiceTokenIssuance.revoke_requested.is_(False),
+        )
+        logger.info(
+            "Agent controller %s (%s) of user %s was taken over by a controller "
+            "enrolling on the same device",
+            controller.id,
+            controller.kind,
+            controller.owner_id,
+        )
+        return credential
 
     async def issue_enrollment_code(
         self, session: AsyncSession, *, owner_id: str
     ) -> tuple[str, datetime]:
+        await self._refuse_archived(session, require_tenant_id())
         key, code = await self._new_hash_only_key(
             session,
             owner_id=owner_id,
@@ -265,7 +521,7 @@ class ManagementService:
     async def machine_enrollment_code(
         self, session: AsyncSession, workspace: MachineWorkspace, now: datetime
     ) -> str:
-        """A code for a Switch cloud machine's controller in the bound workspace
+        """A code for a Switch Cloud machine's controller in the bound workspace
         to enroll with: the owner's, valid long enough for the machine to boot,
         and binding what enrolls with it to the workspace's row on the machine.
         The caller commits."""
@@ -279,10 +535,51 @@ class ManagementService:
             session,
             owner_id=workspace.owner_id,
             api_key_id=key.id,
-            expires_at=now + tokens.MACHINE_ENROLLMENT_CODE_LIFETIME,
+            expires_at=now + await _machine_code_lifetime(session, workspace),
             machine_workspace_id=workspace.id,
         )
         return code
+
+    async def _machine_code_row(
+        self, session: AsyncSession, code: str
+    ) -> tuple[ApiKey, AgentControllerEnrollmentCode] | None:
+        key = await self.api_keys.get_by_hash(session, tokens.hash_secret(code))
+        if key is None or key.type != CONTROLLER_ENROLLMENT_KEY_TYPE:
+            return None  # used (its key is deleted on enrollment) or never issued
+        row = await session.scalar(
+            select(AgentControllerEnrollmentCode).where(
+                AgentControllerEnrollmentCode.api_key_id == key.id
+            )
+        )
+        return None if row is None else (key, row)
+
+    async def machine_enrollment_code_live(
+        self, session: AsyncSession, code: str, now: datetime
+    ) -> bool:
+        found = await self._machine_code_row(session, code)
+        if found is None:
+            return False
+        _key, row = found
+        return row.used_at is None and row.expires_at > now
+
+    async def revoke_machine_controller(
+        self, session: AsyncSession, tenant_id: str, controller_id: str
+    ) -> None:
+        """Revoke a cleaned-up cloud machine's old controller as its row is
+        revived. Nothing is announced: the machine had no box. The caller
+        commits."""
+        await self._revoke(session, tenant_id, controller_id)
+
+    async def retire_machine_enrollment_code(
+        self, session: AsyncSession, code: str
+    ) -> None:
+        found = await self._machine_code_row(session, code)
+        if found is None:
+            return  # already spent: nothing holds it any more
+        key, row = found
+        if row.controller_id is not None:
+            return  # never cut off what enrolled with it
+        await self.api_keys.delete(session, key.id)
 
     async def enroll(
         self,
@@ -292,9 +589,12 @@ class ManagementService:
         code: str,
         description: ControllerDescription,
         public_key: PublicKey | None,
-    ) -> tuple[AgentController, str]:
-        """Spend an enrollment code on a new controller. The session must be
-        bound to the tenant the code resolved to."""
+    ) -> Enrolled:
+        """Spend an enrollment code on a new controller, or on taking over the
+        owner's device on the same machine, account and data folder
+        (`_device_to_take_over`); a Switch Cloud machine's controller never
+        does, as its machine names its device. The session must be bound to
+        the tenant the code resolved to."""
         invalid = ManagementError(
             401,
             reason_codes.ENROLLMENT_CODE_INVALID,
@@ -307,6 +607,12 @@ class ManagementService:
             or key.expired(self.now())
         ):
             raise invalid
+        if await owner_is_suspended(session, key.user_id):
+            raise ManagementError(
+                403,
+                reason_codes.ACCOUNT_SUSPENDED,
+                "The account this enrollment code belongs to is suspended.",
+            )
         consumed = await self.controllers.consume_enrollment_code(
             session, tenant_id, key.id, self.now()
         )
@@ -328,28 +634,51 @@ class ManagementService:
             workspace is None or machine is None or machine.state == "deleted"
         ):
             raise invalid
-        controller_key, credential = await self._new_hash_only_key(
-            session,
-            owner_id=consumed.owner_id,
-            key_type=CONTROLLER_KEY_TYPE,
-            label=f"controller {description.name}",
+        if consumed.machine_workspace_id is not None:
+            await _refuse_for_box(
+                session,
+                None if machine is None else machine.backend,
+                consumed.owner_id,
+                tenant_id,
+            )
+        same_device = (
+            None
+            if machine is not None or description.device_id is None
+            else device_hash(consumed.owner_id, description.device_id)
         )
-        controller = await self.controllers.create(
-            session,
-            owner_id=consumed.owner_id,
-            name=CLOUD_MACHINE_NAME if machine is not None else description.name,
-            description=description.description,
-            # A Switch cloud machine's controller is the cloud's, whatever the
-            # program that enrolled says it is.
-            kind="ec2" if machine is not None else description.kind,
-            platform=description.platform.model_dump(),
-            version=description.version,
-            public_key=public_key.model_dump() if public_key is not None else None,
-            api_key_id=controller_key.id,
+        twin = await self._device_to_take_over(
+            session, tenant_id, consumed.owner_id, description.kind, same_device
         )
+        if twin is not None:
+            controller = twin
+            credential = await self._take_over(
+                session, tenant_id, twin, description, public_key
+            )
+        else:
+            controller_key, credential = await self._new_hash_only_key(
+                session,
+                owner_id=consumed.owner_id,
+                key_type=CONTROLLER_KEY_TYPE,
+                label=f"controller {description.name}",
+            )
+            controller = await self.controllers.create(
+                session,
+                owner_id=consumed.owner_id,
+                name=CLOUD_MACHINE_NAME if machine is not None else description.name,
+                description=description.description,
+                # A Switch Cloud machine's controller is the cloud's, whatever the
+                # program that enrolled says it is.
+                kind="ec2" if machine is not None else description.kind,
+                platform=description.platform.model_dump(),
+                version=description.version,
+                public_key=public_key.model_dump() if public_key is not None else None,
+                api_key_id=controller_key.id,
+                device_hash=same_device,
+            )
         await self.controllers.complete_enrollment(
             session, tenant_id, consumed.id, controller.id
         )
+        await self._record_enrolled(session, controller, via="enrollment_code")
         await self.api_keys.delete(session, key.id)
         replaced: str | None = None
         moved: list[AgentDefinitionRow] = []
@@ -357,15 +686,29 @@ class ManagementService:
         if workspace is not None:
             replaced = workspace.controller_id
             workspace.controller_id = controller.id
+            # The code is spent: forget the encrypted copy kept for retried
+            # prepares. A box's only: a v1 machine keeps it, as upstream.
+            if machine is not None and machine.backend == "box":
+                workspace.enrollment_code_encrypted = None
+                workspace.enrollment_code_revision = None
+            # A box enrolling while an operator moves the machine from v1 takes
+            # none of the agents yet: they stay on the v1 controller until the
+            # copy is verified (the migration's hold; never set otherwise).
+            held = (
+                replaced is not None and replaced == workspace.moving_from_controller_id
+            )
             if replaced is not None and replaced != controller.id:
                 await self._revoke(session, tenant_id, replaced)
-                moved = await self._move_placed(
-                    session, tenant_id, replaced, controller.id
-                )
+                if not held:
+                    moved = await self._move_placed(
+                        session, tenant_id, replaced, controller.id
+                    )
                 revisions = await self._bump_and_collect(
                     session, tenant_id, {replaced, controller.id}
                 )
         await session.commit()
+        if twin is not None:
+            self.signals.credential_replaced(twin.id)
         if replaced is not None and replaced != controller.id:
             self._announce_revoked(replaced)
             for row in moved:
@@ -386,7 +729,7 @@ class ManagementService:
             controller.kind,
             consumed.owner_id,
         )
-        return controller, credential
+        return Enrolled(controller, credential, adopted=twin is not None)
 
     async def exchange_token(
         self,
@@ -409,11 +752,27 @@ class ManagementService:
             raise ManagementError(
                 401, reason_codes.CONTROLLER_REVOKED, "The controller has been revoked."
             )
+        # Refused, not revoked: the same credential is exchanged again once
+        # the suspension is lifted.
+        if await owner_is_suspended(session, controller.owner_id):
+            raise ManagementError(
+                403,
+                reason_codes.ACCOUNT_SUSPENDED,
+                "The account this controller belongs to is suspended.",
+            )
+        if controller.kind == "ec2":
+            await _refuse_for_box(
+                session,
+                await _controller_backend(session, tenant_id, controller.id),
+                controller.owner_id,
+                tenant_id,
+            )
         return tokens.mint_access_token(
             secret=self.settings.token_secret,
             controller_id=controller.id,
             tenant_id=tenant_id,
             owner_id=controller.owner_id,
+            key_id=key.id,
             now=self.now(),
         )
 
@@ -421,6 +780,13 @@ class ManagementService:
         self, session: AsyncSession, principal: ControllerPrincipal
     ) -> str:
         controller = await self._principal_controller(session, principal)
+        if controller.kind == "ec2":
+            await _refuse_for_box(
+                session,
+                await _controller_backend(session, principal.tenant_id, controller.id),
+                controller.owner_id,
+                principal.tenant_id,
+            )
         key, credential = await self._new_hash_only_key(
             session,
             owner_id=controller.owner_id,
@@ -455,9 +821,13 @@ class ManagementService:
         rows = await self.definitions.list_for_controller(
             session, principal.tenant_id, controller.id
         )
+        archived = await is_archived(session, principal.tenant_id)
         return {
             "revision": controller.assignment_revision,
-            "agents": [assignment_entry(row, agent) for row, agent in rows],
+            "agents": [
+                assignment_entry(row, agent, workspace_archived=archived)
+                for row, agent in rows
+            ],
         }
 
     async def assignment_revision(
@@ -466,6 +836,18 @@ class ManagementService:
         return (
             await self._principal_controller(session, principal)
         ).assignment_revision
+
+    async def controls_agent(
+        self, session: AsyncSession, principal: ControllerPrincipal, agent_id: str
+    ) -> bool:
+        """Whether `agent_id` is bound to the calling controller: the only
+        agents a controller may act for."""
+        return any(
+            agent.id == agent_id
+            for _row, agent in await self.definitions.list_for_controller(
+                session, principal.tenant_id, principal.controller_id
+            )
+        )
 
     async def record_status(
         self,
@@ -480,9 +862,49 @@ class ManagementService:
         not on every report: free disk and memory, and the times a report and
         its provider checks were taken, move on every one of them.
         """
+        status = report.model_dump(mode="json", exclude_unset=True)
+        seen_at = self.now()
+        bound_clients: dict[str, str] = {}
+        previous_seen_at: datetime | None = None
+        # Without a box cluster, the report is stored as before boxes: no read of
+        # the bound agents, no lock on the previous report, every field as sent.
+        if box_cluster_on():
+            # A session state is kept only for agents bound to this controller,
+            # so a box can't set "Resting" or "Running" on anyone else's agent.
+            # (Each agent's view reads only its own controller's report anyway.)
+            bound_clients = {
+                agent.id: agent.client_id
+                for _row, agent in await self.definitions.list_for_controller(
+                    session, principal.tenant_id, principal.controller_id
+                )
+            }
+            for entry in status.get("agents", []):
+                if entry.get("agent_id") not in bound_clients and "session" in entry:
+                    entry.pop("session")
+                    # Not an error a box can cause by accident: worth a look.
+                    logger.warning(
+                        "Controller %s reported a session state for agent %s, "
+                        "which is not bound to it; the state was dropped",
+                        principal.controller_id,
+                        entry.get("agent_id"),
+                    )
+            previous_seen_at, _ = await self.controllers.lock_previous_report(
+                session, principal.tenant_id, principal.controller_id
+            )
         controller = await self._principal_controller(session, principal)
         before = _status_signature(controller.status)
-        new_status = report.model_dump(mode="json", exclude_unset=True)
+        new_status = status
+        # Kept as the device hash only, never in the status the device's
+        # owner and the workspace's admins are shown.
+        new_status["machine"].pop("device_id", None)
+        reported = report.machine.device_id
+        if reported is not None and not is_device_id(reported):
+            logger.warning(
+                "Controller %s reported a device id that is not one; keeping the "
+                "device it had",
+                principal.controller_id,
+            )
+            reported = None
         stored = await self.controllers.record_status(
             session,
             principal.tenant_id,
@@ -491,7 +913,12 @@ class ManagementService:
             status=new_status,
             version=report.controller.version,
             platform=report.machine.platform.model_dump(mode="json"),
-            seen_at=self.now(),
+            device_hash=(
+                None
+                if reported is None or controller.kind == "ec2"
+                else device_hash(controller.owner_id, reported)
+            ),
+            seen_at=seen_at,
         )
         if not stored:
             logger.info(
@@ -507,7 +934,25 @@ class ManagementService:
         owner_id = controller.owner_id
         if stored and controller.kind == "ec2":
             await record_controller_status(
-                session, controller.id, report.machine.model_dump(mode="json")
+                session,
+                controller.id,
+                report.machine.model_dump(mode="json"),
+                new_status.get("agents", []),
+                new_status.get("providers", []),
+                report.controller.started_at,
+            )
+        on_a_box = controller.kind == "ec2" and await on_box(
+            session, principal.tenant_id, controller.id
+        )
+        if stored and on_a_box:
+            # Hosted agents' awake time, for usage and awake-time budgets.
+            await record_awake_minutes(
+                session,
+                tenant_id=principal.tenant_id,
+                previous_seen_at=previous_seen_at,
+                seen_at=seen_at,
+                agents=status.get("agents", []),
+                bound=bound_clients,
             )
         await session.commit()
         if stored and _status_signature(new_status) != before:
@@ -517,6 +962,13 @@ class ManagementService:
         return {
             "assignment_revision": revision,
             "report_within_s": self.settings.status_interval_seconds,
+            # The "waiting too long" limit, for a box only; absent for any
+            # other controller.
+            **(
+                {"wait_limit_seconds": self.settings.wait_limit_seconds}
+                if on_a_box
+                else {}
+            ),
             "controller_release": controller_release_view(
                 controller, self.settings.controller_release
             ),
@@ -538,7 +990,14 @@ class ManagementService:
 
         Committed before the connection is held here, so a read of the row
         that lands in between finds the new connection named there, or finds
-        the earlier one while this process still holds only that one."""
+        the earlier one while this process still holds only that one.
+
+        Without a box cluster, a box's controller can't reconnect."""
+        _refuse_box_without_cluster(
+            await _controller_backend(
+                session, principal.tenant_id, principal.controller_id
+            )
+        )
         await self.controllers.record_opened(
             session,
             principal.tenant_id,
@@ -826,9 +1285,13 @@ class ManagementService:
 
         A revoked one may still be renamed: its agents stay shown against it
         until they are moved. A new name reaches Core's bindings too, since
-        that is the name the room is told when the machine is offline.
+        that is the name the room is told when the machine is offline. A cloud
+        device is Switch's to name (`refuse_cloud`).
         """
-        await self.owned_controller(session, tenant_id, owner_id, controller_id)
+        controller = await self.owned_controller(
+            session, tenant_id, owner_id, controller_id
+        )
+        refuse_cloud(controller, "renamed")
         return await self._update_details(session, tenant_id, controller_id, changes)
 
     async def update_own_controller(
@@ -909,25 +1372,85 @@ class ManagementService:
     async def revoke_controller(
         self, session: AsyncSession, tenant_id: str, owner_id: str, controller_id: str
     ) -> None:
-        """Revoke: delete the credential, cancel open operations, and nudge.
-
-        Definitions placed on it stay placed, and are shown against a revoked
-        controller until their owner moves or removes them.
-        """
+        """Revoke the owner's controller, as `remove_controller` does, a cloud
+        device's too: its machine enrolls a new controller in its place, which
+        the agents move onto. For taking everything of a person's away, when
+        their account goes."""
         controller = await self.owned_controller(
             session, tenant_id, owner_id, controller_id
         )
-        if controller.revoked_at is not None:
-            return
-        await self._revoke(session, tenant_id, controller_id)
-        machine = (
-            await enroll_revoked_again(session, controller_id, self.now())
-            if controller.kind == "ec2"
-            else None
+        await self._remove(session, tenant_id, controller)
+
+    async def remove_controller(
+        self,
+        session: AsyncSession,
+        tenant_id: str,
+        controller_id: str,
+        *,
+        owner_id: str | None,
+    ) -> None:
+        """Remove a device: revoke it, and take its agents off it.
+
+        With `owner_id`, only that person's device, 404 for anyone else's;
+        without, anyone's, for a caller that has made sure it may (an admin of
+        the workspace, or of its organization). A cloud device is not removed
+        here (`refuse_cloud`).
+        """
+        controller = (
+            await self.controllers.get(session, tenant_id, controller_id)
+            if owner_id is None
+            else await self.owned_controller(
+                session, tenant_id, owner_id, controller_id
+            )
         )
+        if controller is None:
+            raise not_found("Controller")
+        refuse_cloud(controller, "removed")
+        await self._remove(session, tenant_id, controller)
+
+    async def _remove(
+        self, session: AsyncSession, tenant_id: str, controller: AgentController
+    ) -> None:
+        """Revoke: delete the credential, cancel open operations, and nudge.
+
+        Its agents stop, and are taken off it: placed nowhere until their owner
+        places them again. A cloud device's machine enrolls again instead, and
+        the agents move onto the controller it enrolls (`enroll`).
+        """
+        # Two removals take turns, so only the first revokes and takes the
+        # agents off.
+        locked = await self.controllers.locked(session, tenant_id, controller.id)
+        if locked is None:
+            return
+        if locked.revoked_at is not None:
+            if locked.revoked_by is None:
+                # Already revoked for good: nothing to do.
+                return
+            # Revoked by a pause or turn-off: the owner's removal now wins, so
+            # no resume may wake its box again.
+            await self._revoke(session, tenant_id, locked.id)
+            await session.commit()
+            return
+        controller = locked
+        controller_id, owner_id = controller.id, controller.owner_id
+        await self._revoke(session, tenant_id, controller_id)
+        detached: list[AgentDefinitionRow] = []
+        machine = None
+        if controller.kind == "ec2":
+            machine = await enroll_revoked_again(session, controller_id, self.now())
+        else:
+            detached = await self._detach_placed(session, tenant_id, controller)
         await session.commit()
         self.user_changes.publish(tenant_id, owner_id, MACHINE, controller_id)
-        logger.info("Revoked agent controller %s", controller_id)
+        for row in detached:
+            self.user_changes.publish(
+                tenant_id, row.owner_id, MANAGED_AGENT, row.agent_id
+            )
+        logger.info(
+            "Revoked agent controller %s, taking %d agent(s) off it",
+            controller_id,
+            len(detached),
+        )
         if machine is not None:
             logger.info(
                 "Cloud machine %s enrolls a new controller for workspace %s at revision %s",
@@ -936,26 +1459,105 @@ class ManagementService:
                 machine.revision,
             )
         self._announce_revoked(controller_id)
+        for row in detached:
+            await self._bind(session, tenant_id, row)
+
+    async def _detach_placed(
+        self, session: AsyncSession, tenant_id: str, controller: AgentController
+    ) -> list[AgentDefinitionRow]:
+        """Take every agent off `controller`, as they were otherwise. A
+        workspace it made for one means nothing on the next device, so the
+        definition stops naming it. The caller commits, then unbinds them."""
+        detached = []
+        for row, _agent in await self.definitions.list_for_controller(
+            session, tenant_id, controller.id
+        ):
+            definition = dict(row.definition)
+            directory = definition.get("directory")
+            if isinstance(directory, str) and _inside_workspaces(controller, directory):
+                definition["directory"] = None
+            detached.append(
+                await self.definitions.update(
+                    session,
+                    tenant_id,
+                    row.agent_id,
+                    controller_id=None,
+                    desired_state=row.desired_state,
+                    definition=definition,
+                    expected_revision=None,
+                )
+            )
+        return detached
+
+    async def _record_auto_approve(
+        self,
+        session: AsyncSession,
+        tenant_id: str,
+        owner_id: str,
+        agent_id: str,
+        agent_name: str,
+        change: str,
+    ) -> None:
+        actor_user_id, acting_agent_id = request_actor()
+        await record_audit_event(
+            session,
+            tenant_id=tenant_id,
+            actor_user_id=owner_id,
+            action=AuditAction.AGENT_AUTO_APPROVE_ENABLED,
+            target_type="agent",
+            target_id=agent_id,
+            details={
+                "agent_name": agent_name,
+                "change": change,
+                **escalation_details(
+                    owner_id=owner_id,
+                    actor_user_id=actor_user_id,
+                    acting_agent_id=acting_agent_id,
+                ),
+            },
+        )
+
+    async def _record_enrolled(
+        self, session: AsyncSession, controller: AgentController, *, via: str
+    ) -> None:
+        await record_audit_event(
+            session,
+            tenant_id=controller.tenant_id,
+            actor_user_id=controller.owner_id,
+            action=AuditAction.CONTROLLER_ENROLLED,
+            target_type="controller",
+            target_id=controller.id,
+            details={
+                "name": controller.name,
+                "kind": controller.kind,
+                "via": via,
+            },
+        )
 
     async def _revoke(
-        self, session: AsyncSession, tenant_id: str, controller_id: str
+        self,
+        session: AsyncSession,
+        tenant_id: str,
+        controller_id: str,
+        revoked_by: Literal["pause", "turn_off"] | None = None,
     ) -> None:
         """Mark revoked, delete the credential, cancel open operations and
-        drop sealed logins. The caller commits, then announces it."""
-        controller = await self.controllers.get(session, tenant_id, controller_id)
-        if controller is None or controller.revoked_at is not None:
-            return
-        key_id = controller.api_key_id
-        await self.controllers.mark_revoked(
-            session, tenant_id, controller_id, self.now()
-        )
-        if key_id is not None:
-            await self.api_keys.delete(session, key_id)
-        await self.operations.cancel_open(
-            session, tenant_id, controller_id=controller_id, agent_id=None
-        )
-        await self.controllers.delete_sealed_logins(
-            session, tenant_id, controller_id, None
+        drop sealed logins. The caller commits, then announces it.
+
+        `revoked_by` is only for an operator's pause or an admin's turn-off:
+        a message after the lift may then wake the hosted box to enrol a new
+        controller. Every other caller leaves it None,
+        which also clears the mark on a row a pause already revoked, so a path
+        added later is safe without knowing about it."""
+        await revoke_controller_rows(
+            session,
+            tenant_id,
+            controller_id,
+            now=self.now(),
+            controllers=self.controllers,
+            api_keys=self.api_keys,
+            operations=self.operations,
+            revoked_by=revoked_by,
         )
 
     async def _move_placed(
@@ -983,6 +1585,25 @@ class ManagementService:
     def _announce_revoked(self, controller_id: str) -> None:
         self.signals.revoked(controller_id)
 
+    async def revoke_controllers(
+        self,
+        session: AsyncSession,
+        tenant_id: str,
+        controller_ids: list[str],
+        revoked_by: Literal["pause", "turn_off"] | None = None,
+    ) -> None:
+        """Revoke these controllers as a replaced one is revoked on enrolment,
+        for an operator's pause and an admin's per-person switch. The caller
+        commits, then calls `announce_revoked`: each live
+        stream then gets `credential.revoked`, and its box controller stops its
+        agents and exits."""
+        for controller_id in controller_ids:
+            await self._revoke(session, tenant_id, controller_id, revoked_by)
+
+    def announce_revoked(self, controller_ids: list[str]) -> None:
+        for controller_id in controller_ids:
+            self._announce_revoked(controller_id)
+
     # ── Provider logins sealed to a controller ────────────────────────────────
 
     async def list_sealed_logins(
@@ -1007,6 +1628,7 @@ class ManagementService:
         controller = await self._sealing_target(
             session, tenant_id, owner_id, controller_id, provider
         )
+        await _refuse_while_migrating(session, tenant_id, controller_id)
         public_key = controller.public_key
         if public_key is None:
             raise ManagementError(
@@ -1119,7 +1741,13 @@ class ManagementService:
     async def own_sealed_login(
         self, session: AsyncSession, principal: ControllerPrincipal, provider: str
     ) -> dict[str, Any]:
-        """The controller's sealed login for `provider`, as it opens it."""
+        """The controller's sealed login for `provider`, as it opens it. Without
+        a box cluster, never to a box's controller."""
+        _refuse_box_without_cluster(
+            await _controller_backend(
+                session, principal.tenant_id, principal.controller_id
+            )
+        )
         row = await self.controllers.sealed_login(
             session, principal.tenant_id, principal.controller_id, provider
         )
@@ -1146,6 +1774,7 @@ class ManagementService:
         controllers: dict[str, AgentController],
         leases: ProcessLeases,
         templates: dict[str, dict[str, Any]] | None = None,
+        signals: ReasonSignals | None = None,
     ) -> dict[str, Any]:
         """The managed agent as the API shows it. `templates` is what
         `templates_of_agents` read for a list of agents at once; without it,
@@ -1161,13 +1790,36 @@ class ManagementService:
                     controllers[controller.id] = controller
         if templates is None:
             templates = await _INSTALLS.templates_of_agents(session, [agent.id])
-        return managed_agent_view(
+        on = box_cluster_on()
+        if signals is None and on:
+            signals = await load_reason_signals(
+                session,
+                tenant_id,
+                [agent.id],
+                controller_ids=[controller.id] if controller is not None else [],
+                owner_ids=[agent.owner_id] if agent.owner_id else [],
+            )
+        view = managed_agent_view(
             row,
             agent,
             controller,
             self.state_of(controller, leases) if controller is not None else None,
             templates.get(agent.id),
         )
+        if not on or signals is None:
+            # Without a box cluster, no reason and nothing read for it, as before.
+            return view
+        # Why it stopped: a fixed code and times, worked out by Core.
+        provider = (row.definition or {}).get("provider")
+        view["stop_reason"] = agent_stop_reason(
+            agent,
+            controller,
+            leases,
+            signals,
+            self.now(),
+            provider=provider if isinstance(provider, str) else None,
+        )
+        return view
 
     async def list_managed_agents(
         self, session: AsyncSession, tenant_id: str, owner_id: str
@@ -1179,15 +1831,28 @@ class ManagementService:
             )
         }
         leases = await self.leases(session)
-        owned = await self.definitions.list_for_owner(session, tenant_id, owner_id)
+        rows = await self.definitions.list_for_owner(session, tenant_id, owner_id)
         templates = await _INSTALLS.templates_of_agents(
-            session, [agent.id for _, agent in owned]
+            session, [agent.id for _, agent in rows]
+        )
+        # The reasons' signals for every agent at once: four queries, not four
+        # per agent. None without a box cluster: no reasons then.
+        signals = (
+            await load_reason_signals(
+                session,
+                tenant_id,
+                [agent.id for _, agent in rows],
+                controller_ids=list(controllers),
+                owner_ids=[owner_id],
+            )
+            if box_cluster_on()
+            else None
         )
         return [
             await self._view(
-                session, tenant_id, row, agent, controllers, leases, templates
+                session, tenant_id, row, agent, controllers, leases, templates, signals
             )
-            for row, agent in owned
+            for row, agent in rows
         ]
 
     async def _owned_agent(
@@ -1232,8 +1897,15 @@ class ManagementService:
         controller = await self.owned_controller(
             session, tenant_id, owner_id, controller_id
         )
+        if check_placement and controller.kind == "ec2":
+            await _refuse_for_box(
+                session,
+                await _controller_backend(session, tenant_id, controller.id),
+                controller.owner_id,
+                tenant_id,
+            )
         if check_placement:
-            # Placing an agent on a sleeping Switch cloud machine wakes it.
+            # Placing an agent on a sleeping Switch Cloud machine wakes it.
             machine = (
                 await wake_controller_machine(
                     session, controller.id, self.now(), "agent_placed"
@@ -1280,7 +1952,86 @@ class ManagementService:
                 f"agent {row.agent_id} is placed on controller {row.controller_id}, "
                 "which does not exist"
             )
-        self.presence.bind(binding_of(tenant_id, row, controller))
+        self.presence.bind(
+            binding_of(
+                tenant_id,
+                row,
+                controller,
+                workspace_archived=await is_archived(session, tenant_id),
+                agent_suspended=await self.definitions.agent_suspended(
+                    session, tenant_id, row.agent_id
+                ),
+            )
+        )
+
+    async def _refuse_archived(self, session: AsyncSession, tenant_id: str) -> None:
+        """Refuse setting up a new device or managed agent in an archived
+        workspace, which would never run there. A Switch cloud machine that
+        already serves it is left to its own flow (`machine_enrollment_code`):
+        refusing it would put the machine in an error state its owner's other
+        workspaces share, while its agents are assigned stopped regardless."""
+        if await is_archived(session, tenant_id):
+            raise ManagementError(
+                409, reason_codes.WORKSPACE_ARCHIVED, WORKSPACE_ARCHIVED
+            )
+
+    async def workspace_archive_changed(
+        self, session: AsyncSession, tenant_id: str
+    ) -> None:
+        """The workspace was archived or restored, and that has committed:
+        each of its controllers fetches its assignment again, which now has
+        every agent stopped or as its owner set it (`assignment_entry`), and
+        Core's bindings follow, here and in every other process."""
+        controller_ids: set[str | None] = set(
+            await session.scalars(
+                select(AgentController.id).where(
+                    AgentController.tenant_id == tenant_id,
+                    AgentController.revoked_at.is_(None),
+                )
+            )
+        )
+        revisions = await self._bump_and_collect(session, tenant_id, controller_ids)
+        placed = await self.definitions.list_placed(session, tenant_id)
+        await session.commit()
+        for row in placed:
+            await self._bind(session, tenant_id, row)
+        self._nudge(tenant_id, revisions)
+
+    async def agents_suspension_changed(
+        self,
+        session: AsyncSession,
+        tenant_id: str,
+        agent_ids: list[str],
+        revisions: dict[str, int],
+    ) -> None:
+        """The agents were suspended or let back in, and that has committed
+        with their controllers' revisions moved on (`accounts/suspension.py`):
+        Core's bindings follow, here and in every other process, and each
+        controller pulls its assignment, which has a suspended agent stopped
+        and any other as its owner set it (`assignment_entry`)."""
+        rows = [
+            row
+            for agent_id in agent_ids
+            if (
+                row := await self.definitions.get_for_agent(
+                    session, tenant_id, agent_id
+                )
+            )
+            is not None
+            and row.controller_id is not None
+        ]
+        for row in rows:
+            await self._bind(session, tenant_id, row)
+        await session.commit()
+        self._nudge(tenant_id, revisions)
+
+    def owner_suspended(self, controller_ids: list[str]) -> None:
+        """The controllers' owner was suspended, and that has committed: each
+        controller's stream ends, here and in every other process, and it is
+        refused until the suspension is lifted (`management/auth.py`). Not a
+        revocation: its credential stays, and lets it back in after."""
+        for controller_id in controller_ids:
+            self.signals.owner_suspended(controller_id)
 
     async def check_new_managed_agent(
         self,
@@ -1291,6 +2042,8 @@ class ManagementService:
     ) -> None:
         """The checks `create_managed_agent` makes before it registers
         anything, raising as it would, with nothing created."""
+        await self._refuse_archived(session, tenant_id)
+        self._require_offered(request.definition.provider)
         await self._check_target(
             session,
             tenant_id,
@@ -1315,6 +2068,8 @@ class ManagementService:
         """Register a new agent through the known-agent spec for its provider,
         and place it. Placement is checked before anything is registered, so a
         refusal leaves nothing behind."""
+        await self._refuse_archived(session, tenant_id)
+        self._require_offered(request.definition.provider)
         controller = await self._check_target(
             session,
             tenant_id,
@@ -1330,7 +2085,7 @@ class ManagementService:
                 third_party_avatars=self.settings.third_party_avatars,
             )
             if icon_url is None and self.settings.third_party_avatars:
-                icon_url = generated_icon_url(request.name)
+                icon_url = new_icon_url(request.name)
         except InvalidIconUrl as exc:
             raise ManagementError(422, reason_codes.VALIDATION_ERROR, str(exc)) from exc
         spec, options, metadata = _known_agent_registration(definition, None)
@@ -1361,6 +2116,10 @@ class ManagementService:
             desired_state=request.desired_state,
             definition=definition.model_dump(),
         )
+        if definition.auto_approve:
+            await self._record_auto_approve(
+                session, tenant_id, owner_id, result.agent_id, request.name, "created"
+            )
         revisions = await self._bump_and_collect(
             session, tenant_id, {request.controller_id}
         )
@@ -1399,6 +2158,44 @@ class ManagementService:
             target,
             protocol,
             expected_revision=None,
+        )
+
+    async def check_managed_agent_patch(
+        self,
+        session: AsyncSession,
+        tenant_id: str,
+        owner_id: str,
+        agent_id: str,
+        *,
+        definition: DefinitionV1 | None,
+        desired_state: str | None,
+        controller_id: str | None,
+        controller_id_given: bool,
+    ) -> None:
+        """The checks `patch_managed_agent` makes before it writes anything,
+        raising as it would, with nothing changed."""
+        existing, _agent = await self._owned_definition(
+            session, tenant_id, owner_id, agent_id
+        )
+        target_controller_id = (
+            controller_id if controller_id_given else existing.controller_id
+        )
+        target_state = desired_state or existing.desired_state
+        provider = (
+            definition.provider
+            if definition is not None
+            else str(existing.definition.get("provider"))
+        )
+        if existing.definition.get("provider") != provider:
+            self._require_offered(provider)
+        await self._check_target(
+            session,
+            tenant_id,
+            owner_id,
+            target_controller_id,
+            provider,
+            check_placement=existing.controller_id != target_controller_id
+            or (target_state == "running" and existing.desired_state != "running"),
         )
 
     async def patch_managed_agent(
@@ -1454,7 +2251,29 @@ class ManagementService:
         """Write `target` over `existing`. With `expected_revision`, only
         while the definition is still at that revision (`DefinitionChanged`
         otherwise), for a change worked out from what it was."""
-        definition = DefinitionV1.model_validate(target.definition)
+        try:
+            definition = DefinitionV1.model_validate(target.definition)
+        except ValidationError as exc:
+            # A definition stored before a rule it now breaks (a directory
+            # with a `..` in it, say) is the person's to correct.
+            raise ManagementError(
+                422,
+                reason_codes.VALIDATION_ERROR,
+                "The agent's definition is not valid: "
+                + "; ".join(
+                    f"{'.'.join(str(p) for p in e['loc'])}: {e['msg']}"
+                    for e in exc.errors()
+                ),
+            ) from exc
+        # Read now: updating the definition writes over `existing` in place.
+        was_auto_approve = existing is not None and bool(
+            existing.definition.get("auto_approve")
+        )
+        if (
+            existing is None
+            or existing.definition.get("provider") != definition.provider
+        ):
+            self._require_offered(definition.provider)
         moved = existing is None or existing.controller_id != target.controller_id
         to_running = target.desired_state == "running" and (
             existing is None or existing.desired_state != "running"
@@ -1538,6 +2357,15 @@ class ManagementService:
                     controller_id=previous_controller_id,
                     agent_id=agent.id,
                 )
+        if target.definition.get("auto_approve") and not was_auto_approve:
+            await self._record_auto_approve(
+                session,
+                tenant_id,
+                owner_id,
+                agent.id,
+                agent.name,
+                "adopted" if existing is None else "updated",
+            )
         revisions = await self._bump_and_collect(session, tenant_id, affected)
         await session.commit()
         self.user_changes.publish(tenant_id, owner_id, MANAGED_AGENT, agent.id)
@@ -1549,13 +2377,28 @@ class ManagementService:
         )
 
     async def delete_managed_agent(
-        self, session: AsyncSession, tenant_id: str, owner_id: str, agent_id: str
+        self,
+        session: AsyncSession,
+        tenant_id: str,
+        agent_id: str,
+        *,
+        owner_id: str | None,
     ) -> None:
         """Stop managing the agent. Its controller stops it; the agent itself
-        is not deleted."""
-        row, _agent = await self._owned_definition(
-            session, tenant_id, owner_id, agent_id
-        )
+        is not deleted.
+
+        With `owner_id`, only that person's agent, 404 for anyone else's;
+        without, anyone's, for a caller that has made sure it may (an admin of
+        the workspace, or of its organization)."""
+        if owner_id is None:
+            found = await self.definitions.get_for_agent(session, tenant_id, agent_id)
+            if found is None:
+                raise not_found("Managed agent")
+            row = found
+        else:
+            row, _agent = await self._owned_definition(
+                session, tenant_id, owner_id, agent_id
+            )
         await self.definitions.delete(session, tenant_id, agent_id)
         if row.controller_id is not None:
             await self.operations.cancel_open(
@@ -1565,7 +2408,7 @@ class ManagementService:
             session, tenant_id, {row.controller_id}
         )
         await session.commit()
-        self.user_changes.publish(tenant_id, owner_id, MANAGED_AGENT, agent_id)
+        self.user_changes.publish(tenant_id, row.owner_id, MANAGED_AGENT, agent_id)
         self.presence.unbind(agent_id, DETACH_UNASSIGNED)
         self._nudge(tenant_id, revisions)
 
@@ -1678,6 +2521,16 @@ class ManagementService:
                 raise ManagementError(
                     422, reason_codes.VALIDATION_ERROR, "agent.restart takes no params."
                 )
+        elif kind == "controller.restart":
+            # The controller process itself, for a fix that only a fresh start
+            # picks up. A controller too old to know the kind fails it, saying
+            # so, rather than doing anything else.
+            if agent_id is not None or params:
+                raise ManagementError(
+                    422,
+                    reason_codes.VALIDATION_ERROR,
+                    "controller.restart takes no agent_id and no params.",
+                )
         else:
             provider = params.get("provider")
             if (
@@ -1744,6 +2597,18 @@ def _resume_cursors(recorded: dict[str, Any] | None) -> dict[str, int | None]:
         agent_id: cursor if isinstance(cursor, int) else None
         for agent_id, cursor in recorded.items()
     }
+
+
+def refuse_cloud(controller: AgentController, done: str) -> None:
+    """Raise unless `controller` is one its owner names and removes. Switch
+    does that for a cloud device: it serves its owner in every workspace they
+    hold one in, and comes and goes with its machine."""
+    if controller.kind == "ec2":
+        raise ManagementError(
+            409,
+            reason_codes.CLOUD_MANAGED,
+            f"Switch manages cloud devices, so this one can't be {done}.",
+        )
 
 
 def placement_from(
@@ -1852,3 +2717,92 @@ def _status_signature(status: dict[str, Any] | None) -> dict[str, Any] | None:
             for p in providers
         ]
     return signature
+
+
+# One reader for the machine behind a controller, shared with the switch.
+_controller_backend = controller_backend
+
+
+def _refuse_box_without_cluster(backend: str | None) -> None:
+    """Without a box cluster, a box's controller is refused: no enrolment, no
+    token, no reconnect, no sealed login, no placement. A person's own
+    computer's never is. The reason code stays `hosted_v2_off`: released box
+    controllers read it as "keep the given login", never as withdrawn."""
+    if backend == "box" and not box_cluster_on():
+        from switch_core.providers.hosted import NOT_AVAILABLE
+
+        raise ManagementError(403, reason_codes.HOSTED_V2_OFF, NOT_AVAILABLE)
+
+
+async def _machine_code_lifetime(
+    session: AsyncSession, workspace: MachineWorkspace
+) -> timedelta:
+    """15 minutes for a box's code; upstream's 30 for a v1 machine's."""
+    backend = await session.scalar(
+        select(CloudMachine.backend).where(CloudMachine.id == workspace.machine_id)
+    )
+    if backend == "box":
+        return tokens.MACHINE_ENROLLMENT_CODE_LIFETIME
+    return tokens.V1_MACHINE_ENROLLMENT_CODE_LIFETIME
+
+
+async def _refuse_for_box(
+    session: AsyncSession, backend: str | None, owner_id: str, tenant_id: str
+) -> None:
+    """A box at a controller's doors: refused without a box cluster
+    (`hosted_v2_off`), and while its owner is paused or turned off. Pause and
+    turn-off are powers over boxes, so a person's own computer is never refused
+    here."""
+    _refuse_box_without_cluster(backend)
+    if backend == "box":
+        await _refuse_if_blocked(session, owner_id, tenant_id)
+
+
+async def _refuse_while_migrating(
+    session: AsyncSession, tenant_id: str, controller_id: str
+) -> None:
+    """No login is given to a machine an operator is moving from v1 to a v2
+    box, until the move is done: 409 `migration_in_progress` (the migration
+    design)."""
+    machine_id = await session.scalar(
+        select(MachineWorkspace.machine_id).where(
+            MachineWorkspace.tenant_id == tenant_id,
+            (MachineWorkspace.controller_id == controller_id)
+            | (MachineWorkspace.moving_from_controller_id == controller_id),
+        )
+    )
+    if machine_id is None:
+        return
+    moving = await session.scalar(
+        select(HostedMigration.step).where(
+            HostedMigration.machine_id == machine_id,
+            HostedMigration.step.not_in(("done", "rolled_back", "cleaned")),
+        )
+    )
+    if moving is not None:
+        raise ManagementError(
+            409,
+            reason_codes.HOSTED_MIGRATING,
+            "migration_in_progress",
+        )
+
+
+async def _refuse_if_blocked(
+    session: AsyncSession, owner_id: str, tenant_id: str
+) -> None:
+    """Refuse a cloud box's controller work for an owner an operator paused, or
+    a workspace admin turned off here."""
+    from switch_core.visibility.hosted_access import block_reason_in
+    from switch_core.visibility.reason_codes import StopReason
+
+    blocked = await block_reason_in(session, owner_id, tenant_id)
+    if blocked is StopReason.PAUSED_BY_SWITCH:
+        raise ManagementError(
+            403, reason_codes.HOSTED_PAUSED, "Hosted agents are paused for this user."
+        )
+    if blocked is StopReason.TURNED_OFF_BY_ADMIN:
+        raise ManagementError(
+            403,
+            reason_codes.HOSTED_TURNED_OFF,
+            "Hosted agents are turned off for this user in this workspace.",
+        )

@@ -2,6 +2,9 @@ import { sealedLoginSchema } from '@switch-console/agent-providers';
 import { z } from 'zod';
 import { PROVIDERS } from './providers';
 
+/** No box has a petabyte: a memory reading past this is not a reading. */
+export const MEMINFO_MAX_BYTES = 2 ** 50;
+
 /**
  * The wire messages between this controller and Management, as v1 uses them.
  * Field names and types follow `docs/design/controller-contract-v1.md`; where
@@ -88,6 +91,9 @@ export const platformSchema = z.object({
 });
 export type Platform = z.infer<typeof platformSchema>;
 
+/** This machine, OS account and data folder, as `readDeviceId` derives it: a SHA-256 in hex. */
+export const deviceIdSchema = z.string().regex(/^[0-9a-f]{64}$/);
+
 // §1 Enrollment and authentication
 
 export const enrollRequestSchema = z.object({
@@ -99,13 +105,23 @@ export const enrollRequestSchema = z.object({
     description: z.string().max(500).optional(),
     platform: platformSchema,
     version: z.string().min(1),
+    /**
+     * Which machine, OS account and data folder this is, so Switch takes over the device
+     * it already was here rather than adding another. Left out when unknown.
+     */
+    device_id: deviceIdSchema.optional(),
   }),
   /** The key the provider logins its owner gives this machine are sealed to. */
   public_key: z.object({ alg: z.literal('X25519'), key: z.string().min(1) }).optional(),
 });
 export type EnrollRequest = z.infer<typeof enrollRequestSchema>;
 
-export const enrollResponseSchema = z.object({ controller_id: id, credential: id });
+export const enrollResponseSchema = z.object({
+  controller_id: id,
+  credential: id,
+  /** Switch took over the device this install already was, with its agents. */
+  adopted: z.boolean().optional(),
+});
 export type EnrollResponse = z.infer<typeof enrollResponseSchema>;
 
 export const tokenRequestSchema = z.object({ credential: id });
@@ -232,6 +248,19 @@ export const agentStatusSchema = z
     process: z.enum(PROCESS_STATES),
     attached: z.boolean(),
     sessions: z.object({ active: z.number().int().nonnegative(), ids: z.array(z.string()) }),
+    /**
+     * Box only: the agent's sessions, `waking` while one is being started for
+     * a message, `active` if one's host runs, `parked` if all are saved and
+     * unloaded. Null when it has none, or nothing reported it.
+     */
+    session: z.enum(['active', 'waking', 'parked']).nullable().optional(),
+    /**
+     * Box only: room messages waiting for room in a full box, and since when
+     * the oldest. Absent when none wait, and always on desktop and self-installed machines.
+     */
+    waiting_for_room: z
+      .object({ count: z.number().int().positive(), oldest_since: time.nullable() })
+      .optional(),
     restarts_10m: z.number().int().nonnegative(),
     oom_kills: z.number().int().nonnegative(),
     /** The absolute working directory the agent runs in, or null before one was resolved. */
@@ -261,17 +290,51 @@ export const statusReportSchema = z.object({
     protocol: z.literal(PROTOCOL_VERSION),
     assignment_revision: revision,
     updated_by: updatedBySchema,
+    /** When this controller process started; a new one tells Switch it restarted. */
+    started_at: time.optional(),
   }),
   machine: z.object({
     platform: platformSchema,
     disk_free_bytes: z.number().nonnegative(),
     disk_total_bytes: z.number().nonnegative(),
+    /**
+     * Box only: which disk the figures are, `workspace` when they are the
+     * agents' own volume, `unknown` otherwise. Absent on desktop and self-installed machines.
+     */
+    disk_scope: z.enum(['workspace', 'unknown']).optional(),
     mem_free_bytes: z.number().nonnegative(),
     mem_total_bytes: z.number().nonnegative(),
     sessions_running: z.number().int().nonnegative(),
     sessions_max: z.number().int().nonnegative(),
     /** The absolute directory agents' workspaces are made in when nothing else names one. */
     workspaces_dir: z.string().min(1),
+    /**
+     * Box only: the box valve's isolated hosts connected to the hub, and how
+     * many were proved and joined it. Absent where the valve is off.
+     */
+    valve_hosts: z.number().int().nonnegative().optional(),
+    valve_hosts_joined: z.number().int().nonnegative().optional(),
+    /**
+     * Box only: the box valve's memory problem, `unprotected` when it has
+     * never read the box's memory, `failing` while readings fail after good
+     * ones. Absent when readings are fine or the valve is off.
+     */
+    valve_memory: z.enum(['unprotected', 'failing']).optional(),
+    /**
+     * Box only: the provider gateway's agents whose login it fronts, and calls
+     * it refused since the controller started. Absent where it is off.
+     */
+    gateway_agents: z.number().int().nonnegative().optional(),
+    gateway_refused: z.number().int().nonnegative().optional(),
+    /** Box only, split test boxes: an operator may exec into the agents container. */
+    operator_exec: z.boolean().optional(),
+    /** Box only, since the controller started: sessions the box valve parked. Capped. */
+    valve_parks: z.number().int().nonnegative().max(1_000_000).optional(),
+    /** Box only: `/proc/meminfo`'s `AnonPages` and `Cached`, in bytes. */
+    mem_anon_bytes: z.number().int().nonnegative().max(MEMINFO_MAX_BYTES).optional(),
+    mem_cached_bytes: z.number().int().nonnegative().max(MEMINFO_MAX_BYTES).optional(),
+    /** Which machine, OS account and data folder this is (`readDeviceId`); left out when unknown. */
+    device_id: deviceIdSchema.optional(),
   }),
   providers: z.array(providerStatusSchema),
   tools: z.array(toolStatusSchema),

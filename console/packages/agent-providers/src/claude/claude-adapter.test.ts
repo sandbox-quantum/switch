@@ -165,8 +165,13 @@ describe('ClaudeAdapter session lifecycle', () => {
       switch: {
         type: 'http',
         url: 'http://127.0.0.1:4567/mcp',
-        headers: { Authorization: 'Bearer per-session' },
+        headers: { Authorization: '${SWITCH_MCP_SWITCH_AUTHORIZATION}' },
       },
+    });
+    expect(options.env).toEqual({
+      PATH: '/usr/bin',
+      HOME: '/home/agent',
+      SWITCH_MCP_SWITCH_AUTHORIZATION: 'Bearer per-session',
     });
     expect(options.settings).toEqual({
       enabledPlugins: { 'switch-connector@switch-plugins': false },
@@ -201,11 +206,12 @@ describe('ClaudeAdapter session lifecycle', () => {
         command: 'npx',
         args: ['-y', 'runtime'],
         env: {
-          HOME: '/explicit/home',
+          HOME: '${SWITCH_MCP_SWITCH_HOME}',
           SWITCH_API_TOKEN: '${SWITCH_API_TOKEN}',
         },
       },
     });
+    expect(sdk.options().env).toMatchObject({ SWITCH_MCP_SWITCH_HOME: '/explicit/home' });
   });
 
   it('disables only the duplicate Switch connector when the host supplies its server', async () => {
@@ -275,6 +281,50 @@ describe('ClaudeAdapter session lifecycle', () => {
       claudeExecutablePath: '/bin/claude',
     }).startSession(startInput({ agentName: 'reviewer' }));
     expect(named.options().agents).toBeUndefined();
+  });
+
+  it('denies a command pattern as a permission rule, keeping the tool it names', async () => {
+    const sdk = createFakeSdk();
+    const adapter = new ClaudeAdapter({ query: sdk.query, claudeExecutablePath: '/bin/claude' });
+    const definition = {
+      description: 'Reviews diffs',
+      prompt: 'Be careful.',
+      tools: ['Bash', 'Read', 'mcp__switch'],
+      disallowedTools: ['Bash(curl:*)', 'Write', 'mcp__other'],
+    };
+    await adapter.startSession(startInput({ agentName: 'reviewer', agentDefinition: definition }));
+    expect(sdk.options().agents).toEqual({
+      reviewer: { ...definition, disallowedTools: ['Write', 'mcp__other'] },
+    });
+    expect(sdk.options().disallowedTools).toEqual(['Bash(curl:*)']);
+
+    const onlyRules = createFakeSdk();
+    await new ClaudeAdapter({
+      query: onlyRules.query,
+      claudeExecutablePath: '/bin/claude',
+    }).startSession(
+      startInput({
+        agentName: 'reviewer',
+        agentDefinition: {
+          description: 'Reviews diffs',
+          prompt: 'Be careful.',
+          tools: ['Bash', 'Read'],
+          disallowedTools: ['Bash(curl:*)', 'Read(./.env)'],
+        },
+      })
+    );
+    expect(onlyRules.options().agents?.reviewer).not.toHaveProperty('disallowedTools');
+    expect(onlyRules.options().agents?.reviewer?.tools).toEqual(['Bash', 'Read']);
+    expect(onlyRules.options().disallowedTools).toEqual(['Bash(curl:*)', 'Read(./.env)']);
+  });
+
+  it('leaves the session without deny rules when the definition names only tools', async () => {
+    const sdk = createFakeSdk();
+    const adapter = new ClaudeAdapter({ query: sdk.query, claudeExecutablePath: '/bin/claude' });
+    const definition = { description: 'd', prompt: 'p', disallowedTools: ['Write'] };
+    await adapter.startSession(startInput({ agentName: 'reviewer', agentDefinition: definition }));
+    expect(sdk.options().agents).toEqual({ reviewer: definition });
+    expect(sdk.options().disallowedTools).toBeUndefined();
   });
 
   it('forwards the model and its reasoning effort, ignoring an effort it does not know', async () => {
@@ -675,7 +725,20 @@ describe('ClaudeAdapter turn attribution', () => {
     const query = sdk.latest();
     const [first] = await query.waitForSent(1);
 
-    const steer = await adapter.sendTurn({ sessionId: SESSION, turnId: 'turn-2', text: 'stop' });
+    await expect(
+      adapter.sendTurn({
+        sessionId: SESSION,
+        turnId: 'stale',
+        expectedTurnId: 'other',
+        text: 'wrong',
+      })
+    ).rejects.toThrow('authorized turn');
+    const steer = await adapter.sendTurn({
+      sessionId: SESSION,
+      turnId: 'turn-2',
+      expectedTurnId: 'turn-1',
+      text: 'stop',
+    });
     expect(steer.turnId).toBe('turn-2');
     expect(steer.steeredInto).toBe('turn-1');
     const sent = await query.waitForSent(2);

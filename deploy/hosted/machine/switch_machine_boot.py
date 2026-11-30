@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Boot a Switch cloud machine that runs one agent controller per workspace.
+"""Boot a Switch Cloud machine that runs one agent controller per workspace.
 
 Runs as root, once per boot, before the controllers' services
 (`switch-machine-boot.service`). It reads the bundle the hosted controller
@@ -80,7 +80,8 @@ VOLUME_WAIT_SECONDS = 600
 CONTROLLER_RETRIES = 4
 CONTROLLER_RETRY_SECONDS = 30
 METADATA_WAIT_SECONDS = 300
-# Instance metadata, IMDSv2: agents cannot reach it, root can.
+# Instance metadata, IMDSv2: the agents and the controllers cannot reach it
+# (their units deny the address), root can.
 METADATA_URL = "http://169.254.169.254/latest"
 # The exit status of an instance the hosted controller did not launch, which
 # has nothing to boot from: systemd does not run it again.
@@ -245,7 +246,7 @@ def parse_bundle(raw: str) -> Bundle:
     except ValueError:
         raise NoBundle(
             "This instance's user data is not a machine bundle: only an instance the "
-            "hosted controller launched can boot as a Switch cloud machine."
+            "hosted controller launched can boot as a Switch Cloud machine."
         ) from None
     if isinstance(value, dict) and value.get("version") != 5:
         raise BootError("The machine bundle's version is not one this image reads.")
@@ -331,7 +332,7 @@ def _user_data(opener: OpenerDirector) -> str:
         if error.code == 404:
             raise NoBundle(
                 "This instance has no user data: only an instance the hosted controller "
-                "launched can boot as a Switch cloud machine."
+                "launched can boot as a Switch Cloud machine."
             ) from None
         raise
     if len(raw) > MAX_JSON_BYTES:
@@ -658,7 +659,14 @@ def stop_controller(commands: Commands, seat: Seat) -> None:
         "not loaded" in output or "does not exist" in output
     ):
         raise BootError(f"{seat.unit} cannot be stopped: {output.strip()}")
-    commands.run(["/usr/bin/systemctl", "stop", f"switch-agent-{seat.uid}@*.service"])
+    commands.run(
+        [
+            "/usr/bin/systemctl",
+            "stop",
+            f"switch-agent-{seat.uid}@*.service",
+            f"switch-agent-{seat.uid}-codex@*.service",
+        ]
+    )
 
 
 def _ensure_root_directories(path: Path) -> None:
@@ -769,7 +777,7 @@ def start_controller(
                     "--code",
                     code,
                     "--name",
-                    "Switch cloud",
+                    "Switch Cloud",
                     "--data-dir",
                     str(data_dir),
                     "--secret-store",

@@ -1,3 +1,8 @@
+import { ServerPage } from '@switch-console/chat-ui/components/server-page';
+import { Alert, AlertAction, AlertDescription } from '@switch-console/chat-ui/primitives/alert';
+import { Badge } from '@switch-console/chat-ui/primitives/badge';
+import { Button } from '@switch-console/chat-ui/primitives/button';
+import { Spinner } from '@switch-console/chat-ui/primitives/spinner';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ArrowRight, ChevronRight, X } from 'lucide-react';
 import { type ReactNode, useEffect, useRef, useState } from 'react';
@@ -12,18 +17,14 @@ import {
   OnOffGrant,
 } from '@renderer/features/locations/components/settings-view/sections/service-grants-settings-section';
 import { ConnectionIcon } from '@renderer/features/switch-servers/connection-icon';
-import { ServerPage } from '@renderer/features/switch-servers/server-page';
 import { failureText } from '@renderer/lib/errors/describe-failure';
 import { rpc } from '@renderer/lib/ipc';
 import { useNavigate } from '@renderer/lib/layout/navigation-provider';
-import { Alert, AlertAction, AlertDescription } from '@renderer/lib/ui/alert';
-import { Badge } from '@renderer/lib/ui/badge';
-import { Button } from '@renderer/lib/ui/button';
-import { Spinner } from '@renderer/lib/ui/spinner';
 import { cn } from '@renderer/utils/utils';
 import {
   type AgentConnectionCard,
   agentConnectionCards,
+  connectionCardBlockedReason,
   connectionCardDetail,
   connectionCardStatus,
   noConnectorsSetUp,
@@ -144,6 +145,7 @@ export function AgentConnectionsTab({
   // Only worth pointing at Connectors when connecting there would offer something here.
   const noneSetUp = services.isSuccess && note !== null && noConnectorsSetUp(services.data);
   const opened = cards.find((card) => card.slug === openSlug) ?? null;
+  const blocked = opened === null ? null : connectionCardBlockedReason(opened);
 
   return (
     <div className="relative flex min-h-0 flex-1 flex-col">
@@ -233,6 +235,10 @@ export function AgentConnectionsTab({
             </p>
           )}
           {notice && <p className="text-xs text-foreground-muted">{notice}</p>}
+          {/* An on/off service says it under its switch. */}
+          {blocked !== null && opened.kind !== 'on-off' && (
+            <p className="text-sm text-foreground-muted">{blocked}</p>
+          )}
           {opened.kind === 'on-off' && opened.service && (
             <OnOffGrant
               service={opened.service}
@@ -246,6 +252,7 @@ export function AgentConnectionsTab({
           {opened.kind === 'github' && (
             <GitHubDrawerBody
               card={opened}
+              blocked={blocked !== null}
               github={github}
               agentName={label}
               cloud={cloud}
@@ -364,6 +371,7 @@ function ConnectionDrawer({
 
 function GitHubDrawerBody({
   card,
+  blocked,
   github,
   agentName,
   cloud,
@@ -374,6 +382,8 @@ function GitHubDrawerBody({
   onRemove,
 }: {
   card: AgentConnectionCard;
+  /** Whether the server or the workspace stops GitHub: a grant can then only be removed. */
+  blocked: boolean;
   github: Parameters<typeof GitHubGrantForm>[0]['github'];
   agentName: string;
   cloud: boolean;
@@ -392,15 +402,16 @@ function GitHubDrawerBody({
           grant={grant}
           github={github.data}
           busy={busy}
-          onChange={() => onEdit(true)}
+          onChange={blocked ? null : () => onEdit(true)}
           removeNote={cloud ? null : REMOVED_GRANT_NOTE}
           onRemove={onRemove}
         />
       )}
-      {(editing || !grant) && (
+      {!blocked && (editing || !grant) && (
         <GitHubGrantForm
           github={github}
           current={grant}
+          readOnlyReason={card.service?.read_only_reason ?? null}
           agentName={agentName}
           busy={busy}
           onCancel={grant ? () => onEdit(false) : null}

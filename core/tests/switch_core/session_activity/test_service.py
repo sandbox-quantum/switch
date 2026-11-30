@@ -134,6 +134,18 @@ async def test_a_step_in_a_room_is_announced_with_its_room(
     assert change.room_id == room
 
 
+async def test_a_step_for_a_room_deleted_mid_report_is_not_found(service, monkeypatch):
+    async def member(*args, **kwargs):
+        return None
+
+    monkeypatch.setattr(service, "_require_member", member)
+    with pytest.raises(SessionError) as error:
+        await service.report_item(
+            AGENT, SESSION, **_step(room_id="00000000-0000-0000-0000-00000000dead")
+        )
+    assert error.value.code == "NOT_FOUND"
+
+
 def _turn(turn_id: str, revision: int, status: str, usage=()):
     return _step(
         turn_id=turn_id,
@@ -207,6 +219,21 @@ async def test_a_turns_tokens_are_counted_once_when_it_first_ends(
     ]
 
 
+@pytest.mark.parametrize("cluster", [True, False])
+async def test_a_late_running_report_reopens_an_ended_turn_only_without_a_box_cluster(
+    service, monkeypatch, cluster
+):
+    """With a box cluster, an ended turn stays ended, since the restart sweep
+    may have closed it for a box that went away. Without one (v1 machines and
+    desktop on a server with no boxes), a later revision is taken as before."""
+    from switch_core import box_cluster
+
+    monkeypatch.setattr(box_cluster, "_process_on", cluster)
+    await service.report_item(AGENT, SESSION, **_turn("turn-1", 1, "completed"))
+    moved = await service.report_item(AGENT, SESSION, **_turn("turn-1", 2, "running"))
+    assert moved is (not cluster)
+
+
 async def test_usage_on_a_turn_that_has_not_ended_is_refused(service):
     with pytest.raises(SessionError, match="ended turn"):
         await service.report_item(
@@ -239,6 +266,11 @@ async def test_a_turns_steps_are_read_in_the_order_first_reported(service):
     [
         ({"kind": "tool.exploded"}, "Unknown activity kind"),
         ({"kind": "user-message", "subagent": True}, "Only tool activity"),
+        ({"delivery": "steered"}, "Only a person's message says how it was delivered"),
+        (
+            {"kind": "user-message", "status": "completed", "delivery": "sideways"},
+            "Only a person's message says how it was delivered",
+        ),
         ({"status": "running"}, "not a status"),
         ({"item_id": "turn"}, "Only the turn's own row"),
         ({"kind": "turn", "status": "running"}, "Only the turn's own row"),
@@ -816,6 +848,27 @@ async def test_a_room_control_takes_the_agents_addressing_policy(
             "guarded", room, PlatformPerson(stranger), doing="stop it"
         )
     assert error.value.code == "NOT_AUTHORIZED"
+
+
+async def test_a_message_sent_mid_turn_keeps_how_it_was_delivered(service):
+    values = _step(
+        item_id="user-correction",
+        kind="user-message",
+        status="completed",
+        title="",
+        delivery="steered",
+    )
+    assert await service.report_item(AGENT, SESSION, **values)
+    assert await service.report_item(
+        AGENT,
+        SESSION,
+        **_step(item_id="user-plain", kind="user-message", status="completed"),
+    )
+    rows = {
+        row.item_id: row for row in await service.turn_items(AGENT, SESSION, "turn-1")
+    }
+    assert rows["user-correction"].delivery == "steered"
+    assert rows["user-plain"].delivery is None
 
 
 async def test_subagent_progress_survives_duplicate_and_out_of_order_reports(service):

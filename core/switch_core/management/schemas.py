@@ -17,8 +17,17 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from typing import Any, Literal, Self
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    ModelWrapValidatorHandler,
+    StrictBool,
+    field_validator,
+    model_validator,
+)
 
+from switch_core.box_cluster import box_cluster_on
 from switch_core.config import ControllerRelease
 from switch_core.db.models import (
     Agent,
@@ -28,9 +37,11 @@ from switch_core.db.models import (
 )
 from switch_core.db.models import AgentDefinition as AgentDefinitionRow
 from switch_core.management.advanced_config import validate_advanced_config
+from switch_core.management.device_identity import DEVICE_ID_PATTERN
 from switch_core.management.sealed_logins import PublicKey, key_id
 from switch_core.process_lease import ProcessLeases
-from switch_core.providers.registry import AgentProviderId
+from switch_core.providers.registry import AgentProviderId, with_new_agent_auto_mode
+from switch_core.working_directory import check_directory
 
 Provider = AgentProviderId
 ControllerKind = Literal["console", "daemon", "ec2"]
@@ -57,6 +68,35 @@ def wire_time_or_none(value: datetime | None) -> str | None:
 
 class _ControllerBody(BaseModel):
     model_config = ConfigDict(extra="ignore")
+
+
+# No box has a petabyte: a memory reading past this is refused.
+MAX_MEMINFO_BYTES = 2**50
+# No box runs anywhere near this many agent hosts: a count past it is refused.
+MAX_VALVE_HOSTS = 1000
+# The provider gateway's refusals since its controller started: far past any
+# honest count, so none is refused.
+MAX_GATEWAY_REFUSED = 1_000_000_000
+# What boxes made before the daily call cap and the memory guard were removed
+# still report. Taken out of a report before it is read, so it is neither
+# stored nor refused, and nothing is logged for it.
+RETIRED_MACHINE_STATUS_FIELDS = (
+    "gateway_calls_today",
+    "gateway_capped",
+    "gateway_daily_cap",
+    "gateway_cap_source",
+    "guard_stops",
+    "memory_note",
+    "memory_note_box_bytes",
+    "memory_note_shmem_bytes",
+)
+RETIRED_AGENT_STATUS_FIELDS = ("ai_calls_today",)
+
+
+def _without(data: Any, names: tuple[str, ...]) -> Any:
+    if not isinstance(data, dict):
+        return data
+    return {key: value for key, value in data.items() if key not in names}
 
 
 class _StatusBody(BaseModel):
@@ -86,9 +126,11 @@ class DefinitionV1(_GatewayBody):
     advanced_config: dict[str, Any] = Field(default_factory=dict)
     instructions: str = ""
     # The provider's own automatic review: safe actions run, risky ones still
-    # ask. A stored definition without the key predates it and reads as off
-    # (`stored_definition`).
-    auto_mode: bool = True
+    # ask. A body without it gets its provider's default for a new agent
+    # (`_auto_mode_from_provider`); the False here only stands in for a body
+    # whose provider is invalid, which is refused anyway. A stored definition
+    # without the key predates it and reads as off (`stored_definition`).
+    auto_mode: bool = False
     # Bypass: every permission check skipped. Wins over `auto_mode`.
     auto_approve: bool = False
     directory: str | None = None
@@ -96,6 +138,11 @@ class DefinitionV1(_GatewayBody):
     # `isolated`: it runs as a process of its own (a systemd unit on a cloud
     # machine, which runs every agent isolated).
     isolation: Isolation = "shared"
+
+    @model_validator(mode="before")
+    @classmethod
+    def _auto_mode_from_provider(cls, data: Any) -> Any:
+        return with_new_agent_auto_mode(data)
 
     @field_validator("instructions")
     @classmethod
@@ -105,6 +152,11 @@ class DefinitionV1(_GatewayBody):
                 f"instructions must be at most {MAX_INSTRUCTIONS_BYTES} bytes"
             )
         return value
+
+    @field_validator("directory")
+    @classmethod
+    def _directory_is_a_place_to_work(cls, value: str | None) -> str | None:
+        return None if value is None else check_directory(value)
 
     @model_validator(mode="after")
     def _advanced_config_fits_the_provider(self) -> DefinitionV1:
@@ -149,6 +201,9 @@ class ControllerDescription(_ControllerBody):
     )
     platform: Platform
     version: str
+    # Which machine, OS account and data folder it runs from (`management/device_identity.py`);
+    # absent from a controller that cannot tell, or is older than this field.
+    device_id: str | None = Field(default=None, pattern=DEVICE_ID_PATTERN)
 
     @field_validator("name")
     @classmethod
@@ -179,6 +234,11 @@ class StatusControllerInfo(_StatusBody):
     # names, or Switch Console, which runs it (on an SSH host, say) and
     # replaces its bundle. Absent from a controller older than this field.
     updated_by: Literal["self", "console"] | None = None
+    # When this controller process started, so a restart shows as a new start
+    # time: a cloud machine's controller naming a new one is counted as a
+    # restart (`switch.hosted.controller_restarts`). Absent from a controller
+    # older than this field.
+    started_at: datetime | None = None
 
 
 class MachineStatus(_StatusBody):
@@ -192,6 +252,67 @@ class MachineStatus(_StatusBody):
     # The absolute directory the controller makes agents' workspaces in. A
     # controller older than this field does not send it.
     workspaces_dir: str | None = None
+    # Which machine, OS account and data folder it runs from (`management/device_identity.py`),
+    # kept as the controller's `device_hash` and not in its stored status.
+    # Checked where it is used, not here: a malformed one must not cost the
+    # rest of the report.
+    device_id: str | None = None
+    # The box's own memory from /proc/meminfo (AnonPages and Cached), in
+    # bytes, for the cost model and the live page. Absent where the
+    # controller has no /proc (macOS), and from controllers older than these.
+    mem_anon_bytes: int | None = Field(
+        default=None, ge=0, le=MAX_MEMINFO_BYTES, strict=True
+    )
+    mem_cached_bytes: int | None = Field(
+        default=None, ge=0, le=MAX_MEMINFO_BYTES, strict=True
+    )
+    # The box valve's memory problem: "unprotected" when it has never
+    # read the box's memory (it parks and refuses nothing for memory), or
+    # "failing" while readings fail after good ones (new starts wait). Absent
+    # when readings are fine, the valve is off, or the controller is older.
+    valve_memory: Literal["unprotected", "failing"] | None = None
+    # Which disk `disk_free_bytes` and `disk_total_bytes` measure: "workspace"
+    # when a box's controller has the agents' own volume measured (its
+    # launcher), "unknown" otherwise. Absent from older controllers, whose
+    # figure is their own data folder. The apps show a disk only for "workspace".
+    # Any other value is stored as "unknown", never refused: a bad mark must not
+    # cost the box its whole report (heartbeat, memory, agents).
+    disk_scope: Literal["workspace", "unknown"] | None = None
+
+    @field_validator("disk_scope", mode="before")
+    @classmethod
+    def _disk_scope_or_unknown(cls, value: object) -> str | None:
+        if value is None:
+            return None
+        return (
+            value
+            if value in ("workspace", "unknown") and isinstance(value, str)
+            else "unknown"
+        )
+
+    # The box valve's agent hosts on the hub, and how many joined it.
+    # Absent where the valve is off, and from controllers older than these.
+    valve_hosts: int | None = Field(default=None, ge=0, le=MAX_VALVE_HOSTS, strict=True)
+    valve_hosts_joined: int | None = Field(
+        default=None, ge=0, le=MAX_VALVE_HOSTS, strict=True
+    )
+    # The provider gateway: agents it fronts and calls it refused. Declared
+    # and bounded so a box can't store anything else under these names.
+    gateway_agents: int | None = Field(
+        default=None, ge=0, le=MAX_VALVE_HOSTS, strict=True
+    )
+    gateway_refused: int | None = Field(
+        default=None, ge=0, le=MAX_GATEWAY_REFUSED, strict=True
+    )
+    # Since the controller started: sessions its box valve parked. A bounded
+    # int, so a report can't put anything else in the hosted metrics. Absent
+    # where the valve is off, and from older controllers.
+    valve_parks: int | None = Field(default=None, ge=0, le=1_000_000, strict=True)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _drop_retired_fields(cls, data: Any) -> Any:
+        return _without(data, RETIRED_MACHINE_STATUS_FIELDS)
 
 
 class ProviderStatus(_StatusBody):
@@ -215,12 +336,25 @@ class AgentSessions(_StatusBody):
     ids: list[str]
 
 
+class AgentLetGo(BaseModel):
+    """The box let one of this agent's messages go for waiting too long for room
+    (`waiting_too_long`). A fixed reason and a time only, so a box can't put text in front of its owner."""
+
+    model_config = ConfigDict(extra="forbid")
+    at: str = Field(max_length=40)
+    reason: Literal["timed_out"]
+
+
 class AgentStatus(_StatusBody):
     agent_id: str
     applied_revision: int | None
     process: str
     attached: bool
     sessions: AgentSessions
+    # Where the agent's sessions stand (shown as Running, Back in a moment or
+    # Resting). Only these three values are accepted, so a box can't put
+    # arbitrary text in its owner's Console. Absent from older controllers.
+    session: Literal["active", "waking", "parked"] | None = None
     restarts_10m: int
     oom_kills: int
     # The absolute working directory the agent runs in; null before the
@@ -229,6 +363,16 @@ class AgentStatus(_StatusBody):
     since: str
     reason: str | None = None
     detail: str | None = None
+    # The last message the box let go for waiting too long; absent from older controllers.
+    let_go: AgentLetGo | None = None
+    # Whether any of its sessions is mid-turn (working versus idle). Strictly a
+    # boolean, so a box can't put anything else there; absent when its host doesn't report it.
+    busy: StrictBool | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def _drop_retired_fields(cls, data: Any) -> Any:
+        return _without(data, RETIRED_AGENT_STATUS_FIELDS)
 
     @model_validator(mode="after")
     def _failure_has_a_reason(self) -> AgentStatus:
@@ -245,6 +389,61 @@ class StatusReport(_StatusBody):
     providers: list[ProviderStatus]
     tools: list[ToolStatus]
     agents: list[AgentStatus]
+
+    @model_validator(mode="wrap")
+    @classmethod
+    def _as_before_boxes_without_a_box_cluster(
+        cls, data: Any, handler: ModelWrapValidatorHandler[Self]
+    ) -> Self:
+        """Without a box cluster, a report is read as it was before boxes: the
+        fields boxes declared are kept as sent, as `extra="allow"` keeps any
+        undeclared one, nothing is dropped, and none of them can refuse it."""
+        if cls is StatusReport and not box_cluster_on():
+            return _BeforeBoxesStatusReport.model_validate(data)  # type: ignore[return-value]
+        return handler(data)
+
+
+class _BeforeBoxesMachineStatus(MachineStatus):
+    mem_anon_bytes: Any = None
+    mem_cached_bytes: Any = None
+    valve_memory: Any = None
+    disk_scope: Any = None
+    valve_hosts: Any = None
+    valve_hosts_joined: Any = None
+    gateway_agents: Any = None
+    gateway_refused: Any = None
+    valve_parks: Any = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def _drop_retired_fields(cls, data: Any) -> Any:
+        # As before boxes: kept as sent, never dropped.
+        return data
+
+    @field_validator("disk_scope", mode="before")
+    @classmethod
+    def _disk_scope_or_unknown(cls, value: object) -> Any:
+        # As before boxes: any value, kept as sent.
+        return value
+
+
+class _BeforeBoxesAgentStatus(AgentStatus):
+    session: Any = None
+    let_go: Any = None
+    busy: Any = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def _drop_retired_fields(cls, data: Any) -> Any:
+        # As before boxes: kept as sent, never dropped.
+        return data
+
+
+class _BeforeBoxesStatusReport(StatusReport):
+    machine: _BeforeBoxesMachineStatus
+    # The narrower element type is the point, so list's invariance check
+    # doesn't apply here.
+    agents: list[_BeforeBoxesAgentStatus]  # type: ignore[assignment]
 
 
 class ProgressRequest(_ControllerBody):
@@ -336,6 +535,8 @@ class ConsoleControllerRequest(_GatewayBody):
     platform: Platform
     version: str
     public_key: PublicKey | None = None
+    # As a controller enrolling by code says it (`ControllerDescription`).
+    device_id: str | None = Field(default=None, pattern=DEVICE_ID_PATTERN)
 
     @field_validator("name")
     @classmethod
@@ -446,18 +647,27 @@ def stored_definition(definition: dict[str, Any]) -> dict[str, Any]:
     return {**definition, "auto_mode": definition.get("auto_mode", False)}
 
 
-def assignment_entry(row: AgentDefinitionRow, agent: Agent) -> dict[str, Any]:
+def assignment_entry(
+    row: AgentDefinitionRow, agent: Agent, *, workspace_archived: bool
+) -> dict[str, Any]:
     """An `AgentAssignment`: the stored v1 definition, plus the agent's `name`,
     `display_name` and `icon_url` read from its own row.
 
     The definition is the v1 shape, `directory` included, rather than the
     target contract's (which nests it as `local.directory` and adds fields v1
-    does not have); `agent-controllers-v1.md` defines it this way."""
+    does not have); `agent-controllers-v1.md` defines it this way.
+
+    In an archived workspace every agent is assigned stopped, whatever its
+    owner set, and kept: the controller stops it and starts it again once the
+    workspace is restored, where leaving it out would have it removed. A
+    suspended agent is assigned stopped the same way, until its suspension is
+    lifted (`accounts/suspension.py`)."""
     definition = row.definition
+    stopped = workspace_archived or agent.suspended_at is not None
     return {
         "agent_id": row.agent_id,
         "revision": row.revision,
-        "desired_state": row.desired_state,
+        "desired_state": "stopped" if stopped else row.desired_state,
         "definition": {
             "name": agent.name,
             "display_name": agent.display_name,

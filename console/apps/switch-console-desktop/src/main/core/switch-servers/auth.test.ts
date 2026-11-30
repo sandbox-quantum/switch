@@ -20,6 +20,8 @@ vi.mock('@main/core/managed-switch-server/host/host-for-server', () => ({
       ? `remote-switch-server:${server.sshHost}:secrets`
       : 'local-switch-server:secrets',
 }));
+const registerServerPageLinkHandlers = vi.hoisted(() => vi.fn());
+vi.mock('@main/utils/externalLinks', () => ({ registerServerPageLinkHandlers }));
 vi.mock('./servers-store', () => ({ getSessionCookie, setSessionCookie }));
 vi.mock('./server-address', () => ({ keepSeparateDashboard }));
 const consoleIdentityHeaders = vi.hoisted(() =>
@@ -35,6 +37,7 @@ const {
   passwordLogin,
   reauthenticateManagedServer,
   refreshSession,
+  SILENT_LOGIN_HOLD_MS,
   signup,
 } = await import('./auth');
 const electron = await import('electron');
@@ -123,6 +126,65 @@ describe('reauthenticateManagedServer', () => {
     expect(await reauthenticateManagedServer(REMOTE)).toBeNull();
     expect(setSessionCookie).not.toHaveBeenCalled();
   });
+
+  it('answers every call that finds the session gone with one sign-in', async () => {
+    const server = { ...(REMOTE as object), id: 'srv-burst' } as never;
+    readSecrets.mockResolvedValue({ gatewayAdminPassword: 'stored-pw' });
+    fetchMock.mockResolvedValue({
+      status: 200,
+      ok: true,
+      headers: { get: () => null, getSetCookie: () => ['switch_auth=fresh-jwt; Path=/; HttpOnly'] },
+      json: async () => ({ id: 'u1' }),
+    });
+    getSessionCookie.mockResolvedValue('fresh-jwt');
+
+    const minted = await Promise.all(
+      [1, 2, 3, 4, 5].map(() => reauthenticateManagedServer(server))
+    );
+
+    expect(minted).toEqual(Array(5).fill('fresh-jwt'));
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  // Each refused try is a failed password sign-in: retrying on every call
+  // would get the server to pause the account's password sign-in.
+  it('waits before trying the stored password again once it is refused', async () => {
+    const server = { ...(REMOTE as object), id: 'srv-refused' } as never;
+    readSecrets.mockResolvedValue({ gatewayAdminPassword: 'stale-pw' });
+    fetchMock.mockResolvedValue({
+      status: 429,
+      ok: false,
+      headers: { get: () => null, getSetCookie: () => [] },
+      text: async () =>
+        JSON.stringify({ detail: 'Password sign-in for this email address is paused.' }),
+    });
+    const now = vi.spyOn(Date, 'now').mockReturnValue(1_000_000);
+    try {
+      expect(await reauthenticateManagedServer(server)).toBeNull();
+      expect(await reauthenticateManagedServer(server)).toBeNull();
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+
+      now.mockReturnValue(1_000_000 + SILENT_LOGIN_HOLD_MS);
+      expect(await reauthenticateManagedServer(server)).toBeNull();
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+    } finally {
+      now.mockRestore();
+    }
+  });
+});
+
+describe('silent re-login after a server that did not answer', () => {
+  // A request that never reached the server counts toward no pause, so the
+  // next call that finds the session gone tries again straight away.
+  it('tries the stored password again on the next call', async () => {
+    const server = { ...(REMOTE as object), id: 'srv-unreachable' } as never;
+    readSecrets.mockResolvedValue({ gatewayAdminPassword: 'pw' });
+    fetchMock.mockRejectedValue(new Error('connect ECONNREFUSED'));
+
+    expect(await reauthenticateManagedServer(server)).toBeNull();
+    expect(await reauthenticateManagedServer(server)).toBeNull();
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
 });
 
 describe('refreshSession', () => {
@@ -177,6 +239,30 @@ function response(status: number, body: unknown, cookies: string[] = []): Respon
 }
 
 describe('passwordLogin', () => {
+  it("says a paused sign-in in the server's words, not as a server problem", async () => {
+    fetchMock.mockResolvedValueOnce({
+      status: 429,
+      ok: false,
+      headers: { get: () => null, getSetCookie: () => [] },
+      text: async () =>
+        JSON.stringify({
+          detail:
+            'Password sign-in for this email address is paused after too many failed attempts. Try again in 15 minutes.',
+        }),
+    });
+
+    const result = await passwordLogin(SIGNUP_SERVER, 'ada@example.com', 'wrong');
+
+    expect(result).toEqual({
+      success: false,
+      error: {
+        kind: 'paused',
+        message:
+          'Password sign-in for this email address is paused after too many failed attempts. Try again in 15 minutes.',
+      },
+    });
+  });
+
   it('surfaces secure-storage failures after the server accepts the credentials', async () => {
     fetchMock.mockResolvedValueOnce(response(200, USER, ['switch_auth=SESSION']));
     setSessionCookie.mockRejectedValueOnce(new Error('Secure secret storage is unavailable.'));
@@ -416,26 +502,24 @@ describe('oidcLogin following an older server to its callback host', () => {
     const loadURL = vi.fn(async (_url: string) => {});
     loadURL.mockImplementationOnce(() => firstLoad);
     let cookie: string | null = null;
+    const destroy = vi.fn();
+    const webContents = {
+      on: (event: string, listener: (...args: unknown[]) => void) => {
+        listeners.set(event, [...(listeners.get(event) ?? []), listener]);
+      },
+    };
     vi.mocked(electron.session.fromPartition).mockReturnValue({
       cookies: { get: vi.fn(async () => (cookie === null ? [] : [{ value: cookie }])) },
     } as never);
     vi.mocked(electron.BrowserWindow).mockImplementation(function () {
-      return {
-        loadURL,
-        webContents: {
-          on: (event: string, listener: (...args: unknown[]) => void) => {
-            listeners.set(event, [...(listeners.get(event) ?? []), listener]);
-          },
-        },
-        on: vi.fn(),
-        isDestroyed: () => false,
-        destroy: vi.fn(),
-      } as never;
+      return { loadURL, webContents, on: vi.fn(), isDestroyed: () => false, destroy } as never;
     });
     const emit = (event: string, ...args: unknown[]) =>
       (listeners.get(event) ?? []).forEach((listener) => listener(...args));
     return {
       loadURL,
+      destroy,
+      webContents,
       /** A server-side redirect of the window's main frame, or of a subframe. */
       redirect(url: string, isMainFrame = true) {
         const preventDefault = vi.fn();
@@ -526,6 +610,42 @@ describe('oidcLogin following an older server to its callback host', () => {
     win.signedIn();
 
     expect(await result).toMatchObject({ success: true });
+  });
+
+  it('keeps the server’s pages from opening windows or leaving the web', async () => {
+    const win = signInWindow();
+    const result = oidcLogin(ONE_ADDRESS, null, false);
+
+    expect(registerServerPageLinkHandlers).toHaveBeenCalledExactlyOnceWith(win.webContents);
+
+    win.signedIn();
+    await result;
+  });
+
+  it('says at once when the session cannot be kept, rather than timing out', async () => {
+    vi.useFakeTimers();
+    try {
+      setSessionCookie.mockRejectedValueOnce(
+        new Error('Secure secret storage is unavailable on this system.')
+      );
+      const win = signInWindow();
+      const result = oidcLogin(ONE_ADDRESS, null, false);
+
+      win.signedIn();
+
+      // No timer is advanced: the answer cannot be the sign-in timing out.
+      expect(await result).toEqual({
+        success: false,
+        error: {
+          kind: 'failed',
+          message:
+            'Sign-in succeeded, but Switch Console could not save the session securely: Secure secret storage is unavailable on this system. Check that the operating system keychain is available, then sign in again.',
+        },
+      });
+      expect(win.destroy).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('is signed in even when the host cannot be kept', async () => {

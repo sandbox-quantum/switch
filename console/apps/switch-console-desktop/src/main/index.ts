@@ -16,8 +16,14 @@ import {
   probeSecretService,
 } from './app/linux-password-store';
 import { setupApplicationMenu } from './app/menu';
-import { APP_ORIGIN, registerAppScheme, setupAppProtocol } from './app/protocol';
+import {
+  APP_ORIGIN,
+  registerAppScheme,
+  setupAppProtocol,
+  setupDevRendererCsp,
+} from './app/protocol';
 import { LaunchesWhileQuitting } from './app/relaunch-on-quit';
+import { registerWebSecurity } from './app/web-security';
 import { createMainWindow, getMainWindow } from './app/window';
 import { startAutoMigration, stopAutoMigration } from './core/agent-migration/agent-migration';
 import { bridgeAgentEventsToRenderer } from './core/agents/agent-events-renderer-bridge';
@@ -46,13 +52,16 @@ import { searchService } from './core/search/search-service';
 import { appSettingsService } from './core/settings/settings-service';
 import { sshConnectionManager } from './core/ssh/lifecycle/production-ssh-connection-manager';
 import { autoSessionWatcher } from './core/switch-rooms/auto-session-watcher';
+import { clearDashboardWindowSessions } from './core/switch-servers/dashboard-window-sessions';
 import { retireDashboardFallbacks } from './core/switch-servers/server-address';
 import { bridgeSessionEndedToRenderer } from './core/switch-servers/session-ended-bridge';
-import { startActivationTracking } from './core/telemetry/activation';
 import { currentInternalFlag } from './core/telemetry/internal-account';
 import { readThisLaunch, reportLaunch } from './core/telemetry/launch-history';
 import { registerTelemetryListeners } from './core/telemetry/telemetry-listeners';
-import { telemetryService } from './core/telemetry/telemetry-service';
+import {
+  forgetInstallIdWithoutConsent,
+  telemetryService,
+} from './core/telemetry/telemetry-service';
 import { updateService } from './core/updates/update-service';
 import { viewStateService } from './core/view-state/view-state-service';
 import { reconcileAllWorkspaces } from './core/workspaces/reconcile-workspaces';
@@ -80,6 +89,9 @@ if (import.meta.env.DEV) {
 serverVersionChoice();
 
 const LOCAL_HOST_SHUTDOWN_MS = 5000;
+/** Long enough for switch-core's own stop grace and PostgreSQL's container;
+ * the window is gone by then, so nobody watches it. */
+const LOCAL_SERVER_SHUTDOWN_MS = 30_000;
 
 if (process.platform === 'linux') {
   app.commandLine.appendSwitch('ozone-platform-hint', 'auto');
@@ -92,6 +104,7 @@ if (process.platform === 'linux') {
 }
 
 registerAppScheme();
+registerWebSecurity();
 setupDeeplinks();
 
 initializeFileLogger();
@@ -179,8 +192,10 @@ void app.whenReady().then(async () => {
   // before it is sent, and never before the database it is read from.
   registerTelemetryListeners();
   telemetryService.setInternalSource(currentInternalFlag);
+  void forgetInstallIdWithoutConsent().catch((error: unknown) => {
+    log.error('telemetry: could not delete the install id while sharing is off', { error });
+  });
   void reportLaunch(readThisLaunch);
-  startActivationTracking();
 
   // Kept off the boot path: this can open an SSH/SFTP connection per remote
   // agent, so awaiting it here delayed the window opening. Session relaunch below
@@ -212,8 +227,8 @@ void app.whenReady().then(async () => {
 
   void reconcileResourceSampler();
 
-  // Reflect a managed local Switch stack that survived the last quit, so the UI
-  // shows it running without the user restarting it.
+  // Reflect a managed local Switch stack that is still running (a Console that
+  // crashed leaves it up), and start one that the last quit stopped.
   const localServerReady = localServerService.initialize();
   // Re-establish desktop-side forwards for remote-managed stacks that survived
   // the last quit, restoring their reachability from this machine.
@@ -237,6 +252,12 @@ void app.whenReady().then(async () => {
   // for the same reason as the reconcile: it asks every external server.
   void retireDashboardFallbacks().catch((error: unknown) => {
     log.error('Could not check which servers still need a separate dashboard address:', error);
+  });
+
+  // Dashboard pages used to open in a window of Console's own, holding a copy
+  // of Console's session cookie; they open in the browser now.
+  void clearDashboardWindowSessions().catch((error: unknown) => {
+    log.warn('Could not clear the sessions the old dashboard windows kept:', error);
   });
 
   // A signed-in call refused with 401 tells the window to re-check that server's
@@ -316,6 +337,7 @@ void app.whenReady().then(async () => {
   });
 
   setupAppProtocol(join(app.getAppPath(), 'out', 'renderer'));
+  if (import.meta.env.DEV) setupDevRendererCsp(process.env.ELECTRON_RENDERER_URL!);
   setupApplicationMenu();
   createMainWindow();
   // A deeplink that launched the app (cold start) is buffered until the
@@ -343,6 +365,10 @@ app.on('before-quit', (event) => {
   // while it is being replaced.
   const updaterRestarts = updateService.getState().status === 'installing';
   logAppExit('before-quit');
+  // Stopping the server on this computer can take a while; the app reads as
+  // gone the moment it is asked to quit.
+  const mainWindow = getMainWindow();
+  if (mainWindow && !mainWindow.isDestroyed()) mainWindow.hide();
   controlService.dispose();
   stopAutoMigration();
   stopResourceSampler();
@@ -367,6 +393,16 @@ app.on('before-quit', (event) => {
         log.error('Failed to stop the embedded agent controllers:', e);
       }),
     ]);
+    // The server on this computer lives as long as the app does. Stopped after
+    // the sessions and controllers that talk to it, and bounded like them.
+    await Promise.race([
+      localServerService.stopForQuit(),
+      delay(LOCAL_SERVER_SHUTDOWN_MS).then(() =>
+        log.warn('The local Switch server did not stop in time; it may outlive Console.')
+      ),
+    ]).catch((e) => {
+      log.error('Failed to stop the local Switch server:', e);
+    });
     await locationManager.dispose().catch((e) => {
       log.error('Failed to shutdown location manager:', e);
     });
