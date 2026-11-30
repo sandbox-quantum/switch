@@ -98,6 +98,7 @@ class DecisionService:
         self.requests: list[dict[str, Any]] = []
         self.pick: str | None = None
         self.status = 200
+        self.error_body: dict[str, Any] | None = None
         self.error: Exception | None = None
         self.during: Callable[[], Awaitable[None]] | None = None
         self.headers: list[dict[str, str]] = []
@@ -110,6 +111,8 @@ class DecisionService:
             await self.during()
         if self.error is not None:
             raise self.error
+        if self.error_body is not None:
+            return httpx.Response(self.status, json=self.error_body)
         return httpx.Response(
             self.status,
             json={
@@ -1602,7 +1605,25 @@ class TestTheDecisionRecord:
             record = await self._settles_once(caplog, registry, "nobody_failed")
 
         assert record["failure"] == "error_status"
+        assert record["error_kind"] == "unknown"
         assert "no triage agent" in record["reason"]
+
+    async def test_the_record_says_the_service_hit_its_deadline(
+        self, room: Journey, service: DecisionService, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        service.status = 502
+        service.error_body = {
+            "detail": "no answer within the 6 s deadline",
+            "error_kind": "model_server_timeout",
+            "deadline_exceeded": True,
+        }
+
+        with caplog.at_level(logging.INFO), recording_metrics() as registry:
+            await room.say("bob", "can someone check the deploy?", at=10)
+            record = await self._settles_once(caplog, registry, "nobody_failed")
+
+        assert record["failure"] == "error_status"
+        assert record["error_kind"] == "model_server_timeout"
 
     async def test_one_notice_is_counted_for_two_failures_in_an_hour(
         self, room: Journey, service: DecisionService

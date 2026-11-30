@@ -310,6 +310,7 @@ def decision_record_fields(
         attachments_in_context=asked.attachments_in_context,
         latency_ms=result.latency_ms,
         failure=result.reason if isinstance(result, Failed) else None,
+        error_kind=result.error_kind if isinstance(result, Failed) else None,
     )
     if answer is not None:
         fields.update(

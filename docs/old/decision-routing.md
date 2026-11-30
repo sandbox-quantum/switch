@@ -404,6 +404,7 @@ under `decision`, and over OTLP they are `decision.*` attributes:
 | `answered_by` | The decision service's own name for the backend that answered (`bedrock_openai`, `systemone`, `gemini_decision`, `bedrock`, ...), when it says: `bedrock` behind a `bedrock_openai` default means its fallback answered. |
 | `latency_ms`, `model_ms`, `wait_ms` | The whole request as Switch timed it; the model's own time as the backend reported it; and the time from the person's message to this record. |
 | `failure` | Why the backend gave no usable answer, when it did not. |
+| `error_kind` | What the decision service said went wrong behind it, with `failure` `error_status`: `model_server_timeout` is its own deadline (the record's `wait_ms` is then about 6 s, not switch-core's 7 s timeout), `throttled` the model provider limiting it, `unknown` an answer that names no kind. |
 
 The room and tenant are log fields on the record (`room_id`, `tenant_id`), as
 is `decision_id` on every line logged while that message was being decided, so

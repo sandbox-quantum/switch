@@ -482,6 +482,9 @@ class Failed:
     message: str
     latency_ms: int | None
     answer: DecisionAnswer | None
+    # What the decision service said went wrong behind it, when it said
+    # (`model_server_timeout` is its own deadline); None otherwise.
+    error_kind: BackendErrorKind | None
 
 
 @dataclass(frozen=True)
@@ -708,6 +711,7 @@ class DynamicDecisionClient:
                 "the workspace's decision key is encrypted under a secret Switch "
                 "no longer holds; a workspace admin has to save it again",
                 latency_ms=None,
+                error_kind=None,
             )
         try:
             target = decision_target(
@@ -741,7 +745,12 @@ class DynamicDecisionClient:
                     },
                 )
             return self._failed(
-                room_id, label, error.reason, str(error), latency_ms=latency_ms
+                room_id,
+                label,
+                error.reason,
+                str(error),
+                latency_ms=latency_ms,
+                error_kind=error.error_kind,
             )
         latency_ms = round((time.monotonic() - started) * 1000)
         candidates = [agent.name for agent in request.agents]
@@ -768,6 +777,7 @@ class DynamicDecisionClient:
                 message=f"named {answer.agent!r}, not a candidate",
                 latency_ms=latency_ms,
                 answer=answer,
+                error_kind=None,
             )
         outcome = "agent" if answer.agent is not None else "none"
         series = {"backend": label, "model": self.model_label(label, answer)}
@@ -807,6 +817,7 @@ class DynamicDecisionClient:
         message: str,
         *,
         latency_ms: int | None,
+        error_kind: BackendErrorKind | None,
     ) -> Failed:
         logger.warning(
             "Decision service (%s) gave no answer for a message in room %s: %s",
@@ -824,6 +835,7 @@ class DynamicDecisionClient:
             message=message,
             latency_ms=latency_ms,
             answer=None,
+            error_kind=error_kind,
         )
 
     @staticmethod
