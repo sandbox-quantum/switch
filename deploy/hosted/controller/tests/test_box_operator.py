@@ -754,6 +754,15 @@ def test_the_operator_builds_exactly_the_ticked_template():
             item["spec"]["egress"] = [
                 r for r in item["spec"]["egress"] if "ipBlock" not in r["to"][0]
             ]
+        if item["kind"] == "StatefulSet":
+            for c in item["spec"]["template"]["spec"]["containers"]:
+                if c["name"] == "controller":
+                    at = next(
+                        i
+                        for i, e in enumerate(c["env"])
+                        if e["name"] == "SWITCH_CONTROLLER_GATEWAY_PROXY"
+                    )
+                    c["env"].insert(at + 1, {"name": "NODE_USE_ENV_PROXY", "value": "1"})
     assert "10.0.0.10" not in json.dumps(rendered)
     config = config_from(
         {
@@ -1370,6 +1379,38 @@ def test_a_box_made_before_the_starter_without_the_cap_is_still_reused(caplog): 
     )
 
 
+def test_a_box_made_before_core_went_through_the_proxy_is_still_reused(caplog):  # type: ignore[no-untyped-def]
+    """A box made with Core's host in NO_PROXY, no NODE_USE_ENV_PROXY, and an agent-egress with DNS and a direct
+    route to Core: re-used as it is, nothing written, each said in the log."""
+    from switch_hosted_controller.box_operator import (
+        _before_core_through_proxy,
+        _before_core_through_proxy_egress,
+    )
+
+    kube = FakeKube()
+    config = cfg()
+    BoxOperator(FakeCore(), kube, config).provision(action())
+    box = kube.objects[("StatefulSet", NS, "box")]
+    box["spec"] = _before_core_through_proxy(box["spec"])
+    controller = next(
+        c for c in box["spec"]["template"]["spec"]["containers"] if c["name"] == "controller"
+    )
+    env = {e["name"]: e.get("value") for e in controller["env"]}
+    assert (
+        env["NO_PROXY"].startswith("switch-core.example.net,") and "NODE_USE_ENV_PROXY" not in env
+    )
+    key = ("NetworkPolicy", NS, "agent-egress")
+    kube.objects[key] = _before_core_through_proxy_egress(kube.objects[key], config)
+    assert len(kube.objects[key]["spec"]["egress"]) == 3
+    made = list(kube.created)
+    caplog.set_level("WARNING", logger="switch_hosted_controller.box_operator")
+    assert _again(kube, config) == ("done", NS, None)
+    assert kube.created == made
+    messages = [r.getMessage() for r in caplog.records]
+    assert any("earlier template (before Core went through the proxy)" in m for m in messages)
+    assert any("agent-egress made before Core went through the proxy" in m for m in messages)
+
+
 def test_todays_box_is_reused_without_a_warning(caplog):  # type: ignore[no-untyped-def]
     kube = FakeKube()
     BoxOperator(FakeCore(), kube, cfg()).provision(action())
@@ -1465,6 +1506,7 @@ PINNED_TEMPLATE_FIELDS = {
             "HTTPS_PROXY",
             "HTTP_PROXY",
             "NODE_EXTRA_CA_CERTS",
+            "NODE_USE_ENV_PROXY",
             "NO_PROXY",
             "SWITCH_BOX_MEMORY_LIMIT_BYTES",
             "SWITCH_CONTROLLER_DATA_DIR",
@@ -2809,5 +2851,7 @@ def test_core_goes_through_the_proxy_by_name():
         assert env["NO_PROXY"] == env["no_proxy"]
         assert "switch-core.example.net" not in env["NO_PROXY"].split(",")
     controller = next(c for c in pod["containers"] if c["name"] == "controller")
-    switch_server = {e["name"]: e.get("value") for e in controller["env"]}["SWITCH_SERVER"]
-    assert switch_server == "https://switch-core.example.net"
+    env = {e["name"]: e.get("value") for e in controller["env"]}
+    assert env["SWITCH_SERVER"] == "https://switch-core.example.net"
+    # Node's fetch and WebSocket only use HTTPS_PROXY with this: without it the controller dials Core directly.
+    assert env["NODE_USE_ENV_PROXY"] == "1" and env["HTTPS_PROXY"].startswith("http://")

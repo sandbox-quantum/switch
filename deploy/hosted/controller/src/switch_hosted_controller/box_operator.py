@@ -739,6 +739,10 @@ def _box_pod_spec(
             {"name": "SWITCH_CONTROLLER_RESERVE_BYTES", "value": "268435456"},
             # The controller's gateway takes its own login; its other traffic uses the plain proxy URL.
             _proxy_env("SWITCH_CONTROLLER_GATEWAY_PROXY", "ctl_https_proxy"),
+            # Node's own fetch and WebSocket ignore HTTPS_PROXY unless told: with it, the controller's connection to
+            # Core goes through squid too (the box has no DNS and no other way out), and NO_PROXY's loopback and
+            # cluster names stay direct.
+            {"name": "NODE_USE_ENV_PROXY", "value": "1"},
             *(
                 {"name": name, "value": proxy_url}
                 for name in ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy")
@@ -1162,6 +1166,14 @@ def _earlier_templates(spec: dict, daily_calls: dict | None) -> list[tuple[str |
                 _with_daily_calls(before_starter, daily_calls),
             ),
         ]
+    # Each of those, as made before Core went through the proxy: Core's host first in every container's NO_PROXY, and
+    # Node not told to use HTTPS_PROXY. Such a box keeps its own way to Core (its egress rule's direct route and DNS,
+    # `_before_core_through_proxy_egress`) until it is recreated.
+    for name, shape in list(shapes):
+        label = "before Core went through the proxy"
+        shapes.append(
+            (label if name is None else f"{name}, and {label}", _before_core_through_proxy(shape))
+        )
     # Each of those, as made before the controller's memory was held whole (its request below its limit).
     for name, shape in list(shapes):
         part_held = copy.deepcopy(shape)
@@ -1171,6 +1183,55 @@ def _earlier_templates(spec: dict, daily_calls: dict | None) -> list[tuple[str |
         label = "before the controller's memory was held"
         shapes.append((label if name is None else f"{name}, and {label}", part_held))
     return shapes
+
+
+def _before_core_through_proxy(spec: dict) -> dict:
+    """The template before boxes reached Core through squid: Core's host (from SWITCH_SERVER) first in NO_PROXY, and no
+    NODE_USE_ENV_PROXY."""
+    out = copy.deepcopy(spec)
+    containers = out["template"]["spec"]["containers"]
+    server = next(
+        (
+            e.get("value", "")
+            for c in containers
+            for e in c.get("env", [])
+            if e.get("name") == "SWITCH_SERVER"
+        ),
+        "",
+    )
+    host = server.removeprefix("https://")
+    for container in containers:
+        env = [e for e in container.get("env", []) if e.get("name") != "NODE_USE_ENV_PROXY"]
+        for e in env:
+            if e.get("name") in ("NO_PROXY", "no_proxy"):
+                e["value"] = f"{host},{e['value']}"
+        container["env"] = env
+    return out
+
+
+def _before_core_through_proxy_egress(egress: dict, config: OperatorConfig) -> dict:
+    """agent-egress as it was before Core went through squid: the cluster's DNS, a direct route to Core's ranges on
+    443, then squid."""
+    out = copy.deepcopy(egress)
+    out["spec"]["egress"] = [
+        {
+            "to": [
+                {
+                    "namespaceSelector": {
+                        "matchLabels": {"kubernetes.io/metadata.name": "kube-system"}
+                    },
+                    "podSelector": {"matchLabels": {"k8s-app": "kube-dns"}},
+                }
+            ],
+            "ports": [{"protocol": "UDP", "port": 53}, {"protocol": "TCP", "port": 53}],
+        },
+        {
+            "to": [{"ipBlock": {"cidr": cidr}} for cidr in config.server_cidrs],
+            "ports": [{"protocol": "TCP", "port": 443}],
+        },
+        *egress["spec"]["egress"],
+    ]
+    return out
 
 
 def _stop(stop_after: Callable[[str], None] | None, step: str) -> None:
@@ -1697,6 +1758,15 @@ class BoxOperator:
                 self._agents_disk = _pvc_storage(existing)
         elif obj["kind"] == "ConfigMap" and obj["metadata"]["name"] == CA_CONFIGMAP:
             ours = ca_matches(existing, obj, self._config)
+        elif obj["kind"] == "NetworkPolicy" and obj["metadata"]["name"] == "agent-egress":
+            ours = matches(existing, obj)
+            if not ours and matches(existing, _before_core_through_proxy_egress(obj, self._config)):
+                ours = True
+                logger.warning(
+                    "Re-using box %s's agent-egress made before Core went through the proxy (DNS and a direct route to"
+                    " Core); it keeps that until it is recreated.",
+                    obj["metadata"]["namespace"],
+                )
         else:
             ours = matches(existing, obj)
         if not ours:

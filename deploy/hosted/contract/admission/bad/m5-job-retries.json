@@ -882,6 +882,10 @@
                       }
                     },
                     {
+                      "name": "NODE_USE_ENV_PROXY",
+                      "value": "1"
+                    },
+                    {
                       "name": "HTTPS_PROXY",
                       "value": "http://203.0.113.53:3128"
                     },
