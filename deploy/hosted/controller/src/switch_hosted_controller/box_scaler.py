@@ -48,6 +48,11 @@ STARTER = "starter"  # template t2's init container (`box_operator._starter`)
 # from the Secrets it nudges for. Napoleon's admission fence lets this identity change it and nothing else.
 NUDGE_ANNOTATION = "switch.dev/nudge"
 ENROL_TIMEOUT_S = 10.0
+# Every call the workers' round makes is capped, so a slow or unreachable API
+# costs that call a few seconds and the round moves on, never minutes: the
+# scaler, eviction watch, cluster report and restarts all share one loop.
+KUBE_CALL_TIMEOUT_S = 5.0
+CORE_CALL_TIMEOUT_S = 10.0
 RUNNING, STOPPED = "running", "stopped"
 # What the readers accept from the box map: exact box-keyed names, and person-keyed ones as before (`box_names`).
 NAMESPACE_RE = KNOWN_BOX_NAMESPACE_RE
@@ -754,7 +759,9 @@ class KubeApi:
         self._token = token
         self._ctx = ssl.create_default_context(cafile=ca_file)
 
-    def _call(self, method: str, path: str, body: dict | None = None, timeout: float = 20) -> dict:
+    def _call(
+        self, method: str, path: str, body: dict | None = None, timeout: float = KUBE_CALL_TIMEOUT_S
+    ) -> dict:
         req = Request(
             self._server + path,
             method=method,
@@ -869,7 +876,7 @@ class KubeApi:
         )
 
 
-def _open(req: Request, ctx: ssl.SSLContext, timeout: float = 20):
+def _open(req: Request, ctx: ssl.SSLContext, timeout: float = KUBE_CALL_TIMEOUT_S):
     # No redirects: the bearer only ever goes to the API it was meant for.
     return build_opener(_NoRedirect, HTTPSHandler(context=ctx)).open(req, timeout=timeout)
 
@@ -941,7 +948,9 @@ class CoreApi:
             },
         )
         try:
-            with build_opener(*self._handlers, _NoRedirect).open(req, timeout=30) as r:
+            with build_opener(*self._handlers, _NoRedirect).open(
+                req, timeout=CORE_CALL_TIMEOUT_S
+            ) as r:
                 return json.load(r)
         except HTTPError as exc:
             raise CoreRefused(path, exc.code, exc.reason) from None
