@@ -23,6 +23,7 @@ from switch_core.db.stores.user_store import UserStore
 from switch_core.gateway import dependencies as gw_deps
 from switch_core.gateway.admin_tokens import CREATING_AN_ORGANIZATION, SIGN_IN_ENDED
 from switch_core.gateway.license_acceptance import current_license
+from switch_core.gateway.license_acceptance import router as license_router
 from switch_core.gateway.workspace_creation import (
     ONE_WORKSPACE,
     ONLY_WORKSPACE,
@@ -145,17 +146,19 @@ class TestCreating:
     async def test_nothing_is_created_there_before_the_license_is_accepted(
         self, session_factory
     ) -> None:
+        """Someone in no workspace yet reads and accepts the license, then
+        creates: the order onboarding takes."""
         ada, isid = await _signed_in_newcomer(session_factory, license_accepted=False)
         workos = _Accounts()
+        app = _with(session_factory, workos)
+        app.include_router(license_router)
 
-        async with _client_on(
-            _with(session_factory, workos), ada, None, isid
-        ) as client:
+        async with _client_on(app, ada, None, isid) as client:
             refused = await client.post("/organizations", json={"name": "Acme"})
-        await _accept_the_license(session_factory, ada)
-        async with _client_on(
-            _with(session_factory, workos), ada, None, isid
-        ) as client:
+            asked = await client.get("/auth/me/license")
+            accepted = await client.put(
+                "/auth/me/license", json={"version": asked.json()["version"]}
+            )
             created = await client.post("/organizations", json={"name": "Acme"})
 
         assert refused.status_code == 409, refused.text
@@ -164,6 +167,9 @@ class TestCreating:
             "Open https://rooms.example.test to read and accept it."
             in (refused.json()["detail"])
         )
+        assert asked.status_code == 200, asked.text
+        assert asked.json()["accepted_version"] is None
+        assert accepted.status_code == 200, accepted.text
         assert created.status_code == 201, created.text
         assert len(workos.created) == 1
 

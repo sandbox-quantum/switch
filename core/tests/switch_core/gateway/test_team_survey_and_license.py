@@ -51,6 +51,7 @@ def _app(session_factory: async_sessionmaker[AsyncSession]) -> FastAPI:
     app.include_router(team_survey_router)
     app.include_router(license_router)
     app.dependency_overrides[gw_deps.get_session] = _session_dep
+    app.dependency_overrides[gw_deps.get_system_session] = _session_dep
     app.dependency_overrides[gw_deps.get_session_factory] = lambda: session_factory
     app.dependency_overrides[gw_deps.get_user_store] = lambda: _USER_STORE
     app.dependency_overrides[gw_deps.get_config] = lambda: SimpleNamespace(
