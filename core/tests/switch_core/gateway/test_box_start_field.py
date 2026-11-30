@@ -94,6 +94,22 @@ def test_a_clock_from_another_revision_or_none_gives_no_since() -> None:
     assert start_summary(garbled, "queued") == nothing
 
 
+@pytest.mark.parametrize("from_pool", [True, False])
+def test_a_first_start_says_whether_it_took_a_pool_box(from_pool: bool) -> None:
+    machine = _machine()
+    machine.heartbeat = {**machine.heartbeat, "from_pool": from_pool}  # type: ignore[dict-item]
+    assert start_summary(machine, "queued")["from_pool"] is from_pool  # type: ignore[index]
+    # A wake was never a pool question: no field, so Console times its lines.
+    machine.first_ready_at = T0 - timedelta(days=1)
+    assert "from_pool" not in start_summary(machine, "provisioning")  # type: ignore[operator]
+
+
+def test_no_from_pool_where_the_claim_didnt_say_or_said_something_else() -> None:
+    assert "from_pool" not in start_summary(_machine(), "queued")  # type: ignore[operator]
+    odd = _machine(heartbeat={"from_pool": "yes"})
+    assert "from_pool" not in start_summary(odd, "queued")  # type: ignore[operator]
+
+
 def test_waiting_for_room_holds_at_its_own_revision_until_cleared() -> None:
     machine = _machine()
     note_waiting_for_room(machine, True, T0)  # type: ignore[arg-type]

@@ -32,6 +32,7 @@ from switch_core.db.models import (
 )
 from switch_core.db.session_scope import tenant_session
 from switch_core.db.stores.hosted_machine_store import (
+    FROM_POOL_KEY,
     CloudMachineStore,
     WorkspaceOnMachine,
     await_reconnect,
@@ -600,7 +601,9 @@ def start_summary(machine: CloudMachine, state: str) -> dict | None:
     revision (`note_start_click`'s marker), or None when there's no marker for
     it. Core doesn't say "slow": the Console works that out from `since`.
     `waiting_for_room` is true while the box scaler says the box is waiting
-    for room in the cluster (its own, longer, limit), at this revision."""
+    for room in the cluster (its own, longer, limit), at this revision.
+    `from_pool`, on a first start the claim recorded, says whether the box
+    was a warm pool box or is being made from scratch."""
     if (
         machine.backend != "box"
         or machine.desired_state != "running"
@@ -615,10 +618,15 @@ def start_summary(machine: CloudMachine, state: str) -> dict | None:
         and _when(marker.get("clicked_at")) is not None
         else None
     )
+    first = machine.first_ready_at is None
+    from_pool = (machine.heartbeat or {}).get(FROM_POOL_KEY)
     return {
-        "kind": "first" if machine.first_ready_at is None else "wake",
+        "kind": "first" if first else "wake",
         "since": since,
         "waiting_for_room": _waiting_for_room(machine),
+        # A first start only, where the claim recorded it: a box taken from
+        # the warm pool, or made from scratch (so slower). Absent for a wake.
+        **({"from_pool": from_pool} if first and isinstance(from_pool, bool) else {}),
     }
 
 

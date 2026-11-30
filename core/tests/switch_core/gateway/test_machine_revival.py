@@ -142,7 +142,8 @@ async def test_a_cleaned_up_machine_comes_back_with_its_id_and_nothing_old(
     assert revived.backend == "box"  # box provisioning makes its box
     assert revived.state == "queued" and revived.desired_state == "running"
     assert revived.revision > old_revision
-    assert revived.heartbeat is None and revived.error_code is None
+    # Nothing old: only the mark that its new box is made from scratch.
+    assert revived.heartbeat == {"from_pool": False} and revived.error_code is None
     async with factory() as session:
         machines = list(
             await session.scalars(

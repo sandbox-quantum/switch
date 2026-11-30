@@ -127,6 +127,11 @@ def _not_removed() -> tuple:
     return (_NO_REMOVAL_CLAIMED,)
 
 
+# Where a new box's heartbeat says whether its first start took a warm pool
+# box (True) or was made from scratch (False), for the owner's `start`.
+FROM_POOL_KEY = "from_pool"
+
+
 # A machine whose warm pool bind failed (`box_provision.fail_bind`): deleted at
 # once, never revived, so the person's next click gets a new machine.
 BIND_FAILED = "bind_failed"
@@ -797,6 +802,7 @@ class CloudMachineStore:
             claimed_at=now,
             created_at=now,
             updated_at=now,
+            heartbeat={FROM_POOL_KEY: picked is not None},
         )
         _only_boxes(machine)
         session.add(machine)
@@ -948,7 +954,8 @@ class CloudMachineStore:
         machine.instance_type = None
         machine.instance_id = None
         machine.data_volume_id = None
-        machine.heartbeat = None
+        # Its new box is made from scratch: a revived row never takes a pool box.
+        machine.heartbeat = {FROM_POOL_KEY: False}
         machine.heartbeat_at = None
         machine.first_ready_at = None
         machine.error = None

@@ -196,6 +196,19 @@ async def test_a_new_person_takes_the_waiting_box_in_one_transaction(
     )
 
 
+async def test_the_summary_says_whether_a_first_start_took_a_pool_box(
+    provisioner_app,  # noqa: F811
+) -> None:
+    app = provisioner_app
+    _pooled(app)
+    await _operator(app.factory)
+    await _waiting_box(app.factory)
+    first = (await _ensure(app, await _person(app.factory, "a@example.com"))).json()
+    second = (await _ensure(app, await _person(app.factory, "b@example.com"))).json()
+    assert first["start"]["from_pool"] is True
+    assert second["start"]["from_pool"] is False
+
+
 async def test_with_no_box_free_the_person_gets_one_made_at_once(
     provisioner_app,  # noqa: F811
 ) -> None:
