@@ -28,10 +28,8 @@ import {
   loadAgents,
   removeRoomAgent,
 } from "../../data/api";
+import { RoomConfigurationTab, RoomResourcesTab } from "./RoomSettingsTabs";
 import { webChatsClient, webFailures } from "./webChatClient";
-import RoomResourcesSection from "../rooms/RoomResourcesSection";
-import RoomAutoRouteSection from "../rooms/RoomAutoRouteSection";
-import RoomGroupSection from "../rooms/RoomGroupSection";
 
 type RoomTab = "chat" | "resources" | "configuration";
 
@@ -73,8 +71,16 @@ export const RoomChat = observer(function RoomChat({
             </div>
           </>
         )}
-        {tab === "resources" && <RoomResourcesTab roomId={roomId} />}
-        {tab === "configuration" && <RoomConfigurationTab roomId={roomId} />}
+        {tab === "resources" && (
+          <div className="min-h-0 min-w-0 flex-1">
+            <RoomResourcesTab roomId={roomId} />
+          </div>
+        )}
+        {tab === "configuration" && (
+          <div className="min-h-0 min-w-0 flex-1">
+            <RoomConfigurationTab roomId={roomId} />
+          </div>
+        )}
       </div>
     </div>
   );
@@ -453,68 +459,5 @@ function AddToRoom({
       )}
       {error && <p className="text-sm text-destructive">{error}</p>}
     </>
-  );
-}
-
-function RoomResourcesTab({ roomId }: { roomId: string }) {
-  const { user } = useAuth();
-  const room = useQuery({
-    queryKey: ["chat-room-roster", roomId],
-    queryFn: () => fetchRoom(roomId),
-  });
-  const detail = room.data ?? null;
-  const viewerId = user?.id ?? null;
-  const inRoom = detail?.viewer_is_member ?? false;
-  const canAttach = detail?.can_attach ?? false;
-  const canUnlink = detail?.can_unlink ?? false;
-
-  return (
-    <div className="flex min-h-0 min-w-0 flex-1 overflow-y-auto">
-      <div className="mx-auto w-full max-w-4xl p-6">
-        <RoomResourcesSection
-          roomId={roomId}
-          canAttach={canAttach}
-          canUnlink={canUnlink}
-          inRoom={inRoom}
-          viewerId={viewerId}
-        />
-      </div>
-    </div>
-  );
-}
-
-function RoomConfigurationTab({ roomId }: { roomId: string }) {
-  const { canAdminTenant } = useAuth();
-  const queryClient = useQueryClient();
-  const room = useQuery({
-    queryKey: ["chat-room-roster", roomId],
-    queryFn: () => fetchRoom(roomId),
-  });
-  const detail = room.data ?? null;
-
-  if (!detail) {
-    return (
-      <div className="flex min-h-0 min-w-0 flex-1 items-center justify-center">
-        <p className="text-sm text-foreground-muted">Loading...</p>
-      </div>
-    );
-  }
-
-  const canWrite = detail.can_write === true;
-
-  return (
-    <div className="flex min-h-0 min-w-0 flex-1 overflow-y-auto">
-      <div className="mx-auto w-full max-w-4xl space-y-6 p-6">
-        <RoomGroupSection
-          room={detail}
-          canWrite={canWrite}
-          canFile={canAdminTenant}
-          onChanged={() => queryClient.invalidateQueries({ queryKey: ["chat-room-roster", roomId] })}
-        />
-        {detail.auto_route && (
-          <RoomAutoRouteSection room={detail} autoRoute={detail.auto_route} canWrite={canWrite} />
-        )}
-      </div>
-    </div>
   );
 }
