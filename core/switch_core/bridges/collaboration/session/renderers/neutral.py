@@ -176,6 +176,20 @@ ACTIVITY_FAILED = (
     "the session in Switch Console."
 )
 
+# The one-line status, state by state. Words a reader can act on, in the order
+# a conversation reads them: what is happening, then for how long.
+_THINKING_LINE = "Thinking…"
+_QUEUED_LINE = "Queued: waiting for the agent to start"
+_QUEUED_BEHIND_LINE = "Queued: starts when the current turn ends"
+_ENDED_LINE = {
+    "completed": "Done",
+    "interrupted": "Stopped",
+    "error": "Failed",
+}
+# How much of the running call's title the line shows: enough to recognise a
+# command, short enough to stay one line on a phone.
+_LINE_TITLE = 60
+
 _OUTCOME_WORDS = {
     "in-progress": "running",
     "completed": "done",
@@ -423,6 +437,70 @@ def _doing(
     if tally:
         lines.append(tally)
     return lines
+
+
+def turn_line(
+    items: list[Item],
+    turn: TurnUpsert,
+    *,
+    markup: Markup,
+    escape: Callable[[str], str],
+    limit: int,
+    clock: str | None,
+) -> str:
+    """A turn's progress as one short line: what it is doing and for how long.
+
+    For a platform where the status sits in the conversation itself, between
+    the messages people are reading, rather than in a thread of its own. There
+    every extra line is a line of the conversation, so this says only the
+    moment's state — thinking, the call running now, waiting its turn, how it
+    ended — and leaves the steps behind it to the activity log.
+
+    Words carry the meaning and nothing hangs on a symbol: a screen reader
+    reads "x-shaped bullet" for ✗ and skips ⌗, so "Failed" says it instead.
+
+    `clock` is the elapsed time already spelled the platform's way, which may
+    be markup of its own (a timestamp the client keeps current), or None where
+    nothing measures it. A queued turn has not started and shows none.
+    """
+    if turn.status == "queued":
+        queued_behind = any(
+            item.kind == "user-message" and item.delivery == "queued" for item in items
+        )
+        return _truncate(_QUEUED_BEHIND_LINE if queued_behind else _QUEUED_LINE, limit)
+    timed = f" ({clock})" if clock else ""
+    if turn.status in TURN_ENDED:
+        calls = [item for item in items if is_tool_call(item)]
+        outcomes = [
+            _calls(sum(1 for item in calls if item.status == status), word)
+            for status, word in (("failed", "failed"), ("declined", "declined"))
+            if any(item.status == status for item in calls)
+        ]
+        tail = "".join(f" · {outcome}" for outcome in outcomes)
+        return _truncate(f"{_ENDED_LINE[turn.status]}{timed}{tail}", limit)
+    running = next(
+        (
+            item
+            for item in reversed(items)
+            if item.kind == "tool-activity" and item.status == "in-progress"
+        ),
+        None,
+    )
+    if running is None:
+        return _truncate(f"{_THINKING_LINE}{timed}", limit)
+    title = " ".join(running.title.split()) or "a tool"
+    room = max(1, min(_LINE_TITLE, limit - len(timed) - len("Running subagent: ") - 4))
+    if running.subagent:
+        what = f"Running subagent: {_fit(title, room, escape=escape)}"
+    else:
+        what = (
+            f"Running {markup.code(_fit(title, room, escape=markup.literal(escape)))}"
+        )
+    return f"{what}{timed}"
+
+
+def _calls(count: int, outcome: str) -> str:
+    return f"{count} tool {'call' if count == 1 else 'calls'} {outcome}"
 
 
 def in_activity_log(item: Item) -> bool:

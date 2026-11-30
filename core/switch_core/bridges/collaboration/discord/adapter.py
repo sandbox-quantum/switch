@@ -110,6 +110,7 @@ from switch_core.bridges.collaboration.session.renderers.neutral import (
     ACTIVITY_UNREADABLE,
     activity_log,
     render_request,
+    turn_line,
     turn_status,
 )
 from switch_core.chat_account_links import ACCOUNT_COMMANDS
@@ -268,6 +269,51 @@ _ACTIVITY_REFRESH_ID = f"{_ACTIVITY_PREFIX}:r"
 _INTERRUPT_PREFIX = "swstop"
 _ACTIVITY_LABEL = "View activity"
 _REFRESH_LABEL = "Refresh"
+
+# Discord's small grey "subtext" line, for a status that is a record now.
+_SUBTEXT = "-# "
+# How long into a turn its clock is written out and redrawn. Discord limits
+# edits to messages older than an hour, so past this a running turn's status
+# is redrawn only when the turn changes, and shows when it started as a
+# timestamp the client counts on by itself.
+_WRITTEN_CLOCK_SECONDS = 3600.0
+
+
+def _turn_clock(elapsed_seconds: float | None, *, ended: bool) -> str | None:
+    """How long a turn has run, or ran, for its status line.
+
+    Seconds while it runs, because the line is redrawn often enough for them
+    to move. Past the hour a running turn's line is no longer redrawn for the
+    clock, so it says when the turn started in a form Discord keeps current:
+    "started 2 hours ago". An ended turn's time is fixed, and written out.
+    """
+    if elapsed_seconds is None:
+        return None
+    if ended or elapsed_seconds < _WRITTEN_CLOCK_SECONDS:
+        return _duration(elapsed_seconds)
+    started = int(time.time() - elapsed_seconds)
+    return f"started <t:{started}:R>"
+
+
+def _duration(seconds: float) -> str:
+    total = max(int(seconds), 0)
+    hours, rest = divmod(total, 3600)
+    minutes, secs = divmod(rest, 60)
+    if hours:
+        return f"{hours}h {minutes}m"
+    return f"{minutes}m {secs}s" if minutes else f"{secs}s"
+
+
+def _quiet(content: RichContent) -> bool:
+    """Whether a publication goes out without a push notification.
+
+    A turn's status: it is a line in the channel that only says the agent is
+    working, and anyone set to hear every message would otherwise be pinged
+    for each one. Still unread, still visible. An attention post and a card
+    are the opposite — somebody has to act — and notify as ever.
+    """
+    return isinstance(content, TurnActivity) and not content.error_summary
+
 
 # A link prompt's buttons (CHOO-4121). The prompt is a direct message, and a
 # press in one carries no server, so each button names the server whose bridge
@@ -824,10 +870,20 @@ class DiscordAdapter(PlatformAdapter):
     #: it goes to them as a direct message from the bot.
     private_notice_delivery: ClassVar[PrivateNoticeDelivery] = "direct_message"
 
-    # The status is the turn's one post, so the clock rides along with the next
-    # real change rather than rewriting a message somebody is reading. See the
-    # matching choice on Mattermost.
-    redraws_for_elapsed_time: ClassVar[bool] = False
+    # The status is one short line in the channel, watched for its clock, so
+    # the seconds moving is the line doing its job. Every ten seconds for the
+    # first hour; Discord limits edits to messages older than that, so past it
+    # the line shows a timestamp the client keeps current instead.
+    redraws_for_elapsed_time: ClassVar[bool] = True
+    clock_redraw_seconds: ClassVar[float] = 10.0
+    clock_redraws_for_seconds: ClassVar[float | None] = _WRITTEN_CLOCK_SECONDS
+
+    # Every status is a line in the channel itself, so a quick answer gets
+    # none: the 👀 says the agent has it and the reply says the rest.
+    status_post_delay_seconds: ClassVar[float] = 5.0
+
+    # A cleared attention post would otherwise stay as a second status line.
+    removes_cleared_attention: ClassVar[bool] = True
 
     supports_activity_reactions: ClassVar[bool] = True
     supports_queue_reaction: ClassVar[bool] = True
@@ -2334,21 +2390,33 @@ class DiscordAdapter(PlatformAdapter):
             if content.notify_unreachable:
                 lines.append(self.unnotified_notice())
             tail = "".join(f"\n{line}" for line in lines)
-            body = (
-                turn_status(
+            room = max(1, limit - len(tail))
+            if content.error_summary:
+                body = turn_status(
                     content.items,
                     content.turn,
                     escape=escape,
-                    limit=max(1, limit - len(tail)),
+                    limit=room,
                     markup=markup,
                     elapsed_seconds=content.elapsed_seconds,
                     mention=mention,
                     error_summary=content.error_summary,
                     tool_detail=True,
                 )
-                + tail
-            )
-            return Drawn(text=f"{prefix}{body}", answerable=False)
+            else:
+                ended = content.turn.status in TURN_ENDED
+                line = turn_line(
+                    content.items,
+                    content.turn,
+                    markup=markup,
+                    escape=escape,
+                    limit=max(1, room - len(_SUBTEXT)),
+                    clock=_turn_clock(content.elapsed_seconds, ended=ended),
+                )
+                # A finished turn steps back into small grey text: it is the
+                # record of the turn now, not something to watch.
+                body = f"{_SUBTEXT}{line}" if ended else line
+            return Drawn(text=f"{prefix}{body}{tail}", answerable=False)
         # The mention goes on its own line rather than in front of the heading:
         # a card is a block, and a handle wedged before "**Permission needed**"
         # reads as part of the heading.
@@ -2526,11 +2594,11 @@ class DiscordAdapter(PlatformAdapter):
         """What a status message offers: the way into its tool log, and the
         way to end what it is describing.
 
-        Discord's status is three lines: where the turn got to, what it is
-        doing, and how the calls went. Slack posts the calls themselves into
-        the channel beside it; here they are a press away and private to
-        whoever presses, which is a placement decision rather than an access
-        one — the same list, read by one person instead of by a channel.
+        Discord's status is one line: what the turn is doing and for how
+        long. Slack posts the calls themselves into the channel beside it;
+        here they are a press away and private to whoever presses, which is a
+        placement decision rather than an access one — the same list, read by
+        one person instead of by a channel.
 
         The two are offered on their own terms, because they are answered by
         different halves of the bridge and either half can be missing. Reading
@@ -2647,6 +2715,7 @@ class DiscordAdapter(PlatformAdapter):
                     text,
                     suppress_embeds=True,
                     allowed_mentions=self._mentions_allowed(text, everyone=False),
+                    silent=_quiet(content),
                     **kwargs,
                 )
             except Exception as error:
@@ -2682,6 +2751,7 @@ class DiscordAdapter(PlatformAdapter):
                 "suppress_embeds": True,
                 "allowed_mentions": self._mentions_allowed(text, everyone=False),
                 "wait": True,
+                "silent": _quiet(content),
             }
             if thread is not None:
                 payload["thread"] = thread

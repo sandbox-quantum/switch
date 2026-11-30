@@ -4,6 +4,7 @@ import asyncio
 import uuid
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
@@ -33,6 +34,7 @@ from switch_core.db.models import (
 )
 from switch_core.delivery.addressing import AddressingDecision
 from switch_core.session_activity import publisher as publisher_module
+from switch_core.session_activity.bridge_turns import status_state
 from switch_core.session_activity.listener import AgentSessionActivityListener
 from switch_core.session_activity.publisher import (
     AgentSessionActivityPublisher,
@@ -883,6 +885,120 @@ async def test_a_stuck_turn_gets_a_message_of_its_own_until_it_clears(
         )
     )
     assert platform.drawn[-1].content.error_summary is None
+
+
+async def test_a_cleared_attention_post_is_taken_down_where_the_platform_says_so(
+    service, publisher, platform, bridged, online, session_factory
+):
+    """Redrawn into the turn's plain state it would be a second status line;
+    a problem that comes back gets a post of its own that notifies again."""
+    platform.removes_cleared_attention = True
+    online.value = False
+    await _turn(service, bridged.room_id, "running", 1)
+    await platform.wait_until(
+        lambda: any(
+            isinstance(d.content, TurnActivity) and d.content.status_only
+            for d in platform.drawn
+        )
+    )
+    [attention] = [
+        d
+        for d in platform.drawn
+        if isinstance(d.content, TurnActivity) and d.content.status_only
+    ]
+
+    online.value = True
+    await _turn(service, bridged.room_id, "completed", 2)
+    await platform.wait_until(lambda: platform.drawn[-1].call == "remove_publication")
+    assert platform.drawn[-1].ref == attention.ref
+    assert (await _turn_post(session_factory)).attention_post_id is None
+    assert not any(
+        d.call == "update_rich" and d.ref == attention.ref for d in platform.drawn
+    )
+
+
+@pytest.mark.parametrize(
+    ("message_id", "thread_ref"), [(ASKED, None), ("sw_reply", ASKED_POST)]
+)
+async def test_a_turn_asked_in_the_channel_stays_beside_its_message(
+    service, publisher, platform, bridged, message_id, thread_ref
+):
+    """Where a thread under the message would be a conversation of its own,
+    a turn asked in the channel is drawn in the channel. One asked inside a
+    thread stays in that thread."""
+    platform.threads_answers_to_root_messages = False
+    await _step(
+        service,
+        bridged.room_id,
+        item_id="turn",
+        kind="turn",
+        status="running",
+        revision=1,
+        message_id=message_id,
+    )
+    await platform.wait_until(lambda: len(_turns(platform)) == 1)
+    assert _turns(platform)[0].thread_ref == thread_ref
+    assert platform.marks[0][1:] == ("working", True)
+
+
+async def test_a_quick_answer_gets_no_status_where_the_platform_holds_it_back(
+    service, publisher, platform, bridged, session_factory
+):
+    """The working mark says at once that the agent has it, and the reply
+    says the rest: a status for every quick answer would be a second line in
+    the conversation each time."""
+    platform.status_post_delay_seconds = 5.0
+    await _turn(service, bridged.room_id, "running", 1)
+    await platform.wait_until(lambda: platform.marks == [(ASKED_POST, "working", True)])
+
+    await _turn(service, bridged.room_id, "completed", 2)
+    await platform.wait_until(lambda: len(platform.marks) == 2)
+    await asyncio.sleep(0.3)
+
+    assert platform.marks[-1] == (ASKED_POST, "working", False)
+    assert _turns(platform) == []
+
+
+async def test_a_held_back_status_is_posted_once_the_turn_runs_on(
+    service, publisher, platform, bridged
+):
+    platform.status_post_delay_seconds = 0.4
+    await _turn(service, bridged.room_id, "running", 1)
+    await platform.wait_until(lambda: len(platform.marks) == 1)
+    assert _turns(platform) == []
+
+    await platform.wait_until(lambda: len(_turns(platform)) == 1)
+    assert _turns(platform)[0].content.turn.status == "running"
+
+
+async def test_a_quick_failure_still_gets_its_status(
+    service, publisher, platform, bridged
+):
+    platform.status_post_delay_seconds = 5.0
+    await _turn(service, bridged.room_id, "running", 1)
+    await platform.wait_until(lambda: len(platform.marks) == 1)
+
+    await _turn(service, bridged.room_id, "error", 2)
+    await platform.wait_until(lambda: len(_turns(platform)) == 1)
+    assert _turns(platform)[0].content.turn.status == "error"
+
+
+def test_the_clock_stops_earning_redraws_where_the_platform_says_so():
+    """Discord limits edits to older messages, so past its horizon a running
+    turn is redrawn only when it changes."""
+    view = SimpleNamespace(turn=SimpleNamespace(status="running"), items=[])
+    state = partial(
+        status_state,
+        interrupt_turn_id=None,
+        clock_redraws=True,
+        clock_seconds=10.0,
+        clock_until=3600.0,
+        closed_by_platform=False,
+    )
+
+    assert state(view, elapsed_seconds=12) != state(view, elapsed_seconds=22)
+    assert state(view, elapsed_seconds=3599) != state(view, elapsed_seconds=3601)
+    assert state(view, elapsed_seconds=3601) == state(view, elapsed_seconds=7000)
 
 
 @pytest.mark.parametrize("restart", [False, True])

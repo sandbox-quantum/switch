@@ -66,7 +66,6 @@ from switch_core.bridges.collaboration.adapter import (
     ThreadUnavailable,
     TurnActivity,
 )
-from switch_core.bridges.collaboration.session.renderers import RUNNING_CLOCK_SECONDS
 from switch_core.db.models import (
     Agent,
     AgentSessionActivityItem,
@@ -135,6 +134,8 @@ _TICK_SECONDS = 5.0
 # How long after a platform closes a turn's message on its own the redraw that
 # repairs it is due, so that the redraw finds it closed.
 _AFTER_PLATFORM_CLOSE = timedelta(seconds=2)
+# A redraw that is never due: a clock past the point where it earns one.
+_NEVER = datetime.max.replace(tzinfo=UTC)
 _RETRY_MIN_SECONDS = 5.0
 _RETRY_MAX_SECONDS = 600.0
 # How many refusals in a row a publication gets when the platform says such a
@@ -196,10 +197,15 @@ class _TurnDrawn:
     final: bool = False
     wedged: bool = False
     # When a running turn's message is next due a redraw without a change of
-    # its own: its clock showing another minute, or the platform closing it.
+    # its own: its clock moving on, or the platform closing it.
     clock_due: datetime | None = None
     # When the platform closes the turn's message on its own, if it does.
     platform_closes_at: datetime | None = None
+    # When this process first saw the turn, for a platform that holds its
+    # status back for a moment (`status_post_delay_seconds`).
+    first_seen: datetime | None = None
+    # Whether the platform has been told the agent started, which happens once.
+    nudged: bool = False
 
 
 @dataclass
@@ -1173,6 +1179,12 @@ class AgentSessionActivityPublisher:
                 await self._platform_ref(db, target.channel_id, view.row.message_id)
                 or target.thread_ref
             )
+            if not self._adapter.threads_answers_to_root_messages and _known_root_turn(
+                view.row
+            ):
+                # Asked in the channel, on a platform where a thread under the
+                # message would be a new conversation: the turn stays beside it.
+                target = replace(target, thread_ref=None)
             steered_refs = {
                 message_id: await self._platform_ref(db, target.channel_id, message_id)
                 for message_id in view.steered_messages
@@ -1218,6 +1230,8 @@ class AgentSessionActivityPublisher:
             elapsed_seconds=elapsed,
             interrupt_turn_id=interrupt_turn_id,
             clock_redraws=self._adapter.redraws_for_elapsed_time,
+            clock_seconds=self._adapter.clock_redraw_seconds,
+            clock_until=self._adapter.clock_redraws_for_seconds,
             closed_by_platform=drawn.platform_closes_at is not None
             and drawn.platform_closes_at <= datetime.now(UTC),
         )
@@ -1231,9 +1245,17 @@ class AgentSessionActivityPublisher:
                     view, target, asked_on
                 )
             await self._marks(key, unposted, view, target, waiting_behind=bool(unended))
-            post = await self._begin_turn(
-                key, view, target, unposted, content, state, drawn
-            )
+            wait = self._status_wait(view, drawn, elapsed, error_summary)
+            if wait is None:
+                post = None
+            elif wait > 0:
+                await self._nudge(view, target, unposted, drawn)
+                self._enqueue_later(key, wait, _SOON)
+                post = None
+            else:
+                post = await self._begin_turn(
+                    key, view, target, unposted, content, state, drawn
+                )
             if post is not None or (view.ended and unposted.mark is None):
                 self._unposted.pop(key, None)
         else:
@@ -1259,7 +1281,17 @@ class AgentSessionActivityPublisher:
     def _redraw_due(self, drawn: _TurnDrawn, elapsed: float | None) -> datetime:
         """When a running turn is next due a redraw with no change of its own."""
         now = datetime.now(UTC)
-        due = now + timedelta(seconds=_until_the_clock_moves(elapsed))
+        until = self._adapter.clock_redraws_for_seconds
+        due = (
+            _NEVER
+            if until is not None and elapsed is not None and elapsed >= until
+            else now
+            + timedelta(
+                seconds=_until_the_clock_moves(
+                    elapsed, self._adapter.clock_redraw_seconds
+                )
+            )
+        )
         closes_at = drawn.platform_closes_at
         if closes_at is not None and now < closes_at + _AFTER_PLATFORM_CLOSE < due:
             due = closes_at + _AFTER_PLATFORM_CLOSE
@@ -1360,16 +1392,7 @@ class AgentSessionActivityPublisher:
         A refusal is logged; the next change to the turn tries again, and an
         ended turn is tried again after a wait.
         """
-        if not view.ended:
-            await self._adapter.notify_working(
-                target.channel_id,
-                target.agent_name,
-                # Asked at the channel root, the turn threads under what was
-                # said, and whoever is waiting is watching the root.
-                None
-                if post.reaction_message_ref == target.thread_ref
-                else target.thread_ref,
-            )
+        await self._nudge(view, target, post, drawn)
         drew = True
         try:
             ref = await self._adapter.post_rich(
@@ -1429,6 +1452,46 @@ class AgentSessionActivityPublisher:
             drawn.status_state = state
             drawn.final = view.ended
         return post
+
+    def _status_wait(
+        self,
+        view: TurnView,
+        drawn: _TurnDrawn,
+        elapsed: float | None,
+        error_summary: str | None,
+    ) -> float | None:
+        """Seconds the turn's status is still held back: 0 to post it now, None
+        never to post it (see `status_post_delay_seconds`)."""
+        delay = self._adapter.status_post_delay_seconds
+        if delay <= 0 or error_summary is not None:
+            return 0.0
+        now = datetime.now(UTC)
+        if drawn.first_seen is None:
+            drawn.first_seen = now
+        age = (
+            elapsed if elapsed is not None else (now - drawn.first_seen).total_seconds()
+        )
+        if view.ended:
+            quick = age < delay and view.turn.status in ("completed", "interrupted")
+            return None if quick else 0.0
+        return max(0.0, delay - age)
+
+    async def _nudge(
+        self, view: TurnView, target: _Target, post: TurnStatusPost, drawn: _TurnDrawn
+    ) -> None:
+        """Tell the platform the agent has started, once per turn, where it was asked."""
+        if view.ended or drawn.nudged:
+            return
+        drawn.nudged = True
+        await self._adapter.notify_working(
+            target.channel_id,
+            target.agent_name,
+            # Asked at the channel root, whoever is waiting is watching the
+            # root, wherever the turn's status goes.
+            None
+            if post.reaction_message_ref == target.thread_ref
+            else target.thread_ref,
+        )
 
     async def _redraw_turn(
         self,
@@ -1797,6 +1860,10 @@ class AgentSessionActivityPublisher:
             return
         if error_summary is None and post.attention_post_id is None:
             return
+        if error_summary is None and self._adapter.removes_cleared_attention:
+            await self._remove_attention(post)
+            drawn.attention_state = None
+            return
         state = error_summary or view.turn.status
         if post.attention_post_id is not None and drawn.attention_state == state:
             return
@@ -1854,6 +1921,42 @@ class AgentSessionActivityPublisher:
             )
             return
         drawn.attention_state = state
+
+    async def _remove_attention(self, post: TurnStatusPost) -> None:
+        """Take down an attention post nobody has to act on any more.
+
+        Its row forgets it only once the platform says it is gone, so a refusal
+        is tried again on the turn's next change, and a problem that comes back
+        later gets a post of its own that notifies again.
+        """
+        assert post.attention_post_id is not None
+        try:
+            await self._adapter.remove_publication(
+                post.external_channel_id, post.attention_post_id
+            )
+        except RemovalFailed as refusal:
+            logger.warning(
+                "The attention message for turn %s in channel %s is no longer "
+                "needed but %s would not take it down: %s. It stays until the "
+                "turn's next change tries again.",
+                post.turn_id,
+                post.external_channel_id,
+                self._adapter.platform_name,
+                refusal,
+            )
+            return
+        async with tenant_session(self._sessions, self._tenant_id) as db, db.begin():
+            stored = await self._turn_posts.get(
+                db,
+                self._bridge_id,
+                post.agent_id,
+                post.session_id,
+                post.turn_id,
+                for_update=True,
+            )
+            if stored is not None:
+                stored.attention_post_id = None
+        post.attention_post_id = None
 
     # ── Read back for a control pressed on a turn's message ───────────────────
 
@@ -1915,14 +2018,14 @@ class AgentSessionActivityPublisher:
         return view, await self._running_turn(db, post.agent_id, post.session_id)
 
 
-def _until_the_clock_moves(elapsed: float | None) -> float:
-    """Seconds until a running turn's clock shows another minute.
+def _until_the_clock_moves(elapsed: float | None, step: float) -> float:
+    """Seconds until a running turn's clock moves on by another `step`.
 
     A queued turn shows no clock, and is looked at again after the same while.
     """
     if elapsed is None:
-        return RUNNING_CLOCK_SECONDS
-    return RUNNING_CLOCK_SECONDS - elapsed % RUNNING_CLOCK_SECONDS
+        return step
+    return step - elapsed % step
 
 
 def _known_root_turn(turn_row: AgentSessionActivityItem | None) -> bool:

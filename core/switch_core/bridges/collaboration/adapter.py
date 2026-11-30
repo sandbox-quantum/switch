@@ -55,6 +55,7 @@ from switch_core.bridges.collaboration.models import (
 )
 from switch_core.bridges.collaboration.session.renderers import (
     MARKDOWN,
+    RUNNING_CLOCK_SECONDS,
     Markup,
     RequestReference,
 )
@@ -624,6 +625,39 @@ class PlatformAdapter(ABC):
     #: rather than rewriting the post a reader is in the middle of, and the
     #: final update still shows what the turn actually took.
     redraws_for_elapsed_time: ClassVar[bool] = False
+
+    #: How often a running turn's clock moves, where `redraws_for_elapsed_time`.
+    #:
+    #: A minute where the status shows whole minutes (Slack); seconds would sit
+    #: still between redraws. Shorter where the status shows seconds and is
+    #: watched for them.
+    clock_redraw_seconds: ClassVar[float] = RUNNING_CLOCK_SECONDS
+
+    #: How long into a turn its clock alone still earns a redraw, or None for
+    #: as long as the turn runs.
+    #:
+    #: Set where the platform limits edits to older messages: past this the
+    #: status changes only when the turn does, and the adapter shows its time
+    #: some way that needs no edit.
+    clock_redraws_for_seconds: ClassVar[float | None] = None
+
+    #: How long a turn runs before its status is posted at all.
+    #:
+    #: Zero posts it as the turn opens. Above zero, a turn that is over sooner
+    #: and has nothing to report — it finished, or someone stopped it — never
+    #: gets a status: its reply says all of it, and the status would only be a
+    #: second line in the conversation for every quick answer. The working
+    #: mark and the platform's typing nudge still say at once that the agent
+    #: has it. A turn that fails gets its status whenever it ends.
+    status_post_delay_seconds: ClassVar[float] = 0.0
+
+    #: Whether an attention post is taken down once nobody has to act.
+    #:
+    #: False redraws it into the turn's plain state, which keeps the place it
+    #: was posted. True removes it, where a message left saying only that the
+    #: turn is running or done is a second status nobody needs; the adapter
+    #: implements `remove_publication`.
+    removes_cleared_attention: ClassVar[bool] = False
 
     supports_activity_reactions: ClassVar[bool] = False
 
