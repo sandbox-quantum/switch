@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
-  ASK_AFTER_MS,
   FLUSH_MS,
+  VISIT_IDLE_MS,
   MAX_BATCH,
   MAX_WAITING,
   flush,
@@ -104,7 +104,7 @@ describe("once started", () => {
     const sent = server(false);
     startReporting();
     view();
-    await vi.advanceTimersByTimeAsync(ASK_AFTER_MS + FLUSH_MS);
+    await vi.advanceTimersByTimeAsync(FLUSH_MS);
     view();
     await vi.advanceTimersByTimeAsync(FLUSH_MS);
     expect(posts(sent)).toEqual([]);
@@ -135,6 +135,46 @@ describe("once started", () => {
     );
   });
 
+  it("keeps a batch the server did not take, and tries it again later", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const statuses = [503, 204];
+    const sent: Sent[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        sent.push({ url: String(input), init });
+        return new Response(null, { status: statuses.shift() ?? 204 });
+      }),
+    );
+    learnTelemetryEnabled(true);
+    startReporting();
+    view("/overview");
+    await flush();
+    expect(queuedForTests()).toHaveLength(1);
+    view("/chats");
+    await vi.advanceTimersByTimeAsync(FLUSH_MS * 2);
+    expect(posts(sent).map(eventsIn)).toEqual([
+      [{ name: "page_viewed", properties: { page: "/overview" } }],
+      [
+        { name: "page_viewed", properties: { page: "/overview" } },
+        { name: "page_viewed", properties: { page: "/chats" } },
+      ],
+    ]);
+    expect(queuedForTests()).toEqual([]);
+  });
+
+  it("drops what the server refused rather than sending it again", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const sent = server(true, 400);
+    learnTelemetryEnabled(true);
+    startReporting();
+    view();
+    await flush();
+    await vi.advanceTimersByTimeAsync(FLUSH_MS * 4);
+    expect(posts(sent)).toHaveLength(1);
+    expect(queuedForTests()).toEqual([]);
+  });
+
   it("never throws when sending fails", async () => {
     vi.spyOn(console, "warn").mockImplementation(() => {});
     vi.stubGlobal(
@@ -147,6 +187,42 @@ describe("once started", () => {
     startReporting();
     view();
     await expect(flush()).resolves.toBeUndefined();
+  });
+});
+
+describe("visits", () => {
+  it("names the visit a post's events belong to, and starts a new one after a long pause", async () => {
+    const sent = server(true);
+    learnTelemetryEnabled(true);
+    startReporting();
+    const began = Date.now();
+    view("/overview");
+    await vi.advanceTimersByTimeAsync(FLUSH_MS);
+    view("/chats");
+    await vi.advanceTimersByTimeAsync(FLUSH_MS);
+    await vi.advanceTimersByTimeAsync(VISIT_IDLE_MS);
+    const later = Date.now();
+    view("/agents");
+    await vi.advanceTimersByTimeAsync(FLUSH_MS);
+
+    const visits = posts(sent).map(
+      (call) => (JSON.parse(String(call.init?.body)) as { session_id: number }).session_id,
+    );
+    expect(visits).toEqual([began, began, later]);
+  });
+
+  it("never puts two visits' events in one post", async () => {
+    const sent = server(true);
+    view("/overview");
+    vi.advanceTimersByTime(VISIT_IDLE_MS);
+    view("/chats");
+    learnTelemetryEnabled(true);
+    startReporting();
+    await vi.advanceTimersByTimeAsync(FLUSH_MS);
+    expect(posts(sent).map(eventsIn)).toEqual([
+      [{ name: "page_viewed", properties: { page: "/overview" } }],
+      [{ name: "page_viewed", properties: { page: "/chats" } }],
+    ]);
   });
 });
 
@@ -163,9 +239,18 @@ describe("as the page goes away", () => {
     expect(queuedForTests()).toEqual([]);
   });
 
-  it("sends nothing while it does not know the server wants it", () => {
+  it("sends what is waiting even before the server has said, as there may be no later", () => {
     const sent = server(true);
     startReporting();
+    view();
+    window.dispatchEvent(new Event("pagehide"));
+    expect(posts(sent)).toHaveLength(1);
+  });
+
+  it("sends nothing to a server that reports no usage", async () => {
+    const sent = server(false);
+    startReporting();
+    await vi.advanceTimersByTimeAsync(0);
     view();
     window.dispatchEvent(new Event("pagehide"));
     expect(posts(sent)).toEqual([]);

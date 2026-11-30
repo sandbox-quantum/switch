@@ -74,6 +74,7 @@ from switch_core.providers.hosted import (
     open_to_all,
 )
 from switch_core.telemetry import emit_after_commit
+from switch_core.telemetry.people import as_person
 from switch_core.tenant_context import no_tenant, tenant_scope
 from switch_core.visibility.alerts import (
     CLUSTER_CONDITIONS,
@@ -511,9 +512,10 @@ async def _sweep(
             record_machine_event(session, "stopped", "retained", machine.backend)
         else:
             store.stop(machine, "idle", now)
-            emit_after_commit(
-                session, current_telemetry(), "cloud_machine_idle_stopped", {}
-            )
+            with as_person(machine.owner_id):
+                emit_after_commit(
+                    session, current_telemetry(), "cloud_machine_idle_stopped", {}
+                )
             record_machine_event(session, "stopped", "idle", machine.backend)
 
 
@@ -574,9 +576,13 @@ def _report_failure(
     """A machine has failed: product telemetry with `reason`, and the hosted
     metric and log line with `finer` where the operator can tell more
     (`wake_failed`, `stop_failed`) than product telemetry's fixed set says."""
-    emit_after_commit(
-        session, current_telemetry(), "cloud_machine_failed", {"reason": reason}
-    )
+    with as_person(machine.owner_id):
+        emit_after_commit(
+            session,
+            current_telemetry(),
+            "cloud_machine_failed",
+            {"backend": machine.backend, "reason": reason},
+        )
     word = finer or reason
     record_machine_event(session, "failed", word, machine.backend)
     # One line with a fixed event name, the reason and the machine id only

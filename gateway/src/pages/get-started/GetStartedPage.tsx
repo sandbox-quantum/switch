@@ -21,6 +21,7 @@ import {
   providerLoginKinds,
   providerReportSettled,
 } from "@switch-console/chat-ui/model/provider-catalogue";
+import { BuddyNamesTaken, BuddyTemplateRefused } from "@switch-console/chat-ui/model/create-buddy";
 import { SHARED_UI_CLASS } from "@switch-console/chat-ui/model/scope";
 import { type ProviderLogin, signInFileCredential } from "@switch-console/chat-ui/model/seal-login";
 import {
@@ -915,12 +916,10 @@ function LoginForm({
 }
 
 /** Why switch-buddy could not be created: every name taken, the template run
- * refused (it answers with its reasons and no status), or the call failing. */
+ * refused, or the call failing. */
 function createFailure(caught: unknown): BuddyFailure {
-  if (caught instanceof Error && caught.message.startsWith("Every name tried")) return "name_taken";
-  const status = statusOf(caught);
-  if (status === 409) return "template_refused";
-  if (status === null && caught instanceof Error && caught.name === "Error") return "template_refused";
+  if (caught instanceof BuddyNamesTaken) return "name_taken";
+  if (caught instanceof BuddyTemplateRefused || statusOf(caught) === 409) return "template_refused";
   return buddyFailure(caught);
 }
 

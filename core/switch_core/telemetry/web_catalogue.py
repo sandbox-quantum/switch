@@ -136,6 +136,8 @@ WEB_CATALOGUE: dict[str, dict[str, PropertyType]] = {
             "oidc_started",
             "mode_switched",
             "workspace_created",
+            # An invitation link opened: whether it could still be read.
+            "invite_opened",
             "invitation_accepted",
             "invitation_declined",
             "workspace_opened",
@@ -257,6 +259,10 @@ WEB_CATALOGUE: dict[str, dict[str, PropertyType]] = {
 
 # The most events one post may carry: a page's worth, sent together.
 MAX_EVENTS_PER_POST = 25
+
+# When the browser tab's visit began, in epoch milliseconds, on every web
+# event of that visit: the attribute Switch Console sends its own visits as.
+WEB_SESSION_ID_ATTRIBUTE = "flint.session_id"
 
 
 def web_wire_name(event: str) -> str:

@@ -40,6 +40,7 @@ from switch_core.db.models import (
 from switch_core.db.session_scope import tenant_session
 from switch_core.db.stores.external_user_store import ExternalUserStore
 from switch_core.db.stores.user_store import UserStore
+from switch_core.telemetry.service import TelemetryService
 
 logger = logging.getLogger(__name__)
 
@@ -260,6 +261,7 @@ async def answer_prompt(
     external_user_store: ExternalUserStore,
     user_store: UserStore,
     bridge_id: str,
+    telemetry: TelemetryService | None,
 ) -> None:
     """Act on a tap on a prompt's buttons, then replace the prompt with what
     happened.
@@ -313,6 +315,7 @@ async def answer_prompt(
                     ),
                     external_user_store=external_user_store,
                     user_store=user_store,
+                    telemetry=telemetry,
                 )
     if outcome is None:
         await _tell(adapter, interaction, notice or NOT_WAITING)
@@ -333,6 +336,7 @@ async def _decide(
     pressed: int | None,
     external_user_store: ExternalUserStore,
     user_store: UserStore,
+    telemetry: TelemetryService | None,
 ) -> str:
     """Settle a locked request on a tap, commit, and say what happened.
     `pressed` is the number tapped, or None for `Not me`."""
@@ -367,6 +371,7 @@ async def _decide(
         user_id=user_id,
         by="prompt",
         unlink_instructions=unlink_instructions,
+        telemetry=telemetry,
     )
 
 

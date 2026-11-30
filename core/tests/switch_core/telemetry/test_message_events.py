@@ -1490,7 +1490,8 @@ class TestBuddies:
             "console_chat": "false",
             "has_attachment": False,
         }
-        assert to_buddy.identity["user_id"] == owners_id
+        # Two people in the room, neither named: nobody's (`TestBuddyInAGroupRoom`).
+        assert to_buddy.identity == {}
         (replied,) = by_name["switch_core.buddy_replied"]
         assert replied.identity["user_id"] == owners_id
         assert isinstance(declared(replied)["seconds_since_person_message"], float)
@@ -1513,3 +1514,79 @@ class TestBuddies:
             to_buddy.identity["user_id"]
             == Pseudonyms(bytes(32)).of("someone-else").user_id
         )
+
+
+class TestBuddyInAGroupRoom:
+    async def test_someone_unnamed_in_a_room_of_several_is_nobodys(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        """A messaging platform's sender cannot be named, and in a room of
+        several people it could be anyone, so it is not the owner's."""
+        world, _ = await _buddy_world(session_factory)
+        sink = _RecordingSink()
+        service = _service(sink)
+        messages = MessageTelemetry(telemetry=service, session_factory=session_factory)
+
+        messages.observe(_said(world, world.humans[0].id, "human"))
+
+        sent = await _all_reported(messages, service, sink)
+        (to_buddy,) = [r for r in sent if r.name == "switch_core.buddy_message_sent"]
+        assert to_buddy.identity == {}
+
+    async def test_the_one_person_in_its_room_is_the_owner(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        world, owner = await _buddy_world(session_factory)
+        async with session_factory() as session:
+            alone = await _room(session, bridge_platform="slack", channel_type="direct")
+            await _join(session, world.humans[0].id, alone)
+            await _join(session, world.agent.client_id, alone)
+            await session.commit()
+        sink = _RecordingSink()
+        service = _service(sink)
+        messages = MessageTelemetry(telemetry=service, session_factory=session_factory)
+
+        messages.observe(_said_in(alone.id, sender_client_id=world.humans[0].id))
+
+        sent = await _all_reported(messages, service, sink)
+        (to_buddy,) = [r for r in sent if r.name == "switch_core.buddy_message_sent"]
+        assert to_buddy.identity["user_id"] == Pseudonyms(bytes(32)).of(owner).user_id
+
+
+class TestABuddyJoiningARoomAlreadyRead:
+    async def test_its_first_word_there_puts_the_room_right(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        """A room's facts are kept for a quarter of an hour, so a buddy added
+        to one already read is not seen in it until it speaks; from then on
+        what people say there is reported as to the buddy."""
+        world = await _world(session_factory)
+        async with session_factory() as session:
+            buddy = await _agent(session, "codex")
+            owner = await _make_buddy(session, buddy)
+            await session.commit()
+        sink = _RecordingSink()
+        service = _service(sink)
+        messages = MessageTelemetry(telemetry=service, session_factory=session_factory)
+        messages.observe(_said(world, world.humans[0].id, "human"))
+        await messages._queue.join()
+        async with session_factory() as session:
+            await _join(session, buddy.client_id, world.room)
+            await session.commit()
+
+        messages.observe(_said(world, buddy.client_id, "agent"))
+        messages.observe(_said(world, world.humans[0].id, "human"))
+
+        sent = await _all_reported(messages, service, sink)
+        assert [
+            r.properties["buddy_in_room"]
+            for r in sent
+            if r.name == "switch_core.message_sent"
+        ] == [
+            "false",
+            "true",
+            "true",
+        ]
+        (replied,) = [r for r in sent if r.name == "switch_core.buddy_replied"]
+        assert replied.identity["user_id"] == Pseudonyms(bytes(32)).of(owner).user_id
+        assert [r.name for r in sent].count("switch_core.buddy_message_sent") == 1

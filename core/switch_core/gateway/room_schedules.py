@@ -25,13 +25,18 @@ from switch_core.gateway.auth import (
     get_tenant_is_admin,
     require_room_access,
 )
-from switch_core.gateway.dependencies import get_room_store, get_session
+from switch_core.gateway.dependencies import (
+    current_telemetry,
+    get_room_store,
+    get_session,
+)
 from switch_core.room_schedules import (
     TEXT_LIMIT,
     ScheduleError,
     addressed_first_run,
     first_run,
 )
+from switch_core.telemetry import emit_safely
 
 router = APIRouter()
 
@@ -153,6 +158,9 @@ async def create_room_schedule(
     )
     detail = _detail(schedule)
     await session.commit()
+    emit_safely(
+        current_telemetry(), "room_schedule_created", {"created_by_kind": "user"}
+    )
     return detail
 
 
@@ -224,4 +232,5 @@ async def delete_room_schedule(
     await require_room_access(session, room_store, room_id, user, "configure", is_admin)
     await STORE.delete(session, await _schedule_in(session, room_id, schedule_id))
     await session.commit()
+    emit_safely(current_telemetry(), "room_schedule_deleted", {})
     return Response(status_code=204)

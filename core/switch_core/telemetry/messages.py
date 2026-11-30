@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import asyncio
 import contextvars
+import dataclasses
 import logging
 import time
 from collections import OrderedDict
@@ -395,6 +396,20 @@ class MessageTelemetry:
             if message.sender_role == "agent"
             else _NOT_A_BUDDY
         )
+        room_key = (message.tenant_id, message.room_id)
+        speaking_buddy = (
+            sender_buddy
+            if sender_buddy is not None and sender_buddy is not _NOT_A_BUDDY
+            else None
+        )
+        if speaking_buddy is not None and room.buddy_in_room != "true":
+            # A buddy added to a room read before it joined: it is speaking
+            # there, so the room's cached facts are put right now rather than
+            # when they are next read.
+            room = dataclasses.replace(
+                room, buddy_in_room="true", buddy_owner=speaking_buddy.owner
+            )
+            self._rooms.put(room_key, room)
         self._telemetry.emit_as(
             "message_sent",
             observed.attribution,
@@ -414,13 +429,12 @@ class MessageTelemetry:
             buddy_in_room=room.buddy_in_room,
             from_buddy=_tristate(sender_buddy),
         )
-        room_key = (message.tenant_id, message.room_id)
-        if sender_buddy is not None and sender_buddy is not _NOT_A_BUDDY:
+        if speaking_buddy is not None:
             spoke = self._person_spoke.get(room_key)
             self._telemetry.emit_as(
                 "buddy_replied",
                 Attribution(
-                    source=observed.attribution.source, person=sender_buddy.owner
+                    source=observed.attribution.source, person=speaking_buddy.owner
                 ),
                 bridge_platform=room.bridge_platform,
                 channel_type=room.channel_type,
@@ -436,7 +450,7 @@ class MessageTelemetry:
                     "buddy_message_sent",
                     Attribution(
                         source=observed.attribution.source,
-                        person=observed.attribution.person or room.buddy_owner,
+                        person=observed.attribution.person or _the_owner_alone(room),
                     ),
                     sender_kind=sender_kind,
                     bridge_platform=room.bridge_platform,
@@ -654,6 +668,8 @@ class MessageTelemetry:
         self._tenants_read[tenant_id] = time.monotonic() + _ROOM_TTL_SECONDS
         buddy_by_room: dict[str, Buddy] = {}
         for room_id, client_id in buddy_members:
+            # A buddy is one person's, and its rooms hold one; were there two,
+            # the first is the room's.
             buddy_by_room.setdefault(room_id, buddies[client_id])
         by_room: dict[str, dict[str, int]] = {}
         for room_id, client_type, count in members:
@@ -682,9 +698,10 @@ class MessageTelemetry:
                 _CLIENT_TYPE_KIND.get(client_type, "unknown"),
             )
         for client_id, _ in agents:
-            self._buddies.put(
-                (tenant_id, client_id), buddies.get(client_id, _NOT_A_BUDDY)
-            )
+            if client_id in buddies:
+                self._buddies.put((tenant_id, client_id), buddies[client_id])
+            else:
+                self._not_buddies.put((tenant_id, client_id), _NOT_A_BUDDY)
         for client_id, known_agent_type in agents:
             self._agent_runtimes.put(
                 (tenant_id, client_id),
@@ -918,3 +935,11 @@ def _tristate(buddy: Buddy | None) -> str:
     if buddy is None:
         return "unknown"
     return "false" if buddy is _NOT_A_BUDDY else "true"
+
+
+def _the_owner_alone(room: _RoomFacts) -> str | None:
+    """The buddy's owner, as the person who said something in its room when
+    the sender could not be named (a messaging platform's): only in a room
+    with one person in it, who is then theirs. In a room of several people
+    it could be anyone's, and is reported as nobody's."""
+    return room.buddy_owner if room.user_count == 1 else None

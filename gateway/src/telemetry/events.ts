@@ -41,6 +41,7 @@ export const WEB_EVENTS = {
       "oidc_started",
       "mode_switched",
       "workspace_created",
+      "invite_opened",
       "invitation_accepted",
       "invitation_declined",
       "workspace_opened",

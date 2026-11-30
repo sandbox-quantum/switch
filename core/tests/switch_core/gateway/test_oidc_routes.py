@@ -27,6 +27,7 @@ from switch_core.db.models import (
     User,
 )
 from switch_core.db.stores.user_store import OidcIdentityRaceError, UserStore
+from switch_core.gateway import dependencies as gw_deps
 from switch_core.gateway.auth import decode_jwt, hash_password
 from switch_core.gateway.auth_routes import auth_config
 from switch_core.gateway.dependencies import get_config
@@ -1077,7 +1078,9 @@ class TestTheCallbackPlacesTheUserInATenant:
             user = await UserStore().get_by_email(session, token["userinfo"]["email"])
             assert user is not None
 
-        assert sink.events("account_created") == [{"method": "oidc"}]
+        assert sink.events("account_created") == [
+            {"method": "oidc", "email_kind": "work", "with_invitation": False}
+        ]
         assert sink.events("signed_in") == [{"method": "oidc"}]
         assert {record.properties["source"] for record in sink.sent} == {source}
         assert {record.identity["user_id"] for record in sink.sent} == {
@@ -1624,3 +1627,53 @@ class TestLoginOptionsAndHandoff:
             )
         set_cookie = exchanged.headers.get("set-cookie")
         assert set_cookie is not None and "switch_auth=" in set_cookie
+        # No telemetry wired here, so no id to hand Console.
+        assert json.loads(exchanged.body)["telemetry_user_id"] is None
+
+    async def test_a_handed_back_sign_in_carries_the_persons_telemetry_id(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """So Switch Console reports a sign-in it took through the browser
+        under the person's id from the first event, as it does a password one."""
+        config = _config()
+        request = _login_request()
+        service, _ = recording_telemetry()
+        monkeypatch.setattr(gw_deps, "current_telemetry", lambda: service)
+        monkeypatch.setattr(oidc_routes, "_client", lambda: _FakeAuthorizeClient())
+        await oidc_routes.oidc_login(
+            request=request,  # type: ignore[arg-type]
+            config=config,
+            return_to="http://127.0.0.1:5000/switch-sign-in",
+            state="s" * 32,
+            challenge=oidc_routes._challenge_of(_VERIFIER),
+        )
+        token = _verified_token("handid@example.com", "okta|handid")
+        monkeypatch.setattr(oidc_routes, "_client", lambda: _FakeClient(token))
+        async with session_factory() as session:
+            response = await oidc_routes.oidc_callback(
+                request=request,  # type: ignore[arg-type]
+                background=BackgroundTasks(),
+                config=config,
+                session=session,
+                session_factory=session_factory,
+                user_store=UserStore(),
+                organization_directory=LocalDirectory(),
+                hosted=None,
+            )
+            code = httpx.URL(response.headers["location"]).params["code"]
+            exchanged = await oidc_routes.oidc_exchange(
+                req=oidc_routes.HandoffExchange(code=code, verifier=_VERIFIER),
+                request=request,  # type: ignore[arg-type]
+                config=config,
+                session=session,
+                session_factory=session_factory,
+                user_store=UserStore(),
+            )
+            user = await UserStore().get_by_email(session, "handid@example.com")
+            assert user is not None
+
+        ids = service.person_ids(user.id)
+        assert ids is not None
+        assert json.loads(exchanged.body)["telemetry_user_id"] == ids.user_id

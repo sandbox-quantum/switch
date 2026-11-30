@@ -29,11 +29,18 @@ describe('what the interface is allowed to report', () => {
   it('passes a catalogued event with permitted values through to the emitter', () => {
     trackFromRenderer({ name: 'view_opened', properties: { view_id: 'settings' } });
 
-    expect(trackEvent).toHaveBeenCalledWith(
-      'view_opened',
-      { view_id: 'settings' },
-      { serverId: null }
-    );
+    expect(trackEvent).toHaveBeenCalledWith('view_opened', { view_id: 'settings' });
+  });
+
+  it('sends an event that is not about one server under no server, whatever the interface names', () => {
+    // Only an event about one server may be sent under a person's id.
+    trackFromRenderer({
+      name: 'view_opened',
+      properties: { view_id: 'settings' },
+      serverId: 'srv-1',
+    });
+
+    expect(trackEvent).toHaveBeenCalledWith('view_opened', { view_id: 'settings' });
   });
 
   it('refuses an event that is not on the list', () => {
@@ -82,17 +89,13 @@ describe('what the interface is allowed to report', () => {
       properties: { view_id: 'noServer', working_dir: '/Users/someone/secret-project' },
     });
 
-    expect(trackEvent).toHaveBeenCalledWith(
-      'view_opened',
-      { view_id: 'noServer' },
-      { serverId: null }
-    );
+    expect(trackEvent).toHaveBeenCalledWith('view_opened', { view_id: 'noServer' });
   });
 
   it('accepts an event that carries nothing of its own', () => {
     trackFromRenderer({ name: 'renderer_crashed', properties: {} });
 
-    expect(trackEvent).toHaveBeenCalledWith('renderer_crashed', {}, { serverId: null });
+    expect(trackEvent).toHaveBeenCalledWith('renderer_crashed', {});
   });
 
   it('refuses a missing property rather than sending the event without it', () => {
@@ -107,11 +110,10 @@ describe('what the interface is allowed to report', () => {
       properties: { command_id: 'app.settings', invoked_by: 'shortcut' },
     });
 
-    expect(trackEvent).toHaveBeenCalledWith(
-      'command_executed',
-      { command_id: 'app.settings', invoked_by: 'shortcut' },
-      { serverId: null }
-    );
+    expect(trackEvent).toHaveBeenCalledWith('command_executed', {
+      command_id: 'app.settings',
+      invoked_by: 'shortcut',
+    });
   });
 
   it('reports an event every time it happens', () => {

@@ -34,6 +34,7 @@ from switch_core.gateway.auth import (
     set_session_cookie,
     signed_in_now,
     signup_refused_by_edge,
+    tenants_with_invitations_for,
 )
 from switch_core.gateway.dependencies import (
     current_telemetry,
@@ -42,7 +43,9 @@ from switch_core.gateway.dependencies import (
     get_session_factory,
     get_system_session,
     get_user_store,
+    telemetry_user_id,
 )
+from switch_core.gateway.email_domains import email_kind
 from switch_core.gateway.hosted_machines import hosted_settings, warm_after_sign_in
 from switch_core.gateway.sign_in_events import record_sign_in, sign_in_failed
 from switch_core.organization_directory import (
@@ -493,7 +496,23 @@ async def oidc_callback(
         person=user.id,
     ):
         if created:
-            emit_safely(current_telemetry(), "account_created", {"method": "oidc"})
+            emit_safely(
+                current_telemetry(),
+                "account_created",
+                {
+                    "method": "oidc",
+                    "email_kind": email_kind(user.email),
+                    "with_invitation": bool(
+                        await tenants_with_invitations_for(session_factory, user.email)
+                    ),
+                },
+            )
+            if join_tenant:
+                emit_safely(
+                    current_telemetry(),
+                    "workspace_member_joined",
+                    {"via": "default_workspace", "role": "member"},
+                )
         emit_safely(current_telemetry(), "signed_in", {"method": "oidc"})
     await _bring_in_organizations(session_factory, organization_directory, user, sub)
     await record_sign_in(
@@ -584,7 +603,9 @@ async def oidc_exchange(
     user = await session.get(User, str(payload.get("user_id", "")))
     if user is None:
         raise refuse("unknown_account")
-    response = JSONResponse({"ok": True})
+    response = JSONResponse(
+        {"ok": True, "telemetry_user_id": telemetry_user_id(user.id)}
+    )
     set_session_cookie(
         response,
         user,

@@ -32,7 +32,7 @@ import {
 import { workspaceUnavailability } from '@shared/core/workspaces/workspaces';
 import { clearDashboardWindowSession } from './dashboard-window-sessions';
 import { deleteManagedClaudeCredential } from './managed-claude-credential';
-import { deploymentKindOf } from './server-deployment-kind';
+import { deploymentKindOf, forgetServerDeploymentKind } from './server-deployment-kind';
 import { switchCloudEndpoint } from './switch-cloud';
 
 // Keyed to the server, not the workspace: one gateway session cookie covers
@@ -440,6 +440,7 @@ export async function removeServer(id: string): Promise<void> {
   // both by foreign key: workspaces cascade, agents are set null.
   await db.delete(switchServers).where(eq(switchServers.id, id));
   forgetServerSession(id);
+  if (server) forgetServerDeploymentKind(server.url);
 
   // Removing an already-absent server is not a server being removed.
   if (server) trackEvent('server_removed', { server_kind: serverKindOf(server) });

@@ -58,6 +58,7 @@ from switch_core.db.stores.room_schedule_store import RoomScheduleStore
 from switch_core.db.stores.user_store import UserStore
 from switch_core.gateway.auth import get_current_user, rebind_if_left
 from switch_core.gateway.dependencies import (
+    current_telemetry,
     get_agent_store,
     get_api_key_store,
     get_config,
@@ -100,6 +101,7 @@ from switch_core.gateway.tenants import (
 from switch_core.gateway.workspace_creation import refuse_a_workspace_name_taken
 from switch_core.organization_access import AccessRevocation
 from switch_core.room_schedules import skip_missed_runs
+from switch_core.telemetry.people import report_workspace_join
 
 router = APIRouter()
 
@@ -314,6 +316,13 @@ async def add_organization_member_to_workspace(
             user_id=req.user_id,
             role=req.role,
             organization_role="member",
+        )
+        report_workspace_join(
+            bound,
+            current_telemetry(),
+            via="admin_added",
+            role=req.role,
+            person=req.user_id,
         )
         await record_audit_event(
             bound,

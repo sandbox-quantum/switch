@@ -84,6 +84,7 @@ from switch_core.telemetry.snapshot import (
     normalise_platform,
     room_had_human_activity,
 )
+from switch_core.telemetry.templates import template_of_room
 from switch_core.tenant_context import tenant_scope
 
 if TYPE_CHECKING:
@@ -1324,6 +1325,9 @@ class RoomService:
             self._telemetry,
             "room_created",
             {
+                "template": template_of_room(
+                    config.from_template, config.template_name
+                ),
                 "channel_type": normalise_channel_type(channel_type),
                 "bridge_platform": platform,
                 "agent_count": len(agent_ids),

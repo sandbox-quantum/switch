@@ -97,7 +97,11 @@ async def test_a_failure_to_record_is_logged_and_the_run_stands(caplog):
     assert "will not be updated" in caplog.text
     # The buddy exists whatever became of the record, and is its owner's.
     assert sink.events("buddy_created") == [
-        {"known_agent_type": "claude-code", "created_by_kind": "user"}
+        {
+            "known_agent_type": "claude-code",
+            "created_by_kind": "user",
+            "placement": "unknown",
+        }
     ]
     assert sink.sent[0].identity["user_id"]
 

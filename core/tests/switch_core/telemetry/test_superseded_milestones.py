@@ -273,7 +273,7 @@ class TestComingOnline:
             connection = registry.get(connection_id)
             assert connection is not None
             await reporter.started(
-                SimpleNamespace(metadata_={"known_agent_type": "codex"}),  # type: ignore[arg-type]
+                SimpleNamespace(metadata_={"known_agent_type": "codex"}, owner_id=None),  # type: ignore[arg-type]
                 connection,
             )
         await service.aclose()

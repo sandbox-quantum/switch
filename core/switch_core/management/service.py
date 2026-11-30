@@ -2089,10 +2089,12 @@ class ManagementService:
         except InvalidIconUrl as exc:
             raise ManagementError(422, reason_codes.VALIDATION_ERROR, str(exc)) from exc
         spec, options, metadata = _known_agent_registration(definition, None)
+        placement = controller.kind if controller is not None else "none"
         await session.commit()
         try:
             result = await protocol.register_agent(
-                registration_path="gateway",
+                registration_path="managed",
+                placement=placement,
                 name=request.name,
                 description=request.description,
                 display_name=request.display_name,

@@ -36,12 +36,14 @@ export default function AcceptInvitePage({ token }: { token: string }) {
     let current = true;
     previewInvitation(token).then(
       (found) => {
-        if (current) setPreview(found);
+        if (!current) return;
+        reportDone("invite_opened");
+        setPreview(found);
       },
       // Kept until they choose Continue, which drops it.
       (err: unknown) => {
         if (!current) return;
-        reportFailed("invitation_accepted", failureReason(err, { forbidden: "invite_invalid" }));
+        reportFailed("invite_opened", failureReason(err, { forbidden: "invite_invalid" }));
         setError(err instanceof Error ? err.message : "Could not read the invitation");
       },
     );

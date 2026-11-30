@@ -127,16 +127,24 @@ class TestWebEvents:
         service = _service(sink)
 
         service.emit_web(
-            "page_viewed", Attribution("web", "user-1"), page="/chats/agents/:id"
+            "page_viewed",
+            Attribution("web", "user-1"),
+            1_795_000_000_000,
+            page="/chats/agents/:id",
+        )
+        service.emit_web(
+            "page_viewed", Attribution("web", None), None, page="/overview"
         )
 
-        (record,) = sink.sent
-        assert record.name == "switch_web.page_viewed"
-        assert record.properties == {
+        visit, without = sink.sent
+        assert visit.name == "switch_web.page_viewed"
+        assert visit.properties == {
             "page": "/chats/agents/:id",
+            "flint.session_id": 1_795_000_000_000,
             "deployment_kind": "switch_cloud",
             "source": "web",
         }
+        assert "flint.session_id" not in without.properties
 
     @pytest.mark.parametrize(
         ("event", "properties"),
@@ -152,5 +160,5 @@ class TestWebEvents:
     ) -> None:
         with pytest.raises(TelemetryCatalogueError):
             _service(RecordingSink()).emit_web(
-                event, Attribution("web", None), **properties
+                event, Attribution("web", None), None, **properties
             )

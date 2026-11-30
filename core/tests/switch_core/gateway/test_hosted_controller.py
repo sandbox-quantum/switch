@@ -1875,7 +1875,9 @@ async def test_each_timeout_is_reported_with_its_own_reason(
     await list_machines(app.client)
     await list_machines(app.client)
 
-    assert reported.events("cloud_machine_failed") == [{"reason": reason}]
+    assert reported.events("cloud_machine_failed") == [
+        {"backend": "vm", "reason": reason}
+    ]
 
 
 async def test_a_departed_owner_is_reported_once(controller_app, reported):
@@ -1889,7 +1891,9 @@ async def test_a_departed_owner_is_reported_once(controller_app, reported):
     assert (await prepare(app.client, app.machine_id)).status_code == 409
     assert (await prepare(app.client, app.machine_id)).status_code == 409
 
-    assert reported.events("cloud_machine_failed") == [{"reason": "owner_left"}]
+    assert reported.events("cloud_machine_failed") == [
+        {"backend": "vm", "reason": "owner_left"}
+    ]
 
 
 async def test_an_observed_error_is_reported_by_its_code_once(controller_app, reported):
@@ -1905,7 +1909,9 @@ async def test_an_observed_error_is_reported_by_its_code_once(controller_app, re
             error_code="machine_needs_attention",
         )
 
-    assert reported.events("cloud_machine_failed") == [{"reason": "needs_attention"}]
+    assert reported.events("cloud_machine_failed") == [
+        {"backend": "vm", "reason": "needs_attention"}
+    ]
 
 
 @pytest.fixture
@@ -1969,7 +1975,9 @@ async def test_a_machine_that_was_woken_and_never_connected_counts_as_wake_faile
     caplog.set_level(logging.WARNING, logger="switch_core.gateway.hosted_controller")
     await list_machines(app.client)
 
-    assert reported.events("cloud_machine_failed") == [{"reason": "never_connected"}]
+    assert reported.events("cloud_machine_failed") == [
+        {"backend": "vm", "reason": "never_connected"}
+    ]
     assert _failure_reasons(machine_metrics) == [reason]
     (line,) = [r for r in caplog.records if "failed:" in r.getMessage()]
     fields = getattr(line, STRUCTURED_FIELDS)["switch"]
@@ -2012,7 +2020,9 @@ async def test_an_error_while_stopping_counts_as_stop_failed(
         error="The instance would not stop.",
     )
 
-    assert reported.events("cloud_machine_failed") == [{"reason": "reported"}]
+    assert reported.events("cloud_machine_failed") == [
+        {"backend": "vm", "reason": "reported"}
+    ]
     assert _failure_reasons(machine_metrics) == [reason]
 
 
@@ -2066,7 +2076,9 @@ async def test_needing_attention_before_ever_being_ready_counts_as_launch_refuse
         error_code="machine_needs_attention",
     )
 
-    assert reported.events("cloud_machine_failed") == [{"reason": "needs_attention"}]
+    assert reported.events("cloud_machine_failed") == [
+        {"backend": "vm", "reason": "needs_attention"}
+    ]
     assert _failure_reasons(machine_metrics) == [reason]
 
 
@@ -2117,7 +2129,9 @@ async def test_a_late_report_on_a_never_ready_machine_wanted_stopped_is_stop_fai
         error_code="machine_needs_attention",
     )
 
-    assert reported.events("cloud_machine_failed") == [{"reason": "needs_attention"}]
+    assert reported.events("cloud_machine_failed") == [
+        {"backend": "vm", "reason": "needs_attention"}
+    ]
     assert _failure_reasons(machine_metrics) == ["stop_failed"]
 
 

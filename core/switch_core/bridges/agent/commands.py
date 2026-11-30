@@ -2121,6 +2121,10 @@ async def _cmd_link_account(
                 account_name=account.external_username,
                 code=code,
                 only_here=True,
+                # An in-room command has no telemetry service to hand, so a
+                # link confirmed this way goes unreported; the bridge's own
+                # commands and prompts report theirs.
+                telemetry=None,
             )
     if reply is not None:
         await _reply(host, room, event, reply)

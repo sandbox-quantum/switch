@@ -143,7 +143,7 @@ import {
   assertServerAddress,
   NotTheServerAddressError,
 } from './server-address';
-import { deploymentKindOf, recordServerDeploymentKind } from './server-deployment-kind';
+import { recordServerDeploymentKind } from './server-deployment-kind';
 import { serverKindById } from './server-kind';
 import { signOutOnServer } from './server-sign-out';
 import {
@@ -464,13 +464,15 @@ async function readAuthConfig(server: SwitchServer): Promise<SwitchAuthConfig> {
 const askedDeploymentKind = new Set<string>();
 
 /**
- * Ask a signed-in server which kind it is, once, when it has not said yet
+ * Ask a signed-in server which kind it is, once a run
  * (`server-deployment-kind.ts`): every event about it then reports Switch Cloud
- * as `cloud`. Best effort and never awaited — a server that cannot answer
- * keeps being told by its address.
+ * as `cloud`. Asked again each run even when it said before, so a server that
+ * changed what it is, at the same address, is not described by the old answer
+ * for good. Best effort and never awaited — a server that cannot answer keeps
+ * the last answer, or is told by its address.
  */
 function learnDeploymentKind(server: SwitchServer): void {
-  if (server.managed || deploymentKindOf(server.url) !== null) return;
+  if (server.managed) return;
   if (askedDeploymentKind.has(server.url)) return;
   askedDeploymentKind.add(server.url);
   void readAuthConfig(server).catch((error: unknown) => {

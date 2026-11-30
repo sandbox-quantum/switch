@@ -515,7 +515,8 @@ class TestControllerMachines:
                 )
                 await report_status(client, controller, 4)  # type: ignore[arg-type]
                 assert reported.events("cloud_machine_ready")[1] == {
-                    "new_machine": False
+                    "new_machine": False,
+                    "backend": "vm",
                 }
                 # A's metric agrees: the second ready is a restart.
                 restarted = [

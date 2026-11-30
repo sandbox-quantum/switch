@@ -21,6 +21,8 @@ import logging
 import time
 from datetime import UTC, datetime
 
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
 from switch_core.bridges.agent.protocol.agent_connections import (
     HEARTBEAT_TTL_SECONDS,
     UNRECORDED,
@@ -29,8 +31,10 @@ from switch_core.bridges.agent.protocol.agent_connections import (
     Closure,
 )
 from switch_core.db.models import Agent
-from switch_core.telemetry import TelemetryService, emit_safely
-from switch_core.telemetry.service import emit_safely_at
+from switch_core.telemetry import TelemetryService
+from switch_core.telemetry.agents import describe_agent
+from switch_core.telemetry.attribution import Attribution, current_attribution
+from switch_core.telemetry.service import emit_safely_as, emit_safely_at
 from switch_core.telemetry.snapshot import normalise_known_agent_type
 
 logger = logging.getLogger(__name__)
@@ -81,9 +85,13 @@ class SessionReporter:
         self,
         telemetry: TelemetryService | None,
         connections: AgentConnectionRegistry | None = None,
+        session_factory: async_sessionmaker[AsyncSession] | None = None,
     ) -> None:
         self._telemetry = telemetry
         self._connections = connections
+        # Where `agent_connected` reads which device the agent runs on; without
+        # one (a test's reporter), it says `unknown`.
+        self._session_factory = session_factory
         # AgentConnection ids whose stream was actually handed back. A connection
         # closed before that — a rejected room claim — is not part of any
         # session and must not end one.
@@ -105,7 +113,24 @@ class SessionReporter:
 
         runtime = normalise_known_agent_type(agent.metadata_)
         self._sessions[conn.agent_id] = _Session(time.monotonic(), runtime)
-        emit_safely(self._telemetry, "agent_connected", {"known_agent_type": runtime})
+        placement = (
+            await describe_agent(self._session_factory, agent)
+            if self._session_factory is not None
+            and self._telemetry is not None
+            and self._telemetry.enabled
+            else "unknown"
+        )
+        # The agent's owner's: their agent coming online is them using Switch
+        # through it, whoever started it.
+        emit_safely_as(
+            self._telemetry,
+            "agent_connected",
+            Attribution(
+                source=current_attribution().source,
+                person=getattr(agent, "owner_id", None),
+            ),
+            {"known_agent_type": runtime, "placement": placement},
+        )
         if self._telemetry is not None:
             await self._telemetry.emit_milestone(
                 "first_agent_connected", known_agent_type=runtime

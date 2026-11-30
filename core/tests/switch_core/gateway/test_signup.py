@@ -24,6 +24,7 @@ from switch_core.db.stores.hosted_machine_store import (
 )
 from switch_core.db.stores.user_store import UserStore
 from switch_core.gateway import auth_routes, hosted_machines
+from switch_core.gateway import dependencies as gw_deps
 from switch_core.gateway.auth import decode_jwt, get_current_user, verify_password
 from switch_core.gateway.auth_routes import MACHINE_OWNER_STOPPED, _prewarm
 from switch_core.gateway.auth_routes import router as auth_router
@@ -777,13 +778,16 @@ def reported(monkeypatch):
     service, sink = recording_telemetry()
     monkeypatch.setattr(auth_routes, "current_telemetry", lambda: service)
     monkeypatch.setattr(hosted_machines, "current_telemetry", lambda: service)
+    monkeypatch.setattr(gw_deps, "current_telemetry", lambda: service)
     return sink
 
 
 async def test_a_sign_up_reports_the_account_and_the_new_machine(signup_app, reported):
     assert (await _signup(signup_app)).status_code == 201
 
-    assert reported.events("account_created") == [{"method": "signup"}]
+    assert reported.events("account_created") == [
+        {"method": "signup", "email_kind": "work", "with_invitation": False}
+    ]
     assert reported.events("cloud_machine_requested") == [{"change": "new"}]
 
 
@@ -797,6 +801,9 @@ async def test_signing_up_and_in_are_reported_as_the_person(signup_app, reported
     user = await _user(signup_app, "new.person@example.com")
 
     assert reported.events("signed_in") == [{"method": "password"}]
+    assert reported.events("workspace_member_joined") == [
+        {"via": "default_workspace", "role": "member"}
+    ]
     people = {
         record.identity["user_id"]
         for record in reported.sent
@@ -844,7 +851,9 @@ async def test_refused_sign_ups_say_why(signup_app, reported):
         {"reason": "email_taken"},
         {"reason": "disabled"},
     ]
-    assert reported.events("account_created") == [{"method": "signup"}]
+    assert reported.events("account_created") == [
+        {"method": "signup", "email_kind": "work", "with_invitation": False}
+    ]
 
 
 async def test_a_sign_up_over_the_hourly_cap_is_reported_as_rate_limited(

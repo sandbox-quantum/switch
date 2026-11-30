@@ -37,6 +37,7 @@ from switch_core.official_templates import (
     official_templates,
 )
 from switch_core.providers.registry import provider_ids
+from switch_core.telemetry.agents import placement_by_id
 from switch_core.telemetry.buddies import (
     BUDDY_TEMPLATE_ID,
     as_owners,
@@ -212,6 +213,9 @@ async def record_install(
                 {
                     "known_agent_type": known_agent_type_of_provider(plan.provider),
                     "created_by_kind": created_by_kind,
+                    "placement": await placement_by_id(
+                        session_factory, tenant_id, agent_ids[plan.name]
+                    ),
                 },
             )
     try:

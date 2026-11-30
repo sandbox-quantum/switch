@@ -49,8 +49,10 @@ from switch_core.db.models import (
 from switch_core.db.stores.external_user_store import ExternalUserStore
 from switch_core.db.stores.service_connection_store import ServiceConnectionStore
 from switch_core.gateway.auth import get_current_user, require_tenant_admin
-from switch_core.gateway.dependencies import get_session
+from switch_core.gateway.dependencies import current_telemetry, get_session
 from switch_core.gateway.known_agents import known_agent_for
+from switch_core.telemetry import emit_safely
+from switch_core.telemetry.people import report_service_connected, service_of
 
 router = APIRouter()
 STORE = ServiceConnectionStore()
@@ -510,6 +512,7 @@ async def connect_with_key(
     )
     if isinstance(linked, JSONResponse):
         return linked
+    report_service_connected(current_telemetry(), service, "token")
     return {"warning": linked, "external_identity": checked.label}
 
 
@@ -562,6 +565,7 @@ async def connect_with_paste(
     )
     if isinstance(linked, JSONResponse):
         return linked
+    report_service_connected(current_telemetry(), service, "token")
     return {
         "warning": linked,
         "external_identity": checked.label,
@@ -637,6 +641,11 @@ async def disconnect_service(
         warning = await broker.disconnect(session, user.id, service)
     except ServiceError as error:
         return service_refusal(error)
+    emit_safely(
+        current_telemetry(),
+        "service_disconnected",
+        {"service": service_of(service), "age_days": None},
+    )
     return {"warning": warning}
 
 
@@ -711,6 +720,9 @@ async def set_service_grant(
         )
     except ServiceError as error:
         return service_refusal(error)
+    emit_safely(
+        current_telemetry(), "agent_service_granted", {"service": service_of(service)}
+    )
     return {
         "grant": await _grant_view(session, broker, agent, grant),
         "warning": warning,

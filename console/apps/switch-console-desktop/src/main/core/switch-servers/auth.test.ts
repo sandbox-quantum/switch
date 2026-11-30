@@ -28,8 +28,13 @@ const consoleIdentityHeaders = vi.hoisted(() =>
   vi.fn(async (): Promise<Record<string, string>> => ({}))
 );
 vi.mock('./console-identity', () => ({ consoleIdentityHeaders }));
-vi.mock('@main/core/telemetry/server-user-ids', () => ({
+const { forgetServerUserId, keepServerUserIdFrom } = vi.hoisted(() => ({
+  forgetServerUserId: vi.fn(async () => {}),
   keepServerUserIdFrom: vi.fn(async () => {}),
+}));
+vi.mock('@main/core/telemetry/server-user-ids', () => ({
+  forgetServerUserId,
+  keepServerUserIdFrom,
 }));
 vi.mock('@main/lib/logger', () => ({ log: { warn: logWarn, error: vi.fn(), info: vi.fn() } }));
 
@@ -500,6 +505,12 @@ describe('oidcLogin', () => {
     // host, and the server keeps the sign-in state in a cookie on the host the
     // flow started on.
     expect(await loadedPage(EXTERNAL)).toBe('https://switch.example.com/gateway/auth/oidc/login');
+  });
+
+  it('forgets the id the last sign-in to the server was reported under', async () => {
+    // Whoever signs in now may be someone else; their own id is read after.
+    await loadedPage(EXTERNAL);
+    expect(forgetServerUserId).toHaveBeenCalledWith('srv-external');
   });
 
   it('starts on the server’s own address otherwise', async () => {

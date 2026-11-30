@@ -20,13 +20,15 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.db.models import Agent
 from switch_core.db.session_scope import tenant_session
+from switch_core.telemetry.agents import describe_agent
+from switch_core.telemetry.attribution import Attribution, current_attribution
 from switch_core.telemetry.buddies import find_buddy
 from switch_core.telemetry.deployment import (
     SESSION_START_CLAIM_PREFIX,
     claim_milestone,
     prune_claims,
 )
-from switch_core.telemetry.service import TelemetryService, emit_safely
+from switch_core.telemetry.service import TelemetryService, emit_safely_as
 from switch_core.telemetry.snapshot import normalise_known_agent_type
 
 logger = logging.getLogger(__name__)
@@ -134,13 +136,17 @@ async def report_session_started(
             session_factory, f"{CLAIM_PREFIX}{agent.id}:{session_id}"
         ):
             return False
-        emit_safely(
+        # The agent's owner's: a session is their agent doing work for them,
+        # whoever or whatever started it.
+        emit_safely_as(
             telemetry,
             "session_started",
+            Attribution(source=current_attribution().source, person=agent.owner_id),
             {
                 "start_source": start_source,
                 "known_agent_type": known_agent_type,
                 "is_buddy": await _is_buddy(session_factory, agent),
+                "placement": await describe_agent(session_factory, agent),
             },
         )
     await telemetry.emit_milestone(

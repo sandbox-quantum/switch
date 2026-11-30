@@ -23,6 +23,42 @@ export const FLUSH_MS = 2_000;
 interface Queued {
   name: WebEventName;
   properties: Record<string, string>;
+  /** When the visit it belongs to began (`visitStart`). */
+  visit: number;
+}
+
+/** How long a tab may sit unused before its next event starts a new visit. */
+export const VISIT_IDLE_MS = 30 * 60_000;
+const VISIT_KEY = "switch.telemetry.visit";
+
+/**
+ * When this tab's visit began, in epoch milliseconds: sent with its events
+ * as `session_id` (the server sends it on as `flint.session_id`, as Switch
+ * Console sends its own), so a visit's events can be grouped. A time and
+ * nothing else; kept in the tab's own storage, so a reload carries on the
+ * visit and another tab has its own, and started again after
+ * `VISIT_IDLE_MS` without an event.
+ */
+function visitStart(now: number): number {
+  let start = now;
+  try {
+    const kept: unknown = JSON.parse(sessionStorage.getItem(VISIT_KEY) ?? "null");
+    if (
+      kept &&
+      typeof kept === "object" &&
+      "start" in kept &&
+      "last" in kept &&
+      typeof kept.start === "number" &&
+      typeof kept.last === "number" &&
+      now - kept.last < VISIT_IDLE_MS
+    )
+      start = kept.start;
+    sessionStorage.setItem(VISIT_KEY, JSON.stringify({ start, last: now }));
+  } catch {
+    // Storage refused (a private window, a full quota): each event is then
+    // its own visit's start, which is wrong but harmless.
+  }
+  return start;
 }
 
 type Wanted = "unknown" | "yes" | "no";
@@ -33,12 +69,21 @@ let started = false;
 let asking: Promise<void> | null = null;
 let timer: ReturnType<typeof setTimeout> | null = null;
 let askFailed = false;
+/** Posts that failed in a row, for backing off while the server is away. */
+let failures = 0;
+
+/** The longest a failed post waits before trying again. */
+export const MAX_RETRY_MS = 60_000;
 
 /** Report one event. Never throws. */
 export function report<E extends WebEventName>(name: E, properties: WebEventProperties<E>): void {
   try {
     if (wanted === "no") return;
-    waiting.push({ name, properties: { ...(properties as Record<string, string>) } });
+    waiting.push({
+      name,
+      properties: { ...(properties as Record<string, string>) },
+      visit: visitStart(Date.now()),
+    });
     if (waiting.length > MAX_WAITING) waiting = waiting.slice(-MAX_WAITING);
     schedule();
   } catch (err) {
@@ -59,11 +104,7 @@ function onHidden(): void {
   if (document.visibilityState === "hidden") sendBeforeLeaving();
 }
 
-/** How long reporting waits at start for a page to ask the server's
- * configuration anyway (the sign-in page does) before asking itself. */
-export const ASK_AFTER_MS = 500;
-
-/** Start sending: once, when the dashboard starts. Asks early whether the
+/** Start sending: once, when the dashboard starts. Asks at once whether the
  * server wants usage, so what a page reports just before it navigates away
  * (accepting an invitation reloads the page) is not lost for not knowing. */
 export function startReporting(): void {
@@ -71,18 +112,17 @@ export function startReporting(): void {
   started = true;
   window.addEventListener("pagehide", sendBeforeLeaving);
   document.addEventListener("visibilitychange", onHidden);
-  setTimeout(() => {
-    if (wanted === "unknown") void askWhetherWanted();
-  }, ASK_AFTER_MS);
+  if (wanted === "unknown") void askWhetherWanted();
   schedule();
 }
 
 function schedule(): void {
   if (!started || timer !== null || waiting.length === 0) return;
+  const delay = failures === 0 ? FLUSH_MS : Math.min(FLUSH_MS * 2 ** failures, MAX_RETRY_MS);
   timer = setTimeout(() => {
     timer = null;
     void flush();
-  }, FLUSH_MS);
+  }, delay);
 }
 
 async function askWhetherWanted(): Promise<void> {
@@ -106,12 +146,24 @@ async function askWhetherWanted(): Promise<void> {
   return asking;
 }
 
+/** What is waiting, in posts the server takes: at most `MAX_BATCH` each, and
+ * each of one visit, as a post names the one visit its events belong to. */
 function take(): Queued[][] {
   const batches: Queued[][] = [];
-  for (let at = 0; at < waiting.length; at += MAX_BATCH)
-    batches.push(waiting.slice(at, at + MAX_BATCH));
+  for (const event of waiting) {
+    const last = batches.at(-1);
+    if (last && last.length < MAX_BATCH && last[0]!.visit === event.visit) last.push(event);
+    else batches.push([event]);
+  }
   waiting = [];
   return batches;
+}
+
+function body(batch: Queued[]): string {
+  return JSON.stringify({
+    events: batch.map(({ name, properties }) => ({ name, properties })),
+    session_id: batch[0]!.visit,
+  });
 }
 
 /** Post what is waiting. Exported for tests. */
@@ -119,7 +171,16 @@ export async function flush(): Promise<void> {
   try {
     if (wanted === "unknown") await askWhetherWanted();
     if (wanted !== "yes") return;
-    for (const batch of take()) await post(batch);
+    const batches = take();
+    for (const [index, batch] of batches.entries()) {
+      if (await post(batch)) continue;
+      // Kept for the next try, ahead of anything reported since, and the
+      // tries spaced out while the server stays away.
+      putBack(batches.slice(index));
+      failures += 1;
+      return;
+    }
+    failures = 0;
   } catch (err) {
     console.warn("Could not send usage events", err);
   } finally {
@@ -127,29 +188,49 @@ export async function flush(): Promise<void> {
   }
 }
 
-async function post(batch: Queued[]): Promise<void> {
-  const res = await gatewayFetch(ENDPOINT, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ events: batch }),
-  });
-  if (res.ok) return;
+/** Return unsent batches to the front of the queue, within its bound. */
+function putBack(batches: Queued[][]): void {
+  waiting = [...batches.flat(), ...waiting];
+  if (waiting.length > MAX_WAITING) waiting = waiting.slice(0, MAX_WAITING);
+}
+
+/** Post one batch. False when it should be tried again: no answer, too many
+ * sent, or the server failing. A refusal (400) is the dashboard's mistake,
+ * warned about and dropped, as trying again would only be refused again. */
+async function post(batch: Queued[]): Promise<boolean> {
+  let res: Response;
+  try {
+    res = await gatewayFetch(ENDPOINT, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: body(batch),
+    });
+  } catch (err) {
+    console.warn("Could not send usage events; trying again later", err);
+    return false;
+  }
+  if (res.ok) return true;
   const detail: unknown = await res
     .json()
     .then((body: unknown) => (body && typeof body === "object" && "detail" in body ? body.detail : null))
     .catch(() => null);
+  const retry = res.status === 429 || res.status >= 500;
   console.warn(
     res.status === 400
       ? "Switch refused usage events the dashboard should not have sent"
-      : `Switch did not take usage events (${res.status})`,
+      : `Switch did not take usage events (${res.status})${retry ? "; trying again later" : ""}`,
     detail,
   );
+  return !retry;
 }
 
 /** The page is going away: what is waiting goes now, in requests the
  * browser finishes after the page has gone. */
 function sendBeforeLeaving(): void {
-  if (wanted !== "yes" || waiting.length === 0) return;
+  // Sent while it is still unknown whether the server wants them, too: the
+  // page may not get another chance, and a server that reports nothing
+  // discards what it is sent.
+  if (wanted === "no" || waiting.length === 0) return;
   if (timer !== null) {
     clearTimeout(timer);
     timer = null;
@@ -160,22 +241,24 @@ function sendBeforeLeaving(): void {
       keepalive: true,
       credentials: "include",
       headers: { "Content-Type": "application/json", [CLIENT_HEADER]: CLIENT_NAME },
-      body: JSON.stringify({ events: batch }),
+      body: body(batch),
     }).catch((err: unknown) => console.warn("Could not send usage events", err));
   }
 }
 
 /** For tests: what is queued, and a clean slate. */
-export function queuedForTests(): readonly Queued[] {
-  return waiting;
+export function queuedForTests(): readonly Pick<Queued, "name" | "properties">[] {
+  return waiting.map(({ name, properties }) => ({ name, properties }));
 }
 
 export function resetReportingForTests(): void {
+  sessionStorage.removeItem(VISIT_KEY);
   waiting = [];
   wanted = "unknown";
   started = false;
   asking = null;
   askFailed = false;
+  failures = 0;
   if (timer !== null) clearTimeout(timer);
   timer = null;
   window.removeEventListener("pagehide", sendBeforeLeaving);

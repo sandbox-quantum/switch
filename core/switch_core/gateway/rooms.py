@@ -141,6 +141,7 @@ from switch_core.rooms_yaml import (
     template_json_schema,
 )
 from switch_core.telemetry import emit_after_commit
+from switch_core.telemetry.templates import report_template_run
 from switch_core.template_installs import record_install, vouched_source
 from switch_core.template_runs import (
     LISTEN_TIMEOUT_SECONDS,
@@ -1000,6 +1001,13 @@ async def run_template_document(
             created=result["created_agents"],
             telemetry=protocol.telemetry,
             created_by_kind="user",
+        )
+    if isinstance(result, dict):
+        report_template_run(
+            protocol.telemetry,
+            template_id=None if source is None else source.template_id,
+            run_by_kind="user",
+            result=result,
         )
     if source is not None and loaded is not None and isinstance(result, dict):
         await _count_run(session, template_store, loaded.id, user.id)

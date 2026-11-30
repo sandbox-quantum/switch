@@ -98,6 +98,8 @@ from switch_core.management.schemas import (
 )
 from switch_core.management.service import ManagementService
 from switch_core.management.wake_replay import resume_cursors_after_wake
+from switch_core.telemetry import emit_safely
+from switch_core.telemetry.people import as_person
 
 logger = logging.getLogger(__name__)
 
@@ -206,6 +208,7 @@ async def enroll_controller(
         async_sessionmaker[AsyncSession], Depends(get_management_session_factory)
     ],
     broker: Annotated[ServiceBroker, Depends(get_service_broker)],
+    protocol: Annotated[AgentCore, Depends(get_protocol)],
 ) -> dict[str, str | bool]:
     """Spend an enrollment code. `adopted`: the controller took over its
     owner's device on the same machine, account and data folder, which keeps its id and
@@ -231,6 +234,14 @@ async def enroll_controller(
                 broker,
                 ServiceTokenIssuance.controller_id == enrolled.controller.id,
             )
+    # The device's owner's, as the code was theirs: the request is the
+    # device's own, before it has any credential.
+    with as_person(enrolled.controller.owner_id):
+        emit_safely(
+            protocol.telemetry,
+            "device_enrolled",
+            {"kind": enrolled.controller.kind, "adopted": enrolled.adopted},
+        )
     return {
         "controller_id": enrolled.controller.id,
         "credential": enrolled.credential,

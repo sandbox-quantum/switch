@@ -48,6 +48,17 @@ export function recordServerDeploymentKind(url: string, kind: ServerDeploymentKi
   });
 }
 
+/** Forget what the server at `url` said, when it is removed: whatever is at
+ * that address next may be another kind of server. */
+export function forgetServerDeploymentKind(url: string): void {
+  if (!known.delete(normaliseServerUrl(url))) return;
+  void store.setOrThrow('kinds', Object.fromEntries(known)).catch((error: unknown) => {
+    log.warn('switch-servers: could not forget which kind of server a server was', {
+      error: String(error),
+    });
+  });
+}
+
 /** For tests: forget everything this run has learned. */
 export function resetServerDeploymentKindsForTest(): void {
   known.clear();

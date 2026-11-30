@@ -28,6 +28,21 @@ const OS_TYPES: Record<string, string> = {
  */
 export type TrackOptions = { serverId?: string | null };
 
+/**
+ * The events about one server: those that carry its `server_kind`. Only they
+ * may name a server, so only they can be sent under a person's id: an event
+ * about the app alone that named one by mistake fails to compile, rather than
+ * shipping a pseudonym where `docs/TELEMETRY.md` says there is none.
+ */
+export type ServerScopedEvent = {
+  [K in TelemetryEventName]: 'server_kind' extends keyof TelemetryEventMap[K] ? K : never;
+}[TelemetryEventName];
+
+/** What an event of `K` may say it is about. */
+export type TrackOptionsFor<K extends TelemetryEventName> = K extends ServerScopedEvent
+  ? TrackOptions
+  : { serverId?: never };
+
 class TelemetryService {
   private reportedDisabled = new Set<TelemetryDisabledReason>();
   private appVersion: Promise<string> | null = null;
@@ -188,7 +203,7 @@ export async function forgetInstallIdWithoutConsent(): Promise<void> {
 export function trackEvent<K extends TelemetryEventName>(
   name: K,
   properties: TelemetryEventMap[K],
-  options: TrackOptions = {}
+  options: TrackOptionsFor<K> = {}
 ): void {
   send(name, properties, Date.now(), false, options);
 }
@@ -198,7 +213,7 @@ export function trackEventAt<K extends TelemetryEventName>(
   name: K,
   properties: TelemetryEventMap[K],
   timeMs: number,
-  options: TrackOptions = {}
+  options: TrackOptionsFor<K> = {}
 ): void {
   send(name, properties, timeMs, false, options);
 }
@@ -212,7 +227,7 @@ export function trackEventAt<K extends TelemetryEventName>(
 export function trackBackgroundEvent<K extends TelemetryEventName>(
   name: K,
   properties: TelemetryEventMap[K],
-  options: TrackOptions = {}
+  options: TrackOptionsFor<K> = {}
 ): void {
   send(name, properties, Date.now(), true, options);
 }

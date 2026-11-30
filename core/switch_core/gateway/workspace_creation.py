@@ -43,6 +43,7 @@ from switch_core.gateway.auth import (
     AuthenticatedCaller,
     SignedIn,
     every_workspace_of,
+    list_tenant_memberships,
     second_organization_refusal,
     set_session_cookie,
     workspace_creation_refusal,
@@ -60,6 +61,7 @@ from switch_core.organization_directory import (
     OrganizationDirectory,
 )
 from switch_core.telemetry import emit_safely
+from switch_core.telemetry.people import report_workspace_join
 
 logger = logging.getLogger(__name__)
 
@@ -495,6 +497,9 @@ async def _add_creator(
     failure here leaves a workspace nobody belongs to — so it is logged with
     what an operator needs to repair it.
     """
+    first_workspace = not await list_tenant_memberships(
+        session_factory, user_store, creator_id
+    )
     try:
         async with tenant_session(session_factory, tenant.id) as session:
             await user_store.add_membership(
@@ -503,6 +508,13 @@ async def _add_creator(
                 user_id=creator_id,
                 role="admin",
                 organization_role=organization_role,
+            )
+            report_workspace_join(
+                session,
+                current_telemetry(),
+                via="created",
+                role="admin",
+                person=creator_id,
             )
             await record_audit_event(
                 session,
@@ -554,7 +566,10 @@ async def _add_creator(
     emit_safely(
         current_telemetry(),
         "workspace_created",
-        {"new_organization": new_organization is not None},
+        {
+            "new_organization": new_organization is not None,
+            "is_first_workspace": first_workspace,
+        },
     )
 
 

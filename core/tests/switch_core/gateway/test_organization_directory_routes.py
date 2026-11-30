@@ -297,7 +297,16 @@ class TestJoining:
         async with _client(_with(session_factory, directory), bob, None) as client:
             joined = await client.post("/invitations/accept", json={"token": token})
         assert joined.status_code == 200, joined.text
-        assert len(sink.events("invitation_accepted")) == 1
+        (accepted,) = sink.events("invitation_accepted")
+        # Bob signed up moments ago: an invitation that brought someone in.
+        assert (accepted["role"], accepted["new_account"]) == ("member", True)
+        # A link anyone could use, so joined through `invite_link`, as Bob.
+        assert sink.events("workspace_member_joined") == [
+            {"via": "invite_link", "role": "member"}
+        ]
+        assert {record.identity["user_id"] for record in sink.sent} == {
+            service.person_ids(bob).user_id  # type: ignore[union-attr]
+        }
 
     async def test_a_failed_join_leaves_the_invitation_unspent(
         self, session_factory, unavailable: _Directory, directory: _Directory

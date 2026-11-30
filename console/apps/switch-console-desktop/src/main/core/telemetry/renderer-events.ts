@@ -304,13 +304,13 @@ export function trackFromRenderer(request: RendererTelemetryRequest): void {
     return;
   }
 
-  const serverId = namedServer(request.serverId);
   if (!SERVER_KIND_EVENTS.has(request.name)) {
-    trackEvent(request.name, parsed.data as TelemetryEventMap[RendererTelemetryEvent], {
-      serverId,
-    });
+    // Not about one server, so sent under no person's id whatever server the
+    // interface named.
+    trackEvent(request.name, parsed.data as TelemetryEventMap[RendererTelemetryEvent]);
     return;
   }
+  const serverId = namedServer(request.serverId);
   // Timed now, not once the server is read: the event happened when it was reported.
   const at = Date.now();
   void serverKindById(serverId).then((server_kind) =>

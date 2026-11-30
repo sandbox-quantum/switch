@@ -494,7 +494,7 @@ class AgentCore:
         # Pairs session start with session end. Held here because the handler
         # that starts a session and the registry listener that ends one must
         # be the same object — an end is reported only for a start this saw.
-        self.sessions = SessionReporter(telemetry, connections)
+        self.sessions = SessionReporter(telemetry, connections, session_factory)
         self.agent_store = agent_store
         self.agent_session_store = agent_session_store
         self.agent_runtime_state_store = AgentRuntimeStateStore()
@@ -544,6 +544,7 @@ class AgentCore:
         overwrite: bool = False,
         addressing_policy: AddressingPolicy | None = default_agent_policy(),
         registration_path: str = "other",
+        placement: str = "none",
     ) -> RegistrationResult:
         """Register or re-register an agent.
 
@@ -703,6 +704,7 @@ class AgentCore:
                     "known_agent_type": runtime,
                     "registration_path": registration_path,
                     "has_parent": parent_agent_id is not None,
+                    "placement": placement,
                 },
             )
             if self.telemetry is not None:
@@ -4498,6 +4500,9 @@ class AgentCore:
             )
             view = await self._schedule_view(session, schedule, agent_id)
             await session.commit()
+        emit_safely(
+            self.telemetry, "room_schedule_created", {"created_by_kind": "agent"}
+        )
         return view
 
     async def update_room_schedule(
@@ -4563,6 +4568,7 @@ class AgentCore:
             schedule = await self._own_schedule(session, agent_id, room_id, schedule_id)
             await RoomScheduleStore().delete(session, schedule)
             await session.commit()
+        emit_safely(self.telemetry, "room_schedule_deleted", {})
 
     async def _require_schedule_change(
         self, session: AsyncSession, agent_id: str, room_id: str

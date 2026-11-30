@@ -75,7 +75,9 @@ async def _seed_user(session_factory: async_sessionmaker[AsyncSession]) -> str:
         return user.id
 
 
-def _client(app: FastAPI, user_id: str | None) -> httpx.AsyncClient:
+def _client(
+    app: FastAPI, user_id: str | None, address: str = "127.0.0.1"
+) -> httpx.AsyncClient:
     cookies = {}
     if user_id is not None:
         cookies["switch_auth"] = create_jwt(
@@ -89,7 +91,9 @@ def _client(app: FastAPI, user_id: str | None) -> httpx.AsyncClient:
             session_id=secrets.token_urlsafe(16),
         )
     return httpx.AsyncClient(
-        transport=httpx.ASGITransport(app=app), base_url="http://test", cookies=cookies
+        transport=httpx.ASGITransport(app=app, client=(address, 50000)),
+        base_url="http://test",
+        cookies=cookies,
     )
 
 
@@ -123,6 +127,28 @@ async def test_a_signed_in_persons_events_are_sent_as_theirs(
     for record in sink.sent:
         assert record.properties["source"] == "web"
         assert record.identity["user_id"] == ids.user_id
+
+
+async def test_a_visits_events_carry_when_it_began(
+    session_factory: async_sessionmaker[AsyncSession], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sink = RecordingSink()
+    monkeypatch.setattr(telemetry_events, "current_telemetry", lambda: _service(sink))
+
+    async with _client(_app(session_factory), None) as client:
+        sent = await client.post(
+            "/telemetry/events",
+            json={"events": [_PAGE, _PAGE], "session_id": 1_795_000_000_000},
+        )
+        too_big = await client.post(
+            "/telemetry/events", json={"events": [_PAGE], "session_id": 10**14}
+        )
+
+    assert sent.status_code == 204
+    assert {record.properties["flint.session_id"] for record in sink.sent} == {
+        1_795_000_000_000
+    }
+    assert too_big.status_code == 422
 
 
 async def test_events_from_the_sign_in_page_carry_no_one(
@@ -190,14 +216,38 @@ async def test_an_address_sending_too_much_is_held_back(
     sink = RecordingSink()
     monkeypatch.setattr(telemetry_events, "current_telemetry", lambda: _service(sink))
     monkeypatch.setattr(telemetry_events, "_EVENTS_PER_MINUTE", 30)
+    app = _app(session_factory)
 
-    async with _client(_app(session_factory), None) as client:
+    async with _client(app, None, "203.0.113.5") as client:
         first = await client.post("/telemetry/events", json={"events": [_PAGE] * 25})
         second = await client.post("/telemetry/events", json={"events": [_PAGE] * 10})
+    async with _client(app, None, "198.51.100.7") as client:
+        another = await client.post("/telemetry/events", json={"events": [_PAGE] * 10})
 
     assert first.status_code == 204
     assert second.status_code == 429
-    assert len(sink.sent) == 25
+    assert another.status_code == 204
+    assert len(sink.sent) == 35
+
+
+async def test_clients_behind_a_proxy_share_one_larger_allowance(
+    session_factory: async_sessionmaker[AsyncSession], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Counting the proxy's address as one client would let a few people's
+    pages use up everyone's allowance."""
+    sink = RecordingSink()
+    monkeypatch.setattr(telemetry_events, "current_telemetry", lambda: _service(sink))
+    monkeypatch.setattr(telemetry_events, "_EVENTS_PER_MINUTE", 30)
+    monkeypatch.setattr(telemetry_events, "_SHARED_EVENTS_PER_MINUTE", 60)
+    app = _app(session_factory)
+
+    async with _client(app, None, "10.0.3.7") as client:
+        answers = [
+            (await client.post("/telemetry/events", json={"events": [_PAGE] * 25}))
+            for _ in range(3)
+        ]
+
+    assert [answer.status_code for answer in answers] == [204, 204, 429]
 
 
 async def test_nothing_is_sent_while_telemetry_is_off(

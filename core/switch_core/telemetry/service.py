@@ -40,7 +40,11 @@ from switch_core.telemetry.deployment import (
 )
 from switch_core.telemetry.pseudonyms import PersonIds, Pseudonyms
 from switch_core.telemetry.sink import TelemetryRecord, TelemetrySink
-from switch_core.telemetry.web_catalogue import validate_web, web_wire_name
+from switch_core.telemetry.web_catalogue import (
+    WEB_SESSION_ID_ATTRIBUTE,
+    validate_web,
+    web_wire_name,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -142,14 +146,28 @@ class TelemetryService:
         self._emit(event, time.time_ns(), properties, attribution)
 
     def emit_web(
-        self, event: str, attribution: Attribution, **properties: EmittedValue
+        self,
+        event: str,
+        attribution: Attribution,
+        session_id: int | None,
+        **properties: EmittedValue,
     ) -> None:
         """Report an event the web dashboard sent (`telemetry/web_catalogue.py`),
         as `switch_web.<event>`. Raises on a malformed one, which the route
-        that takes them answers with a 400."""
+        that takes them answers with a 400.
+
+        `session_id` is when the browser tab's visit began, in epoch
+        milliseconds, sent as `flint.session_id` as Switch Console sends its
+        own: it groups a visit's events and is derived from nothing but the
+        clock."""
         validate_web(event, properties)
         self._dispatch_validated(
-            web_wire_name(event), time.time_ns(), properties, attribution
+            web_wire_name(event),
+            time.time_ns(),
+            properties
+            if session_id is None
+            else {**properties, WEB_SESSION_ID_ATTRIBUTE: session_id},
+            attribution,
         )
 
     def emit_at(self, event: str, at: datetime, **properties: EmittedValue) -> None:

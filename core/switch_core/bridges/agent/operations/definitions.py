@@ -76,6 +76,7 @@ from switch_core.names import refuse_hidden_characters
 from switch_core.providers.registry import offered_provider_ids
 from switch_core.rooms_yaml import GroupSpec, RoomReader, template_json_schema
 from switch_core.security_events import SecuritySignal, log_security_event
+from switch_core.telemetry.templates import report_template_run
 from switch_core.template_guide import TEMPLATE_GUIDE
 from switch_core.template_installs import InstallSource, record_install, source_of
 from switch_core.template_runs import (
@@ -2339,6 +2340,12 @@ async def run_template(
             agents or {},
             template_name=name,
             source=source_of(template),
+        )
+        report_template_run(
+            protocol.telemetry,
+            template_id=template.id,
+            run_by_kind="agent",
+            result=result,
         )
         await _count_run(template.id)
         return result

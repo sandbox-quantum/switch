@@ -149,7 +149,12 @@ export default function LoginPage() {
             );
           }
           reportDone("workspace_created");
-          await refresh();
+          try {
+            await refresh();
+          } catch (err) {
+            reportFailed("session_load_failed", failureReason(err));
+            throw err;
+          }
         } else if (creating) {
           await signUp({ email, password, name: name || null });
           reportDone("sign_up");

@@ -21,6 +21,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, TypeVar
 
+from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -76,7 +77,13 @@ from switch_core.clients.admin_messages import (
     platform_on_behalf_of,
 )
 from switch_core.clients.mentions import mention_regex, mentionable_text
-from switch_core.db.models import Agent, BridgeMessageMap, Client, ExternalUser
+from switch_core.db.models import (
+    Agent,
+    BridgeMessageMap,
+    Client,
+    ExternalUser,
+    ExternalUserClaim,
+)
 from switch_core.db.session_scope import tenant_session
 from switch_core.db.stores.agent_store import AgentStore
 from switch_core.db.stores.bridge_message_map_store import BridgeMessageMapStore
@@ -116,7 +123,8 @@ from switch_core.session_activity.service import (
 )
 from switch_core.sessions.attachments import normalise_mime_type
 from switch_core.sessions.errors import SessionError
-from switch_core.telemetry.attribution import attributed
+from switch_core.telemetry.attribution import attributed, bind_person
+from switch_core.telemetry.service import TelemetryService
 from switch_core.tenant_context import no_tenant, tenant_scope
 from switch_core.transport import (
     InboundMedia as TransportMedia,
@@ -177,6 +185,10 @@ def _log_platform(bridge: object) -> str:
 
 
 _NO_ROOM_EVERY_S = 3600.0
+# How long whose account a chat account is linked to is kept, and how many
+# chat accounts at most.
+_LINKED_PERSON_TTL_SECONDS = 600.0
+_LINKED_PEOPLE_MAX = 10_000
 _NO_ROOM_MAX_CHANNELS = 4096
 #: (platform, channel) -> (when its last no-room WARN was logged, drops since).
 _no_room_seen: dict[tuple[str, str], tuple[float, int]] = {}
@@ -447,6 +459,11 @@ class CollaborationCore:
     _read_back_done: asyncio.Event | None = None
     _identities_begun: asyncio.Event | None = None
     _receipts = MessagingEventReceiptStore()
+    # Where links a chat account confirms here are reported.
+    _telemetry: TelemetryService | None = None
+    # Whose Switch account each chat account that spoke is linked to
+    # (`_linked_person`): until when, and who.
+    _linked_people: dict[str, tuple[float, str | None]] = {}
 
     def __init__(
         self,
@@ -472,6 +489,7 @@ class CollaborationCore:
         session_activity_service: AgentSessionActivityService,
         connections: AgentConnectionRegistry,
         active: bool,
+        telemetry: TelemetryService | None,
         trust_client: TrustClient = NullTrustClient(),
     ) -> None:
         self._bridge_id = bridge_id
@@ -480,6 +498,8 @@ class CollaborationCore:
         # there. Every other process runs the bridge too, quietly, to serve
         # the requests and webhooks that reach it.
         self._active = active
+        self._telemetry = telemetry
+        self._linked_people = {}
         # The tenant of this bridge's own row. Read once here because it is
         # immutable, but never *bound* for the life of anything: each unit of
         # work binds it at the point it acts, and room-scoped work binds the
@@ -1897,6 +1917,58 @@ class CollaborationCore:
             return author.name
         return agents[0].name if len(agents) == 1 else None
 
+    async def _linked_person(self, external_user_id: str) -> str | None:
+        """The Switch account a chat account on this connection is linked to,
+        when exactly one has confirmed it, for telemetry; None for an account
+        no one, or more than one, has. Kept for `_LINKED_PERSON_TTL_SECONDS`, so
+        a busy sender costs one query rather than one a message, and read only
+        while reporting."""
+        telemetry: TelemetryService | None = getattr(self, "_telemetry", None)
+        if telemetry is None or not telemetry.enabled:
+            return None
+        now = time.monotonic()
+        kept = self._linked_people.get(external_user_id)
+        if kept is not None and kept[0] > now:
+            return kept[1]
+        try:
+            async with tenant_session(
+                self._session_factory, self._bridge_tenant_id
+            ) as session:
+                people = (
+                    (
+                        await session.execute(
+                            select(ExternalUserClaim.user_id)
+                            .join(
+                                ExternalUser,
+                                ExternalUser.id == ExternalUserClaim.external_user_id,
+                            )
+                            .where(
+                                ExternalUser.bridge_id == self._bridge_id,
+                                ExternalUser.external_user_id == external_user_id,
+                                ExternalUserClaim.verified_at.is_not(None),
+                            )
+                            .limit(2)
+                        )
+                    )
+                    .scalars()
+                    .all()
+                )
+        except Exception:
+            logger.warning(
+                "Could not read whose chat account sent a message; it is "
+                "reported as nobody's.",
+                exc_info=True,
+            )
+            return None
+        person = people[0] if len(people) == 1 else None
+        if len(self._linked_people) >= _LINKED_PEOPLE_MAX:
+            self._linked_people.clear()
+        self._linked_people[external_user_id] = (
+            now + _LINKED_PERSON_TTL_SECONDS,
+            person,
+        )
+        return person
+
     async def _handle_lobby_message(self, msg: InboundMessage) -> None:
         """The Slack app's DM ("lobby") is deprecated for talking to agents.
         Reply with a pointer to the onboarding docs instead of routing."""
@@ -2041,6 +2113,13 @@ class CollaborationCore:
             room_id=room_id,
             transport_room_id=transport_room_id,
         )
+        # A person whose chat account is linked to their Switch account is
+        # them here too: what they say is reported as theirs.
+        # Called on the class, as a test's stand-in bridge has no such method.
+        if (
+            person := await CollaborationCore._linked_person(self, msg.sender_id)
+        ) is not None:
+            bind_person(person)
         if human_actor is None:
             logger.warning(
                 "[BRIDGE-IN] hand-in dropped: platform=%s channel=%s post=%s "
@@ -2583,6 +2662,7 @@ class CollaborationCore:
                         ).display_name,
                         code=code,
                         only_here=only_here,
+                        telemetry=getattr(self, "_telemetry", None),
                     )
             elif account is None:
                 reply = NOT_LINKED if only_here else None
@@ -3464,6 +3544,7 @@ class CollaborationCore:
                 external_user_store=self._external_user_store,
                 user_store=self._user_store,
                 bridge_id=self._bridge_id,
+                telemetry=getattr(self, "_telemetry", None),
             )
             return
         if interaction.action_id.startswith(UI_ACTION_PREFIX):

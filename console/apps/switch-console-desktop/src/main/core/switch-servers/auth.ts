@@ -8,7 +8,7 @@ import { DEVTOOLS_ENABLED } from '@main/app/devtools';
 import { LOCAL_SERVER_ADMIN_EMAIL } from '@main/core/managed-switch-server/constants';
 import { managedServerSecretsKey } from '@main/core/managed-switch-server/host/host-for-server';
 import { readSecrets } from '@main/core/managed-switch-server/secrets';
-import { keepServerUserIdFrom } from '@main/core/telemetry/server-user-ids';
+import { forgetServerUserId, keepServerUserIdFrom } from '@main/core/telemetry/server-user-ids';
 import { log } from '@main/lib/logger';
 import { registerServerPageLinkHandlers } from '@main/utils/externalLinks';
 import {
@@ -463,6 +463,15 @@ export async function oidcLogin(
   provider: string | null,
   browserHandoff: boolean
 ): Promise<Result<true, LoginError>> {
+  // A sign-in may be someone else's: the id kept for the last one must not
+  // ride on this one's events. Queued, not awaited: every read of the ids
+  // waits for the writes before it, and the id this sign-in brings back is
+  // kept after this. The next status check reads it where a sign-in gives none.
+  void forgetServerUserId(server.id).catch((error: unknown) => {
+    log.warn('telemetry: could not forget the id the last sign-in was reported under', {
+      error: String(error),
+    });
+  });
   return browserHandoff ? oidcBrowserLogin(server, provider) : oidcWindowLogin(server, provider);
 }
 
@@ -565,7 +574,10 @@ async function oidcBrowserLogin(
           kind: 'failed',
           message: `${server.url} refused the sign-in with HTTP ${posted.data.status}. Try again.`,
         });
-      return persistSessionCookie(server, posted.data, 'Sign-in');
+      const stored = await persistSessionCookie(server, posted.data, 'Sign-in');
+      if (stored.success)
+        await keepServerUserIdFrom(server.id, await posted.data.json().catch(() => null));
+      return stored;
     };
 
     const finish = (result: Result<true, LoginError>) => {

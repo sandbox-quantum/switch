@@ -66,6 +66,7 @@ from switch_core.gateway.auth import (
     require_tenant_admin,
 )
 from switch_core.gateway.dependencies import (
+    current_telemetry,
     get_bridge_store,
     get_collab_lifecycle,
     get_config,
@@ -100,6 +101,9 @@ from switch_core.gateway.schemas import (
 )
 from switch_core.request_validation import describe_errors
 from switch_core.room_service import RoomService
+from switch_core.telemetry.people import as_person
+from switch_core.telemetry.service import emit_after_commit
+from switch_core.telemetry.snapshot import normalise_platform
 
 logger = logging.getLogger(__name__)
 
@@ -1544,6 +1548,19 @@ async def verify_identity_with_session(
         target_id=external_user.id,
         details={"bridge_id": bridge_id, "user_id": caller_id, "by": "session"},
     )
+    bridge = await session.get(CollaborationBridge, bridge_id)
+    with as_person(caller_id):
+        emit_after_commit(
+            session,
+            current_telemetry(),
+            "chat_account_linked",
+            {
+                "bridge_platform": normalise_platform(
+                    None if bridge is None else bridge.type
+                ),
+                "method": "session",
+            },
+        )
     await session.commit()
     return await _identity_summary(
         session,

@@ -71,6 +71,7 @@ from switch_core.gateway.auth import (
     signed_in_now,
     signup_refused_by_edge,
     tenants_held_by,
+    tenants_with_invitations_for,
     verify_password_off_loop,
 )
 from switch_core.gateway.dependencies import (
@@ -92,7 +93,9 @@ from switch_core.gateway.dependencies import (
     get_system_session,
     get_template_store,
     get_user_store,
+    telemetry_user_id,
 )
+from switch_core.gateway.email_domains import email_kind
 from switch_core.gateway.hosted_machines import (
     MachineUnavailable,
     ensure_machine,
@@ -129,8 +132,8 @@ from switch_core.organization_admin_notices import OrganizationAdminNotices
 from switch_core.providers.hosted import HostedControllerSettings
 from switch_core.room_service import RoomService
 from switch_core.telemetry import emit_safely
+from switch_core.telemetry.ages import age_days
 from switch_core.telemetry.attribution import bind_person
-from switch_core.telemetry.pseudonyms import PersonIds
 from switch_core.tenant_context import tenant_scope
 from switch_core.version import server_declaration
 from switch_core.visibility.box_provision import ask_for_box
@@ -165,23 +168,13 @@ def _session_response(user: User) -> SessionUserResponse:
         created_at=str(user.created_at),
         has_password=user.password_hash is not None,
         server=_gateway_declaration(),
-        telemetry_user_id=_telemetry_user_id(user),
+        telemetry_user_id=telemetry_user_id(user.id),
     )
 
 
 def _telemetry_enabled() -> bool:
     telemetry = current_telemetry()
     return telemetry is not None and telemetry.enabled is True
-
-
-def _telemetry_user_id(user: User) -> str | None:
-    """The person's telemetry pseudonym, or None. Read on every response that
-    confirms a session, so it is never the reason one fails: whatever is
-    wired in its place that is not a service answering with ids (as a route
-    test's stand-in protocol is) gives None."""
-    telemetry = current_telemetry()
-    ids = None if telemetry is None else telemetry.person_ids(user.id)
-    return ids.user_id if isinstance(ids, PersonIds) else None
 
 
 @router.get("/version")
@@ -397,7 +390,23 @@ async def signup(
         await session.commit()
         logger.info("Signed up user %s", user.id)
         bind_person(user.id)
-        emit_safely(current_telemetry(), "account_created", {"method": "signup"})
+        emit_safely(
+            current_telemetry(),
+            "account_created",
+            {
+                "method": "signup",
+                "email_kind": email_kind(user.email),
+                "with_invitation": bool(
+                    await tenants_with_invitations_for(session_factory, user.email)
+                ),
+            },
+        )
+        if joins_tenant_zero:
+            emit_safely(
+                current_telemetry(),
+                "workspace_member_joined",
+                {"via": "default_workspace", "role": "member"},
+            )
 
         set_session_cookie(
             response,
@@ -823,6 +832,10 @@ async def delete_my_account(
     # The checks only read. Their transaction ends here, so the connection is
     # not held through a deletion that opens sessions of its own per workspace.
     await session.commit()
+    workspace_count = len(
+        await list_tenant_memberships(session_factory, user_store, user.id)
+    )
+    age = age_days(user.created_at)
     try:
         changes = await deletion.delete(session, user, workspaces, actor_id=user.id)
     except AccountDeletionRefused as refused:
@@ -830,6 +843,11 @@ async def delete_my_account(
     except AccountDeletionIncomplete as incomplete:
         await _tell_admins_of_incomplete_deletion(session, notices, incomplete)
         raise
+    emit_safely(
+        current_telemetry(),
+        "account_deleted",
+        {"age_days": age, "workspace_count": workspace_count},
+    )
     background.add_task(notices.send_all, changes)
     response.delete_cookie("switch_auth", path="/")
     return {"ok": True}

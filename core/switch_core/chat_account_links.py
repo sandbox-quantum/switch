@@ -9,6 +9,7 @@ typed somewhere else.
 """
 
 from collections.abc import Callable, Mapping
+from typing import Literal
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -20,6 +21,9 @@ from switch_core.db.stores.external_user_store import (
     NoSuchLink,
 )
 from switch_core.db.stores.user_store import UserStore
+from switch_core.telemetry.people import as_person
+from switch_core.telemetry.service import TelemetryService, emit_after_commit
+from switch_core.telemetry.snapshot import normalise_platform
 
 # Answered by the bridge that heard them, never relayed into a room.
 ACCOUNT_COMMANDS = frozenset({"link-account", "unlink-account"})
@@ -69,6 +73,7 @@ async def confirm_with_code(
     account_name: str,
     code: str,
     only_here: bool,
+    telemetry: TelemetryService | None,
 ) -> str | None:
     """Confirm the link `code` was issued for, from the account that posted
     it, and say what happened.
@@ -108,6 +113,7 @@ async def confirm_with_code(
         account_name=account_name,
         user_id=request.user_id,
         by="code",
+        telemetry=telemetry,
         unlink_instructions=unlink_the_way_you_ran_this,
     )
 
@@ -119,8 +125,9 @@ async def record_confirmed_link(
     account: ExternalUser,
     account_name: str,
     user_id: str,
-    by: str,
+    by: Literal["code", "prompt"],
     unlink_instructions: UnlinkInstructions,
+    telemetry: TelemetryService | None,
 ) -> str:
     """Audit a link `account` has just confirmed to `user_id`, commit, and say
     what to tell the account.
@@ -148,6 +155,13 @@ async def record_confirmed_link(
         target_id=account.id,
         details={"bridge_id": account.bridge_id, "user_id": user_id, "by": by},
     )
+    with as_person(user_id):
+        emit_after_commit(
+            session,
+            telemetry,
+            "chat_account_linked",
+            {"bridge_platform": normalise_platform(bridge.type), "method": by},
+        )
     await session.commit()
     return linked_notice(
         platform,

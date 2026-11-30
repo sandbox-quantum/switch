@@ -14,12 +14,14 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from switch_core.db.audit import AuditAction, OrganizationAuditAction
 from switch_core.db.models import AuditEvent, OrganizationAuditEvent, User
 from switch_core.db.session_scope import tenant_session
+from switch_core.gateway import organization_workspaces
 from tests.switch_core.gateway.test_organization_routes import _app, _client, _name
 from tests.switch_core.gateway.test_workspace_archive_routes import (
     WORKSPACES,
     _organization,
     _with_archive,
 )
+from tests.telemetry_records import recording_telemetry
 
 pytestmark = pytest.mark.asyncio
 
@@ -56,10 +58,13 @@ async def test_each_person_comes_with_the_workspaces_they_are_in(
 
 async def test_an_org_admin_adds_someone_in_the_organization_to_another_workspace(
     session_factory: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     app = _app(session_factory, one_organization_one_workspace=False)
     _with_archive(app)
     org = await _organization(session_factory, app)
+    service, sink = recording_telemetry()
+    monkeypatch.setattr(organization_workspaces, "current_telemetry", lambda: service)
 
     async with _client(app, org.ada, org.first) as client:
         added = await client.post(
@@ -80,6 +85,13 @@ async def test_an_org_admin_adds_someone_in_the_organization_to_another_workspac
         "archived": False,
     }
     assert again.status_code == 409
+    # Bob's join, though Ada's request: it is Bob in the workspace.
+    assert sink.events("workspace_member_joined") == [
+        {"via": "admin_added", "role": "member"}
+    ]
+    assert sink.sent[0].identity["user_id"] == (
+        service.person_ids(org.bob).user_id  # type: ignore[union-attr]
+    )
     assert set(_workspaces(listed.json(), org.bob)) == {
         (org.first, "member", False),
         (org.second, "member", False),

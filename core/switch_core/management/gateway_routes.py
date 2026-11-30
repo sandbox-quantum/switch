@@ -17,17 +17,25 @@ from __future__ import annotations
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from switch_core.authz import Principal
 from switch_core.bridges.agent.protocol.agent_core import AgentCore
 from switch_core.config import DeploymentKind, SwitchConfig
 from switch_core.connections.broker import ServiceBroker, get_service_broker
-from switch_core.db.models import ServiceTokenIssuance, User, require_tenant_id
+from switch_core.db.models import (
+    AgentController,
+    AgentDefinition,
+    ServiceTokenIssuance,
+    User,
+    require_tenant_id,
+)
 from switch_core.db.stores.user_store import UserStore
 from switch_core.deeplinks import gateway_url_is_loopback, url_host_address
 from switch_core.gateway.auth import get_current_user, get_tenant_is_admin
 from switch_core.gateway.dependencies import (
+    current_telemetry,
     get_config,
     get_protocol,
     get_session,
@@ -48,6 +56,10 @@ from switch_core.management.schemas import (
 from switch_core.management.sealed_logins import PutSealedLoginRequest
 from switch_core.management.service import ManagementService, placement_from
 from switch_core.management.workspace_devices import workspace_devices
+from switch_core.telemetry import emit_safely
+from switch_core.telemetry.agents import placement_of
+from switch_core.telemetry.ages import age_days
+from switch_core.telemetry.people import provider_of
 
 router = APIRouter(route_class=ManagementRoute, tags=["agent management"])
 
@@ -194,6 +206,11 @@ async def enroll_console(
             broker,
             ServiceTokenIssuance.controller_id == enrolled.controller.id,
         )
+    emit_safely(
+        current_telemetry(),
+        "device_enrolled",
+        {"kind": enrolled.controller.kind, "adopted": enrolled.adopted},
+    )
     return {
         "controller_id": enrolled.controller.id,
         "credential": enrolled.credential,
@@ -264,12 +281,22 @@ async def revoke_controller(
     broker: Broker,
 ) -> dict[str, bool]:
     """Remove the device: its owner's, or anyone's to an admin."""
+    removing = await session.get(AgentController, controller_id)
+    kind, age = (
+        (None, None)
+        if removing is None
+        else (removing.kind, age_days(removing.created_at))
+    )
     await management.remove_controller(
         session,
         require_tenant_id(),
         controller_id,
         owner_id=None if is_admin else user.id,
     )
+    if kind is not None:
+        emit_safely(
+            current_telemetry(), "device_removed", {"kind": kind, "age_days": age}
+        )
     await revoke_controller_tokens(
         session, broker, ServiceTokenIssuance.controller_id == controller_id
     )
@@ -299,9 +326,19 @@ async def give_sealed_login(
     """Give this machine a provider login, sealed to its `public_key` by the
     caller's client. Returns the login and the `provider.login` operation
     whose result says whether the provider signs in with it."""
-    return await management.give_sealed_login(
+    given = await management.give_sealed_login(
         session, require_tenant_id(), user.id, controller_id, provider, body.sealed
     )
+    device = await session.get(AgentController, controller_id)
+    emit_safely(
+        current_telemetry(),
+        "provider_login_given",
+        {
+            "provider": provider_of(provider),
+            "placement": "unknown" if device is None else device.kind,
+        },
+    )
+    return given
 
 
 @router.delete("/controllers/{controller_id}/provider-logins/{provider}")
@@ -390,6 +427,11 @@ async def patch_managed_agent(
     protocol: Protocol,
     broker: Broker,
 ) -> dict[str, Any]:
+    was = await session.scalar(
+        select(AgentDefinition.desired_state).where(
+            AgentDefinition.agent_id == agent_id
+        )
+    )
     view = await management.patch_managed_agent(
         session,
         require_tenant_id(),
@@ -402,6 +444,15 @@ async def patch_managed_agent(
         protocol=protocol,
         expected_revision=None,
     )
+    if body.desired_state is not None and body.desired_state != was:
+        emit_safely(
+            current_telemetry(),
+            "managed_agent_state_changed",
+            {
+                "desired_state": body.desired_state,
+                "placement": await placement_of(session, require_tenant_id(), agent_id),
+            },
+        )
     await revoke_controller_tokens(
         session, broker, ServiceTokenIssuance.agent_id == agent_id
     )

@@ -17,7 +17,7 @@ import type {
  * `unknown` is sent rather than guessed when the record that would say has gone
  * — a wrong answer here would be indistinguishable from a real one.
  */
-export type TelemetryLocationKind = 'local' | 'remote' | 'unknown';
+export type TelemetryLocationKind = 'local' | 'remote' | 'cloud' | 'unknown';
 
 /**
  * Which kind of launch an event belongs to: `new` on an installation's very

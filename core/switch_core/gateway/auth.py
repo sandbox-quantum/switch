@@ -776,6 +776,7 @@ async def get_authenticated_caller(
         _refuse_ended_session(user.session_version, payload)
         await _refuse_signed_out_session(system_session, payload)
         refuse_suspended_account(user)
+    bind_person(user.id)
     return AuthenticatedCaller(
         id=user.id, email=user.email, is_operator=user.role == "admin"
     )
