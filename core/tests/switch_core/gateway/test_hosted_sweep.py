@@ -169,6 +169,41 @@ async def test_a_pass_does_nothing_without_a_box_cluster_or_hosted_config(
     assert not await hosted_sweep.sweep_once(never, object(), _no_settings)  # type: ignore[arg-type]
 
 
+async def test_a_pass_runs_the_wiring_s_extra_sweep_after_the_machines_in_its_own_session(
+    provisioner_app,  # noqa: F811
+) -> None:
+    """What the wiring hands in (agent management's sweep of login checks)
+    runs on every pass, after the machines', on a session of its own."""
+    app = provisioner_app
+    seen: list[tuple[object, datetime]] = []
+
+    async def also(session: Any, now: datetime) -> None:
+        seen.append((session, now))
+
+    assert await hosted_sweep.sweep_once(
+        app.factory, app.config, lambda: app.settings, also=also
+    )
+    assert len(seen) == 1
+    assert seen[0][1].tzinfo is not None
+
+
+async def test_without_a_box_cluster_the_extra_sweep_doesn_t_run(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from switch_core import box_cluster
+
+    async def also(*_a: Any) -> None:
+        raise AssertionError("no extra sweep without a box cluster")
+
+    monkeypatch.setattr(box_cluster, "_process_on", False)
+    assert not await hosted_sweep.sweep_once(
+        object(),  # type: ignore[arg-type]
+        object(),  # type: ignore[arg-type]
+        lambda: object(),  # type: ignore[arg-type, return-value]
+        also=also,
+    )
+
+
 # ── Against Postgres: a request that runs out ──────────────────────────────
 
 

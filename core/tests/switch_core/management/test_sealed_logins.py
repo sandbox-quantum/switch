@@ -545,3 +545,22 @@ class TestCheckingALogin:
                 await sweep_login_checks(session, harness.clock.now)
                 await session.commit()
         assert await _stored_params(harness, operation_id) == {"provider": "codex"}
+
+    async def test_without_a_box_cluster_the_route_is_not_there(
+        self, harness: Harness, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from switch_core import box_cluster
+
+        owner = await add_member(harness.session_factory, "ada")
+        key = _b64(32)
+        async with harness.client() as client:
+            controller = await enroll_console(harness, client, owner)
+            await _register_key(client, controller, key)
+            monkeypatch.setattr(box_cluster, "_process_on", False)
+            asked = await client.post(
+                _check_path(controller, "codex"),
+                json={"sealed": _sealed(key)},
+                cookies=cookies_for(owner),
+            )
+        assert asked.status_code == 404, asked.text
+        assert asked.json() == {"detail": "Not Found"}

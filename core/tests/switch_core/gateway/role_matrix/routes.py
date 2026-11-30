@@ -1205,12 +1205,6 @@ ROUTES: dict[str, Case] = {
         json={"sealed": "{sealed_login}"},
         why="Its owner's; refused then, the machine having no key to seal to.",
     ),
-    "POST /gateway/management/controllers/{controller_id}/provider-logins/{provider}/check": post(
-        f"{G}/management/controllers/{{controller}}/provider-logins/codex/check",
-        owner(ok=409),
-        json={"sealed": "{sealed_login}"},
-        why="Its owner's; refused then, the machine having no key to seal to.",
-    ),
     "DELETE /gateway/management/controllers/{controller_id}/provider-logins/{provider}": delete(
         f"{G}/management/controllers/{{controller}}/provider-logins/claude",
         owner(ok=404),
@@ -1495,6 +1489,14 @@ def listed_operator(ok: Expected = OK) -> dict[Persona, Expected]:
 
 
 BOX_ROUTES: dict[str, Case] = {
+    # Gate: the owner's own session (`get_current_user`, then the sealing
+    # target's owner check), as for giving the machine a login.
+    "POST /gateway/management/controllers/{controller_id}/provider-logins/{provider}/check": post(
+        f"{G}/management/controllers/{{controller}}/provider-logins/codex/check",
+        owner(ok=409),
+        json={"sealed": "{sealed_login}"},
+        why="Its owner's; refused then, the machine having no key to seal to.",
+    ),
     # Gate: `visibility/guards.py: require_workspace_admin`, an owner or admin
     # of the bound workspace by their own membership; the organization's admin
     # and the deployment admin are not. Another workspace's path is refused

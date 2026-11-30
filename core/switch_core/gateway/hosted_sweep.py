@@ -14,7 +14,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -31,18 +31,22 @@ HOSTED_SWEEP_KIND = "hosted_sweep"
 HOSTED_SWEEP_KEY = "all"
 HOSTED_SWEEP_EVERY_SECONDS = 60.0
 
+# More work for each pass, handed in by the wiring (agent management's sweep
+# of login checks): run in a transaction of its own, after the machines'.
+AlsoSweep = Callable[[AsyncSession, datetime], Awaitable[None]]
+
 
 async def sweep_once(
     session_factory: async_sessionmaker[AsyncSession],
     config: SwitchConfig,
     settings: Callable[[], HostedControllerSettings | None],
     now: Callable[[], datetime] = lambda: datetime.now(UTC),
+    also: AlsoSweep | None = None,
 ) -> bool:
     """One pass, on a session with no tenant bound, as the controller's poll
-    runs it. Nothing without a box cluster (then no box can be claimed). True
-    when it ran."""
+    runs it, then `also` in a transaction of its own. Nothing without a box
+    cluster (then no box can be claimed). True when it ran."""
     from switch_core.gateway.hosted_controller import sweep_hosted_machines
-    from switch_core.management.service import sweep_login_checks
 
     current = settings()
     if not box_cluster_on() or current is None:
@@ -53,10 +57,11 @@ async def sweep_once(
                 session, session_factory, config, current, now()
             )
             await session.commit()
-        # Its own transaction: a failure here leaves the machines' pass done.
-        async with session_factory() as session:
-            await sweep_login_checks(session, now())
-            await session.commit()
+        if also is not None:
+            # Its own transaction: a failure here leaves the machines' pass done.
+            async with session_factory() as session:
+                await also(session, now())
+                await session.commit()
     return True
 
 
@@ -65,12 +70,13 @@ async def hosted_sweep_loop(
     config: SwitchConfig,
     settings: Callable[[], HostedControllerSettings | None],
     every_seconds: float = HOSTED_SWEEP_EVERY_SECONDS,
+    also: AlsoSweep | None = None,
 ) -> None:
     """The sweep about once a minute, for as long as this process holds it."""
     while True:
         await asyncio.sleep(every_seconds)
         try:
-            await sweep_once(session_factory, config, settings)
+            await sweep_once(session_factory, config, settings, also=also)
         except Exception as exc:
             # A fixed line: no request, machine or error text.
             logger.error("Hosted sweep pass failed (%s)", type(exc).__name__)
@@ -81,6 +87,7 @@ def own_hosted_sweep(
     session_factory: async_sessionmaker[AsyncSession],
     config: SwitchConfig,
     settings: Callable[[], HostedControllerSettings | None],
+    also: AlsoSweep | None = None,
 ) -> OwnedKind:
     """Register the sweep as owned work, wanted by this process; it runs here
     only while it holds it. Call only with a box cluster."""
@@ -88,7 +95,7 @@ def own_hosted_sweep(
 
     def launch(key: str) -> None:
         task = asyncio.create_task(
-            hosted_sweep_loop(session_factory, config, settings),
+            hosted_sweep_loop(session_factory, config, settings, also=also),
             name="hosted-sweep",
         )
         running[key] = task
@@ -122,9 +129,10 @@ def start_hosted_sweep(
     session_factory: async_sessionmaker[AsyncSession],
     config: SwitchConfig,
     settings: Callable[[], HostedControllerSettings | None],
+    also: AlsoSweep | None = None,
 ) -> OwnedKind | None:
     """What boot calls: the sweep registered with a box cluster, and nothing at
     all (no loop, no kind, no lease) without one."""
     if not box_cluster:
         return None
-    return own_hosted_sweep(ownership, session_factory, config, settings)
+    return own_hosted_sweep(ownership, session_factory, config, settings, also=also)

@@ -27,6 +27,7 @@ from switch_core.db.models import (
 )
 from switch_core.db.stores.agent_store import AgentStore
 from switch_core.gateway.auth import get_current_user
+from switch_core.management.gateway_routes import box_router as gateway_box_router
 from switch_core.management.gateway_routes import router as gateway_router
 from switch_core.management.notifier import ASSIGNMENT_CHANGED, CREDENTIAL_REVOKED
 from switch_core.providers.registry import agent_provider
@@ -148,7 +149,11 @@ class TestOwnerIsolation:
                 found.extend(calls(sub))
             return found
 
-        routes = [r for r in gateway_router.routes if hasattr(r, "dependant")]
+        routes = [
+            r
+            for r in [*gateway_router.routes, *gateway_box_router.routes]
+            if hasattr(r, "dependant")
+        ]
         assert len(routes) == 18
         for route in routes:
             assert get_current_user in calls(route.dependant), route.path  # type: ignore[attr-defined]
