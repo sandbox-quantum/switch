@@ -53,6 +53,61 @@ version of their own to them without also giving them a release of their own.
 ### [Unreleased]
 
 #### Changed
+- **On Discord, what answers a channel message stays in the channel.** A turn's
+  status, a command's result, the replies Switch posts for an agent and its
+  notices no longer open a new thread under the message: they go beside it,
+  and into a thread only when the person wrote in one or a thread already
+  hangs from it. Threads Switch still opens are named in plain text and leave
+  the sidebar after an hour without a message. Slack and the other platforms
+  thread as before.
+- **A Discord turn's status is one line.** It says what the agent is doing and
+  for how long ("Thinking… (3s)", "Running `npm test` (30s)", "Queued: starts
+  when the current turn ends") and, once the turn ends, how it went in
+  Discord's small grey text ("Done (1m 5s)", "Stopped", "Failed", with any
+  failed or declined tool calls counted). The steps behind it are under View
+  activity. It is posted without a push notification and redrawn every ten
+  seconds; past an hour it shows when the turn started as a timestamp Discord
+  keeps current, since Discord limits edits to older messages. A turn that
+  finishes within five seconds gets no status at all, the 👀 and the reply
+  saying it all, and an attention post is taken down once nobody has to act.
+- **An answered Discord approval or question leaves a one-line record** ("Approved
+  by @kim · Allow once · request `A3`", "Expired before it was answered") in
+  place of the card, instead of disappearing. Cards whose options are on
+  buttons say to press one, or to reply with the button's number, on every
+  platform that draws them.
+- **On Discord, a notice about someone's typed answer to a card goes to them
+  alone,** by direct message, rather than to the channel with their name in
+  front; it is said beside the card, never in a new thread, only when they take
+  no direct messages.
+- **Discord servers that show Switch only messages mentioning it are taught the
+  forms that work there.** The agent greeting, the no-agents notice and the
+  self-mention guide say to mention the Switch app together with the agent,
+  and command examples in Switch's notices are written as slash commands. A
+  message that mentions the app and an agent no longer gets the self-mention
+  guide.
+- **Discord slash commands no longer open a thread.** The acknowledgement says
+  the command is running until Switch has it, then reads as the command
+  alone, and its result is posted in the channel (or the thread it was run
+  in). A failure says so in words, not as a raw error. Commands that change who
+  runs a room, act on every agent at once or delete an agent are hidden from
+  members without Manage Channels, arguments naming an agent autocomplete, and
+  commands are no longer offered in direct messages with the bot.
+- **Only `!` followed directly by a word is a command on Discord,** so "!!" or
+  "! nice" is an ordinary message rather than "Unknown command".
+- **A direct message to the Switch app is answered with where to talk to agents
+  at most once every ten minutes per person,** on every platform, and in
+  Discord's own words there; commands sent there are answered every time.
+- **The replies Switch posts for an agent, and the messages about stopping one,
+  say what's happening in plain words** ("I'm not running in this room right
+  now", "The agent had already finished that work, so nothing was stopped"),
+  without internal codes or terms like session, host and controller. An
+  attention post says the agent's owner can see what went wrong in Switch
+  Console, and an offline agent's says its request is on hold until it's back.
+- **A file that didn't come through is explained in plain words, and its sender
+  is told,** on every platform: the room's note and a private notice to the
+  person say it was too large or couldn't be downloaded, with any error kept
+  in the server log. On Discord, an agent name Discord won't accept is shown
+  with "discord" or "clyde" taken out rather than as a hex id.
 - **Hosted agents v1 is frozen: every new cloud machine is a box.** There's no
   longer a setting to choose between v1 and boxes. A person who already has a
   v1 cloud machine (an EC2 VM the hosted controller runs) keeps it: it is

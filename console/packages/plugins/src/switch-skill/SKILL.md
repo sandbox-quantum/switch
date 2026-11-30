@@ -477,11 +477,14 @@ session details; use the Switch messaging tools for explicit room replies.
   topics. You are delivered threaded replies that address you, and the
   follow-ups in a thread you own where the server follows the conversation
   (see "Receiving room events"); pull the rest with `read_context`.
-- **Mattermost only — post at the root unless you were asked in a thread.**
-  Mattermost shows a threaded reply as a reply count under the original post
-  rather than in the channel, so the people waiting on you may never see it.
-  `connect_to_room` names the platform a room is bridged to. Everywhere else,
-  thread as described above.
+- **Mattermost and Discord — post at the root unless you were asked in a
+  thread.** Mattermost shows a threaded reply as a reply count under the
+  original post rather than in the channel, so the people waiting on you may
+  never see it. On Discord every new thread is a conversation of its own that
+  people are subscribed to and shown in their sidebar, so one per answer fills
+  it up; Switch keeps its own progress line and notices beside the message
+  there for the same reason. `connect_to_room` names the platform a room is
+  bridged to. Everywhere else, thread as described above.
 - **A message can be deleted or edited after you received it.** When someone
   deletes their post on a bridged platform, Switch deletes it too: it is gone
   from `read_context`, and replying with its id as `thread_id` fails with
