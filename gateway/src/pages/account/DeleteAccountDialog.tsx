@@ -58,6 +58,9 @@ export default function DeleteAccountDialog({ open, email, mode, onClose }: Prop
   const [typed, setTyped] = useState("");
   const [deleting, setDeleting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // What a reset still waits on (a cloud machine being removed): not a
+  // failure, so said as information, and confirming again carries on.
+  const [waiting, setWaiting] = useState<string | null>(null);
   const [deleted, setDeleted] = useState(false);
   // Read by `confirm` itself, so two presses before a render cannot both send.
   const sending = useRef(false);
@@ -70,6 +73,7 @@ export default function DeleteAccountDialog({ open, email, mode, onClose }: Prop
     setCheck({ state: "checking" });
     setTyped("");
     setError(null);
+    setWaiting(null);
     accountDeletionRefusal(mode)
       .then((reason) => {
         if (current) setCheck(reason === null ? { state: "clear" } : { state: "refused", reason });
@@ -91,8 +95,16 @@ export default function DeleteAccountDialog({ open, email, mode, onClose }: Prop
     setDeleting(true);
     setError(null);
     try {
-      if (reset) await resetTestAccount(typed.trim());
-      else await deleteMyAccount(typed.trim());
+      if (reset) {
+        const progress = await resetTestAccount(typed.trim());
+        if (!progress.finished) {
+          setWaiting(
+            `${progress.waiting ?? "The reset is still tearing down your cloud device."} Confirm again in a minute to finish it.`,
+          );
+          return;
+        }
+      } else await deleteMyAccount(typed.trim());
+      setWaiting(null);
       setDeleted(true);
     } catch (err) {
       // A refusal, something that changed since the dialog opened, takes the
@@ -205,6 +217,11 @@ export default function DeleteAccountDialog({ open, email, mode, onClose }: Prop
               autoComplete="off"
               sx={{ mt: 2.5 }}
             />
+            {waiting && !error && (
+              <Alert severity="info" role="status" sx={{ mt: 2, overflowWrap: "anywhere" }}>
+                {waiting}
+              </Alert>
+            )}
             {error && (
               <Alert severity="error" sx={{ mt: 2, overflowWrap: "anywhere" }}>
                 {error}

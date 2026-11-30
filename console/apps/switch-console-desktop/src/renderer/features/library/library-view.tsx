@@ -1,3 +1,4 @@
+import { LIST_PAGE_WIDTH, ListToolbar } from '@switch-console/chat-ui/components/list-toolbar';
 import { ServerPage, ServerTableEmpty } from '@switch-console/chat-ui/components/server-page';
 import { Button } from '@switch-console/chat-ui/primitives/button';
 import { SegmentedControl } from '@switch-console/chat-ui/primitives/segmented-control';
@@ -12,7 +13,6 @@ import { switchServersStore } from '@renderer/features/switch-servers/switch-ser
 import { administersWorkspaceInScope } from '@renderer/features/switch-servers/workspace-admin';
 import { workspacesStore } from '@renderer/features/workspaces/workspaces-store';
 import { FilterSelect } from '@renderer/lib/components/filter-select';
-import { LIST_PAGE_WIDTH, ListToolbar } from '@renderer/lib/components/list-toolbar';
 import { failureText } from '@renderer/lib/errors/describe-failure';
 import { rpc } from '@renderer/lib/ipc';
 import { useNavigate, useParams } from '@renderer/lib/layout/navigation-provider';

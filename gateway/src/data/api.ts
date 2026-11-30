@@ -1731,7 +1731,6 @@ export async function fetchMe(): Promise<Me> {
 export interface TeamSurveyAnswers {
   company_size: string;
   role: string;
-  agent_count: string;
   use_cases: string[];
 }
 
@@ -1794,17 +1793,33 @@ export async function deleteMyAccount(email: string): Promise<void> {
   await jsonRequest("/auth/me", "DELETE", { email });
 }
 
-/** Wipes a test account and everything it owns, on a test server that allows it, confirmed by its email. */
-export async function resetTestAccount(email: string): Promise<void> {
-  await jsonRequest("/auth/me/reset-test-account", "POST", { email });
-}
-
-/** Where wiping what a test account owns, keeping its login, has got to:
- * `finished` once it is done and the browser signed out; otherwise `waiting`
- * says what it waits on, and asking again carries on. */
+/** Where wiping a test account (or what it owns, keeping its login) has got
+ * to: `finished` once it is done and the browser signed out; otherwise
+ * `waiting` says what it waits on, and asking again carries on. */
 export interface StartOverProgress {
   finished: boolean;
   waiting: string | null;
+}
+
+/** Wipes a test account and everything it owns, on a test server that allows it, confirmed by its email.
+ * While a cloud machine is still being torn down it says what it waits on; a server older than that
+ * answer finished whenever it answered. */
+export async function resetTestAccount(email: string): Promise<StartOverProgress> {
+  const res = await gatewayFetch(
+    `${BASE}/auth/me/reset-test-account`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ email }),
+    },
+    LONG_REQUEST_TIMEOUT_MS,
+  );
+  if (!res.ok) throw await failure(res);
+  const body = (await res.json().catch(() => ({}))) as Partial<StartOverProgress>;
+  if (body.finished === false) {
+    return { finished: false, waiting: typeof body.waiting === "string" ? body.waiting : null };
+  }
+  return { finished: true, waiting: null };
 }
 
 export async function startOverTestAccount(email: string): Promise<StartOverProgress> {
@@ -2742,27 +2757,6 @@ export async function acceptMyInvitation(
     tenant_id: invitation.tenant_id,
     invitation_id: invitation.id,
   });
-}
-
-/** A workspace open to the domain of the signed-in person's email, that they
- * are not in yet. */
-export interface JoinableTenant {
-  tenant_id: string;
-  tenant_slug: string;
-  tenant_name: string;
-  domain: string;
-}
-
-export async function fetchJoinableTenants(): Promise<JoinableTenant[]> {
-  return fetchJson<JoinableTenant[]>("/joinable-tenants");
-}
-
-/** Joins it as a member and switches the session into it. */
-export async function joinTenantByDomain(tenantId: string): Promise<TenantMembership> {
-  return jsonRequest<TenantMembership>(
-    `/joinable-tenants/${encodeURIComponent(tenantId)}/join`,
-    "POST",
-  );
 }
 
 /** What an invitation is to, and nothing else. */
