@@ -998,6 +998,94 @@ def test_send_message_reuses_existing_thread() -> None:
     assert webhook.sent[0]["thread"] is thread
 
 
+# ── Where Switch answers a channel message ───────────────────────────────────
+#
+# A thread on Discord is a sidebar entry and a subscription, so what Switch
+# says in answer to a message at the channel root goes in a thread only when
+# one hangs from the message already (`answer_thread`, `thread_exists_under`).
+
+
+class _RefusingClient(_FakeClient):
+    def __init__(self, channels: dict[int, Any], error: Exception) -> None:
+        super().__init__(channels)
+        self._error = error
+
+    async def fetch_channel(self, channel_id: int) -> Any:
+        raise self._error
+
+
+class _ServerError:
+    status = 503
+    reason = "Service Unavailable"
+
+
+def test_switch_answers_a_root_message_in_the_channel() -> None:
+    adapter = _adapter()
+    channel = _FakeChannel()
+    root = _FakeMessage(channel, message_id=4000)
+    channel.messages[4000] = root
+    adapter._connection._client = _FakeClient({CHANNEL_ID: channel})
+
+    assert _run(adapter.answer_thread(str(CHANNEL_ID), f"{CHANNEL_ID}:4000")) is None
+    _run(adapter.admin_message(str(CHANNEL_ID), "Done."))
+
+    assert root.threads_created == []
+    assert [sent["content"] for sent in channel.sent] == ["Done."]
+
+
+def test_switch_answers_in_a_thread_already_under_the_message() -> None:
+    adapter = _adapter()
+    channel = _FakeChannel()
+    thread = _FakeThread(parent=channel, thread_id=4000)
+    adapter._connection._client = _FakeClient({CHANNEL_ID: channel, 4000: thread})
+
+    ref = f"{CHANNEL_ID}:4000"
+    assert _run(adapter.answer_thread(str(CHANNEL_ID), ref)) == ref
+
+
+def test_a_thread_not_in_the_cache_is_found_by_asking_discord() -> None:
+    adapter = _adapter()
+    channel = _FakeChannel()
+    thread = _FakeThread(parent=channel, thread_id=4000)
+
+    class _Uncached(_FakeClient):
+        def get_channel(self, channel_id: int) -> Any | None:
+            return None
+
+    adapter._connection._client = _Uncached({CHANNEL_ID: channel, 4000: thread})
+
+    assert _run(adapter.thread_exists_under(str(CHANNEL_ID), f"{CHANNEL_ID}:4000"))
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        discord.Forbidden(_FakeResponse(), "missing access"),  # type: ignore[arg-type]
+        discord.HTTPException(_ServerError(), "unavailable"),  # type: ignore[arg-type]
+    ],
+)
+def test_when_discord_will_not_say_the_answer_stays_out_of_the_channel(
+    error: Exception, caplog: pytest.LogCaptureFixture
+) -> None:
+    adapter = _adapter()
+    adapter._connection._client = _RefusingClient({CHANNEL_ID: _FakeChannel()}, error)
+    ref = f"{CHANNEL_ID}:4000"
+
+    with caplog.at_level("WARNING"):
+        assert _run(adapter.answer_thread(str(CHANNEL_ID), ref)) == ref
+
+    # The thread may be private: the channel is never the stand-in for it.
+    assert "would not say whether a thread hangs from" in caplog.text
+
+
+def test_a_post_inside_a_thread_is_answered_in_that_thread() -> None:
+    adapter = _adapter()
+    adapter._connection._client = _FakeClient({CHANNEL_ID: _FakeChannel()})
+    ref = "4000:4100"
+
+    assert _run(adapter.answer_thread(str(CHANNEL_ID), ref)) == ref
+
+
 def test_send_message_to_dm_falls_back_to_bot_post() -> None:
     adapter = _adapter()
     dm = _FakeDMChannel()

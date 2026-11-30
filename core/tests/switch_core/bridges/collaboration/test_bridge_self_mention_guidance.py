@@ -35,8 +35,14 @@ class _FakeSession:
         return False
 
 
-def _fake_bridge(*, alias_agent: str | None, agents: dict[str, SimpleNamespace]):  # noqa: ANN202
+def _fake_bridge(  # noqa: ANN202
+    *,
+    alias_agent: str | None,
+    agents: dict[str, SimpleNamespace],
+    threads_answers: bool = True,
+):
     notices: list[tuple[str, str, str | None]] = []
+    asked: list[tuple[str, str]] = []
 
     class _RoomStore:
         async def get_agent_id_by_alias(
@@ -58,6 +64,12 @@ def _fake_bridge(*, alias_agent: str | None, agents: dict[str, SimpleNamespace])
             # differently overrides it — that is the point of the hook.
             return f"<@{token}>"
 
+        async def answer_thread(self, channel_id: str, root_ref: str) -> str | None:
+            # Threads answers like Slack, or answers beside a channel message
+            # like Discord with no thread under it.
+            asked.append((channel_id, root_ref))
+            return root_ref if threads_answers else None
+
         async def admin_message(
             self,
             channel_id: str,
@@ -75,6 +87,7 @@ def _fake_bridge(*, alias_agent: str | None, agents: dict[str, SimpleNamespace])
         _agent_store=_AgentStore(),
         _adapter=_Adapter(),
         notices=notices,
+        asked=asked,
     )
 
 
@@ -136,6 +149,31 @@ async def test_self_mention_threads_under_existing_thread_root() -> None:
     )
 
     assert bridge.notices[0][2] == "C123:100.1"
+
+
+async def test_guidance_goes_where_the_platform_puts_an_answer() -> None:
+    # Discord: no thread is opened under the message for the guidance, which
+    # sits beside it in the channel.
+    bridge = _fake_bridge(
+        alias_agent=None, agents={"a1": _agent("agent-a")}, threads_answers=False
+    )
+
+    await CollaborationCore._maybe_guide_self_mention(
+        bridge, _msg(self_mention_token="UBOT"), "room-uuid"
+    )
+
+    assert bridge.asked == [("C123", "C123:500.5")]
+    assert bridge.notices[0][2] is None
+
+
+async def test_guidance_in_a_thread_asks_about_that_thread() -> None:
+    bridge = _fake_bridge(alias_agent=None, agents={"a1": _agent("agent-a")})
+
+    await CollaborationCore._maybe_guide_self_mention(
+        bridge, _msg(self_mention_token="UBOT", root_id="C123:100.1"), "room-uuid"
+    )
+
+    assert bridge.asked == [("C123", "C123:100.1")]
 
 
 async def test_guidance_omits_set_alias_for_non_alias_safe_token() -> None:

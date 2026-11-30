@@ -634,10 +634,21 @@ def test_a_follow_up_discord_refuses_is_answered_in_the_channel(
     assert "answered in the channel" in caplog.text
 
 
-def test_a_typed_account_command_is_answered_in_the_channel() -> None:
-    adapter = _adapter()
-    posted = _posted_in_channel(adapter)
-    typed = InboundCommand(
+class _ThreadClient:
+    """Knows the threads it is given; any other channel is unknown to Discord."""
+
+    def __init__(self, threads: dict[int, Any]) -> None:
+        self._threads = threads
+
+    def get_channel(self, channel_id: int) -> Any | None:
+        return self._threads.get(channel_id)
+
+    async def fetch_channel(self, channel_id: int) -> Any:
+        raise discord.NotFound(_HttpResponse(), "unknown channel")  # type: ignore[arg-type]
+
+
+def _typed_account_command(root_id: str | None = None) -> InboundCommand:
+    return InboundCommand(
         channel_id=str(CHANNEL_ID),
         channel_type="channel_public",
         sender_id="7",
@@ -645,11 +656,34 @@ def test_a_typed_account_command_is_answered_in_the_channel() -> None:
         command="link-account",
         args="ABCD-1234",
         message_ref=f"{CHANNEL_ID}:55",
+        root_id=root_id,
     )
 
-    _run(adapter.answer_command(typed, "Linked."))
 
-    assert posted == [(str(CHANNEL_ID), "Linked.", f"{CHANNEL_ID}:55")]
+def test_a_typed_account_command_is_answered_in_the_channel() -> None:
+    adapter = _adapter()
+    adapter._connection._client = _ThreadClient({})  # type: ignore[assignment]
+    posted = _posted_in_channel(adapter)
+
+    _run(adapter.answer_command(_typed_account_command(), "Linked."))
+
+    # Beside the command, with no thread opened under it for the answer.
+    assert posted == [(str(CHANNEL_ID), "Linked.", None)]
+
+
+def test_a_typed_account_command_in_a_thread_is_answered_in_that_thread() -> None:
+    adapter = _adapter()
+    parent = _FakeChannel()
+    adapter._connection._client = _ThreadClient({3000: _FakeThread(parent, 3000)})  # type: ignore[assignment]
+    posted = _posted_in_channel(adapter)
+
+    _run(
+        adapter.answer_command(
+            _typed_account_command(root_id=f"{CHANNEL_ID}:3000"), "Linked."
+        )
+    )
+
+    assert posted == [(str(CHANNEL_ID), "Linked.", f"{CHANNEL_ID}:3000")]
 
 
 def test_a_room_command_is_still_run_in_the_open() -> None:

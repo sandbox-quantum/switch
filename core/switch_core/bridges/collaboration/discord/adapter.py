@@ -5083,6 +5083,52 @@ class DiscordAdapter(PlatformAdapter):
         webhook = self._webhooks.get((channel_id, _PUBLICATION_WEBHOOK_NAME))
         return webhook is not None and webhook.id in self._owned_webhooks
 
+    async def thread_exists_under(self, channel_id: str, root_ref: str) -> bool:
+        """Whether a thread hangs from the message `root_ref`.
+
+        A Discord thread is a channel whose id is the id of the message it
+        was started from, so this looks that channel up: in the client's
+        cache, then from Discord, whose "unknown channel" is the answer that
+        there is none. A post that is itself inside a thread (its ref names a
+        channel other than this one) is in a conversation already.
+
+        Anything else Discord says is not that answer, and is taken as a
+        thread being there, with a warning: the thread may be private, and
+        posting in the channel instead would put that conversation in front
+        of everyone in it. The answer then goes the way a threaded reply
+        always has.
+        """
+        location, _ = self._parse_message_ref(root_ref)
+        if location and location != channel_id:
+            return True
+        thread_id = self._thread_channel_id(root_ref)
+        if thread_id is None:
+            logger.warning(
+                "Cannot tell whether a thread hangs from %s in Discord channel "
+                "%s: the ref names no message. Answering in its thread rather "
+                "than in the channel",
+                root_ref,
+                channel_id,
+            )
+            return True
+        try:
+            client = self._require_client()
+            if client.get_channel(thread_id) is not None:
+                return True
+            await client.fetch_channel(thread_id)
+        except discord.NotFound:
+            return False
+        except Exception as error:
+            logger.warning(
+                "Discord would not say whether a thread hangs from %s in channel "
+                "%s (%s). Answering in its thread rather than in the channel, "
+                "which may be a wider audience than that thread",
+                root_ref,
+                channel_id,
+                error,
+            )
+        return True
+
     async def _ensure_thread(self, channel_id: int, thread_root_ref: str) -> Any:
         """Resolve (creating if needed) the Discord thread rooted at the given
         external message ref, for posting a threaded reply.
