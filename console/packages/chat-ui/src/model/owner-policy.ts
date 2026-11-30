@@ -1,4 +1,4 @@
-import type { AddressingPolicy, AddressingRule } from '@shared/core/switch-servers/switch-servers';
+import type { AddressingPolicy, AddressingRule } from '../contracts/switch-servers';
 
 /**
  * The addressing policy a newly created agent starts on, and the mapping

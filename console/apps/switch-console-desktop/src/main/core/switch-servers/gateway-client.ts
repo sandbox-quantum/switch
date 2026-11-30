@@ -3,6 +3,7 @@ import {
   type BridgeConfigSchema,
   bridgeConfigFields,
 } from '@switch-console/chat-ui/model/connect-messaging-app';
+import { policyNamesOwner } from '@switch-console/chat-ui/model/owner-policy';
 import { roomAccessForChannel } from '@switch-console/chat-ui/model/room-access';
 import type { AdvancedConfigValue } from '@switch-console/plugins/agents';
 import { z } from 'zod';
@@ -65,7 +66,6 @@ import type {
   SlackOwnAppSetup,
   SlackTokensChecked,
 } from '@shared/core/switch-servers/own-app-setup';
-import { policyNamesOwner } from '@shared/core/switch-servers/owner-policy';
 import {
   SERVICE_CALLBACK_PATH,
   type ServiceFlowStart,

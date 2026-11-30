@@ -43,7 +43,7 @@ import {
 } from "../../data/api";
 import { fetchProviders, providerAutoModeUnreviewed, providerHasAutoMode } from "../../data/management";
 import { agentsClient } from "../../data/useManagedAgent";
-import AddressingPolicySection from "../agents/AddressingPolicySection";
+import AgentAddressingSetting from "../agents/AgentAddressingSetting";
 import ServiceAccessSection from "../agents/ServiceAccessSection";
 import { providerReport, useOwnDevices } from "../ai-providers/DeviceProviders";
 
@@ -435,12 +435,7 @@ function AgentSettings({
                 error={saveNow.error}
               />
             )}
-            <AddressingPolicySection
-              agent={agent}
-              canEdit={canEdit}
-              canWiden={agent.can_widen_addressing}
-              onUpdated={() => void refetchAgent()}
-            />
+            <AgentAddressingSetting agent={agent} canEdit={canEdit} onUpdated={() => void refetchAgent()} />
           </>
         }
         machine={

@@ -1,20 +1,20 @@
-import { Badge } from '@switch-console/chat-ui/primitives/badge';
-import { Button } from '@switch-console/chat-ui/primitives/button';
-import { Input } from '@switch-console/chat-ui/primitives/input';
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@switch-console/chat-ui/primitives/select';
 import { Trash2, X } from 'lucide-react';
 import { useState } from 'react';
 import type {
   AddressingDimension,
   AddressingPolicy,
   AddressingRule,
-} from '@shared/core/switch-servers/switch-servers';
+} from '../contracts/switch-servers';
+import { Badge } from '../primitives/badge';
+import { Button } from '../primitives/button';
+import { Input } from '../primitives/input';
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '../primitives/select';
 
 export type OptionItem = { id: string; label: string };
 

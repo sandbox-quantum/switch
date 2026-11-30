@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { AddressingPolicy } from '@shared/core/switch-servers/switch-servers';
+import type { AddressingPolicy } from '../contracts/switch-servers';
 import {
   type AddressingMode,
   addressingModeOf,

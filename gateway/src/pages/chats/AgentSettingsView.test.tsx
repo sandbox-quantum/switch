@@ -31,7 +31,7 @@ vi.mock("../../data/AuthContext", () => ({
   useAuth: () => ({ capabilities: { features: features.value } }),
 }));
 
-vi.mock("../agents/AddressingPolicySection", () => ({
+vi.mock("../agents/AgentAddressingSetting", () => ({
   default: () => <div>Who can talk to your agent</div>,
 }));
 vi.mock("../agents/ServiceAccessSection", () => ({

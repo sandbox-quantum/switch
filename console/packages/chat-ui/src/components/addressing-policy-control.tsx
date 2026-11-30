@@ -1,20 +1,20 @@
+import { CircleAlert } from 'lucide-react';
+import { useState } from 'react';
+import type { AddressingPolicy } from '../contracts/switch-servers';
+import { cn } from '../model/cn';
+import {
+  type AddressingMode,
+  addressingModeOf,
+  policyForMode,
+  policyNamesOwner,
+} from '../model/owner-policy';
 import {
   Select,
   SelectContent,
   SelectItem,
   SelectTrigger,
   SelectValue,
-} from '@switch-console/chat-ui/primitives/select';
-import { CircleAlert } from 'lucide-react';
-import { useState } from 'react';
-import { cn } from '@renderer/utils/utils';
-import {
-  type AddressingMode,
-  addressingModeOf,
-  policyForMode,
-  policyNamesOwner,
-} from '@shared/core/switch-servers/owner-policy';
-import type { AddressingPolicy } from '@shared/core/switch-servers/switch-servers';
+} from '../primitives/select';
 import { AddressingPolicyEditor, type OptionItem } from './addressing-policy-editor';
 
 const MODE_ORDER: AddressingMode[] = ['ownerAndAgents', 'owner', 'anyone', 'custom'];
@@ -53,6 +53,7 @@ export function AddressingPolicyControl({
   onOpenMessagingApps,
   inlineLabel,
   disabled = false,
+  readOnly = false,
 }: {
   value: AddressingPolicy | null;
   onChange: (next: AddressingPolicy | null) => void;
@@ -73,6 +74,8 @@ export function AddressingPolicyControl({
    * chooser stacked and full-width. */
   inlineLabel: React.ReactNode | null;
   disabled?: boolean;
+  /** Shows the policy to someone who may not change it: the answer as text, the rules without their controls. */
+  readOnly?: boolean;
 }) {
   // Custom is sticky while it is chosen: a rule set can pass through a shape
   // one of the shortcuts also describes (owner-only, or no rules at all), and
@@ -93,7 +96,9 @@ export function AddressingPolicyControl({
     onChange(policyForMode(next, next === 'custom' ? (customDraft ?? value) : value));
   };
 
-  const chooser = (
+  const chooser = readOnly ? (
+    <span className="shrink-0 text-sm font-medium">{MODE_LABELS[mode]}</span>
+  ) : (
     <Select
       value={mode}
       onValueChange={(next) => selectMode(next as AddressingMode)}
@@ -153,7 +158,7 @@ export function AddressingPolicyControl({
           roomGroups={roomGroups}
           users={users}
           agents={agents}
-          disabled={disabled}
+          disabled={disabled || readOnly}
         />
       )}
     </div>
