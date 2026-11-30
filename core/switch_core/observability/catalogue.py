@@ -1068,6 +1068,15 @@ HOSTED_POOL_CLAIMS = _spec(
     "taken) or `fallback` (none was, so one was made from scratch).",
     "path",
 )
+HOSTED_POOL_FALLBACKS = _spec(
+    "switch.hosted.pool.fallbacks",
+    "sum",
+    "{claim}",
+    "New boxes with the warm pool on that got no pool box, by `reason`, a "
+    "fixed word (`observability.hosted.POOL_FALLBACKS`): which check sent the "
+    "claim to a box made from scratch. Never who.",
+    "reason",
+)
 HOSTED_POOL_REFILL_SECONDS = _spec(
     "switch.hosted.pool.refill_seconds",
     "histogram",
@@ -1459,6 +1468,7 @@ CATALOGUE: dict[str, MetricSpec] = {
         HOSTED_POOL_SIZE,
         HOSTED_POOL_BOXES,
         HOSTED_POOL_CLAIMS,
+        HOSTED_POOL_FALLBACKS,
         HOSTED_POOL_REFILL_SECONDS,
         HOSTED_POOL_RETIRED,
         HOSTED_POOL_REAP_REFUSED,

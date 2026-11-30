@@ -105,6 +105,8 @@ class Claimed:
     change: ClaimChange | None
     # A new machine that took a warm pool box (its id is the pool box's).
     from_pool: bool = False
+    # A cleaned-up row brought back (`_revive`), which never takes a pool box.
+    revived: bool = False
 
 
 # No box removal was ever claimed for the machine (`visibility.box_removal`).
@@ -778,7 +780,9 @@ class CloudMachineStore:
                 # A new box for an owner with no live machine, as a new
                 # row is.
                 machine, workspace = revived
-                return Claimed(machine=machine, workspace=workspace, change="new")
+                return Claimed(
+                    machine=machine, workspace=workspace, change="new", revived=True
+                )
         if picked is None and pool_pick is not None:
             picked = await pool_pick(session, owner_id, now)
         machine_id = picked or str(uuid4())

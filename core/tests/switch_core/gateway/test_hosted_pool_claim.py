@@ -9,7 +9,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from sqlalchemy import select, update
 
-from switch_core.db.audit import ServerAuditAction
+from switch_core.db.audit import ServerAuditAction, record_server_audit_event
 from switch_core.db.models import (
     CloudMachine,
     HostedPoolBox,
@@ -27,7 +27,11 @@ from switch_core.db.stores.hosted_machine_store import (
 )
 from switch_core.gateway.auth import get_current_user
 from switch_core.gateway.hosted_controller import sweep_hosted_machines
-from switch_core.observability.catalogue import HOSTED_POOL_CLAIMS, HOSTED_POOL_RETIRED
+from switch_core.observability.catalogue import (
+    HOSTED_POOL_CLAIMS,
+    HOSTED_POOL_FALLBACKS,
+    HOSTED_POOL_RETIRED,
+)
 from switch_core.observability.metrics import MetricsRegistry
 from switch_core.visibility.box_provision import (
     ProvisionRefused,
@@ -39,6 +43,7 @@ from switch_core.visibility.box_provision import (
     record_pool_box_gone,
     record_provision_result,
     record_provision_step,
+    refill_pool,
     removal_pending,
     sweep_pool,
 )
@@ -56,6 +61,7 @@ from tests.switch_core.gateway.test_hosted_provisioner import (  # noqa: F401
     KEY,
     provisioner_app,
 )
+from tests.switch_core.gateway.test_machine_revival import _cleaned_up
 from tests.switch_core.hosted_machine_helpers import no_revoke
 from tests.switch_core.test_config_gateway_admission import _config
 
@@ -250,19 +256,117 @@ async def test_without_an_operator_that_can_bind_or_a_pool_nothing_is_taken(
     assert not await _claimed_entries(app.factory)
 
 
-async def test_a_full_per_minute_window_takes_no_box(
+async def _refill_requests(factory, count: int) -> None:
+    """`count` pool refill requests in the last minute, as `refill_pool` writes them."""
+    async with factory() as session:
+        for box_id in await hosted_pool_store.request_boxes(
+            session, count, datetime.now(UTC)
+        ):
+            await record_server_audit_event(
+                session,
+                actor_user_id=None,
+                action=ServerAuditAction.HOSTED_BOX_PROVISION,
+                target_type="box",
+                target_id=KEY.keyed_id(KeyedIdKind.BOX, box_id),
+                details={
+                    "phase": "requested",
+                    "by": "core",
+                    "kind": "pool",
+                    "machine_id": box_id,
+                },
+            )
+        await session.commit()
+
+
+async def test_a_minute_full_of_refills_still_hands_out_a_waiting_box(
     provisioner_app,  # noqa: F811
 ) -> None:
-    """A claim counts as a request in the per-minute window, so a workspace
-    can't drain the pool faster than it could have boxes made."""
+    """The per-minute limit is on making boxes. A bind makes nothing, so a
+    sign-up takes a waiting box however many refills went out this minute."""
     app = provisioner_app
     _pooled(app)
-    app.config.hosted_provisions_per_minute = 0
+    app.config.hosted_launch_capacity = 20
     await _operator(app.factory)
     box_id = await _waiting_box(app.factory)
+    await _refill_requests(app.factory, app.config.hosted_provisions_per_minute)
     person = await _person(app.factory, "new@example.com")
-    await _ensure(app, person)
-    assert (await _pool_row(app.factory, box_id)).state == "waiting"
+    answer = await _ensure(app, person)
+    assert answer.status_code == 200, answer.text
+    assert answer.json()["machine_id"] == box_id
+    assert (await _pool_row(app.factory, box_id)).state == "claimed"
+
+
+async def test_binds_dont_use_up_the_minute_and_refills_are_still_held_to_it(
+    provisioner_app,  # noqa: F811
+) -> None:
+    app = provisioner_app
+    app.config.hosted_launch_capacity = 40
+    app.config.hosted_provisions_per_minute = 3
+    _pooled(app, 10)
+    await _operator(app.factory)
+    boxes = [await _waiting_box(app.factory) for _ in range(5)]
+    for n, box_id in enumerate(boxes):
+        claimed = await _claim_new(
+            app, await _person(app.factory, f"p{n}@example.com"), capacity=40
+        )
+        assert claimed.from_pool and claimed.machine.id == box_id
+    # Five binds this minute, over the limit of 3: the refill still asks, but
+    # only up to the limit less the slot kept for a person's fallback.
+    made = await refill_pool(app.factory, app.config, datetime.now(UTC))
+    assert len(made) == 2
+    assert await refill_pool(app.factory, app.config, datetime.now(UTC)) == []
+    # A person with no box free still gets one made: the kept slot.
+    late = (await _ensure(app, await _person(app.factory, "late@example.com"))).json()
+    [request] = await _provisions(app.factory, late["machine_id"])
+    assert request.get("kind", "provision") == "provision"
+
+
+async def test_a_burst_of_200_sign_ups_all_get_a_waiting_box(
+    provisioner_app,  # noqa: F811
+) -> None:
+    """Launch day: a full pool, 200 sign-ups at once. Every one is a bind,
+    none waits on the per-minute limit, and the ceiling still holds."""
+    app = provisioner_app
+    burst = 200
+    app.config.hosted_launch_capacity = burst + 10
+    app.config.hosted_box_ceiling = burst + 10
+    _pooled(app, 50)
+    await _operator(app.factory)
+    async with app.factory() as session:
+        ids = await hosted_pool_store.request_boxes(session, burst, datetime.now(UTC))
+        for box_id in ids:
+            assert await hosted_pool_store.mark_waiting(
+                session,
+                box_id,
+                namespace=box_namespace_for(KEY.keyed_id(KeyedIdKind.BOX, box_id)),
+                template_revision=REVISION,
+                now=datetime.now(UTC),
+            )
+        await session.commit()
+    people = []
+    async with app.factory() as session:
+        for n in range(burst):
+            person = User(
+                name="person", email=f"b{n}@example.com", role="user", password_hash="x"
+            )
+            session.add(person)
+            people.append(person)
+        await session.flush()
+        for person in people:
+            session.add(
+                TenantMember(
+                    tenant_id=require_tenant_id(), user_id=person.id, role="member"
+                )
+            )
+        await session.commit()
+    taken = set()
+    for person in people:
+        claimed = await _claim_new(app, person, capacity=burst + 10)
+        assert claimed.from_pool, "a sign-up fell back with boxes waiting"
+        taken.add(claimed.machine.id)
+    assert taken == set(ids)
+    async with app.factory() as session:
+        assert await boxes_made(session) <= app.config.hosted_box_ceiling
 
 
 async def test_the_second_person_gets_the_fallback_and_the_pool_is_refilled(
@@ -785,6 +889,96 @@ async def test_new_boxes_are_counted_by_path_and_retired_ones_by_reason(
     _pooled(app, 0)
     await sweep_pool(app.factory, app.config, datetime.now(UTC))  # the refill
     assert _points(hosted_metrics, HOSTED_POOL_RETIRED.name, "reason") == {"size": 1}
+
+
+@pytest.mark.parametrize(
+    ("gate", "reason"),
+    [
+        ("none", "no_box"),
+        ("stale_operator", "operator_unseen"),
+        ("cannot_bind", "operator_cannot_bind"),
+        ("not_allowed", "not_allowed"),
+        ("no_settings", "pool_off"),
+    ],
+)
+async def test_each_fallback_is_logged_and_counted_by_its_reason(
+    provisioner_app,  # noqa: F811
+    hosted_metrics: MetricsRegistry,  # noqa: F811
+    caplog: pytest.LogCaptureFixture,
+    gate: str,
+    reason: str,
+) -> None:
+    app = provisioner_app
+    _pooled(app)
+    await _operator(
+        app.factory,
+        capabilities=["box_keyed_names", "pool"] if gate == "cannot_bind" else CAPABLE,
+        seen_at=(
+            datetime.now(UTC) - timedelta(minutes=10)
+            if gate == "stale_operator"
+            else None
+        ),
+    )
+    person = await _person(app.factory, "new@example.com")
+    if gate == "not_allowed":
+        app.settings.allowed_user_ids = ["someone-else"]
+        app.config.hosted_launch_capacity = 0  # full, so a refusal and not a box made
+    if gate == "no_settings":
+        claimed = await _claim_with(app, person, pool_pick=None)
+        assert not claimed.from_pool
+        # The gateway counts this one: no pool pick at all on this server.
+        assert _points(hosted_metrics, HOSTED_POOL_FALLBACKS.name, "reason") == {}
+        return
+    if gate == "none":
+        await _ensure(app, person)
+    else:
+        async with app.factory() as session:
+            await lock_claims(session)
+            picked = await pool_pick_for(app.config, app.settings)(  # type: ignore[arg-type,misc]
+                session, person.id, datetime.now(UTC)
+            )
+            await session.commit()
+        assert picked is None
+    assert _points(hosted_metrics, HOSTED_POOL_FALLBACKS.name, "reason") == {reason: 1}
+    assert f"got no warm pool box ({reason})" in caplog.text
+    assert person.id not in caplog.text
+
+
+async def test_a_revived_row_is_counted_as_a_fallback(
+    provisioner_app,  # noqa: F811
+    hosted_metrics: MetricsRegistry,  # noqa: F811
+) -> None:
+    app = provisioner_app
+    _pooled(app)
+    await _operator(app.factory)
+    box_id = await _waiting_box(app.factory)
+    person = await _person(app.factory, "back@example.com")
+    first = await _claim_with(app, person, pool_pick=None)
+    await _cleaned_up(app.factory, first.machine.id)
+    answer = await _ensure(app, person)
+    assert answer.status_code == 200, answer.text
+    assert answer.json()["machine_id"] == first.machine.id  # the same row, revived
+    assert (await _pool_row(app.factory, box_id)).state == "waiting"
+    assert _points(hosted_metrics, HOSTED_POOL_FALLBACKS.name, "reason") == {
+        "revived": 1
+    }
+
+
+async def _claim_with(app, person: User, *, pool_pick):
+    async with app.factory() as session:
+        await lock_claims(session)
+        claimed = await CloudMachineStore().claim(
+            session,
+            app.factory,
+            owner_id=person.id,
+            capacity=10,
+            now=datetime.now(UTC),
+            revoke=no_revoke,
+            per_workspace=0,
+            pool_pick=pool_pick,
+        )
+        await session.commit()
+        return claimed
 
 
 async def test_no_code_is_given_to_a_box_until_its_owner_is_written(

@@ -636,6 +636,13 @@ machine: `vm` for a v1 machine, `box` for a hosted agents v2 box.
 - `switch.hosted.route_refusals` counts the box routes' 4xx and 503 refusals
   by `route` and `reason`, both fixed words. Their 5xx and overall rate are in
   `switch.http.requests` by route template.
+- `switch.hosted.pool.fallbacks` counts new boxes, with the warm pool on,
+  that got no pool box, by `reason`: `no_box` (none waiting), `operator_unseen`,
+  `operator_cannot_bind`, `not_allowed`, `blocked`, `claim_lost`, `retried_move_name` (a waiting box carries a retried move's name), `revived`
+  (the person's cleaned-up row came back) or `pool_off`. Each one also logs
+  `A new box got no warm pool box (<reason>).` Taking a waiting box (a bind)
+  doesn't count against `HOSTED_PROVISIONS_PER_MINUTE`: only boxes being made
+  (a person's from scratch, and pool refills) do.
 - `switch.observability.sample_failures` counts samples the hosted sampler
   couldn't take: its own warnings never reach Datadog, since the observability
   package's logs are kept out of the export.

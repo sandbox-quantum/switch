@@ -38,7 +38,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Literal
 
-from sqlalchemy import ColumnElement, func, select
+from sqlalchemy import ColumnElement, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.box_cluster import box_cluster_on
@@ -62,6 +62,7 @@ from switch_core.db.stores.hosted_machine_store import (
 )
 from switch_core.observability.hosted import (
     record_machine_event,
+    record_pool_fallback,
     record_pool_reap_refused,
     record_pool_refill_seconds,
     record_pool_retired,
@@ -601,7 +602,11 @@ async def _box_state(
 
 
 async def _requests_in_window(session: AsyncSession, now: datetime) -> int:
-    """Provision requests (of every kind, binds included) in the last minute."""
+    """Provision requests in the last minute that make a box: a person's box
+    made from scratch and a pool refill. A bind hands out a box already made,
+    so it isn't counted: the limit is on making capacity, and a burst of
+    sign-ups taking waiting pool boxes must never be held back by it."""
+    kind = ServerAuditEvent.details["kind"].astext
     recent = await session.scalar(
         select(func.count())
         .select_from(ServerAuditEvent)
@@ -609,6 +614,7 @@ async def _requests_in_window(session: AsyncSession, now: datetime) -> int:
             ServerAuditEvent.action == ACTION,
             ServerAuditEvent.details["phase"].astext == "requested",
             ServerAuditEvent.occurred_at > now - timedelta(minutes=1),
+            or_(kind.is_(None), kind != "bind"),
         )
     )
     return recent or 0
@@ -1112,40 +1118,46 @@ async def claim_pool_box(
 
     The gates, as for any box: a keyed-id key, a box operator seen within
     `OPERATOR_FRESH` that can bind and name boxes by box, the user and
-    workspace lists, no pause, turn-off or suspension here, and room in the
-    per-minute window (a claim counts as a request in it). A pool box is
-    counted against the ceiling already, so a claim doesn't count again."""
+    workspace lists, and no pause, turn-off or suspension here. A claim isn't
+    held back by the per-minute limit, which is on making boxes, and a pool
+    box is counted against the ceiling already, so a claim doesn't count
+    again. Each way it can come back empty is logged and counted by a fixed
+    word (`record_pool_fallback`)."""
     from switch_core.db.stores import hosted_pool_store
 
     key = process_keyed_id_key()
     if key is None:
+        record_pool_fallback(session, "no_key")
         return None
     operator = await hosted_pool_store.operator(session)
-    if (
-        operator is None
-        or now - operator.seen_at > OPERATOR_FRESH
-        or not {"bind", "box_keyed_names"} <= set(operator.capabilities or [])
-    ):
+    if operator is None or now - operator.seen_at > OPERATOR_FRESH:
+        record_pool_fallback(session, "operator_unseen")
+        return None
+    if not {"bind", "box_keyed_names"} <= set(operator.capabilities or []):
+        record_pool_fallback(session, "operator_cannot_bind")
         return None
     tenant_id = require_tenant_id()
     if not machines_user_allowed(
         settings, owner_id, for_v1=False
     ) or not machines_tenant_allowed(settings, tenant_id, for_v1=False):
+        record_pool_fallback(session, "not_allowed")
         return None
     if await block_reason_in(session, owner_id, tenant_id) is not None:
-        return None
-    if await _requests_in_window(session, now) >= config.hosted_provisions_per_minute:
+        record_pool_fallback(session, "blocked")
         return None
     box = await hosted_pool_store.pick_waiting(session, operator.template_revision, now)
     if box is None:
+        record_pool_fallback(session, "no_box")
         return None
     if box.namespace is not None and box.namespace in await migration_box_namespaces(
         session
     ):
         # Never hand a person a pool box under a retried move's name.
         logger.error("A waiting pool box carries a retried move's name; not claimed")
+        record_pool_fallback(session, "retried_move_name")
         return None
     if not await hosted_pool_store.mark_claimed(session, box.id, now):
+        record_pool_fallback(session, "claim_lost")
         return None
     box_keyed = pool_box_keyed_id(key, box.id)
     user_keyed = key.keyed_id(KeyedIdKind.USER, owner_id)

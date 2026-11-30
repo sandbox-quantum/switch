@@ -4017,6 +4017,25 @@
         "width": 6,
         "height": 4
       }
+    },
+    {
+      "definition": {
+        "type": "timeseries",
+        "title": "Warm pool: new boxes that got no pool box, by reason",
+        "show_legend": true,
+        "requests": [
+          {
+            "q": "sum:switch.hosted.pool.fallbacks{$service,$flint_env,$version,!version:0.27.0} by {reason}.as_count()",
+            "display_type": "bars"
+          }
+        ]
+      },
+      "layout": {
+        "x": 6,
+        "y": 264,
+        "width": 6,
+        "height": 4
+      }
     }
   ]
 }

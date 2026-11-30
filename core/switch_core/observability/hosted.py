@@ -74,6 +74,7 @@ from switch_core.observability.catalogue import (
     HOSTED_OPERATOR_CEILING,
     HOSTED_POOL_BOXES,
     HOSTED_POOL_CLAIMS,
+    HOSTED_POOL_FALLBACKS,
     HOSTED_POOL_REAP_REFUSED,
     HOSTED_POOL_REFILL_SECONDS,
     HOSTED_POOL_RETIRED,
@@ -1070,6 +1071,36 @@ def record_pool_claim(session: AsyncSession, path: str) -> None:
     after_commit(
         session, lambda: metrics().increment(HOSTED_POOL_CLAIMS, {"path": path})
     )
+
+
+# Why a new box wasn't a warm pool box, so it was made from scratch (or, on
+# a full server, refused): the pool pick's checks in order, then `revived`
+# (the person's cleaned-up row was brought back, which never takes a pool
+# box) and `pool_off` (a pool is set, but this server can't take from it).
+POOL_FALLBACKS = (
+    "no_key",
+    "operator_unseen",
+    "operator_cannot_bind",
+    "not_allowed",
+    "blocked",
+    "no_box",
+    "claim_lost",
+    "retried_move_name",
+    "revived",
+    "pool_off",
+)
+
+
+def record_pool_fallback(session: AsyncSession, reason: str) -> None:
+    """A new box that didn't get a warm pool box, by a fixed `reason`: logged
+    and counted once `session` commits, never who."""
+    word = reason if reason in POOL_FALLBACKS else "other"
+
+    def record() -> None:
+        logger.warning("A new box got no warm pool box (%s).", word)
+        metrics().increment(HOSTED_POOL_FALLBACKS, {"reason": word})
+
+    after_commit(session, record)
 
 
 def record_pool_retired(session: AsyncSession, reason: str) -> None:

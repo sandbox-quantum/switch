@@ -54,6 +54,7 @@ from switch_core.gateway.hosted_refusals import refusal
 from switch_core.observability.hosted import (
     record_machine_event,
     record_pool_claim,
+    record_pool_fallback,
     record_route_refusal,
 )
 from switch_core.providers.hosted import (
@@ -356,6 +357,7 @@ async def ensure_machine(
             )
         ):
             return existing, workspace
+    pool_pick = pool_pick_for(config, settings)
     claimed = await machines.claim(
         session,
         factory,
@@ -368,7 +370,7 @@ async def ensure_machine(
         per_workspace=config.hosted_launch_capacity_per_workspace,
         # The warm pool (T1): a brand-new box takes a waiting pool box when
         # one is free. None with no pool, so every box is made.
-        pool_pick=pool_pick_for(config, settings),
+        pool_pick=pool_pick,
     )
     if claimed.change is not None:
         emit_after_commit(
@@ -386,6 +388,11 @@ async def ensure_machine(
         and config.hosted_pool_size > 0
     ):
         record_pool_claim(session, "pool" if claimed.from_pool else "fallback")
+        # The pool pick logs and counts its own reasons; these two it never sees.
+        if claimed.revived:
+            record_pool_fallback(session, "revived")
+        elif pool_pick is None:
+            record_pool_fallback(session, "pool_off")
     return claimed.machine, claimed.workspace
 
 
