@@ -27,7 +27,6 @@ from switch_core.workos_directory import (
     EventCursorRejected,
     WorkOSDirectory,
     customer_id_of,
-    workspace_id_of,
 )
 
 API = "https://workos.example.test"
@@ -773,12 +772,7 @@ class TestCreatingThroughTheMembersService:
                 json={
                     "id": "org_NEW",
                     "name": "Acme Made Before",
-                    "metadata": {
-                        "tenant_id": "ten_EXAMPLE",
-                        "workspaces": json.dumps(
-                            [{"id": "wks_EXAMPLE", "name": "Default"}]
-                        ),
-                    },
+                    "metadata": {"tenant_id": "ten_EXAMPLE"},
                 },
             )
 
@@ -799,7 +793,7 @@ class TestCreatingThroughTheMembersService:
             ),
         )
 
-    async def test_it_keeps_the_accounts_name_customer_and_workspace(self) -> None:
+    async def test_it_keeps_the_accounts_name_and_customer(self) -> None:
         created: list[tuple[str, object]] = []
 
         async def creator_token() -> str:
@@ -816,7 +810,6 @@ class TestCreatingThroughTheMembersService:
             workos_organization_id="org_NEW",
             customer_id="ten_EXAMPLE",
             name="Acme Made Before",
-            workspace_id="wks_EXAMPLE",
         )
 
     async def test_the_creators_sign_in_failing_is_raised_as_it_is(self) -> None:
@@ -841,39 +834,6 @@ class TestCreatingThroughTheMembersService:
                 workos_organization_id="org_NEW",
                 customer_id="ten_EXAMPLE",
                 name=None,
-                workspace_id=None,
             )
         )
         assert "left in WorkOS" in caplog.text
-
-
-@pytest.mark.parametrize(
-    "metadata",
-    [
-        None,
-        {},
-        {"workspaces": "not json"},
-        {"workspaces": "[]"},
-        {"workspaces": json.dumps([{"name": "Default"}])},
-        {"workspaces": json.dumps({"id": "wks_A"})},
-    ],
-)
-def test_a_workspace_the_metadata_does_not_name_readably_is_none(
-    metadata: object,
-) -> None:
-    assert workspace_id_of({"metadata": metadata}) is None
-
-
-def test_the_first_workspace_the_metadata_names_is_the_one() -> None:
-    assert (
-        workspace_id_of(
-            {
-                "metadata": {
-                    "workspaces": json.dumps(
-                        [{"id": "wks_A", "name": "Default"}, {"id": "wks_B"}]
-                    )
-                }
-            }
-        )
-        == "wks_A"
-    )

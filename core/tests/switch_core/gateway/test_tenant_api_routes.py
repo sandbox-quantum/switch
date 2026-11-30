@@ -112,7 +112,6 @@ class _FakeClientLifecycle:
         name: str,
         slug: str,
         organization_id: str,
-        directory_workspace_id: str | None,
     ) -> Tenant:
         tenant = Tenant(
             id=str(uuid.uuid4()), name=name, slug=slug, organization_id=organization_id
@@ -136,10 +135,9 @@ class _ProvisioningFailsLifecycle(_FakeClientLifecycle):
         name: str,
         slug: str,
         organization_id: str,
-        directory_workspace_id: str | None,
     ) -> Tenant:
         self.calls += 1
-        await super().create_tenant(name, slug, organization_id, directory_workspace_id)
+        await super().create_tenant(name, slug, organization_id)
         raise IntegrityError("INSERT INTO clients ...", None, Exception("duplicate"))
 
 
@@ -151,7 +149,6 @@ class _FailsBeforeTheWorkspaceLifecycle(_FakeClientLifecycle):
         name: str,
         slug: str,
         organization_id: str,
-        directory_workspace_id: str | None,
     ) -> Tenant:
         raise ConnectionResetError("connection to the database was lost")
 

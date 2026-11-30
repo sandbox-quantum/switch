@@ -84,7 +84,7 @@ _SLUG_ATTEMPTS = 4
 _LOCK_NOT_AVAILABLE = "55P03"
 
 # The one workspace of an organization the directory keeps, as the directory
-# names it too; renamed in Switch only.
+# names it too.
 DEFAULT_WORKSPACE_NAME = "Default"
 # Why the operator can't create one where the directory makes organizations:
 # it makes one per person, as their own, so one made with the operator's sign-in
@@ -113,12 +113,11 @@ def license_first(config: SwitchConfig) -> str:
 
 ONE_WORKSPACE = (
     "This organization is kept in its account settings, where an organization "
-    "has one workspace, so no more are added. Rename a workspace rather than "
-    "add another."
+    "has one workspace, so no more are added."
 )
 ONLY_WORKSPACE = (
     "This is the organization's only workspace, kept for as long as the "
-    "organization is. Rename it rather than delete it."
+    "organization is."
 )
 
 
@@ -623,7 +622,6 @@ async def _create_organization_rows(
             organization.id,
             workspace_name,
             workspace_slugs,
-            recorded.workspace_id,
         )
     except BaseException:
         # A failure after the workspace committed leaves it referencing the
@@ -669,9 +667,7 @@ async def create_workspace(
     an organization does for its first workspace, so it stays theirs if they
     stop being `org_admin`.
     """
-    tenant = await _create_tenant(
-        client_lifecycle, organization_id, name, _slugs(name), None
-    )
+    tenant = await _create_tenant(client_lifecycle, organization_id, name, _slugs(name))
     await _add_creator(
         session_factory,
         user_store,
@@ -715,14 +711,11 @@ async def ensure_default_workspace(
         with no_tenant():
             if await tenants_of_organization(session_factory, organization_id):
                 return None
-            # The directory's id for its workspace is known only where Switch
-            # created the organization there (`create_recorded_organization`).
             tenant = await _create_tenant(
                 client_lifecycle,
                 organization_id,
                 DEFAULT_WORKSPACE_NAME,
                 _slug_candidates(f"{organization.slug}-default"),
-                None,
             )
             await _record_default_workspace(
                 session_factory, tenant, organization_id, source
@@ -775,13 +768,10 @@ async def _create_tenant(
     organization_id: str,
     name: str,
     slugs: list[str],
-    directory_workspace_id: str | None,
 ) -> Tenant:
     for slug in slugs:
         try:
-            return await client_lifecycle.create_tenant(
-                name, slug, organization_id, directory_workspace_id
-            )
+            return await client_lifecycle.create_tenant(name, slug, organization_id)
         except TenantSlugTaken:
             continue
         except TenantIsolationNotInForce as exc:

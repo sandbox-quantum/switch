@@ -100,7 +100,6 @@ class _Directory:
             workos_organization_id="org_EXAMPLE",
             customer_id="customer-example",
             name=None,
-            workspace_id=None,
         )
 
     async def discard_organization(self, organization: DirectoryOrganization) -> None:
@@ -233,7 +232,6 @@ class _FailingLifecycle:
         name: str,
         slug: str,
         organization_id: str,
-        directory_workspace_id: str | None,
     ):
         raise RuntimeError("provisioning failed")
 

@@ -17,7 +17,7 @@ import jwt
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from switch_core.db.models import Organization, OrganizationAuditEvent, Tenant, User
+from switch_core.db.models import Organization, OrganizationAuditEvent, User
 from switch_core.db.session_scope import tenant_session
 from switch_core.db.stores.user_store import UserStore
 from switch_core.gateway import dependencies as gw_deps
@@ -65,12 +65,7 @@ class _Accounts(_WorkOS):
                 json={
                     "id": WORKOS_ORGANIZATION,
                     "name": next(iter(self.names.values())),
-                    "metadata": {
-                        "tenant_id": "ten_EXAMPLE",
-                        "workspaces": json.dumps(
-                            [{"id": "wks_EXAMPLE", "name": "Default"}]
-                        ),
-                    },
+                    "metadata": {"tenant_id": "ten_EXAMPLE"},
                 },
             )
         return super().api(request)
@@ -204,10 +199,6 @@ class TestCreating:
         )
         # Its one workspace, named as WorkOS names it, whatever was asked.
         assert body["workspace"]["name"] == "Default"
-        async with tenant_session(session_factory, body["workspace"]["id"]) as session:
-            tenant = await session.get(Tenant, body["workspace"]["id"])
-        assert tenant is not None
-        assert tenant.directory_workspace_id == "wks_EXAMPLE"
         assert await _workspaces_created(session_factory, ada) == 1
 
     async def test_one_already_linked_here_is_refused_naming_it(
@@ -276,7 +267,7 @@ class TestItsOneWorkspace:
         assert response.status_code == 409
         assert response.json()["detail"] == ONE_WORKSPACE
 
-    async def test_it_is_not_deleted_but_is_renamed(self, session_factory) -> None:
+    async def test_it_is_not_deleted(self, session_factory) -> None:
         ada, _, workspace_id = await self._created(session_factory)
 
         async with _client(
@@ -286,23 +277,12 @@ class TestItsOneWorkspace:
             deleted = await client.request(
                 "DELETE", f"/tenants/{workspace_id}", json={"name": "Default"}
             )
-            renamed = await client.patch(
-                f"/tenants/{workspace_id}", json={"name": "Research"}
-            )
 
         # Not offered, and refused if asked.
         assert current.status_code == 200, current.text
         assert current.json()["can_delete"] is False
         assert deleted.status_code == 409
         assert deleted.json()["detail"] == ONLY_WORKSPACE
-        assert renamed.status_code == 200, renamed.text
-        async with tenant_session(session_factory, workspace_id) as session:
-            tenant = await session.get(Tenant, workspace_id)
-        assert tenant is not None
-        assert (tenant.name, tenant.directory_workspace_id) == (
-            "Research",
-            "wks_EXAMPLE",
-        )
 
     async def test_the_session_offers_no_workspace_to_add(
         self, session_factory

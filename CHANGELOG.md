@@ -491,8 +491,8 @@ version of their own to them without also giving them a release of their own.
   product sharing the environment. The service makes one per person: asked
   again it answers with the first, which Switch refuses with 409 when it
   already follows it. A linked organization has exactly one workspace,
-  `Default`, which can be renamed in Switch but not deleted; adding another
-  is refused. Organizations linked earlier keep the workspaces they have.
+  `Default`, which can't be deleted; adding another is refused.
+  Organizations linked earlier keep the workspaces they have.
 - **Org Admins invite people to a linked organization through WorkOS.**
   `/organizations/current/invitations` creates, lists, resends and revokes
   invitations through the members service with the admin's own token, and

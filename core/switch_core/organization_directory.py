@@ -33,14 +33,11 @@ class DirectoryOrganization:
     """What a new organization is known by in the directory, kept on its
     `organizations` row: all None for an organization Switch keeps itself.
     `name` is the directory's name for it, which can differ from the name
-    asked for when the directory answers with one the creator made before;
-    `workspace_id` is the directory's id for the organization's one
-    workspace, kept on the workspace Switch makes for it."""
+    asked for when the directory answers with one the creator made before."""
 
     workos_organization_id: str | None
     customer_id: str | None
     name: str | None
-    workspace_id: str | None
 
 
 @dataclass(frozen=True)
@@ -58,7 +55,7 @@ class DirectoryInvitation:
 
 
 NOT_IN_A_DIRECTORY = DirectoryOrganization(
-    workos_organization_id=None, customer_id=None, name=None, workspace_id=None
+    workos_organization_id=None, customer_id=None, name=None
 )
 
 

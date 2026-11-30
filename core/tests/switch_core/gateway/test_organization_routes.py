@@ -93,14 +93,12 @@ class _FakeClientLifecycle:
         name: str,
         slug: str,
         organization_id: str,
-        directory_workspace_id: str | None,
     ) -> Tenant:
         tenant = Tenant(
             id=str(uuid.uuid4()),
             name=name,
             slug=slug,
             organization_id=organization_id,
-            directory_workspace_id=directory_workspace_id,
         )
         async with tenant_session(self._session_factory, tenant.id) as session:
             await TenantStore().create(session, tenant)

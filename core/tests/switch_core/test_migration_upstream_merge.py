@@ -86,7 +86,6 @@ _FIFTEENTH_MERGE = "5c50c7ae76dd"
 _AFTER_FIFTEENTH = (
     "8e3f1a6c2d94",  # users.organizations_created
     "c4e1a7d93b52",  # identity sessions
-    "e3b8f2a61d47",  # tenants.directory_workspace_id
 )
 _HEAD = _AFTER_FIFTEENTH[-1]
 _EIGHTH_MAIN_MERGE = "97c1c62e3ca3"

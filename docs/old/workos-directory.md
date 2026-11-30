@@ -312,9 +312,7 @@ one.
 
 A linked organization has exactly one workspace, as the other products
 sharing the environment have it. It is created with the organization, named
-`Default` whatever was asked, keeps the service's id for it
-(`tenants.directory_workspace_id`), and can be renamed in Switch, which the
-service does not hear of yet. Adding a workspace to a linked organization is
+`Default` whatever was asked. Adding a workspace to a linked organization is
 refused, and so is deleting its only workspace. An organization linked
 earlier with several workspaces keeps them.
 
@@ -380,5 +378,3 @@ anyone new to it.
 - Without `MEMBERS_SERVICE_URL`, a new organization created on the server,
   by an operator or by someone signing up under `open`, is Switch's own until
   it is linked.
-- A workspace renamed in Switch keeps its old name in the service's records,
-  which have no way to rename it yet.

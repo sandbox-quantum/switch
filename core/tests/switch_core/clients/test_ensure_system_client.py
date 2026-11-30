@@ -153,7 +153,6 @@ async def test_a_tenant_created_after_startup_gets_a_working_admin_client(
         name="Acme",
         slug="acme",
         organization_id=TENANT_ZERO_ID,
-        directory_workspace_id=None,
     )
 
     clients = await _admin_clients(rls_harness.owner)

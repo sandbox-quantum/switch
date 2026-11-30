@@ -658,7 +658,6 @@ class TestBringingInOrganizations:
             )
             membership = await session.get(TenantMember, (workspace.id, user.id))
         assert workspace.name == "Default"
-        assert workspace.directory_workspace_id is None
         assert membership is not None and membership.role == "member"
         claims = decode_jwt(response.cookies["switch_auth"], _config().keyring)
         assert claims["tenant_id"] == workspace.id
