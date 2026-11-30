@@ -407,6 +407,16 @@ replica reports the same server-wide number: **read these with max, not sum**.
 A sample nobody has refreshed for four sweeps reports nothing rather than a
 stale number.
 
+**What holds auto-route back** is `switch.decision.killswitch_off` (the
+operator's `switch-auto-route off`, re-read by every replica every ten
+seconds, so read with max) and `switch.decision.breaker_open` (each process's
+own breaker, open or half-open after repeated failures; read with max to see
+whether any replica's is open). `switch.decision.untagged{outcome}` counts each
+person's untagged message once by what happened to it, and
+`switch.rooms.routing{mode, source}` counts rooms by routing mode and whether
+each chose it (`own`) or follows a default: sampled every minute from every
+workspace's rooms, the same on every replica, so read with max.
+
 Each message's decision record — one log line, with its fields as `decision.*`
 — is described in `docs/old/decision-routing.md`.
 

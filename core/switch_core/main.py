@@ -194,7 +194,17 @@ from switch_core.db.tenant_lookup import (
     all_tenant_ids,
     tenants_with_pending_decisions,
 )
+from switch_core.decision.gate import (
+    KILLSWITCH_RECHECK_SECONDS,
+    DecisionGate,
+    KillSwitchWatcher,
+)
 from switch_core.decision.pending_gauge import PendingDecisionGauge
+from switch_core.decision.routing_gauge import (
+    ROUTING_SAMPLE_SECONDS,
+    RoomRoutingGauge,
+    server_default_routing,
+)
 from switch_core.decision.setup import build_decision_client
 from switch_core.delivery.conversation import ConversationRules, ConversationSettings
 from switch_core.delivery.recipient import RecipientServices
@@ -439,6 +449,31 @@ async def _decision_sweep_loop(
                     "until a sample succeeds"
                 )
             await sweep_pending_decisions(tenants, router.decide_pending, concurrency)
+
+
+async def _routing_gauge_loop(
+    session_factory: async_sessionmaker[AsyncSession], gauge: RoomRoutingGauge
+) -> None:
+    """Count every workspace's rooms by routing for the operator's metrics
+    (`decision/routing_gauge.py`), every `ROUTING_SAMPLE_SECONDS`."""
+    with no_tenant():
+        while True:
+            try:
+                await gauge.sample(session_factory)
+            except Exception:
+                logger.exception(
+                    "Could not count rooms by routing; switch.rooms.routing goes "
+                    "quiet until a count succeeds"
+                )
+            await asyncio.sleep(ROUTING_SAMPLE_SECONDS)
+
+
+async def _no_workspace_default_routing(
+    _session: AsyncSession, _tenant_id: str
+) -> str | None:
+    """No workspace chooses a default routing yet; every room that has not
+    chosen follows the server's."""
+    return None
 
 
 async def _recheck_agent_rooms(
@@ -952,6 +987,9 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
     # Built either way, so workspace admins can set up and test a backend; only
     # the router's copy is withheld with the flag off.
     decision_client = build_decision_client(config, session_factory, telemetry)
+    # The operator's kill switch and this process's breaker, in front of every
+    # decision the router asks for (`decision/gate.py`).
+    decision_gate = DecisionGate.from_config(config)
 
     # ── Resource service ─────────────────────────────────────────────────────
     resource_service = ResourceService(
@@ -1040,9 +1078,21 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
             room_role_store=room_role_store,
         ),
         decisions=decision_client if config.decision_routing_enabled else None,
+        decision_gate=decision_gate,
         decision_max_age_seconds=config.decision_pending_max_age_seconds,
         send_limits=SendLimits.from_config(config, clock=time.monotonic),
     )
+    killswitch: KillSwitchWatcher | None = None
+    if config.decision_routing_enabled:
+        killswitch = KillSwitchWatcher(
+            gate=decision_gate,
+            session_factory=session_factory,
+            bus=signal_bus,
+            recheck_seconds=KILLSWITCH_RECHECK_SECONDS,
+        )
+        # Before anything is routed: a restart must not route by decision
+        # while the operator has auto-route turned off.
+        await killswitch.read()
 
     MembershipSignals(invites=invites, bus=signal_bus, router=router)
     signal_bus.on_resync(lambda: _recheck_agent_rooms(session_factory, router))
@@ -1720,11 +1770,27 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
             if workos_mirror is not None:
                 metrics().register_observer(workos_mirror.readings)
             decision_task = None
+            routing_gauge_task = None
             if config.decision_routing_enabled:
                 pending_gauge = PendingDecisionGauge(
                     sweep_seconds=DECISION_SWEEP_SECONDS
                 )
                 metrics().register_observer(pending_gauge.readings)
+                metrics().register_observer(decision_gate.readings)
+                routing_gauge = RoomRoutingGauge(
+                    server_default=server_default_routing(
+                        config.decision_auto_route_default_on
+                    ),
+                    workspace_default=_no_workspace_default_routing,
+                    sample_seconds=ROUTING_SAMPLE_SECONDS,
+                    clock=time.monotonic,
+                )
+                metrics().register_observer(routing_gauge.readings)
+                routing_gauge_task = asyncio.create_task(
+                    _routing_gauge_loop(session_factory, routing_gauge)
+                )
+                if killswitch is not None:
+                    killswitch.start()
                 decision_task = asyncio.create_task(
                     _decision_sweep_loop(
                         session_factory,
@@ -1813,6 +1879,10 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
                 attachment_group_task.cancel()
                 if decision_task is not None:
                     decision_task.cancel()
+                if routing_gauge_task is not None:
+                    routing_gauge_task.cancel()
+                if killswitch is not None:
+                    await killswitch.stop()
                 if hosted_actions_task is not None:
                     hosted_actions_task.cancel()
                 router.close()

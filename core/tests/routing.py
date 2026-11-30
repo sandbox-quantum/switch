@@ -57,6 +57,7 @@ from switch_core.db.stores.room_role_store import RoomRoleStore
 from switch_core.db.stores.room_store import RoomStore
 from switch_core.db.stores.usage_store import UsageStore
 from switch_core.decision.client import DynamicDecisionClient
+from switch_core.decision.gate import DecisionGate
 from switch_core.delivery.conversation import ConversationRules, ConversationSettings
 from switch_core.delivery.recipient import RecipientServices
 from switch_core.delivery.router import MessageRouter
@@ -205,6 +206,7 @@ def router_on(
     conversation: ConversationSettings | None = None,
     announcer: Announcer | None = None,
     decisions: DynamicDecisionClient | None = None,
+    decision_gate: DecisionGate | None = None,
     send_limits: SendLimits | None = None,
 ) -> MessageRouter:
     """A router on the test database with real stores. A test that has no
@@ -249,8 +251,17 @@ def router_on(
             room_role_store=RoomRoleStore(),
         ),
         decisions=decisions,
+        decision_gate=decision_gate if decision_gate is not None else open_gate(),
         decision_max_age_seconds=120,
         send_limits=send_limits if send_limits is not None else unlimited_sends(),
+    )
+
+
+def open_gate() -> DecisionGate:
+    """A decision gate with the kill switch never turned off and the
+    server's breaker defaults: closed until a test fails decisions in a row."""
+    return DecisionGate(
+        breaker_failures=5, breaker_cooloff_seconds=300.0, clock=time.monotonic
     )
 
 
@@ -273,6 +284,7 @@ def process_on(
     conversation: ConversationSettings | None = None,
     announcer: Announcer | None = None,
     decisions: DynamicDecisionClient | None = None,
+    decision_gate: DecisionGate | None = None,
 ) -> Process:
     """A process's routing on the test database: real stores, its own
     registry and buffer, telemetry that records. A test of presence across
@@ -293,6 +305,7 @@ def process_on(
         conversation=conversation,
         announcer=announcer,
         decisions=decisions,
+        decision_gate=decision_gate,
     )
     invites = InviteBus()
     factory = ClientFactory(

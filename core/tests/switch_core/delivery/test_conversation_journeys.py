@@ -51,6 +51,7 @@ from switch_core.db.stores.external_user_store import ExternalUserStore
 from switch_core.db.stores.room_role_store import RoomRoleStore
 from switch_core.db.stores.room_store import RoomStore
 from switch_core.decision.client import DynamicDecisionClient
+from switch_core.decision.gate import DecisionGate
 from switch_core.decision.settings import DecisionAvailability, ServerDefault
 from switch_core.delivery import router as router_module
 from switch_core.delivery.addressing import AddressingResolver
@@ -75,10 +76,12 @@ class Journey:
         world: World,
         settings: ConversationSettings,
         decisions: DynamicDecisionClient | None = None,
+        decision_gate: DecisionGate | None = None,
     ) -> None:
         self.world = world
         self.settings = settings
         self.decisions = decisions
+        self.decision_gate = decision_gate
         self.process: Process
         self.room: Room
         self.clients: dict[str, Client] = {}
@@ -93,6 +96,7 @@ class Journey:
             world.session_factory,
             conversation=self.settings,
             decisions=self.decisions,
+            decision_gate=self.decision_gate,
         )
         async with world.session_factory() as session:
             room = await RoomStore().get(session, world.room_id)

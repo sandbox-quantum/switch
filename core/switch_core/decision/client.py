@@ -151,6 +151,16 @@ class DecisionAnswer(BaseModel):
     model: str
     backend: str | None = None
     latency_ms: float | None = None
+    # The server's decision service's own account of the answer: its fallback
+    # outcome (null when no fallback is configured), the backend that
+    # answered, and the tokens it cost. Missing from an older service and from
+    # most workspace endpoints. Read as text and bounded where it is counted
+    # (`fallback_label`, `answered_by_label`), so a value Switch does not know
+    # is never a bad answer.
+    fallback: str | None = None
+    answered_by: str | None = None
+    prompt_tokens: int | None = None
+    output_tokens: int | None = None
 
 
 FailureReason = Literal[
@@ -185,6 +195,42 @@ MODEL_OTHER = "other"
 MODEL_WORKSPACE_ENDPOINT = "workspace_endpoint"
 MAX_MODEL_LABELS = 8
 _PLAIN_MODEL_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/@-]{0,79}")
+
+# `switch.decision.requests`' `fallback` and `answered_by`, from the server's
+# decision service's answer: only these values are kept, anything else is
+# `other`, and no answer, or one that does not say, is `unknown`. A
+# workspace's own endpoint is never believed: its owner chooses what it sends.
+FALLBACK_OUTCOMES = frozenset({"not_needed", "won", "lost", "primary_failed"})
+SERVICE_BACKENDS_ANSWERING = frozenset(
+    {
+        "systemone",
+        "ollama",
+        "bedrock",
+        "llamacpp",
+        "anthropic",
+        "gemini_decision",
+        "bedrock_openai",
+    }
+)
+
+
+def fallback_label(backend: BackendLabel, answer: DecisionAnswer | None) -> str:
+    if backend == "endpoint" or answer is None:
+        return MODEL_UNKNOWN
+    if "fallback" not in answer.model_fields_set:
+        return MODEL_UNKNOWN
+    if answer.fallback is None:
+        return "none"
+    return answer.fallback if answer.fallback in FALLBACK_OUTCOMES else MODEL_OTHER
+
+
+def answered_by_label(backend: BackendLabel, answer: DecisionAnswer | None) -> str:
+    if backend == "endpoint":
+        return MODEL_WORKSPACE_ENDPOINT
+    if answer is None or answer.answered_by is None:
+        return MODEL_UNKNOWN
+    name = answer.answered_by
+    return name if name in SERVICE_BACKENDS_ANSWERING else MODEL_OTHER
 
 
 # What an error answer's body said, classified as it arrives. The body itself
@@ -719,7 +765,15 @@ class DynamicDecisionClient:
         outcome = "agent" if answer.agent is not None else "none"
         series = {"backend": label, "model": self.model_label(label, answer)}
         registry = metrics()
-        registry.increment(DECISION_REQUESTS, {**series, "outcome": outcome})
+        registry.increment(
+            DECISION_REQUESTS,
+            {
+                **series,
+                "outcome": outcome,
+                "fallback": fallback_label(label, answer),
+                "answered_by": answered_by_label(label, answer),
+            },
+        )
         registry.observe(DECISION_DURATION, series, latency_ms)
         if answer.confidence is not None:
             registry.observe(DECISION_CONFIDENCE, series, answer.confidence)
@@ -733,6 +787,7 @@ class DynamicDecisionClient:
                 "outcome": outcome,
                 "confidence": confidence_bucket(answer.confidence),
                 "latency_ms": latency_ms,
+                "fallback": fallback_label(label, answer),
             },
         )
         return Decided(answer=answer, backend=label, latency_ms=latency_ms)
@@ -770,7 +825,15 @@ class DynamicDecisionClient:
     ) -> None:
         series = {"backend": label, "model": model}
         registry = metrics()
-        registry.increment(DECISION_REQUESTS, {**series, "outcome": "failed"})
+        registry.increment(
+            DECISION_REQUESTS,
+            {
+                **series,
+                "outcome": "failed",
+                "fallback": MODEL_UNKNOWN,
+                "answered_by": answered_by_label(label, None),
+            },
+        )
         registry.increment(DECISION_FAILURES, {**series, "reason": reason})
         if latency_ms is not None:
             registry.observe(DECISION_DURATION, series, latency_ms)

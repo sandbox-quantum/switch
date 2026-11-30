@@ -5615,6 +5615,29 @@ class ServerAuditEvent(Base):
     details: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
 
 
+class ServerSetting(Base):
+    """A setting for the whole server that the operator changes while it
+    runs, with no restart: one row per `key` (`db/stores/server_settings_store.py`).
+
+    Each key's `value` has its own shape, read by whoever owns the key; the
+    first is `auto_route_disabled`, the operator's switch that turns
+    auto-route off on every replica (`switch-auto-route`, `decision/gate.py`).
+    Not tenant-scoped: a server-wide setting belongs to no workspace, and a
+    workspace's own would be a new scoped table.
+    """
+
+    __tablename__ = "server_settings"
+
+    key: Mapped[str] = mapped_column(Text, primary_key=True)
+    value: Mapped[dict] = mapped_column(JSONB, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        onupdate=func.now(),
+        nullable=False,
+    )
+
+
 class AuthAttempt(Base):
     """Password sign-ins and sign-ups, counted against what they came with
     (`gateway/login_limits.py`), here so that a limit holds across replicas.

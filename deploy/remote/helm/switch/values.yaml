@@ -582,8 +582,17 @@ switchCore:
     # Read only when the decision service doesn't list its backends in
     # /health; one that lists them decides what workspaces are offered.
     bedrockEnabled: false
-    # DECISION_TIMEOUT_SECONDS; empty keeps switch-core's default.
+    # DECISION_TIMEOUT_SECONDS; empty keeps switch-core's default, 7 s: the
+    # decision service's own 6 s deadline (DECISION_DEADLINE_S) plus about a
+    # second for the queue and the network. Keep it above that deadline.
     timeoutSeconds: ""
+    # DECISION_BREAKER_FAILURES and DECISION_BREAKER_COOLOFF_S: after this many
+    # decisions in a row get no answer from the decision service, each
+    # switch-core pod stops asking for this many seconds, and auto-route rooms
+    # follow the follow-up rules meanwhile, with no notice. Empty keeps
+    # switch-core's defaults, 5 failures and 300 s.
+    breakerFailures: ""
+    breakerCooloffSeconds: ""
     # DECISION_AUTO_ROUTE_DEFAULT_ON: auto-route is on in every room that has
     # not turned it on or off itself (`!auto-route`, or the room's toggle in
     # the dashboard), wherever the room's workspace has a decision service.

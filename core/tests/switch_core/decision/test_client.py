@@ -632,8 +632,16 @@ class TestTelemetry:
 
         [(made, first), (_, second)] = telemetry.events
         assert made == "decision_made"
-        assert set(first) == {"backend", "outcome", "confidence", "latency_ms"}
+        assert set(first) == {
+            "backend",
+            "outcome",
+            "confidence",
+            "latency_ms",
+            "fallback",
+        }
         assert first["backend"] == "server_default"
+        # The stub is an older service that says nothing about a fallback.
+        assert first["fallback"] == "unknown"
         assert first["outcome"] == "agent"
         assert first["confidence"] == "0.9_1.0"
         assert isinstance(first["latency_ms"], int) and first["latency_ms"] >= 0
@@ -950,7 +958,95 @@ class TestMetrics:
         assert readings.count(DECISION_CONFIDENCE.name, **series) == 1
         assert readings.count(DECISION_MODEL_TIME.name, **series) == 1
         assert readings.total(DECISION_FAILURES.name) == 0
-        assert readings.attribute_values() <= {"server_default", "clef-flash", "agent"}
+        assert readings.attribute_values() <= {
+            "server_default",
+            "clef-flash",
+            "agent",
+            "unknown",
+        }
+
+    @pytest.mark.parametrize(
+        ("said", "fallback", "answered_by"),
+        [
+            (
+                {"fallback": "won", "answered_by": "bedrock"},
+                "won",
+                "bedrock",
+            ),
+            (
+                {"fallback": "not_needed", "answered_by": "bedrock_openai"},
+                "not_needed",
+                "bedrock_openai",
+            ),
+            (
+                {"fallback": "primary_failed", "answered_by": "bedrock"},
+                "primary_failed",
+                "bedrock",
+            ),
+            ({"fallback": None, "answered_by": "systemone"}, "none", "systemone"),
+            (
+                {"fallback": "from_the_future", "answered_by": "a-new-backend"},
+                "other",
+                "other",
+            ),
+            ({}, "unknown", "unknown"),
+        ],
+    )
+    async def test_the_fallback_and_who_answered_come_from_the_answer(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        stub: _Stub,
+        http: httpx.AsyncClient,
+        said: dict[str, object],
+        fallback: str,
+        answered_by: str,
+    ) -> None:
+        stub.body = json.dumps(
+            {**_GOOD, **said, "prompt_tokens": 812, "output_tokens": 1}
+        ).encode()
+
+        with recording_metrics() as registry:
+            outcome = await _decide(_client(session_factory, http, stub.url))
+            readings = Readings(registry)
+
+        assert isinstance(outcome, Decided)
+        assert outcome.answer.prompt_tokens == 812
+        assert outcome.answer.output_tokens == 1
+        assert (
+            readings.total(
+                DECISION_REQUESTS.name,
+                backend="server_default",
+                outcome="agent",
+                fallback=fallback,
+                answered_by=answered_by,
+            )
+            == 1
+        )
+
+    async def test_a_failure_has_no_fallback_or_answerer(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        stub: _Stub,
+        http: httpx.AsyncClient,
+    ) -> None:
+        stub.status = 502
+        stub.body = json.dumps(
+            {"detail": "deadline", "error_kind": "model_server_timeout"}
+        ).encode()
+
+        with recording_metrics() as registry:
+            await _decide(_client(session_factory, http, stub.url))
+            readings = Readings(registry)
+
+        assert (
+            readings.total(
+                DECISION_REQUESTS.name,
+                outcome="failed",
+                fallback="unknown",
+                answered_by="unknown",
+            )
+            == 1
+        )
 
     async def test_two_models_behind_the_server_default_are_told_apart(
         self,

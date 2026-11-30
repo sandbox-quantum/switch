@@ -1,6 +1,7 @@
 """Decision routing's settings: the `decision_routing` flag, the server
 default decision service's endpoint, key and timeout, whether workspaces may
-choose Bedrock, and how long a decision may wait."""
+choose Bedrock, how long a decision may wait, and the breaker in front of the
+decision service."""
 
 from __future__ import annotations
 
@@ -10,6 +11,7 @@ import pytest
 from pydantic import ValidationError
 
 from switch_core.config import SwitchConfig
+from switch_core.decision.gate import DecisionGate
 from switch_core.decision.setup import build_decision_client
 from switch_core.feature_flags import DECISION_ROUTING, FOLLOW_THE_CONVERSATION
 
@@ -42,6 +44,8 @@ def _no_ambient_settings(monkeypatch: pytest.MonkeyPatch) -> None:
         "DECISION_BEDROCK_ENABLED",
         "DECISION_PENDING_MAX_AGE_SECONDS",
         "DECISION_AUTO_ROUTE_DEFAULT_ON",
+        "DECISION_BREAKER_FAILURES",
+        "DECISION_BREAKER_COOLOFF_S",
     ):
         monkeypatch.delenv(name, raising=False)
 
@@ -56,7 +60,11 @@ def test_off_by_default_with_nothing_configured() -> None:
     assert not config.decision_routing_enabled
     assert config.decision_endpoint_url is None
     assert config.decision_api_key is None
-    assert config.decision_timeout_seconds == 5.0
+    # The decision service's own deadline (6 s by default) plus about a
+    # second for the queue and the network.
+    assert config.decision_timeout_seconds == 7.0
+    assert config.decision_breaker_failures == 5
+    assert config.decision_breaker_cooloff_s == 300.0
     assert config.decision_bedrock_enabled is False
     assert config.decision_pending_max_age_seconds == 120
     assert config.decision_sweep_concurrency == 4
@@ -157,3 +165,31 @@ def test_the_flag_without_an_endpoint_says_workspaces_must_choose(
     assert client.server.configured is False
     assert "DECISION_ENDPOINT_URL is not set" in caplog.text
     assert "Settings → Message routing" in caplog.text
+
+
+def test_the_breaker_is_read_from_the_environment(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("DECISION_BREAKER_FAILURES", "3")
+    monkeypatch.setenv("DECISION_BREAKER_COOLOFF_S", "60")
+    config = _config()
+
+    assert config.decision_breaker_failures == 3
+    assert config.decision_breaker_cooloff_s == 60.0
+    gate = DecisionGate.from_config(config)
+    for _ in range(3):
+        gate.record_failure("timeout")
+    assert gate.state == "open"
+
+
+@pytest.mark.parametrize(
+    ("setting", "value"),
+    [
+        ("decision_breaker_failures", 0),
+        ("decision_breaker_cooloff_s", 0),
+        ("decision_breaker_cooloff_s", -5),
+    ],
+)
+def test_the_breaker_settings_are_bounded(setting: str, value: float) -> None:
+    with pytest.raises(ValidationError, match=setting):
+        _config(**{setting: value})

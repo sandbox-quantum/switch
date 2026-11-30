@@ -38,7 +38,8 @@ has not chosen one:
 | --- | --- |
 | `DECISION_ENDPOINT_URL` | The decision service. Its base URL (`http://host:8230`) or its `/decide` URL both work. The bundled Helm chart (`decision.enabled`) and the compose `decision` profile set it. |
 | `DECISION_API_KEY` | Sent as the bearer token, when the service requires one. |
-| `DECISION_TIMEOUT_SECONDS` | How long one decision may take (default 5), for every workspace's backend. |
+| `DECISION_TIMEOUT_SECONDS` | How long one decision may take (default 7), for every workspace's backend. The default is the server's decision service's own deadline (`DECISION_DEADLINE_S`, 6 s) plus about a second for switch-core's queue and the network, so switch-core never gives up on an answer the service is still allowed to give; keep it above that deadline. |
+| `DECISION_BREAKER_FAILURES`, `DECISION_BREAKER_COOLOFF_S` | The breaker in front of the decision service: after this many decisions in a row get no usable answer (default 5), each process stops asking for this many seconds (default 300). See "Turning auto-route off". |
 | `DECISION_BEDROCK_ENABLED` | Whether a workspace may choose Haiku on Amazon Bedrock (default off), read only when the decision service doesn't list its backends in `/health` (one older than the release that reads them). A service that lists them decides alone; see "What a workspace is offered". |
 | `DECISION_PENDING_MAX_AGE_SECONDS` | How long a message may wait for a decision, across a restart or an outage, before it is dropped rather than answered late (default 120). |
 | `DECISION_SWEEP_CONCURRENCY` | How many workspaces' waiting decisions each process's sweep settles at once (default 4, 1 to 64). |
@@ -232,6 +233,75 @@ visits only the workspaces with a message waiting (one query across
 workspaces), up to `DECISION_SWEEP_CONCURRENCY` of them at a time, so a
 workspace whose backend is slow or failing holds up only its own messages.
 
+## Turning auto-route off, and the breaker
+
+Two things hold auto-route back without anyone changing a room. While either
+does, an auto-route room behaves exactly as a Follow-ups room: follow-ups (in
+threads too), the assigned agent and one-to-one rooms work, tags work as
+always, no message is sent to any decision service, and no "Auto-route is
+unavailable" notice is posted. Rooms' own settings are untouched, so when it
+lets go, auto-route comes back wherever it was on.
+
+### The operator's switch
+
+```bash
+switch-auto-route off --reason "model provider incident"
+switch-auto-route status
+switch-auto-route on --reason "provider recovered"
+```
+
+Run it where switch-core runs, with the same configuration (in Kubernetes,
+`kubectl exec` into a switch-core pod). It writes one server-wide setting
+(`server_settings`, key `auto_route_disabled`) and announces it on the signal
+bus, so every replica follows at once; each also re-reads the setting every
+10 seconds, so one that missed the announcement follows within 10 seconds. It
+survives restarts: a replica starting while it is off starts off. Each change
+is recorded in the server's audit log (`auto_route.turned_off`,
+`auto_route.turned_on`, with the reason and no actor), and each replica logs
+the change with the reason. A message already waiting for a decision when it
+goes off is not sent; its decision record says the operator turned auto-route
+off.
+
+It is the server operator's alone: there is no room command or dashboard page
+for it, so a workspace admin cannot reach it. Workspace admins and rooms
+choose auto-route for themselves as before; the switch overrides them all.
+
+**When to use it:** the decision service or its model provider is failing or
+slow for everyone (the "decisions are failing" or "decisions are slow"
+monitors, or the breaker staying open), a bad decision model or prompt has
+been deployed and is routing messages to the wrong agents, or before a
+deployment that should start with auto-route off until it is signed off. It
+is the first step of a rollback: turn auto-route off, then fix or roll back
+the decision service at leisure.
+
+`switch.decision.killswitch_off` reads 1 while it is off, and the "auto-route
+is turned off by the operator" monitor reminds whoever is on call until it is
+turned back on.
+
+### The breaker
+
+Each switch-core process has its own breaker. After
+`DECISION_BREAKER_FAILURES` (5) decisions in a row get no usable answer from
+the server's decision service (a timeout, a refused connection, an error
+answer), it opens for `DECISION_BREAKER_COOLOFF_S` (300 s): auto-route rooms
+follow the follow-up rules at once instead of waiting out a timeout per
+message, with no notices. The failure that opens it posts no notice either.
+After the cool-off it lets one decision through as a trial: an answer closes
+it, a failure opens it for another cool-off. Each change of state is logged
+(`Decision breaker opened: 5 decisions in a row got no usable answer
+(timeout, timeout, ...)`, `half-open`, `closed`), and
+`switch.decision.breaker_open` reads 1 while it is open or half-open.
+
+A workspace's own endpoint failing does not count: the breaker is about the
+server's decision service. While it is open, though, it holds back every
+room in that process, a workspace with its own endpoint included. Replicas
+trip independently, each on its own failures; with several replicas, read the
+gauge with `max` to see whether any is open.
+
+The breaker needs no action: it recovers on its own once the decision service
+answers again. If it keeps opening, the decision service is still failing;
+turn auto-route off with the switch above while it is fixed.
+
 ## What is reported
 
 Auto-route reports through the same channels as the rest of switch-core
@@ -272,8 +342,16 @@ service's logs for its `decision_id`.
 and outcome, failures by reason, what the backend said went wrong behind it
 (`backend_errors`, from the service's `error_kind`), latency beside model time,
 confidence, how each message ended and how long it waited, the size and age of
-the waiting queue, and the "unavailable" notices posted. None carries a room,
-agent, workspace or message.
+the waiting queue, and the "unavailable" notices posted. Decisions also carry
+the decision service's fallback outcome and the backend that answered
+(`fallback`, `answered_by` on `switch.decision.requests`).
+`switch.decision.untagged` counts every person's untagged message once by
+what happened to it (decided, a follow-up or one-to-one rule, the assigned
+agent, or skipped and why, including `gate_closed` while the switch or the
+breaker held auto-route back); `switch.decision.killswitch_off` and
+`switch.decision.breaker_open` show the switch and the breaker; and
+`switch.rooms.routing` counts rooms by routing mode and whether each chose it
+or follows a default. None carries a room, agent, workspace or message.
 
 **Health.** With a server default decision service, `/health/ready` reports a
 `decision` check, and `switch.health.check{check:decision}` follows it. It
