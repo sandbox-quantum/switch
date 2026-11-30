@@ -29,7 +29,7 @@ from switch_core.bridges.collaboration.mattermost.http_client import (
     MattermostRedirectRefused,
     NoRedirectClient,
 )
-from switch_core.bridges.collaboration.models import BridgeStartRefused
+from switch_core.bridges.collaboration.models import BridgeStartRefused, PendingFile
 from switch_core.bridges.collaboration.slack.adapter import (
     SlackAdapter,
     SlackConnectionConfig,
@@ -268,4 +268,6 @@ class TestSlackFileDownloads:
             )
         )
         with pytest.raises(ValueError, match="not a Slack file URL"):
-            await adapter._download_file(url)
+            await adapter.download_inbound_file(
+                PendingFile(filename="f", mimetype="text/plain", size=None, source=url)
+            )
