@@ -21,9 +21,7 @@ const api = vi.hoisted(() => ({
   loadAgents: vi.fn(),
   addRoomAgents: vi.fn(),
   removeRoomAgent: vi.fn(),
-  fetchRoomReferences: vi.fn(),
-  fetchRoomDocuments: vi.fn(),
-  fetchRoomPackages: vi.fn(),
+  loadRooms: vi.fn(async () => []),
 }));
 vi.mock("../../data/api", () => api);
 
@@ -110,9 +108,6 @@ beforeEach(() => {
     can_attach: true,
     can_unlink: true,
   });
-  api.fetchRoomReferences.mockResolvedValue([]);
-  api.fetchRoomDocuments.mockResolvedValue([]);
-  api.fetchRoomPackages.mockResolvedValue([]);
   client.listChatMembers.mockResolvedValue([
     { userId: "me", name: "Admin", isOwner: true },
     { userId: "u2", name: "Ada", isOwner: false },
@@ -192,29 +187,5 @@ describe("RoomChat", () => {
       expect(location.textContent).toContain("room=r1");
       expect(location.textContent).toContain("tab=resources");
     });
-  });
-
-  it("uses server flags for permissions, not local computation", async () => {
-    api.fetchRoom.mockResolvedValue({
-      agent_ids: ["a1"],
-      agent_statuses: { a1: "live" },
-      roles: [],
-      connected_user_names: [],
-      can_manage: false,
-      viewer_is_member: true,
-      can_attach: true,
-      can_unlink: false,
-    });
-    api.fetchRoomReferences.mockResolvedValue([]);
-    api.fetchRoomDocuments.mockResolvedValue([]);
-    api.fetchRoomPackages.mockResolvedValue([]);
-    renderRoom(groupChat());
-    const resourcesTab = screen.getByRole("button", { name: "Resources" });
-    fireEvent.click(resourcesTab);
-    await waitFor(() => {
-      expect(screen.getByRole("button", { name: "Attach reference" })).toBeDefined();
-    });
-    expect(screen.getByRole("button", { name: "Attach document" })).toBeDefined();
-    expect(screen.getByRole("button", { name: "Attach package" })).toBeDefined();
   });
 });

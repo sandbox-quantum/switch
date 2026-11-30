@@ -100,6 +100,7 @@ PAGE_PATHS: tuple[str, ...] = (
     "/settings/message-routing",
     "/settings/ai-providers",
     "/settings/devices",
+    "/settings/devices/{device_id}",
     "/settings/account",
     "/settings/org",
     "/settings/org/general",
@@ -110,6 +111,7 @@ PAGE_PATHS: tuple[str, ...] = (
     "/settings/org/guardrails",
     "/settings/org/devices",
     "/settings/org/audit-log",
+    "/settings/org/billing",
     # Pages the dashboard no longer has, which it redirects.
     "/users",
     "/operator/workspaces",

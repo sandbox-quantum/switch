@@ -251,7 +251,7 @@ async def test_it_purges_an_organization_nobody_else_is_in(
         )
 
     assert response.status_code == 200, response.text
-    assert response.json() == {"ok": True}
+    assert response.json() == {"finished": True, "waiting": None}
     assert 'switch_auth=""' in response.headers["set-cookie"]
     assert installer.released == [f"T-{solo}"]
     assert ("client.changed", {"tenant_id": solo}) in signals.published
@@ -389,7 +389,7 @@ async def test_in_a_shared_organization_it_purges_only_what_the_caller_is_alone_
         assert await session.get(OrganizationMember, (organization_id, user_id)) is None
 
 
-async def test_a_purge_that_must_wait_is_refused_with_nothing_deleted(
+async def test_a_purge_that_must_wait_says_so_with_nothing_deleted(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
     user_id, email, solo, organization_id = await _solo_workspace(session_factory)
@@ -419,8 +419,12 @@ async def test_a_purge_that_must_wait_is_refused_with_nothing_deleted(
             "/auth/me/reset-test-account", json={"email": email}
         )
 
-    assert response.status_code == 409
-    assert "service token(s) not yet revoked" in response.json()["detail"]
+    # Waiting, not refused: asking again once the tokens are revoked finishes
+    # it. Nobody is signed out meanwhile.
+    assert response.status_code == 200, response.text
+    assert response.json()["finished"] is False
+    assert "service token(s) not yet revoked" in response.json()["waiting"]
+    assert "set-cookie" not in response.headers
     async with session_factory() as session:
         assert await session.get(User, user_id) is not None
         assert await session.get(Tenant, solo) is not None
@@ -596,8 +600,12 @@ async def test_in_a_shared_organization_a_cloud_machine_is_torn_down_first(
         waiting = await client.post(
             "/auth/me/reset-test-account", json={"email": email}
         )
-        assert waiting.status_code == 409, waiting.text
-        assert "being torn down" in waiting.json()["detail"]
+        # Not a refusal: the teardown has started, so it says so and waits,
+        # signing nobody out.
+        assert waiting.status_code == 200, waiting.text
+        assert waiting.json()["finished"] is False
+        assert "being torn down" in waiting.json()["waiting"]
+        assert "set-cookie" not in waiting.headers
         async with session_factory() as session:
             assert await session.get(Tenant, mine) is not None
             assert await session.get(User, user_id) is not None
@@ -611,6 +619,8 @@ async def test_in_a_shared_organization_a_cloud_machine_is_torn_down_first(
         )
 
     assert response.status_code == 200, response.text
+    assert response.json() == {"finished": True, "waiting": None}
+    assert 'switch_auth=""' in response.headers["set-cookie"]
     async with session_factory() as session:
         assert await session.get(User, user_id) is None
         assert await session.get(Tenant, mine) is None
