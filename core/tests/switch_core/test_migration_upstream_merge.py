@@ -86,6 +86,7 @@ _FIFTEENTH_MERGE = "5c50c7ae76dd"
 _AFTER_FIFTEENTH = (
     "8e3f1a6c2d94",  # users.organizations_created
     "6ad4b2e3b0ea",  # lookups for the sweeps with work due
+    "fe9cf47d119d",  # the session-activity writer announces
 )
 _HEAD = _AFTER_FIFTEENTH[-1]
 _EIGHTH_MAIN_MERGE = "97c1c62e3ca3"
