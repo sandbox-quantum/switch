@@ -14,7 +14,7 @@ import { isProcessAlive } from '../process-alive';
 import type { AdmitKind, BoxValve, LetGoReason } from './box/box-valve';
 import type { HostValve, ValveChannel } from './box/box-valve-client';
 import type { ParkCandidate } from './box/memory-pressure';
-import type { GiveUpReason, RoomWaitList } from './box/room-wait';
+import type { GiveUpReason, RoomWaitList } from './room-wait';
 import type { StartFailureKind } from './box/start-failure';
 import type { Handoff } from './handoff';
 import { ensurePrivateDirectory } from './host-permissions';
