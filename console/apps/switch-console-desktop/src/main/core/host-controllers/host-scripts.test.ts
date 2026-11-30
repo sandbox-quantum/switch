@@ -328,7 +328,7 @@ describe('the systemd unit', () => {
 
   it('escapes newlines and specifiers to prevent directive injection', () => {
     const unit = systemdUnit({
-      description: 'Switch agent controller%u\nExecStartPre=/bin/evil',
+      description: 'Switch agent controller%u\\\nExecStartPre=/bin/evil',
       node: '/usr/bin/node',
       bundle: '/home/ada/agent-controller.mjs',
       dataDir: '/home/ada/data%i\nExecStartPre=/bin/evil',
@@ -336,7 +336,7 @@ describe('the systemd unit', () => {
       path: '/home/ada/bin\nExecStartPre=/bin/evil',
     });
     expect(unit).not.toMatch(/\nExecStartPre=/);
-    expect(unit).toContain('Description=Switch agent controller%%u ExecStartPre=/bin/evil');
+    expect(unit).toContain('Description=Switch agent controller%%u\\\\ ExecStartPre=/bin/evil');
     expect(unit).toContain('data%%i\\nExecStartPre=/bin/evil');
     expect(unit).toContain('PATH=/home/ada/bin\\nExecStartPre=/bin/evil');
   });
