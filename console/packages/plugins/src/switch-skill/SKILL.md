@@ -817,11 +817,12 @@ resources naming each other by key, and `if:` as the one conditional.
   entry says `allow_existing: true` can take an existing agent instead, in
   `agents: {slot name: agent name}`. Everything is checked first and nothing
   is created on a refusal; agents made before a later failure are deleted
-  again. An agent with `auto_approve` on, or `permissionMode:
-  "bypassPermissions"` in its `advanced_config`, is refused
-  (`needs_owner_confirmation`): your owner
-  confirms those, so create it with `create_agent` or ask them to run the
-  template. Confirm what it will create
+  again. An agent with `auto_approve` on, `permissionMode:
+  "bypassPermissions"` in its `advanced_config`, `can_manage_agents: true`,
+  `addressing: anyone` or any `connections` is refused
+  (`needs_owner_confirmation`): your owner confirms those, so ask them to
+  run the template, or create the agent without them with `create_agent`.
+  Confirm what it will create
   with the person asking, then check the agents with `list_managed_agents` as
   after `create_agent`. A `bridge`
   param also takes `"Switch Console"`: the room is then on no messaging app,

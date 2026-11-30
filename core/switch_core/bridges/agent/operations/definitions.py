@@ -2311,9 +2311,11 @@ async def run_template(
     problem with its reason code. If the rooms then fail, the agents created
     are deleted again. Confirm what will be created with the person asking
     first: it starts real agents on their machines. An agent with bypass mode
-    on, or ``permissionMode: bypassPermissions`` in its ``advanced_config``,
-    is refused (``needs_owner_confirmation``): your owner confirms those, so
-    create it with ``create_agent`` or ask them to run the template.
+    on, ``permissionMode: bypassPermissions`` in its ``advanced_config``,
+    ``can_manage_agents: true``, ``addressing: anyone`` or any
+    ``connections`` is refused (``needs_owner_confirmation``): your owner
+    confirms those, so ask them to run the template, or create the agent
+    without them with ``create_agent``.
 
     Args:
         template_id: The id from ``list_templates``.
