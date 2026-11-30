@@ -1430,6 +1430,36 @@ class PlatformAdapter(ABC):
         """A rendered notice, and under it whatever the adapter already drew."""
         return rendered if drawn is None else f"{rendered}\n{drawn}"
 
+    async def answer_thread(self, channel_id: str, root_ref: str) -> str | None:
+        """Where something Switch says in answer to the post `root_ref` goes:
+        the thread root to post it under, or None for the channel itself.
+
+        For Switch's own words only: a command's result, a notice, an
+        automatic reply. Whatever an agent wrote goes where it put it.
+
+        Under `root_ref` where answers to a channel message are threaded
+        (`threads_answers_to_root_messages`). Elsewhere under it only when a
+        thread already hangs from it, which is also how an answer to a post
+        made inside a thread stays in that thread; otherwise beside it in the
+        channel. No thread is ever opened for the answer there.
+        """
+        if self.threads_answers_to_root_messages:
+            return root_ref
+        if await self.thread_exists_under(channel_id, root_ref):
+            return root_ref
+        return None
+
+    async def thread_exists_under(self, channel_id: str, root_ref: str) -> bool:
+        """Whether a thread already hangs from the post `root_ref` in
+        `channel_id`.
+
+        Asked by `answer_thread` only where `threads_answers_to_root_messages`
+        is False. True here, so a platform that turns the flag off without
+        saying how to look keeps threading the way it always has, rather than
+        moving into the channel something that may belong in a thread.
+        """
+        return True
+
     def _bridge_display_name(self) -> str:
         return "Switch"
 
@@ -2643,7 +2673,7 @@ class PlatformAdapter(ABC):
 
         `text` is Switch Markdown. It goes to the sender alone the way
         `notify_privately` reaches them, and otherwise into the channel the
-        command came from, threaded under it, as the bridge. A direct
+        command came from, as the bridge, where `answer_thread` says. A direct
         conversation is private already; a group DM is not. A platform with a
         private reply to the command itself, carried in `command.reply_ref`,
         overrides this to use it first.
@@ -2680,10 +2710,13 @@ class PlatformAdapter(ABC):
                     command.channel_id,
                     exc_info=True,
                 )
+        root_ref = command.root_id or command.message_ref
         await self.admin_message(
             command.channel_id,
             text,
-            command.root_id or command.message_ref,
+            None
+            if root_ref is None
+            else await self.answer_thread(command.channel_id, root_ref),
         )
 
     def direct_prompt_unavailable(self) -> str | None:

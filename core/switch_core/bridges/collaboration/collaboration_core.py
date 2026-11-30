@@ -70,7 +70,9 @@ from switch_core.chat_account_links import (
 from switch_core.clients.actor import Actor, ClientConfig
 from switch_core.clients.admin_messages import (
     ADMIN_MARKER,
+    AUTO_REPLY_FLAG,
     PLATFORM_MARKER,
+    SAID_FOR_AGENT_FLAG,
     SENDER_IS_APP_MARKER,
     AdminMessageType,
     platform_on_behalf_of,
@@ -283,6 +285,18 @@ _READING_BACK: ContextVar[bool] = ContextVar("bridge_reading_back", default=Fals
 def _is_thread_reply(content: Mapping[str, object]) -> bool:
     relates = content.get("m.relates_to")
     return isinstance(relates, dict) and relates.get("rel_type") == "m.thread"
+
+
+def _said_by_switch(content: Mapping[str, object]) -> bool:
+    """Whether a room message is Switch speaking rather than an agent's own
+    words: a command's result or another notice from the admin client, an
+    agent's answer to a room command, or an automatic reply. Where it answers
+    a post goes by `PlatformAdapter.answer_thread`."""
+    return (
+        ADMIN_MARKER in content
+        or SAID_FOR_AGENT_FLAG in content
+        or AUTO_REPLY_FLAG in content
+    )
 
 
 @dataclass
@@ -1797,11 +1811,12 @@ class CollaborationCore:
                 "swap in the agent's name — after that, tagging me here routes to "
                 f"that agent:\n!set-alias @agent_name {app_mention}"
             )
-        thread_root_id = msg.root_id or msg.message_ref
         await self._adapter.admin_message(
             msg.channel_id,
             content,
-            thread_root_id,
+            await self._adapter.answer_thread(
+                msg.channel_id, msg.root_id or msg.message_ref
+            ),
             message_type=AdminMessageType.SELF_MENTION_UNALIASED.value,
         )
 
@@ -2499,7 +2514,9 @@ class CollaborationCore:
             await self._adapter.admin_message(
                 msg.channel_id,
                 body,
-                msg.root_id or msg.message_ref,
+                await self._adapter.answer_thread(
+                    msg.channel_id, msg.root_id or msg.message_ref
+                ),
                 message_type=message_type.value,
             )
         except Exception:
@@ -4507,7 +4524,11 @@ class CollaborationCore:
         self, event_content: dict[str, object], channel_id: str
     ) -> str | None:
         """Bridge threads outbound: if this room message is a threaded reply,
-        resolve its thread root to the external post that anchors the thread."""
+        resolve its thread root to the external post that anchors the thread.
+
+        Switch's own words (`_said_by_switch`) go where the platform puts an
+        answer to that post (`answer_thread`), which may be the channel
+        beside it. An agent's message keeps the thread it was given."""
         relates = event_content.get("m.relates_to") or {}
         if not isinstance(relates, dict) or relates.get("rel_type") != "m.thread":
             return None
@@ -4522,7 +4543,10 @@ class CollaborationCore:
                 root_event_id,
                 channel_id,
             )
-        return thread_root_ref
+            return None
+        if not _said_by_switch(event_content):
+            return thread_root_ref
+        return await self._adapter.answer_thread(channel_id, thread_root_ref)
 
     async def handle_outbound_media(
         self,

@@ -7,6 +7,7 @@ import io
 import logging
 import re
 import time
+import unicodedata
 from collections import OrderedDict
 from collections.abc import (
     Awaitable,
@@ -4798,10 +4799,19 @@ class DiscordAdapter(PlatformAdapter):
         must be acknowledged within ~3 seconds; and a command's result never
         comes back down this call — the admin client answers with a room message
         that reaches the channel later, outbound. So there is nothing to defer
-        *for*: the ack goes out first, before any Switch work, and the message it
-        posts doubles as the thread root the result is filed under. That mirrors
-        the Slack slash path, which posts the same visible notice because a
-        slash invocation is otherwise invisible to the channel.
+        *for*: the ack goes out first, before any Switch work.
+
+        The ack is public, as the Slack slash path's notice is, because a slash
+        invocation is otherwise invisible to the channel: it is the command's
+        own post, the one a typed `!reset @agent` would have been, and the
+        result is posted after it the way a typed command's is, in the channel
+        or in the thread the command was run in (`answer_thread`), never in a
+        thread opened for it. The ack says the command is running until it is
+        in the room, and is then left as the invocation alone: nothing reads as
+        unfinished once the result is there, and nothing claims an outcome the
+        result may contradict, since a command refused for its room is handed
+        over as well. The result cannot become the ack instead: each is a room
+        event with a post of its own.
         """
         # An option is a text field, and Discord offers its `@` autocomplete
         # inside one — so picking the agent from the menu submits the raw
@@ -4829,9 +4839,7 @@ class DiscordAdapter(PlatformAdapter):
             return
 
         try:
-            await interaction.response.send_message(
-                f"⚙️ Running `{shown}` — result will appear in this thread."
-            )
+            await interaction.response.send_message(f"⚙️ Running `{shown}`…")
         except discord.HTTPException:
             logger.exception("Failed to acknowledge Discord slash command %s", shown)
             return
@@ -4840,9 +4848,19 @@ class DiscordAdapter(PlatformAdapter):
             await self._dispatch_slash_command(
                 interaction, command.name, args, reply_ref=None
             )
-        except Exception as e:
+        except Exception:
             logger.exception("Failed to dispatch Discord slash command %s", shown)
-            await self._report_slash_failure(interaction, shown, e)
+            await self._report_slash_failure(interaction, shown)
+            return
+        try:
+            await interaction.edit_original_response(content=f"⚙️ `{shown}`")
+        except discord.HTTPException as error:
+            logger.warning(
+                "Discord would not finish the acknowledgement of the slash command "
+                "%s (%s), so it still says the command is running",
+                shown,
+                error,
+            )
 
     async def _run_account_command(
         self,
@@ -4874,11 +4892,11 @@ class DiscordAdapter(PlatformAdapter):
             await self._dispatch_slash_command(
                 interaction, command_name, args, reply_ref=reply_ref
             )
-        except Exception as e:
+        except Exception:
             logger.exception(
                 "Failed to dispatch Discord slash command /%s", command_name
             )
-            await self._report_slash_failure(interaction, shown, e)
+            await self._report_slash_failure(interaction, shown)
         finally:
             self._held_commands.pop(reply_ref, None)
 
@@ -4893,8 +4911,8 @@ class DiscordAdapter(PlatformAdapter):
         """Hand a slash command to the bridge as the command a typed one is.
 
         `reply_ref` is set for a command acknowledged privately, which has no
-        message of its own for its result to thread under; every other is
-        threaded under the "Running" notice it was acknowledged with.
+        message of its own; every other has its public acknowledgement as its
+        post, which is what its result answers.
         """
         if self._on_command is None:
             raise RuntimeError("Discord adapter is not started")
@@ -4961,17 +4979,22 @@ class DiscordAdapter(PlatformAdapter):
             logger.exception("Failed to report bad arguments for %s", shown)
 
     async def _report_slash_failure(
-        self, interaction: discord.Interaction, shown: str, error: Exception
+        self, interaction: discord.Interaction, shown: str
     ) -> None:
-        """Rewrite the posted "Running…" notice into a visible failure.
+        """Rewrite the acknowledgement into a visible failure.
 
         A slash command that appears to do nothing is worse than one that
         errors; the ack has already gone out by this point, so there is always a
-        message sitting in the channel to turn into the error.
+        message to turn into the failure. It says what happened in words for
+        the person who ran it. The exception is the caller's to log: it is
+        written for whoever reads the server's logs, and may name things the
+        channel has no business seeing.
         """
         try:
             await interaction.edit_original_response(
-                content=f"⚠️ Failed to run `{shown}`: {error}"
+                content="⚠️ Something went wrong on Switch's side while running "
+                f"`{shown}`, so it may not have gone through. Try again in a "
+                "moment, and if it keeps happening, tell whoever runs Switch here."
             )
         except discord.HTTPException:
             logger.exception("Failed to report failure of %s back to Discord", shown)
@@ -5153,13 +5176,62 @@ class DiscordAdapter(PlatformAdapter):
         webhook = self._webhooks.get((channel_id, _PUBLICATION_WEBHOOK_NAME))
         return webhook is not None and webhook.id in self._owned_webhooks
 
+    async def thread_exists_under(self, channel_id: str, root_ref: str) -> bool:
+        """Whether a thread hangs from the message `root_ref`.
+
+        A Discord thread is a channel whose id is the id of the message it
+        was started from, so this looks that channel up: in the client's
+        cache, then from Discord, whose "unknown channel" is the answer that
+        there is none. A post that is itself inside a thread (its ref names a
+        channel other than this one) is in a conversation already.
+
+        Anything else Discord says is not that answer, and is taken as a
+        thread being there, with a warning: the thread may be private, and
+        posting in the channel instead would put that conversation in front
+        of everyone in it. The answer then goes the way a threaded reply
+        always has.
+        """
+        location, _ = self._parse_message_ref(root_ref)
+        if location and location != channel_id:
+            return True
+        thread_id = self._thread_channel_id(root_ref)
+        if thread_id is None:
+            logger.warning(
+                "Cannot tell whether a thread hangs from %s in Discord channel "
+                "%s: the ref names no message. Answering in its thread rather "
+                "than in the channel",
+                root_ref,
+                channel_id,
+            )
+            return True
+        try:
+            client = self._require_client()
+            if client.get_channel(thread_id) is not None:
+                return True
+            await client.fetch_channel(thread_id)
+        except discord.NotFound:
+            return False
+        except Exception as error:
+            logger.warning(
+                "Discord would not say whether a thread hangs from %s in channel "
+                "%s (%s). Answering in its thread rather than in the channel, "
+                "which may be a wider audience than that thread",
+                root_ref,
+                channel_id,
+                error,
+            )
+        return True
+
     async def _ensure_thread(self, channel_id: int, thread_root_ref: str) -> Any:
         """Resolve (creating if needed) the Discord thread rooted at the given
         external message ref, for posting a threaded reply.
 
         On Discord a thread is a channel whose id equals the id of the message
         it was created from, so an existing thread is a straight channel
-        lookup. When none exists yet, one is created from the root message.
+        lookup. When none exists yet, one is created from the root message,
+        named from its text (`_thread_title`) and archived after an hour
+        without a message, so it leaves the sidebar of everyone it was added
+        to once the exchange is over.
         """
         _, root_mid = self._parse_message_ref(thread_root_ref)
         root_message_id = int(root_mid if root_mid else thread_root_ref)
@@ -5180,9 +5252,11 @@ class DiscordAdapter(PlatformAdapter):
 
         try:
             if root_message is not None:
-                return await root_message.create_thread(name=name)
+                return await root_message.create_thread(
+                    name=name, auto_archive_duration=_THREAD_ARCHIVES_AFTER_MINUTES
+                )
             return await channel.get_partial_message(root_message_id).create_thread(
-                name=name
+                name=name, auto_archive_duration=_THREAD_ARCHIVES_AFTER_MINUTES
             )
         except discord.HTTPException:
             # A thread already exists for this message — fetch it by id.
@@ -5199,13 +5273,43 @@ class DiscordAdapter(PlatformAdapter):
         return parts[0], parts[1]
 
 
-# A user, role or channel mention as Discord writes it in a message's text.
-_MENTION_TOKEN = re.compile(r"<(?:@[!&]?|#)\d+>")
+# How long a thread Switch opens stays in the sidebar after its last message,
+# in minutes: the shortest of the durations Discord offers.
+_THREAD_ARCHIVES_AFTER_MINUTES: Literal[60] = 60
+
+# A user, role or channel mention as Discord writes it in a message's text, and
+# a custom emoji (`<:name:id>`, `<a:name:id>` when animated).
+_MENTION_TOKEN = re.compile(r"<(?:@[!&]?|#)\d+>|<a?:\w+:\d+>")
+# A masked link, `[label](url)`, which reads as its label.
+_MASKED_LINK = re.compile(r"\[([^\]]*)\]\(<?[^)\s]*>?\)")
+# Block markup at the start of a line: a heading or subtext, a quote, a list item.
+_LINE_MARKUP = re.compile(
+    r"^[ \t]*(?:#{1,3}[ \t]+|-#[ \t]+|>>>[ \t]?|>[ \t]?|[-*+][ \t]+|\d+\.[ \t]+)",
+    re.MULTILINE,
+)
+# Bold, underline, strikethrough, spoiler and code markers, which never belong
+# to a word.
+_PAIRED_MARKUP = re.compile(r"\*\*|__|~~|\|\||`+")
+# A single `*` or `_` of emphasis, at the edge of a word: the one inside
+# `snake_case` or `2*3` stays.
+_EMPHASIS = re.compile(r"(?<!\w)[*_](?=\S)|(?<=\S)[*_](?!\w)")
+# What an emoji is made of: the symbol itself, a skin tone, the variation
+# selector that asks for colour, a keycap, the joiner between parts.
+_EMOJI_CATEGORIES = frozenset({"So", "Sk", "Mn", "Me", "Cf"})
 
 
 def _thread_title(message: Any) -> str:
-    """A thread's name from the message it starts at: its text with mentions
+    """A thread's name from the message it starts at, as plain text: mentions
     as people read them (`@name`, `#channel`), any Discord could not resolve
-    dropped, at most 60 characters."""
-    text = _MENTION_TOKEN.sub("", str(message.clean_content or ""))
-    return " ".join(text.split())[:60]
+    dropped, no Markdown, no emoji in front of the first word, at most 60
+    characters."""
+    text = _LINE_MARKUP.sub("", str(message.clean_content or ""))
+    text = _MASKED_LINK.sub(r"\1", _MENTION_TOKEN.sub("", text))
+    text = _EMPHASIS.sub("", _PAIRED_MARKUP.sub("", text))
+    text = " ".join(text.split())
+    start = 0
+    while start < len(text) and (
+        text[start].isspace() or unicodedata.category(text[start]) in _EMOJI_CATEGORIES
+    ):
+        start += 1
+    return text[start:][:60].rstrip()
