@@ -33,6 +33,7 @@ from sqlalchemy import null, select, update
 from switch_core.accounts.deletion import (
     FORMER_MEMBER,
     AccountDeletionRefused,
+    AccountDeletionWaiting,
     Workspace,
 )
 from switch_core.accounts.organization_purge import (
@@ -102,22 +103,18 @@ class AccountReset:
         takes it. Returns what `AccountDeletion.delete` returns for the
         caller to send, nothing when the purge deleted the account or the
         login is kept. Raises `AccountDeletionRefused`, before anything
-        changes, for what can't be wiped now, and `ResetWaiting` while a
-        cloud machine is still being torn down or a box's disk is not yet
-        confirmed removed: asking again finishes it. A box whose removal was
-        claimed is never brought back, so the account's next box is new."""
+        changes, for what can't be wiped now, and `AccountDeletionWaiting`
+        while a cloud machine is still being torn down or a box's disk is not
+        yet confirmed removed: asking again finishes it. A box whose removal
+        was claimed is never brought back, so the account's next box is new.
+        The teardown is the account deletion's own
+        (`AccountDeletion.tear_down_machines`)."""
         planned = await self._plan(user, workspaces, keep_login=keep_login)
         plans, alone = planned.plans, planned.alone
         remaining, deleted_by_purge = planned.remaining, planned.deleted_by_purge
         # First in every case, a purge that deletes the account included:
         # the account's machine rows must outlive their boxes' removal.
-        try:
-            teardown = await self.purge.tear_down_machines_of(
-                user.id, {w.id for w in workspaces}
-            )
-        except PurgeRefused as refused:
-            raise AccountDeletionRefused(str(refused)) from None
-        _finished(teardown, user.id)
+        await self.deletion.tear_down_machines(user, workspaces, user.id, reset=True)
 
         request = f"Test-account reset by user {user.id}"
         # shortcut: a sole organization purged before workspaces in a shared one
@@ -145,6 +142,8 @@ class AccountReset:
                     team_survey_answered_at=None,
                     license_accepted_version=None,
                     license_accepted_at=None,
+                    # The account outlives the reset: it may claim a new box.
+                    hosted_deleting_at=None,
                 )
             )
             await session.commit()
@@ -267,8 +266,11 @@ class AccountReset:
 KEPT_BY_RESET = "The reset keeps the login."
 
 
-class ResetWaiting(AccountDeletionRefused):
-    """The reset waits on a cloud machine being torn down; ask again."""
+#: What a reset waiting on a purge says (service sign-ins not yet revoked at
+#: their vendor, most often): no ids, as `MACHINES_WAITING`.
+PURGE_WAITING = (
+    "Your account's sign-ins are still being revoked. Ask again shortly to finish."
+)
 
 
 def _keeping(plan: PurgePlan, user_id: str) -> PurgePlan:
@@ -287,7 +289,7 @@ def _keeping(plan: PurgePlan, user_id: str) -> PurgePlan:
 
 def _finished(outcome: PurgeOutcome, user_id: str) -> None:
     if not outcome.finished:
-        raise ResetWaiting(" ".join(outcome.waiting))
+        raise AccountDeletionWaiting(PURGE_WAITING, list(outcome.waiting))
     for account, error in outcome.failed_accounts:
         if account.id == user_id:
             raise RuntimeError(f"Resetting user {user_id} failed: {error}")

@@ -1,0 +1,394 @@
+"""Deleting an account tears its cloud machines down first, through the
+purge's per-account teardown the test-account reset uses too.
+
+Against Postgres. A box goes as the box side takes it: wanted deleted, the
+box scaler's `stopped` (`box_deleted`), then the provisioner's removal claim
+and its confirmation the disk is gone. A v1 machine goes when its controller
+reports it deleted. Until then the deletion waits, having deleted nothing
+else, and holds off any claim for the account.
+"""
+
+from __future__ import annotations
+
+import uuid
+from datetime import UTC, datetime
+
+import pytest
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+from switch_core.accounts.account_reset import AccountReset
+from switch_core.accounts.deletion import (
+    MACHINES_WAITING,
+    AccountDeletionRefused,
+    AccountDeletionWaiting,
+    Workspace,
+)
+from switch_core.db.audit import ServerAuditAction
+from switch_core.db.models import (
+    TENANT_ZERO_ID,
+    CloudMachine,
+    HostedMigration,
+    MachineWorkspace,
+    ServerAuditEvent,
+    Tenant,
+    TenantMember,
+    User,
+)
+from switch_core.db.session_scope import tenant_session
+from switch_core.db.stores.hosted_machine_store import (
+    CloudMachineStore,
+    box_deleted,
+)
+from switch_core.visibility.box_removal import (
+    claim_removal,
+    record_removal_gone,
+    removal_state,
+)
+from tests.switch_core.accounts.test_account_deletion import _deletion
+from tests.switch_core.hosted_machine_helpers import add_workspace, seed_machine
+
+ZERO = Workspace(id=TENANT_ZERO_ID, name="Zero", role="member")
+
+
+async def _person(session_factory: async_sessionmaker[AsyncSession]) -> User:
+    async with session_factory() as session:
+        user = User(
+            name="leaving",
+            email=f"leaving-{uuid.uuid4().hex[:6]}@example.test",
+            role="user",
+        )
+        session.add(user)
+        await session.flush()
+        session.add(
+            TenantMember(tenant_id=TENANT_ZERO_ID, user_id=user.id, role="member")
+        )
+        await session.commit()
+        return user
+
+
+async def _workspace(
+    session_factory: async_sessionmaker[AsyncSession], user: User | None
+) -> Workspace:
+    """Another workspace, with `user` in it as a member, or nobody."""
+    tenant_id = f"ws-{uuid.uuid4().hex[:6]}"
+    async with session_factory() as session:
+        session.add(Tenant(id=tenant_id, slug=tenant_id, name="Other"))
+        await session.flush()
+        if user is not None:
+            session.add(
+                TenantMember(tenant_id=tenant_id, user_id=user.id, role="member")
+            )
+        await session.commit()
+    return Workspace(id=tenant_id, name="Other", role="member")
+
+
+async def _machine(
+    session_factory: async_sessionmaker[AsyncSession],
+    user: User,
+    backend: str,
+    also_serves: list[str] = [],  # noqa: B006
+) -> str:
+    async with tenant_session(session_factory, TENANT_ZERO_ID) as session:
+        machine = await seed_machine(
+            session,
+            owner_id=user.id,
+            state="ready",
+            desired_state="running",
+            stop_reason=None,
+            revision=1,
+            backend=backend,
+        )
+        await session.commit()
+        machine_id = machine.id
+    for tenant_id in also_serves:
+        async with tenant_session(session_factory, tenant_id) as session:
+            row = await session.get(CloudMachine, machine_id)
+            assert row is not None
+            await add_workspace(session, row, created_at=datetime.now(UTC))
+            await session.commit()
+    return machine_id
+
+
+async def _scaler_stops(session_factory, machine_id: str) -> None:
+    async with session_factory() as session:
+        machine = await CloudMachineStore().locked(session, machine_id)
+        assert machine is not None and machine.desired_state == "deleted"
+        await box_deleted(session, machine, datetime.now(UTC))
+        await session.commit()
+
+
+async def _removal_runs(session_factory, machine_id: str) -> None:
+    async with session_factory() as session:
+        claimed = await claim_removal(session, datetime.now(UTC))
+        assert claimed is not None and claimed.machine_id == machine_id
+        await session.commit()
+    async with session_factory() as session:
+        assert await record_removal_gone(
+            session, machine_id, claimed.claim_token, datetime.now(UTC)
+        )
+        await session.commit()
+
+
+async def _delete(session_factory, deletion, user: User, workspaces: list[Workspace]):
+    async with session_factory() as session:
+        fresh = await session.get(User, user.id)
+        assert fresh is not None
+        assert await deletion.refusal(session, fresh, workspaces) is None
+        await session.commit()
+        return await deletion.delete(session, fresh, workspaces, actor_id=user.id)
+
+
+async def _exists(session_factory, model, key) -> bool:
+    async with session_factory() as session:
+        return await session.get(model, key) is not None
+
+
+async def _deleting(session_factory, user_id: str) -> bool:
+    async with session_factory() as session:
+        return (
+            await session.scalar(
+                select(User.hosted_deleting_at).where(User.id == user_id)
+            )
+            is not None
+        )
+
+
+async def test_a_box_goes_disk_and_all_before_the_account(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    deletion, _, _ = _deletion(session_factory)
+    user = await _person(session_factory)
+    machine_id = await _machine(session_factory, user, "box")
+
+    with pytest.raises(AccountDeletionWaiting) as waiting:
+        await _delete(session_factory, deletion, user, [ZERO])
+    assert str(waiting.value) == MACHINES_WAITING
+    assert machine_id not in str(waiting.value)
+    assert any(machine_id in line for line in waiting.value.waiting)
+    assert await _exists(session_factory, User, user.id)
+    assert await _deleting(session_factory, user.id)
+
+    await _scaler_stops(session_factory, machine_id)
+    # Deleted, but its disk not yet removed: still waiting, account kept.
+    with pytest.raises(AccountDeletionWaiting):
+        await _delete(session_factory, deletion, user, [ZERO])
+    assert await _exists(session_factory, User, user.id)
+    assert await _exists(session_factory, CloudMachine, machine_id)
+
+    await _removal_runs(session_factory, machine_id)
+    await _delete(session_factory, deletion, user, [ZERO])
+    assert not await _exists(session_factory, User, user.id)
+    assert not await _exists(session_factory, CloudMachine, machine_id)
+    async with session_factory() as session:
+        assert await removal_state(session, machine_id) == "gone"
+        teardowns = list(
+            await session.scalars(
+                select(ServerAuditEvent).where(
+                    ServerAuditEvent.action == ServerAuditAction.USER_MACHINES_TEARDOWN,
+                    ServerAuditEvent.target_id == user.id,
+                )
+            )
+        )
+    # Once, whatever the number of asks; who asked.
+    assert len(teardowns) == 1
+    assert teardowns[0].actor_user_id == user.id
+    assert teardowns[0].details["requested_by"] == "self"
+    assert teardowns[0].details["for"] == "deletion"
+
+
+async def test_a_v1_machine_goes_once_its_controller_reports_it_deleted(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    deletion, _, _ = _deletion(session_factory)
+    user = await _person(session_factory)
+    machine_id = await _machine(session_factory, user, "vm")
+
+    with pytest.raises(AccountDeletionWaiting):
+        await _delete(session_factory, deletion, user, [ZERO])
+    async with session_factory() as session:
+        machine = await session.get(CloudMachine, machine_id)
+        assert machine is not None and machine.desired_state == "deleted"
+        assert machine.expedite_deletion
+        # The v1 controller terminates it, disk included, then reports it.
+        machine.state = "deleted"
+        await session.commit()
+    await _delete(session_factory, deletion, user, [ZERO])
+    assert not await _exists(session_factory, User, user.id)
+    async with session_factory() as session:
+        # No box removal is ever named for a v1 machine.
+        assert await removal_state(session, machine_id) == "none"
+
+
+async def test_no_machine_deletes_as_before(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    deletion, _, _ = _deletion(session_factory)
+    user = await _person(session_factory)
+    await _delete(session_factory, deletion, user, [ZERO])
+    assert not await _exists(session_factory, User, user.id)
+
+
+@pytest.mark.parametrize("step", ["freezing", "frozen", "flipped", "held", "copied"])
+async def test_a_move_under_way_is_refused_with_nothing_changed(
+    session_factory: async_sessionmaker[AsyncSession], step: str
+) -> None:
+    deletion, _, _ = _deletion(session_factory)
+    user = await _person(session_factory)
+    machine_id = await _machine(session_factory, user, "vm")
+    now = datetime.now(UTC)
+    async with session_factory() as session:
+        session.add(
+            HostedMigration(
+                owner_id=user.id,
+                machine_id=machine_id,
+                step=step,
+                started_at=now,
+                updated_at=now,
+            )
+        )
+        await session.commit()
+        fresh = await session.get(User, user.id)
+        assert fresh is not None
+        reason = await deletion.refusal(session, fresh, [ZERO])
+    assert reason is not None and f"step {step}" in reason
+    assert user.email not in reason
+    with pytest.raises(AccountDeletionRefused) as refused:
+        async with session_factory() as session:
+            fresh = await session.get(User, user.id)
+            assert fresh is not None
+            await deletion.delete(session, fresh, [ZERO], actor_id=user.id)
+    assert not isinstance(refused.value, AccountDeletionWaiting)
+    async with session_factory() as session:
+        machine = await session.get(CloudMachine, machine_id)
+        assert machine is not None and machine.desired_state == "running"
+    assert not await _deleting(session_factory, user.id)
+
+
+async def test_a_finished_move_no_longer_blocks_the_deletion(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """A move's row held the machine row the deletion removes; it's handed
+    over and goes first."""
+    deletion, _, _ = _deletion(session_factory)
+    user = await _person(session_factory)
+    machine_id = await _machine(session_factory, user, "box")
+    now = datetime.now(UTC)
+    async with session_factory() as session:
+        session.add(
+            HostedMigration(
+                owner_id=user.id,
+                machine_id=machine_id,
+                step="done",
+                v1_instance_id="i-0123456789abcdef0",
+                started_at=now,
+                updated_at=now,
+                done_at=now,
+            )
+        )
+        await session.commit()
+    with pytest.raises(AccountDeletionWaiting):
+        await _delete(session_factory, deletion, user, [ZERO])
+    await _scaler_stops(session_factory, machine_id)
+    await _removal_runs(session_factory, machine_id)
+    await _delete(session_factory, deletion, user, [ZERO])
+    assert not await _exists(session_factory, User, user.id)
+    assert not await _exists(session_factory, HostedMigration, user.id)
+
+
+async def test_a_box_shared_into_the_persons_workspaces_goes_entirely(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    deletion, _, _ = _deletion(session_factory)
+    user = await _person(session_factory)
+    other = await _workspace(session_factory, user)
+    machine_id = await _machine(session_factory, user, "box", also_serves=[other.id])
+
+    with pytest.raises(AccountDeletionWaiting):
+        await _delete(session_factory, deletion, user, [ZERO, other])
+    await _scaler_stops(session_factory, machine_id)
+    await _removal_runs(session_factory, machine_id)
+    await _delete(session_factory, deletion, user, [ZERO, other])
+    assert not await _exists(session_factory, User, user.id)
+    assert not await _exists(session_factory, CloudMachine, machine_id)
+    async with session_factory() as session:
+        left = await session.scalar(
+            select(MachineWorkspace.id).where(MachineWorkspace.machine_id == machine_id)
+        )
+    assert left is None
+
+
+async def test_a_box_serving_a_workspace_the_person_isnt_in_is_refused(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    deletion, _, _ = _deletion(session_factory)
+    user = await _person(session_factory)
+    theirs = await _workspace(session_factory, None)
+    machine_id = await _machine(session_factory, user, "box", also_serves=[theirs.id])
+
+    async with session_factory() as session:
+        fresh = await session.get(User, user.id)
+        assert fresh is not None
+        reason = await deletion.refusal(session, fresh, [ZERO])
+    assert reason is not None and "workspace you're not in" in reason
+    assert theirs.id not in reason
+    with pytest.raises(AccountDeletionRefused):
+        async with session_factory() as session:
+            fresh = await session.get(User, user.id)
+            assert fresh is not None
+            await deletion.delete(session, fresh, [ZERO], actor_id=user.id)
+    async with session_factory() as session:
+        machine = await session.get(CloudMachine, machine_id)
+        assert machine is not None and machine.desired_state == "running"
+    assert await _exists(session_factory, User, user.id)
+
+
+async def test_a_box_deleted_before_automatic_removal_is_removed_too(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """A deleted box never named for removal has a disk nothing would remove:
+    the deletion names it, and waits for it like any other."""
+    deletion, _, _ = _deletion(session_factory)
+    user = await _person(session_factory)
+    machine_id = await _machine(session_factory, user, "box")
+    async with session_factory() as session:
+        machine = await session.get(CloudMachine, machine_id)
+        assert machine is not None
+        machine.state = "deleted"
+        machine.desired_state = "deleted"
+        await session.commit()
+        assert await removal_state(session, machine_id) == "none"
+
+    with pytest.raises(AccountDeletionWaiting):
+        await _delete(session_factory, deletion, user, [ZERO])
+    async with session_factory() as session:
+        assert await removal_state(session, machine_id) == "pending"
+    await _removal_runs(session_factory, machine_id)
+    await _delete(session_factory, deletion, user, [ZERO])
+    assert not await _exists(session_factory, User, user.id)
+
+
+async def test_the_reset_shares_the_teardown_and_lifts_the_hold_after(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """One path: the reset tears down through the deletion's step (recorded
+    as a reset), and an account that outlives its reset may claim again."""
+    deletion, _, _ = _deletion(session_factory)
+    called: list[bool] = []
+    original = deletion.tear_down_machines
+
+    async def spy(*args, **kwargs):
+        called.append(kwargs["reset"])
+        return await original(*args, **kwargs)
+
+    deletion.tear_down_machines = spy  # type: ignore[method-assign]
+    reset = AccountReset(
+        session_factory=session_factory, purge=deletion.machines, deletion=deletion
+    )
+    user = await _person(session_factory)
+    async with session_factory() as session:
+        fresh = await session.get(User, user.id)
+        assert fresh is not None
+        await reset.reset(session, fresh, [ZERO], keep_login=True)
+    assert called == [True]
+    assert not await _deleting(session_factory, user.id)
