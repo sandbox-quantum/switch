@@ -247,6 +247,10 @@ class ServerAuditAction(StrEnum):
     USER_PROMOTED = "user.promoted"
     USER_DEMOTED = "user.demoted"
     USER_DELETED = "user.deleted"
+    # An account's deletion, or a test-account reset, began tearing down its
+    # cloud machines (`AccountDeletion.tear_down_machines`): who asked, once
+    # per deletion however often it's asked again.
+    USER_MACHINES_TEARDOWN = "user.machines_teardown"
     USER_DELETION_REFUSED = "user.deletion_refused"
     USER_DELETION_FAILED = "user.deletion_failed"
     # Every session the account held was ended, by the person ("Sign out of

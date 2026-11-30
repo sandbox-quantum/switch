@@ -16,11 +16,12 @@ from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from switch_core.accounts.account_reset import AccountReset, ResetWaiting
+from switch_core.accounts.account_reset import AccountReset
 from switch_core.accounts.deletion import (
     AccountDeletion,
     AccountDeletionIncomplete,
     AccountDeletionRefused,
+    AccountDeletionWaiting,
     Workspace,
 )
 from switch_core.box_cluster import box_cluster_on
@@ -870,7 +871,7 @@ async def reset_test_account(
     )
     try:
         changes = await reset.reset(session, user, workspaces, keep_login=False)
-    except ResetWaiting as waiting:
+    except AccountDeletionWaiting as waiting:
         return StartOverResponse(finished=False, waiting=str(waiting))
     except AccountDeletionRefused as refused:
         raise HTTPException(status_code=409, detail=str(refused)) from None
@@ -934,7 +935,7 @@ async def start_over(
     )
     try:
         await reset.reset(session, user, workspaces, keep_login=True)
-    except ResetWaiting as waiting:
+    except AccountDeletionWaiting as waiting:
         return StartOverResponse(finished=False, waiting=str(waiting))
     except AccountDeletionRefused as refused:
         raise HTTPException(status_code=409, detail=str(refused)) from None
@@ -1060,6 +1061,7 @@ def _account_deletion(
         clients=client_lifecycle,
         admin_email=config.gateway_admin_email,
         admin_notices=notices,
+        machines=request.app.state.organization_purge,
     )
 
 
