@@ -28,6 +28,7 @@ from switch_core.db.stores.room_link_store import RoomLinkStore
 from switch_core.db.stores.room_role_store import RoomRoleStore
 from switch_core.db.stores.room_store import RoomStore
 from switch_core.db.stores.user_store import UserStore
+from switch_core.decision.routing import RoutingMode
 from switch_core.decision.settings import DecisionAvailability, ServerDefault
 from switch_core.gateway.rooms import get_room, list_rooms
 from switch_core.gateway.schemas import RoomSummary
@@ -89,7 +90,7 @@ _NO_DECISIONS = DecisionAvailability(
     enabled=False,
     server=ServerDefault(endpoint_url=None, api_key=None, bedrock_enabled=False),
     store=DecisionSettingsStore(),
-    rooms_on_by_default=False,
+    default_routing=RoutingMode.FOLLOW_UPS,
 )
 
 

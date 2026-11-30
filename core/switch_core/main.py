@@ -194,6 +194,7 @@ from switch_core.db.tenant_lookup import (
     all_tenant_ids,
     tenants_with_pending_decisions,
 )
+from switch_core.decision.gate import DecisionGate
 from switch_core.decision.pending_gauge import PendingDecisionGauge
 from switch_core.decision.setup import build_decision_client
 from switch_core.delivery.conversation import ConversationRules, ConversationSettings
@@ -1040,6 +1041,7 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
             room_role_store=room_role_store,
         ),
         decisions=decision_client if config.decision_routing_enabled else None,
+        decision_gate=DecisionGate(),
         decision_max_age_seconds=config.decision_pending_max_age_seconds,
         send_limits=SendLimits.from_config(config, clock=time.monotonic),
     )

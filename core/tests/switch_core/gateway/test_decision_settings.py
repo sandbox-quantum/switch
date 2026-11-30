@@ -30,6 +30,7 @@ from switch_core.db.models import (
 from switch_core.db.stores.decision_settings_store import DecisionSettingsStore
 from switch_core.db.stores.user_store import UserStore
 from switch_core.decision.client import DynamicDecisionClient
+from switch_core.decision.routing import RoutingMode
 from switch_core.decision.settings import DecisionAvailability, ServerDefault
 from switch_core.gateway import dependencies as gw_deps
 from switch_core.gateway.auth import create_jwt
@@ -155,7 +156,7 @@ def _app(
                 bedrock_enabled=bedrock,
             ),
             store=DecisionSettingsStore(),
-            rooms_on_by_default=False,
+            default_routing=RoutingMode.FOLLOW_UPS,
         ),
         keyring=KEYRING,
         client=httpx.AsyncClient(transport=httpx.MockTransport(service.handle)),
@@ -1100,7 +1101,7 @@ def _offline_client(
                 endpoint_url=SERVER_URL, api_key="server-key", bedrock_enabled=False
             ),
             store=DecisionSettingsStore(),
-            rooms_on_by_default=False,
+            default_routing=RoutingMode.FOLLOW_UPS,
         ),
         keyring=KEYRING,
         client=httpx.AsyncClient(transport=httpx.MockTransport(refuse)),

@@ -161,57 +161,64 @@ does, and there is no polling tool to call.
   that rather than answering as if the room had none.
 
   Where a server has "follow the conversation" switched on, a person's message
-  can reach you without naming you: a reply in a thread where you spoke, or
-  were tagged, more recently than any other agent; their next channel message
-  in an exchange with you that nobody else has interrupted, as long as every
-  gap in it (their request to your answer, your answer to this message) is
-  within the server's window, five minutes by default (after a break they
-  need to mention you again); or any message in a room where you are the
-  assigned agent. Only a person's text message that @-mentions
-  nobody can arrive this way (an email address is not a mention); another
-  agent's message never does. Its line reads `[Switch] <sender> posted in
-  room <room> without tagging anyone, and it came to you because …`, naming
-  the rule, rather than `addressed you`. Treat it as meant
-  for you, but if it is clearly people talking to each other, stay quiet
-  rather than reply. People control this from the room: `!assign-agent @name`
-  sends every message to one agent and `!unassign-agent` stops it;
-  `!follow-ups off` turns the two follow-ups off and `!follow-ups on` turns
-  them back on. Each command on its own says what is set now; changing one is
-  for the room's owner, a room admin or a workspace admin.
+  can reach you without naming you. Each room has one **routing mode**, which
+  decides what happens to a person's message that tags nobody:
+
+  - **Follow-ups**: a reply in a thread where you spoke, or were tagged, more
+    recently than any other agent; their next channel message in an exchange
+    with you that nobody else has interrupted, as long as every gap in it
+    (their request to your answer, your answer to this message) is within the
+    server's window, five minutes by default (after a break they need to
+    mention you again); and, in a room with only one agent and one person,
+    every message from that person.
+  - **Auto-route**: Switch's decision service picks the agent (see below).
+  - **Mentions only**: nothing reaches an agent unless it tags the agent.
+  - **One agent**: every such message goes to one named agent.
+
+  Only a person's text message that @-mentions nobody can arrive this way (an
+  email address is not a mention); another agent's message never does. Its
+  line reads `[Switch] <sender> posted in room <room> without tagging anyone,
+  and it came to you because …`, naming the rule, rather than `addressed
+  you`. Treat it as meant for you, but if it is clearly people talking to each
+  other, stay quiet rather than reply.
+
+  A room that has not chosen a mode follows its workspace's default, which a
+  workspace admin sets in Switch Console → Settings → Message routing, and a
+  workspace without one follows the server's. People see and change the mode
+  from the room with `!routing` (it says the mode and whether it is the
+  room's own choice or a default) and `!routing auto|follow-ups|mentions|one-agent
+  @agent|default`, or from the room's routing in Switch Console or on the
+  gateway's room page. The older commands still work and say the new mode:
+  `!follow-ups on` sets Follow-ups and `!follow-ups off` Mentions only,
+  `!assign-agent @name` sets One agent and `!unassign-agent` returns the room
+  to its default, and `!auto-route on` sets Auto-route and `!auto-route off`
+  Follow-ups.
+  Changing it is for the room's owner, a room admin or a workspace admin.
 
   Automatic routing is a feature only some Switch servers have. On a server
   without it, `!auto-route` answers "Unknown command" and is missing from
-  `!help`, and Switch Console has no Settings → Message routing; there, don't
-  suggest either, and offer what the server does have instead: tagging the
-  agent, or `!assign-agent`. Where the server has it:
+  `!help`, `!routing auto` says auto-route isn't switched on, and Switch
+  Console offers no Auto-route; there, don't suggest it, and offer what the
+  server does have instead: tagging the agent, or `!routing one-agent @agent`.
+  Where the server has it:
 
-  In a room with automatic routing on (`!auto-route on`, or the server's
-  default in a room that has not turned it off), a message that tags nobody
-  and that no follow-up or assigned agent caught goes to a decision service,
-  which picks the one agent best placed to answer it,
-  or nobody. When it picks you, the person's own message reaches you, and its
-  line reads `[Switch] <sender> posted in room <room> without tagging anyone,
-  and Switch picked you to answer (…)` rather than `addressed you`. Switch can
-  pick wrong: if the message is not really yours to answer (people talking to
-  each other, or something another agent covers), stay silent and post
-  nothing. In such a room, replies in a thread go to the decision service too,
-  rather than to the agent that spoke there last (so while the decision
-  service is down, a reply in your thread that doesn't tag you reaches you
-  only if you are the room's triage agent, and otherwise nobody), and
-  answering a routed message does not make the person's next untagged message
-  a follow-up to you: it is decided again. `!auto-route off` turns it off, and `!auto-route` on its
-  own says which it is and whether it can act. The room's owner, a room
-  admin or a workspace admin may turn it on or off, from the room or from its toggle in
-  Switch Console or on the gateway's room page.
-
-  Two exceptions skip the decision service. In an auto-route room with only
-  one agent and one person, every untagged message from that person reaches
-  that agent, in the channel and in threads: its line says it came to you
-  because you are the only agent in this room and they are the only person.
-  A second person or agent ends that. And an assigned agent and auto-route
-  can't both be on: `!assign-agent` in an auto-route room assigns the agent
-  and turns auto-route off, saying so, and `!auto-route on` is refused while
-  an agent is assigned, until `!unassign-agent`.
+  In an Auto-route room, a message that tags nobody and that no channel
+  follow-up caught goes to a decision service, which picks the one agent best
+  placed to answer it, or nobody. When it picks you, the person's own message
+  reaches you, and its line reads `[Switch] <sender> posted in room <room>
+  without tagging anyone, and Switch picked you to answer (…)` rather than
+  `addressed you`. Switch can pick wrong: if the message is not really yours
+  to answer (people talking to each other, or something another agent
+  covers), stay silent and post nothing. In such a room, replies in a thread
+  go to the decision service too, rather than to the agent that spoke there
+  last (so while the decision service is down, a reply in your thread that
+  doesn't tag you reaches you only if you are the room's triage agent, and
+  otherwise nobody), and answering a routed message does not make the
+  person's next untagged message a follow-up to you: it is decided again. In
+  an Auto-route room with only one agent and one person, every untagged
+  message from that person reaches that agent without the decision service.
+  Where auto-route can't act (the workspace has no decision service, or
+  whoever runs Switch has paused it), an Auto-route room works as Follow-ups.
 
   Which decision service a room uses is its workspace's choice, made by a
   workspace admin in Switch Console → Settings → Message routing: the server's
@@ -223,8 +230,8 @@ does, and there is no polling tool to call.
   posts "Auto-route is unavailable right now; tag an agent to reach it." in
   the room, at most once an hour. The room's owner, a room admin or a
   workspace admin can name a triage agent for those messages with `!auto-route fallback @agent`
-  (`!auto-route fallback off` clears it; it can't be the room's assigned
-  agent); anyone else who tries is told who can. If you are that agent,
+  (`!auto-route fallback off` clears it; it can't be the room's One agent);
+  anyone else who tries is told who can. If you are that agent,
   such a message reaches you marked as a fallback: auto-route was unavailable,
   so it came to you as the room's triage agent. Answer it if it is yours, or
   say briefly which agent to tag.

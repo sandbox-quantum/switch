@@ -27,11 +27,8 @@ from switch_core.db.stores.client_store import ClientStore
 from switch_core.db.stores.external_user_store import ExternalUserStore
 from switch_core.db.stores.message_store import MessageStore
 from switch_core.db.stores.room_role_store import RoomRoleStore
-from switch_core.db.stores.room_store import (
-    RoomStore,
-    follow_ups_enabled_in,
-    main_agent_in,
-)
+from switch_core.db.stores.room_store import RoomStore
+from switch_core.decision.routing import RoomRouting, RoutingMode, resolve_routing
 from switch_core.delivery.addressing import AddressingResolver
 from switch_core.delivery.conversation import (
     ConversationDecision,
@@ -51,7 +48,9 @@ ONE_TO_ONE = ConversationRoute.ONE_TO_ONE
 
 
 def _settings() -> ConversationSettings:
-    return ConversationSettings(enabled=True, window_seconds=300)
+    return ConversationSettings(
+        enabled=True, window_seconds=300, default_routing=RoutingMode.FOLLOW_UPS
+    )
 
 
 @dataclass
@@ -131,10 +130,21 @@ class World:
             await session.commit()
 
     async def assign(self, agent: str | None) -> None:
-        """Make `agent` the room's main agent, or clear it with None."""
+        """Set the room to One agent with `agent`, or with None back to the
+        defaults."""
+        await self.set_routing(RoutingMode.ONE_AGENT if agent else None, agent)
+
+    async def set_routing(
+        self, mode: RoutingMode | None, agent: str | None = None
+    ) -> None:
+        """Set the room's own routing mode, or with None follow the defaults."""
         async with self.session_factory() as session:
-            await RoomStore().set_main_agent(
-                session, self.room_id, self.agents[agent].id if agent else None
+            await RoomStore().set_routing(
+                session,
+                self.room_id,
+                None
+                if mode is None
+                else RoomRouting(mode, self.agents[agent].id if agent else None),
             )
             await session.commit()
 
@@ -154,8 +164,11 @@ class World:
         *,
         settings: ConversationSettings | None = None,
         channel_type: str = "channel_public",
-        auto_route_on: bool = False,
+        mode: RoutingMode | None = None,
     ) -> ConversationDecision:
+        """The rules' decision for `agent`, with the room in `mode` as it
+        acts, or by default in the mode its metadata resolves to (Follow-ups
+        without a choice)."""
         settings = settings or _settings()
         async with self.session_factory() as session:
             row = await self.store.get_by_transport_event_id(session, event_id)
@@ -175,13 +188,13 @@ class World:
                 channel_type=channel_type,
                 message=message,
             )
+            routing = resolve_routing(room.metadata_, None, settings.default_routing)
             conversation = self.rules(settings).for_message(
                 addressing=_resolver(),
                 room_id=self.room_id,
                 channel_type=channel_type,
-                follow_ups_enabled=follow_ups_enabled_in(room.metadata_),
-                main_agent_id=main_agent_in(room.metadata_),
-                auto_route_on=auto_route_on,
+                mode=mode or routing.mode,
+                agent_id=routing.agent_id,
                 message=message,
             )
             return await conversation.decide(

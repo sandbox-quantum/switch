@@ -139,7 +139,7 @@ def _response(
     resolved = resolve(row, server)
     applies = availability(checks.enabled, resolved)
     workspace: DecisionWorkspaceSettings | None = None
-    if row is not None:
+    if row is not None and row.backend is not None:
         last4: str | None = None
         unreadable = False
         if row.api_key_encrypted is not None:

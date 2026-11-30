@@ -92,6 +92,7 @@ from switch_core.db.models import (
     Client,
     ClientRoom,
     CollaborationBridge,
+    DecisionSettings,
     Message,
     PendingAttachmentGroup,
     RoleLease,
@@ -103,14 +104,17 @@ from switch_core.db.notify_ddl import MESSAGE_CHANNEL, message_announcement
 from switch_core.db.raw import RawStatement
 from switch_core.db.session_scope import tenant_session
 from switch_core.db.stores.pending_decision_store import Pending, PendingDecisionStore
-from switch_core.db.stores.room_store import (
-    auto_route_choice_in,
-    auto_route_fallback_in,
-    follow_ups_enabled_in,
-    main_agent_in,
-)
+from switch_core.db.stores.room_store import auto_route_fallback_in
 from switch_core.db.stores.template_install_store import TemplateInstallStore
 from switch_core.decision.client import Decided, Failed, Unavailable
+from switch_core.decision.gate import DecisionGate
+from switch_core.decision.routing import (
+    ResolvedRouting,
+    RoutingMode,
+    parse_default,
+    resolve_choice,
+    room_routing_in,
+)
 from switch_core.delivery.addressing import AddressingResolver, SenderPrincipal
 from switch_core.delivery.conversation import (
     ConversationMessage,
@@ -417,6 +421,9 @@ class RoomReads:
                     select(func.count())
                     .where(room_agents.c.room_id == Room.id)
                     .scalar_subquery(),
+                    select(DecisionSettings.default_routing)
+                    .where(DecisionSettings.tenant_id == Room.tenant_id)
+                    .scalar_subquery(),
                 )
                 .outerjoin(
                     CollaborationBridge,
@@ -430,7 +437,7 @@ class RoomReads:
         ).first()
         if found is None:
             return None
-        room, greetings, agent_count = found
+        room, greetings, agent_count, workspace_default_routing = found
         rows = (
             await session.execute(
                 select(
@@ -489,9 +496,8 @@ class RoomReads:
                 agent_greetings_enabled=True if greetings is None else greetings,
                 channel_type=room.channel_type,
                 agent_count=agent_count,
-                follow_ups_enabled=follow_ups_enabled_in(room.metadata_),
-                main_agent_id=main_agent_in(room.metadata_),
-                auto_route_choice=auto_route_choice_in(room.metadata_),
+                routing_choice=room_routing_in(room.metadata_),
+                workspace_default_routing=parse_default(workspace_default_routing),
                 auto_route_fallback_agent_id=auto_route_fallback_in(room.metadata_),
                 agent_greeting=(room.metadata_ or {}).get("agent_greeting"),
                 console_chat="chat_operation_id" in (room.metadata_ or {}),
@@ -1025,11 +1031,13 @@ class MessageRouter:
         budget_store: BudgetStore,
         conversation: ConversationRules,
         decisions: DynamicDecisionClient | None,
+        decision_gate: DecisionGate,
         decision_max_age_seconds: float,
         send_limits: SendLimits,
     ) -> None:
         """`decisions` is the decision client, None when this server does
-        not route by decision (the `decision_routing` flag is off). A message
+        not route by decision (the `decision_routing` flag is off), and
+        `decision_gate` whether it may be asked right now. A message
         still waiting for a decision after `decision_max_age_seconds` is
         dropped. `send_limits` are what every sender is held to: each row
         stored is held to its length here, and the paths a person or an agent
@@ -1039,6 +1047,7 @@ class MessageRouter:
         self._messages = message_store
         self._conversation = conversation
         self._decisions = decisions
+        self._decision_gate = decision_gate
         self._decision_max_age_seconds = decision_max_age_seconds
         self._pending = PendingDecisionStore()
         # How the room is told auto-route is unavailable: as Switch's admin
@@ -1521,37 +1530,41 @@ class MessageRouter:
             rules.settings, channel_type=meta.channel_type, message=message
         ):
             return None
+        routing = self.routing_of(meta)
+        mode = routing.mode
+        if mode is RoutingMode.AUTO_ROUTE and not await self._auto_routes(
+            session, reads
+        ):
+            mode = RoutingMode.FOLLOW_UPS
         return rules.for_message(
             addressing=reads.addressing,
             room_id=reads.room_id,
             channel_type=meta.channel_type,
-            follow_ups_enabled=meta.follow_ups_enabled,
-            main_agent_id=meta.main_agent_id,
-            auto_route_on=await self._auto_routes(session, reads),
+            mode=mode,
+            agent_id=routing.agent_id,
             message=message,
         )
 
-    async def _auto_routes(self, session: AsyncSession, reads: RoomReads) -> bool:
-        """Whether messages in the room go to the decision service: the room
-        has it on (its own choice, or the server's default), the server routes
-        by decision, and the room's workspace has a decision backend
-        (`decision/settings.py`). A workspace with none keeps today's
-        behaviour, follow-ups in threads included."""
-        return (
-            self._decisions is not None
-            and self._room_auto_route_on(reads.meta)
-            and await self._decisions.available(session, reads.tenant_id)
+    def routing_of(self, meta: RoomMeta) -> ResolvedRouting:
+        """The room's routing mode: its own choice, else its workspace's
+        default, else the server's (`decision/routing.py`)."""
+        return resolve_choice(
+            meta.routing_choice,
+            meta.workspace_default_routing,
+            self._conversation.settings.default_routing,
         )
 
-    def _room_auto_route_on(self, meta: RoomMeta) -> bool:
-        """Whether the room has auto-route on, by its own choice or the
-        server's default; never on a server that does not route by decision."""
-        if self._decisions is None:
-            return False
-        choice = meta.auto_route_choice
-        if choice is None:
-            return self._decisions.availability.rooms_on_by_default
-        return choice
+    async def _auto_routes(self, session: AsyncSession, reads: RoomReads) -> bool:
+        """Whether auto-route can act in an Auto-route room: the server routes
+        by decision, the room's workspace has a decision backend
+        (`decision/settings.py`), and neither the operator's kill switch nor
+        the breaker has paused decisions (`decision/gate.py`). Where it
+        cannot, the room acts as Follow-ups, thread follow-ups included."""
+        return (
+            self._decisions is not None
+            and await self._decisions.available(session, reads.tenant_id)
+            and self._decision_gate.allows_decisions()
+        )
 
     @staticmethod
     async def _asks_for_a_decision(
@@ -1715,7 +1728,7 @@ class MessageRouter:
                             decision_id,
                         )
                         return
-                    if not self._room_auto_route_on(reads.meta):
+                    if self.routing_of(reads.meta).mode is not RoutingMode.AUTO_ROUTE:
                         await self._settle(
                             tenant_id, pending, "auto-route was turned off", decision_id
                         )
@@ -1739,9 +1752,8 @@ class MessageRouter:
                         addressing=reads.addressing,
                         room_id=room_id,
                         channel_type=reads.meta.channel_type,
-                        follow_ups_enabled=reads.meta.follow_ups_enabled,
-                        main_agent_id=reads.meta.main_agent_id,
-                        auto_route_on=True,
+                        mode=RoutingMode.AUTO_ROUTE,
+                        agent_id=None,
                         message=ConversationMessage(
                             event_id=row.event_id,
                             sender=row.sender,

@@ -33,6 +33,7 @@ from switch_core.decision.client import (
     confidence_bucket,
     decide_url,
 )
+from switch_core.decision.routing import RoutingMode
 from switch_core.decision.settings import (
     NO_BACKEND_REASON,
     UNKNOWN_CHOICE_REASON,
@@ -171,7 +172,7 @@ def _client(
                 endpoint_url=url, api_key=api_key, bedrock_enabled=bedrock
             ),
             store=DecisionSettingsStore(),
-            rooms_on_by_default=False,
+            default_routing=RoutingMode.FOLLOW_UPS,
         ),
         keyring=keyring,
         client=http,

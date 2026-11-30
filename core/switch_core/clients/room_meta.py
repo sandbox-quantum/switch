@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from pydantic import BaseModel
 
+from switch_core.decision.routing import RoomRouting, RoutingMode
+
 
 class RoomMeta(BaseModel):
     room_id: str
@@ -16,14 +18,12 @@ class RoomMeta(BaseModel):
     # "is this for its one agent?" needs no read per message. None where the
     # meta was built without it; addressing then reads the count itself.
     agent_count: int | None = None
-    # The room's follow-the-conversation settings (`!follow-ups`,
-    # `!assign-agent`), read with the room from its metadata.
-    follow_ups_enabled: bool = True
-    main_agent_id: str | None = None
-    # The room's own choice of whether a message no rule delivers is sent to
-    # the decision service (`!auto-route`), read with the room from its
-    # metadata; None while it has not chosen and the server's default applies.
-    auto_route_choice: bool | None = None
+    # The room's own routing mode (`!routing`, `decision/routing.py`), read
+    # with the room from its metadata; None while it follows the defaults.
+    routing_choice: RoomRouting | None = None
+    # Its workspace's default routing mode, read with the room; None while
+    # the workspace follows the server's.
+    workspace_default_routing: RoutingMode | None = None
     # The agent that gets what auto-route could not decide because the
     # decision service failed (`!auto-route fallback`), if any.
     auto_route_fallback_agent_id: str | None = None

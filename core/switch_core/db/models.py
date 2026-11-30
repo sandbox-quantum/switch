@@ -3267,12 +3267,15 @@ DECISION_BACKENDS = (
 
 class DecisionSettings(TenantScoped, Base):
     """A workspace's choice of decision backend for auto-route
-    (`decision/settings.py`): at most one row per workspace.
+    (`decision/settings.py`), and its default routing mode for rooms
+    (`decision/routing.py`): at most one row per workspace.
 
-    No row means the workspace uses the server default, the decision service
-    in the server's configuration (`DECISION_ENDPOINT_URL`). A row with
-    backend `none` turns auto-route off in the workspace even when the server
-    has a default. `api_key_encrypted` is under `config.keyring`: the bearer
+    No row, or a row with no `backend`, means the workspace uses the server
+    default, the decision service in the server's configuration
+    (`DECISION_ENDPOINT_URL`). A row with backend `none` turns auto-route off
+    in the workspace even when the server has a default. `default_routing` is
+    the mode its rooms follow until they choose their own; None follows the
+    server's (`DECISION_DEFAULT_ROUTING`). `api_key_encrypted` is under `config.keyring`: the bearer
     token for an `endpoint`, the Anthropic key for `haiku_anthropic`, never
     set for the other choices the server's decision service runs
     (`haiku_bedrock`, `self_hosted`, `gemini`). `threshold` is sent to the service as the
@@ -3291,12 +3294,17 @@ class DecisionSettings(TenantScoped, Base):
             "threshold IS NULL OR (threshold >= 0 AND threshold <= 1)",
             name="ck_decision_settings_threshold",
         ),
+        CheckConstraint(
+            "default_routing IN ('auto_route', 'follow_ups', 'mentions_only')",
+            name="ck_decision_settings_default_routing",
+        ),
     )
 
-    backend: Mapped[str] = mapped_column(Text, nullable=False)
+    backend: Mapped[str | None] = mapped_column(Text, nullable=True)
     endpoint: Mapped[str | None] = mapped_column(Text, nullable=True)
     api_key_encrypted: Mapped[str | None] = mapped_column(Text, nullable=True)
     threshold: Mapped[float | None] = mapped_column(Float, nullable=True)
+    default_routing: Mapped[str | None] = mapped_column(Text, nullable=True)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         server_default=func.now(),

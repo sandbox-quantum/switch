@@ -91,6 +91,7 @@ from switch_core.db.stores.switch_core_process_store import SwitchCoreProcessSto
 from switch_core.db.stores.tenant_store import TenantStore
 from switch_core.db.stores.usage_store import UsageStore
 from switch_core.db.stores.user_store import UserStore
+from switch_core.decision.gate import DecisionGate
 from switch_core.delivery.conversation import ConversationRules, ConversationSettings
 from switch_core.delivery.recipient import RecipientServices
 from switch_core.delivery.router import MessageRouter
@@ -656,6 +657,7 @@ async def harness(
                 room_role_store=session_env.room_role_store,
             ),
             decisions=None,
+            decision_gate=DecisionGate(),
             decision_max_age_seconds=120,
             send_limits=unlimited_sends(),
         )

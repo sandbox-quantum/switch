@@ -48,6 +48,7 @@ from switch_core.db.stores.external_user_store import ExternalUserStore
 from switch_core.db.stores.room_role_store import RoomRoleStore
 from switch_core.db.stores.room_store import RoomStore
 from switch_core.db.stores.user_store import UserStore
+from switch_core.decision.routing import RoutingMode
 from switch_core.gateway import auth as gateway_auth
 from switch_core.gateway import dependencies as gw_deps
 from switch_core.gateway.agents import router as agents_router
@@ -293,7 +294,7 @@ def _config() -> SimpleNamespace:
         decision_endpoint_url=None,
         decision_api_key=None,
         decision_bedrock_enabled=False,
-        decision_auto_route_default_on=False,
+        default_routing=RoutingMode.FOLLOW_UPS,
         hosted_pool_size=0,
         **LOGIN_LIMIT_DEFAULTS,
     )
