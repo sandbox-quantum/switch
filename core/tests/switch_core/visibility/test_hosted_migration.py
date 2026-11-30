@@ -70,6 +70,8 @@ from switch_core.visibility.hosted_migration import (
     CopyReport,
     HostedMigrations,
     MigrationRefused,
+    hand_over_leftovers,
+    moving_refusals,
 )
 from switch_core.visibility.keyed_id import KeyedIdKey, KeyedIdKind
 from switch_core.visibility.operator_actions import ActionRefused, OperatorActions
@@ -1913,3 +1915,83 @@ async def test_the_record_carries_the_attempt(
     body = record_body(await world.migrations.record(ada.id))
     assert body["attempt"] == 0
     assert len(body) == 8
+
+
+# ── an account's deletion ────────────────────────────────────────────────
+
+
+async def _leftover_events(
+    factory: async_sessionmaker[AsyncSession],
+) -> list[ServerAuditEvent]:
+    return [
+        e for e in await _audit(factory) if e.action == "hosted.migration_leftovers"
+    ]
+
+
+async def test_a_move_under_way_refuses_the_teardown_and_a_finished_one_does_not(
+    session_factory: async_sessionmaker[AsyncSession], people: dict[str, Any]
+) -> None:
+    world = World(session_factory)
+    ada, op = people["ada"], people["op"].id
+    machine_id, _controller, _agent = await world.v1_machine(ada)
+    others = {people["op"].id}
+    async with session_factory() as session:
+        assert await moving_refusals(session, {ada.id} | others) == []
+    await world.step(ada, op)
+    await _set_step(session_factory, ada, "frozen")
+    async with session_factory() as session:
+        [refusal] = await moving_refusals(session, {ada.id} | others)
+        assert "step frozen" in refusal and ada.id not in refusal
+        assert await moving_refusals(session, others) == []
+        assert await moving_refusals(session, set()) == []
+        with pytest.raises(MigrationRefused) as refused:
+            await hand_over_leftovers(session, ada.id, None)
+        assert refused.value.code == "moving"
+    for step in ("rolled_back", "cleaned"):
+        await _set_step(session_factory, ada, step)
+        async with session_factory() as session:
+            assert await moving_refusals(session, {ada.id}) == []
+
+
+async def test_a_finished_move_s_leftovers_are_handed_over_once_and_its_row_goes(
+    session_factory: async_sessionmaker[AsyncSession], people: dict[str, Any]
+) -> None:
+    world = World(session_factory)
+    ada, op = people["ada"], people["op"].id
+    machine_id, _controller, _agent = await world.v1_machine(ada)
+    await world.to_done(ada, machine_id, op)
+
+    with no_tenant():
+        async with session_factory() as session:
+            assert await hand_over_leftovers(session, ada.id, op)
+            await session.commit()
+        async with session_factory() as session:
+            assert await session.get(HostedMigration, ada.id) is None
+            assert not await hand_over_leftovers(session, ada.id, op)
+    [event] = await _leftover_events(session_factory)
+    assert (event.target_type, event.target_id) == ("cloud_machine", machine_id)
+    assert event.actor_user_id == op
+    assert event.details["instance_id"] == INSTANCE
+    assert event.details["data_volume_id"] == VOLUME
+    assert event.details["snapshot_id"] == SNAPSHOT
+    assert event.details["step"] == "done"
+    # Names the machine and the cloud resources, never the person.
+    assert ada.id not in str(event.details) and ada.email not in str(event.details)
+
+
+async def test_a_cleaned_move_hands_nothing_over_but_its_row_still_goes(
+    session_factory: async_sessionmaker[AsyncSession], people: dict[str, Any]
+) -> None:
+    world = World(session_factory)
+    ada, op = people["ada"], people["op"].id
+    machine_id, _controller, _agent = await world.v1_machine(ada)
+    await world.to_done(ada, machine_id, op)
+    await _set_step(session_factory, ada, "cleaned")
+
+    with no_tenant():
+        async with session_factory() as session:
+            assert await hand_over_leftovers(session, ada.id, None)
+            await session.commit()
+        async with session_factory() as session:
+            assert await session.get(HostedMigration, ada.id) is None
+    assert await _leftover_events(session_factory) == []
