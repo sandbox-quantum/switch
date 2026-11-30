@@ -1,10 +1,5 @@
-import {
-  MONTH_LABELS,
-  ordinal,
-  parseCron,
-  WEEKDAY_LABELS,
-} from '@renderer/lib/CronPicker/cron-utils';
-import type { RemoteRoomSchedule } from '@shared/core/switch-servers/switch-servers';
+import type { RoomSchedule } from '../contracts/room-settings';
+import { MONTH_LABELS, ordinal, parseCron, WEEKDAY_LABELS } from './cron';
 
 function clock(hour: number, minute: number): string {
   return `${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`;
@@ -36,14 +31,14 @@ export function describeCron(cron: string): string {
 }
 
 /** A schedule's timing as its row shows it: the rule or the moment, and its timezone. */
-export function describeTiming(schedule: Pick<RemoteRoomSchedule, 'cron' | 'runAt' | 'timezone'>) {
+export function describeTiming(schedule: Pick<RoomSchedule, 'cron' | 'runAt' | 'timezone'>) {
   if (schedule.cron !== null) return `${describeCron(schedule.cron)} (${schedule.timezone})`;
   return 'Once';
 }
 
 /** Where a schedule has got to: paused, sent for good, or waiting for its next run. */
 export function scheduleState(
-  schedule: Pick<RemoteRoomSchedule, 'paused' | 'nextRunAt'>
+  schedule: Pick<RoomSchedule, 'paused' | 'nextRunAt'>
 ): 'paused' | 'sent' | 'waiting' {
   if (schedule.paused) return 'paused';
   return schedule.nextRunAt === null ? 'sent' : 'waiting';

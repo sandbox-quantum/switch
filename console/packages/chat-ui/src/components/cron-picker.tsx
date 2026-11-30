@@ -1,13 +1,5 @@
-import { Input } from '@switch-console/chat-ui/primitives/input';
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@switch-console/chat-ui/primitives/select';
 import { type ChangeEvent, useEffect, useMemo, useRef, useState } from 'react';
-import { cn } from '@renderer/utils/utils';
+import { cn } from '../model/cn';
 import {
   changePeriod,
   DEFAULT_CRON_STATE,
@@ -18,8 +10,16 @@ import {
   PERIOD_ORDER,
   toCron,
   WEEKDAY_LABELS,
-} from './cron-utils';
-import type { CronPeriod, CronState } from './types';
+} from '../model/cron';
+import type { CronPeriod, CronState } from '../model/cron';
+import { Input } from '../primitives/input';
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '../primitives/select';
 
 interface CronPickerProps {
   value: string;

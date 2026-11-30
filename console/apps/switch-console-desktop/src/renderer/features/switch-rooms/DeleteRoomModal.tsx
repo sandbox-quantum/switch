@@ -1,3 +1,10 @@
+import {
+  channelCleanupText,
+  channelKeptText,
+  channelOnDeleteText,
+  isRetirable,
+  retireChannelLabel,
+} from '@switch-console/chat-ui/model/room-delete-wording';
 import { Button } from '@switch-console/chat-ui/primitives/button';
 import { Checkbox } from '@switch-console/chat-ui/primitives/checkbox';
 import {
@@ -17,13 +24,6 @@ import { rpc } from '@renderer/lib/ipc';
 import { type BaseModalProps, useModalContext } from '@renderer/lib/modal/modal-provider';
 import { useCloseGuard } from '@renderer/lib/modal/use-close-guard';
 import { ConfirmButton } from '@renderer/lib/ui/confirm-button';
-import {
-  channelCleanupText,
-  channelKeptText,
-  channelOnDeleteText,
-  isRetirable,
-  retireChannelLabel,
-} from './room-delete-wording';
 
 type Props = BaseModalProps<void> & {
   workspaceId: string;

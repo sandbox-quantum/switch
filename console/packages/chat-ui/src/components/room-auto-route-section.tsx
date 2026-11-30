@@ -1,16 +1,13 @@
+import { useState } from 'react';
+import type { RoomAutoRoute, RoomSettingsHost } from '../contracts/room-settings';
 import {
   Select,
   SelectContent,
   SelectItem,
   SelectTrigger,
   SelectValue,
-} from '@switch-console/chat-ui/primitives/select';
-import { Switch } from '@switch-console/chat-ui/primitives/switch';
-import { useQueryClient } from '@tanstack/react-query';
-import { useState } from 'react';
-import { failureText } from '@renderer/lib/errors/describe-failure';
-import { rpc } from '@renderer/lib/ipc';
-import type { RemoteRoomDetail, RoomAutoRoute } from '@shared/core/switch-servers/switch-servers';
+} from '../primitives/select';
+import { Switch } from '../primitives/switch';
 
 /** The value the triage picker uses for "nobody": Select values are strings. */
 const NO_TRIAGE = '';
@@ -31,16 +28,12 @@ const NO_TRIAGE = '';
  * with the reason.
  */
 export function RoomAutoRouteSection({
-  workspaceId,
-  room,
   autoRoute,
   agents,
   canWrite,
   canChooseTriage,
-  detailKey,
+  host,
 }: {
-  workspaceId: string;
-  room: Pick<RemoteRoomDetail, 'id'>;
   autoRoute: RoomAutoRoute;
   /** The room's agents, for the triage picker. */
   agents: { id: string; name: string }[];
@@ -48,10 +41,8 @@ export function RoomAutoRouteSection({
   canWrite: boolean;
   /** Whether the signed-in account may name the room's triage agent. */
   canChooseTriage: boolean;
-  /** The query the room's detail is read under, written back from each answer. */
-  detailKey: readonly unknown[];
+  host: Pick<RoomSettingsHost, 'setAutoRoute' | 'describe'>;
 }) {
-  const queryClient = useQueryClient();
   const [pending, setPending] = useState<'on' | 'fallback' | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -62,16 +53,9 @@ export function RoomAutoRouteSection({
     setPending(which);
     setError(null);
     try {
-      const updated = await rpc.workspaces.setRoomAutoRoute({
-        workspaceId,
-        roomId: room.id,
-        ...changes,
-      });
-      queryClient.setQueryData<RemoteRoomDetail>(detailKey, (current) =>
-        current ? { ...current, autoRoute: updated } : current
-      );
+      await host.setAutoRoute(changes);
     } catch (cause) {
-      setError(failureText(cause, 'Could not change auto-route for this room.'));
+      setError(host.describe(cause, 'Could not change auto-route for this room.'));
     } finally {
       setPending(null);
     }

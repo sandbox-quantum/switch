@@ -1,3 +1,4 @@
+import { useArchiveRoomConfirm } from '@switch-console/chat-ui/components/archive-room-confirm';
 import { ServerPage, ServerTableEmpty } from '@switch-console/chat-ui/components/server-page';
 import { Button } from '@switch-console/chat-ui/primitives/button';
 import { SegmentedControl } from '@switch-console/chat-ui/primitives/segmented-control';
@@ -8,7 +9,6 @@ import { useEffect, useState } from 'react';
 import type { GuardResult, ViewDefinition } from '@renderer/app/view-registry';
 import { chatsStore } from '@renderer/features/chats/stores/chats';
 import { refreshSidebarRoomState } from '@renderer/features/sidebar/sidebar-tree-data';
-import { useArchiveRoomConfirm } from '@renderer/features/switch-rooms/archive-room-confirm';
 import { openRoom } from '@renderer/features/switch-rooms/open-room';
 import { roomDetailKey } from '@renderer/features/switch-rooms/room-participants';
 import { workspacesStore } from '@renderer/features/workspaces/workspaces-store';

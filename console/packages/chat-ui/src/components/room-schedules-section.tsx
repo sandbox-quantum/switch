@@ -1,35 +1,33 @@
-import { Button } from '@switch-console/chat-ui/primitives/button';
-import { Checkbox } from '@switch-console/chat-ui/primitives/checkbox';
-import { Input } from '@switch-console/chat-ui/primitives/input';
-import { SegmentedControl } from '@switch-console/chat-ui/primitives/segmented-control';
-import { Textarea } from '@switch-console/chat-ui/primitives/textarea';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Pause, Pencil, Play, Plus, Trash2 } from 'lucide-react';
 import { useState } from 'react';
-import type { RoomPermissions } from '@renderer/features/switch-servers/room-permissions';
-import { CronPicker } from '@renderer/lib/CronPicker/CronPicker';
-import { failureText } from '@renderer/lib/errors/describe-failure';
-import { rpc } from '@renderer/lib/ipc';
-import { useWorkspaceAgents } from '@renderer/lib/stores/use-workspace-agents';
-import { AbsoluteTime } from '@renderer/lib/ui/absolute-time';
 import type {
-  RemoteRoomDetail,
-  RemoteRoomSchedule,
+  RoomPermissions,
+  RoomSchedule,
   RoomScheduleDraft,
-} from '@shared/core/switch-servers/switch-servers';
+  RoomSettingsHost,
+  RoomSettingsRoom,
+} from '../contracts/room-settings';
 import {
   describeTiming,
   knownTimezone,
   momentIn,
   scheduleState,
   wallTimeIn,
-} from './room-schedule-labels';
+} from '../model/room-schedule-labels';
+import { AbsoluteTime } from '../primitives/absolute-time';
+import { Button } from '../primitives/button';
+import { Checkbox } from '../primitives/checkbox';
+import { Input } from '../primitives/input';
+import { SegmentedControl } from '../primitives/segmented-control';
+import { Textarea } from '../primitives/textarea';
+import { CronPicker } from './cron-picker';
 
 const LOCAL_TIMEZONE = Intl.DateTimeFormat().resolvedOptions().timeZone;
 const DEFAULT_CRON = '0 9 * * *';
 
-function schedulesKey(workspaceId: string, roomId: string) {
-  return ['room-schedules', workspaceId, roomId] as const;
+function schedulesKey(scope: string, roomId: string) {
+  return ['room-schedules', scope, roomId] as const;
 }
 
 /**
@@ -39,25 +37,23 @@ function schedulesKey(workspaceId: string, roomId: string) {
  * shown here in its words.
  */
 export function SchedulesSection({
-  workspaceId,
   room,
   permissions,
+  agentNames: names,
+  host,
 }: {
-  workspaceId: string;
-  room: Pick<RemoteRoomDetail, 'id' | 'agentIds' | 'viewerIsRoomAdmin'>;
+  room: Pick<RoomSettingsRoom, 'id' | 'agentIds' | 'viewerIsRoomAdmin'>;
   permissions: Pick<RoomPermissions, 'canManage'>;
+  /** The workspace's agents' names, by id. */
+  agentNames: Map<string, string>;
+  host: RoomSettingsHost;
 }) {
   // The owner, a room admin or a workspace admin; a server that predates
   // room admins took managing the room.
   const canChange = permissions.canManage || room.viewerIsRoomAdmin;
   const queryClient = useQueryClient();
-  const key = schedulesKey(workspaceId, room.id);
-  const schedules = useQuery({
-    queryKey: key,
-    queryFn: () => rpc.workspaces.listRoomSchedules({ workspaceId, roomId: room.id }),
-  });
-  const agents = useWorkspaceAgents(workspaceId);
-  const names = new Map((agents.data ?? []).map((agent) => [agent.id, agent.name]));
+  const key = schedulesKey(host.scope, room.id);
+  const schedules = useQuery({ queryKey: key, queryFn: () => host.listSchedules() });
   const [editing, setEditing] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -67,11 +63,11 @@ export function SchedulesSection({
       await change();
       await queryClient.invalidateQueries({ queryKey: key });
     } catch (cause) {
-      setError(failureText(cause, fallback));
+      setError(host.describe(cause, fallback));
     }
   }
 
-  function form(schedule: RemoteRoomSchedule | null) {
+  function form(schedule: RoomSchedule | null) {
     return (
       <ScheduleForm
         agentIds={room.agentIds}
@@ -80,14 +76,7 @@ export function SchedulesSection({
         onCancel={() => setEditing(null)}
         onSave={(draft) =>
           act(async () => {
-            await (schedule
-              ? rpc.workspaces.updateRoomSchedule({
-                  workspaceId,
-                  roomId: room.id,
-                  scheduleId: schedule.id,
-                  draft,
-                })
-              : rpc.workspaces.createRoomSchedule({ workspaceId, roomId: room.id, draft }));
+            await (schedule ? host.updateSchedule(schedule.id, draft) : host.createSchedule(draft));
             setEditing(null);
           }, 'Could not save the schedule.')
         }
@@ -123,7 +112,7 @@ export function SchedulesSection({
 
       {schedules.isError ? (
         <p className="text-sm text-red-500">
-          {failureText(schedules.error, 'Could not read this room’s schedules.')}
+          {host.describe(schedules.error, 'Could not read this room’s schedules.')}
         </p>
       ) : (schedules.data ?? []).length === 0 && editing !== 'new' ? (
         <p className="text-sm text-foreground-muted">
@@ -145,26 +134,12 @@ export function SchedulesSection({
                 onEdit={() => setEditing(schedule.id)}
                 onPause={(paused) =>
                   act(
-                    () =>
-                      rpc.workspaces.setRoomSchedulePaused({
-                        workspaceId,
-                        roomId: room.id,
-                        scheduleId: schedule.id,
-                        paused,
-                      }),
+                    () => host.setSchedulePaused(schedule.id, paused),
                     paused ? 'Could not pause the schedule.' : 'Could not resume the schedule.'
                   )
                 }
                 onDelete={() =>
-                  act(
-                    () =>
-                      rpc.workspaces.deleteRoomSchedule({
-                        workspaceId,
-                        roomId: room.id,
-                        scheduleId: schedule.id,
-                      }),
-                    'Could not delete the schedule.'
-                  )
+                  act(() => host.deleteSchedule(schedule.id), 'Could not delete the schedule.')
                 }
               />
             )
@@ -185,7 +160,7 @@ function ScheduleRow({
   onPause,
   onDelete,
 }: {
-  schedule: RemoteRoomSchedule;
+  schedule: RoomSchedule;
   names: Map<string, string>;
   canChange: boolean;
   onEdit: () => void;
@@ -256,7 +231,7 @@ function ScheduleForm({
 }: {
   agentIds: string[];
   names: Map<string, string>;
-  schedule: RemoteRoomSchedule | null;
+  schedule: RoomSchedule | null;
   onSave: (draft: RoomScheduleDraft) => Promise<void>;
   onCancel: () => void;
 }) {

@@ -1,37 +1,28 @@
+import { useQuery } from '@tanstack/react-query';
+import { Archive, ArchiveRestore, Loader2, Pencil, Plus, Trash2 } from 'lucide-react';
+import { observer } from 'mobx-react-lite';
+import { useState } from 'react';
 import {
-  ACCESS_HELPERS,
-  ACCESS_LABELS,
-  ACCESS_ORDER,
-} from '@switch-console/chat-ui/model/room-access';
-import { Button } from '@switch-console/chat-ui/primitives/button';
-import { Checkbox } from '@switch-console/chat-ui/primitives/checkbox';
-import { Input } from '@switch-console/chat-ui/primitives/input';
+  type RoomAccess,
+  roomAccessOf,
+  type RoomPermissions,
+  type RoomSettingsHost,
+  type RoomSettingsRoom,
+} from '../contracts/room-settings';
+import { ACCESS_HELPERS, ACCESS_LABELS, ACCESS_ORDER } from '../model/room-access';
+import { AbsoluteTime } from '../primitives/absolute-time';
+import { Button } from '../primitives/button';
+import { Checkbox } from '../primitives/checkbox';
+import { Input } from '../primitives/input';
 import {
   Select,
   SelectContent,
   SelectItem,
   SelectTrigger,
   SelectValue,
-} from '@switch-console/chat-ui/primitives/select';
-import { Textarea } from '@switch-console/chat-ui/primitives/textarea';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Archive, ArchiveRestore, Loader2, Pencil, Plus, Trash2 } from 'lucide-react';
-import { observer } from 'mobx-react-lite';
-import { useState } from 'react';
-import { refreshSidebarRoomState } from '@renderer/features/sidebar/sidebar-tree-data';
-import type { RoomPermissions } from '@renderer/features/switch-servers/room-permissions';
-import { switchRoomsStore } from '@renderer/features/switch-servers/switch-rooms-store';
-import { failureText } from '@renderer/lib/errors/describe-failure';
-import { rpc } from '@renderer/lib/ipc';
-import { AbsoluteTime } from '@renderer/lib/ui/absolute-time';
-import {
-  type RemoteRoomDetail,
-  type RemoteRoomRole,
-  type RoomAccess,
-  roomAccessOf,
-} from '@shared/core/switch-servers/switch-servers';
+} from '../primitives/select';
+import { Textarea } from '../primitives/textarea';
 import { useArchiveRoomConfirm } from './archive-room-confirm';
-import { roomDetailKey } from './room-participants';
 
 const NO_GROUP = '__none__';
 
@@ -56,13 +47,12 @@ function WriteStatus({ state }: { state: WriteState }) {
  * shown as words rather than a control they would only be refused at.
  */
 export const AccessAndGroupFields = observer(function AccessAndGroupFields({
-  workspaceId,
   room,
   permissions,
   administersWorkspace,
+  host,
 }: {
-  workspaceId: string;
-  room: RemoteRoomDetail;
+  room: RoomSettingsRoom;
   permissions: RoomPermissions;
   /**
    * Whether the viewer administers the room's workspace. Putting a room in a
@@ -70,14 +60,14 @@ export const AccessAndGroupFields = observer(function AccessAndGroupFields({
    * Taking it out needs only write access to the room.
    */
   administersWorkspace: boolean;
+  host: RoomSettingsHost;
 }) {
-  const queryClient = useQueryClient();
   const [accessState, setAccessState] = useState<WriteState>({ phase: 'idle' });
   const [groupState, setGroupState] = useState<WriteState>({ phase: 'idle' });
   const picksGroup = permissions.canWrite && administersWorkspace;
   const groups = useQuery({
-    queryKey: ['remote-room-groups', workspaceId],
-    queryFn: () => rpc.workspaces.listRoomGroups(workspaceId),
+    queryKey: ['remote-room-groups', host.scope],
+    queryFn: () => host.listGroups(),
     enabled: picksGroup,
   });
   // The server names the room's group; one it does not name is still a group.
@@ -85,7 +75,7 @@ export const AccessAndGroupFields = observer(function AccessAndGroupFields({
   const setGroup = (groupId: string | null) =>
     void write(
       setGroupState,
-      () => rpc.workspaces.setRoomGroup({ workspaceId, roomId: room.id, groupId }),
+      () => host.setGroup(groupId),
       groupId === null
         ? 'Could not take the room out of its group.'
         : 'Could not change the room’s group.'
@@ -94,16 +84,15 @@ export const AccessAndGroupFields = observer(function AccessAndGroupFields({
 
   async function write(
     setState: (state: WriteState) => void,
-    action: () => Promise<RemoteRoomDetail>,
+    action: () => Promise<RoomSettingsRoom>,
     fallback: string
   ) {
     setState({ phase: 'saving' });
     try {
-      queryClient.setQueryData(roomDetailKey(workspaceId, room.id), await action());
+      await action();
       setState({ phase: 'saved' });
-      void refreshSidebarRoomState(true);
     } catch (cause) {
-      setState({ phase: 'failed', message: failureText(cause, fallback) });
+      setState({ phase: 'failed', message: host.describe(cause, fallback) });
     }
   }
 
@@ -118,12 +107,7 @@ export const AccessAndGroupFields = observer(function AccessAndGroupFields({
               next !== access &&
               void write(
                 setAccessState,
-                () =>
-                  rpc.workspaces.updateRoom({
-                    workspaceId,
-                    roomId: room.id,
-                    readVisibility: next as RoomAccess,
-                  }),
+                () => host.updateRoom({ readVisibility: next as RoomAccess }),
                 'Could not change who can see this room.'
               )
             }
@@ -192,7 +176,7 @@ export const AccessAndGroupFields = observer(function AccessAndGroupFields({
         <span className="min-h-4 text-xs text-foreground-muted">
           {groupState.phase === 'idle' ? (
             groups.isError ? (
-              failureText(groups.error, 'Could not list the groups.')
+              host.describe(groups.error, 'Could not list the groups.')
             ) : permissions.canWrite && !administersWorkspace ? (
               'A workspace admin puts rooms in groups, since a group can decide who may talk to an agent.'
             ) : (
@@ -212,31 +196,24 @@ export const AccessAndGroupFields = observer(function AccessAndGroupFields({
  * it hands whoever takes it. Addressing `@role` reaches whoever holds it.
  */
 export const RolesSection = observer(function RolesSection({
-  workspaceId,
   room,
   permissions,
+  host,
 }: {
-  workspaceId: string;
-  room: RemoteRoomDetail;
-  permissions: RoomPermissions;
+  room: Pick<RoomSettingsRoom, 'roles'>;
+  permissions: Pick<RoomPermissions, 'canWrite'>;
+  host: RoomSettingsHost;
 }) {
-  const queryClient = useQueryClient();
   const [adding, setAdding] = useState(false);
   const [editing, setEditing] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  function storeRoles(roles: RemoteRoomRole[]) {
-    queryClient.setQueryData<RemoteRoomDetail>(roomDetailKey(workspaceId, room.id), (current) =>
-      current ? { ...current, roles } : current
-    );
-  }
-
   async function remove(name: string) {
     setError(null);
     try {
-      storeRoles(await rpc.workspaces.deleteRoomRole({ workspaceId, roomId: room.id, name }));
+      await host.deleteRole(name);
     } catch (cause) {
-      setError(`Not deleted — ${failureText(cause, 'Could not delete the role.')}`);
+      setError(`Not deleted — ${host.describe(cause, 'Could not delete the role.')}`);
     }
   }
 
@@ -262,11 +239,10 @@ export const RolesSection = observer(function RolesSection({
         <RoleForm
           existing={null}
           takenNames={room.roles.map((role) => role.name)}
+          describe={host.describe}
           onCancel={() => setAdding(false)}
           onSave={async (input) => {
-            storeRoles(
-              await rpc.workspaces.createRoomRole({ workspaceId, roomId: room.id, role: input })
-            );
+            await host.createRole(input);
             setAdding(false);
           }}
         />
@@ -283,17 +259,13 @@ export const RolesSection = observer(function RolesSection({
                 <RoleForm
                   existing={role}
                   takenNames={[]}
+                  describe={host.describe}
                   onCancel={() => setEditing(null)}
                   onSave={async (input) => {
-                    storeRoles(
-                      await rpc.workspaces.updateRoomRole({
-                        workspaceId,
-                        roomId: room.id,
-                        name: role.name,
-                        instructions: input.instructions,
-                        exclusive: input.exclusive,
-                      })
-                    );
+                    await host.updateRole(role.name, {
+                      instructions: input.instructions,
+                      exclusive: input.exclusive,
+                    });
                     setEditing(null);
                   }}
                 />
@@ -348,11 +320,13 @@ export const RolesSection = observer(function RolesSection({
 function RoleForm({
   existing,
   takenNames,
+  describe,
   onCancel,
   onSave,
 }: {
-  existing: RemoteRoomRole | null;
+  existing: RoomSettingsRoom['roles'][number] | null;
   takenNames: string[];
+  describe: RoomSettingsHost['describe'];
   onCancel: () => void;
   onSave: (input: { name: string; instructions: string; exclusive: boolean }) => Promise<void>;
 }) {
@@ -370,7 +344,7 @@ function RoleForm({
     try {
       await onSave({ name: trimmed, instructions, exclusive });
     } catch (cause) {
-      setError(failureText(cause, 'Could not save the role.'));
+      setError(describe(cause, 'Could not save the role.'));
       setSaving(false);
     }
   }
@@ -465,7 +439,20 @@ function ConfirmIconButton({
 }
 
 /** Facts about the room that nobody edits here, for finding it elsewhere. */
-export function RoomInfoSection({ room }: { room: RemoteRoomDetail }) {
+export function RoomInfoSection({
+  room,
+}: {
+  room: Pick<
+    RoomSettingsRoom,
+    | 'createdAt'
+    | 'bridgeDisplayName'
+    | 'isConsoleChat'
+    | 'ownerName'
+    | 'linkedChannelName'
+    | 'externalChannelId'
+    | 'transportRoomId'
+  >;
+}) {
   const rows: [string, React.ReactNode][] = [
     [
       'Created',
@@ -508,15 +495,14 @@ function Mono({ children }: { children: React.ReactNode }) {
  * page says so.
  */
 export const ArchiveRoomSection = observer(function ArchiveRoomSection({
-  workspaceId,
   room,
   permissions,
+  host,
 }: {
-  workspaceId: string;
-  room: RemoteRoomDetail;
-  permissions: RoomPermissions;
+  room: Pick<RoomSettingsRoom, 'name' | 'archived'>;
+  permissions: Pick<RoomPermissions, 'canArchive'>;
+  host: Pick<RoomSettingsHost, 'setArchived' | 'describe'>;
 }) {
-  const queryClient = useQueryClient();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const confirmArchive = useArchiveRoomConfirm();
@@ -526,18 +512,10 @@ export const ArchiveRoomSection = observer(function ArchiveRoomSection({
     setBusy(true);
     setError(null);
     try {
-      const updated = await rpc.workspaces.setRoomArchived({
-        workspaceId,
-        roomId: room.id,
-        archived: !room.archived,
-      });
-      queryClient.setQueryData(roomDetailKey(workspaceId, room.id), updated);
-      await switchRoomsStore.refreshRoomState();
-      void refreshSidebarRoomState(true);
-      void queryClient.invalidateQueries({ queryKey: ['archived-rooms', workspaceId] });
+      await host.setArchived(!room.archived);
     } catch (cause) {
       setError(
-        failureText(
+        host.describe(
           cause,
           room.archived ? 'Could not unarchive the room.' : 'Could not archive the room.'
         )

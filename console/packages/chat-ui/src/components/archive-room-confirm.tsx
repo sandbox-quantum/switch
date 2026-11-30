@@ -1,4 +1,5 @@
-import { Button } from '@switch-console/chat-ui/primitives/button';
+import { type ReactNode, useState } from 'react';
+import { Button } from '../primitives/button';
 import {
   Dialog,
   DialogClose,
@@ -8,8 +9,7 @@ import {
   DialogFooter,
   DialogHeader,
   DialogTitle,
-} from '@switch-console/chat-ui/primitives/dialog';
-import { type ReactNode, useState } from 'react';
+} from '../primitives/dialog';
 
 /**
  * Ask before archiving a room: it leaves everyone's room lists, not just
