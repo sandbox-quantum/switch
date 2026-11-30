@@ -53,6 +53,7 @@ from switch_core.visibility.box_provision import (
     record_pool_box_gone,
     record_provision_result,
     record_provision_step,
+    refill_pool,
 )
 from switch_core.visibility.box_removal import (
     RemovalRefused,
@@ -281,6 +282,7 @@ async def result(
     body: ProvisionResult,
     session: Annotated[AsyncSession, Depends(provisioner_session)],
     factory: Annotated[async_sessionmaker[AsyncSession], Depends(get_session_factory)],
+    config: Annotated[SwitchConfig, Depends(get_config)],
 ) -> Response:
     try:
         owned = await record_provision_result(
@@ -305,6 +307,10 @@ async def result(
         # A bind that failed after its owner was written: the box is the
         # person's, removed through the normal path, controllers revoked.
         await revoke_owned_box_controllers(factory, [owned])
+    if body.result == "done":
+        # A bind done frees its box's place in the pool: its replacement is
+        # asked for now, never before (`refill_pool` counts open binds).
+        await refill_pool(factory, config, datetime.now(UTC))
     return Response(status_code=204)
 
 

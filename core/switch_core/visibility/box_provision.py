@@ -795,6 +795,17 @@ async def open_provision_machines(
     return frozenset(open_ids)
 
 
+# The order the operator is handed actions in, oldest first within each kind: a
+# person's bind (a waiting box, seconds away from them), then a person's box
+# made from scratch, then pool refills, which nobody is waiting on. A refill
+# written in the same second as a bind must never hold the bind up.
+CLAIM_ORDER = {"bind": 0, "provision": 1, "pool": 2}
+
+
+def _claim_order(request: ServerAuditEvent) -> tuple[int, datetime, str]:
+    return (CLAIM_ORDER.get(kind_of(request), 1), request.occurred_at, request.id)
+
+
 async def claim_provision(
     session: AsyncSession,
     now: datetime,
@@ -803,9 +814,10 @@ async def claim_provision(
     pool_blocked: Callable[[str], Awaitable[bool]] | None = None,
     template_revision: str | None = None,
 ) -> ClaimedProvision | None:
-    """The oldest open provision whose lease is free, claimed for `LEASE`,
+    """The first open provision whose lease is free, claimed for `LEASE`,
     among the kinds the claiming operator can carry out (`capabilities`; with
-    none, `provision` only, as before).
+    none, `provision` only, as before): binds first, then a person's box made
+    from scratch, then pool refills, each oldest first (`CLAIM_ORDER`).
 
     One claim at a time under its own lock. An expired request is never
     handed out, and one whose lease has passed with no result can be claimed
@@ -825,7 +837,7 @@ async def claim_provision(
         )
         .order_by(ServerAuditEvent.occurred_at, ServerAuditEvent.id)
     )
-    for request in rows.scalars().all():
+    for request in sorted(rows.scalars().all(), key=_claim_order):
         kind = kind_of(request)
         if kind in NEEDS and NEEDS[kind] not in capabilities:
             continue  # this operator can't carry it out
@@ -1014,13 +1026,30 @@ async def record_provision_result(
 OPERATOR_FRESH = timedelta(minutes=5)
 
 
+async def _binds_open(session: AsyncSession, now: datetime) -> int:
+    """Binds Core asked for that have no result yet."""
+    rows = await session.scalars(
+        select(ServerAuditEvent.id).where(
+            ServerAuditEvent.action == ACTION,
+            ServerAuditEvent.details["phase"].astext == "requested",
+            ServerAuditEvent.details["kind"].astext == "bind",
+            ServerAuditEvent.occurred_at > now - TTL - timedelta(days=1),
+        )
+    )
+    open_binds = 0
+    for request_id in rows.all():
+        if _result_of(await _linked(session, request_id)) is None:
+            open_binds += 1
+    return open_binds
+
+
 async def refill_pool(
     session_factory: async_sessionmaker[AsyncSession],
     config: SwitchConfig,
     now: datetime,
 ) -> list[str]:
     """Ask for pool boxes up to `hosted_pool_size`: `size − (waiting +
-    requested)` new `pool` requests, only with box provisioning on, a key to
+    requested + binds still open)` new `pool` requests, only with box provisioning on, a key to
     name them, and a box operator that said it can make pool boxes within
     `OPERATOR_FRESH`. Under the claims lock, counted against the per-minute
     limit and the ceiling like any request, and never taking the last free
@@ -1045,7 +1074,12 @@ async def refill_pool(
                 await session.commit()
                 return []
             counted = await hosted_pool_store.counts(session)
-            wanted = size - counted["waiting"] - counted["requested"]
+            # A box being bound still stands in the pool until its bind is
+            # done: its replacement isn't asked for before then, so a refill
+            # never races the bind it replaces. A failed bind retires the box,
+            # and the refill follows.
+            binding = await _binds_open(session, now)
+            wanted = size - counted["waiting"] - counted["requested"] - binding
             for _ in range(max(0, wanted)):
                 waiting = await _cap_reached(
                     session,
@@ -1289,8 +1323,11 @@ async def refill_after_claim(
 
 # A bind that reached this step is the person's: never reaped, never pooled.
 OWNER_WRITING = "owner_writing"
-# How long Core gives a bind to finish before it fails the claim.
-BIND_TIMEOUT = timedelta(seconds=30)
+# How long Core gives a bind to finish once the operator has taken it, before
+# it fails the claim; and, for a bind no operator has taken, how long from Core
+# asking for it, so a person isn't left waiting on an operator that never comes.
+BIND_TIMEOUT = timedelta(seconds=90)
+BIND_UNTAKEN_TIMEOUT = timedelta(minutes=5)
 BIND_TIMED_OUT = "bind_timeout"
 
 
@@ -1367,8 +1404,11 @@ async def owner_written(session: AsyncSession, machine_id: str) -> bool:
 async def expire_binds(
     session: AsyncSession, now: datetime, owned: list[str] | None = None
 ) -> int:
-    """Fail each bind still open `BIND_TIMEOUT` after Core asked for it, as
-    `failed` at `bind_timeout`, and its claim with it (`fail_bind`). A `done`
+    """Fail each bind still open `BIND_TIMEOUT` after the operator first took
+    it, or `BIND_UNTAKEN_TIMEOUT` after Core asked for it when no operator has
+    taken it, as `failed` at `bind_timeout`, and its claim with it
+    (`fail_bind`). Time an action waits in the operator's queue never counts
+    against its bind. A `done`
     that arrives later is refused (the action has its result); by then Core
     has already treated the box as the person's if its owner was written.
     Returns how many; `owned` collects the machines whose controllers the
@@ -1389,6 +1429,15 @@ async def expire_binds(
         await _advisory_lock(session, f"box-provision:{request.id}")
         linked = await _linked(session, request.id)
         if _result_of(linked) is not None:
+            continue
+        taken = [
+            e.occurred_at for e in linked if (e.details or {}).get("step") == "claimed"
+        ]
+        if (
+            min(taken) > now - BIND_TIMEOUT
+            if taken
+            else request.occurred_at > now - BIND_UNTAKEN_TIMEOUT
+        ):
             continue
         machine_id = (request.details or {}).get("machine_id")
         await record_server_audit_event(

@@ -677,7 +677,7 @@ async def sweep_hosted_machines(
         # outcome whether Core's loop or the controller's poll gets there.
         await expire_provisions(session, now)
         await session.commit()
-        # A warm pool bind gets 30 seconds; then its claim fails.
+        # A warm pool bind gets `BIND_TIMEOUT` once taken; then its claim fails.
         owned: list[str] = []
         await expire_binds(session, now, owned)
         await session.commit()
