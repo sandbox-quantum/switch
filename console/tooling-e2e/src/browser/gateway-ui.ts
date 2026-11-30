@@ -259,7 +259,7 @@ export class GatewayUi {
             : null;
     await expect.poll(step, { timeout: 30_000 }).not.toBeNull();
     if ((await step()) === 'survey') {
-      for (const question of ['Company size', 'Your role', 'Number of AI agents']) {
+      for (const question of ['Company size', 'Your role']) {
         await this.page.getByRole('radiogroup', { name: question }).getByRole('radio').first().click();
       }
       await this.page

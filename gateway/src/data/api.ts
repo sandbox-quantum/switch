@@ -1731,7 +1731,6 @@ export async function fetchMe(): Promise<Me> {
 export interface TeamSurveyAnswers {
   company_size: string;
   role: string;
-  agent_count: string;
   use_cases: string[];
 }
 

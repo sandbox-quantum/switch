@@ -390,7 +390,6 @@ describe("signing up", () => {
   const surveyChoices = {
     company_size: ["1-10", "11-50"],
     role: ["Platform / DevOps", "Other"],
-    agent_count: ["1-5", "6-20"],
     use_cases: ["Internal tools", "Other"],
   };
 
@@ -415,7 +414,6 @@ describe("signing up", () => {
     expect(continueButton.disabled).toBe(true);
     fireEvent.click(within(screen.getByRole("radiogroup", { name: "Company size" })).getByRole("radio", { name: "11-50" }));
     fireEvent.click(within(screen.getByRole("radiogroup", { name: "Your role" })).getByRole("radio", { name: "Other" }));
-    fireEvent.click(within(screen.getByRole("radiogroup", { name: "Number of AI agents" })).getByRole("radio", { name: "1-5" }));
     fireEvent.click(screen.getByRole("checkbox", { name: "Internal tools" }));
     fireEvent.click(continueButton);
 
