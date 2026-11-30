@@ -1,3 +1,4 @@
+import { ownerOnlyPolicy } from '@switch-console/chat-ui/model/owner-policy';
 import { isYours } from '@renderer/features/connectors/connectors-catalog';
 import {
   accountChangedNote,
@@ -9,7 +10,6 @@ import {
   type ConnectionCatalogEntry,
   githubThroughApp,
 } from '@shared/core/switch-servers/connection-catalog';
-import { ownerOnlyPolicy } from '@shared/core/switch-servers/owner-policy';
 import type { ServiceGrant, ServiceGrants } from '@shared/core/switch-servers/service-grants';
 
 /**

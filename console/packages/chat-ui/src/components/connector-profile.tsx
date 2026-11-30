@@ -1,0 +1,110 @@
+import { ArrowLeft } from 'lucide-react';
+import type { ReactNode } from 'react';
+import { type ConnectorIcon, type ConnectorTone, TONE_BADGE } from '../contracts/connectors';
+import { Badge } from '../primitives/badge';
+import { Button } from '../primitives/button';
+
+/**
+ * The top of a connector's page: the way back to where it was opened from,
+ * its logo, name and state, what it is, the lines about the person's
+ * connection to it, and its actions at the right.
+ */
+export function ConnectorProfileHeader({
+  Icon,
+  slug,
+  name,
+  badge,
+  description,
+  back,
+  actions,
+  children,
+}: {
+  Icon: ConnectorIcon;
+  slug: string;
+  name: string;
+  badge: { label: string; tone: ConnectorTone } | null;
+  description: string;
+  back: { label: string; onBack: () => void };
+  actions: ReactNode;
+  /** The lines under the description: who the person is connected as, and why it can't be used. */
+  children: ReactNode;
+}) {
+  return (
+    <div className="flex flex-col gap-4">
+      <Button variant="ghost" size="sm" className="-ml-2 w-fit" onClick={back.onBack}>
+        <ArrowLeft className="size-4" />
+        {back.label}
+      </Button>
+      <header className="flex items-start gap-4">
+        <Icon slug={slug} name={name} size="xl" />
+        <div className="min-w-0 flex-1 space-y-1">
+          <div className="flex items-center gap-2">
+            <h1 className="truncate text-3xl font-semibold tracking-tight text-foreground">
+              {name}
+            </h1>
+            {badge && <Badge variant={TONE_BADGE[badge.tone]}>{badge.label}</Badge>}
+          </div>
+          <p className="text-sm text-foreground-muted">{description}</p>
+          {children}
+        </div>
+        <div className="flex shrink-0 gap-2">{actions}</div>
+      </header>
+    </div>
+  );
+}
+
+/** Why the connector can't be used in this workspace, with the fix for whoever may make it. */
+export function ConnectorNotice({ children, action }: { children: ReactNode; action: ReactNode }) {
+  return (
+    <div className="flex items-center gap-3 rounded-lg border border-border p-3">
+      <p className="flex-1 text-sm">{children}</p>
+      {action}
+    </div>
+  );
+}
+
+/**
+ * The connector's General section: its category and the facts the app
+ * lists after it, three to a row, and a note under them.
+ */
+export function ConnectorGeneral({
+  category,
+  facts,
+  note,
+  more,
+}: {
+  category: string;
+  facts: { label: string; value: ReactNode }[];
+  note: string | null;
+  /** More about it, under the facts; null for nothing more. */
+  more: ReactNode;
+}) {
+  return (
+    <section className="flex flex-col gap-4">
+      <h2 className="text-sm font-semibold text-foreground">General</h2>
+      <div className="grid grid-cols-3 gap-6">
+        <Fact label="Category">
+          <span className="inline-flex items-center rounded-md border border-border px-2 py-0.5 text-sm">
+            {category}
+          </span>
+        </Fact>
+        {facts.map((fact) => (
+          <Fact key={fact.label} label={fact.label}>
+            {fact.value}
+          </Fact>
+        ))}
+      </div>
+      {note && <p className="text-sm text-foreground-muted">{note}</p>}
+      {more}
+    </section>
+  );
+}
+
+export function Fact({ label, children }: { label: string; children: ReactNode }) {
+  return (
+    <div>
+      <h3 className="text-xs font-medium tracking-wide text-foreground-muted uppercase">{label}</h3>
+      <div className="mt-1.5 text-sm text-foreground">{children}</div>
+    </div>
+  );
+}

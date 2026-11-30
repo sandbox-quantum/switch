@@ -1,15 +1,15 @@
 import "@switch-console/chat-ui/theme.css";
+import { AddressingPolicyControl } from "@switch-console/chat-ui/components/addressing-policy-control";
 import {
   type NewAgentDevice,
   NewAgentDialog as SharedNewAgentDialog,
   type NewAgentHost,
 } from "@switch-console/chat-ui/components/new-agent-dialog";
-import type { AddressingPolicy } from "@switch-console/chat-ui/contracts/switch-servers";
 import { NO_PROVIDER_PERMISSIONS, type NewAgentFormState } from "@switch-console/chat-ui/model/new-agent-form";
+import { defaultAgentPolicy } from "@switch-console/chat-ui/model/owner-policy";
 import { providerReportSettled } from "@switch-console/chat-ui/model/provider-catalogue";
 import { Button } from "@switch-console/chat-ui/primitives/button";
 import { Dialog, DialogContent } from "@switch-console/chat-ui/primitives/dialog";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@switch-console/chat-ui/primitives/select";
 import { QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router";
@@ -19,7 +19,6 @@ import { AGENT_NAME_PATTERN, slugifyAgentName } from "../../data/agentNames";
 import { agentPath } from "../../data/agentPaths";
 import { useAuth } from "../../data/AuthContext";
 import {
-  OWNER_ONLY_POLICY,
   fetchAvatarSettings,
   loadAgents,
   updateAgentAddressingPolicy,
@@ -50,54 +49,26 @@ import {
 } from "../get-started/onboarding";
 import { ConsoleHint } from "../get-started/ConsoleHint";
 import { ProviderIcon } from "../get-started/ProviderIcon";
+import { useAddressingChoices } from "./addressingChoices";
 
-/** Who can talk to the agent, as the three answers the dialog offers; the rule editor is on the agent's page. */
-const ADDRESSING = [
-  {
-    mode: "ownerAndAgents",
-    label: "Me and my agents (default)",
-    hint: "You, and any agent you own — so one of your agents can hand this one work. Nobody else.",
-    policy: {
-      rules: [{ rooms: "*", room_groups: "*", users: [], agents: [], owner: true, owner_agents: true }],
-    } as AddressingPolicy,
-  },
-  {
-    mode: "owner",
-    label: "Only me",
-    hint: "Only you, in person. Agents cannot talk to it, including your own.",
-    policy: OWNER_ONLY_POLICY as AddressingPolicy,
-  },
-  {
-    mode: "anyone",
-    label: "Anyone",
-    hint: "Anyone in this agent’s rooms can talk to it.",
-    policy: null,
-  },
-] as const;
-
-function AddressingChoice({ form }: { form: NewAgentFormState }) {
-  const chosen = ADDRESSING.find((each) => each.policy === form.addressingPolicy) ?? ADDRESSING[0];
+/** Who can talk to the agent: the control the agent's settings use, with its rule editor. */
+function AddressingChoice({ form, onOpenMessagingApps }: { form: NewAgentFormState; onOpenMessagingApps: () => void }) {
+  const { loadErrors, ...choices } = useAddressingChoices(true);
   return (
-    <div className="flex flex-col gap-3">
-      <Select
-        value={chosen.mode}
-        onValueChange={(next) =>
-          form.setAddressingPolicy(ADDRESSING.find((each) => each.mode === next)?.policy ?? null)
-        }
-      >
-        <SelectTrigger className="w-full" aria-label="Who can talk to your agent">
-          <SelectValue>{chosen.label}</SelectValue>
-        </SelectTrigger>
-        <SelectContent>
-          {ADDRESSING.map((each) => (
-            <SelectItem key={each.mode} value={each.mode}>
-              {each.label}
-            </SelectItem>
-          ))}
-        </SelectContent>
-      </Select>
-      <span className="text-xs text-foreground-muted">{chosen.hint}</span>
-    </div>
+    <>
+      <AddressingPolicyControl
+        value={form.addressingPolicy}
+        onChange={form.setAddressingPolicy}
+        {...choices}
+        onOpenMessagingApps={onOpenMessagingApps}
+        inlineLabel={null}
+      />
+      {loadErrors.map((message) => (
+        <span key={message} role="alert" className="text-xs text-destructive">
+          {message}
+        </span>
+      ))}
+    </>
   );
 }
 
@@ -222,12 +193,20 @@ function NewAgent({
         unreviewedAutoMode: unreviewed ? providerName(provider) : null,
       };
     },
-    initialPolicy: () => ADDRESSING[0].policy,
+    initialPolicy: defaultAgentPolicy,
     thirdPartyAvatarsEnabled: thirdParty,
     iconPicker: (form) => (
       <AgentPicture name={form.agentName || "?"} iconUrl={form.iconUrl} size={84} thirdParty={thirdParty} />
     ),
-    addressing: (form) => <AddressingChoice form={form} />,
+    addressing: (form) => (
+      <AddressingChoice
+        form={form}
+        onOpenMessagingApps={() => {
+          onClose();
+          navigate("/settings/messaging-apps");
+        }}
+      />
+    ),
     providerIcon: (provider) => <ProviderIcon provider={provider} size={22} />,
     loginOffered,
     giveLogin: (device, provider, close) => {

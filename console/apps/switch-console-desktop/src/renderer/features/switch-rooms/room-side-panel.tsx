@@ -4,6 +4,7 @@ import {
   RoomRoster,
 } from '@switch-console/chat-ui/components/room-roster';
 import { chatAgentNaming } from '@switch-console/chat-ui/contracts/chats';
+import { isConsoleGroupChatSummary } from '@switch-console/chat-ui/model/agent-conversations';
 import { Button } from '@switch-console/chat-ui/primitives/button';
 import {
   Dialog,
@@ -22,7 +23,6 @@ import { opensAsConsoleChat } from '@renderer/features/chats/console-chat-redire
 import { chatsStore } from '@renderer/features/chats/stores/chats';
 import { useManagedAgents } from '@renderer/features/managed-agents/use-managed-agents';
 import { isOwnBuddy } from '@renderer/features/switch-buddy/own-buddies';
-import { isConsoleGroupChatSummary } from '@renderer/features/switch-servers/room-filters';
 import { switchRoomsStore } from '@renderer/features/switch-servers/switch-rooms-store';
 import { switchServersStore } from '@renderer/features/switch-servers/switch-servers-store';
 import { workspacesStore } from '@renderer/features/workspaces/workspaces-store';

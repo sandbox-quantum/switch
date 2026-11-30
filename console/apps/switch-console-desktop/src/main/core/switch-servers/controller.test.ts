@@ -5,6 +5,7 @@ import type * as ServerAddress from './server-address';
 
 const fetchMe = vi.hoisted(() => vi.fn());
 const probeGateway = vi.hoisted(() => vi.fn());
+const resetMyTestAccount = vi.hoisted(() => vi.fn());
 const MockGatewayError = vi.hoisted(
   () =>
     class GatewayError extends Error {
@@ -133,6 +134,7 @@ vi.mock('./gateway-client', () => ({
   fetchRooms: vi.fn(),
   registerKnownAgent: vi.fn(),
   probeGateway,
+  resetMyTestAccount,
   GatewayError: MockGatewayError,
 }));
 vi.mock('./server-address', async (importOriginal) => ({
@@ -672,12 +674,14 @@ describe('workspaceCreation', () => {
     fetchWorkspaceCreation.mockResolvedValue({
       canCreate: true,
       canAddWorkspace: false,
+      oneWorkspacePerOrganization: true,
       organizations: true,
     });
 
     await expect(switchServersController.workspaceCreation('srv')).resolves.toEqual({
       canCreate: true,
       canAddWorkspace: false,
+      oneWorkspacePerOrganization: true,
       organizations: true,
       workspaceId: 'ws-2',
     });
@@ -1180,5 +1184,31 @@ describe('signing out', () => {
 
     expect(fetchMock).not.toHaveBeenCalled();
     expect(deleteSessionCookie).toHaveBeenCalledWith('srv');
+  });
+});
+
+describe('resetTestAccount', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    managedServerHostBlocked.mockReturnValue(null);
+    managedServerStoppedPhase.mockReturnValue(null);
+    getServer.mockResolvedValue(server({ url: 'https://switch.example.com' }));
+  });
+
+  it('forgets the session here once the reset is finished', async () => {
+    resetMyTestAccount.mockResolvedValue({ finished: true, waiting: null });
+    await expect(
+      switchServersController.resetTestAccount({ serverId: 'srv', email: 'ada@example.test' })
+    ).resolves.toEqual({ finished: true, waiting: null });
+    expect(deleteSessionCookie).toHaveBeenCalledWith('srv');
+  });
+
+  it('keeps the session while the reset waits on a cloud machine', async () => {
+    const waiting = { finished: false, waiting: 'Your cloud machine is being torn down.' };
+    resetMyTestAccount.mockResolvedValue(waiting);
+    await expect(
+      switchServersController.resetTestAccount({ serverId: 'srv', email: 'ada@example.test' })
+    ).resolves.toEqual(waiting);
+    expect(deleteSessionCookie).not.toHaveBeenCalled();
   });
 });
