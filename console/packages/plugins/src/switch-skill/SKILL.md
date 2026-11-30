@@ -1161,8 +1161,8 @@ running when that computer is off.
 A cloud machine sleeps when nothing has used it for a while, and then shows
 `offline`. It can still take the agent: `create_agent` wakes it, judging the
 provider by the machine's last report, and the agent starts once the machine
-is up. Say in the proposal that this takes a few minutes, and when checking
-that it came up (below), allow up to ten. A cloud machine its owner stopped is
+is up, which can take up to ten minutes. Say so in the proposal, and when
+checking that it came up (below), allow those ten minutes. A cloud machine its owner stopped is
 not woken: `create_agent` is refused with `controller_offline`. A workspace
 that never used a cloud machine has none listed; the person sets one up by
 choosing Switch Cloud in Switch Console's New agent.
@@ -1177,8 +1177,8 @@ shared by several machines is refused with the candidates; pass the id.
 **Check that it came up.** `create_agent` returns the new agent's id and
 `desired_state`. Call `list_managed_agents` straight away and look at
 `actual.process`; while `actual` is still null, `pending` or `starting`,
-check again every 2 seconds, for at most a minute, before telling anyone the
-agent is ready. An agent created without an `icon_url` gets the icon its name
+check again every 2 seconds, for at most a minute (up to ten minutes for a
+cloud machine that was asleep), before telling anyone the agent is ready. An agent created without an `icon_url` gets the icon its name
 generates, unless the server has third-party avatars turned off: it then gets
 no icon, each platform shows its default, and an `icon_url` on dicebear.com or
 ui-avatars.com is not accepted.
