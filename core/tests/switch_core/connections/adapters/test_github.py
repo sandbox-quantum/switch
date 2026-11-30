@@ -538,3 +538,79 @@ class TestTokenOwner:
 
         with pytest.raises(GitHubError, match="did not name"):
             await token_owner({"Authorization": "Bearer x"})
+
+
+class TestGrantResources:
+    async def test_lists_installations_and_repositories_for_app_sign_in(
+        self, adapter: GitHubAdapter, github: AsyncMock
+    ) -> None:
+        github.repositories = AsyncMock(
+            return_value=github_provider.GitHubReach(
+                installations=INSTALLATIONS, sso_hidden=False
+            )
+        )
+
+        found = await adapter.list_grant_resources("gho_x", pasted=False)
+
+        assert found is not None
+        assert found.resource_kind == "repositories"
+        assert found.resource_key == "repositories"
+        assert len(found.groups) == 1
+        assert found.groups[0].id == "456"
+        assert found.groups[0].label == "example-org"
+        assert [(i.id, i.writable) for i in found.groups[0].items] == [
+            ("example-org/app", True),
+            ("example-org/docs", False),
+        ]
+        assert "SSO" not in (found.hint or "")
+
+        github.repositories = AsyncMock(
+            return_value=github_provider.GitHubReach(
+                installations=INSTALLATIONS, sso_hidden=True
+            )
+        )
+        sso_found = await adapter.list_grant_resources("gho_x", pasted=False)
+        assert sso_found is not None
+        assert "SSO" in (sso_found.hint or "")
+
+    async def test_pasted_token_is_not_resource_selectable(
+        self, adapter: GitHubAdapter, github: AsyncMock
+    ) -> None:
+        github.repositories = AsyncMock()
+
+        assert await adapter.list_grant_resources("ghp_x", pasted=True) is None
+        github.repositories.assert_not_awaited()
+
+    async def test_resolves_repository_names_and_passes_normalized_dicts_through(
+        self, adapter: GitHubAdapter, github: AsyncMock
+    ) -> None:
+        github.repositories = AsyncMock(
+            return_value=github_provider.GitHubReach(
+                installations=INSTALLATIONS, sso_hidden=False
+            )
+        )
+
+        resolved = await adapter.resolve_grant_resources(
+            "gho_x",
+            {"repositories": ["example-org/docs", "example-org/app"]},
+            pasted=False,
+        )
+        assert resolved == {"installation_id": 456, "repository_ids": [789, 790]}
+
+        normalized = {"installation_id": 456, "repository_ids": [789]}
+        assert (
+            await adapter.resolve_grant_resources("gho_x", normalized, pasted=False)
+            == normalized
+        )
+
+        with pytest.raises(ServiceAdapterError, match="Pass only"):
+            await adapter.resolve_grant_resources(
+                "gho_x",
+                {"repositories": ["example-org/app"], "installation_id": 456},
+                pasted=False,
+            )
+
+        with pytest.raises(ServiceAdapterError, match="Choose 1 to 50"):
+            await adapter.resolve_grant_resources(
+                "gho_x", {"repositories": []}, pasted=False
+            )
