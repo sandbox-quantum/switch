@@ -125,7 +125,10 @@ from switch_core.organization_admin_notices import (
     Person,
 )
 from switch_core.tenant_context import no_tenant, tenant_scope
-from switch_core.visibility.hosted_migration import hand_over_leftovers
+from switch_core.visibility.hosted_migration import (
+    hand_over_leftovers,
+    leftovers_of,
+)
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -603,15 +606,14 @@ class AccountDeletion:
                 .order_by(CloudMachine.created_at.desc())
                 .limit(1)
             )
-            step = await session.scalar(
-                select(HostedMigration.step).where(HostedMigration.owner_id == user_id)
-            )
+            move = await session.get(HostedMigration, user_id)
         machine_kind: Literal["box", "vm"] | None = (
             "box" if kind == "box" else "vm" if kind == "vm" else None
         )
         return MachineNotice(
             kind=machine_kind,
-            pre_move_copy=step in ("done", "rolled_back"),
+            # What the hand-over hands over, so the two can't disagree.
+            pre_move_copy=move is not None and any(leftovers_of(move).values()),
         )
 
     async def tear_down_machines(
