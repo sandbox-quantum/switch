@@ -2095,7 +2095,7 @@ class CollaborationCore:
         # both the agent and the humans see that a file went missing.
         if msg.attachment_failures:
             notes = "\n".join(
-                f"_attachment not relayed: {failure.filename} — {failure.reason}_"
+                f"_{failure.filename} did not come through: {failure.reason}_"
                 for failure in msg.attachment_failures
             )
             content = f"{content}\n{notes}" if content.strip() else notes
@@ -2190,6 +2190,8 @@ class CollaborationCore:
                     else AdminMessageType.TRUST_ERRORED
                 )
                 await self._post_sender_notice(msg, annotation, notice_type)
+            if msg.attachment_failures:
+                await self._tell_attachments_not_relayed(msg)
             # Record the correlation so a later reply (either direction) threads.
             await self._record_message_map(
                 external_channel_id=msg.channel_id,
@@ -2357,12 +2359,43 @@ class CollaborationCore:
                     if flagged
                     else AdminMessageType.TRUST_ERRORED,
                 )
+            if msg.attachment_failures:
+                await self._tell_attachments_not_relayed(msg)
             await self._record_message_map(
                 external_channel_id=msg.channel_id,
                 transport_event_id=first_event_id,
                 external_post_id=msg.message_ref,
             )
         return first_event_id
+
+    async def _tell_attachments_not_relayed(self, msg: InboundMessage) -> None:
+        """Tell whoever posted a message that some of its files never reached
+        the room.
+
+        The room's copy says so too, but a platform is never sent back its own
+        people's messages, so without this the sender would think the agents
+        had the file. Told once the message is in the room, like Switch
+        Trust's notices, so a message that never got there is not told this.
+        """
+        failures = msg.attachment_failures
+        escape = self._adapter.escape_label_for_body
+        if len(failures) == 1:
+            body = (
+                f"Your file **{escape(failures[0].filename)}** didn't come "
+                f"through, so no agent can see it: {failures[0].reason}."
+            )
+        else:
+            lines = "\n".join(
+                f"• **{escape(failure.filename)}**: {failure.reason}"
+                for failure in failures
+            )
+            body = (
+                "Some of your files didn't come through, so no agent can see "
+                f"them:\n{lines}"
+            )
+        await self._post_sender_notice(
+            msg, body, AdminMessageType.ATTACHMENT_NOT_RELAYED
+        )
 
     async def _tell_message_refused(
         self, msg: InboundMessage, refused: MessageRefused, transport_room_id: str
@@ -3508,10 +3541,7 @@ class CollaborationCore:
                 self._bridge_id,
                 interaction.message_ref,
             )
-            await tell(
-                "That message is no longer connected to a live session, so "
-                "there is nothing here to stop."
-            )
+            await tell("There's nothing running here to stop any more.")
             return
         actor_id = await self._identify_actor(interaction)
         if actor_id is None:
@@ -3523,9 +3553,8 @@ class CollaborationCore:
                 self._bridge_id,
             )
             await tell(
-                "Switch does not know who this account belongs to, and "
-                "stopping an agent is only ever recorded against someone it "
-                "can name."
+                "Switch couldn't match your account to this channel, so the "
+                "agent was not stopped."
             )
             return
         if (
@@ -3533,8 +3562,7 @@ class CollaborationCore:
             or target.running_turn_id != interaction.value
         ):
             await tell(
-                "The agent was not stopped (TURN_NOT_RUNNING): the turn that "
-                "control was drawn for is no longer running."
+                "The agent had already finished that work, so nothing was stopped."
             )
             return
         try:
@@ -3545,7 +3573,20 @@ class CollaborationCore:
                 doing="stop it",
             )
         except SessionError as error:
-            await tell(f"The agent was not stopped ({error.code}): {error}")
+            logger.warning(
+                "Refused a stop press on session %s by %s (%s): %s",
+                target.session_id,
+                actor_id,
+                error.code,
+                error,
+            )
+            if error.code == "NOT_AUTHORIZED":
+                await tell(
+                    "You can't stop this agent: only people allowed to give it "
+                    "instructions in this room can."
+                )
+            else:
+                await tell("Switch couldn't stop the agent.")
             return
         frame = stop_control_frame(
             agent_id=target.agent_id,
@@ -3558,8 +3599,15 @@ class CollaborationCore:
             surface=self._bridge_type,
         )
         if not self._connections.relay_session_command(target.agent_id, frame):
+            logger.warning(
+                "Could not relay a stop press to session %s: agent %s has no "
+                "connection that carries session commands.",
+                target.session_id,
+                target.agent_id,
+            )
             await tell(
-                "The agent was not stopped: its controller is not connected to Switch."
+                "The agent isn't connected to Switch right now, so it couldn't "
+                "be told to stop."
             )
             return
         await tell(

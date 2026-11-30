@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import hashlib
 import io
 import logging
 import re
@@ -583,17 +582,21 @@ def _as_rich_failure(
     return None
 
 
+#: Words Discord refuses anywhere in a webhook's name, in any case.
+_FORBIDDEN_NAME_WORDS = re.compile(r"discord|clyde", re.IGNORECASE)
+#: What is left between two words once a forbidden one is taken out.
+_NAME_GAP = re.compile(r"[\s_.-]{2,}")
+#: The longest name Discord takes for a webhook.
+_NAME_LIMIT = 80
+
+
 class _WebhookIdentity:
     """Keep one accepted identity across chunks and attachment retries."""
 
     def __init__(self, label: str, identifier: str) -> None:
         self._label = label
         self._identifier = identifier
-        self._fallback = (
-            identifier
-            if self._valid_name(identifier)
-            else f"Switch agent {hashlib.sha256(identifier.encode()).hexdigest()[:12]}"
-        )
+        self._fallback = self._fallback_name(label, identifier)
         self._refused = not self._valid_name(label)
         if self._refused:
             logger.warning(
@@ -606,10 +609,37 @@ class _WebhookIdentity:
     @staticmethod
     def _valid_name(name: str) -> bool:
         return (
-            1 <= len(name) <= 80
+            1 <= len(name) <= _NAME_LIMIT
             and bool(name.strip())
-            and not re.search(r"discord|clyde", name, re.IGNORECASE)
+            and not _FORBIDDEN_NAME_WORDS.search(name)
         )
+
+    @staticmethod
+    def _readable(name: str) -> str:
+        """`name` with what Discord refuses in it taken out, and cut to length."""
+        cleaned = _NAME_GAP.sub(" ", _FORBIDDEN_NAME_WORDS.sub(" ", name))
+        cleaned = cleaned.strip(" _.-")
+        if len(cleaned) > _NAME_LIMIT:
+            cleaned = cleaned[: _NAME_LIMIT - 1].rstrip() + "…"
+        return cleaned
+
+    @classmethod
+    def _fallback_name(cls, label: str, identifier: str) -> str:
+        """What to post as when Discord will not take `label`.
+
+        The identifier when Discord takes it. Otherwise the label, or failing
+        that the identifier, with the words Discord refuses taken out and cut
+        to Discord's length, so a reader still recognises the agent; and as a
+        last resort `Switch agent`. A name differing from the label only in
+        case is passed over: Discord refusing the label for a reason of its own
+        would refuse that too.
+        """
+        if cls._valid_name(identifier):
+            return identifier
+        for candidate in (cls._readable(label), cls._readable(identifier)):
+            if cls._valid_name(candidate) and candidate.casefold() != label.casefold():
+                return candidate
+        return "Switch agent"
 
     def _fallback_payload(self, payload: dict[str, Any]) -> dict[str, Any]:
         if self._fallback == self._identifier:
@@ -618,9 +648,13 @@ class _WebhookIdentity:
             raise CardRejectedError(
                 "Webhook identity disclosure requires a payload without embeds"
             )
+        named = self._label if self._label.strip() else self._identifier
         disclosure = discord.Embed()
         disclosure.set_footer(
-            text=f"Agent: {self._identifier[:512]} — Discord requires a different sender name."
+            text=(
+                f"From the agent {named[:512]}. Discord doesn't allow that name "
+                f"here, so it's shown as {self._fallback}."
+            )
         )
         return {
             **payload,
@@ -4934,28 +4968,24 @@ class DiscordAdapter(PlatformAdapter):
                     self._max_attachment_bytes,
                 )
                 failures.append(
-                    AttachmentFailure(
-                        filename=filename,
-                        reason=f"{size} bytes exceeds the {self._max_attachment_bytes} byte limit",
-                    )
+                    AttachmentFailure.too_large(filename, self._max_attachment_bytes)
                 )
                 continue
             try:
                 data = await file.read()
-            except Exception as exc:
+            except Exception:
                 logger.exception("Failed to download Discord attachment %s", filename)
-                failures.append(
-                    AttachmentFailure(
-                        filename=filename, reason=f"download failed: {exc}"
-                    )
-                )
+                failures.append(AttachmentFailure.not_downloaded(filename, "Discord"))
                 continue
             if len(data) > self._max_attachment_bytes:
+                logger.info(
+                    "Discord attachment %s downloaded as %d bytes, over the %d cap",
+                    filename,
+                    len(data),
+                    self._max_attachment_bytes,
+                )
                 failures.append(
-                    AttachmentFailure(
-                        filename=filename,
-                        reason=f"{len(data)} bytes exceeds the {self._max_attachment_bytes} byte limit",
-                    )
+                    AttachmentFailure.too_large(filename, self._max_attachment_bytes)
                 )
                 continue
             attachments.append(

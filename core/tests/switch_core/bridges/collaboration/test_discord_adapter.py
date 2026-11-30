@@ -605,16 +605,17 @@ def test_failed_download_reported_as_failure_not_dropped() -> None:
     assert [a.filename for a in captured[0].attachments] == ["good.md"]
     failures = captured[0].attachment_failures
     assert [f.filename for f in failures] == ["broken.jpg"]
-    assert failures[0].reason
+    # What went wrong is for the log; the person is told it plainly.
+    assert failures[0].reason == "Switch couldn't download it from Discord"
 
 
 def test_oversize_attachment_reported_as_failure() -> None:
     adapter = _adapter()
-    adapter.set_max_attachment_bytes(10)
+    adapter.set_max_attachment_bytes(10 * 1024 * 1024)
     captured = _capture_messages(adapter)
     files = [
         _FakeFile("small.md", "text/markdown", b"# hi"),
-        _FakeFile("huge.bin", "application/octet-stream", b"x", size=100),
+        _FakeFile("huge.bin", "application/octet-stream", b"x", size=100 * 1024 * 1024),
     ]
 
     _run(
@@ -626,7 +627,7 @@ def test_oversize_attachment_reported_as_failure() -> None:
     assert [a.filename for a in captured[0].attachments] == ["small.md"]
     failures = captured[0].attachment_failures
     assert [f.filename for f in failures] == ["huge.bin"]
-    assert "exceeds" in failures[0].reason
+    assert failures[0].reason == "it is larger than 10 MB, the size limit for files"
 
 
 # ── Outbound messaging ───────────────────────────────────────────────────────

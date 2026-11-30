@@ -4325,30 +4325,30 @@ class MattermostAdapter(PlatformAdapter):
                         self._max_attachment_bytes,
                     )
                     failures.append(
-                        AttachmentFailure(
-                            filename=filename,
-                            reason=f"{size} bytes exceeds the {self._max_attachment_bytes} byte limit",
+                        AttachmentFailure.too_large(
+                            filename, self._max_attachment_bytes
                         )
                     )
                     continue
                 resp = await loop.run_in_executor(None, driver.files.get_file, file_id)
                 data: bytes = resp.content
-            except Exception as exc:
+            except Exception:
                 logger.exception(
                     "[MM-INBOUND] failed to download attachment %s", file_id
                 )
                 failures.append(
-                    AttachmentFailure(
-                        filename=filename, reason=f"download failed: {exc}"
-                    )
+                    AttachmentFailure.not_downloaded(filename, "Mattermost")
                 )
                 continue
             if len(data) > self._max_attachment_bytes:
+                logger.info(
+                    "Mattermost attachment %s downloaded as %d bytes, over the %d cap",
+                    filename,
+                    len(data),
+                    self._max_attachment_bytes,
+                )
                 failures.append(
-                    AttachmentFailure(
-                        filename=filename,
-                        reason=f"{len(data)} bytes exceeds the {self._max_attachment_bytes} byte limit",
-                    )
+                    AttachmentFailure.too_large(filename, self._max_attachment_bytes)
                 )
                 continue
             attachments.append(
