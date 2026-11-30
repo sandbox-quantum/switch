@@ -115,6 +115,7 @@ from switch_core.bridges.collaboration.session.renderers.neutral import (
     ACTIVITY_UNREADABLE,
     activity_log,
     render_request,
+    request_record,
     turn_line,
     turn_status,
 )
@@ -913,11 +914,14 @@ class DiscordAdapter(PlatformAdapter):
     # marker carried some other way would make this True.
     carries_publication_marker: ClassVar[bool] = False
 
-    #: A webhook may delete the messages it sent, and the publication webhook
-    #: sent every card, so no Manage Messages permission is involved and none
-    #: is in the documented install. A DM card is the bot's own message, which
-    #: it may always delete.
-    removes_answered_cards: ClassVar[bool] = True
+    #: An answered, cancelled or expired card is edited down to one line saying
+    #: what became of it and who decided (`request_record`), with its buttons
+    #: taken off, rather than deleted. A deleted card left the channel with no
+    #: sign that a question had been asked and answered, and a person whose
+    #: press settled it was told nothing at all. `remove_publication` is kept
+    #: and kept honest because the flag is the whole of the decision and the
+    #: deletion is what a reversal would need.
+    removes_answered_cards: ClassVar[bool] = False
 
     @classmethod
     def claimed_workspace(cls, connection_config: dict[str, object]) -> str | None:
@@ -2483,10 +2487,27 @@ class DiscordAdapter(PlatformAdapter):
                     limit=max(1, room - len(_SUBTEXT)),
                     clock=_turn_clock(content.elapsed_seconds, ended=ended),
                 )
-                # A finished turn steps back into small grey text: it is the
-                # record of the turn now, not something to watch.
-                body = f"{_SUBTEXT}{line}" if ended else line
+                if ended:
+                    # A finished turn steps back into small grey text: it is
+                    # the record of the turn now, not something to watch. The
+                    # mark only works at the start of a line, so it goes
+                    # before a DM's name prefix too.
+                    return Drawn(
+                        text=f"{_SUBTEXT}{prefix}{line}{tail}", answerable=False
+                    )
+                body = line
             return Drawn(text=f"{prefix}{body}{tail}", answerable=False)
+        if content.request.state in ("resolved", "closed"):
+            record = request_record(
+                content.request,
+                content.reference,
+                escape=escape,
+                limit=max(1, limit - len(_SUBTEXT)),
+                markup=markup,
+                responder=responder,
+            )
+            # Settled, it is a record like a finished turn, in the same grey.
+            return Drawn(text=f"{_SUBTEXT}{prefix}{record}", answerable=False)
         # The mention goes on its own line rather than in front of the heading:
         # a card is a block, and a handle wedged before "**Permission needed**"
         # reads as part of the heading.
@@ -2921,10 +2942,9 @@ class DiscordAdapter(PlatformAdapter):
         final state and stays where it was published — in a thread, at the
         channel root or in a DM alike — as the record that the turn ran, how
         long it took and where to open it. Deleting it at the channel root left
-        a reader scrolling back with none of that. An answered request card is
-        the one thing that does come down, through `remove_publication`: it
-        offers buttons nobody may press again, and what it decided is in the
-        session rather than in the card.
+        a reader scrolling back with none of that. A settled request card is
+        edited too, down to the one line `request_record` draws, with its
+        buttons taken off.
 
         Not `update_message`, which logs and returns. That is right for a
         status line nobody is waiting on and wrong here: a card that failed to
@@ -4847,23 +4867,123 @@ class DiscordAdapter(PlatformAdapter):
         thread_ref: str | None,
         text: str,
     ) -> None:
-        """Tell one person their answer did not land, where they can see it.
+        """Tell one person something about the answer they gave a card, where
+        only they can see it.
 
         A press is told in a follow-up to the press itself: visible to them
         alone, which costs the channel nothing and reaches them without the bot
         having to be able to open a DM with them.
 
-        A typed answer has no press to follow up, so it falls back to the base:
-        said in the card's own thread, where everyone reading it sees a notice
-        addressed to someone else. That is the platform's limit rather than a
-        choice — nothing but an interaction gives a bot a private reply in a
-        channel.
+        A typed message has no press to follow up, and nothing but an
+        interaction gives a bot a reply in a channel that one member alone
+        sees, so it is told the way `private_notice_delivery` says: a direct
+        message from the bot. Someone who takes no direct messages from the
+        server's members is told beside the card instead (`_tell_beside_card`),
+        where everyone reading sees it. In a DM the card's own channel is
+        already private, so that is where it goes.
+
+        Never raises, for the base's reason: this runs on the inbound path of
+        every message, ahead of the relay.
         """
         notices = _PRESS_NOTICE.get()
         if notices is not None:
             notices.append(text)
             return
-        await super().tell_actor(channel_id, actor_ref, actor_name, thread_ref, text)
+        try:
+            target = await self._get_channel(int(channel_id))
+            lobby = self._channel_type_of(target) == "lobby"
+        except Exception:
+            logger.warning(
+                "Could not tell whether Discord channel %s is a DM; telling %s "
+                "about their answer by direct message.",
+                channel_id,
+                actor_ref,
+                exc_info=True,
+            )
+            lobby = False
+        if not lobby:
+            try:
+                await self.notify_privately(
+                    channel_id=channel_id,
+                    channel_name=None,
+                    user_id=actor_ref,
+                    content=self.escape_label_for_body(text),
+                    thread_root_id=thread_ref,
+                )
+                return
+            except PrivateNoticeRefused as refused:
+                logger.warning(
+                    "Discord would not let the bot reach %s privately (%s): "
+                    "telling them beside the card in channel %s instead, where "
+                    "everyone reading sees it",
+                    actor_ref,
+                    refused,
+                    channel_id,
+                )
+            except Exception:
+                logger.warning(
+                    "Could not tell %s privately on Discord: telling them beside "
+                    "the card in channel %s instead, where everyone reading sees it",
+                    actor_ref,
+                    channel_id,
+                    exc_info=True,
+                )
+        await self._tell_beside_card(
+            channel_id, actor_ref, actor_name, thread_ref, text
+        )
+
+    async def _tell_beside_card(
+        self,
+        channel_id: str,
+        actor_ref: str,
+        actor_name: str,
+        thread_ref: str | None,
+        text: str,
+    ) -> None:
+        """`tell_actor` in public: in the card's thread where it has one,
+        otherwise in the channel the card is in, never in a thread made for it.
+
+        `thread_ref` is the thread's root or, for a card at the channel root,
+        the card itself, and the two cannot be told apart by their shape, so
+        the question is put to Discord: is there a thread under that message.
+        Opening one under a card at the channel root to hold one notice would
+        be a sidebar entry and a subscription for everyone in the channel.
+
+        Named, because everyone reading it needs to know whose answer this is.
+        A thread Discord will not say anything about is left alone rather than
+        swapped for the channel: it may be private, and its parent is then a
+        different audience.
+        """
+        place: str | None = None
+        if thread_ref is not None:
+            try:
+                thread = await self._reachable_thread(int(channel_id), thread_ref, text)
+            except Exception as error:
+                logger.warning(
+                    "Could not tell %s in %s about their answer: Discord will not "
+                    "say what is under %s (%s). The notice was: %s",
+                    actor_ref,
+                    channel_id,
+                    thread_ref,
+                    error,
+                    text,
+                )
+                return
+            place = thread_ref if thread is not None else None
+        notice = (
+            f"{self.escape_label_for_body(actor_name)}: "
+            f"{self.escape_label_for_body(text)}"
+        )
+        try:
+            await self.admin_message(channel_id, notice, place)
+        except Exception as error:
+            logger.warning(
+                "Could not tell %s in %s about their answer: %s. The notice was: %s",
+                actor_ref,
+                channel_id,
+                error,
+                text,
+            )
 
     # ── Slash commands ───────────────────────────────────────────────────────
 

@@ -171,5 +171,7 @@ def activity_error_summary(turn: TurnUpsert, *, online: bool) -> str | None:
     if turn.status not in {"queued", "running"}:
         return None
     if not online:
-        return "The agent host is offline. This request cannot continue until it reconnects."
+        return (
+            "The agent's host is offline, so this cannot continue until it reconnects."
+        )
     return None

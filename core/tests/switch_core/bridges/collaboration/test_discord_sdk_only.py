@@ -795,6 +795,24 @@ async def test_a_dm_redraw_writes_the_agent_name_back_into_the_body() -> None:
     assert dm.messages[501].edited.startswith("**my-agent**: ")
 
 
+async def test_a_finished_dm_line_greys_the_name_with_it() -> None:
+    """Discord reads the subtext mark only at the start of a line, so in a DM
+    it goes before the agent's name rather than after it."""
+    dm = _DMChannel()
+    adapter = _adapter({DM_CHANNEL_ID: dm})
+
+    ref = await adapter.post_rich(str(DM_CHANNEL_ID), "my-agent", _activity(), None)
+    await adapter.update_rich(
+        str(DM_CHANNEL_ID),
+        "my-agent",
+        ref,
+        TurnActivity([], _turn("completed"), elapsed_seconds=4),
+        None,
+    )
+
+    assert dm.messages[501].edited == "-# **my-agent**: Done (4s)"
+
+
 async def test_a_dm_redraw_still_names_the_agent_after_a_restart() -> None:
     """In a DM the name is in the body rather than on the sender, so a redraw
     that did not know it would republish somebody's turn as the bot. It comes
