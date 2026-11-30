@@ -8,6 +8,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from starlette.types import ASGIApp, Receive, Scope, Send
 
+from switch_core.body_limit import BodyLimit
 from switch_core.bridges.agent.api.activity_routes import router as activity_router
 from switch_core.bridges.agent.api.handlers import router as api_router
 from switch_core.bridges.agent.api.operations import router as operations_router
@@ -222,6 +223,13 @@ def create_agent_bridge_app(
     # Added last, so it wraps the bearer middleware: a request rejected for bad
     # credentials is logged with a request id like any other.
     app.add_middleware(RequestContextMiddleware)
+    # Outermost, so an oversize body is refused before any layer reads it:
+    # the refusal breaker reads a token exchange's body to name its caller.
+    app.add_middleware(
+        BodyLimit,
+        request_max_bytes=config.request_max_bytes,
+        upload_max_bytes=config.upload_max_bytes,
+    )
 
     return app, protocol
 

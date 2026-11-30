@@ -1,0 +1,242 @@
+"""The request body cap: refused on its declared length before any layer reads
+it, cut off when it streams past the cap, and no change for a body within it.
+The agent upload route caps its files per post and reads each file in chunks
+that stop at the per-file limit."""
+
+from __future__ import annotations
+
+import io
+from collections.abc import AsyncIterator
+from types import SimpleNamespace
+from typing import Any
+
+import httpx
+import pytest
+from fastapi import FastAPI, HTTPException, Request
+from starlette.datastructures import UploadFile
+
+from switch_core.body_limit import BodyLimit, PartTooLarge, read_part
+from switch_core.bridges.agent.api import handlers
+from switch_core.bridges.agent.app import create_agent_bridge_app, log_http_exceptions
+from switch_core.bridges.agent.protocol.event_buffer import EventBuffer
+from switch_core.keys import Keyring
+from switch_core.trust.client import NullTrustClient
+from tests.db_buffer import QuietRooms
+
+REQUEST_CAP = 1024
+UPLOAD_CAP = 8 * 1024
+
+
+def _echo_app() -> FastAPI:
+    app = FastAPI()
+    app.state.reads = 0
+
+    @app.post("/agents/a1/message")
+    async def message(request: Request) -> dict[str, int]:
+        app.state.reads += 1
+        return {"size": len(await request.body())}
+
+    @app.post("/agents/a1/rooms/r1/media")
+    async def media(request: Request) -> dict[str, int]:
+        return {"size": len(await request.body())}
+
+    @app.post("/v1/management/controllers/c1/status")
+    async def status(request: Request) -> dict[str, int]:
+        return {"size": len(await request.body())}
+
+    return app
+
+
+def _client(app: Any) -> httpx.AsyncClient:
+    guarded = BodyLimit(app, request_max_bytes=REQUEST_CAP, upload_max_bytes=UPLOAD_CAP)
+    return httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=guarded), base_url="http://test"
+    )
+
+
+async def test_a_declared_length_over_the_cap_never_reaches_the_app() -> None:
+    app = _echo_app()
+    async with _client(app) as client:
+        response = await client.post("/agents/a1/message", content=b"x" * 1025)
+    assert response.status_code == 413
+    assert "1024-byte limit" in response.json()["detail"]
+    assert app.state.reads == 0
+
+
+async def test_a_controller_route_is_refused_in_the_management_envelope() -> None:
+    async with _client(_echo_app()) as client:
+        response = await client.post(
+            "/v1/management/controllers/c1/status", content=b"x" * 2048
+        )
+    assert response.status_code == 413
+    error = response.json()["error"]
+    assert error["code"] == "validation_error"
+    assert error["retryable"] is False
+
+
+async def test_a_streamed_body_is_cut_off_at_the_cap() -> None:
+    sent: list[int] = []
+
+    async def chunks() -> AsyncIterator[bytes]:
+        for _ in range(100):
+            sent.append(1)
+            yield b"x" * 256
+
+    async with _client(_echo_app()) as client:
+        response = await client.post("/agents/a1/message", content=chunks())
+    assert response.status_code == 413
+    assert "1024-byte limit" in response.json()["detail"]
+    # Five chunks pass 1024 bytes; nothing after the fifth is asked for.
+    assert len(sent) == 5
+
+
+async def test_bodies_within_the_cap_reach_the_handler_whole() -> None:
+    async def chunks() -> AsyncIterator[bytes]:
+        for _ in range(4):
+            yield b"x" * 256
+
+    async with _client(_echo_app()) as client:
+        declared = await client.post("/agents/a1/message", content=b"x" * 1024)
+        streamed = await client.post("/agents/a1/message", content=chunks())
+    assert declared.json() == {"size": 1024}
+    assert streamed.json() == {"size": 1024}
+
+
+async def test_the_upload_route_takes_the_upload_cap() -> None:
+    async with _client(_echo_app()) as client:
+        upload = await client.post("/agents/a1/rooms/r1/media", content=b"x" * 4096)
+        over = await client.post("/agents/a1/rooms/r1/media", content=b"x" * 8193)
+        elsewhere = await client.post("/agents/a1/message", content=b"x" * 4096)
+    assert upload.json() == {"size": 4096}
+    assert over.status_code == 413
+    assert elsewhere.status_code == 413
+
+
+class _Config:
+    agent_auth_cache_ttl_seconds = 1
+    agent_auth_cache_max_entries = 16
+    agent_open_limit = 8
+    request_max_bytes = REQUEST_CAP
+    upload_max_bytes = UPLOAD_CAP
+    keyring = Keyring.parse("test:" + "x" * 40, legacy_secret=None)
+    oauth_issuer_url = None
+    oauth_audience = None
+    oauth_verify_issuer = True
+    id_server_name = "test"
+    service_connections_enabled = False
+
+
+def _bridge_app() -> FastAPI:
+    """The real app with stores that fail if anything touches them, so a 413
+    shows the cap answered before the refusal breaker or the bearer check."""
+    app, _ = create_agent_bridge_app(
+        agent_store=object(),  # type: ignore[arg-type]
+        agent_session_store=object(),  # type: ignore[arg-type]
+        room_store=object(),  # type: ignore[arg-type]
+        room_service=object(),  # type: ignore[arg-type]
+        client_lifecycle=object(),  # type: ignore[arg-type]
+        collab_lifecycle=object(),  # type: ignore[arg-type]
+        event_buffer=EventBuffer(
+            object(), sequence_base=0, rooms=QuietRooms(), session_slots=None
+        ),  # type: ignore[arg-type]
+        resource_service=object(),  # type: ignore[arg-type]
+        api_key_store=object(),  # type: ignore[arg-type]
+        external_user_store=object(),  # type: ignore[arg-type]
+        bridge_store=object(),  # type: ignore[arg-type]
+        session_factory=object(),
+        config=_Config(),  # type: ignore[arg-type]
+        approval_outcomes=object(),  # type: ignore[arg-type]
+        controller_auth=None,
+        trust_client=NullTrustClient(),
+        gateway_ui=None,
+    )
+    return app
+
+
+async def test_the_cap_answers_before_the_breaker_and_the_bearer_check() -> None:
+    transport = httpx.ASGITransport(app=_bridge_app())
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        exchange = await client.post(
+            "/v1/management/controllers/c1/token", content=b"x" * 2048
+        )
+        with_key = await client.post(
+            "/agents/a1/message",
+            content=b"x" * 2048,
+            headers={"Authorization": "Bearer not-a-key"},
+        )
+    assert exchange.status_code == 413
+    assert exchange.json()["error"]["code"] == "validation_error"
+    assert with_key.status_code == 413
+
+
+class _Protocol:
+    def __init__(self, *, max_files: int, max_bytes: int) -> None:
+        self.config = SimpleNamespace(
+            agent_media_max_files=max_files, agent_media_max_bytes=max_bytes
+        )
+        self.sent: list[list[tuple[bytes, str, str]]] = []
+
+    async def send_media(
+        self,
+        agent_id: str,
+        room_id: str,
+        files: list[tuple[bytes, str, str]],
+        *,
+        caption: str | None,
+        thread_id: str | None,
+    ) -> dict[str, object]:
+        self.sent.append(files)
+        return {"event_id": "$e1"}
+
+
+async def _upload(protocol: _Protocol, files: list[bytes]) -> httpx.Response:
+    app = FastAPI()
+    app.add_exception_handler(HTTPException, log_http_exceptions)  # type: ignore[arg-type]
+    app.include_router(handlers.router, prefix="/agents")
+    app.dependency_overrides[handlers.get_agent_from_scope] = lambda: SimpleNamespace(
+        id="a1"
+    )
+    app.dependency_overrides[handlers.get_protocol] = lambda: protocol
+    parts = [
+        ("files", (f"f{i}.bin", data, "application/octet-stream"))
+        for i, data in enumerate(files)
+    ]
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        return await client.post("/agents/a1/rooms/r1/media", files=parts)
+
+
+async def test_a_post_of_more_files_than_the_limit_is_refused() -> None:
+    protocol = _Protocol(max_files=3, max_bytes=1024)
+    response = await _upload(protocol, [b"x"] * 4)
+    assert response.status_code == 400
+    assert "AGENT_MEDIA_MAX_FILES" in response.json()["detail"]
+    assert protocol.sent == []
+
+
+async def test_one_oversize_file_refuses_the_post() -> None:
+    protocol = _Protocol(max_files=3, max_bytes=1024)
+    response = await _upload(protocol, [b"x" * 10, b"x" * 1025])
+    assert response.status_code == 400
+    assert "'f1.bin' is over the 1024-byte limit" in response.json()["detail"]
+    assert "AGENT_MEDIA_MAX_BYTES" in response.json()["detail"]
+    assert protocol.sent == []
+
+
+async def test_a_post_at_the_limits_is_sent_whole() -> None:
+    protocol = _Protocol(max_files=3, max_bytes=1024)
+    response = await _upload(protocol, [b"a" * 1024, b"b" * 1024, b"c" * 1024])
+    assert response.status_code == 200
+    [files] = protocol.sent
+    assert [data for data, _, _ in files] == [b"a" * 1024, b"b" * 1024, b"c" * 1024]
+
+
+async def test_an_oversize_part_is_not_read_whole() -> None:
+    limit = 1024
+    source = io.BytesIO(b"x" * (10 * 1024 * 1024))
+    upload = UploadFile(source, filename="big.bin")
+    with pytest.raises(PartTooLarge) as refused:
+        await read_part(upload, limit)
+    assert refused.value.filename == "big.bin"
+    # One chunk at most went past the limit.
+    assert source.tell() <= limit + 64 * 1024

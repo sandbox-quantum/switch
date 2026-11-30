@@ -35,6 +35,7 @@ from fastapi import (
 from fastapi.responses import JSONResponse, StreamingResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from switch_core.body_limit import PartTooLarge, read_part
 from switch_core.bridges.agent.commands import COMMANDS_BY_NAME, commands_for
 from switch_core.chats.service import (
     ChatError,
@@ -542,12 +543,16 @@ async def upload_attachment(
     upload_id: Annotated[str, Form(alias="uploadId")],
 ) -> StagedUploadResponse:
     tenant_id = require_tenant_id()
+    try:
+        data = await read_part(file, service.media_max_bytes)
+    except PartTooLarge as e:
+        raise ChatError(422, "ATTACHMENT_REFUSED", f"{e}.") from e
     staged = await service.stage_upload(
         tenant_id,
         user,
         room_id,
         upload_id=upload_id,
-        data=await file.read(),
+        data=data,
         filename=file.filename or "attachment",
         mimetype=file.content_type or "application/octet-stream",
     )

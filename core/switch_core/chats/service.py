@@ -271,6 +271,11 @@ class ChatService:
             live_connection_ids=set,
         )
 
+    @property
+    def media_max_bytes(self) -> int:
+        """The largest file a person may stage for a send."""
+        return self._media_max_bytes
+
     # ── Membership signals ───────────────────────────────────────────────────
 
     def use_signals(self, signals: ChatSignals) -> None:
