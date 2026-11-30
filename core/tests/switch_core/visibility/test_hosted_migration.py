@@ -1983,7 +1983,7 @@ async def test_a_finished_move_s_leftovers_are_handed_over_once_and_its_row_goes
     assert ada.id not in str(event.details) and ada.email not in str(event.details)
 
 
-async def test_a_cleaned_move_hands_nothing_over_but_its_row_still_goes(
+async def test_a_cleaned_move_is_handed_over_too_since_core_never_saw_it_destroyed(
     session_factory: async_sessionmaker[AsyncSession], people: dict[str, Any]
 ) -> None:
     world = World(session_factory)
@@ -1998,7 +1998,9 @@ async def test_a_cleaned_move_hands_nothing_over_but_its_row_still_goes(
             await session.commit()
         async with session_factory() as session:
             assert await session.get(HostedMigration, ada.id) is None
-    assert await _leftover_events(session_factory) == []
+    [event] = await _leftover_events(session_factory)
+    assert (event.target_id, event.details["step"]) == (machine_id, "cleaned")
+    assert event.details["snapshot_id"] == SNAPSHOT
 
 
 async def _handed_over(

@@ -1292,12 +1292,13 @@ async def hand_over_leftovers(
     deletion removes. True when there was a row. Adds to `session`; the caller
     commits.
 
-    A move that isn't `cleaned` writes `hosted.migration_leftovers`, naming
-    only the cloud resources and the machine (never the person), and logs a
-    fixed warning that the operator's alert reads, so a copy of the person's
-    files doesn't outlive the account unnoticed. A `cleaned` move's resources
-    were already recorded for removal. Safe to call again: the row is gone
-    after the first. A move under way is refused before this
+    It writes `hosted.migration_leftovers`, naming only the cloud resources
+    and the machine (never the person), and logs a fixed warning that the
+    operator's alert reads, so a copy of the person's files doesn't outlive
+    the account unnoticed. A `cleaned` move too: the clean-up records only
+    that the rollback window passed, and the destroying is done outside
+    Core, so nothing here says it happened. Safe to call again: the row is
+    gone after the first. A move under way is refused before this
     (`moving_refusals`); called on one anyway, it raises."""
     with no_tenant():
         record = await session.get(HostedMigration, owner_id, with_for_update=True)
@@ -1313,7 +1314,7 @@ async def hand_over_leftovers(
             "snapshot_id": record.snapshot_id,
             "copy_source_volume_id": record.copy_source_volume_id,
         }
-        if record.step != "cleaned" and any(leftovers.values()):
+        if any(leftovers.values()):
             await record_server_audit_event(
                 session,
                 actor_user_id=actor_id,
