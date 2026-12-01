@@ -53,6 +53,7 @@ from switch_core.gateway.auth import (
     SIGNUP_REFUSED_DETAIL,
     AuthenticatedCaller,
     AuthenticatedSession,
+    PasswordChecksBusy,
     connector_apps_in_dashboard,
     deployment_manager,
     describe_session_state,
@@ -65,6 +66,7 @@ from switch_core.gateway.auth import (
     list_held_memberships,
     list_tenant_memberships,
     operator_entered_workspace,
+    password_check_slot,
     password_matches_off_loop,
     session_signed_in,
     set_session_cookie,
@@ -209,7 +211,13 @@ async def login(
     user = await user_store.get_by_email(session, req.email)
     # One connection at a time, and none held across bcrypt.
     await session.commit()
-    if not await password_matches_off_loop(user, req.password):
+    try:
+        async with password_check_slot(config) as slot:
+            matched = await password_matches_off_loop(user, req.password, slot)
+    except PasswordChecksBusy:
+        await attempt.withdrawn(session)
+        raise
+    if not matched:
         # Counted for the alert on password guessing; nothing about who. The
         # security event names the account when there is one, for alerting
         # on one account being guessed at.
@@ -1138,17 +1146,36 @@ async def change_password(
     session: Annotated[AsyncSession, Depends(get_session)],
     user: Annotated[User, Depends(get_current_user)],
     config: Annotated[SwitchConfig, Depends(get_config)],
+    session_factory: Annotated[
+        async_sessionmaker[AsyncSession], Depends(get_session_factory)
+    ],
 ) -> dict[str, bool]:
     """Change the signed-in person's password, signing them out everywhere
-    else.
+    else. The current password is checked as a sign-in is: counted against
+    the per-email and per-address limits first, then in a password check
+    slot.
 
     The database ends every session on a password change
     (`db/session_version_ddl.py`), this one included, so the cookie is
     minted again from the row as it now stands: whoever changed the password
     stays signed in here, and every other copy of the old cookie is refused.
     """
-    if not await verify_password_off_loop(req.current_password, user.password_hash):
-        raise HTTPException(status_code=403, detail="Current password is incorrect")
+    # Counted as a sign-in is, against the account's email and the client's
+    # address, on a session of its own so this one's `user` is left alone.
+    async with session_factory() as counting:
+        attempt = await admit_login(counting, config, user.email, request)
+        try:
+            async with password_check_slot(config) as slot:
+                matched = await verify_password_off_loop(
+                    req.current_password, user.password_hash, slot
+                )
+        except PasswordChecksBusy:
+            await attempt.withdrawn(counting)
+            raise
+        if not matched:
+            attempt.failed()
+            raise HTTPException(status_code=403, detail="Current password is incorrect")
+        await attempt.succeeded(counting)
 
     user.password_hash = await hash_password_off_loop(req.new_password)
     await session.commit()

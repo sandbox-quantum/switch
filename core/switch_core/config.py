@@ -408,6 +408,15 @@ class SwitchConfig(BaseSettings):
     gateway_login_max_failures_per_address: int = Field(default=50, ge=1)
     gateway_login_failure_window_minutes: int = Field(default=15, ge=1)
     gateway_login_lock_minutes: int = Field(default=15, ge=1)
+    # Password checks (one bcrypt comparison each, a few hundred milliseconds
+    # of a CPU) one process runs at once, for sign-ins and password changes.
+    # A slot is taken only after the attempt has passed the per-email and
+    # per-address limits; one that finds them all taken waits up to the
+    # seconds below for one, then is refused 429 and not counted
+    # (`gateway/auth.py`). The wait must be above 0: a wait of 0 would refuse
+    # every sign-in, a free slot included.
+    gateway_password_checks_at_once: int = Field(default=4, ge=1)
+    gateway_password_check_wait_seconds: float = Field(default=2.0, gt=0)
     # The name of a request header that a trusted edge in front of the server
     # (prod's WAF) adds to requests from countries where new accounts are not
     # offered. A request carrying it, with any value (empty included), may not

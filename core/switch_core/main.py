@@ -309,12 +309,26 @@ _CONNECTION_SWEEP_INTERVAL = 2.0
 _FORCED_EXIT_GRACE_SECONDS = 3.0
 
 
+# What FORWARDED_ALLOW_IPS holds when it names no proxy, only this host.
+_THIS_HOST = frozenset({"127.0.0.1", "::1", "localhost", ""})
+
+
 def uvicorn_config(app: ASGIApp, config: SwitchConfig) -> uvicorn.Config:
     """How the server listens. A request's client address is taken from
     `X-Forwarded-For` only when it comes from `FORWARDED_ALLOW_IPS`, the
     ingress in front of this server; the access log, sign-in events and the
     refusal breaker all read the address this resolves."""
     trusted = [entry.strip() for entry in config.forwarded_allow_ips.split(",")]
+    if set(trusted) <= _THIS_HOST:
+        logger.warning(
+            "FORWARDED_ALLOW_IPS names no proxy, so each request's address is "
+            "the one that connected. Behind a reverse proxy or load balancer, "
+            "every request then arrives with that proxy's private address, and "
+            "the sign-in and sign-up limits per client address do not apply: "
+            "only the per-email limits and the deployment's sign-up cap do. Set "
+            "FORWARDED_ALLOW_IPS to the proxy's address range to count each "
+            "client on its own."
+        )
     if "*" in trusted:
         logger.warning(
             "FORWARDED_ALLOW_IPS is '*': every caller's X-Forwarded-For is "
