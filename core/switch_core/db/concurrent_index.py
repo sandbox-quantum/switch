@@ -23,6 +23,13 @@ operator may have built it by hand ahead of the upgrade). A build that fails
 drops what it left and raises `ConcurrentIndexFailed`, so the upgrade stops
 loudly and a rerun starts clean.
 
+The autocommit block commits the transaction Alembic began, so it needs
+Alembic to have begun one, as `migrations/env.py` does. A caller that runs
+revisions inside a transaction of its own (the tests that walk the chain on a
+connection they opened) has nothing Alembic may commit: there the index is
+built and dropped plainly, inside that transaction, which on those small
+databases takes no time.
+
 When a revision must use it: see `migrations/script.py.mako`.
 """
 
@@ -58,10 +65,12 @@ def create_index_concurrently(
     for identifier in (name, table):
         if not _NAME.match(identifier):
             raise ValueError(f"Not a plain lower-case identifier: {identifier!r}")
-    statement = (
-        f"CREATE {'UNIQUE ' if unique else ''}INDEX CONCURRENTLY IF NOT EXISTS "
-        f"{name} ON {table} ({columns})" + (f" WHERE {where}" if where else "")
-    )
+    definition = f"{name} ON {table} ({columns})" + (f" WHERE {where}" if where else "")
+    kind = "UNIQUE INDEX" if unique else "INDEX"
+    if _in_a_transaction_alembic_did_not_begin():
+        op.execute(f"CREATE {kind} IF NOT EXISTS {definition}")
+        return
+    statement = f"CREATE {kind} CONCURRENTLY IF NOT EXISTS {definition}"
     with op.get_context().autocommit_block():
         connection = op.get_bind()
         state = _index_state(connection, name)
@@ -103,8 +112,19 @@ def drop_index_concurrently(name: str) -> None:
     revision's `downgrade`."""
     if not _NAME.match(name):
         raise ValueError(f"Not a plain lower-case identifier: {name!r}")
+    if _in_a_transaction_alembic_did_not_begin():
+        op.execute(f"DROP INDEX IF EXISTS {name}")
+        return
     with op.get_context().autocommit_block():
         _drop(op.get_bind(), name)
+
+
+def _in_a_transaction_alembic_did_not_begin() -> bool:
+    """Whether the revision is running inside a transaction that its caller
+    began on the connection, not Alembic: one the autocommit block cannot
+    commit (it refuses with an assertion)."""
+    began_by_alembic = getattr(op.get_context(), "_transaction", None) is not None
+    return op.get_bind().in_transaction() and not began_by_alembic
 
 
 def _index_state(connection: Connection, name: str) -> str | None:
