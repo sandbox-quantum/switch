@@ -44,14 +44,12 @@ def _an_old_box_s_report() -> dict:
     return report
 
 
-@pytest.mark.usefixtures("hosted_v2_on")
 def test_the_gateway_figures_are_accepted_and_kept() -> None:
     kept = stored(_an_old_box_s_report())
     assert kept["machine"]["gateway_agents"] == 3
     assert kept["machine"]["gateway_refused"] == 1
 
 
-@pytest.mark.usefixtures("hosted_v2_on")
 def test_an_old_box_s_cap_and_guard_figures_are_accepted_and_not_stored(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
@@ -63,7 +61,6 @@ def test_an_old_box_s_cap_and_guard_figures_are_accepted_and_not_stored(
     assert not [r for r in caplog.records if r.levelname in ("WARNING", "ERROR")]
 
 
-@pytest.mark.usefixtures("hosted_v2_on")
 @pytest.mark.parametrize(
     "value", [-1, 1_000_000_001, "40", 1.5, True, None, {"x": 1}, "a sentence"]
 )
@@ -85,7 +82,6 @@ def test_a_report_without_them_is_still_accepted() -> None:
     assert "gateway_refused" not in kept["machine"]
 
 
-@pytest.mark.usefixtures("hosted_v2_on")
 @pytest.mark.parametrize(
     ("field", "value"),
     [

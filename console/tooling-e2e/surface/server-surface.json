@@ -1593,6 +1593,13 @@
       "flags": []
     },
     {
+      "route": "POST /gateway/management/controllers/{controller_id}/provider-logins/{provider}/check",
+      "auth": "session",
+      "flags": [
+        "box_cluster"
+      ]
+    },
+    {
       "route": "POST /gateway/management/enrollment-codes",
       "auth": "session",
       "flags": []

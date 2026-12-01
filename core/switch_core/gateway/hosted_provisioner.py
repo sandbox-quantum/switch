@@ -28,9 +28,10 @@ from collections.abc import AsyncIterator
 from datetime import UTC, datetime
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
+from fastapi import APIRouter, Depends, Query, Request, Response
 from fastapi import Path as PathParam
 from pydantic import BaseModel, ConfigDict, Field
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.box_cluster import box_cluster_on
@@ -40,6 +41,7 @@ from switch_core.db.stores import hosted_pool_store
 from switch_core.gateway.dependencies import get_config, get_session_factory
 from switch_core.gateway.hosted_controller import _refuse, revoke_owned_box_controllers
 from switch_core.gateway.hosted_machines import controller_settings
+from switch_core.gateway.hosted_refusals import refusal
 from switch_core.observability.hosted import record_box_removal
 from switch_core.providers.hosted import HostedControllerSettings
 from switch_core.tenant_context import no_tenant
@@ -51,11 +53,13 @@ from switch_core.visibility.box_provision import (
     record_pool_box_gone,
     record_provision_result,
     record_provision_step,
+    refill_pool,
 )
 from switch_core.visibility.box_removal import (
     RemovalRefused,
     claim_removal,
     confirmed_gone_among,
+    named_box_ids,
     record_removal_gone,
     removal_verdict,
     unjustified_entries,
@@ -157,6 +161,11 @@ class ProvisionResult(BaseModel):
 MAX_WAIT_S = 25
 # How often a waiting claim looks again.
 _POLL_S = 0.5
+
+
+def _refusal_reason(status: int) -> str:
+    """A provisioner refusal's word: a stale or closed claim is Core's 409."""
+    return {404: "not_found", 409: "stale_claim"}.get(status, "other")
 
 
 @router.post("/claim", response_model=None)
@@ -273,6 +282,7 @@ async def result(
     body: ProvisionResult,
     session: Annotated[AsyncSession, Depends(provisioner_session)],
     factory: Annotated[async_sessionmaker[AsyncSession], Depends(get_session_factory)],
+    config: Annotated[SwitchConfig, Depends(get_config)],
 ) -> Response:
     try:
         owned = await record_provision_result(
@@ -286,12 +296,21 @@ async def result(
         )
     except ProvisionRefused as refused:
         await session.rollback()
-        raise HTTPException(refused.status, str(refused)) from None
+        raise refusal(
+            "provisioner_result",
+            _refusal_reason(refused.status),
+            refused.status,
+            str(refused),
+        ) from None
     await session.commit()
     if owned is not None:
         # A bind that failed after its owner was written: the box is the
         # person's, removed through the normal path, controllers revoked.
         await revoke_owned_box_controllers(factory, [owned])
+    if body.result == "done":
+        # A bind done frees its box's place in the pool: its replacement is
+        # asked for now, never before (`refill_pool` counts open binds).
+        await refill_pool(factory, config, datetime.now(UTC))
     return Response(status_code=204)
 
 
@@ -334,7 +353,12 @@ async def step(
         )
     except ProvisionRefused as refused:
         await session.rollback()
-        raise HTTPException(refused.status, str(refused)) from None
+        raise refusal(
+            "provisioner_step",
+            _refusal_reason(refused.status),
+            refused.status,
+            str(refused),
+        ) from None
     await session.commit()
     return Response(status_code=204)
 
@@ -414,7 +438,9 @@ async def pool_gone(
         await record_pool_box_gone(session, pool_box_id, datetime.now(UTC))
     except ProvisionRefused as refused:
         await session.rollback()
-        raise HTTPException(refused.status, str(refused)) from None
+        raise refusal(
+            "pool_gone", _refusal_reason(refused.status), refused.status, str(refused)
+        ) from None
     await session.commit()
     return Response(status_code=204)
 
@@ -469,31 +495,64 @@ class ListedAnswer(BaseModel):
     confirmed_gone: list[str]
 
 
-async def _alert_unjustified(
+async def _box_generations(
     factory: async_sessionmaker[AsyncSession], machine_ids: list[str]
+) -> dict[str, int]:
+    """Each machine's current box generation, for those Core has a row for."""
+    if not machine_ids:
+        return {}
+    with no_tenant():
+        async with factory() as session:
+            rows = await session.execute(
+                select(CloudMachine.id, CloudMachine.box_generation).where(
+                    CloudMachine.id.in_(machine_ids)
+                )
+            )
+            return {machine_id: generation for machine_id, generation in rows.all()}
+
+
+async def _alert_unjustified(
+    factory: async_sessionmaker[AsyncSession],
+    entries: list[tuple[str | None, str]],
 ) -> None:
-    """A12 for each box Core doesn't back, after the caller's commit. An alert
-    that fails is logged; the answer stands."""
+    """A12 for each box Core doesn't back, after the caller's commit, named
+    by the box its namespace was recorded for where there is one, else the
+    machine's current box. `entries` are (namespace or None, machine id). An
+    alert that fails is logged; the answer stands."""
     from switch_core.visibility.alerts import Condition, Verdict, apply_alert
+    from switch_core.visibility.box_identity import box_keyed_id_at
     from switch_core.visibility.dependencies import process_keyed_id_key
-    from switch_core.visibility.keyed_id import KeyedIdKind
 
     key = process_keyed_id_key()
     if key is None:
         return
-    for machine_id in machine_ids:
+    machine_ids = [machine_id for _, machine_id in entries]
+    generations = await _box_generations(factory, machine_ids)
+    named = await _named_boxes(factory, entries)
+    for namespace, machine_id in entries:
+        box = named.get((namespace, machine_id)) if namespace is not None else None
+        if box is None:
+            # A machine Core has no row for is named as a first box.
+            box = box_keyed_id_at(key, machine_id, generations.get(machine_id, 0))
         try:
             await apply_alert(
                 factory,
-                Verdict(
-                    Condition.BOX_REMOVAL_UNJUSTIFIED,
-                    key.keyed_id(KeyedIdKind.BOX, machine_id),
-                    True,
-                    None,
-                ),
+                Verdict(Condition.BOX_REMOVAL_UNJUSTIFIED, box, True, None),
             )
         except Exception:  # noqa: BLE001 -- the refusal stands without it
             logger.exception("Could not raise a box removal alert")
+
+
+async def _named_boxes(
+    factory: async_sessionmaker[AsyncSession],
+    entries: list[tuple[str | None, str]],
+) -> dict[tuple[str, str], str]:
+    pairs = [(ns, mid) for ns, mid in entries if ns is not None]
+    if not pairs:
+        return {}
+    with no_tenant():
+        async with factory() as session:
+            return await named_box_ids(session, pairs)
 
 
 @router.post("/removals/claim", response_model=None)
@@ -533,8 +592,13 @@ async def removal_gone(
         await session.rollback()
         logger.error("A box removal confirmation was refused: %s", refused)
         record_box_removal("refused")
-        await _alert_unjustified(factory, [machine_id])
-        raise HTTPException(refused.status, str(refused)) from None
+        await _alert_unjustified(factory, [(None, machine_id)])
+        raise refusal(
+            "removal_gone",
+            _refusal_reason(refused.status),
+            refused.status,
+            str(refused),
+        ) from None
     await session.commit()
     if wrote:
         record_box_removal("removed")
@@ -560,7 +624,7 @@ async def removal_check(
             verdict.state,
         )
         record_box_removal("refused")
-        await _alert_unjustified(factory, [machine_id])
+        await _alert_unjustified(factory, [(namespace, machine_id)])
     return RemovalCheck(removable=verdict.removable, state=verdict.state)
 
 
@@ -580,5 +644,5 @@ async def removals_listed(
     if unbacked:
         logger.error("%d box-removals entries have no claim from Core.", len(unbacked))
         record_box_removal("unjustified", len(unbacked))
-        await _alert_unjustified(factory, [machine_id for _, machine_id in unbacked])
+        await _alert_unjustified(factory, list(unbacked))
     return ListedAnswer(unjustified=len(unbacked), confirmed_gone=gone)

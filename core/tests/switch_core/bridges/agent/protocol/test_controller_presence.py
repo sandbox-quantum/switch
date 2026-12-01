@@ -627,7 +627,6 @@ class TestTheAgentClientsReplies:
             "(@owner) can start it again in Switch Console."
         )
 
-    @pytest.mark.usefixtures("hosted_v2_on")
     async def test_a_hosted_box_switch_cant_reach_says_so_in_the_status_words(
         self,
     ) -> None:
@@ -658,8 +657,8 @@ class TestTheAgentClientsReplies:
         )
 
     async def test_a_v1_machine_in_error_keeps_upstreams_offline_line(self) -> None:
-        """The v1/v2 switch (sweep row 2): with v2 on too, a v1 machine in error
-        reads offline, as before v2; only a box gets the `cant_reach` words."""
+        """The box-cluster switch (sweep row 2): with a box cluster too, a v1 machine in error
+        reads offline, as before boxes; only a box gets the `cant_reach` words."""
         registry = AgentConnectionRegistry()
         _bind(registry, "auto")
         meta = SimpleNamespace(
@@ -727,7 +726,6 @@ class TestTheAgentClientsReplies:
         )
         assert "move me to another device" in removed
 
-    @pytest.mark.usefixtures("hosted_v2_on")
     async def test_a_lifted_blocks_revoked_box_controller_wakes_the_box(
         self,
     ) -> None:
@@ -815,7 +813,6 @@ class TestTheAgentClientsReplies:
         )
         assert client._cloud_waking_notices == set()
 
-    @pytest.mark.usefixtures("hosted_v2_on")
     async def test_a_revoked_controllers_box_an_administrator_stopped_names_them(
         self,
     ) -> None:
@@ -847,7 +844,6 @@ class TestTheAgentClientsReplies:
             "I can't answer until they release it."
         )
 
-    @pytest.mark.usefixtures("hosted_v2_on")
     async def test_a_follow_up_wakes_a_revoked_controllers_box_too(self) -> None:
         registry = AgentConnectionRegistry()
         _bind(registry, "auto")
@@ -1000,7 +996,6 @@ class TestAddressingAControllerBackedAgent:
             assert enqueued == ["$asked"], model
             assert sent.bodies == [], model
 
-    @pytest.mark.usefixtures("hosted_v2_on")
     async def test_a_connected_agent_whose_host_gave_up_still_tells_the_room(
         self,
     ) -> None:

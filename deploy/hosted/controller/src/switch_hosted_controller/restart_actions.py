@@ -39,7 +39,12 @@ from urllib.parse import quote
 from urllib.request import HTTPRedirectHandler, HTTPSHandler, Request, build_opener
 from uuid import UUID
 
-from .box_scaler import NAMESPACE_RE, check_core_origin
+from .box_scaler import (
+    CORE_CALL_TIMEOUT_S,
+    KUBE_CALL_TIMEOUT_S,
+    NAMESPACE_RE,
+    check_core_origin,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -278,7 +283,8 @@ class RestartKubeApi:
                 "Content-Type": "application/json",
             },
         )
-        with build_opener(_NoRedirect, HTTPSHandler(context=self._ctx)).open(req, timeout=20) as r:
+        opener = build_opener(_NoRedirect, HTTPSHandler(context=self._ctx))
+        with opener.open(req, timeout=KUBE_CALL_TIMEOUT_S) as r:
             return json.load(r)
 
     def box_pod(self, namespace: str) -> dict[str, Any] | None:
@@ -317,7 +323,9 @@ class RestartCoreApi:
             },
         )
         try:
-            with build_opener(*self._handlers, _NoRedirect).open(req, timeout=30) as r:
+            with build_opener(*self._handlers, _NoRedirect).open(
+                req, timeout=CORE_CALL_TIMEOUT_S
+            ) as r:
                 text = r.read()
                 return json.loads(text) if text else None
         except HTTPError as exc:
