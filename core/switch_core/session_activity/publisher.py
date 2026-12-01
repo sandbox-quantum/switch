@@ -780,6 +780,9 @@ class AgentSessionActivityPublisher:
             self._open_cards[key] = agent_id
         else:
             self._open_cards.pop(key, None)
+        # The turn's status says what it is held up on, which this request
+        # just opened or settled.
+        self._enqueue(("turn", agent_id, session_id, row.turn_id), _SOON)
         unavailable = _HOST_OFFLINE if not online and row.state == "open" else None
         if post is None:
             await self._post_card(
@@ -1204,6 +1207,13 @@ class AgentSessionActivityPublisher:
                 if row.status in ("queued", "running") and row.turn_id != turn_id
             ]
             running = await self._running_turn(db, agent_id, session_id)
+            open_kinds = (
+                set()
+                if view.ended
+                else await self._approvals.open_kinds_for_turn(
+                    db, agent_id, session_id, turn_id
+                )
+            )
             online = self._agent_online(agent_id)
             error_summary = activity_error_summary(view.turn, online=online)
             recipient = (
@@ -1219,11 +1229,19 @@ class AgentSessionActivityPublisher:
         elapsed = view.elapsed_seconds(now)
         drawn = self._remembered(key)
         was_final = drawn.final
+        awaiting: Literal["approval", "answer"] | None = (
+            "approval"
+            if "approval" in open_kinds
+            else "answer"
+            if "questions" in open_kinds
+            else None
+        )
         content = TurnActivity(
             view.items,
             view.turn,
             elapsed,
             interrupt_turn_id=interrupt_turn_id,
+            awaiting=awaiting,
         )
         state = status_state(
             view,
@@ -1234,6 +1252,7 @@ class AgentSessionActivityPublisher:
             clock_until=self._adapter.clock_redraws_for_seconds,
             closed_by_platform=drawn.platform_closes_at is not None
             and drawn.platform_closes_at <= datetime.now(UTC),
+            awaiting=awaiting,
         )
         if post is None:
             unposted = self._unposted.get(key)

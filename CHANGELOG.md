@@ -61,8 +61,8 @@ version of their own to them without also giving them a release of their own.
   the sidebar after an hour without a message. Slack and the other platforms
   thread as before.
 - **A Discord turn's status is one line.** It says what the agent is doing and
-  for how long ("Thinking… (3s)", "Running `npm test` (30s)", "Queued: starts
-  when the current turn ends") and, once the turn ends, how it went in
+  for how long ("Thinking… (3s)", "Running `npm test` (30s)", "Waiting for
+  approval (12s)", "Queued: starts when the current turn ends") and, once the turn ends, how it went in
   Discord's small grey text ("Done (1m 5s)", "Stopped", "Failed", with any
   failed or declined tool calls counted). The steps behind it are under View
   activity. It is posted without a push notification and redrawn every ten

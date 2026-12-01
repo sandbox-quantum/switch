@@ -15,9 +15,16 @@ def _line(
     *,
     clock: str | None = "3s",
     limit: int = 2000,
+    awaiting: str | None = None,
 ) -> str:
     return turn_line(
-        items, turn, markup=MARKDOWN, escape=lambda text: text, limit=limit, clock=clock
+        items,
+        turn,
+        markup=MARKDOWN,
+        escape=lambda text: text,
+        limit=limit,
+        clock=clock,
+        awaiting=awaiting,
     )
 
 
@@ -103,3 +110,18 @@ def test_a_command_holding_backticks_cannot_close_its_own_code_span() -> None:
     running = _item(title="echo `date`", status="in-progress")
 
     assert _line([running], _turn("running")) == "Running `` echo `date` `` (3s)"
+
+
+def test_a_call_waiting_on_permission_is_not_said_to_be_running() -> None:
+    """The host marks the call in progress while it waits to be allowed, so
+    the line would otherwise announce a command nobody has approved yet."""
+    waiting = _item(title="ping -c 20 1.1.1.1", status="in-progress")
+
+    assert (
+        _line([waiting], _turn("running"), clock="5s", awaiting="approval")
+        == "Waiting for approval (5s)"
+    )
+    assert (
+        _line([], _turn("running"), clock="5s", awaiting="answer")
+        == "Waiting for an answer (5s)"
+    )

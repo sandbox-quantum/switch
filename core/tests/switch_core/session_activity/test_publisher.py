@@ -983,6 +983,24 @@ async def test_a_quick_failure_still_gets_its_status(
     assert _turns(platform)[0].content.turn.status == "error"
 
 
+async def test_a_turn_waiting_on_a_request_says_so_until_it_settles(
+    service, publisher, platform, bridged
+):
+    """The host keeps the call it wants permission for marked in progress, so
+    the status has to be told the turn is held up rather than running it."""
+    await _turn(service, bridged.room_id, "running", 1)
+    await platform.wait_until(lambda: len(_turns(platform)) == 1)
+    assert _turns(platform)[0].content.awaiting is None
+
+    await _open(service, bridged.room_id, thread_id=ASKED)
+    await platform.wait_until(
+        lambda: _turns(platform)[-1].content.awaiting == "approval"
+    )
+
+    await service.close_approval(AGENT, SESSION, "req-1")
+    await platform.wait_until(lambda: _turns(platform)[-1].content.awaiting is None)
+
+
 def test_the_clock_stops_earning_redraws_where_the_platform_says_so():
     """Discord limits edits to older messages, so past its horizon a running
     turn is redrawn only when it changes."""
@@ -994,6 +1012,7 @@ def test_the_clock_stops_earning_redraws_where_the_platform_says_so():
         clock_seconds=10.0,
         clock_until=3600.0,
         closed_by_platform=False,
+        awaiting=None,
     )
 
     assert state(view, elapsed_seconds=12) != state(view, elapsed_seconds=22)

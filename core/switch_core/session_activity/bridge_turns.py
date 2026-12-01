@@ -109,6 +109,7 @@ def status_state(
     clock_seconds: float,
     clock_until: float | None,
     closed_by_platform: bool,
+    awaiting: str | None,
 ) -> str:
     """What the turn's message is showing, so an unchanged redraw can be skipped.
 
@@ -120,7 +121,8 @@ def status_state(
     and with the edit that ends the turn. The turn a stop control names
     counts, so a queued turn's message stops offering to stop a turn that
     has ended. So does the platform having closed the message on its own,
-    since closing it changed what it shows.
+    since closing it changed what it shows. So does what the turn is held up
+    on (`awaiting`), which comes and goes with a request rather than an item.
     """
     clock = ""
     if clock_redraws and elapsed_seconds is not None:
@@ -135,4 +137,5 @@ def status_state(
         or (item.kind == "user-message" and item.delivery is not None)
     )
     closed = ":closed" if closed_by_platform else ""
-    return f"{view.turn.status}:{interrupt_turn_id or ''}:{clock}/{tools}{closed}"
+    held = f":awaiting-{awaiting}" if awaiting else ""
+    return f"{view.turn.status}:{interrupt_turn_id or ''}:{clock}/{tools}{closed}{held}"

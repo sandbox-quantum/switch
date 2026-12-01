@@ -181,6 +181,10 @@ ACTIVITY_FAILED = (
 _THINKING_LINE = "Thinking…"
 _QUEUED_LINE = "Queued: waiting for the agent to start"
 _QUEUED_BEHIND_LINE = "Queued: starts when the current turn ends"
+_AWAITING_LINE = {
+    "approval": "Waiting for approval",
+    "answer": "Waiting for an answer",
+}
 _ENDED_LINE = {
     "completed": "Done",
     "interrupted": "Stopped",
@@ -447,6 +451,7 @@ def turn_line(
     escape: Callable[[str], str],
     limit: int,
     clock: str | None,
+    awaiting: str | None,
 ) -> str:
     """A turn's progress as one short line: what it is doing and for how long.
 
@@ -462,6 +467,10 @@ def turn_line(
     `clock` is the elapsed time already spelled the platform's way, which may
     be markup of its own (a timestamp the client keeps current), or None where
     nothing measures it. A queued turn has not started and shows none.
+
+    `awaiting` is what a running turn is held up on ("approval" or "answer"),
+    which comes first: the call waiting on permission is still marked in
+    progress, and the line must not say it is running what nobody allowed yet.
     """
     if turn.status == "queued":
         queued_behind = any(
@@ -478,6 +487,8 @@ def turn_line(
         ]
         tail = "".join(f" · {outcome}" for outcome in outcomes)
         return _truncate(f"{_ENDED_LINE[turn.status]}{timed}{tail}", limit)
+    if awaiting is not None:
+        return _truncate(f"{_AWAITING_LINE[awaiting]}{timed}", limit)
     running = next(
         (
             item

@@ -138,6 +138,7 @@ def test_steered_item_triggers_activity_card_redraw() -> None:
         clock_seconds=60.0,
         clock_until=None,
         closed_by_platform=False,
+        awaiting=None,
     )
     before = status_state(view, **kwargs)  # type: ignore[arg-type]
     view.items = [item]

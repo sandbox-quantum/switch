@@ -2520,6 +2520,7 @@ class DiscordAdapter(PlatformAdapter):
                     escape=escape,
                     limit=max(1, room - len(_SUBTEXT)),
                     clock=_turn_clock(content.elapsed_seconds, ended=ended),
+                    awaiting=content.awaiting,
                 )
                 if ended:
                     # A finished turn steps back into small grey text: it is

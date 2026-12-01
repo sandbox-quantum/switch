@@ -221,6 +221,7 @@ def test_persisted_child_revision_changes_the_platform_redraw_key():
         clock_seconds=60.0,
         clock_until=None,
         closed_by_platform=False,
+        awaiting=None,
     )
     child.revision = 2
     child.status = "completed"
@@ -235,6 +236,7 @@ def test_persisted_child_revision_changes_the_platform_redraw_key():
             clock_seconds=60.0,
             clock_until=None,
             closed_by_platform=False,
+            awaiting=None,
         )
         != before
     )
