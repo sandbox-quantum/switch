@@ -66,7 +66,12 @@ function runArguments(spec: ServiceSpec, launchd: boolean): string[] {
  * into an update), not on 2 to 6, which would fail the same way again.
  */
 export function systemdUnit(spec: ServiceSpec): string {
-  const quote = (value: string) => `"${value.replace(/(["\\])/g, '\\$1')}"`;
+  const quote = (value: string) =>
+    `"${value
+      .replace(/(["\\])/g, '\\$1')
+      .replace(/\n/g, '\\n')
+      .replace(/\r/g, '\\r')
+      .replace(/%/g, '%%')}"`;
   return [
     '[Unit]',
     'Description=Switch agent controller',
