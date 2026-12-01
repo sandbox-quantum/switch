@@ -301,3 +301,266 @@ class TestSealedLogins:
         assert revoked.status_code == 200, revoked.text
         assert listed.json() == []
         assert again.status_code == 409, again.text
+
+
+def _check_path(controller: EnrolledController, provider: str) -> str:
+    return f"{_logins_path(controller, provider)}/check"
+
+
+async def _stored_params(harness: Harness, operation_id: str) -> dict:
+    """The operation's params as the database holds them."""
+    from sqlalchemy import select
+
+    from switch_core.db.models import AgentControllerOperation
+
+    async with harness.session_factory() as session:
+        row = (
+            await session.execute(
+                select(AgentControllerOperation).where(
+                    AgentControllerOperation.id == operation_id
+                )
+            )
+        ).scalar_one()
+        return dict(row.params)
+
+
+class TestCheckingALogin:
+    """A login sent to a machine only to be checked: never kept as its login,
+    the sealed copy cut once the machine answers, owner-only, rate limited."""
+
+    async def test_the_machine_is_asked_to_check_it_and_nothing_is_kept(
+        self, harness: Harness
+    ) -> None:
+        owner = await add_member(harness.session_factory, "ada")
+        key = _b64(32)
+        sealed = _sealed(key)
+        async with harness.client() as client:
+            controller = await enroll_console(harness, client, owner)
+            await _register_key(client, controller, key)
+            asked = await client.post(
+                _check_path(controller, "codex"),
+                json={"sealed": sealed},
+                cookies=cookies_for(owner),
+            )
+            pending = await client.get(
+                f"/v1/management/controllers/{controller.controller_id}/operations",
+                params={"state": "pending"},
+                headers=controller.headers,
+            )
+            listed = await client.get(
+                _logins_path(controller), cookies=cookies_for(owner)
+            )
+            fetched = await client.get(
+                f"/v1/management/controllers/{controller.controller_id}/provider-credentials/codex",
+                headers=controller.headers,
+            )
+            operation_id = asked.json()["operation"]["id"]
+            claimed = await client.post(
+                f"/v1/management/operations/{operation_id}/claim",
+                headers=controller.headers,
+            )
+            stored_before = await _stored_params(harness, operation_id)
+            done = await client.post(
+                f"/v1/management/operations/{operation_id}/result",
+                json={
+                    "outcome": "failed",
+                    "error": {
+                        "code": "login_rejected",
+                        "message": "The provider didn't accept this codex login.",
+                    },
+                },
+                headers=controller.headers,
+            )
+            owners_view = await client.get(
+                "/gateway/management/operations",
+                params={"controller_id": controller.controller_id},
+                cookies=cookies_for(owner),
+            )
+        assert asked.status_code == 200, asked.text
+        operation = asked.json()["operation"]
+        assert operation["kind"] == "provider.check_login"
+        # The owner's view never carries the sealed copy.
+        assert operation["params"] == {"provider": "codex"}
+        # The controller is handed it, to open and check.
+        [offered] = pending.json()["operations"]
+        assert offered["kind"] == "provider.check_login"
+        assert offered["params"] == {"provider": "codex", "sealed": sealed}
+        # Not the machine's login.
+        assert listed.json() == []
+        assert fetched.status_code == 404, fetched.text
+        assert claimed.status_code == 200, claimed.text
+        assert stored_before["sealed"] == sealed
+        # Answered: the verdict stays, the sealed copy goes.
+        assert done.status_code == 204, done.text
+        assert await _stored_params(harness, operation_id) == {"provider": "codex"}
+        [seen] = owners_view.json()
+        assert seen["state"] == "failed"
+        assert seen["result"]["error"]["code"] == "login_rejected"
+        assert seen["params"] == {"provider": "codex"}
+
+    async def test_an_unanswered_check_expires_soon_and_loses_its_sealed_copy(
+        self, harness: Harness
+    ) -> None:
+        owner = await add_member(harness.session_factory, "ada")
+        key = _b64(32)
+        async with harness.client() as client:
+            controller = await enroll_console(harness, client, owner)
+            await _register_key(client, controller, key)
+            asked = await client.post(
+                _check_path(controller, "codex"),
+                json={"sealed": _sealed(key)},
+                cookies=cookies_for(owner),
+            )
+            harness.clock.advance(minutes=16)
+            pending = await client.get(
+                f"/v1/management/controllers/{controller.controller_id}/operations",
+                params={"state": "pending"},
+                headers=controller.headers,
+            )
+        operation_id = asked.json()["operation"]["id"]
+        assert pending.json()["operations"] == []
+        assert await _stored_params(harness, operation_id) == {"provider": "codex"}
+
+    async def test_only_the_owner_can_ask_and_only_with_the_machines_key(
+        self, harness: Harness
+    ) -> None:
+        owner = await add_member(harness.session_factory, "ada")
+        other = await add_member(harness.session_factory, "bob")
+        key = _b64(32)
+        async with harness.client() as client:
+            controller = await enroll_console(harness, client, owner)
+            await _register_key(client, controller, key)
+            someone_else = await client.post(
+                _check_path(controller, "codex"),
+                json={"sealed": _sealed(key)},
+                cookies=cookies_for(other),
+            )
+            stale = await client.post(
+                _check_path(controller, "codex"),
+                json={"sealed": _sealed(_b64(32))},
+                cookies=cookies_for(owner),
+            )
+            plaintext = await client.post(
+                _check_path(controller, "codex"),
+                json={"kind": "api-key", "credential": "sk-placeholder-not-a-key"},
+                cookies=cookies_for(owner),
+            )
+            unknown = await client.post(
+                _check_path(controller, "notepad"),
+                json={"sealed": _sealed(key)},
+                cookies=cookies_for(owner),
+            )
+        assert someone_else.status_code == 404, someone_else.text
+        assert stale.status_code == 409, stale.text
+        assert plaintext.status_code == 422, plaintext.text
+        assert unknown.status_code == 422, unknown.text
+
+    async def test_a_machine_checks_at_most_ten_logins_an_hour(
+        self, harness: Harness
+    ) -> None:
+        owner = await add_member(harness.session_factory, "ada")
+        key = _b64(32)
+        async with harness.client() as client:
+            controller = await enroll_console(harness, client, owner)
+            await _register_key(client, controller, key)
+
+            async def ask() -> int:
+                answer = await client.post(
+                    _check_path(controller, "codex"),
+                    json={"sealed": _sealed(key)},
+                    cookies=cookies_for(owner),
+                )
+                return answer.status_code
+
+            first_ten = [await ask() for _ in range(10)]
+            eleventh = await client.post(
+                _check_path(controller, "codex"),
+                json={"sealed": _sealed(key)},
+                cookies=cookies_for(owner),
+            )
+            # Giving a login is not a check, and is not limited by them.
+            given = await client.put(
+                _logins_path(controller, "codex"),
+                json={"sealed": _sealed(key)},
+                cookies=cookies_for(owner),
+            )
+            harness.clock.advance(minutes=61)
+            later = await ask()
+        assert first_ten == [200] * 10
+        assert eleventh.status_code == 429, eleventh.text
+        assert eleventh.json()["error"]["code"] == "rate_limited"
+        assert given.status_code == 200, given.text
+        assert later == 200
+
+    async def test_the_owner_never_sees_the_sealed_copy_even_while_it_is_open(
+        self, harness: Harness
+    ) -> None:
+        owner = await add_member(harness.session_factory, "ada")
+        key = _b64(32)
+        async with harness.client() as client:
+            controller = await enroll_console(harness, client, owner)
+            await _register_key(client, controller, key)
+            asked = await client.post(
+                _check_path(controller, "codex"),
+                json={"sealed": _sealed(key)},
+                cookies=cookies_for(owner),
+            )
+            listed = await client.get(
+                "/gateway/management/operations",
+                params={"controller_id": controller.controller_id},
+                cookies=cookies_for(owner),
+            )
+        assert asked.json()["operation"]["params"] == {"provider": "codex"}
+        [open_check] = listed.json()
+        assert open_check["state"] == "pending"
+        assert open_check["params"] == {"provider": "codex"}
+        assert "ciphertext" not in listed.text
+
+    async def test_the_sweep_cuts_a_check_on_a_box_that_never_polls_again(
+        self, harness: Harness
+    ) -> None:
+        from switch_core.management.service import sweep_login_checks
+        from switch_core.tenant_context import no_tenant
+
+        owner = await add_member(harness.session_factory, "ada")
+        key = _b64(32)
+        async with harness.client() as client:
+            controller = await enroll_console(harness, client, owner)
+            await _register_key(client, controller, key)
+            asked = await client.post(
+                _check_path(controller, "codex"),
+                json={"sealed": _sealed(key)},
+                cookies=cookies_for(owner),
+            )
+        operation_id = asked.json()["operation"]["id"]
+        with no_tenant():
+            async with harness.session_factory() as session:
+                # Not yet 15 minutes: left alone.
+                await sweep_login_checks(session, harness.clock.now)
+                await session.commit()
+        assert "sealed" in await _stored_params(harness, operation_id)
+        harness.clock.advance(minutes=16)
+        with no_tenant():
+            async with harness.session_factory() as session:
+                await sweep_login_checks(session, harness.clock.now)
+                await session.commit()
+        assert await _stored_params(harness, operation_id) == {"provider": "codex"}
+
+    async def test_without_a_box_cluster_the_route_is_not_there(
+        self, harness: Harness, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from switch_core import box_cluster
+
+        owner = await add_member(harness.session_factory, "ada")
+        key = _b64(32)
+        async with harness.client() as client:
+            controller = await enroll_console(harness, client, owner)
+            await _register_key(client, controller, key)
+            monkeypatch.setattr(box_cluster, "_process_on", False)
+            asked = await client.post(
+                _check_path(controller, "codex"),
+                json={"sealed": _sealed(key)},
+                cookies=cookies_for(owner),
+            )
+        assert asked.status_code == 404, asked.text
+        assert asked.json() == {"detail": "Not Found"}

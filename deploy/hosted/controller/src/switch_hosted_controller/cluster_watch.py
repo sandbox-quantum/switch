@@ -47,7 +47,16 @@ from .placer import DEFAULT_POOL, POOL_LABEL, POOL_RE
 logger = logging.getLogger(__name__)
 
 REPORT_INTERVAL_S = 30.0
-CALL_TIMEOUT_S = 10.0
+CALL_TIMEOUT_S = 5.0
+# Node memory comes from metrics-server, one node at a time (the account may
+# `get` each node's metrics, not list them). Each read has a short timeout, and
+# a report stops asking after the first failure or once its metrics reads have
+# taken `METRICS_BUDGET_S`: a metrics-server that's down, unreachable or slow
+# would otherwise cost every node a timeout on every report, and hold up the
+# whole round, since the scaler and evictions run in the same loop. A report
+# spends at most about the budget plus one timeout on node memory.
+METRICS_TIMEOUT_S = 2.0
+METRICS_BUDGET_S = 3.0
 FAILED_ANNOTATION = "switch.dev/gate-result"
 MAX_NODES = 200
 
@@ -269,6 +278,8 @@ class ClusterWatch:
         self._wall = wall
         self._last: float | None = None
         self._tracker = ServiceTracker()
+        # Whether the last report could read node memory, so its recovery is said once.
+        self._metrics_readable = True
 
     def tick(self) -> bool:
         """Post a report if one is due. True when one was posted. Never raises."""
@@ -286,17 +297,37 @@ class ClusterWatch:
             )
             return False
 
+    def _note_metrics(self, failed: str | None) -> None:
+        if failed is not None:
+            logger.warning(
+                "Node memory unreadable from metrics-server (%s); reported as unknown.",
+                failed,
+            )
+        elif failed is None and not self._metrics_readable:
+            logger.info("Node memory readable from metrics-server again.")
+        self._metrics_readable = failed is None
+
     def build(self) -> dict[str, Any]:
         nodes = self._kube.nodes()
         used: dict[str, int | None] = {}
+        failed: str | None = None
+        started = self._monotonic()
         for node in nodes[:MAX_NODES]:
             name = (node.get("metadata") or {}).get("name")
             if isinstance(name, str) and NODE_NAME_RE.fullmatch(name):
+                if failed is None and self._monotonic() - started >= METRICS_BUDGET_S:
+                    failed = "slow"
+                if failed is not None:
+                    # metrics-server failed or was slow for an earlier node: Core says
+                    # "can't be read" for the rest, rather than each costing a timeout.
+                    used[name] = None
+                    continue
                 try:
                     used[name] = self._kube.node_memory_used(name)
-                except Exception:
-                    # metrics-server is down or restarting: Core says "can't be read".
+                except Exception as exc:
                     used[name] = None
+                    failed = type(exc).__name__
+        self._note_metrics(failed)
         booked = booked_bytes(self._box_pods())
         services = []
         now = self._monotonic()
@@ -336,7 +367,8 @@ class ClusterKubeApi:
     def node_memory_used(self, name: str) -> int | None:
         if not NODE_NAME_RE.fullmatch(name):
             raise ValueError("not a node name")
-        usage = self._call("GET", f"/apis/metrics.k8s.io/v1beta1/nodes/{name}").get("usage") or {}
+        path = f"/apis/metrics.k8s.io/v1beta1/nodes/{name}"
+        usage = self._raw("GET", path, None, timeout=METRICS_TIMEOUT_S).get("usage") or {}
         return memory_bytes(usage.get("memory"))
 
     def deployment(self, namespace: str, name: str) -> tuple[int, int] | None:

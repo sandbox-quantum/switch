@@ -69,12 +69,11 @@ async def _pause(harness: Harness, user_id: str) -> None:
             await session.commit()
 
 
-@pytest.mark.usefixtures("hosted_v2_on")
 async def test_a_paused_owners_cloud_controller_cant_rotate_or_exchange(
     harness: Harness,
 ) -> None:
     controller = await _cloud_controller(harness)
-    await _on_machine(harness, controller, "box")  # pause is a v2 power over boxes
+    await _on_machine(harness, controller, "box")  # pause is a power over boxes
     await _pause(harness, controller.owner.id)
     async with harness.client() as client:
         rotated = await client.post(
@@ -257,14 +256,7 @@ async def test_a_revoke_by_any_other_path_carries_no_mark_by_default(
     assert (await _revoke_state(harness, paused.controller_id))[1] is None
 
 
-# ── The v1/v2 switch: with hosted agents v2 off, a v2 box's controller is refused ──
-
-
-@pytest.fixture
-def v2_off(monkeypatch):
-    from switch_core import box_cluster
-
-    monkeypatch.setattr(box_cluster, "_process_on", False)
+# ── The box-cluster switch: without a box cluster, a box's controller is refused ──
 
 
 async def _on_machine(
@@ -299,7 +291,9 @@ async def _exchange(harness: Harness, controller: EnrolledController):
         )
 
 
-async def test_v2_off_a_boxs_controller_gets_no_token(harness: Harness, v2_off) -> None:
+async def test_without_a_box_cluster_a_boxs_controller_gets_no_token(
+    harness: Harness, box_cluster_off
+) -> None:
     controller = await _cloud_controller(harness)
     await _on_machine(harness, controller, "box")
     refused = await _exchange(harness, controller)
@@ -307,8 +301,8 @@ async def test_v2_off_a_boxs_controller_gets_no_token(harness: Harness, v2_off) 
     assert refused.json()["error"]["code"] == "hosted_v2_off"
 
 
-async def test_v2_off_a_v1_machines_controller_works_as_before(
-    harness: Harness, v2_off
+async def test_without_a_box_cluster_a_v1_machines_controller_works_as_before(
+    harness: Harness, box_cluster_off
 ) -> None:
     controller = await _cloud_controller(harness, "grace")
     await _on_machine(harness, controller, "vm")
@@ -316,10 +310,10 @@ async def test_v2_off_a_v1_machines_controller_works_as_before(
     assert exchanged.status_code == 200, exchanged.text
 
 
-async def test_v2_off_a_paused_owners_v1_controller_is_not_refused(
-    harness: Harness, v2_off
+async def test_without_a_box_cluster_a_paused_owners_v1_controller_is_not_refused(
+    harness: Harness, box_cluster_off
 ) -> None:
-    """The pause is v2's; with it off, as before v2, nothing reads it."""
+    """The pause is a box power; without a box cluster nothing reads it."""
     controller = await _cloud_controller(harness, "lin")
     await _on_machine(harness, controller, "vm")
     await _pause(harness, controller.owner.id)
@@ -327,16 +321,17 @@ async def test_v2_off_a_paused_owners_v1_controller_is_not_refused(
     assert exchanged.status_code == 200, exchanged.text
 
 
-@pytest.mark.usefixtures("hosted_v2_on")
-async def test_v2_on_a_boxs_controller_still_gets_its_token(harness: Harness) -> None:
+async def test_with_a_box_cluster_a_boxs_controller_still_gets_its_token(
+    harness: Harness,
+) -> None:
     controller = await _cloud_controller(harness, "ken")
     await _on_machine(harness, controller, "box")
     exchanged = await _exchange(harness, controller)
     assert exchanged.status_code == 200, exchanged.text
 
 
-# Three conditions for the sweep: with v2
-# off a box's controller is refused enrolment, a token and a reconnect; no
+# Three conditions for the sweep: without a box
+# cluster a box's controller is refused enrolment, a token and a reconnect; no
 # sealed login is opened for it; and nothing about it is revoked or deleted.
 
 
@@ -363,8 +358,8 @@ async def _box_workspace(harness: Harness, owner_id: str) -> str:
     return workspace_id
 
 
-async def test_v2_off_a_box_cannot_enrol_with_its_code(
-    harness: Harness, v2_off
+async def test_without_a_box_cluster_a_box_cannot_enrol_with_its_code(
+    harness: Harness, box_cluster_off
 ) -> None:
     from tests.switch_core.management.harness import fixture
 
@@ -387,8 +382,8 @@ async def test_v2_off_a_box_cannot_enrol_with_its_code(
     assert still.controller_id is None  # nothing enrolled
 
 
-async def test_v2_off_a_boxs_controller_cannot_reconnect_or_open_a_sealed_login(
-    harness: Harness, v2_off
+async def test_without_a_box_cluster_a_boxs_controller_cannot_reconnect_or_open_a_sealed_login(
+    harness: Harness, box_cluster_off
 ) -> None:
     from switch_core.bridges.agent.auth import ControllerPrincipal
     from switch_core.management.errors import ManagementError
@@ -416,8 +411,8 @@ async def test_v2_off_a_boxs_controller_cannot_reconnect_or_open_a_sealed_login(
     assert reconnect.value.status_code == sealed.value.status_code == 403
 
 
-async def test_v2_off_a_refused_box_is_never_revoked_or_deleted(
-    harness: Harness, v2_off, monkeypatch
+async def test_without_a_box_cluster_a_refused_box_is_never_revoked_or_deleted(
+    harness: Harness, box_cluster_off, monkeypatch
 ) -> None:
     from switch_core import box_cluster
     from switch_core.db.models import CloudMachine
@@ -435,7 +430,7 @@ async def test_v2_off_a_refused_box_is_never_revoked_or_deleted(
         machine = await session.get(CloudMachine, workspace.machine_id)
     assert row.revoked_at is None and row.revoked_by is None
     assert machine.state != "deleted"
-    # Its credential was kept: with v2 on again the same box carries on.
+    # Its credential was kept: with a box cluster again the same box carries on.
     monkeypatch.setattr(box_cluster, "_process_on", True)
     harness.controller_auth_cache.clear()
     assert (await _exchange(harness, controller)).status_code == 200
@@ -475,8 +470,8 @@ async def test_a_cloud_status_report_records_v2_usage_only_for_a_v2_box(
 
 
 # The five other guard sites: each door refuses a box's
-# controller with v2 off, and lets a v1 machine's through (and a box's with v2
-# on). "Through" means not refused by the switch: a door may still answer for
+# controller without a box cluster, and lets a v1 machine's through (and a box's with a box
+# cluster). "Through" means not refused by the switch: a door may still answer for
 # its own reasons (no sealed login stored, say).
 
 
@@ -539,8 +534,8 @@ async def test_each_door_refuses_only_a_box_while_v2_is_off(
     assert _switch_refused(response) is refused, response.text
 
 
-async def test_v2_off_a_v1_machine_enrols_with_its_code(
-    harness: Harness, v2_off
+async def test_without_a_box_cluster_a_v1_machine_enrols_with_its_code(
+    harness: Harness, box_cluster_off
 ) -> None:
     from tests.switch_core.hosted_machine_helpers import seed_machine
     from tests.switch_core.management.harness import fixture
@@ -569,10 +564,10 @@ async def test_v2_off_a_v1_machine_enrols_with_its_code(
     assert enrolled.status_code == 201, enrolled.text
 
 
-async def test_v2_on_a_paused_owners_v1_machine_is_not_refused(
+async def test_with_a_box_cluster_a_paused_owners_v1_machine_is_not_refused(
     harness: Harness,
 ) -> None:
-    """Pause and turn-off are v2 powers over boxes;
+    """Pause and turn-off are powers over boxes;
     a v1 machine keeps upstream's lifecycle whatever the switch says."""
     controller = await _cloud_controller(harness, "pia")
     await _on_machine(harness, controller, "vm")

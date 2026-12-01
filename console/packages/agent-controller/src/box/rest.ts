@@ -21,7 +21,7 @@ import type { AgentAssignment, Assignment } from '../schemas';
  * every agent runs as the controller's own user, set it to 600000 (an idle
  * agent rests after ten minutes): that is the shipping default. Laptops and SSH
  * hosts leave it unset, and agents running as users of their own
- * (`--agent-runtime separate-user`, as on cloud machines) never rest.
+ * (`--agent-runtime separate-user`) never rest.
  */
 
 export const REST_AFTER_ENV = 'SWITCH_CONTROLLER_REST_AFTER_MS';

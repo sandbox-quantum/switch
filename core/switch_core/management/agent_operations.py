@@ -82,6 +82,10 @@ def _placement_sentence(
             "recently (it may be asleep, off or disconnected); your owner needs "
             "to bring it back online, or pick another machine"
         ),
+        reason_codes.MACHINE_STARTING: (
+            f"machine '{machine}' is a Switch Cloud box that is still getting "
+            "ready; try again in a minute"
+        ),
         reason_codes.PROVIDER_NOT_INSTALLED: (
             f"{provider} is not installed on machine '{machine}'; your owner "
             "needs to install it there, or pick another machine"
@@ -263,6 +267,7 @@ class ManagementAgentOperations:
                         "model": spec.model,
                         "advanced_config": spec.advanced_config,
                         "instructions": spec.instructions,
+                        **({"skills": list(spec.skills)} if spec.skills else {}),
                         **(
                             {}
                             if spec.auto_mode is None

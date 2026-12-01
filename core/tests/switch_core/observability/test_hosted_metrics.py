@@ -5,7 +5,7 @@ machine chose and ids; none of it may reach a metric, so a canary is put in
 every text field a report has and looked for in everything the metrics see.
 
 The first part covers v1 machines (`backend` `vm`); the part after it covers
-what only hosted agents v2 boxes (`backend` `box`) report.
+what only boxes (`backend` `box`) report.
 """
 
 from __future__ import annotations
@@ -621,7 +621,7 @@ class TestCatalogueAdditions:
         assert reasons == ["launch_refused", "stop_failed", "wake_failed"]
 
 
-# ── Hosted agents v2 boxes ───────────────────────────────────────────────────
+# ── Boxes ───────────────────────────────────────────────────
 # What only a box reports (restarts, the valve, the provider gateway), kept
 # apart from v1 machines' counts.
 
