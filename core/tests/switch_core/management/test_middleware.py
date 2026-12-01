@@ -286,6 +286,7 @@ class TestWithoutManagementInstalled:
             oauth_audience = None
             quota_agents_per_user = 100
             quota_agents_per_workspace = 500
+            quota_subagents_per_agent = 100
             quota_rooms_per_workspace = 5000
             quota_rooms_per_user_per_hour = 100
             quota_api_keys_per_user = 50

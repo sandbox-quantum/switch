@@ -679,7 +679,9 @@ class AgentCore:
                 # reserved keeps reconnecting, and a room-wide mention in a
                 # room it belongs to is refused instead.
                 reject_reserved_mention_name(name, kind="Agent name")
-                await require_agent_room(session, self.quotas, owner_id)
+                await require_agent_room(
+                    session, self.quotas, owner_id, parent_agent_id
+                )
                 agent_id = await self._create_agent(
                     session=session,
                     name=name,

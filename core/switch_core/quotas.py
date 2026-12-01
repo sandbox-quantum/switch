@@ -4,7 +4,7 @@ Each agent is a credential, a send allowance of its own and an identity on
 every connected chat platform; each room is work for every sweep of its
 workspace. Signing in is all that creating either needs, so they are counted
 here, in the database, so every process agrees: agents per person and per
-workspace, rooms (Console chats among them) per workspace and per person per
+workspace, subagents per agent, rooms (Console chats among them) per workspace and per person per
 hour, API keys, controllers and live enrollment codes per person. A person is
 counted in the bound workspace.
 
@@ -49,6 +49,7 @@ class QuotaExceeded(ValueError):
 class CreationQuotas:
     agents_per_user: int
     agents_per_workspace: int
+    subagents_per_agent: int
     rooms_per_workspace: int
     rooms_per_user_per_hour: int
     api_keys_per_user: int
@@ -60,6 +61,7 @@ class CreationQuotas:
         return cls(
             agents_per_user=config.quota_agents_per_user,
             agents_per_workspace=config.quota_agents_per_workspace,
+            subagents_per_agent=config.quota_subagents_per_agent,
             rooms_per_workspace=config.quota_rooms_per_workspace,
             rooms_per_user_per_hour=config.quota_rooms_per_user_per_hour,
             api_keys_per_user=config.quota_api_keys_per_user,
@@ -84,35 +86,66 @@ async def _count(session: AsyncSession, model: Any, *where: Any) -> int:
     return int(count or 0)
 
 
-def _refuse(have: int, what: str, limit: int, setting: str, whose: str) -> None:
-    if have >= limit:
-        raise QuotaExceeded(
-            f"{whose} already {'has' if whose == 'This workspace' else 'have'} "
-            f"{have} {what}, the most this server allows ({setting}={limit}). "
-            "Remove one you no longer use, or ask the server's operator to "
-            "raise the limit."
+def _refuse(
+    have: int, what: str, limit: int, setting: str, whose: str, adding: int = 1
+) -> None:
+    if have + adding <= limit:
+        return
+    has = "have" if whose == "You" else "has"
+    if adding == 1:
+        said = (
+            f"{whose} already {has} {have} {what}, the most this server allows "
+            f"({setting}={limit})."
         )
+    else:
+        said = (
+            f"{whose} {has} {have} {what}, and {adding} more would pass the most "
+            f"this server allows ({setting}={limit}). Nothing was created."
+        )
+    raise QuotaExceeded(
+        f"{said} Remove one you no longer use, or ask the server's operator to "
+        "raise the limit."
+    )
 
 
 async def require_agent_room(
-    session: AsyncSession, quotas: CreationQuotas, owner_id: str
+    session: AsyncSession,
+    quotas: CreationQuotas,
+    owner_id: str,
+    parent_agent_id: str | None,
+    adding: int = 1,
 ) -> None:
-    """Refuse a new agent for `owner_id` past their quota or the workspace's."""
+    """Refuse `adding` new agents for `owner_id` past a quota. An agent is
+    held to its owner's quota and the workspace's; a subagent, whose parent
+    is already counted there, to its parent's quota of subagents."""
     if await is_operator(session, owner_id):
         return
+    if parent_agent_id is not None:
+        _refuse(
+            await _count(session, Agent, Agent.parent_agent_id == parent_agent_id),
+            "subagents",
+            quotas.subagents_per_agent,
+            "QUOTA_SUBAGENTS_PER_AGENT",
+            "This agent",
+            adding,
+        )
+        return
+    top_level = Agent.parent_agent_id.is_(None)
     _refuse(
-        await _count(session, Agent, Agent.owner_id == owner_id),
+        await _count(session, Agent, Agent.owner_id == owner_id, top_level),
         "agents in this workspace",
         quotas.agents_per_user,
         "QUOTA_AGENTS_PER_USER",
         "You",
+        adding,
     )
     _refuse(
-        await _count(session, Agent),
+        await _count(session, Agent, top_level),
         "agents",
         quotas.agents_per_workspace,
         "QUOTA_AGENTS_PER_WORKSPACE",
         "This workspace",
+        adding,
     )
 
 
@@ -218,6 +251,7 @@ def utc_now() -> datetime:
 UNLIMITED = CreationQuotas(
     agents_per_user=2**31,
     agents_per_workspace=2**31,
+    subagents_per_agent=2**31,
     rooms_per_workspace=2**31,
     rooms_per_user_per_hour=2**31,
     api_keys_per_user=2**31,

@@ -568,9 +568,12 @@ class SwitchConfig(BaseSettings):
     # quota. A request past one is refused, naming the setting; nothing that
     # exists is deleted. The defaults sit well above ordinary use: an official
     # template creates at most 3 agents and 1 room, and a group request at
-    # most 50 rooms, so the hourly room rate admits two of those.
+    # most 50 rooms, so the hourly room rate admits two of those. A subagent
+    # is counted against its parent, not its owner or the workspace: one
+    # coding agent can bring a few dozen.
     quota_agents_per_user: int = Field(default=100, ge=1)
     quota_agents_per_workspace: int = Field(default=500, ge=1)
+    quota_subagents_per_agent: int = Field(default=100, ge=1)
     quota_rooms_per_workspace: int = Field(default=5000, ge=1)
     quota_rooms_per_user_per_hour: int = Field(default=100, ge=1)
     quota_api_keys_per_user: int = Field(default=50, ge=1)
