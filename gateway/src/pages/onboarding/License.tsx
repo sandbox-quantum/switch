@@ -89,9 +89,32 @@ export function LicenseStep({
   useEffect(() => {
     if (license === null || resumed.current) return;
     resumed.current = true;
-    if (window.sessionStorage.getItem(pendingAcceptKey(userId)) === license.version)
+    if (window.sessionStorage.getItem(pendingAcceptKey(userId)) === license.version) {
+      // To find what loads this page again under a press: where, and how it
+      // was reached. No ids, nothing of the person.
+      const navigation = performance.getEntriesByType("navigation")[0] as
+        | PerformanceNavigationTiming
+        | undefined;
+      console.warn("License accept pending when the license page loaded again; sending it again", {
+        path: window.location.pathname,
+        navigation: navigation?.type ?? null,
+        visible: document.visibilityState,
+      });
       void accept(license.version);
+    }
   }, [license, userId, accept]);
+
+  // The other half: this page going away while a press is still pending.
+  useEffect(
+    () => () => {
+      if (window.sessionStorage.getItem(pendingAcceptKey(userId)) !== null)
+        console.warn("License page closed with an accept pending", {
+          path: window.location.pathname,
+          visible: document.visibilityState,
+        });
+    },
+    [userId],
+  );
 
   return (
     <CenteredCard

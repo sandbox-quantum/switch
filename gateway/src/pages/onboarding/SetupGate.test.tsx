@@ -138,13 +138,21 @@ describe("SetupGate", () => {
     await screen.findByText(/The terms\./);
     fireEvent.click(screen.getByRole("button", { name: "I have reviewed and accept the license" }));
     await waitFor(() => expect(api.acceptLicense).toHaveBeenCalledTimes(1));
+    // The page goes away and loads again: nothing to press, the click is sent
+    // once more, and the console says so both times, with nothing of the person.
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     cleanup();
-    // The page loads again: nothing to press, the click is sent once more.
     renderGate();
     expect(await screen.findByText("The dashboard")).toBeTruthy();
     expect(api.acceptLicense).toHaveBeenCalledTimes(2);
     expect(api.acceptLicense).toHaveBeenLastCalledWith("v2");
     expect(window.sessionStorage.getItem("switch.license.accepting:u1")).toBeNull();
+    const logged = warn.mock.calls.map((call) => JSON.stringify(call)).join("\n");
+    expect(logged).toContain("License accept pending when the license page loaded again");
+    expect(logged).toContain("License page closed with an accept pending");
+    expect(logged).not.toContain("u1");
+    expect(logged).not.toContain("ada@example.com");
+    warn.mockRestore();
   });
 
   it("says when a click couldn't be recorded, and never resends it on its own after that", async () => {
