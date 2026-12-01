@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from functools import partial
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
@@ -13,6 +14,7 @@ from switch_core.bridges.collaboration.models import (
     InboundMessage,
 )
 from switch_core.clients.admin_messages import SENDER_IS_APP_MARKER
+from switch_core.delivery.media_limits import WorkspaceMediaFull
 from switch_core.delivery.send_limits import MessageRefused, SendRateLimited
 from switch_core.trust.client import NullTrustClient
 
@@ -32,6 +34,12 @@ class _FakeHumanActor:
         self.messages: list[dict[str, Any]] = []
 
     refusal: MessageRefused | None = None
+
+    media_refusal: MessageRefused | None = None
+
+    async def admit_media(self, sizes: list[int]) -> None:
+        if self.media_refusal is not None:
+            raise self.media_refusal
 
     def admit_message(self, authored: str | None) -> None:
         if self.refusal is not None:
@@ -139,6 +147,7 @@ def _fake_bridge(session_factory: async_sessionmaker[AsyncSession]) -> SimpleNam
         human_actor=human_actor,
         recorded=recorded,
     )
+    ns._within_media_limits = partial(CollaborationCore._within_media_limits, ns)
     return ns
 
 
@@ -332,6 +341,33 @@ async def test_attachment_failures_ride_on_the_caption_of_relayed_media(
     assert "two files, one failed" in caption
     assert "huge.zip" in caption
     assert bridge.human_actor.media[0]["authored"] == "two files, one failed"
+
+
+async def test_files_past_the_file_limits_are_told_and_the_words_still_go(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    bridge = _fake_bridge(session_factory)
+    bridge.human_actor.media_refusal = WorkspaceMediaFull(
+        "This workspace already stores 10,240.0 MiB of files"
+    )
+
+    await CollaborationCore._handle_inbound_message(
+        bridge,
+        _msg(
+            content="two files",
+            attachments=[
+                _attachment("cat.png", "image/png"),
+                _attachment("notes.md", "text/markdown"),
+            ],
+        ),
+    )
+
+    assert bridge.human_actor.uploads == []
+    assert bridge.human_actor.media == []
+    [message] = bridge.human_actor.messages
+    assert message["content"].startswith("two files")
+    assert "cat.png — This workspace already stores" in message["content"]
+    assert "notes.md — This workspace already stores" in message["content"]
 
 
 async def test_a_post_from_an_app_is_marked_as_one(

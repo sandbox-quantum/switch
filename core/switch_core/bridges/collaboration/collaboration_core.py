@@ -43,6 +43,7 @@ from switch_core.bridges.collaboration.adapter import (
 )
 from switch_core.bridges.collaboration.link_prompts import answer_prompt
 from switch_core.bridges.collaboration.models import (
+    AttachmentFailure,
     ChannelInUse,
     ChannelType,
     InboundAgentJoin,
@@ -2090,6 +2091,9 @@ class CollaborationCore:
             len(msg.attachments),
         )
 
+        if msg.attachments:
+            msg = await self._within_media_limits(msg, human_actor)
+
         # An attachment the platform offered but we could not relay must be
         # visible in the room, not swallowed. Append it to the message body so
         # both the agent and the humans see that a file went missing.
@@ -2416,6 +2420,37 @@ class CollaborationCore:
         await self._post_sender_notice(
             msg, _read_only_notice(refused), AdminMessageType.ROOM_READ_ONLY
         )
+
+    async def _within_media_limits(
+        self, msg: InboundMessage, human_actor: Actor[ClientConfig]
+    ) -> InboundMessage:
+        """`msg`, or `msg` with none of its files when they are past the limits
+        on one post, one sender's bytes or the workspace's stored total
+        (`media_limits.py`). The files go as one, so a post is never stored in
+        part, and each is told in the room with why; the words still go."""
+        try:
+            await human_actor.admit_media([len(a.data) for a in msg.attachments])
+        except MessageRefused as refused:
+            logger.warning(
+                "[BRIDGE-IN] %d file(s) from %s not relayed into channel %s: %s",
+                len(msg.attachments),
+                msg.sender_name,
+                msg.channel_id,
+                refused.reason,
+            )
+            return msg.model_copy(
+                update={
+                    "attachments": [],
+                    "attachment_failures": [
+                        *msg.attachment_failures,
+                        *(
+                            AttachmentFailure(filename=a.filename, reason=str(refused))
+                            for a in msg.attachments
+                        ),
+                    ],
+                }
+            )
+        return msg
 
     async def _post_sender_notice(
         self, msg: InboundMessage, body: str, message_type: AdminMessageType

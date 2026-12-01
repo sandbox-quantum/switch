@@ -60,6 +60,7 @@ from switch_core.decision.client import DynamicDecisionClient
 from switch_core.decision.gate import DecisionGate
 from switch_core.decision.routing import RoutingMode
 from switch_core.delivery.conversation import ConversationRules, ConversationSettings
+from switch_core.delivery.media_limits import MediaLimits
 from switch_core.delivery.recipient import RecipientServices
 from switch_core.delivery.router import MessageRouter
 from switch_core.delivery.send_limits import SendLimits
@@ -209,6 +210,7 @@ def router_on(
     decisions: DynamicDecisionClient | None = None,
     decision_gate: DecisionGate | None = None,
     send_limits: SendLimits | None = None,
+    media_limits: MediaLimits | None = None,
 ) -> MessageRouter:
     """A router on the test database with real stores. A test that has no
     agent in its rooms can write through it with nothing else set up.
@@ -260,6 +262,19 @@ def router_on(
         decision_gate=decision_gate if decision_gate is not None else open_gate(),
         decision_max_age_seconds=120,
         send_limits=send_limits if send_limits is not None else unlimited_sends(),
+        media_limits=media_limits if media_limits is not None else unlimited_media(),
+    )
+
+
+def unlimited_media() -> MediaLimits:
+    """File limits no test reaches: a test of them makes its own."""
+    return MediaLimits(
+        files_per_post=1_000,
+        bytes_per_post=2**40,
+        sender_bytes_burst=2**40,
+        sender_bytes_per_second=2.0**40,
+        workspace_quota_bytes=2**40,
+        clock=time.monotonic,
     )
 
 

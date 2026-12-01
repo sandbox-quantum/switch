@@ -1013,6 +1013,24 @@ class SwitchConfig(BaseSettings):
     # migration. Oversize uploads are refused rather than truncated.
     template_max_bytes: int = 1024 * 1024
 
+    # How much file data a post, a sender and a workspace may store
+    # (`delivery/media_limits.py`). Files are kept in the database every
+    # workspace shares, for as long as a message refers to them, so each post
+    # with files is held to these before any of it is stored. A post carries
+    # at most this many files and bytes in all, for agents, Switch Console and
+    # files a chat bridge relays alike.
+    media_max_files_per_post: int = Field(default=10, ge=1)
+    media_max_bytes_per_post: int = Field(default=64 * 1024 * 1024, ge=1)
+    # One sender stores at most `media_sender_bytes_burst` at once, then
+    # `media_sender_bytes_per_hour`, counted in each process as the message
+    # rate is. 256 MiB an hour is a dozen full-size files.
+    media_sender_bytes_burst: int = Field(default=256 * 1024 * 1024, ge=1)
+    media_sender_bytes_per_hour: int = Field(default=256 * 1024 * 1024, ge=1)
+    # The most file bytes one workspace stores in all, counted in the database
+    # so every process sees the same total. Ordinary use stays far below it; a
+    # post that would pass it is refused, and nothing stored is deleted.
+    workspace_media_quota_bytes: int = Field(default=10 * 1024 * 1024 * 1024, ge=1)
+
     # Every authenticated agent request resolves its bearer token against the
     # database before the handler runs, so the pool is sized against connection
     # count rather than human traffic. Agent and controller heartbeats ride

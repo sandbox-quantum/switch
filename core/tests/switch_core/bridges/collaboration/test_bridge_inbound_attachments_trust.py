@@ -59,6 +59,9 @@ class _FakeHumanActor:
         self.uploads: list[str] = []
         self.media: list[dict[str, Any]] = []
 
+    async def admit_media(self, sizes: list[int]) -> None:
+        return None
+
     def admit_message(self, authored: str | None) -> None:
         return None
 
@@ -137,6 +140,9 @@ def _bridge(
         _room_tenant=AsyncMock(return_value="tenant-1"),
         human_actor=human_actor,
         recorded=recorded,
+    )
+    bridge._within_media_limits = lambda msg, human_actor: (
+        CollaborationCore._within_media_limits(bridge, msg, human_actor)
     )
     bridge._post_sender_notice = lambda msg, body, message_type: (
         CollaborationCore._post_sender_notice(bridge, msg, body, message_type)

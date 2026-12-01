@@ -279,6 +279,24 @@ SEND_FAILURES = _spec(
     "kind",
     "actor",
 )
+# The files the workspaces store (`delivery/media_limits.py`), as each was
+# last measured at a post with files in this process. No workspace is named:
+# the one past the threshold is named in the log.
+MEDIA_STORED_BYTES_LARGEST = _spec(
+    "switch.media.stored_bytes_largest",
+    "gauge",
+    "By",
+    "The most file bytes one workspace stores, as last measured at a post "
+    "with files. Compare with WORKSPACE_MEDIA_QUOTA_BYTES.",
+)
+MEDIA_WORKSPACES_NEAR_QUOTA = _spec(
+    "switch.media.workspaces_near_quota",
+    "gauge",
+    "{workspace}",
+    "Workspaces storing at least 80% of WORKSPACE_MEDIA_QUOTA_BYTES in files, "
+    "as last measured at a post with files. Each is named in a warning log "
+    "line when it crosses.",
+)
 # A message or room command a person or an agent sent that was refused before
 # it reached the router (`delivery/send_limits.py`). `reason` is `too_long` or
 # `rate_limited`; `actor` is `human` or `agent`.
@@ -289,8 +307,11 @@ MESSAGES_REFUSED = _spec(
     "Messages and room commands a person or an agent sent that were refused "
     "before they were written: `reason:too_long` for one longer than "
     "MAX_MESSAGE_CHARS, `reason:rate_limited` for one sent faster than one "
-    "sender's allowance (MESSAGE_RATE_BURST, MESSAGE_RATE_PER_SECOND). The "
-    "sender is told why. `actor` is who sent it: human or agent.",
+    "sender's allowance (MESSAGE_RATE_BURST, MESSAGE_RATE_PER_SECOND), and "
+    "for a post's files `reason:media_post_too_large`, "
+    "`reason:media_rate_limited` or `reason:media_quota` "
+    "(`delivery/media_limits.py`). The sender is told why. `actor` is who "
+    "sent it: human or agent.",
     "reason",
     "actor",
 )
@@ -1466,6 +1487,8 @@ CATALOGUE: dict[str, MetricSpec] = {
         MESSAGES_DELIVERED,
         SEND_FAILURES,
         MESSAGES_REFUSED,
+        MEDIA_STORED_BYTES_LARGEST,
+        MEDIA_WORKSPACES_NEAR_QUOTA,
         DELIVERY_FAILURES,
         OBSERVER_FAILURES,
         DELIVERY_BACKLOG_SKIPPED,

@@ -207,6 +207,7 @@ from switch_core.decision.routing_gauge import (
 )
 from switch_core.decision.setup import build_decision_client
 from switch_core.delivery.conversation import ConversationRules, ConversationSettings
+from switch_core.delivery.media_limits import MediaLimits
 from switch_core.delivery.recipient import RecipientServices
 from switch_core.delivery.router import (
     DECISION_SWEEP_SECONDS,
@@ -1074,6 +1075,7 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
         decision_gate=decision_gate,
         decision_max_age_seconds=config.decision_pending_max_age_seconds,
         send_limits=SendLimits.from_config(config, clock=time.monotonic),
+        media_limits=MediaLimits.from_config(config, clock=time.monotonic),
     )
     killswitch: KillSwitchWatcher | None = None
     if config.decision_routing_enabled:
@@ -1086,6 +1088,7 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
         # Before anything is routed: a restart must not route by decision
         # while the operator has auto-route turned off.
         await killswitch.read()
+    metrics().register_observer(router.media_limits.readings)
 
     MembershipSignals(invites=invites, bus=signal_bus, router=router)
     signal_bus.on_resync(lambda: _recheck_agent_rooms(session_factory, router))

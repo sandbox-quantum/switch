@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
+from collections.abc import Sequence
 from typing import TYPE_CHECKING, ClassVar, Literal, TypedDict, Unpack, cast
 
 from pydantic import BaseModel
@@ -226,6 +227,12 @@ class Actor[ConfigT: ClientConfig]:
         (`MessageTransport.admit_message`). Called before Switch Trust reads
         it or a file of it is stored, and before the metered send."""
         self._transport.admit_message(authored)
+
+    async def admit_media(self, sizes: Sequence[int]) -> None:
+        """Let this participant store one post's files, of `sizes` bytes, or
+        raise why not (`MessageTransport.admit_media`). Called after
+        `admit_message` and before any of the files is stored."""
+        await self._transport.admit_media(sizes)
 
     async def send_message(
         self,
