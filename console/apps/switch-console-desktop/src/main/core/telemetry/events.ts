@@ -894,6 +894,39 @@ export type TelemetryEventMap = {
     failure_reason: TelemetryChatFailure;
   };
   /**
+   * Stop, Reset, Compact or Retry sent to an agent's session from the session
+   * view, which goes to the session's host directly: the Switch server sees
+   * the same commands from a room or a chat, and reports those itself, but
+   * never these. Reported where the command is sent, never by the interface,
+   * so it cannot be reported for something nobody did. `failure_reason` is
+   * `rejected` when the host refused it and `error` when it could not be
+   * delivered.
+   */
+  session_control: {
+    action: 'interrupt' | 'reset' | 'compact' | 'retry';
+    agent_type: TelemetryAgentType;
+    server_kind: TelemetryServerKind;
+    outcome: TelemetryOutcome;
+    failure_reason: 'none' | 'rejected' | 'error';
+  };
+  /**
+   * A permission request or a question an agent's session put to the person,
+   * answered in the session view. The server learns only that it closed, so
+   * the decision is reported here: which kind of option was chosen for an
+   * approval (`accept`, `accept_for_session`, `decline`, `cancel`), `answered`
+   * for questions, or `unknown` when the request could not be read back to
+   * tell. Never its title, the tool it asked about, its arguments or any
+   * answer typed.
+   */
+  approval_answered: {
+    kind: 'approval' | 'questions';
+    decision: 'accept' | 'accept_for_session' | 'decline' | 'cancel' | 'answered' | 'unknown';
+    agent_type: TelemetryAgentType;
+    server_kind: TelemetryServerKind;
+    outcome: TelemetryOutcome;
+    failure_reason: 'none' | 'rejected' | 'error';
+  };
+  /**
    * The events from here to `renderer_crashed` are reported by the interface,
    * through the one gate in `./renderer-events`. They are here because they are
    * catalogue events like any other — the same consent check, the same property
@@ -1085,6 +1118,8 @@ export const TELEMETRY_EVENT_PROPERTIES = {
   chat_member_changed: ['server_kind', 'change', 'member_kind', 'outcome', 'failure_reason'],
   chat_control_sent: ['server_kind', 'command', 'outcome', 'failure_reason'],
   chat_approval_answered: ['server_kind', 'outcome', 'failure_reason'],
+  session_control: ['action', 'agent_type', 'server_kind', 'outcome', 'failure_reason'],
+  approval_answered: ['kind', 'decision', 'agent_type', 'server_kind', 'outcome', 'failure_reason'],
   server_sign_in: ['auth_method', 'server_kind', 'outcome', 'failure_reason'],
   server_sign_out: ['server_kind'],
   cloud_machine_action: ['action', 'server_kind', 'outcome', 'failure_reason'],

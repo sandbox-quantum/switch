@@ -41,19 +41,30 @@ from sqlalchemy import and_, func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.chats import CHAT_OPERATION_ID_KEY, MEMBER_CLIENT_TYPE
+from switch_core.db.audit import AuditAction
 from switch_core.db.models import (
     Agent,
+    AuditEvent,
     Client,
     ClientRoom,
     CollaborationBridge,
+    ExternalUser,
+    ExternalUserClaim,
     Room,
     TemplateInstall,
     TemplateInstallResource,
+    TenantMember,
 )
 from switch_core.db.session_scope import tenant_session
 from switch_core.observability.throttle import WarningThrottle
 from switch_core.telemetry.attribution import Attribution, current_attribution
-from switch_core.telemetry.buddies import BUDDY_TEMPLATE_ID, Buddy, buddies_by_client
+from switch_core.telemetry.buddies import (
+    BUDDY_TEMPLATE_ID,
+    Buddy,
+    buddies_by_client,
+    find_buddy,
+)
+from switch_core.telemetry.milestones import reach
 from switch_core.telemetry.origins import (
     AgentOrigin,
     agent_origins,
@@ -120,6 +131,11 @@ _NOT_A_BUDDY_TTL_SECONDS = 120.0
 # answer to it (`buddy_replied`).
 _PERSON_MESSAGE_TTL_SECONDS = 3600.0
 _NOT_A_BUDDY = Buddy(owner="")
+# How long an agent's message in a room is remembered, to time a person's
+# answer to it (`seconds_since_agent_reply`).
+_AGENT_MESSAGE_TTL_SECONDS = 86400.0
+# What a lookup that found no one is kept as, apart from one that failed.
+_NOBODY = ""
 
 # An agent whose runtime could not be looked up. Not `none`, which is a real
 # answer: an agent that declares no runtime.
@@ -213,6 +229,12 @@ class _TtlCache[K, V]:
         while len(self._entries) > self._max:
             self._entries.popitem(last=False)
 
+    def pop(self, key: K) -> V | None:
+        """Take `key` out, returning its value if it had not expired."""
+        value = self.get(key)
+        self._entries.pop(key, None)
+        return value
+
 
 class MessageTelemetry:
     """Reports `message_sent` and `agent_message_received`.
@@ -255,6 +277,27 @@ class MessageTelemetry:
         # When a person last spoke in a room, on the monotonic clock.
         self._person_spoke: _TtlCache[tuple[str, str], float] = _TtlCache(
             _PERSON_MESSAGE_TTL_SECONDS, _CACHE_MAX_ENTRIES
+        )
+        # A person's message in a room no agent has answered yet, and when an
+        # agent last spoke there: for the reply times on `message_sent`.
+        self._awaiting_reply: _TtlCache[tuple[str, str], float] = _TtlCache(
+            _PERSON_MESSAGE_TTL_SECONDS, _CACHE_MAX_ENTRIES
+        )
+        self._agent_spoke: _TtlCache[tuple[str, str], float] = _TtlCache(
+            _AGENT_MESSAGE_TTL_SECONDS, _CACHE_MAX_ENTRIES
+        )
+        # Each agent's id and owner by client, and each sender's Switch account
+        # by transport id (`_NOBODY` for none): for `from_owner`.
+        self._agent_owners: _TtlCache[tuple[str, str], tuple[str, str]] = _TtlCache(
+            _IDENTITY_TTL_SECONDS, _CACHE_MAX_ENTRIES
+        )
+        self._sender_people: _TtlCache[tuple[str, str], str] = _TtlCache(
+            _ROOM_TTL_SECONDS, _CACHE_MAX_ENTRIES
+        )
+        # Who made each workspace, as its earliest member, for the first
+        # teammate's post.
+        self._founders: _TtlCache[str, str] = _TtlCache(
+            _IDENTITY_TTL_SECONDS, _CACHE_MAX_ENTRIES
         )
         # Each agent's origin (`telemetry/origins.py`), by client like the
         # runtimes and read with them.
@@ -422,6 +465,20 @@ class MessageTelemetry:
                 room, buddy_in_room="true", buddy_owner=speaking_buddy.owner
             )
             self._rooms.put(room_key, room)
+        now = time.monotonic()
+        seconds_since_person_message = None
+        seconds_since_agent_reply = None
+        if message.sender_role == "agent":
+            asked = self._awaiting_reply.pop(room_key)
+            if asked is not None:
+                seconds_since_person_message = round(now - asked, 1)
+            self._agent_spoke.put(room_key, now)
+        elif sender_kind in ("user", "member"):
+            answered = self._agent_spoke.get(room_key)
+            if answered is not None:
+                seconds_since_agent_reply = round(now - answered, 1)
+            if self._awaiting_reply.get(room_key) is None:
+                self._awaiting_reply.put(room_key, now)
         self._telemetry.emit_as(
             "message_sent",
             observed.attribution,
@@ -444,8 +501,24 @@ class MessageTelemetry:
             has_attachment=message.has_attachment,
             in_thread=message.in_thread,
             buddy_in_room=room.buddy_in_room,
+            seconds_since_person_message=seconds_since_person_message,
+            seconds_since_agent_reply=seconds_since_agent_reply,
         )
+        if sender_kind in ("user", "member") and observed.attribution.person:
+            await self._maybe_first_teammate_post(
+                message.tenant_id,
+                observed.attribution.person,
+                observed.attribution.source,
+            )
         if speaking_buddy is not None:
+            reach(
+                self._telemetry,
+                self._session_factory,
+                person=speaking_buddy.owner,
+                milestone="first_buddy_reply",
+                route="buddy",
+                source=observed.attribution.source,
+            )
             spoke = self._person_spoke.get(room_key)
             self._telemetry.emit_as(
                 "buddy_replied",
@@ -485,18 +558,42 @@ class MessageTelemetry:
             sender_kind = await self._sender_kind(
                 item.tenant_id, item.sender_transport_user_id
             )
+        origin = await self._agent_origin(item.tenant_id, item.agent_client_id)
+        sender = (
+            await self._sender_person(item.tenant_id, item.sender_transport_user_id)
+            if sender_kind in ("user", "member")
+            else _NOBODY
+        )
+        agent = await self._agent_and_owner(item.tenant_id, item.agent_client_id)
+        if sender is None or agent is None:
+            from_owner = "unknown"
+        else:
+            from_owner = "true" if sender and sender == agent[1] else "false"
         self._telemetry.emit_as(
             "agent_message_received",
-            item.attribution,
+            # The person who asked, when Switch can name them.
+            Attribution(source=item.attribution.source, person=sender or None),
             sender_kind=sender_kind,
             known_agent_type=item.known_agent_type,
-            agent_origin=await self._agent_origin(item.tenant_id, item.agent_client_id),
+            agent_origin=origin,
             bridge_platform=room.bridge_platform,
             channel_type=room.channel_type,
             console_chat=room.console_chat,
             has_attachment=item.has_attachment,
             agent_live=item.agent_live,
+            from_owner=from_owner,
         )
+        if from_owner == "true" and origin != "buddy" and agent is not None:
+            agent_id = agent[0]
+            tenant_id = item.tenant_id
+            reach(
+                self._telemetry,
+                self._session_factory,
+                person=sender,
+                milestone="own_agent_used",
+                route=lambda: self._agent_route(tenant_id, agent_id),
+                source=item.attribution.source,
+            )
 
     async def aclose(self) -> None:
         """Report what is already queued, briefly, then stop."""
@@ -668,6 +765,36 @@ class MessageTelemetry:
                     ).where(Agent.tenant_id == tenant_id)
                 )
             ).all()
+            owners = (
+                await session.execute(
+                    select(Agent.client_id, Agent.id, Agent.owner_id).where(
+                        Agent.tenant_id == tenant_id
+                    )
+                )
+            ).all()
+            people = (
+                await session.execute(
+                    select(Client.transport_user_id, Client.user_id).where(
+                        Client.tenant_id == tenant_id,
+                        Client.type == MEMBER_CLIENT_TYPE,
+                    )
+                )
+            ).all()
+            claims = (
+                await session.execute(
+                    select(Client.transport_user_id, ExternalUserClaim.user_id)
+                    .select_from(ExternalUserClaim)
+                    .join(
+                        ExternalUser,
+                        ExternalUser.id == ExternalUserClaim.external_user_id,
+                    )
+                    .join(Client, Client.id == ExternalUser.client_id)
+                    .where(
+                        Client.tenant_id == tenant_id,
+                        ExternalUserClaim.verified_at.is_not(None),
+                    )
+                )
+            ).all()
             buddies = await buddies_by_client(session, tenant_id)
             buddy_members = (
                 (
@@ -751,6 +878,22 @@ class MessageTelemetry:
         for client_id, _ in agents:
             self._agent_origins.put(
                 (tenant_id, client_id), origins.get(client_id, "other")
+            )
+        claimed: dict[str, set[str]] = {}
+        for transport_user_id, user_id in claims:
+            claimed.setdefault(transport_user_id, set()).add(user_id)
+        for transport_user_id, client_type in clients:
+            if client_type == HUMAN_CLIENT_TYPE:
+                linked = claimed.get(transport_user_id, set())
+                self._sender_people.put(
+                    (tenant_id, transport_user_id),
+                    next(iter(linked)) if len(linked) == 1 else _NOBODY,
+                )
+        for transport_user_id, user_id in people:
+            self._sender_people.put((tenant_id, transport_user_id), user_id or _NOBODY)
+        for client_id, agent_id, owner_id in owners:
+            self._agent_owners.put(
+                (tenant_id, client_id), (agent_id, owner_id or _NOBODY)
             )
         for client_id, known_agent_type in agents:
             self._agent_runtimes.put(
@@ -1018,6 +1161,171 @@ class MessageTelemetry:
         self._lookup_answered()
         self._agent_origins.put(key, origin)
         return origin
+
+    async def _agent_and_owner(
+        self, tenant_id: str, client_id: str
+    ) -> tuple[str, str] | None:
+        """The agent's id and its owner (`_NOBODY` for none) by client, or
+        None when that could not be found out."""
+        key = (tenant_id, client_id)
+        cached = self._agent_owners.get(key)
+        if cached is not None:
+            return cached
+        # The runtime's key: an agent whose lookup just failed is not asked
+        # about again for its owner straight away.
+        failure_key = ("agent", tenant_id, client_id)
+        if not self._may_look_up(failure_key):
+            return None
+        try:
+            async with tenant_session(self._session_factory, tenant_id) as session:
+                row = (
+                    await session.execute(
+                        select(Agent.id, Agent.owner_id).where(
+                            Agent.tenant_id == tenant_id, Agent.client_id == client_id
+                        )
+                    )
+                ).first()
+        except Exception:
+            self._lookup_failed(failure_key, "an agent's owner")
+            return None
+        self._lookup_answered()
+        if row is None:
+            return None
+        found = (row[0], row[1] or _NOBODY)
+        self._agent_owners.put(key, found)
+        return found
+
+    async def _sender_person(
+        self, tenant_id: str, transport_user_id: str
+    ) -> str | None:
+        """The Switch account behind a message's sender: a Switch Console
+        member's own, or the one a chat account has a confirmed link to when
+        exactly one does. `_NOBODY` for none; None when it could not be found
+        out."""
+        key = (tenant_id, transport_user_id)
+        cached = self._sender_people.get(key)
+        if cached is not None:
+            return cached
+        failure_key = ("person", tenant_id, transport_user_id)
+        if not self._may_look_up(failure_key):
+            return None
+        try:
+            async with tenant_session(self._session_factory, tenant_id) as session:
+                client = (
+                    await session.execute(
+                        select(Client.id, Client.type, Client.user_id).where(
+                            Client.tenant_id == tenant_id,
+                            Client.transport_user_id == transport_user_id,
+                        )
+                    )
+                ).first()
+                person = _NOBODY
+                if client is not None and client.type == MEMBER_CLIENT_TYPE:
+                    person = client.user_id or _NOBODY
+                elif client is not None and client.type == HUMAN_CLIENT_TYPE:
+                    claimants = (
+                        (
+                            await session.execute(
+                                select(ExternalUserClaim.user_id)
+                                .join(
+                                    ExternalUser,
+                                    ExternalUser.id
+                                    == ExternalUserClaim.external_user_id,
+                                )
+                                .where(
+                                    ExternalUser.client_id == client.id,
+                                    ExternalUserClaim.verified_at.is_not(None),
+                                )
+                                .limit(2)
+                            )
+                        )
+                        .scalars()
+                        .all()
+                    )
+                    if len(claimants) == 1:
+                        person = claimants[0]
+        except Exception:
+            self._lookup_failed(failure_key, "who a message sender is")
+            return None
+        self._lookup_answered()
+        self._sender_people.put(key, person)
+        return person
+
+    async def _agent_route(self, tenant_id: str, agent_id: str) -> str:
+        """How a person came to have the agent they used: their switch-buddy
+        made it (the audit log names the agent that made it), a template run
+        made it (its install is recorded, for a template that comes with
+        Switch or a saved one), or they did. `none` when that could not be
+        read."""
+        try:
+            async with tenant_session(self._session_factory, tenant_id) as session:
+                maker = (
+                    await session.execute(
+                        select(AuditEvent.details["created_by_agent_id"].astext)
+                        .where(
+                            AuditEvent.tenant_id == tenant_id,
+                            AuditEvent.action == AuditAction.AGENT_CREATED_BY_AGENT,
+                            AuditEvent.target_id == agent_id,
+                        )
+                        .limit(1)
+                    )
+                ).scalar_one_or_none()
+                if maker and await find_buddy(session, tenant_id, maker) is not None:
+                    return "buddy"
+                installed = (
+                    await session.execute(
+                        select(TemplateInstallResource.agent_id)
+                        .where(
+                            TemplateInstallResource.tenant_id == tenant_id,
+                            TemplateInstallResource.agent_id == agent_id,
+                        )
+                        .limit(1)
+                    )
+                ).scalar_one_or_none()
+        except Exception:
+            logger.warning(
+                "Could not tell how agent %s was made; its first use is reported "
+                "with route none.",
+                agent_id,
+                exc_info=True,
+            )
+            return "none"
+        return "template" if installed is not None else "manual"
+
+    async def _maybe_first_teammate_post(
+        self, tenant_id: str, person: str, source: str
+    ) -> None:
+        """A person's message in a workspace someone else made: the first such
+        post is that someone's `first_teammate_post`."""
+        founder = self._founders.get(tenant_id)
+        if founder is None:
+            failure_key = ("founder", tenant_id, tenant_id)
+            if not self._may_look_up(failure_key):
+                return
+            try:
+                async with tenant_session(self._session_factory, tenant_id) as session:
+                    founder = (
+                        await session.execute(
+                            select(TenantMember.user_id)
+                            .where(TenantMember.tenant_id == tenant_id)
+                            .order_by(TenantMember.created_at)
+                            .limit(1)
+                        )
+                    ).scalar_one_or_none() or _NOBODY
+            except Exception:
+                self._lookup_failed(failure_key, "who made a workspace")
+                return
+            self._lookup_answered()
+            self._founders.put(tenant_id, founder)
+        if founder and founder != person:
+            reach(
+                self._telemetry,
+                self._session_factory,
+                person=founder,
+                milestone="first_teammate_post",
+                route="none",
+                source=source,
+            )
 
 
 def _the_owner_alone(room: _RoomFacts) -> str | None:

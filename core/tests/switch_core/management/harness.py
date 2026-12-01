@@ -77,6 +77,7 @@ from switch_core.management.errors import ManagementError
 from switch_core.management.wiring import Management, build_management
 from switch_core.process_lease import ProcessLease
 from switch_core.signals import SignalBus
+from switch_core.telemetry import TelemetryService
 from switch_core.user_changes import LocalUserChanges, SignalUserChanges
 from tests.db_buffer import db_buffer_on
 from tests.switch_core.connections.fake_vendor import FakeVendor
@@ -233,6 +234,7 @@ def build_harness(
     workspace_allowed: Callable[[str], bool] = lambda _tenant_id: True,
     workspace_restricted: bool = False,
     deployment_kind: DeploymentKind = "self_hosted",
+    telemetry: TelemetryService | None = None,
 ) -> Harness:
     """The controller-token cache is on, as it is by default in production,
     so every management test runs through it."""
@@ -269,6 +271,7 @@ def build_harness(
         user_changes=SignalUserChanges(local=user_changes, bus=signal_bus),
         workspace_allowed=workspace_allowed,
         workspace_restricted=workspace_restricted,
+        telemetry=telemetry,
     )
 
     async def _session() -> AsyncIterator[AsyncSession]:

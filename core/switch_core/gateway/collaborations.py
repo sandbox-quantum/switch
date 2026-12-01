@@ -101,7 +101,7 @@ from switch_core.gateway.schemas import (
 )
 from switch_core.request_validation import describe_errors
 from switch_core.room_service import RoomService
-from switch_core.telemetry.people import as_person
+from switch_core.telemetry.people import as_person, hours_since
 from switch_core.telemetry.service import emit_after_commit
 from switch_core.telemetry.snapshot import normalise_platform
 
@@ -1559,6 +1559,7 @@ async def verify_identity_with_session(
                     None if bridge is None else bridge.type
                 ),
                 "method": "session",
+                "hours_since_first_seen": hours_since(external_user.created_at),
             },
         )
     await session.commit()

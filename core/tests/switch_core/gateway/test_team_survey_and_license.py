@@ -116,7 +116,13 @@ class TestTeamSurvey:
             "1,000+",
         ]
         assert "Security / Compliance" in body["choices"]["role"]
-        assert set(body["choices"]) == {"company_size", "role", "use_cases"}
+        assert set(body["choices"]) == {
+            "company_size",
+            "role",
+            "use_cases",
+            "heard_from",
+        }
+        assert "An AI assistant" in body["choices"]["heard_from"]
         assert "Agents in Slack or Teams" in body["choices"]["use_cases"]
 
     async def test_keeps_the_answers_on_the_person(
@@ -129,12 +135,12 @@ class TestTeamSurvey:
         assert saved.status_code == 200, saved.text
 
         stored = await _stored(session_factory, user_id)
-        assert stored.team_survey == _ANSWERS
+        assert stored.team_survey == {**_ANSWERS, "heard_from": None}
         assert stored.team_survey_answered_at is not None
 
         async with _client(app, user_id) as client:
             read = (await client.get("/auth/me/team-survey")).json()
-        assert read["answers"] == _ANSWERS
+        assert read["answers"] == {**_ANSWERS, "heard_from": None}
         assert read["answered_at"] is not None
 
     async def test_reports_the_answers_as_slugs_of_the_choices(
@@ -159,9 +165,30 @@ class TestTeamSurvey:
                 "use_support_triage": False,
                 "use_internal_tools": True,
                 "use_other": False,
+                "heard_from": "none",
             }
         ]
         assert sink.sent[0].identity["user_id"]
+
+    async def test_reports_where_they_heard_of_switch(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        service, sink = recording_telemetry()
+        monkeypatch.setattr(team_survey, "current_telemetry", lambda: service)
+        user_id = await _seed_user(session_factory)
+        async with _client(_app(session_factory), user_id) as client:
+            saved = await client.put(
+                "/auth/me/team-survey",
+                json={**_ANSWERS, "heard_from": "A colleague or friend"},
+            )
+            refused = await client.put(
+                "/auth/me/team-survey", json={**_ANSWERS, "heard_from": "my cousin"}
+            )
+        assert saved.status_code == 200, saved.text
+        assert refused.status_code == 422
+        assert sink.events("team_survey_answered")[0]["heard_from"] == "colleague"
 
     def test_every_choice_has_its_own_slug(self) -> None:
         assert team_survey.COMPANY_SIZE_SLUGS == {
@@ -201,7 +228,7 @@ class TestTeamSurvey:
         async with _client(_app(session_factory), user_id) as client:
             read = await client.get("/auth/me/team-survey")
         assert read.status_code == 200, read.text
-        assert read.json()["answers"] == _ANSWERS
+        assert read.json()["answers"] == {**_ANSWERS, "heard_from": None}
 
     async def test_refuses_an_answer_that_is_not_a_choice_and_keeps_nothing(
         self, session_factory: async_sessionmaker[AsyncSession]

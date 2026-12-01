@@ -25,11 +25,11 @@ import posixpath
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 from pydantic import ValidationError
 from sqlalchemy import func, select
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.accounts.suspension import owner_is_suspended
 from switch_core.agent_icon import (
@@ -42,6 +42,7 @@ from switch_core.archived_workspace import WORKSPACE_ARCHIVED, is_archived
 from switch_core.box_cluster import box_cluster_on, controller_backend, on_box
 from switch_core.bridges.agent.auth import ControllerPrincipal
 from switch_core.bridges.agent.protocol.agent_core import AgentCore, AgentExistsError
+from switch_core.bridges.agent.protocol.agent_management import CreateVia
 from switch_core.bridges.agent.protocol.controller_presence import (
     DETACH_DELETED,
     DETACH_UNASSIGNED,
@@ -101,6 +102,7 @@ from switch_core.management.placement import (
     ControllerState,
     controller_state,
     is_revoked,
+    provider_auth,
     require_placement,
 )
 from switch_core.management.schemas import (
@@ -125,6 +127,10 @@ from switch_core.providers.registry import (
     provider_ids,
     require_offered_provider,
 )
+from switch_core.telemetry.attribution import Attribution, current_attribution
+from switch_core.telemetry.catalogue import AGENT_PLACEMENT_REFUSAL, PROVIDER
+from switch_core.telemetry.milestones import reach
+from switch_core.telemetry.service import emit_safely_as
 from switch_core.user_changes import MACHINE, MANAGED_AGENT, UserChangePublisher
 from switch_core.visibility.awake_usage import (
     record_awake_minutes,
@@ -134,6 +140,9 @@ from switch_core.visibility.stop_reason_sources import (
     agent_stop_reason,
     load_reason_signals,
 )
+
+if TYPE_CHECKING:
+    from switch_core.telemetry import TelemetryService
 
 _INSTALLS = TemplateInstallStore()
 logger = logging.getLogger(__name__)
@@ -262,8 +271,14 @@ class ManagementService:
         processes: SwitchCoreProcessStore,
         presence: ControllerPresence,
         clock: Callable[[], datetime],
+        telemetry: TelemetryService | None,
+        session_factory: async_sessionmaker[AsyncSession],
     ) -> None:
         self.settings = settings
+        self.telemetry = telemetry
+        # For the milestones, which are claimed after the request's own
+        # session has committed.
+        self.session_factory = session_factory
         self.signals = signals
         self.notifier = signals.notifier
         self.user_changes = user_changes
@@ -893,6 +908,7 @@ class ManagementService:
             )
         controller = await self._principal_controller(session, principal)
         before = _status_signature(controller.status)
+        logins_before = _provider_logins(controller.status)
         new_status = status
         # Kept as the device hash only, never in the status the device's
         # owner and the workspace's admins are shown.
@@ -959,6 +975,13 @@ class ManagementService:
             self.user_changes.publish(
                 principal.tenant_id, owner_id, MACHINE, principal.controller_id
             )
+        if stored:
+            logins_after = _provider_logins(new_status) or {}
+            if logins_before is not None:
+                self._report_login_changes(logins_before, logins_after, controller)
+            self._reach_provider_connected(
+                logins_before or {}, logins_after, controller
+            )
         return {
             "assignment_revision": revision,
             "report_within_s": self.settings.status_interval_seconds,
@@ -973,6 +996,78 @@ class ManagementService:
                 controller, self.settings.controller_release
             ),
         }
+
+    def _report_login_changes(
+        self,
+        before: dict[str, str],
+        after: dict[str, str],
+        controller: AgentController,
+    ) -> None:
+        """`provider_login_changed` for each provider whose login the device
+        reported in a different state than last time, as the device owner's.
+        A provider it did not report before is not a change: it was just
+        installed, or the device is new."""
+        if self.telemetry is None or not self.telemetry.enabled:
+            return
+        placement = (
+            controller.kind
+            if controller.kind in ("console", "daemon", "ec2")
+            else "unknown"
+        )
+        for provider, auth in sorted(after.items()):
+            if provider not in before or before[provider] == auth:
+                continue
+            if provider not in PROVIDER.values:
+                continue
+            emit_safely_as(
+                self.telemetry,
+                "provider_login_changed",
+                Attribution(
+                    source=current_attribution().source, person=controller.owner_id
+                ),
+                {"provider": provider, "auth": auth, "placement": placement},
+            )
+
+    def _reach_provider_connected(
+        self,
+        before: dict[str, str],
+        after: dict[str, str],
+        controller: AgentController,
+    ) -> None:
+        """The device owner's `provider_connected` milestone, the first time
+        one of their devices reports a provider it can sign in to, whether it
+        was given a login through Switch or signed in on the device itself."""
+        if self.telemetry is None or not self.telemetry.enabled:
+            return
+        if any(
+            auth == "ok" and before.get(provider) != "ok"
+            for provider, auth in after.items()
+        ):
+            reach(
+                self.telemetry,
+                self.session_factory,
+                person=controller.owner_id,
+                milestone="provider_connected",
+                route="none",
+                source=current_attribution().source,
+            )
+
+    def _report_create_refused(
+        self, code: str, via: CreateVia, provider: str, owner_id: str
+    ) -> None:
+        """`agent_create_refused` for a new agent placement refused."""
+        if self.telemetry is None or not self.telemetry.enabled:
+            return
+        emit_safely_as(
+            self.telemetry,
+            "agent_create_refused",
+            Attribution(source=current_attribution().source, person=owner_id),
+            {
+                "reason": code if code in AGENT_PLACEMENT_REFUSAL.values else "other",
+                "via": via,
+                "provider": provider,
+            },
+        )
 
     async def record_opened(
         self,
@@ -1891,7 +1986,12 @@ class ManagementService:
         provider: str,
         *,
         check_placement: bool,
+        refused_via: CreateVia | None,
     ) -> AgentController | None:
+        """The controller an agent is to run on, checked as its owner's and,
+        with `check_placement`, as able to take it now. `refused_via` says
+        where a new agent was asked for, so a placement refused is counted
+        (`agent_create_refused`); None for an existing agent changing."""
         if controller_id is None:
             return None
         controller = await self.owned_controller(
@@ -1913,16 +2013,23 @@ class ManagementService:
                 if controller.kind == "ec2"
                 else None
             )
-            require_placement(
-                controller,
-                provider,
-                leases=await self.leases(session),
-                now=self.now(),
-                interval_seconds=self.settings.status_interval_seconds,
-                waking=machine is not None
-                and machine.desired_state == "running"
-                and machine.state != "ready",
-            )
+            try:
+                require_placement(
+                    controller,
+                    provider,
+                    leases=await self.leases(session),
+                    now=self.now(),
+                    interval_seconds=self.settings.status_interval_seconds,
+                    waking=machine is not None
+                    and machine.desired_state == "running"
+                    and machine.state != "ready",
+                )
+            except ManagementError as refused:
+                if refused_via is not None:
+                    self._report_create_refused(
+                        refused.code, refused_via, provider, owner_id
+                    )
+                raise
         return controller
 
     async def _bump_and_collect(
@@ -2039,6 +2146,7 @@ class ManagementService:
         tenant_id: str,
         owner_id: str,
         request: CreateManagedAgentRequest,
+        via: CreateVia,
     ) -> None:
         """The checks `create_managed_agent` makes before it registers
         anything, raising as it would, with nothing created."""
@@ -2051,6 +2159,7 @@ class ManagementService:
             request.controller_id,
             request.definition.provider,
             check_placement=True,
+            refused_via=via,
         )
         try:
             normalise_icon_url(request.icon_url)
@@ -2064,6 +2173,7 @@ class ManagementService:
         owner_id: str,
         request: CreateManagedAgentRequest,
         protocol: AgentCore,
+        via: CreateVia,
     ) -> dict[str, Any]:
         """Register a new agent through the known-agent spec for its provider,
         and place it. Placement is checked before anything is registered, so a
@@ -2077,6 +2187,7 @@ class ManagementService:
             request.controller_id,
             request.definition.provider,
             check_placement=True,
+            refused_via=via,
         )
         definition = with_directory(request.definition, controller, request.name)
         try:
@@ -2198,6 +2309,7 @@ class ManagementService:
             provider,
             check_placement=existing.controller_id != target_controller_id
             or (target_state == "running" and existing.desired_state != "running"),
+            refused_via=None,
         )
 
     async def patch_managed_agent(
@@ -2287,6 +2399,7 @@ class ManagementService:
             target.controller_id,
             definition.provider,
             check_placement=moved or to_running,
+            refused_via=None,
         )
         directory = definition.directory
         if (
@@ -2697,6 +2810,19 @@ def _known_agent_registration(
 
 # Status fields that change on every report whether or not anything happened.
 _VOLATILE_MACHINE = ("disk_free_bytes", "mem_free_bytes")
+
+
+def _provider_logins(status: dict[str, Any] | None) -> dict[str, str] | None:
+    """Each provider's login state in a status report (`provider_auth`), or
+    None for no report at all: a device's first."""
+    if status is None:
+        return None
+    providers = status.get("providers")
+    return {
+        entry["provider"]: provider_auth(entry)
+        for entry in (providers if isinstance(providers, list) else [])
+        if isinstance(entry, dict) and isinstance(entry.get("provider"), str)
+    }
 
 
 def _status_signature(status: dict[str, Any] | None) -> dict[str, Any] | None:

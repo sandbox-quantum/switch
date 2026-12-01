@@ -326,6 +326,7 @@ def _management(
             booting=False,
         ),
         user_changes=SignalUserChanges(local=LocalUserChanges(), bus=signal_bus),
+        telemetry=None,
     )
 
 

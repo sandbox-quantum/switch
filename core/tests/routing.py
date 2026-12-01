@@ -234,6 +234,7 @@ def router_on(
             message_telemetry=telemetry  # type: ignore[arg-type]
             if telemetry is not None
             else RecordedTelemetry(),
+            telemetry=None,
             announcer=announcer,
         ),
         message_store=MessageStore(),

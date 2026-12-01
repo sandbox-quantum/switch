@@ -1233,7 +1233,7 @@ class TestAnArchivedWorkspace:
                     public_key=None,
                 ),
                 lambda: service.check_new_managed_agent(
-                    session, TENANT_ZERO_ID, owner.id, request
+                    session, TENANT_ZERO_ID, owner.id, request, "gateway"
                 ),
             ):
                 with pytest.raises(ManagementError) as refused:

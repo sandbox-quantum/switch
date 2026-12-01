@@ -76,6 +76,7 @@ from switch_core.names import refuse_hidden_characters
 from switch_core.providers.registry import offered_provider_ids
 from switch_core.rooms_yaml import GroupSpec, RoomReader, template_json_schema
 from switch_core.security_events import SecuritySignal, log_security_event
+from switch_core.telemetry.milestones import making_from_template
 from switch_core.telemetry.templates import report_template_run
 from switch_core.template_guide import TEMPLATE_GUIDE
 from switch_core.template_installs import InstallSource, record_install, source_of
@@ -2403,13 +2404,14 @@ async def _run_document(
         machines=await _owners_machines(),
         providers=offered_provider_ids(protocol.config.feature_flags),
     )
-    result = await _provision_as_agent(
-        plan.document,
-        plan.inputs or None,
-        template_name=template_name,
-        new_agents=plan.new_agents,
-        room_addressing=plan.room_addressing,
-    )
+    with making_from_template(None if source is None else source.template_id):
+        result = await _provision_as_agent(
+            plan.document,
+            plan.inputs or None,
+            template_name=template_name,
+            new_agents=plan.new_agents,
+            room_addressing=plan.room_addressing,
+        )
     if source is not None:
         await record_install(
             protocol.session_factory,

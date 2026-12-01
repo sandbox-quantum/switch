@@ -503,6 +503,20 @@ _LEADING_MENTION_TAG = re.compile(
 )
 
 
+def _teams_reaction(kind: str) -> str:
+    """A Teams reaction type as `reaction_of` reads it. The six classic ones
+    are words (`like`, `heart`, `laugh`, `surprised`, `sad`, `angry`); the
+    rest come as the emoji's code points and a name (`1f525_fire`), which are
+    turned back into the emoji."""
+    head, _, name = kind.partition("_")
+    if not name:
+        return kind
+    try:
+        return "".join(chr(int(part, 16)) for part in head.split("-"))
+    except ValueError:
+        return kind
+
+
 def _strip_leading_mention(text: str) -> str:
     """Drop a single leading ``<at>…</at>`` mention (optionally inside one wrapper
     tag) from Teams message markup.
@@ -3585,6 +3599,8 @@ class TeamsAdapter(PlatformAdapter):
             await self._dispatch_message_delete(activity, channel_id)
         elif activity_type == "messageUpdate":
             await self._dispatch_message_update(activity, channel_id)
+        elif activity_type == "messageReaction":
+            await self._dispatch_reaction(activity, channel_id)
         elif activity_type == "conversationUpdate":
             await self._dispatch_conversation_update(activity, channel_id, chat_type)
         elif activity_type == "installationUpdate":
@@ -4111,6 +4127,36 @@ class TeamsAdapter(PlatformAdapter):
             )
             return
         await self.report_message_deleted(channel_id, message_id)
+
+    async def _dispatch_reaction(
+        self, activity: dict[str, Any], channel_id: str
+    ) -> None:
+        """Reactions added to a message or taken off it. Teams sends them only
+        for the bot's own messages, so on Teams they are reactions to what an
+        agent or Switch posted. `replyToId` is the message's id, the one it
+        went out under."""
+        activity_id = str(activity.get("id", ""))
+        if self._seen_activity(activity_id):
+            return
+        message_id = str(activity.get("replyToId", ""))
+        sender = activity.get("from") or {}
+        sender_id = str(sender.get("aadObjectId") or sender.get("id") or "")
+        if not message_id or not channel_id or not sender_id:
+            return
+        if str(sender.get("id", "")) == f"28:{self._me.app_id}":
+            return
+        for key, added in (("reactionsAdded", True), ("reactionsRemoved", False)):
+            for reaction in activity.get(key) or []:
+                kind = str((reaction or {}).get("type") or "")
+                if kind:
+                    await self.report_reaction(
+                        channel_id,
+                        message_id,
+                        sender_id=sender_id,
+                        reaction=_teams_reaction(kind),
+                        custom=False,
+                        added=added,
+                    )
 
     async def _dispatch_message_update(
         self, activity: dict[str, Any], channel_id: str

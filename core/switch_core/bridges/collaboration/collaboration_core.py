@@ -54,6 +54,7 @@ from switch_core.bridges.collaboration.models import (
     InboundMessage,
     InboundMessageDeleted,
     InboundMessageEdited,
+    InboundReaction,
     InboundUserJoin,
     InboundUserLeave,
     OutboundAttachment,
@@ -83,6 +84,7 @@ from switch_core.db.models import (
     Client,
     ExternalUser,
     ExternalUserClaim,
+    Message,
 )
 from switch_core.db.session_scope import tenant_session
 from switch_core.db.stores.agent_store import AgentStore
@@ -123,8 +125,15 @@ from switch_core.session_activity.service import (
 )
 from switch_core.sessions.attachments import normalise_mime_type
 from switch_core.sessions.errors import SessionError
-from switch_core.telemetry.attribution import attributed, bind_person
-from switch_core.telemetry.service import TelemetryService
+from switch_core.telemetry.attribution import Attribution, attributed, bind_person
+from switch_core.telemetry.origins import agent_origins
+from switch_core.telemetry.reactions import reaction_of
+from switch_core.telemetry.service import TelemetryService, emit_safely_as
+from switch_core.telemetry.snapshot import (
+    AGENT_CLIENT_TYPE,
+    HUMAN_CLIENT_TYPE,
+    normalise_platform,
+)
 from switch_core.tenant_context import no_tenant, tenant_scope
 from switch_core.transport import (
     InboundMedia as TransportMedia,
@@ -242,7 +251,13 @@ _InboundEventT = TypeVar(
     InboundMessageDeleted,
     InboundMessageEdited,
     InboundChannelRemoved,
+    InboundReaction,
 )
+
+# A person posting from Switch Console, as `clients.type` names them
+# (`switch_core.chats.MEMBER_CLIENT_TYPE`; not imported, as that package
+# reaches back into the bridges).
+_MEMBER_CLIENT_TYPE = "member"
 
 # How long to wait for a freshly-invited external-user human actor to actually join a
 # room before giving up on relaying its message.
@@ -812,6 +827,9 @@ class CollaborationCore:
         self._adapter.set_channel_type_handler(self._record_channel_type)
         self._adapter.set_channel_rename_handler(self._handle_channel_named)
         self._adapter.set_agent_presentation_resolver(self._agent_presentation)
+        self._adapter.set_reaction_handler(
+            self._traced("reaction", self._handle_reaction)
+        )
         self._adapter.set_takeback_handlers(
             on_message_deleted=self._traced(
                 "message_deleted", self._handle_message_deleted
@@ -3004,6 +3022,90 @@ class CollaborationCore:
 
     # ── Taken back on the platform ───────────────────────────────────────────
 
+    async def _handle_reaction(self, event: InboundReaction) -> None:
+        """A reaction added to a post or taken off it: counted in product
+        telemetry (`message_reaction`) and nothing else, as the person who
+        reacted when their chat account is linked. Never fails the bridge: a
+        lookup that goes wrong costs the event its `on`, not the reaction. A
+        channel no room is bridged to is not Switch's, so nothing is counted."""
+        telemetry = getattr(self, "_telemetry", None)
+        if telemetry is None or not telemetry.enabled:
+            return
+        if event.channel_id not in self._channel_to_room:
+            return
+        reaction = reaction_of(event.reaction, custom=event.custom)
+        on, origin = await self._whose_post(event.channel_id, event.message_ref)
+        person = await self._linked_person(event.sender_id)
+        emit_safely_as(
+            telemetry,
+            "message_reaction",
+            Attribution(source="messaging_app", person=person),
+            {
+                "bridge_platform": normalise_platform(self._bridge_type),
+                "reaction": reaction.name,
+                "sentiment": reaction.sentiment,
+                "change": "added" if event.added else "removed",
+                "on": on,
+                "agent_origin": origin,
+            },
+        )
+
+    async def _whose_post(
+        self, channel_id: str, message_ref: str
+    ) -> tuple[str, str | None]:
+        """Whose post `message_ref` is, for `message_reaction`: an agent's
+        (with where the agent came from), a person's, a `bot`'s (an
+        integration's, or one of Switch's own notices), or `unknown` for a
+        post the bridge has no record of or could not read."""
+        room_id = self._channel_to_room[channel_id][0]
+        try:
+            async with tenant_session(
+                self._session_factory, await self._room_tenant(room_id)
+            ) as session:
+                mapping = await self._bridge_message_map_store.get_by_external_post_id(
+                    session, self._bridge_id, message_ref
+                )
+                if mapping is None:
+                    return "unknown", None
+                post = (
+                    await session.execute(
+                        select(Message.sender_client_id, Message.content).where(
+                            Message.transport_event_id == mapping.transport_event_id
+                        )
+                    )
+                ).first()
+                if post is None or post.sender_client_id is None:
+                    return "unknown", None
+                client_type = (
+                    await session.execute(
+                        select(Client.type).where(Client.id == post.sender_client_id)
+                    )
+                ).scalar_one_or_none()
+                if client_type == AGENT_CLIENT_TYPE:
+                    agent_id = (
+                        await session.execute(
+                            select(Agent.id).where(
+                                Agent.client_id == post.sender_client_id
+                            )
+                        )
+                    ).scalar_one_or_none()
+                    if agent_id is None:
+                        return "agent", "unknown"
+                    return "agent", (await agent_origins(session, [agent_id]))[agent_id]
+                if client_type in (HUMAN_CLIENT_TYPE, _MEMBER_CLIENT_TYPE):
+                    if (post.content or {}).get(SENDER_IS_APP_MARKER) is True:
+                        return "bot", None
+                    return "person", None
+                return ("bot", None) if client_type is not None else ("unknown", None)
+        except Exception:
+            logger.warning(
+                "Could not read whose post a reaction in channel %s is on; it is "
+                "reported as unknown.",
+                _log_id(channel_id),
+                exc_info=True,
+            )
+            return "unknown", None
+
     async def _handle_message_deleted(self, event: InboundMessageDeleted) -> None:
         """A post was deleted on the platform: delete the room's copy of it.
 
@@ -3647,6 +3749,12 @@ class CollaborationCore:
                 "The agent was not stopped: its controller is not connected to Switch."
             )
             return
+        emit_safely_as(
+            getattr(self, "_telemetry", None),
+            "session_control",
+            Attribution(source="messaging_app", person=actor_id),
+            {"action": "interrupt", "via": "room", "all_agents": False},
+        )
         await tell(
             "Switch has asked the agent to stop its current work. The activity "
             "message will say when it has."

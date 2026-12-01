@@ -3,11 +3,19 @@ import type {
   McpServerConfig,
   PermissionMode,
   SDKAssistantMessage,
+  SDKAssistantMessageError,
   SDKRateLimitInfo,
   SDKResultMessage,
 } from '@anthropic-ai/claude-agent-sdk';
 import type { McpServerSpec, RuntimeMode } from '../adapter';
-import type { ItemType, RequestType, TurnOutcome, UsageLimit, UserInputQuestion } from '../events';
+import type {
+  ItemType,
+  RequestType,
+  TurnErrorKind,
+  TurnOutcome,
+  UsageLimit,
+  UserInputQuestion,
+} from '../events';
 import { mcpApprovalContent } from '../mcp-approval';
 
 const COMMAND_TOOLS = new Set(['Bash', 'BashOutput', 'KillShell', 'KillBash']);
@@ -199,6 +207,37 @@ export function usageLimitNotice(message: SDKAssistantMessage): string | undefin
  */
 export function rateLimitErrorText(message: SDKAssistantMessage): string | undefined {
   return message.error === 'rate_limit' ? assistantText(message) : undefined;
+}
+
+/**
+ * Why a failed turn failed, from the error type the CLI flagged on its last
+ * assistant message and the HTTP status of the API error behind the result,
+ * or null when neither says (the host then reads the message).
+ */
+export function claudeErrorKind(
+  flagged: SDKAssistantMessageError | null,
+  apiStatus: number | null
+): TurnErrorKind | null {
+  switch (flagged) {
+    case 'authentication_failed':
+    case 'oauth_org_not_allowed':
+    case 'account_on_hold':
+    case 'billing_error':
+      return 'auth';
+    case 'rate_limit':
+      return 'rate_limited';
+    case 'overloaded':
+    case 'server_error':
+      return 'overloaded';
+    default:
+      break;
+  }
+  if (apiStatus === null) return null;
+  if (apiStatus === 429) return 'rate_limited';
+  if (apiStatus === 401 || apiStatus === 403) return 'auth';
+  if (apiStatus === 413) return 'too_large';
+  if (apiStatus >= 500) return 'overloaded';
+  return null;
 }
 
 /**

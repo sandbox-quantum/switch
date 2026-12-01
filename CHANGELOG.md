@@ -88,6 +88,35 @@ version of their own to them without also giving them a release of their own.
   sessions and cloud machines count toward their owner, messaging app
   connections toward whoever connected them, and a confirmed linked chat
   account's messages toward that person.
+- **Product telemetry follows each person's way in, and how agents' work
+  goes.** A person's milestones are reported once each, as theirs, with how
+  they got there (switch-buddy, a template, or by hand) and how long after
+  signing up: a provider connected, switch-buddy's first answer, their own
+  agent made and then used, their first room, a messaging app connected, and
+  a teammate's first post in a workspace they made. Messages carry how long a
+  person waited for an agent and how long an agent waited for a person, and
+  whether someone asking an agent owns it. New events report how each agent
+  turn ended (replied, no reply, interrupted or an error, with the provider's
+  kind of error) and which model family ran it, resets, compacts,
+  interrupts and retries, permission requests and how they were answered, a
+  device's provider login going missing or expiring, Switch refusing to put
+  a new agent on a device and why, adding people to a room no messaging app
+  carries, and emoji reactions on Slack, Mattermost, Discord, Teams and
+  Telegram, as a fixed set of names with what each usually means. The usage
+  periods count people talking to agents from a chat account no Switch account
+  has claimed, and linking one says how long after Switch first saw it. Sign-up
+  says where its link came from (`utm_source`, sent by the web dashboard as the
+  `X-Switch-Referral` header) and the web's team survey asks how people heard
+  of Switch. Only counts and fixed values are sent, never what anyone wrote.
+  The "I finished without replying." note a session host posts for an agent
+  is now Switch's, like its other notices: it is not metered, and not counted
+  as the agent's message.
+- **Slack and Discord apps hear reactions.** The Slack app manifests subscribe
+  to `reaction_added` and `reaction_removed`, and Discord connections ask for
+  the reaction intents, which are not privileged. A workspace's own Slack app
+  made earlier needs both events added under Event Subscriptions, and a
+  reinstall, before its reactions are counted. Telegram reports reactions only
+  where the bot is an administrator.
 
 #### Changed
 - **Hosted agents v1 is frozen: every new cloud machine is a box.** There's no
@@ -5326,6 +5355,11 @@ version of their own to them without also giving them a release of their own.
   under**, when the server reports usage itself: its own stable pseudonym for
   you, never your account. Console forgets it when you sign out, remove the
   server or turn sharing off, and the usage-data notice says so.
+- **Usage data covers what you do to a session from its view**: Stop, Reset,
+  Compact and Retry, and how you answered a permission request or a question.
+  An agent's session host also tells the Switch server what kind of error
+  ended a failed turn (rate limited, sign-in refused, overloaded, too large,
+  network), by its class and never its message.
 
 - **Antigravity agents can be steered mid-turn.** A message sent while an
   Antigravity agent works now reaches its running turn, as on Claude Code, Codex

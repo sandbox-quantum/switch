@@ -2,6 +2,7 @@ import { type FeatureFlagState, type FeatureFlags, featureFlagsFrom } from "./fe
 import { LONG_REQUEST_TIMEOUT_MS, gatewayFetch } from "./gatewayFetch";
 import { BULK_ROOMS_MAX, ROOM_USERS_MAX, inChunks } from "./inBatches";
 import { learnTelemetryEnabled } from "../telemetry/report";
+import { signUpReferral } from "../telemetry/referral";
 
 const BASE = "/gateway";
 
@@ -1703,7 +1704,19 @@ export async function signUp(input: {
   password: string;
   display_name: string | null;
 }): Promise<UserInfo> {
-  return jsonRequest<UserInfo>("/auth/signup", "POST", input);
+  const referral = signUpReferral();
+  const res = await gatewayFetch(`${BASE}/auth/signup`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      // A header, not a body field: the body is strict, and an older server
+      // ignores a header it does not know.
+      ...(referral === null ? {} : { "X-Switch-Referral": referral }),
+    },
+    body: JSON.stringify(input),
+  });
+  if (!res.ok) throw await failure(res);
+  return (await res.json()) as UserInfo;
 }
 
 // Throws when the cookie wasn't cleared, so a failed sign-out never looks
@@ -1733,12 +1746,14 @@ export interface TeamSurveyAnswers {
   company_size: string;
   role: string;
   use_cases: string[];
+  /** "How did you hear about Switch?", which a person may leave. */
+  heard_from: string | null;
 }
 
 /** "Tell us about your team": the choices, which the server keeps, and the
  * signed-in person's answers once given. */
 export interface TeamSurvey {
-  choices: { [K in keyof TeamSurveyAnswers]: string[] };
+  choices: { [K in keyof TeamSurveyAnswers]-?: string[] };
   answers: TeamSurveyAnswers | null;
   answered_at: string | null;
 }

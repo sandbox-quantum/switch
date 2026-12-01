@@ -78,6 +78,7 @@ from switch_core.telemetry import TelemetryService, emit_safely
 from switch_core.telemetry.ages import age_days
 from switch_core.telemetry.attribution import current_attribution
 from switch_core.telemetry.buddies import Buddy, as_owners, find_buddy
+from switch_core.telemetry.milestones import reach
 from switch_core.telemetry.service import emit_safely_as
 from switch_core.telemetry.snapshot import (
     normalise_actor_kind,
@@ -1348,6 +1349,7 @@ class RoomService:
             emit_safely(
                 self._telemetry, "room_role_defined", {"exclusive": spec.exclusive}
             )
+        self._reach_first_room(config, channel_type, buddy)
 
         # Only a room a person made counts as activation. Guarded like the
         # emit above it: this runs ahead of the invite, the agent adds and the
@@ -2025,6 +2027,30 @@ class RoomService:
             )
             return None
 
+    def _reach_first_room(
+        self, config: RoomCreateConfig, channel_type: str, buddy: Buddy | None
+    ) -> None:
+        """A person's `first_room` milestone: a room that is not a direct chat,
+        made by them, by a template they ran, or by their switch-buddy. A room
+        another agent made, or Switch adopted from a channel, is nobody's."""
+        if channel_type == "direct":
+            return
+        if buddy is not None:
+            person, route = buddy.owner, "buddy"
+        elif config.created_by_kind == "user":
+            person = config.created_by
+            route = "template" if config.from_template else "manual"
+        else:
+            return
+        reach(
+            self._telemetry,
+            self._session_factory,
+            person=person,
+            milestone="first_room",
+            route=route,
+            source=current_attribution().source,
+        )
+
     async def _bridge_platform(self, bridge_id: str | None) -> str:
         """The platform a bridge id names, as the telemetry catalogue spells it.
 
@@ -2070,19 +2096,34 @@ class RoomService:
             return "unknown"
         return "true" if active else "false"
 
-    async def add_users_to_room(self, room_id: str, user_names: list[str]) -> list[str]:
+    async def add_users_to_room(
+        self,
+        room_id: str,
+        user_names: list[str],
+        *,
+        via: Literal["person", "agent"],
+    ) -> list[str]:
         """Add users to a bridged room; returns the names that did not make it
         (added users are omitted from the result).
 
         Two ways to miss. The bridge may have no external user for the name —
         the person has not yet signed into that workspace — or the platform may
         refuse to add someone it does know. Both come back here, because to the
-        caller they are the same fact: that person is not in the room."""
+        caller they are the same fact: that person is not in the room.
+
+        A room no messaging app carries can gain nobody, and that refusal is
+        counted (`room_users_add_refused`), with whether a person or an agent
+        asked (`via`)."""
         async with self._session_factory() as session:
             room = await self._room_store.get(session, room_id)
             if room is None:
                 raise ValueError(f"Room not found: {room_id}")
         if not room.bridge_id or not room.external_channel_id:
+            emit_safely(
+                self._telemetry,
+                "room_users_add_refused",
+                {"reason": "not_bridged", "via": via},
+            )
             raise ValueError(f"Room {room_id} is not bridged")
         collaboration_core = self._collab_lifecycle.get(room.bridge_id)
         if collaboration_core is None:

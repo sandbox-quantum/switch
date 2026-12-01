@@ -403,9 +403,11 @@ class TestTappingAPrompt:
         assert await _verified(world)
         assert not await _waiting(world)
         # Reported as Ada, whose account it now is.
-        assert world.sink.events("chat_account_linked") == [
-            {"bridge_platform": "slack", "method": "prompt"}
-        ]
+        [linked] = world.sink.events("chat_account_linked")
+        assert linked["bridge_platform"] == "slack"
+        assert linked["method"] == "prompt"
+        # The chat account was first seen moments ago, when it was claimed.
+        assert 0 <= linked["hours_since_first_seen"] < 0.1
         assert world.sink.sent[0].identity["user_id"] == (
             world.telemetry.person_ids(world.ada.id).user_id  # type: ignore[union-attr]
         )

@@ -7,6 +7,7 @@ import uuid
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
+import pytest
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.db.models import Client, CollaborationBridge, Room
@@ -66,7 +67,9 @@ async def test_adding_nobody_reports_nothing(
     room_id = await _bridged_room(session_factory)
     service, sink = _service(session_factory, resolved={})
 
-    assert await service.add_users_to_room(room_id, ["nobody"]) == ["nobody"]
+    assert await service.add_users_to_room(room_id, ["nobody"], via="person") == [
+        "nobody"
+    ]
 
     assert sink.events("room_users_added") == []
 
@@ -77,6 +80,31 @@ async def test_the_people_added_are_counted(
     room_id = await _bridged_room(session_factory)
     service, sink = _service(session_factory, resolved={"ann": "U1"})
 
-    assert await service.add_users_to_room(room_id, ["ann", "nobody"]) == ["nobody"]
+    assert await service.add_users_to_room(room_id, ["ann", "nobody"], via="agent") == [
+        "nobody"
+    ]
 
     assert sink.events("room_users_added") == [{"user_count": 1}]
+
+
+async def test_a_room_no_messaging_app_carries_is_refused_and_counted(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    async with session_factory() as session:
+        room = Room(
+            transport_room_id=f"!{uuid.uuid4().hex[:8]}:test",
+            name="unbridged",
+            description="",
+        )
+        session.add(room)
+        await session.commit()
+        room_id = room.id
+    service, sink = _service(session_factory, resolved={"ann": "U1"})
+
+    with pytest.raises(ValueError, match="not bridged"):
+        await service.add_users_to_room(room_id, ["ann"], via="agent")
+
+    assert sink.events("room_users_add_refused") == [
+        {"reason": "not_bridged", "via": "agent"}
+    ]
+    assert sink.events("room_users_added") == []

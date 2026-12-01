@@ -4,6 +4,7 @@ and the role they hold there."""
 from __future__ import annotations
 
 from contextlib import AbstractContextManager
+from datetime import UTC, datetime
 from typing import Literal
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -28,6 +29,15 @@ def as_person(person: str | None) -> AbstractContextManager[None]:
     own request did not cause (their cloud machine waking, an admin adding
     them)."""
     return attributed(current_attribution().source, person=person)
+
+
+def hours_since(at: object) -> float | None:
+    """Hours from `at` to now, to a tenth, for an `hours_since_*` property;
+    None when `at` is not a time (a row not read back from the database)."""
+    if not isinstance(at, datetime):
+        return None
+    when = at if at.tzinfo else at.replace(tzinfo=UTC)
+    return max(0.0, round((datetime.now(UTC) - when).total_seconds() / 3600, 1))
 
 
 def workspace_role(role: str) -> str:

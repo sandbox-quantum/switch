@@ -388,7 +388,7 @@ async def create_managed_agent(
 ) -> dict[str, Any]:
     return _managed_agent(
         await management.create_managed_agent(
-            session, require_tenant_id(), user.id, body, protocol
+            session, require_tenant_id(), user.id, body, protocol, "gateway"
         )
     )
 

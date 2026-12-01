@@ -4055,6 +4055,10 @@ class MattermostAdapter(PlatformAdapter):
             self._handle_channel_deleted(event)
             return
 
+        if event_type in ("reaction_added", "reaction_removed"):
+            self._handle_reaction(event, added=event_type == "reaction_added")
+            return
+
         if event_type != "posted":
             return
 
@@ -4248,6 +4252,55 @@ class MattermostAdapter(PlatformAdapter):
             return
         self._dispatch(
             self.report_message_edited(channel_id, post_id, post.get("message", "")),
+            loop,
+        )
+
+    def _handle_reaction(self, event: dict[str, Any], *, added: bool) -> None:
+        """A reaction added to a post, or taken off one. Every bot in the
+        channel receives it, so each is reported once. Mattermost names it by
+        its short name (`+1`, `white_check_mark`) and does not say whether it
+        is one of the server's own emoji, so a name the telemetry table does
+        not know is counted as `other`. The bridge's own bots are left out."""
+        data: dict[str, Any] = event.get("data", {})
+        try:
+            reaction = json.loads(data.get("reaction") or "")
+        except (json.JSONDecodeError, TypeError):
+            logger.warning("Mattermost reaction event without a readable reaction")
+            return
+        if not isinstance(reaction, dict):
+            return
+        user_id = str(reaction.get("user_id") or "")
+        post_id = str(reaction.get("post_id") or "")
+        emoji = str(reaction.get("emoji_name") or "")
+        channel_id = str(
+            reaction.get("channel_id")
+            or (event.get("broadcast") or {}).get("channel_id")
+            or ""
+        )
+        if not user_id or not post_id or not emoji or not channel_id:
+            return
+        if user_id in self._bridge_bot_ids or user_id == self._admin_user_id:
+            return
+        change = "added" if added else "removed"
+        if not self._first_sighting(
+            f"reaction:{change}:{post_id}:{user_id}:{emoji}:"
+            f"{reaction.get('create_at')}:{reaction.get('delete_at')}"
+        ):
+            return
+        loop = self._main_loop
+        if loop is None:
+            raise RuntimeError(
+                f"Cannot handle reaction_{change} event: adapter not started"
+            )
+        self._dispatch(
+            self.report_reaction(
+                channel_id,
+                post_id,
+                sender_id=user_id,
+                reaction=emoji,
+                custom=False,
+                added=added,
+            ),
             loop,
         )
 

@@ -505,6 +505,7 @@ async def oidc_callback(
                     "with_invitation": bool(
                         await tenants_with_invitations_for(session_factory, user.email)
                     ),
+                    "referral": "none",
                 },
             )
             if join_tenant:

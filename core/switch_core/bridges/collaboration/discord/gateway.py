@@ -137,6 +137,8 @@ class DiscordGatewayClient:
         intents = discord.Intents.none()
         intents.guilds = True
         intents.guild_messages = True
+        # Not privileged. Reactions are only counted (`message_reaction`).
+        intents.guild_reactions = True
         intents.message_content = message_content
         intents.members = members
         return intents
@@ -176,6 +178,7 @@ class DiscordGatewayClient:
             on_channel_delete=self._on_channel_delete,
             on_thread_delete=self._on_thread_delete,
         )
+        self._connection.set_reaction_handler(self._on_reaction)
         self._connection.set_guild_lifecycle_handlers(
             on_remove=self._on_guild_remove,
             on_join=self._on_guild_join,
@@ -440,6 +443,19 @@ class DiscordGatewayClient:
             adapter = await self._guild_adapter(payload.guild_id)
             if adapter is not None:
                 await adapter.dispatch_message_edit(payload)
+
+    async def _on_reaction(
+        self, payload: discord.RawReactionActionEvent, added: bool
+    ) -> None:
+        """Route a reaction to its guild's bridge, leaving out the bot's own."""
+        if payload.guild_id is None:
+            return
+        if payload.user_id == self._connection.bot_user_id:
+            return
+        with no_tenant():
+            adapter = await self._guild_adapter(payload.guild_id)
+            if adapter is not None:
+                await adapter.dispatch_reaction(payload, added=added)
 
     async def _on_channel_delete(self, channel: discord.abc.GuildChannel) -> None:
         with no_tenant():

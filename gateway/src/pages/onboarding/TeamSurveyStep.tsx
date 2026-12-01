@@ -60,6 +60,7 @@ export default function TeamSurveyStep({
   const [companySize, setCompanySize] = useState<string | null>(null);
   const [role, setRole] = useState<string | null>(null);
   const [useCases, setUseCases] = useState<string[]>([]);
+  const [heardFrom, setHeardFrom] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const complete = companySize !== null && role !== null && useCases.length > 0;
@@ -74,6 +75,7 @@ export default function TeamSurveyStep({
       company_size: companySize,
       role,
       use_cases: useCases,
+      heard_from: heardFrom,
     };
     try {
       const answered = await answerTeamSurvey(answers);
@@ -124,6 +126,15 @@ export default function TeamSurveyStep({
             </label>
           ))}
         </fieldset>
+        {survey.choices.heard_from && survey.choices.heard_from.length > 0 && (
+          <Choice
+            id="heard-from"
+            label="How did you hear about Switch? (optional)"
+            choices={survey.choices.heard_from}
+            value={heardFrom}
+            onChange={setHeardFrom}
+          />
+        )}
         <Button type="submit" className={PRIMARY_BUTTON} disabled={!complete || submitting}>
           {submitting && <Spinner className="size-4" />}
           Continue

@@ -27,6 +27,7 @@ from switch_core.session_activity.restart_sweep import (
     sweep_tenant,
 )
 from switch_core.session_activity.service import AgentSessionActivityService
+from switch_core.telemetry import TelemetryService
 from switch_core.tenant_context import no_tenant, tenant_scope
 
 logger = logging.getLogger(__name__)
@@ -38,10 +39,13 @@ ACTIVITY_RETENTION = timedelta(days=7)
 
 
 async def maintain_once(
-    session_factory: async_sessionmaker[AsyncSession], *, prune: bool
+    session_factory: async_sessionmaker[AsyncSession],
+    telemetry: TelemetryService | None,
+    *,
+    prune: bool,
 ) -> None:
     """One pass over every tenant: expire overdue requests, and prune if asked."""
-    service = AgentSessionActivityService(session_factory)
+    service = AgentSessionActivityService(session_factory, telemetry)
     for tenant_id in await all_tenant_ids(session_factory):
         with tenant_scope(tenant_id):
             try:
@@ -65,7 +69,7 @@ async def end_orphaned_turns_once(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
     """One pass over every tenant: end the turns no host is left to finish."""
-    service = AgentSessionActivityService(session_factory)
+    service = AgentSessionActivityService(session_factory, None)
     for tenant_id in await all_tenant_ids(session_factory):
         with tenant_scope(tenant_id):
             try:
@@ -83,7 +87,10 @@ async def end_orphaned_turns_once(
                 )
 
 
-async def maintenance_loop(session_factory: async_sessionmaker[AsyncSession]) -> None:
+async def maintenance_loop(
+    session_factory: async_sessionmaker[AsyncSession],
+    telemetry: TelemetryService | None,
+) -> None:
     """Session-activity upkeep every 5 s; orphaned turns every minute."""
     with no_tenant():
         since_prune = PRUNE_EVERY_SECONDS
@@ -97,7 +104,7 @@ async def maintenance_loop(session_factory: async_sessionmaker[AsyncSession]) ->
                 if since_orphans >= ORPHANS_EVERY_SECONDS:
                     since_orphans = 0.0
                     await end_orphaned_turns_once(session_factory)
-                await maintain_once(session_factory, prune=prune)
+                await maintain_once(session_factory, telemetry, prune=prune)
             except Exception:
                 logger.exception("Session-activity upkeep failed")
             else:
@@ -113,7 +120,9 @@ SWEEP_KEY = "all"
 
 
 def own_maintenance(
-    ownership: Ownership, session_factory: async_sessionmaker[AsyncSession]
+    ownership: Ownership,
+    session_factory: async_sessionmaker[AsyncSession],
+    telemetry: TelemetryService | None,
 ) -> OwnedKind:
     """Register the session-activity sweeps as owned work, wanted by this
     process; they run here only while it holds them."""
@@ -121,7 +130,8 @@ def own_maintenance(
 
     def launch(key: str) -> None:
         task = asyncio.create_task(
-            maintenance_loop(session_factory), name="session-activity-sweeps"
+            maintenance_loop(session_factory, telemetry),
+            name="session-activity-sweeps",
         )
         running[key] = task
         task.add_done_callback(lambda done: ended(key, done))

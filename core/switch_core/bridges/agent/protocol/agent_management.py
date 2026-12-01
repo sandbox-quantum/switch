@@ -15,10 +15,15 @@ reason code and a sentence the agent can relay to a person as it is.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Protocol
+from typing import TYPE_CHECKING, Any, Literal, Protocol
 
 if TYPE_CHECKING:
     from switch_core.bridges.agent.protocol.agent_core import AgentCore
+
+# Where a new agent was asked for, which a refused placement is counted by
+# (`agent_create_refused`): the web or Switch Console, an agent's tool, or a
+# template run.
+CreateVia = Literal["gateway", "agent_tool", "template_run"]
 
 
 class AgentManagementRefused(ValueError):
@@ -132,12 +137,14 @@ class AgentManagementPort(Protocol):
         owner_id: str,
         spec: NewManagedAgent,
         protocol: AgentCore,
+        via: CreateVia,
     ) -> dict[str, Any]:
-        """Create and place a managed agent owned by `owner_id`."""
+        """Create and place a managed agent owned by `owner_id`. `via` is
+        where it was asked for, which a refused placement is counted by."""
         ...
 
     async def check_new_agent(
-        self, tenant_id: str, owner_id: str, spec: NewManagedAgent
+        self, tenant_id: str, owner_id: str, spec: NewManagedAgent, via: CreateVia
     ) -> CheckedPlacement:
         """Every check `create_agent` makes before it registers anything (the
         machine is the owner's and can run the provider now, the definition

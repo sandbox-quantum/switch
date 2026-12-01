@@ -221,6 +221,8 @@ made is not known.
 | `chat_member_changed` | `server_kind` · `change`: `added` / `removed` · `member_kind`: `person` / `agent` · `outcome` · `failure_reason` |
 | `chat_control_sent` | `server_kind` · `command`: `interrupt` / `reset` / `compact` / `retry` · `outcome` · `failure_reason` |
 | `chat_approval_answered` | `server_kind` · `outcome` · `failure_reason` |
+| `session_control` | `action`: `interrupt` / `reset` / `compact` / `retry` · `agent_type` · `server_kind` · `outcome` · `failure_reason`: `none` / `rejected` (the session's host refused it) / `error` (it could not be delivered). Sent from the session view, which talks to the session's host directly; the Switch server reports the same controls sent from a room or a chat itself |
+| `approval_answered` | `kind`: `approval` / `questions` · `decision`: `accept` / `accept_for_session` / `decline` / `cancel` (which kind of option was chosen) / `answered` (questions) / `unknown` (the request could not be read back) · `agent_type` · `server_kind` · `outcome` · `failure_reason`: `none` / `rejected` / `error`. A permission request or question answered in the session view, whose decision the server does not learn. Never the request's title, the tool it asked about, its arguments, an option's label or anything typed |
 
 A message sent tells us *"someone sent a message in a thread, with a file, that
 named an agent"*. It does not tell us the text, the file, the chat, or which

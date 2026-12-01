@@ -134,6 +134,7 @@ from switch_core.room_service import RoomService
 from switch_core.telemetry import emit_safely
 from switch_core.telemetry.ages import age_days
 from switch_core.telemetry.attribution import bind_person
+from switch_core.telemetry.catalogue import HEARD_FROM
 from switch_core.tenant_context import tenant_scope
 from switch_core.version import server_declaration
 from switch_core.visibility.box_provision import ask_for_box
@@ -141,6 +142,25 @@ from switch_core.visibility.guards import get_operator_list
 from switch_core.visibility.operators import OperatorList
 
 logger = logging.getLogger(__name__)
+
+# Where the link to the sign-up page came from, as the web dashboard read it
+# from the link's `utm_source` into one of `HEARD_FROM`'s categories. A header
+# rather than a field of the strict body, so a server without it ignores it.
+REFERRAL_HEADER = "x-switch-referral"
+
+
+def signup_referral(request: Request) -> str:
+    """The sign-up's `referral`: the category the dashboard sent, `none` when
+    it sent none, and `other` for a value that is not one, which no dashboard
+    of this server's sends."""
+    sent = request.headers.get(REFERRAL_HEADER)
+    if sent is None:
+        return "none"
+    if sent in HEARD_FROM.values:
+        return sent
+    logger.warning("A sign-up carried a referral that is not a category: %r", sent[:40])
+    return "other"
+
 
 router = APIRouter()
 
@@ -399,6 +419,7 @@ async def signup(
                 "with_invitation": bool(
                     await tenants_with_invitations_for(session_factory, user.email)
                 ),
+                "referral": signup_referral(request),
             },
         )
         if joins_tenant_zero:

@@ -48,6 +48,18 @@ USE_CASES = (
     "Internal tools",
     "Other",
 )
+# "How did you hear about Switch?": optional, so a person may leave it.
+HEARD_FROM = (
+    "Search engine",
+    "Social media",
+    "A colleague or friend",
+    "GitHub",
+    "Slack or Teams app directory",
+    "An event or talk",
+    "A newsletter or blog",
+    "An AI assistant",
+    "Other",
+)
 
 
 # Each choice as telemetry reports it: a slug from the catalogue's closed set,
@@ -55,6 +67,23 @@ USE_CASES = (
 COMPANY_SIZE_SLUGS = dict(zip(COMPANY_SIZES, TEAM_SURVEY_COMPANY_SIZES, strict=True))
 ROLE_SLUGS = dict(zip(ROLES, TEAM_SURVEY_ROLES, strict=True))
 USE_CASE_SLUGS = dict(zip(USE_CASES, TEAM_SURVEY_USE_CASES, strict=True))
+HEARD_FROM_SLUGS = dict(
+    zip(
+        HEARD_FROM,
+        (
+            "search",
+            "social_media",
+            "colleague",
+            "github",
+            "marketplace",
+            "event",
+            "newsletter_blog",
+            "ai_assistant",
+            "other",
+        ),
+        strict=True,
+    )
+)
 
 
 def _one_of(choices: tuple[str, ...]) -> Callable[[str], str]:
@@ -80,12 +109,16 @@ class TeamSurveyAnswers(BaseModel):
     use_cases: Annotated[
         list[str], Field(min_length=1), AfterValidator(_distinct_use_cases)
     ]
+    # Asked after the others, and the one a person may leave: answers given
+    # before it was asked have none.
+    heard_from: Annotated[str, AfterValidator(_one_of(HEARD_FROM))] | None = None
 
 
 class TeamSurveyChoices(BaseModel):
     company_size: list[str]
     role: list[str]
     use_cases: list[str]
+    heard_from: list[str]
 
 
 class TeamSurveyView(BaseModel):
@@ -100,6 +133,7 @@ def _view(user: User) -> TeamSurveyView:
             company_size=list(COMPANY_SIZES),
             role=list(ROLES),
             use_cases=list(USE_CASES),
+            heard_from=list(HEARD_FROM),
         ),
         # Read back unchecked: a choice retired since it was given stays as given.
         answers=None
@@ -135,6 +169,11 @@ async def answer_team_survey(
             "company_size": COMPANY_SIZE_SLUGS[answers.company_size],
             "role": ROLE_SLUGS[answers.role],
             **{f"use_{slug}": slug in chosen for slug in TEAM_SURVEY_USE_CASES},
+            "heard_from": (
+                "none"
+                if answers.heard_from is None
+                else HEARD_FROM_SLUGS[answers.heard_from]
+            ),
         },
     )
     return _view(user)

@@ -84,6 +84,7 @@ from switch_core.telemetry.deployment import (
     milestone_claimed,
     seconds_since_install,
 )
+from switch_core.telemetry.milestones import reach
 from switch_core.telemetry.service import emit_safely_as
 from switch_core.telemetry.snapshot import normalise_platform
 from switch_core.tenant_context import current_tenant_id, no_tenant
@@ -1876,6 +1877,15 @@ class CollaborationBridgeLifecycleService:
                 connection_kind=kind,
                 person=person,
             )
+            if not preconfigured:
+                reach(
+                    self._telemetry,
+                    self._session_factory,
+                    person=person,
+                    milestone="messaging_app_connected",
+                    route="none",
+                    source=current_attribution().source,
+                )
         # Claimed while telemetry is off too, so switching it on later does
         # not report a connector added long before. Once-ever, so a bridge
         # that already reported still asks, in case the deployment-wide claim

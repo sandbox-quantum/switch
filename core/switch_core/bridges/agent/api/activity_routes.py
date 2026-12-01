@@ -103,6 +103,13 @@ class ActivityReport(BaseModel):
     usage: list[TokenUsageIn] = Field(
         default_factory=list, max_length=MAX_MODELS_PER_TURN
     )
+    # Why a turn ended in an error, on its own row: the host's reading of the
+    # provider's failure, never its message. Hosts that predate it do not
+    # send it, and such a turn counts as `other`.
+    error_kind: (
+        Literal["rate_limited", "auth", "overloaded", "too_large", "network", "other"]
+        | None
+    ) = None
 
 
 class OptionIn(BaseModel):
@@ -205,9 +212,13 @@ async def report_started(
 
 @router.post("/{session_id}/activity", response_model_by_alias=True)
 async def report_activity(
-    session_id: _Id, body: ActivityReport, agent: AuthenticatedAgent, factory: Factory
+    session_id: _Id,
+    body: ActivityReport,
+    agent: AuthenticatedAgent,
+    factory: Factory,
+    telemetry: Telemetry,
 ) -> ActivityReceipt:
-    recorded = await AgentSessionActivityService(factory).report_item(
+    recorded = await AgentSessionActivityService(factory, telemetry).report_item(
         agent.id,
         session_id,
         turn_id=body.turn_id,
@@ -215,6 +226,7 @@ async def report_activity(
         kind=body.kind,
         subagent=body.subagent,
         delivery=body.delivery,
+        error_kind=body.error_kind,
         revision=body.revision,
         status=body.status,
         title=body.title,
@@ -240,9 +252,13 @@ async def report_activity(
 
 @router.post("/{session_id}/approvals", response_model_by_alias=True)
 async def open_approval(
-    session_id: _Id, body: ApprovalOpen, agent: AuthenticatedAgent, factory: Factory
+    session_id: _Id,
+    body: ApprovalOpen,
+    agent: AuthenticatedAgent,
+    factory: Factory,
+    telemetry: Telemetry,
 ) -> ApprovalView:
-    row = await AgentSessionActivityService(factory).open_approval(
+    row = await AgentSessionActivityService(factory, telemetry).open_approval(
         agent.id,
         session_id,
         request_id=body.request_id,
@@ -273,9 +289,13 @@ async def open_approval(
 
 @router.post("/{session_id}/approvals/{request_id}/close", response_model_by_alias=True)
 async def close_approval(
-    session_id: _Id, request_id: _Id, agent: AuthenticatedAgent, factory: Factory
+    session_id: _Id,
+    request_id: _Id,
+    agent: AuthenticatedAgent,
+    factory: Factory,
+    telemetry: Telemetry,
 ) -> ApprovalView:
-    row = await AgentSessionActivityService(factory).close_approval(
+    row = await AgentSessionActivityService(factory, telemetry).close_approval(
         agent.id, session_id, request_id
     )
     return ApprovalView.of(row)
@@ -287,7 +307,7 @@ async def close_approval(
 async def mark_delivered(
     session_id: _Id, request_id: _Id, agent: AuthenticatedAgent, factory: Factory
 ) -> ApprovalView:
-    row = await AgentSessionActivityService(factory).mark_delivered(
+    row = await AgentSessionActivityService(factory, None).mark_delivered(
         agent.id, session_id, request_id
     )
     return ApprovalView.of(row)
@@ -298,5 +318,7 @@ async def undelivered_outcomes(
     agent: AuthenticatedAgent, factory: Factory
 ) -> list[ApprovalView]:
     """Answers and expiries the agent has not acknowledged, oldest first."""
-    rows = await AgentSessionActivityService(factory).undelivered_outcomes(agent.id)
+    rows = await AgentSessionActivityService(factory, None).undelivered_outcomes(
+        agent.id
+    )
     return [ApprovalView.of(row) for row in rows]

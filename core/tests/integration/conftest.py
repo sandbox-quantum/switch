@@ -646,6 +646,7 @@ async def harness(
                 connections=connections,
                 frontend_base_url=config.dashboard_base_url,
                 message_telemetry=message_telemetry,
+                telemetry=None,
             ),
             message_store=session_env.message_store,
             client_store=session_env.client_store,
@@ -749,7 +750,9 @@ async def harness(
                 config=config,
                 client_factory=client_factory,
                 session_activity_listener=session_activity_listener,
-                session_activity_service=AgentSessionActivityService(session_factory),
+                session_activity_service=AgentSessionActivityService(
+                    session_factory, None
+                ),
                 connections=connections,
                 ownership=ownership,
                 cursor_writer=cursor_writer,

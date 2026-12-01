@@ -850,7 +850,6 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
         store=OwnershipLeaseStore(),
         processes=SwitchCoreProcessStore(),
     )
-    own_session_activity_maintenance(ownership, session_factory)
     # Every owned consumer's progress, written in batches
     # (`transport/cursors.py`).
     cursor_writer = CursorWriter(
@@ -943,6 +942,7 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
     message_telemetry = MessageTelemetry(
         telemetry=telemetry, session_factory=session_factory
     )
+    own_session_activity_maintenance(ownership, session_factory, telemetry)
 
     # ── Switch Trust guardrails ──────────────────────────────────────────────
     trust_client, trust_http = build_trust_client(session_factory, config)
@@ -1027,6 +1027,7 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
             connections=connections,
             frontend_base_url=config.dashboard_base_url,
             message_telemetry=message_telemetry,
+            telemetry=telemetry,
             announcer=announcer,
         ),
         message_store=message_store,
@@ -1160,7 +1161,9 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
         config=config,
         client_factory=client_factory,
         session_activity_listener=session_activity_listener,
-        session_activity_service=AgentSessionActivityService(session_factory),
+        session_activity_service=AgentSessionActivityService(
+            session_factory, telemetry
+        ),
         connections=connections,
         ownership=ownership,
         cursor_writer=cursor_writer,
@@ -1242,6 +1245,7 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
         process_lease,
         user_change_publisher,
         box_cluster=box_cluster,
+        telemetry=telemetry,
     )
 
     # ── FastAPI apps ─────────────────────────────────────────────────────────
@@ -1266,7 +1270,8 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
         session_factory=session_factory,
         config=config,
         approval_outcomes=ApprovalOutcomes(
-            session_activity_listener, AgentSessionActivityService(session_factory)
+            session_activity_listener,
+            AgentSessionActivityService(session_factory, telemetry),
         ),
         controller_auth=management.authenticator,
         connections=connections,

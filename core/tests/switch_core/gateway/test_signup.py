@@ -786,7 +786,12 @@ async def test_a_sign_up_reports_the_account_and_the_new_machine(signup_app, rep
     assert (await _signup(signup_app)).status_code == 201
 
     assert reported.events("account_created") == [
-        {"method": "signup", "email_kind": "work", "with_invitation": False}
+        {
+            "method": "signup",
+            "email_kind": "work",
+            "with_invitation": False,
+            "referral": "none",
+        }
     ]
     assert reported.events("cloud_machine_requested") == [{"change": "new"}]
 
@@ -811,6 +816,26 @@ async def test_signing_up_and_in_are_reported_as_the_person(signup_app, reported
     }
     assert len(people) == 1
     assert user.id not in people
+
+
+async def test_a_sign_up_says_where_its_link_came_from(signup_app, reported):
+    """A closed category the dashboard read from the link, never the link: a
+    value that is not one is `other`, and never refuses the sign-up."""
+    for email, referral in (
+        ("linked@example.com", "github"),
+        ("odd@example.com", "a-blog.example"),
+    ):
+        response = await signup_app.client.post(
+            "/auth/signup",
+            json={"email": email, "password": PASSWORD},
+            headers={"X-Switch-Referral": referral},
+        )
+        assert response.status_code == 201, response.text
+
+    assert [event["referral"] for event in reported.events("account_created")] == [
+        "github",
+        "other",
+    ]
 
 
 async def test_a_claim_that_changes_nothing_is_not_reported(signup_app, reported):
@@ -852,7 +877,12 @@ async def test_refused_sign_ups_say_why(signup_app, reported):
         {"reason": "disabled"},
     ]
     assert reported.events("account_created") == [
-        {"method": "signup", "email_kind": "work", "with_invitation": False}
+        {
+            "method": "signup",
+            "email_kind": "work",
+            "with_invitation": False,
+            "referral": "none",
+        }
     ]
 
 

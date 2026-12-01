@@ -27,8 +27,10 @@ created on the first bridged message rather than eagerly for the whole guild.
 ## 2. Enable privileged gateway intents
 
 The adapter requests these gateway intents: `guilds`, `guild_messages`,
-`dm_messages`, `message_content`, `members`. Two of these are **privileged** and
-must be toggled on under **Bot → Privileged Gateway Intents**:
+`dm_messages`, `guild_reactions`, `dm_reactions`, `message_content`, `members`.
+The reaction intents are only for product telemetry's reaction counts and are
+not privileged. Two of the others are **privileged** and must be toggled on
+under **Bot → Privileged Gateway Intents**:
 
 - **Message Content Intent** — required to read message text.
 - **Server Members Intent** — required for member lookups and per-channel

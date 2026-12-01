@@ -500,7 +500,7 @@ async def hold_new_agent(
     pinned = replace(spec, machine=placement.machine_id)
 
     async def apply() -> None:
-        await port.create_agent(tenant_id, owner.id, pinned, protocol)
+        await port.create_agent(tenant_id, owner.id, pinned, protocol, "agent_tool")
 
     result = await _hold(
         protocol,

@@ -362,7 +362,7 @@ async def create_agent(
         start=start,
     )
     placement = await port.check_new_agent(
-        permitted.tenant_id, permitted.owner.id, spec
+        permitted.tenant_id, permitted.owner.id, spec, "agent_tool"
     )
     confirming = new_agent_fields_to_confirm(spec, placement)
     if confirming:
@@ -377,7 +377,7 @@ async def create_agent(
             confirming=confirming,
         )
     created = await port.create_agent(
-        permitted.tenant_id, permitted.owner.id, spec, protocol
+        permitted.tenant_id, permitted.owner.id, spec, protocol, "agent_tool"
     )
     await record_new_agent_by_agent(protocol, caller_id=get_agent_id(), created=created)
     return created

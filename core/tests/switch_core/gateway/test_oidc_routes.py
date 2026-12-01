@@ -1079,7 +1079,12 @@ class TestTheCallbackPlacesTheUserInATenant:
             assert user is not None
 
         assert sink.events("account_created") == [
-            {"method": "oidc", "email_kind": "work", "with_invitation": False}
+            {
+                "method": "oidc",
+                "email_kind": "work",
+                "with_invitation": False,
+                "referral": "none",
+            }
         ]
         assert sink.events("signed_in") == [{"method": "oidc"}]
         assert {record.properties["source"] for record in sink.sent} == {source}

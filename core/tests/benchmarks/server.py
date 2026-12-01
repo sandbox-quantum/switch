@@ -490,7 +490,7 @@ async def _serve(
         lambda: create_unpooled_engine(config)
     )
     await activity_listener.start()
-    activity = AgentSessionActivityService(session_factory)
+    activity = AgentSessionActivityService(session_factory, None)
     invites = InviteBus()
     ephemeral = EphemeralBus()
 
@@ -534,6 +534,7 @@ async def _serve(
             connections=connections,
             frontend_base_url=config.dashboard_base_url,
             message_telemetry=message_telemetry,
+            telemetry=None,
         ),
         message_store=session_env.message_store,
         client_store=session_env.client_store,

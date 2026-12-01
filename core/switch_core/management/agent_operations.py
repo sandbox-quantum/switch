@@ -21,6 +21,7 @@ from switch_core.bridges.agent.protocol.agent_core import AgentCore
 from switch_core.bridges.agent.protocol.agent_management import (
     AgentManagementRefused,
     CheckedPlacement,
+    CreateVia,
     ManagedAgentChanges,
     NewManagedAgent,
 )
@@ -294,7 +295,7 @@ class ManagementAgentOperations:
         )
 
     async def check_new_agent(
-        self, tenant_id: str, owner_id: str, spec: NewManagedAgent
+        self, tenant_id: str, owner_id: str, spec: NewManagedAgent, via: CreateVia
     ) -> CheckedPlacement:
         async with tenant_session(self._session_factory, tenant_id) as session:
             controller = await self._resolve_machine(
@@ -303,7 +304,7 @@ class ManagementAgentOperations:
             request = self._create_request(spec, controller)
             try:
                 await self._service.check_new_managed_agent(
-                    session, tenant_id, owner_id, request
+                    session, tenant_id, owner_id, request, via
                 )
             except ManagementError as exc:
                 raise self._refusal(exc, controller, spec.provider) from exc
@@ -320,6 +321,7 @@ class ManagementAgentOperations:
         owner_id: str,
         spec: NewManagedAgent,
         protocol: AgentCore,
+        via: CreateVia,
     ) -> dict[str, Any]:
         async with tenant_session(self._session_factory, tenant_id) as session:
             controller = await self._resolve_machine(
@@ -328,7 +330,7 @@ class ManagementAgentOperations:
             request = self._create_request(spec, controller)
             try:
                 view = await self._service.create_managed_agent(
-                    session, tenant_id, owner_id, request, protocol
+                    session, tenant_id, owner_id, request, protocol, via
                 )
             except ManagementError as exc:
                 raise self._refusal(exc, controller, spec.provider) from exc

@@ -1808,6 +1808,7 @@ def test_starting_begins_polling_and_learns_the_bot_id() -> None:
         "edited_channel_post",
         "my_chat_member",
         "callback_query",
+        "message_reaction",
     ]
 
 

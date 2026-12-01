@@ -175,6 +175,8 @@ from switch_core.telemetry import TelemetryService, emit_after_commit, emit_safe
 from switch_core.telemetry.ages import age_days
 from switch_core.telemetry.attribution import current_attribution
 from switch_core.telemetry.buddies import Buddy, as_owners, find_buddy
+from switch_core.telemetry.milestones import current_template_run, reach
+from switch_core.telemetry.origins import BUDDY_TEMPLATE_ID
 from switch_core.telemetry.service import emit_safely_as
 from switch_core.telemetry.snapshot import normalise_known_agent_type
 from switch_core.tenant_context import current_tenant_id, tenant_scope
@@ -226,6 +228,22 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 LIST_ALL_ROOMS_MAX = 500
+
+
+# The line an agent's session host posts in the agent's name for a turn that
+# ended without the agent posting anything (`unpostedReply` in the host),
+# followed, for a turn that failed, by why. Switch Console's chat reads the
+# same words, so the body is kept as the host wrote it.
+HOST_NO_REPLY_LINE = "I finished without replying."
+_HOST_NO_REPLY_FAILED = f"{HOST_NO_REPLY_LINE} The turn failed"
+
+
+def is_host_no_reply(content: str) -> bool:
+    """Whether a post is the host's no-reply line rather than the agent's own
+    words. It is marked as said for the agent (`SAID_FOR_AGENT_FLAG`) and not
+    metered, so it is neither a message the agent sent nor something the
+    tenant pays for, and a turn that ends with only it posted is `no_reply`."""
+    return content == HOST_NO_REPLY_LINE or content.startswith(_HOST_NO_REPLY_FAILED)
 
 
 def _encode_room_cursor(created_at: datetime | str, room_id: str) -> str:
@@ -721,6 +739,8 @@ class AgentCore:
                 await self.telemetry.emit_milestone(
                     "first_agent_registered", known_agent_type=runtime
                 )
+            if parent_agent_id is None:
+                self._reach_own_agent_created(owner_id, buddy)
 
         async with self.session_factory() as session:
             registered = await self.agent_store.get(session, agent_id)
@@ -731,6 +751,29 @@ class AgentCore:
             agent_id=agent_id,
             api_key=api_key,
             oauth_client_id=oauth_client_id,
+        )
+
+    def _reach_own_agent_created(
+        self, owner_id: str | None, buddy: Buddy | None
+    ) -> None:
+        """The owner's `own_agent_created` milestone for a new agent that is
+        not a switch-buddy (nor a subagent, which its parent made): made by
+        their switch-buddy, by a template run, or by them."""
+        template = current_template_run()
+        if template is not None and template.template_id == BUDDY_TEMPLATE_ID:
+            return
+        if buddy is not None:
+            person, route = buddy.owner, "buddy"
+        else:
+            person = owner_id
+            route = "template" if template is not None else "manual"
+        reach(
+            self.telemetry,
+            self.session_factory,
+            person=person,
+            milestone="own_agent_created",
+            route=route,
+            source=current_attribution().source,
         )
 
     async def _acting_buddy(self, tenant_id: str) -> Buddy | None:
@@ -2113,6 +2156,9 @@ class AgentCore:
             if already is not None:
                 return SentMessage(event_id=already, trust=None)
         client.admit_message(content)
+        host_line = ui is None and is_host_no_reply(content)
+        if host_line:
+            extra_content = {**(extra_content or {}), SAID_FOR_AGENT_FLAG: True}
         thread_root_id: str | None = None
         if thread_id is not None:
             thread_root_id = await self._resolve_thread_root(
@@ -2138,7 +2184,7 @@ class AgentCore:
             delivered,
             thread_root_id=thread_root_id,
             extra_content=extra_content,
-            metered=True,
+            metered=not host_line,
             authored=content,
             client_txn_id=client_txn_id,
         )
@@ -3644,7 +3690,9 @@ class AgentCore:
                 await self._require_room_roster_change(session, agent_id, room_id)
             )
         try:
-            return await self.room_service.add_users_to_room(room_id, user_names)
+            return await self.room_service.add_users_to_room(
+                room_id, user_names, via="agent"
+            )
         except ValueError as e:
             raise ValueError(f"Failed to add users: {str(e)}") from e
 

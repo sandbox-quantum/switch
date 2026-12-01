@@ -724,7 +724,7 @@ async def test_a_room_the_agent_has_had_a_turn_in_says_so(
             ).all()
         ]
     with tenant_scope(TENANT_ZERO_ID):
-        await AgentSessionActivityService(session_factory).report_item(
+        await AgentSessionActivityService(session_factory, None).report_item(
             subject.id,
             "session-1",
             turn_id="turn-1",

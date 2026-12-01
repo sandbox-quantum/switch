@@ -21,7 +21,7 @@ from switch_core.db.stores.external_user_store import (
     NoSuchLink,
 )
 from switch_core.db.stores.user_store import UserStore
-from switch_core.telemetry.people import as_person
+from switch_core.telemetry.people import as_person, hours_since
 from switch_core.telemetry.service import TelemetryService, emit_after_commit
 from switch_core.telemetry.snapshot import normalise_platform
 
@@ -160,7 +160,11 @@ async def record_confirmed_link(
             session,
             telemetry,
             "chat_account_linked",
-            {"bridge_platform": normalise_platform(bridge.type), "method": by},
+            {
+                "bridge_platform": normalise_platform(bridge.type),
+                "method": by,
+                "hours_since_first_seen": hours_since(account.created_at),
+            },
         )
     await session.commit()
     return linked_notice(
