@@ -204,6 +204,7 @@ export default function GetStartedPage() {
           snapshot={snapshot}
           localDevice={useLocal ? local : null}
           readError={error ?? providersError}
+          limited={!useLocal && cloud.limited}
           providers={providers}
           existing={buddy ? { agentId: buddy.agent_id, name: buddy.name } : null}
           onOpen={openChat}
@@ -344,6 +345,7 @@ function MeetPage({
   snapshot,
   localDevice,
   readError,
+  limited,
   providers,
   existing,
   onOpen,
@@ -358,6 +360,8 @@ function MeetPage({
   snapshot: CloudSnapshot | null;
   localDevice: ReturnType<typeof useLocalDevice> | null;
   readError: string | null;
+  /** `readError` is the per-person cloud box limit: said under its own title. */
+  limited: boolean;
   /** The providers Switch runs; null while they load. */
   providers: ProviderInfo[] | null;
   existing: { agentId: string; name: string } | null;
@@ -537,7 +541,16 @@ function MeetPage({
           {resetError && <Alert>{resetError}</Alert>}
         </div>
       )}
-      {readError && <Alert>{readError}</Alert>}
+      {readError &&
+        (limited ? (
+          // A limit, not a failure: nothing here to retry or wait for.
+          <p role="status" className="mx-auto max-w-[540px] text-center text-sm text-foreground">
+            <strong className="block">You’ve reached your cloud box limit</strong>
+            {readError}
+          </p>
+        ) : (
+          <Alert>{readError}</Alert>
+        ))}
       {openError && <Alert>{openError}</Alert>}
       {addingDevice && (
         <AddMachineDialog

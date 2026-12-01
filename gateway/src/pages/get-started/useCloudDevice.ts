@@ -3,6 +3,7 @@ import {
   type CloudMachine,
   type Controller,
   type ManagedAgent,
+  ManagementApiError,
   fetchControllers,
   fetchManagedAgents,
 } from "../../data/management";
@@ -32,11 +33,16 @@ function message(error: unknown, fallback: string): string {
 export function useCloudDevice(): {
   snapshot: CloudSnapshot | null;
   error: string | null;
+  /** The person has a cloud box in as many workspaces as they may: `error` is the server's words for it. */
+  limited: boolean;
   refresh: () => void;
 } {
   const [snapshot, setSnapshot] = useState<CloudSnapshot | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [limited, setLimited] = useState(false);
   const ensured = useRef(false);
+  // Refused for the per-person limit: asking again every few seconds won't free a slot.
+  const full = useRef(false);
   const timer = useRef<ReturnType<typeof setInterval> | null>(null);
 
   const read = useCallback(async () => {
@@ -56,7 +62,11 @@ export function useCloudDevice(): {
       }
       // No box yet, or one put away while they were gone (10a): claiming it
       // makes or brings it back, the same as choosing Switch Cloud does.
-      if ((machine === null || machine.desired_state === "retained") && !ensured.current) {
+      if (
+        (machine === null || machine.desired_state === "retained") &&
+        !ensured.current &&
+        !full.current
+      ) {
         ensured.current = true;
         // Asked again on the next read when it cannot be had now (all in use, say).
         machine = await ensureCloudMachine().finally(() => {
@@ -72,8 +82,12 @@ export function useCloudDevice(): {
         agents,
         boxElsewhere: hosted.box_elsewhere === true,
       });
-      setError(null);
+      if (!full.current) setError(null);
     } catch (caught) {
+      if (caught instanceof ManagementApiError && caught.code === "person_boxes_full") {
+        full.current = true;
+        setLimited(true);
+      }
       setError(message(caught, "Switch Cloud could not be reached."));
     }
   }, []);
@@ -87,7 +101,7 @@ export function useCloudDevice(): {
   }, [read]);
 
   const refresh = useCallback(() => void read(), [read]);
-  return { snapshot, error, refresh };
+  return { snapshot, error, limited, refresh };
 }
 
 /** Whether the device runs and can be given a login: up, connected, and holding its key. */
