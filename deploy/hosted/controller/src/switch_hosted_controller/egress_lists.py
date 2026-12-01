@@ -71,7 +71,15 @@ PARTS: dict[str, tuple[str, ...]] = {
     "github": ("github.com", "api.github.com", "codeload.github.com"),
     # Off and opt-in on its own: both serve files straight to a shell.
     "github-downloads": ("raw.githubusercontent.com", "objects.githubusercontent.com"),
-    "ai-providers": ("aiplatform.googleapis.com", "oauth2.googleapis.com"),
+    # The hosts the controller's provider gateway forwards to (`provider-gateway.ts`: Anthropic, OpenAI and Vertex,
+    # with Google's token host for Vertex). On a split box only the controller's login may reach them, so every AI
+    # call goes through the gateway and its daily cap. A provider the gateway doesn't forward stays off this list.
+    "ai-providers": (
+        "aiplatform.googleapis.com",
+        "api.anthropic.com",
+        "api.openai.com",
+        "oauth2.googleapis.com",
+    ),
 }
 OPTIONAL_PARTS = frozenset(PARTS) - {
     "base",
