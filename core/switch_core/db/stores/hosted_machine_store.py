@@ -1218,9 +1218,17 @@ class CloudMachineStore:
             or machine.stop_reason != "migration"
         ):
             raise CloudMachineConflict("The machine isn't frozen for the move.")
+        # The move refuses a v1 machine serving more than one workspace
+        # (`hosted_migration`), so the box is that one workspace's own.
+        serving = await tenants_of_cloud_machine(factory, machine.id)
+        if len(serving) != 1:
+            raise CloudMachineConflict(
+                "The machine must serve exactly one workspace to move."
+            )
         await self._forget_controllers(factory, machine.id, owner_id, revoke)
         await self._set_moving_from(factory, machine.id, hold=True)
         machine.backend = "box"
+        machine.tenant_id = serving[0]
         machine.box_generation = box_generation
         machine.state = "queued"
         machine.desired_state = "running"
