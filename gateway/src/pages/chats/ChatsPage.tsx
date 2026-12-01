@@ -943,6 +943,14 @@ const Chats = observer(function Chats() {
     }
   }, [shownRoom, agentId, params]);
   const agent = agents.data?.find((each) => each.id === agentId) ?? null;
+  // With nothing open, the Agents list opens its first agent, which opens its latest chat.
+  const firstAgentId =
+    tab === "agents" && !agentId && !roomId && !shownRoom && agents.data && chats.userId !== null
+      ? (listedAgents(agents.data, chats, userId)[0]?.id ?? null)
+      : null;
+  useEffect(() => {
+    if (firstAgentId) navigate(`/chats/agents/${encodeURIComponent(firstAgentId)}`, { replace: true });
+  }, [firstAgentId, navigate]);
   const listedCount =
     tab === "agents"
       ? agents.data

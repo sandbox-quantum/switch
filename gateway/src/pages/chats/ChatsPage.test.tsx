@@ -252,7 +252,18 @@ describe("ChatsPage", () => {
         .map((row) => row.getAttribute("title")),
     ).toEqual(["shared-helper", "notes-helper", "researcher"]);
     expect(within(list).getByLabelText("3 unread")).toBeTruthy();
-    expect(screen.getByText("Pick an agent to chat with.")).toBeTruthy();
+  });
+
+  it("opens the first agent, and with it its latest chat, when nothing is open", async () => {
+    renderAt(
+      "/chats",
+      storeWith([
+        chat("c-old", "a1", { lastMessage: sent(1, "01") }),
+        chat("c-new", "a4", { lastMessage: sent(2, "02") }),
+      ]),
+    );
+    await waitFor(() => expect(screen.getByTestId("where").textContent).toBe("/chats/agents/a4"));
+    expect((await screen.findByTestId("chat-panel")).textContent).toBe("c-new");
   });
 
   it("shows an agent's direct chats and rooms, with its newest chat open", async () => {
