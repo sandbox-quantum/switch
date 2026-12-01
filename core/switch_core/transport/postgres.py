@@ -428,6 +428,10 @@ class PostgresTransport:
         # (`DeliveryDeferred`), each with the timer that reads it again. A
         # wake-up for one of them waits for its timer.
         self._deferred: dict[str, asyncio.TimerHandle] = {}
+        # Which subscription each room is read under, numbered as they are
+        # made: a room dropped and put back is a new one, whatever its cursor.
+        self._subscriptions: dict[str, int] = {}
+        self._subscriptions_made = 0
         # A room's transport id never changes, so this only grows and never
         # goes stale. Shared with every other transport of the tenant in the
         # process, so a room one client found costs the next client no read.
@@ -922,6 +926,8 @@ class PostgresTransport:
     ) -> None:
         """Deliver a claimed room from `seq` on, for the membership whose row
         says the client joined at `joined_at`."""
+        self._subscriptions_made += 1
+        self._subscriptions[room_id] = self._subscriptions_made
         self._cursors[room_id] = seq
         self._recorded[room_id] = seq
         if self._row_types is None:
@@ -1018,6 +1024,7 @@ class PostgresTransport:
         # after the subscription was dropped.
         self._pending.pop(room_id, None)
         self._woken.pop(room_id, None)
+        self._subscriptions.pop(room_id, None)
         deferred = self._deferred.pop(room_id, None)
         if deferred is not None:
             deferred.cancel()
@@ -1123,6 +1130,7 @@ class PostgresTransport:
         transport_room_id = self._watching.get(room_id)
         if transport_room_id is None:
             return
+        subscription = self._subscriptions.get(room_id)
         # Every room this client can be in is in this client's own tenant --
         # `client_rooms` and `messages` both key to `rooms` and to `clients`
         # through `tenant_id` -- so there is one answer here rather than one
@@ -1163,9 +1171,13 @@ class PostgresTransport:
                     try:
                         await self._deliver(transport_room_id, row, attachments)
                     except DeliveryDeferred as deferred:
-                        # Unless the room was dropped, or dropped and put back
-                        # on a cursor of its own, while the handler ran.
-                        if self._cursors.get(room_id) == row.seq:
+                        # Unless the room was dropped, or dropped and put back,
+                        # while the handler ran: the new subscription's cursor
+                        # is its own, even where it starts at this row.
+                        if (
+                            self._subscriptions.get(room_id) == subscription
+                            and self._cursors.get(room_id) == row.seq
+                        ):
                             self._cursors[room_id] = handled
                             self._defer(room_id, transport_room_id, row.seq, deferred)
                         self._record_progress(room_id)
