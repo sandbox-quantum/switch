@@ -7,7 +7,10 @@ turned on by its own switch (`1` or `0`, off when unset):
   box to what Core wants and reports what it sees. With it, the registration
   codes (`registration_codes.py`): a box made empty gets its one-time
   code from Core's `prepare` just before it first starts, and the code is
-  cleared once the box has registered.
+  cleared once the box has registered. With it, `SWITCH_SCALER_NUDGE=1` sets
+  a running box's nudge annotation while its starter waits, so its code and
+  proxy login show at once (`starter_nudge.py`): only once the cluster grants
+  the patch and admission fences it to that one annotation.
 - `SWITCH_HOSTED_WORKERS_EVICTIONS`: the eviction watch (`evictions.py`) alerts
   each box pushed off its machine. With it, `SWITCH_SCALER_REPORT_EVICTIONS=1`
   sends the count to Core, and `SWITCH_SCALER_REPORT_BOX_FACTS=1` sends each
@@ -78,6 +81,7 @@ from .box_names import REMOVALS_SECRET, is_legacy, live_boxes
 from .box_operator_main import BOX_MAP_SECRET, HOME_NAMESPACE, SA_DIR, read_token
 from .box_scaler import (
     EGRESS_HELD_CONFIGMAP,
+    KUBE_CALL_TIMEOUT_S,
     NAMESPACE_RE,
     START_LIMIT_S,
     CoreApi,
@@ -99,6 +103,8 @@ from .cluster_watch import (
 from .evictions import Eviction, EvictionWatch
 from .registration_codes import RegistrationCodes
 from .restart_actions import RestartCoreApi, RestartKubeApi, RestartWorker
+from .start_steps import StartStepWatch
+from .starter_nudge import StarterNudge
 
 logger = logging.getLogger(__name__)
 
@@ -114,6 +120,12 @@ ENV_REPORT_EVICTIONS = "SWITCH_SCALER_REPORT_EVICTIONS"
 DEFAULT_INTERVAL_S = 10.0
 MIN_INTERVAL_S, MAX_INTERVAL_S = 5.0, 300.0
 CHECK_S = 5.0  # between full rounds: one read of Core's machine list
+# A call to Core or Kubernetes taking this long is logged, by its client and
+# method only, so a slow round names what it waited on.
+SLOW_CALL_S = 5.0
+# A full round or a fast pass taking this long is logged as a warning, with
+# each step's time; a quicker one keeps its one line at info.
+SLOW_ROUND_S = 30.0
 FAST_S = 2.0  # while a box is starting or waking: a pass for those boxes
 
 
@@ -178,7 +190,9 @@ class InClusterKubeApi(KubeApi):
         super().__init__(server, "", ca_file)
         self._token_file = token_file
 
-    def _call(self, method: str, path: str, body: dict | None = None, timeout: float = 20) -> dict:
+    def _call(
+        self, method: str, path: str, body: dict | None = None, timeout: float = KUBE_CALL_TIMEOUT_S
+    ) -> dict:
         self._token = read_token(self._token_file)
         return super()._call(method, path, body, timeout)
 
@@ -310,6 +324,39 @@ class GuardedRestartCounter(RestartCounter):
             )
 
 
+class Timed:
+    """A client whose public calls are timed: each one at or over `SLOW_CALL_S`
+    is logged by the client's name and the method's (`core.prepare`), never its
+    arguments or answer. Anything else passes straight through."""
+
+    def __init__(self, inner: Any, name: str, clock: Callable[[], float] = time.monotonic):
+        self._inner = inner
+        self._name = name
+        self._clock = clock
+
+    @property
+    def inner(self) -> Any:
+        """The client itself."""
+        return self._inner
+
+    def __getattr__(self, attr: str) -> Any:
+        value = getattr(self._inner, attr)
+        if attr.startswith("_") or not callable(value):
+            return value
+        name, clock = f"{self._name}.{attr}", self._clock
+
+        def timed(*args: Any, **kwargs: Any) -> Any:
+            started = clock()
+            try:
+                return value(*args, **kwargs)
+            finally:
+                took = clock() - started
+                if took >= SLOW_CALL_S:
+                    logger.warning("Slow call: %s took %.1fs.", name, took)
+
+        return timed
+
+
 def _why(exc: BaseException) -> str:
     status = getattr(exc, "code", None)
     return type(exc).__name__ + (f" {status}" if isinstance(status, int) else "")
@@ -329,8 +376,8 @@ class Workers:
         load: Callable[[Path], dict[str, str]] = load_boxes,
     ):
         on = switches_from_env(env)
-        self.core = core
-        self.kube = kube
+        self.core = Timed(core, "core")
+        self.kube = Timed(kube, "kube")
         self._box_map = box_map
         self._load = load
         self.boxes: dict[str, str] = {}
@@ -346,8 +393,16 @@ class Workers:
         self._room_since: dict[str, float] = {}
         self._room = RoomSignal()
         self._no_room = RoomSignal()  # whether Core takes the `no_room` code
+        # The boxes seen starting, for their cluster steps (`start_steps.py`), and whether Core takes the field.
+        self._start_steps = StartStepWatch()
+        self._steps_signal = RoomSignal()
+        # Sets a waiting box's nudge annotation, so its Secrets show at once (`starter_nudge.py`). Off unless
+        # SWITCH_SCALER_NUDGE=1, since it needs the patch grant and napoleon's fence on the cluster first.
+        self._nudge = StarterNudge(kube) if env.get("SWITCH_SCALER_NUDGE") == "1" else None
         self._check_wait = CHECK_S
         self._next_check = 0.0
+        # How long each worker's step took in the current round or fast pass.
+        self._took: dict[str, float] = {}
         self._interval = MAX_INTERVAL_S
         self.scaler = on["scaler"]
         # The same map object, updated in place each round, so the codes see the current boxes.
@@ -378,12 +433,15 @@ class Workers:
         return [p for pods in self.watch.last_pods.values() for p in pods]
 
     def _guard(self, name: str, step: Callable[[], Any]) -> str:
+        started = time.monotonic()
         try:
             step()
             return "ok"
         except Exception as exc:  # one worker failing never stops the others
             logger.warning("Worker %s failed this round (%s).", name, _why(exc))
             return "failed"
+        finally:
+            self._took[name] = time.monotonic() - started
 
     def _reload(self) -> None:
         self._map_read = False
@@ -427,6 +485,9 @@ class Workers:
             room_since=self._room_since,
             room=self._room,
             no_room=self._no_room,
+            start_steps=self._start_steps,
+            steps_signal=self._steps_signal,
+            nudge=self._nudge,
             held=held,
         )
         if self._map_read and hasattr(self.kube, "write_egress_held"):
@@ -450,11 +511,14 @@ class Workers:
 
     def run_round(self) -> dict[str, str]:
         """One round: what each worker did, "ok", "failed" or "off"."""
+        started = time.monotonic()
+        self._took = {}
         outcome = {"box_map": self._guard("box map", self._reload)}
         self._scaled = 0
         if self.watch is not None:
             self.watch.looked.clear()
             self.watch.found = 0
+            self.watch.new_pass()
         outcome["scaler"] = self._guard("scaler", self._scale) if self.scaler else "off"
         if self.watch is None:
             outcome["evictions"] = "off"
@@ -469,9 +533,12 @@ class Workers:
             outcome["restart"] = "off"
         else:
             outcome["restart"] = self._guard("restart", self.restart.tick)
-        # One line a round, so the pod's log shows it is alive: counts and fixed words only.
-        logger.info(
-            "Round: boxes=%d legacy_names=%d scaled=%d evicted=%d %s",
+        took = time.monotonic() - started
+        # One line a round, so the pod's log shows it is alive: counts, fixed words and how long
+        # each step took (a slow round says which step, and over SLOW_ROUND_S, it's a warning).
+        logger.log(
+            logging.WARNING if took >= SLOW_ROUND_S else logging.INFO,
+            "Round: boxes=%d legacy_names=%d scaled=%d evicted=%d %s took=%.1fs (%s)",
             len(self.boxes),
             sum(
                 1 for ns in self.boxes.values() if is_legacy(ns)
@@ -479,6 +546,8 @@ class Workers:
             self._scaled,
             0 if self.watch is None else self.watch.found,
             " ".join(f"{name}={state}" for name, state in outcome.items()),
+            took,
+            " ".join(f"{name.replace(' ', '_')}={secs:.1f}s" for name, secs in self._took.items()),
         )
         return outcome
 
@@ -538,6 +607,9 @@ class Workers:
         targets = (changed | starting) & set(self.boxes)
         if targets:
             self._guard("fast scaler", lambda: self._fast_pass(listed, targets))
+            took = self._took.get("fast scaler", 0.0)
+            if took >= SLOW_ROUND_S:
+                logger.warning("Fast pass took %.1fs for %d boxes.", took, len(targets))
         return FAST_S if self.starting(time.monotonic()) else CHECK_S
 
     def _still_unmapped_once_per_pass(self) -> Callable[[str], bool]:
@@ -575,6 +647,9 @@ class Workers:
             room_since=self._room_since,
             room=self._room,
             no_room=self._no_room,
+            start_steps=self._start_steps,
+            steps_signal=self._steps_signal,
+            nudge=self._nudge,
         )
         acted = sum(1 for step in steps if step.action)
         if acted:

@@ -3,6 +3,7 @@ from datetime import UTC, datetime
 from typing import Annotated, Literal, cast
 
 from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -22,6 +23,8 @@ from switch_core.db.stores.hosted_machine_store import (
     MACHINE_PAUSED,
     MACHINE_STOPPED_BY_ADMIN,
     MACHINE_TURNED_OFF,
+    BoxRetired,
+    BoxServesAnotherWorkspace,
     CloudMachineConflict,
     CloudMachineStore,
     admin_stopped,
@@ -47,7 +50,13 @@ from switch_core.gateway.dependencies import (
     get_session,
     get_session_factory,
 )
-from switch_core.observability.hosted import record_machine_event, record_pool_claim
+from switch_core.gateway.hosted_refusals import refusal
+from switch_core.observability.hosted import (
+    record_machine_event,
+    record_pool_claim,
+    record_pool_fallback,
+    record_route_refusal,
+)
 from switch_core.providers.hosted import (
     NOT_AVAILABLE,
     HostedControllerSettings,
@@ -348,6 +357,7 @@ async def ensure_machine(
             )
         ):
             return existing, workspace
+    pool_pick = pool_pick_for(config, settings)
     claimed = await machines.claim(
         session,
         factory,
@@ -360,7 +370,7 @@ async def ensure_machine(
         per_workspace=config.hosted_launch_capacity_per_workspace,
         # The warm pool (T1): a brand-new box takes a waiting pool box when
         # one is free. None with no pool, so every box is made.
-        pool_pick=pool_pick_for(config, settings),
+        pool_pick=pool_pick,
     )
     if claimed.change is not None:
         emit_after_commit(
@@ -378,6 +388,11 @@ async def ensure_machine(
         and config.hosted_pool_size > 0
     ):
         record_pool_claim(session, "pool" if claimed.from_pool else "fallback")
+        # The pool pick logs and counts its own reasons; these two it never sees.
+        if claimed.revived:
+            record_pool_fallback(session, "revived")
+        elif pool_pick is None:
+            record_pool_fallback(session, "pool_off")
     return claimed.machine, claimed.workspace
 
 
@@ -454,22 +469,57 @@ async def owned_machines(
     }
 
 
-@router.post("/ensure")
+# `response_model=None`: it answers a JSON body, or the refusal's own (`BoxServesAnotherWorkspace`).
+@router.post("/ensure", response_model=None)
 async def ensure(
     user: Annotated[User, Depends(get_current_user)],
     session: Annotated[AsyncSession, Depends(get_session)],
     factory: Annotated[async_sessionmaker[AsyncSession], Depends(get_session_factory)],
     config: Annotated[SwitchConfig, Depends(get_config)],
     settings: Annotated[HostedControllerSettings | None, Depends(hosted_settings)],
-) -> dict:
+) -> dict | JSONResponse:
+    return await _ensure_for(session, factory, user, config, settings)
+
+
+async def _ensure_for(
+    session: AsyncSession,
+    factory: async_sessionmaker[AsyncSession],
+    user: User,
+    config: SwitchConfig,
+    settings: HostedControllerSettings | None,
+) -> dict | JSONResponse:
+    """The owner's claim, as `/ensure` makes it: every gate of a claim (the
+    owner's own machine only, pause and suspension, the launch capacity, the
+    per-workspace limit, the box ceiling), then the box asked for. A retained
+    box comes back this way, whether from `/ensure` or its Start."""
     try:
         machine, workspace = await ensure_machine(
             session, factory, user.id, config, settings
         )
     except MachineUnavailable as error:
-        raise HTTPException(503, str(error)) from None
+        raise refusal("ensure", "unavailable", 503, str(error)) from None
+    except BoxServesAnotherWorkspace as error:
+        # A box serves one workspace: Console says which, by name only, to its
+        # own member (the claim names it only then).
+        record_route_refusal("ensure", error.code)
+        return JSONResponse(
+            status_code=409,
+            content={
+                "detail": str(error),
+                "code": error.code,
+                **(
+                    {"workspace_name": error.workspace_name}
+                    if error.workspace_name
+                    else {}
+                ),
+            },
+        )
+    except BoxRetired as error:
+        # The claim retired the owner's box: that stands, the claim doesn't.
+        await session.commit()
+        raise refusal("ensure", "box_retired", 409, str(error)) from None
     except CloudMachineConflict as error:
-        raise HTTPException(409, str(error)) from None
+        raise refusal("ensure", "conflict", 409, str(error)) from None
     # The person opening hosted agents starts a box start's clock.
     note_start_click(machine, datetime.now(UTC))
     await session.commit()
@@ -502,24 +552,46 @@ class MachineLifecycleRequest(BaseModel):
     revision: int = Field(ge=1)
 
 
-@router.post("/{machine_id}/lifecycle")
+@router.post("/{machine_id}/lifecycle", response_model=None)
 async def lifecycle(
     machine_id: str,
     body: MachineLifecycleRequest,
     user: Annotated[User, Depends(get_current_user)],
     session: Annotated[AsyncSession, Depends(get_session)],
     factory: Annotated[async_sessionmaker[AsyncSession], Depends(get_session_factory)],
-) -> dict:
+    config: Annotated[SwitchConfig, Depends(get_config)],
+    settings: Annotated[HostedControllerSettings | None, Depends(hosted_settings)],
+) -> dict | JSONResponse:
     machines = CloudMachineStore()
-    _machine, workspace = await _owned(session, machine_id, user.id)
+    route = body.action
+    try:
+        _machine, workspace = await _owned(session, machine_id, user.id)
+    except HTTPException:
+        record_route_refusal(route, "not_found")
+        raise
+    if (
+        body.action == "start"
+        and _machine.backend == "box"
+        and _machine.desired_state == "retained"
+        and _machine.state != "error"
+    ):
+        # Start on a box that was put away brings it back as `/ensure` does,
+        # through the same claim and every one of its limits, rather than
+        # refusing it. A v1 machine, and a box in error (Retry's), are as
+        # before. Before taking the machine's lock: a claim takes the
+        # claims lock first, then the machine's.
+        ensured = await _ensure_for(session, factory, user, config, settings)
+        if isinstance(ensured, JSONResponse):
+            return ensured
+        return {"machine": ensured}
     machine = await machines.locked(session, machine_id)
     assert machine is not None
     if admin_stopped(machine):
-        raise HTTPException(409, MACHINE_STOPPED_BY_ADMIN)
+        raise refusal(route, "admin_stopped", 409, MACHINE_STOPPED_BY_ADMIN)
     if machine.revision != body.revision and not (
         idle_sleeping(machine) and machine.revision == body.revision + 1
     ):
-        raise HTTPException(409, "revision mismatch")
+        raise refusal(route, "revision_mismatch", 409, "revision mismatch")
     retrying_retire = (
         body.action == "retry"
         and machine.state == "error"
@@ -528,7 +600,12 @@ async def lifecycle(
     if not retrying_retire and (
         machine.state in RETIRED_STATES or machine.desired_state in RETIRED_STATES
     ):
-        raise HTTPException(409, f"machine is {machine.desired_state}")
+        raise refusal(
+            route,
+            "deleted" if machine.desired_state == "deleted" else "retained",
+            409,
+            f"machine is {machine.desired_state}",
+        )
     # Paused, or turned off here: every action is refused, so the owner can't
     # undo an operator's pause or an admin's switch.
     blocked = (
@@ -537,13 +614,13 @@ async def lifecycle(
         else None
     )
     if blocked is StopReason.PAUSED_BY_SWITCH:
-        raise HTTPException(409, MACHINE_PAUSED)
+        raise refusal(route, "paused", 409, MACHINE_PAUSED)
     if blocked is StopReason.TURNED_OFF_BY_ADMIN:
-        raise HTTPException(409, MACHINE_TURNED_OFF)
+        raise refusal(route, "turned_off", 409, MACHINE_TURNED_OFF)
     # Frozen for an operator's move to a v2 box: no owner action until the
     # move goes on or is rolled back.
     if machine.stop_reason == "migration":
-        raise HTTPException(409, MACHINE_MIGRATING)
+        raise refusal(route, "migrating", 409, MACHINE_MIGRATING)
     now = datetime.now(UTC)
     if body.action == "stop":
         if machine.desired_state != "stopped":
@@ -563,7 +640,9 @@ async def lifecycle(
         note_start_click(machine, now)
     else:
         if machine.state != "error":
-            raise HTTPException(409, "Only a machine in error can be retried.")
+            raise refusal(
+                route, "not_in_error", 409, "Only a machine in error can be retried."
+            )
         if machine.error_code == BOX_MISSING and machine.backend == "box":
             # Its box is gone: the new one enrols afresh, as on Core's re-ask.
             await forget_missing_box(
