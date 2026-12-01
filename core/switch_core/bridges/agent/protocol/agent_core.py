@@ -35,6 +35,7 @@ from switch_core.agent_icon import (
     prepare_icon_url,
     refuse_third_party_avatar,
 )
+from switch_core.agent_replies import agent_replied
 from switch_core.aliases import check_alias_collisions, validate_alias_format
 from switch_core.attachments import parse_attachment_group
 from switch_core.authz import (
@@ -2157,6 +2158,8 @@ class AgentCore:
             logger.warning(
                 "Failed to clear typing indicator for room %s", room_id, exc_info=True
             )
+        # A box start's first reply is timed from here (`agent_replies`).
+        await agent_replied(agent_id, datetime.now(UTC))
         return SentMessage(
             event_id=event_id,
             trust=_trust_feedback(

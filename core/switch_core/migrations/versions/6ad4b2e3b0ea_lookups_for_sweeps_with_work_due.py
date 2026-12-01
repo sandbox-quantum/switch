@@ -19,7 +19,7 @@ that answers them.
 Expand only: a process from before this revision never calls them.
 
 Revision ID: 6ad4b2e3b0ea
-Revises: 5f2c8e1a9d47
+Revises: a1d7c3e9f402
 Create Date: 2026-11-30 00:00:00.000000
 
 """
@@ -30,7 +30,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision: str = "6ad4b2e3b0ea"
-down_revision: str | Sequence[str] | None = "5f2c8e1a9d47"
+down_revision: str | Sequence[str] | None = "a1d7c3e9f402"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 expand_only: bool = True

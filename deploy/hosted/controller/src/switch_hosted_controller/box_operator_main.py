@@ -161,6 +161,17 @@ class OperatorKubeApi:
                 return None
             raise
 
+    def get_box(self, namespace: str) -> dict | None:
+        if not NAMESPACE_RE.fullmatch(namespace):
+            raise ValueError("not a box namespace")
+        path = _PATHS["StatefulSet"].format(ns=quote(namespace)) + "/box"
+        try:
+            return self._call("GET", path)
+        except HTTPError as error:
+            if error.code == 404:
+                return None
+            raise
+
     def admits(self, obj: dict) -> bool | None:
         """A server-side dry run of creating `obj` (a namespace): the admission policies run and nothing is made.
         True when admitted, False when refused (403 or 422), None for anything else (the caller keeps its last

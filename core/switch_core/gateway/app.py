@@ -57,6 +57,7 @@ from switch_core.gateway.feature_flags import router as feature_flags_router
 from switch_core.gateway.github_connections import router as github_connections_router
 from switch_core.gateway.hosted_controller import router as hosted_controller_router
 from switch_core.gateway.hosted_machines import router as hosted_machines_router
+from switch_core.gateway.hosted_network import router as hosted_network_router
 from switch_core.gateway.hosted_provisioner import router as hosted_provisioner_router
 from switch_core.gateway.invite_mail import InviteMailer
 from switch_core.gateway.license_acceptance import router as license_router
@@ -106,9 +107,6 @@ from switch_core.gateway.template_runs import router as template_runs_router
 from switch_core.gateway.templates import router as templates_router
 from switch_core.gateway.tenants import router as tenants_router
 from switch_core.gateway.trust_settings import router as trust_settings_router
-from switch_core.gateway.workos_sign_in_routes import (
-    router as workos_sign_in_router,
-)
 from switch_core.gateway.workspace_guardrails import (
     router as workspace_guardrails_router,
 )
@@ -257,6 +255,9 @@ def create_gateway_app(
     app.include_router(
         hosted_provisioner_router, tags=["hosted-provisioner"], dependencies=box_only
     )
+    app.include_router(
+        hosted_network_router, tags=["hosted-network"], dependencies=box_only
+    )
     # The operator's overview and "Show name". They answer 503 until a
     # keyed-id key is set.
     app.include_router(
@@ -273,9 +274,6 @@ def create_gateway_app(
     # Sign-ins under way, GitHub's and the catalog's, in Postgres so that any
     # switch-core process can take any step of one.
     app.state.sign_in_flows = SignInFlows(session_factory, config.keyring)
-    # Set by the server when changes to linked organizations' members are
-    # sent to WorkOS (`workos_sign_in.py`).
-    app.state.workos_sign_in = None
     app.state.service_flows = ServiceFlows(
         config.gateway_public_url,
         config.service_sign_in_redirect,
@@ -343,7 +341,6 @@ def create_gateway_app(
     app.include_router(auth_router, tags=["auth"])
     app.include_router(browser_handoff_router, tags=["auth"])
     app.include_router(oidc_router, tags=["auth"])
-    app.include_router(workos_sign_in_router, tags=["auth"])
     app.include_router(team_survey_router, tags=["auth"])
     app.include_router(license_router, tags=["auth"])
     app.include_router(tenants_router, tags=["tenants"])

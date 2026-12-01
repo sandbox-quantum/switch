@@ -71,6 +71,10 @@
   ],
   [
    "DELETE",
+   "/organizations/current/invitations/{invitation_id}"
+  ],
+  [
+   "DELETE",
    "/organizations/current/members/{user_id}"
   ],
   [
@@ -267,14 +271,6 @@
   ],
   [
    "GET",
-   "/auth/workos/callback"
-  ],
-  [
-   "GET",
-   "/auth/workos/organization"
-  ],
-  [
-   "GET",
    "/chats"
   ],
   [
@@ -456,6 +452,10 @@
   [
    "GET",
    "/organizations/current/guardrails"
+  ],
+  [
+   "GET",
+   "/organizations/current/invitations"
   ],
   [
    "GET",
@@ -1000,6 +1000,14 @@
   [
    "POST",
    "/organizations"
+  ],
+  [
+   "POST",
+   "/organizations/current/invitations"
+  ],
+  [
+   "POST",
+   "/organizations/current/invitations/{invitation_id}/resend"
   ],
   [
    "POST",

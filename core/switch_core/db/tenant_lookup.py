@@ -201,7 +201,9 @@ membership to narrow by, so listing an organization's workspaces for them, or
 reading what needs attention in each, would otherwise mean binding every
 tenant on the server in turn to find the few that belong to it. It discloses
 which workspaces an organization has, what `all_tenant_ids` already
-discloses, narrowed; the gateway asks it only for the platform operator.
+discloses, narrowed. The gateway asks it for the platform operator and for
+linked organizations (`ensure_default_workspace`,
+`ensure_workspace_memberships`).
 
 **`tenants_with_pending_decisions` is the eighteenth**: the workspaces with
 a message waiting for the decision service (`pending_decisions`). Every
@@ -548,7 +550,8 @@ TENANT_LOOKUPS: tuple[TenantLookup, ...] = (
         ),
         purpose=(
             "The workspaces of one organization, for the platform operator, "
-            "who may bind any workspace and holds no membership to narrow by."
+            "who may bind any workspace and holds no membership to narrow by. "
+            "Also used to add a linked organization's members to its workspaces."
         ),
     ),
     TenantLookup(

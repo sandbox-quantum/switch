@@ -98,6 +98,16 @@ type Pending =
   | { kind: "change"; member: OrganizationMemberEntry }
   | { kind: "remove-workspace"; member: OrganizationMemberEntry };
 
+/** The workspaces a person also leaves when they leave a linked organization. */
+function workspacesLeft(member: OrganizationMemberEntry, self: boolean): string {
+  if (member.workspaces.length === 0) return "";
+  const names = member.workspaces.map((w) => w.name).join(", ");
+  if (self) {
+    return ` You also leave its workspaces and lose your API keys there: ${names}.`;
+  }
+  return ` They also leave its workspaces and lose their API keys there: ${names}.`;
+}
+
 /** The workspaces someone is in, each with their role there; an org admin in
  * none is in the organization as a whole. */
 function WorkspacesCell({ row }: { row: OrganizationMemberEntry }) {
@@ -157,14 +167,17 @@ export default function OrganizationUsersSettings({
   const labels: RoleLabels = organization.members_from_directory ? DIRECTORY_ROLE_LABELS : ROLE_LABELS;
   const toTrust =
     organization.members_from_directory && organization.directory_takes_changes && !asOperator;
+  // A linked organization's workspace has every member. Nobody is invited,
+  // added, moved or removed there one workspace at a time.
+  const managesWorkspaces = organization.administers && !organization.members_from_directory;
   const loadMembers = useCallback(
     () => (lockedOut ? Promise.resolve(null) : fetchOrganizationMembers()),
     [lockedOut],
   );
   const members = useLoad(loadMembers);
   const loadWorkspaces = useCallback(
-    () => (organization.administers ? fetchOrganizationWorkspaces() : Promise.resolve([])),
-    [organization.administers],
+    () => (managesWorkspaces ? fetchOrganizationWorkspaces() : Promise.resolve([])),
+    [managesWorkspaces],
   );
   const workspaces = useLoad(loadWorkspaces);
   const changes = useMemberChanges({
@@ -215,7 +228,6 @@ export default function OrganizationUsersSettings({
         : null;
 
   const columns = useMemo<TableColumn<Row>[]>(() => {
-    const administers = organization.administers;
     const rowActions = (row: Row): RowAction[] => {
       const self = row.user_id === selfId;
       const actions: RowAction[] = [];
@@ -240,7 +252,7 @@ export default function OrganizationUsersSettings({
           });
         }
       }
-      if (administers) {
+      if (managesWorkspaces) {
         const orgAdmin = row.role === "org_admin";
         // The organization's only org admin can't step down, so "Make them a
         // Member first" would send them round in a circle.
@@ -291,7 +303,8 @@ export default function OrganizationUsersSettings({
           destructive: true,
           disabledReason:
             row.remove_blocked_reason ??
-            (row.workspaces.length > 0
+            // Removing someone from a linked organization also removes them from its workspaces.
+            (row.workspaces.length > 0 && !organization.members_from_directory
               ? `Remove ${self ? "yourself" : "them"} from the organization's workspaces first: ${names}.`
               : null),
         });
@@ -364,7 +377,7 @@ export default function OrganizationUsersSettings({
         },
       },
     ];
-  }, [organization.administers, selfId, openWorkspaceIds, noOpenWorkspace, labels]);
+  }, [managesWorkspaces, organization.members_from_directory, selfId, openWorkspaceIds, noOpenWorkspace, labels]);
 
   const close = () => setPending(null);
   const openWorkspaces = (workspaces.data ?? []).filter((w) => w.archived_at === null);
@@ -387,7 +400,7 @@ export default function OrganizationUsersSettings({
           </Stack>
         }
         actions={
-          organization.administers && (
+          managesWorkspaces && (
             <Tooltip title={noOpenWorkspace ?? ""}>
               {/* A disabled button fires no events, so the tooltip listens on this. */}
               <Box component="span">
@@ -426,7 +439,7 @@ export default function OrganizationUsersSettings({
             action={
               changes.toFinish && (
                 <Button color="inherit" size="small" onClick={changes.finish}>
-                  Confirm sign-in to finish
+                  Sign in again to finish
                 </Button>
               )
             }
@@ -506,6 +519,9 @@ export default function OrganizationUsersSettings({
             (pending.member.user_id === selfId
               ? `You'll no longer be part of ${organization.name}.`
               : `${pending.member.name} is no longer part of ${organization.name}.`) +
+            (organization.members_from_directory
+              ? workspacesLeft(pending.member, pending.member.user_id === selfId)
+              : "") +
             (toTrust ? trustNote("remove", pending.member.user_id === selfId) : "")
           }
           confirmLabel={pending.member.user_id === selfId ? "Leave" : "Remove"}

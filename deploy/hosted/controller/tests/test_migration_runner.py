@@ -516,6 +516,26 @@ def test_probes_take_every_core_range_normalised_and_the_proxy_address():
     }
 
 
+def test_a_box_that_reaches_core_through_squid_has_only_the_proxy_to_probe():
+    squid_only = {
+        "spec": {
+            "egress": [
+                {
+                    "to": [
+                        {"namespaceSelector": {}, "podSelector": {"matchLabels": {"app": "squid"}}}
+                    ],
+                    "ports": [{"port": 3128}],
+                }
+            ]
+        }
+    }
+    probes = mr.network_probes(squid_only, SQUID)
+    assert probes["server"]["cidrs"] == [] and probes["proxy"] == {
+        "ip": "203.0.113.10",
+        "port": 3128,
+    }
+
+
 def test_a_whole_slash_27_is_probed_every_address():
     """A Core range as wide as pilot's: all 32 addresses, never a subset."""
     probes = mr.network_probes(_egress_with("192.0.2.0/27"), SQUID)
@@ -525,7 +545,6 @@ def test_a_whole_slash_27_is_probed_every_address():
 @pytest.mark.parametrize(
     ("egress", "squid"),
     [
-        (_egress_with(), SQUID),  # no Core range
         (_egress_with("192.0.2.0/26"), SQUID),  # wider than /27
         (_egress_with("192.0.2.0/27", "198.51.100.0/30"), SQUID),  # 36 addresses
         (_egress_with("2001:db8::/124"), SQUID),  # not IPv4

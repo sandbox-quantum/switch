@@ -211,8 +211,9 @@ Tests live in `core/tests/switch_core/` mirroring the module structure. Uses pyt
   to turn it on: the metric catalogue and why attributes are declared, the
   split between the liveness and readiness routes and why only the database
   gates readiness, what the process reports in place of an infrastructure
-  agent, and what tracing still needs. Dashboards and alerts live in
-  `deploy/observability/`.
+  agent, and what tracing still needs. Monitors and dashboards are not in
+  this repository: they are maintained with the deployment's infrastructure.
+  Add a new metric to the catalogue here, and its monitors and panels there.
 - `docs/old/multi-tenancy.md` — why Switch is multi-tenant the way it is: the
   tenant model, sign-in and onboarding, one official messaging app per
   platform, and the phased plan the work follows. Phases 0 and 1 are built,

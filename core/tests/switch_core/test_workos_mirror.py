@@ -24,6 +24,8 @@ from switch_core.db.models import (
     OwnershipLease,
     ServerAuditEvent,
     SwitchCoreProcess,
+    Tenant,
+    TenantMember,
     User,
 )
 from switch_core.db.stores.ownership_lease_store import OwnershipLeaseStore
@@ -161,6 +163,31 @@ async def _roles(owner, organization_id: str) -> dict[str, str]:
         rows = await session.execute(
             select(OrganizationMember.user_id, OrganizationMember.role).where(
                 OrganizationMember.organization_id == organization_id
+            )
+        )
+        return {user_id: role for user_id, role in rows}
+
+
+async def _workspace(owner, organization_id: str) -> str:
+    tenant_id = str(uuid.uuid4())
+    async with owner() as session:
+        session.add(
+            Tenant(
+                id=tenant_id,
+                name="Default",
+                slug=_id("default"),
+                organization_id=organization_id,
+            )
+        )
+        await session.commit()
+    return tenant_id
+
+
+async def _workspace_members(owner, tenant_id: str) -> dict[str, str]:
+    async with owner() as session:
+        rows = await session.execute(
+            select(TenantMember.user_id, TenantMember.role).where(
+                TenantMember.tenant_id == tenant_id
             )
         )
         return {user_id: role for user_id, role in rows}
@@ -421,6 +448,90 @@ class TestDeletedOrganization:
         await second.check_once(first.fence)
 
         assert second._recheck == {}
+
+
+class TestTheWorkspace:
+    """Each member of a linked organization is a member of its workspace."""
+
+    async def test_a_member_an_event_adds_gets_the_workspace(
+        self, rls_harness: RLSHarness
+    ) -> None:
+        owner = rls_harness.owner
+        organization_id, workos_id = await _linked(owner)
+        workspace = await _workspace(owner, organization_id)
+        ada = await _person(owner, "user_ADA")
+        workos = _WorkOS()
+        mirror = await _mirror(rls_harness, workos)
+        await mirror.poll_once()
+        workos.change("user_ADA", workos_id, "member")
+
+        await mirror.poll_once()
+
+        assert await _workspace_members(owner, workspace) == {ada: "member"}
+
+    async def test_the_daily_check_gives_each_member_what_they_lack(
+        self, rls_harness: RLSHarness
+    ) -> None:
+        owner = rls_harness.owner
+        organization_id, workos_id = await _linked(owner)
+        workspace = await _workspace(owner, organization_id)
+        ada = await _person(owner, "user_ADA")
+        bea = await _person(owner, "user_BEA")
+        await _member(owner, organization_id, ada, "member")
+        await _member(owner, organization_id, bea, "org_admin")
+        async with owner() as session:
+            session.add(TenantMember(tenant_id=workspace, user_id=bea, role="admin"))
+            await session.commit()
+        workos = _WorkOS()
+        workos.memberships = {
+            ("user_ADA", workos_id): "member",
+            ("user_BEA", workos_id): "org_admin",
+        }
+
+        await (await _mirror(rls_harness, workos)).check_once()
+
+        assert await _workspace_members(owner, workspace) == {
+            ada: "member",
+            bea: "admin",
+        }
+
+    async def test_a_daily_check_that_cannot_add_members_is_counted(
+        self,
+        rls_harness: RLSHarness,
+        registry: MetricsRegistry,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        owner = rls_harness.owner
+        organization_id, workos_id = await _linked(owner)
+        await _workspace(owner, organization_id)
+
+        async def failing(*args: object, **kwargs: object) -> None:
+            raise RuntimeError("the workspaces could not be read")
+
+        monkeypatch.setattr(workos_mirror, "ensure_workspace_memberships", failing)
+
+        await (await _mirror(rls_harness, _WorkOS())).check_once()
+
+        assert [
+            (dict(number.attributes), number.value)
+            for payload in registry.collect()
+            if payload.name == "switch.workos.workspace_setup_failed"
+            for number in payload.numbers
+        ] == [({"stage": "daily_check"}, 1)]
+
+    async def test_a_member_the_check_removes_gets_no_workspace_row(
+        self, rls_harness: RLSHarness
+    ) -> None:
+        owner = rls_harness.owner
+        organization_id, _ = await _linked(owner)
+        workspace = await _workspace(owner, organization_id)
+        ada = await _person(owner, "user_ADA")
+        await _member(owner, organization_id, ada, "member")
+
+        await (await _mirror(rls_harness, _WorkOS())).check_once()
+
+        assert await _roles(owner, organization_id) == {}
+        assert await _workspace_members(owner, workspace) == {}
 
 
 class TestDailyCheck:

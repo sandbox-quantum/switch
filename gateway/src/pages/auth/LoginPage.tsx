@@ -6,6 +6,7 @@ import { Spinner } from "@switch-console/chat-ui/primitives/spinner";
 import { oidcSignInButtons } from "@switch-console/chat-ui/model/sign-in-options";
 import { KeyRound } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
+import { useLocation, useNavigate } from "react-router";
 import { brandSvg } from "../../components/connectors/brandMarks";
 import {
   type AuthConfig,
@@ -15,7 +16,15 @@ import {
   signUp as createAccount,
 } from "../../data/api";
 import { useAuth } from "../../data/AuthContext";
-import { readPendingInvite } from "../../data/sessionState";
+import {
+  clearSignOutNotice,
+  dashboardLocation,
+  handedOffRecently,
+  noteHandOff,
+  readPendingInvite,
+  readSignOutNotice,
+  signedOutOnPurpose,
+} from "../../data/sessionState";
 import { LicensePanel, useLicenseText } from "../onboarding/License";
 import AuthLayout, {
   CARD_INPUT,
@@ -26,6 +35,44 @@ import AuthLayout, {
   SignUpSteps,
   TEXT_LINK,
 } from "./AuthLayout";
+import { leaveFor, onlyWayIn } from "./handOff";
+
+/** What this tab knew on arriving at sign-in: whether its person signed out
+ * on purpose, whether it is back from the identity provider too soon for the
+ * sign-in to have finished, why a sign-in failed, and what signing out could
+ * not do. Any one keeps the page from handing off, so it can be read. */
+interface Arrival {
+  signedOut: boolean;
+  didNotFinish: boolean;
+  signInError: string | null;
+  signOutNotice: string | null;
+}
+
+/** What the server's `?sign_in_error=` code means for the person signing in. */
+export function signInErrorMessage(code: string): string {
+  switch (code) {
+    case "cancelled":
+      return "Signing in was cancelled.";
+    case "expired":
+      return "That sign-in took too long or was already used. Try again.";
+    case "email_unverified":
+      return "Your identity provider doesn't say your email address is verified. Verify it there, then sign in again.";
+    case "account_conflict":
+      return "Your email address belongs to a Switch account that isn't linked to this sign-in yet. Sign in the way you did before, or ask your administrator to link your account.";
+    case "signup_refused":
+      return "Switch can't make an account for you from where you're signing in.";
+    case "impersonation":
+      return "Switch can't be signed in to on someone else's behalf. Sign in as yourself.";
+    case "unavailable":
+      return "Couldn't reach the identity provider to finish signing in. Try again in a moment.";
+    case "misconfigured":
+      return "Signing in isn't set up correctly here. Ask whoever runs Switch for you to check its sign-in settings.";
+    case "refused":
+      return "The identity provider refused the sign-in. Try again, and if it keeps happening, ask whoever runs Switch for you.";
+    default:
+      return `Signing in didn't finish (${code}). Try again.`;
+  }
+}
 
 /** What a new person's workspace is called until they name it. */
 export function suggestedWorkspaceName(name: string): string {
@@ -46,6 +93,17 @@ type Step = "start" | "password" | "workspace";
 
 export default function LoginPage() {
   const { login, signUp, refresh } = useAuth();
+  const location = useLocation();
+  const navigate = useNavigate();
+  const [arrival] = useState<Arrival>(() => ({
+    signedOut: signedOutOnPurpose(),
+    didNotFinish: handedOffRecently(Date.now()),
+    signInError: new URLSearchParams(location.search).get("sign_in_error"),
+    signOutNotice: readSignOutNotice(),
+  }));
+  const [next] = useState(() =>
+    dashboardLocation(new URLSearchParams(location.search).get("next")),
+  );
   const [creating, setCreating] = useState(false);
   const [step, setStep] = useState<Step>("start");
   const [accountMade, setAccountMade] = useState(false);
@@ -59,11 +117,42 @@ export default function LoginPage() {
   const [authConfig, setAuthConfig] = useState<AuthConfig | null>(null);
   const [readingLicense, setReadingLicense] = useState(false);
 
+  // Said once: reloading the page, or coming back to it, does not say it
+  // again.
+  useEffect(() => {
+    clearSignOutNotice();
+    if (arrival.signInError !== null) {
+      const query = new URLSearchParams(location.search);
+      query.delete("sign_in_error");
+      const search = query.toString();
+      navigate({ search: search === "" ? "" : `?${search}` }, { replace: true });
+    }
+    // Once, on arrival: what it removes is already held in `arrival`.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   useEffect(() => {
     fetchAuthConfig().then(setAuthConfig, (err: unknown) =>
       console.warn("Could not read how Switch signs people in here; offering password sign-in", err),
     );
   }, []);
+
+  // With one way in and no password form (WorkOS AuthKit, say), the
+  // identity provider's own page is the sign-in: go straight there, unless
+  // this tab has something to say first.
+  const only = authConfig ? onlyWayIn(authConfig) : null;
+  const stay =
+    arrival.signedOut ||
+    arrival.didNotFinish ||
+    arrival.signInError !== null ||
+    arrival.signOutNotice !== null;
+  const handOffTo = only !== null && !stay ? oidcLoginUrl(only.id, next) : null;
+
+  useEffect(() => {
+    if (handOffTo === null) return;
+    noteHandOff(Date.now());
+    leaveFor(handOffTo);
+  }, [handOffTo]);
 
   // Default to showing the password form if the config call hasn't resolved
   // (or failed) so password login always remains reachable.
@@ -135,6 +224,14 @@ export default function LoginPage() {
     [step, creating, accountMade, ownWorkspace, workspaceName, name, email, password, login, signUp, refresh],
   );
 
+  if (handOffTo !== null) {
+    return (
+      <div className="flex h-screen items-center justify-center">
+        <Spinner className="size-6" aria-label="Signing you in" />
+      </div>
+    );
+  }
+
   if (readingLicense) return <LicenseReader onBack={() => setReadingLicense(false)} />;
 
   const subheading =
@@ -144,7 +241,9 @@ export default function LoginPage() {
         ? undefined
         : readPendingInvite()
           ? "Sign in to accept your invitation."
-          : !canSignUp && oidcOpensAccounts
+          : arrival.signedOut
+            ? "You're signed out."
+            : !canSignUp && oidcOpensAccounts
             ? "New to Switch? Signing in creates your account, and you can create a workspace or join one."
             : undefined;
 
@@ -180,6 +279,16 @@ export default function LoginPage() {
     >
       {creating && ownWorkspace && <SignUpSteps active={step === "workspace" ? 1 : 0} />}
       <div className="flex flex-col gap-5">
+        {arrival.signOutNotice !== null && <Alert>{arrival.signOutNotice}</Alert>}
+        {arrival.signInError !== null && (
+          <Alert variant="destructive">{signInErrorMessage(arrival.signInError)}</Alert>
+        )}
+        {arrival.didNotFinish && arrival.signInError === null && (
+          <Alert>
+            Signing in didn't finish, so you're back here. Try again, and if this keeps happening,
+            check that this browser allows cookies for this site.
+          </Alert>
+        )}
         {error && <Alert variant="destructive">{error}</Alert>}
         {(passwordLoginEnabled || step !== "start") && (
           <form onSubmit={handleSubmit} className="flex flex-col gap-5" key={step}>
@@ -297,7 +406,8 @@ export default function LoginPage() {
                 variant="outline"
                 className={OUTLINE_BUTTON}
                 onClick={() => {
-                  window.location.href = oidcLoginUrl(option.id);
+                  noteHandOff(Date.now());
+                  window.location.href = oidcLoginUrl(option.id, next);
                 }}
               >
                 <ProviderMark label={option.label} />
