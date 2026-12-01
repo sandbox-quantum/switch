@@ -109,7 +109,10 @@ class OperatorKubeApi:
             headers={
                 "Authorization": "Bearer " + read_token(self._token_file),
                 "Accept": "application/json",
-                "Content-Type": "application/json",
+                # The API server takes a PATCH only as a named patch type: the image update is a JSON merge patch.
+                "Content-Type": (
+                    "application/merge-patch+json" if method == "PATCH" else "application/json"
+                ),
             },
         )
         with opener(self._ctx).open(req, timeout=CALL_TIMEOUT_S) as r:
