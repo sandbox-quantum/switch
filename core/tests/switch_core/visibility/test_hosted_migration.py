@@ -86,6 +86,7 @@ from tests.switch_core.gateway.test_cloud_controller_machines import (
 )
 from tests.switch_core.hosted_machine_helpers import (
     add_tenant,
+    add_workspace,
     link_controller,
     no_revoke,
     place_managed_agent,
@@ -1146,6 +1147,68 @@ async def test_a_workspace_the_person_left_does_not_move(
             )
             is None
         )
+
+
+async def _serves_another_workspace(
+    session_factory: async_sessionmaker[AsyncSession],
+    owner: User,
+    machine_id: str,
+    *,
+    member: bool = True,
+) -> None:
+    """The v1 machine serves a second workspace too (`t-second`), as older v1
+    machines can: its own row there, the person a member unless `member`."""
+    async with session_factory() as session:
+        await add_tenant(session, "t-second")
+        await session.commit()
+    with tenant_scope("t-second"):
+        async with session_factory() as session:
+            if member:
+                session.add(
+                    TenantMember(tenant_id="t-second", user_id=owner.id, role="member")
+                )
+            machine = await session.get(CloudMachine, machine_id)
+            assert machine is not None
+            await add_workspace(session, machine, created_at=datetime.now(UTC))
+            await session.commit()
+
+
+async def test_a_v1_machine_serving_several_workspaces_is_refused(
+    session_factory: async_sessionmaker[AsyncSession], people: dict[str, Any]
+) -> None:
+    """A box serves one workspace, so a v1 machine with a seat in two the
+    person is in isn't moved: nothing frozen, nothing recorded, and the plan
+    says why. A later step copies each seat into its own box."""
+    world = World(session_factory)
+    ada, op = people["ada"], people["op"].id
+    machine_id, _controller, _agent = await world.v1_machine(ada)
+    await _serves_another_workspace(session_factory, ada, machine_id)
+
+    plan = await world.migrations.plan(ada.id)
+    assert "several_workspaces" in plan.refusals
+    assert "one workspace" in plan.next or "more than one workspace" in plan.next
+    with pytest.raises(MigrationRefused) as refused:
+        await world.migrations.run(ada.id, operator_id=op, execute=True)
+    assert refused.value.code == "several_workspaces"
+    machine = await world.machine(machine_id)
+    assert (machine.desired_state, machine.stop_reason) == ("running", None)
+    async with session_factory() as session:
+        assert await session.get(HostedMigration, ada.id) is None
+
+
+async def test_a_second_workspace_the_person_left_doesn_t_stop_the_move(
+    session_factory: async_sessionmaker[AsyncSession], people: dict[str, Any]
+) -> None:
+    """Only workspaces the person is still in count: a seat in one they left
+    doesn't move anyway, as before."""
+    world = World(session_factory)
+    ada, op = people["ada"], people["op"].id
+    machine_id, _controller, _agent = await world.v1_machine(ada)
+    await _serves_another_workspace(session_factory, ada, machine_id, member=False)
+
+    plan = await world.migrations.plan(ada.id)
+    assert "several_workspaces" not in plan.refusals
+    assert await world.step(ada, op) == "freezing"
 
 
 async def test_the_box_takes_no_agents_until_the_release(
