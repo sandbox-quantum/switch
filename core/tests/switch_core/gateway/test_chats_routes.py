@@ -711,6 +711,22 @@ async def test_uploads_are_idempotent_and_media_is_scoped_to_the_room(
     assert stranger.status_code == 403
 
 
+async def test_an_upload_at_the_size_limit_is_staged_and_one_byte_more_is_not(
+    chats: _Harness,
+) -> None:
+    agent = await chats.agent("helper", owner=chats.alice)
+    room_id = await chats.new_chat(chats.alice, agent, "c1")
+
+    at_limit = await chats.upload(chats.alice, room_id, "u1", b"x" * 1024, "a.bin")
+    over = await chats.upload(chats.alice, room_id, "u2", b"x" * 1025, "b.bin")
+
+    assert at_limit.status_code == 200
+    assert at_limit.json()["size"] == 1024
+    assert over.status_code == 422
+    assert _code(over) == "ATTACHMENT_REFUSED"
+    assert "'b.bin' is over the 1024-byte limit" in over.text
+
+
 async def test_an_upload_and_a_download_are_security_events_of_the_person(
     chats: _Harness, caplog: pytest.LogCaptureFixture
 ) -> None:

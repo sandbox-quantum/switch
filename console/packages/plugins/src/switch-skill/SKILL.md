@@ -537,7 +537,9 @@ bolded in the file's comment instead.
 ### Limits
 
 Attachments are capped (20MB by default, server-configurable); oversize
-uploads are rejected loudly rather than truncated. A multi-file send is
+uploads are rejected loudly rather than truncated. One send carries at most
+10 files by default (also server-configurable); a send with more is refused
+whole, so split it across several. A multi-file send is
 validated as a whole — if any one file is oversize or unreadable the entire
 call fails and **nothing** is posted, rather than quietly dropping it.
 
