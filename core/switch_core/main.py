@@ -259,7 +259,7 @@ from switch_core.provisioning import Provisioning
 from switch_core.provisioning.postgres import PostgresProvisioning
 from switch_core.retention.audit_history import check_purge_function
 from switch_core.retention.erasure import ErasureService, erasure_loop
-from switch_core.retention.service import retention_loop
+from switch_core.retention.service import own_retention
 from switch_core.room_changes import COALESCE_SECONDS, RoomChanges
 from switch_core.room_schedules import own_room_schedules
 from switch_core.room_service import RoomService
@@ -1865,7 +1865,8 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
                 if management is not None and box_cluster
                 else None
             )
-            data_retention_task = asyncio.create_task(retention_loop(session_factory))
+            # Owned work: one process runs it, and the ownership stops it.
+            own_retention(ownership, session_factory)
             erasure_task = asyncio.create_task(
                 erasure_loop(
                     session_factory,
@@ -1905,7 +1906,7 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
                 router.close()
                 connection_sweep_task.cancel()
                 service_token_task.cancel()
-                await _stop_tasks(data_retention_task, erasure_task)
+                await _stop_tasks(erasure_task)
                 if snapshot_task is not None:
                     snapshot_task.cancel()
                 shared_connections_task.cancel()
