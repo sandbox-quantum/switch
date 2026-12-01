@@ -73,7 +73,8 @@ PARTS: dict[str, tuple[str, ...]] = {
     "github-downloads": ("raw.githubusercontent.com", "objects.githubusercontent.com"),
     # The hosts the controller's provider gateway forwards to (`provider-gateway.ts`: Anthropic, OpenAI and Vertex,
     # with Google's token host for Vertex). On a split box only the controller's login may reach them, so every AI
-    # call goes through the gateway and its daily cap. A provider the gateway doesn't forward stays off this list.
+    # call goes through the gateway, which holds the key, so the key never reaches the agents. A provider the gateway
+    # doesn't forward stays off this list.
     "ai-providers": (
         "aiplatform.googleapis.com",
         "api.anthropic.com",
@@ -522,7 +523,7 @@ def box_files(box: BoxEgress) -> dict[str, str]:
 
     Open web: the box's login may reach any host; squid's own rules before the include refuse the block list,
     every port but 443 for CONNECT, and every method but GET and HEAD on 80. On a split box the AI provider hosts
-    are refused to the agents' login (every AI call goes through the controller's gateway, under its daily cap);
+    are refused to the agents' login (every AI call goes through the controller's gateway, which holds the key);
     the controller's login keeps its list."""
     i = box.box_id
     conf = [
