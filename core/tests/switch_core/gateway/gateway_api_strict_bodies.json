@@ -1,5 +1,5 @@
 {
-  "revision": 7,
+  "revision": 8,
   "bodies": {
     "switch_core.gateway.agent_sessions.AnswerBody": [
       "answer",
@@ -226,7 +226,8 @@
       "instructions",
       "isolation",
       "model",
-      "provider"
+      "provider",
+      "skills"
     ],
     "switch_core.management.schemas.PatchManagedAgentRequest": [
       "controller_id",
@@ -237,6 +238,10 @@
       "controller_id",
       "definition",
       "desired_state"
+    ],
+    "switch_core.management.schemas.SkillV1": [
+      "content",
+      "name"
     ],
     "switch_core.management.schemas.UpdateControllerRequest": [
       "description",

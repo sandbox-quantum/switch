@@ -433,6 +433,12 @@ class User(Base):
     workspaces_created: Mapped[int] = mapped_column(
         Integer, server_default=text("0"), nullable=False
     )
+    # Organizations this person has created through self-service, which is
+    # what `GATEWAY_ONE_ORGANIZATION_ONE_WORKSPACE` bounds to one. Only ever
+    # goes up, for the same reason as `workspaces_created`.
+    organizations_created: Mapped[int] = mapped_column(
+        Integer, server_default=text("0"), nullable=False
+    )
     # Every session cookie carries the value it was minted with, and one that
     # no longer matches is refused, so incrementing it signs the person out
     # everywhere. `db/session_version_ddl.py` increments it on a password or
@@ -604,7 +610,7 @@ class ProviderConnection(TenantScoped, Base):
 
 
 class HostedPoolBox(Base):
-    """A hosted agents v2 box made ahead of anyone asking: the warm pool.
+    """A box made ahead of anyone asking: the warm pool.
 
     Global, and no person's: it has no owner until a claim turns it into that
     person's `CloudMachine`, with the same id. Kept apart from
@@ -650,7 +656,7 @@ class HostedPoolBox(Base):
 
 
 class HostedOperatorReport(Base):
-    """What the hosted agents v2 box operator last said about itself when it
+    """What the box operator last said about itself when it
     polled for work: its template revision and its capabilities
     (`box_keyed_names`, `pool`, `bind`). One row (`id = "operator"`), global:
     every Core process reads the same answer. Refill and the pool's freshness
@@ -717,6 +723,11 @@ class CloudMachine(Base):
     backend: Mapped[str] = mapped_column(
         Text, nullable=False, default="vm", server_default="vm"
     )
+    # Which of the machine's boxes is its current one: 0 until a migration
+    # retry gives it a box with a name of its own (`visibility/box_identity`).
+    box_generation: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0"
+    )
     instance_type: Mapped[str | None] = mapped_column(Text)
     data_volume_id: Mapped[str | None] = mapped_column(Text)
     instance_id: Mapped[str | None] = mapped_column(Text)
@@ -740,6 +751,9 @@ class CloudMachine(Base):
     #: When the machine first became ready, at any revision. Telemetry tells a
     #: new machine from one starting again by it.
     first_ready_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # When its owner last claimed it, new or brought back (`claim`): the
+    # onboarding grace runs from here while it has no agents yet.
+    claimed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     error: Mapped[str | None] = mapped_column(Text)
     error_code: Mapped[str | None] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(
@@ -794,6 +808,12 @@ class HostedMigration(Base):
     # The volume the copy job made from the snapshot and read from: never the
     # v1 disk itself. Kept here only, never in the audit.
     copy_source_volume_id: Mapped[str | None] = mapped_column(Text)
+    # 0 for the first move, then 1 and 2 after each operator retry.
+    attempt: Mapped[int] = mapped_column(
+        Integer, server_default="0", default=0, nullable=False
+    )
+    # The step the last rollback undid.
+    rolled_back_from: Mapped[str | None] = mapped_column(Text)
     started_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False
     )

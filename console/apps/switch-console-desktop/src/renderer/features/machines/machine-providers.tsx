@@ -1,12 +1,13 @@
+import { Card } from '@switch-console/chat-ui/components/detail-card';
 import {
   type MachineProviderRow,
   MachineProvidersTable,
 } from '@switch-console/chat-ui/components/machine-providers';
 import { providerLoginKinds } from '@switch-console/chat-ui/model/provider-catalogue';
+import { agoLabel } from '@switch-console/chat-ui/model/server-times';
 import type { Tone } from '@switch-console/chat-ui/primitives/tone-pill';
 import { GiveMachineLogin } from '@renderer/features/locations/components/add-agent-modal/give-machine-login';
 import { MANAGED_AGENTS_KEY } from '@renderer/features/managed-agents/use-managed-agents';
-import { agoLabel } from '@renderer/features/switch-servers/server-times';
 import { AgentIcon } from '@renderer/lib/components/agent-icon';
 import { reportedHeadline } from '@renderer/lib/components/reported-provider';
 import { failureText } from '@renderer/lib/errors/describe-failure';
@@ -21,7 +22,6 @@ import {
   isValidProviderId,
   providerDisplayName,
 } from '@shared/core/providers/agent-provider-registry';
-import { Card } from './detail-card';
 
 /**
  * The providers a machine reported, installed ones first, each in the row
@@ -132,7 +132,7 @@ function providerRow(
       !provider.ready &&
       online &&
       machine.acceptsLogins &&
-      providerLoginKinds(known, true).length > 0,
+      providerLoginKinds(known, true, machine.cloud).length > 0,
     canRecheck: known !== null && installed && online,
   };
 }

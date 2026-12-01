@@ -14,6 +14,7 @@ same files.
 
 from __future__ import annotations
 
+import re
 from datetime import UTC, datetime
 from typing import Any, Literal, Self
 
@@ -116,6 +117,35 @@ class Platform(_StatusBody):
     os_version: str
 
 
+_SKILL_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
+MAX_SKILLS = 16
+MAX_SKILL_BYTES = 64 * 1024
+
+
+class SkillV1(_GatewayBody):
+    """A template/agent skill installed as `<name>/SKILL.md`."""
+
+    name: str
+    content: str
+
+    @field_validator("name")
+    @classmethod
+    def _name_is_safe(cls, value: str) -> str:
+        if not _SKILL_NAME_RE.match(value):
+            raise ValueError(
+                "skill name must start with a lowercase letter or digit and "
+                "contain only lowercase letters, digits, '-' or '_' (max 64 chars)"
+            )
+        return value
+
+    @field_validator("content")
+    @classmethod
+    def _content_fits(cls, value: str) -> str:
+        if len(value.encode()) > MAX_SKILL_BYTES:
+            raise ValueError(f"skill content must be at most {MAX_SKILL_BYTES} bytes")
+        return value
+
+
 class DefinitionV1(_GatewayBody):
     """The v1 agent definition, as a person's client submits it."""
 
@@ -125,6 +155,8 @@ class DefinitionV1(_GatewayBody):
     # `advanced_config`.
     advanced_config: dict[str, Any] = Field(default_factory=dict)
     instructions: str = ""
+    # Template/agent skills (`{name, content}`), installed as `<name>/SKILL.md`.
+    skills: list[SkillV1] = Field(default_factory=list)
     # The provider's own automatic review: safe actions run, risky ones still
     # ask. A body without it gets its provider's default for a new agent
     # (`_auto_mode_from_provider`); the False here only stands in for a body
@@ -157,6 +189,16 @@ class DefinitionV1(_GatewayBody):
     @classmethod
     def _directory_is_a_place_to_work(cls, value: str | None) -> str | None:
         return None if value is None else check_directory(value)
+
+    @field_validator("skills")
+    @classmethod
+    def _skills_fit(cls, value: list[SkillV1]) -> list[SkillV1]:
+        if len(value) > MAX_SKILLS:
+            raise ValueError(f"skills must contain at most {MAX_SKILLS} entries")
+        names = [s.name for s in value]
+        if len(names) != len(set(names)):
+            raise ValueError("skill names must be unique")
+        return value
 
     @model_validator(mode="after")
     def _advanced_config_fits_the_provider(self) -> DefinitionV1:
@@ -308,6 +350,12 @@ class MachineStatus(_StatusBody):
     # int, so a report can't put anything else in the hosted metrics. Absent
     # where the valve is off, and from older controllers.
     valve_parks: int | None = Field(default=None, ge=0, le=1_000_000, strict=True)
+    # How busy the box's processors were since its previous report, as a
+    # share of the processors it sees, from its /proc/stat. The box can make this up
+    # (its owner's agents run there), like its memory and disk: for
+    # dashboards only, never billing, limits or placement. Absent where the
+    # controller can't read it, and from controllers older than this field.
+    cpu_used_percent: float | None = Field(default=None, ge=0, le=100)
 
     @model_validator(mode="before")
     @classmethod
@@ -413,6 +461,7 @@ class _BeforeBoxesMachineStatus(MachineStatus):
     gateway_agents: Any = None
     gateway_refused: Any = None
     valve_parks: Any = None
+    cpu_used_percent: Any = None
 
     @model_validator(mode="before")
     @classmethod
@@ -676,6 +725,7 @@ def assignment_entry(
             "model": definition.get("model"),
             "advanced_config": definition.get("advanced_config", {}),
             "instructions": definition.get("instructions", ""),
+            **({"skills": definition["skills"]} if definition.get("skills") else {}),
             "auto_mode": definition.get("auto_mode", False),
             "auto_approve": definition.get("auto_approve", False),
             "directory": definition.get("directory"),
@@ -700,13 +750,14 @@ def operation_wire(operation: AgentControllerOperation) -> dict[str, Any]:
 
 
 def operation_view(operation: AgentControllerOperation) -> dict[str, Any]:
-    """An operation as its owner sees it in the gateway: everything, state included."""
+    """An operation as its owner sees it in the gateway: everything, state
+    included, but a sealed login it carries for its controller alone."""
     return {
         "id": operation.id,
         "controller_id": operation.controller_id,
         "agent_id": operation.agent_id,
         "kind": operation.kind,
-        "params": operation.params,
+        "params": {k: v for k, v in (operation.params or {}).items() if k != "sealed"},
         "state": operation.state,
         "lease_expires_at": wire_time_or_none(operation.lease_expires_at),
         "result": operation.result,

@@ -3,6 +3,7 @@ import {
   type BridgeConfigSchema,
   bridgeConfigFields,
 } from '@switch-console/chat-ui/model/connect-messaging-app';
+import { policyNamesOwner } from '@switch-console/chat-ui/model/owner-policy';
 import { roomAccessForChannel } from '@switch-console/chat-ui/model/room-access';
 import type { AdvancedConfigValue } from '@switch-console/plugins/agents';
 import { z } from 'zod';
@@ -65,7 +66,6 @@ import type {
   SlackOwnAppSetup,
   SlackTokensChecked,
 } from '@shared/core/switch-servers/own-app-setup';
-import { policyNamesOwner } from '@shared/core/switch-servers/owner-policy';
 import {
   SERVICE_CALLBACK_PATH,
   type ServiceFlowStart,
@@ -1519,12 +1519,16 @@ export async function fetchInviteEmailEnabled(server: SwitchServer): Promise<boo
  *   workspace because it is not isolating them.
  * - `canAddWorkspace`: another workspace in the selected workspace's
  *   organization, which only its `org_admin` may do.
+ * - `oneWorkspacePerOrganization`: whether the server refuses the account
+ *   another workspace in any organization, each having its one; false on a
+ *   server older than the answer, which refused none up front.
  * - `organizations`: whether the server has organizations at all, which is
  *   what `canCreate` creates.
  */
 export type WorkspaceCreation = {
   canCreate: boolean;
   canAddWorkspace: boolean;
+  oneWorkspacePerOrganization: boolean;
   organizations: boolean;
 };
 
@@ -1541,17 +1545,29 @@ export async function fetchWorkspaceCreation(server: SwitchServer): Promise<Work
     res = await gatewayFetch(server, '/auth/session', { authenticated: true });
   } catch (cause) {
     if (cause instanceof GatewayError && cause.status === 404) {
-      return { canCreate: true, canAddWorkspace: false, organizations: false };
+      return {
+        canCreate: true,
+        canAddWorkspace: false,
+        oneWorkspacePerOrganization: false,
+        organizations: false,
+      };
     }
     throw cause;
   }
   const json = (await res.json()) as {
     can_create_workspace?: unknown;
     can_add_workspace?: unknown;
+    one_workspace_per_organization?: unknown;
   };
   return {
     canCreate: optionalFlag(server, json, 'can_create_workspace', true),
     canAddWorkspace: optionalFlag(server, json, 'can_add_workspace', false),
+    oneWorkspacePerOrganization: optionalFlag(
+      server,
+      json,
+      'one_workspace_per_organization',
+      false
+    ),
     // Answered by the same release that added organizations.
     organizations: json.can_add_workspace !== undefined,
   };
@@ -4536,9 +4552,37 @@ export async function cloudMachineLifecycle(
 }
 
 /**
+ * The person's cloud machine already serves another workspace, and a box serves
+ * one workspace for now (`box_one_workspace`). `workspaceName` is that
+ * workspace's name, sent only while the person is a member of it.
+ */
+export class CloudMachineInOtherWorkspaceError extends Error {
+  constructor(
+    message: string,
+    readonly workspaceName: string | null
+  ) {
+    super(message);
+    this.name = 'CloudMachineInOtherWorkspaceError';
+  }
+}
+
+/** The `workspace_name` beside a `box_one_workspace` refusal, or null without one. */
+function otherWorkspaceName(body: string | undefined): string | null {
+  if (!body) return null;
+  try {
+    const parsed = JSON.parse(body) as { workspace_name?: unknown };
+    const name = typeof parsed.workspace_name === 'string' ? parsed.workspace_name.trim() : '';
+    return name.length > 0 ? name : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Claim and start the signed-in user's cloud machine so it is warm before an
  * agent needs it. Idempotent on the server. A refusal (409 none free, 503 not
- * offered) is raised with the server's own explanation.
+ * offered) is raised with the server's own explanation; one for a machine that
+ * already serves another workspace as {@link CloudMachineInOtherWorkspaceError}.
  */
 export async function ensureCloudMachine(server: SwitchServer) {
   let response: Response;
@@ -4548,6 +4592,12 @@ export async function ensureCloudMachine(server: SwitchServer) {
       method: 'POST',
     });
   } catch (error) {
+    if (error instanceof GatewayError && error.code === 'box_one_workspace') {
+      throw new CloudMachineInOtherWorkspaceError(
+        error.detail ?? 'Your cloud machine already serves another workspace.',
+        otherWorkspaceName(error.body)
+      );
+    }
     if (error instanceof GatewayError && error.detail) throw new Error(error.detail);
     throw error;
   }

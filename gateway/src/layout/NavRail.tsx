@@ -263,7 +263,7 @@ const NavRailContent = observer(function NavRailContent() {
           <AccountCircleOutlined sx={{ fontSize: 16 }} />
           Your account
         </MenuItem>
-        {session?.can_create_workspace && (
+        {session?.can_create_workspace && !session.tenants.some((t) => t.organization_id !== null) && (
           <MenuItem
             onClick={() => {
               setAnchor(null);
