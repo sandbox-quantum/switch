@@ -53,6 +53,7 @@
           "00000004-0000-4000-8000-000000000004": "YWdlbnRzLXVzZXItazEtNDQ0NDQ0NDQ0NDQ0NDQ0NA==",
           "00000005-0000-4000-8000-000000000005": "YWdlbnRzLWJveC1rMS0wMDAwMDAwMDAwMDAwMDI1",
           "00000009-0000-4000-8000-000000000009": "YWdlbnRzLWJveC1rMS0wMDAwMDAwMDAwMDAwMDI5",
+          "0000000b-0000-4000-8000-00000000000b": "YWdlbnRzLWJveC1rMS0wMDAwMDAwMDAwMDAwMDJi",
           "0000000f-0000-4000-8000-00000000000f": "YWdlbnRzLWJveC1rMS1mZmZmZmZmZmZmZmZmZmZm"
         },
         "kind": "Secret",
@@ -96,6 +97,7 @@
           "agents-box-k1-0000000000000023": "azEtMzMzMzMzMzMzMzMzMzMzMw==",
           "agents-box-k1-0000000000000025": "azEtNTU1NTU1NTU1NTU1NTU1NQ==",
           "agents-box-k1-0000000000000029": "azEtOTk5OTk5OTk5OTk5OTk5OQ==",
+          "agents-box-k1-000000000000002b": "azEtMTExMTExMTExMTExMTExMQ==",
           "agents-box-k1-ffffffffffffffff": "azEtZGRkZGRkZGRkZGRkZGRkZA=="
         },
         "kind": "Secret",

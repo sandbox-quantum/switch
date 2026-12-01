@@ -275,6 +275,7 @@ async def test_a_user_with_no_box_is_paused_on_the_user_and_can_claim_nothing(
                     now=datetime.now(UTC),
                     revoke=no_revoke,
                     per_workspace=0,
+                    per_person=0,
                     pool_pick=None,
                 )
             await session.rollback()
@@ -501,9 +502,11 @@ async def test_turning_off_audits_with_the_mark_and_revokes_only_that_workspace(
     assert await block_reason(rls_harness.restricted, user_id, y) is None
     for task in list(access.pending):
         await task
-    # The revoke was confirmed (no live stream), and the box serves Y: it keeps running.
+    # The box serves only X, its own workspace: Y's row is a leftover from
+    # before a box per workspace, so the box stops, labelled as turned off.
     machine = await _machine(rls_harness, machine_id)
-    assert machine.desired_state == "running"
+    assert machine.tenant_id == x
+    assert (machine.desired_state, machine.stop_reason) == ("stopped", "turned_off")
     with tenant_scope(x):
         async with rls_harness.restricted() as session:
             entries = (
@@ -1137,11 +1140,15 @@ async def test_a_turn_off_whose_box_never_stops_raises_the_alert_and_turn_on_cle
     assert alerts.off[-1] == (user, workspace, False)
 
 
-async def test_a_turn_off_on_a_shared_box_with_a_confirmed_revoke_raises_nothing(
+async def test_a_turn_off_on_an_older_box_raises_nothing_once_it_stops(
     rls_harness: RLSHarness,
 ) -> None:
+    """An older box still holding Y's row serves only X: turned off in X it
+    stops, and with the revoke confirmed and the box stopped, nothing is
+    raised."""
     user_id, admin_id, [x, y] = await _world(rls_harness, workspaces=2)
-    await _box(rls_harness, user_id, [x, y])
+    machine_id, _ = await _box(rls_harness, user_id, [x, y])
+    await _set_state(rls_harness, machine_id, "stopped")
     alerts = Alerts()
     access = _access(rls_harness, FakeRevoker())
     access.alert = alerts
@@ -1180,6 +1187,7 @@ async def test_the_pause_survives_its_box_row_going(rls_harness: RLSHarness) -> 
                     now=datetime.now(UTC),
                     revoke=no_revoke,
                     per_workspace=0,
+                    per_person=0,
                     pool_pick=None,
                 )
             await session.rollback()
@@ -1257,11 +1265,11 @@ async def test_a_raw_id_or_a_workspace_keyed_id_never_resolves_to_a_user(
     assert await block_reason(rls_harness.restricted, user_id, None) is None
 
 
-async def test_a_message_in_another_workspace_wakes_a_box_turned_off_elsewhere(
+async def test_a_message_through_a_leftover_row_never_wakes_a_turned_off_box(
     rls_harness: RLSHarness,
 ) -> None:
-    """A shared box stopped by a partial turn-off in X serves Y again on Y's
-    next message; X stays blocked."""
+    """An older box in X still holding Y's row serves only X: turned off in X,
+    neither X's message nor one through Y's leftover row wakes it."""
     from switch_core.gateway.cloud_controllers import wake_controller_machine
 
     user_id, admin_id, [x, y] = await _world(rls_harness, workspaces=2)
@@ -1284,15 +1292,16 @@ async def test_a_message_in_another_workspace_wakes_a_box_turned_off_elsewhere(
             )
             await session.commit()
     assert (await _machine(rls_harness, machine_id)).desired_state == "stopped"
-    # Y's message: the box starts for Y.
+    # Y's message: Y's controller is on a leftover row, so it finds no box.
     with tenant_scope(y):
         async with rls_harness.restricted() as session:
-            await wake_controller_machine(
+            woken = await wake_controller_machine(
                 session, controller_in[y], datetime.now(UTC), "message"
             )
             await session.commit()
+    assert woken is None
     machine = await _machine(rls_harness, machine_id)
-    assert machine.desired_state == "running" and machine.stop_reason is None
+    assert (machine.desired_state, machine.stop_reason) == ("stopped", "turned_off")
     assert (
         await block_reason(rls_harness.restricted, user_id, x)
         is StopReason.TURNED_OFF_BY_ADMIN
@@ -1303,7 +1312,7 @@ class _OpenStreams(FakeRevoker):
     """A revoke whose streams never close, so the turn-off is `partial`."""
 
 
-async def test_a_partial_turn_off_on_a_shared_box_is_a_one_off_stop_not_a_mark(
+async def test_a_partial_turn_off_on_an_older_box_still_labels_it(
     rls_harness: RLSHarness,
 ) -> None:
     user_id, admin_id, [x, y] = await _world(rls_harness, workspaces=2)
@@ -1321,8 +1330,9 @@ async def test_a_partial_turn_off_on_a_shared_box_is_a_one_off_stop_not_a_mark(
     for task in list(access.pending):
         await task
     machine = await _machine(rls_harness, machine_id)
-    # Stopped at once, but asleep (`idle`), not labelled: Y's next message wakes it.
-    assert (machine.desired_state, machine.stop_reason) == ("stopped", "idle")
+    # The box serves only X (Y's row is a leftover): labelled turned off, so
+    # nothing in Y wakes it, open streams or not.
+    assert (machine.desired_state, machine.stop_reason) == ("stopped", "turned_off")
     assert (
         await block_reason(rls_harness.restricted, user_id, x)
         is StopReason.TURNED_OFF_BY_ADMIN

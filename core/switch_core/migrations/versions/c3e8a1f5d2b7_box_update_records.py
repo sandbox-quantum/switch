@@ -9,7 +9,7 @@ with its machine.
 Expand only: a new table, which an older release never reads.
 
 Revision ID: c3e8a1f5d2b7
-Revises: 5f2c8e1a9d47
+Revises: f2c8d4a6b1e3
 Create Date: 2026-12-01 16:00:00.000000
 
 """
@@ -20,7 +20,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision: str = "c3e8a1f5d2b7"
-down_revision: str | Sequence[str] | None = "5f2c8e1a9d47"
+down_revision: str | Sequence[str] | None = "f2c8d4a6b1e3"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 expand_only: bool = True

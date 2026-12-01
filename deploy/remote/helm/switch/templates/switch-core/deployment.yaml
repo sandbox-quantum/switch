@@ -148,6 +148,10 @@ spec:
             - name: HOSTED_LAUNCH_CAPACITY_PER_WORKSPACE
               value: {{ . | quote }}
             {{- end }}
+            {{- with .Values.switchCore.hostedBoxesPerPerson }}
+            - name: HOSTED_BOXES_PER_PERSON
+              value: {{ . | quote }}
+            {{- end }}
             {{- if .Values.switchCore.visibilityKeyedIdKeySecret }}
             - name: VISIBILITY_KEYED_ID_KEY_PATH
               value: /etc/switch-visibility/keyed-id.key

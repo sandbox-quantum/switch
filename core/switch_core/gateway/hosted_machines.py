@@ -23,10 +23,9 @@ from switch_core.db.stores.hosted_machine_store import (
     MACHINE_PAUSED,
     MACHINE_STOPPED_BY_ADMIN,
     MACHINE_TURNED_OFF,
-    BoxRetired,
-    BoxServesAnotherWorkspace,
     CloudMachineConflict,
     CloudMachineStore,
+    PersonBoxesFull,
     admin_stopped,
     claim_conflict,
     idle_sleeping,
@@ -335,11 +334,12 @@ async def ensure_machine(
     if settings is None:
         raise MachineUnavailable(MACHINES_DISABLED)
     machines = CloudMachineStore()
-    on_v1 = _on_v1(await machines.live_for_owner(session, owner_id))
+    tenant_id = require_tenant_id()
+    on_v1 = _on_v1(await machines.live_for(session, owner_id, tenant_id))
     await _may_have(session, config, settings, owner_id, on_v1=on_v1)
     await lock_claims(session)
     await refuse_if_deleting(session, owner_id)
-    existing = await machines.live_for_owner(session, owner_id)
+    existing = await machines.live_for(session, owner_id, tenant_id)
     workspace = None
     if on_v1 and not _on_v1(existing):
         # Again under the claims lock: a v1 machine deleted meanwhile leaves
@@ -370,6 +370,7 @@ async def ensure_machine(
         # matches the namespace they already have.
         revoke=revoke_machine_controller,
         per_workspace=config.hosted_launch_capacity_per_workspace,
+        per_person=config.hosted_boxes_per_person,
         # The warm pool (T1): a brand-new box takes a waiting pool box when
         # one is free. None with no pool, so every box is made.
         pool_pick=pool_pick,
@@ -401,8 +402,17 @@ async def ensure_machine(
 async def _owned(
     session: AsyncSession, machine_id: str, owner_id: str
 ) -> tuple[CloudMachine, MachineWorkspace]:
-    """The owner's machine, as it serves the bound workspace."""
+    """The owner's machine, as it serves the bound workspace. A box is the
+    bound workspace's own (`tenant_id`): another of the owner's boxes, in a
+    workspace of theirs this request isn't bound to, is not found here, as
+    someone else's machine is. A v1 machine serves every workspace it's in."""
     machine = await CloudMachineStore().owned(session, machine_id, owner_id)
+    if (
+        machine is not None
+        and machine.backend == "box"
+        and machine.tenant_id != require_tenant_id()
+    ):
+        machine = None
     workspace = None if machine is None else await workspace_on(session, machine.id)
     if machine is None or workspace is None:
         raise HTTPException(404, "Cloud machine not found.")
@@ -428,7 +438,7 @@ async def warm_after_sign_in(
     if box_cluster_on() and config.hosted_pool_size > 0:
         return
     async with tenant_session(factory, tenant_id) as session:
-        on_v1 = _on_v1(await CloudMachineStore().live_for_owner(session, user_id))
+        on_v1 = _on_v1(await CloudMachineStore().live_for(session, user_id, tenant_id))
         if not (box_cluster_on() or on_v1) or not machines_enabled(
             config, settings, user_id, on_v1=on_v1
         ):
@@ -451,27 +461,37 @@ async def owned_machines(
     config: Annotated[SwitchConfig, Depends(get_config)],
     settings: Annotated[HostedControllerSettings | None, Depends(hosted_settings)],
 ) -> dict:
-    """The owner's machine, when it serves the bound workspace: in another
-    workspace it is the same machine, joined from there. `available` says
-    whether the bound workspace may claim one here at all, so a client can
-    offer cloud agents only where claiming one can work."""
-    machine = await CloudMachineStore().live_for_owner(session, user.id)
+    """The owner's machine in the bound workspace: their box in it, or their
+    v1 machine where it serves it. Each workspace has its own box, so another
+    workspace's box is never listed here. `available` says whether the bound
+    workspace may claim one here at all, so a client can offer cloud agents
+    only where claiming one can work."""
+    machine = await CloudMachineStore().live_for(session, user.id, require_tenant_id())
     on_v1 = _on_v1(machine)
     available = (
         settings is not None
         and (box_cluster_on() or on_v1)
         and machines_enabled(config, settings, user.id, on_v1=on_v1)
     )
+    # Whether the owner already has a box in another workspace, so getting
+    # started here can say each workspace signs in once: a yes or no, never
+    # which workspace.
+    tenant_id = require_tenant_id()
+    box_elsewhere = any(
+        other.backend == "box" and other.tenant_id != tenant_id
+        for other in await CloudMachineStore().live_of_owner(session, user.id)
+    )
     workspace = None if machine is None else await workspace_on(session, machine.id)
     if machine is None or workspace is None:
-        return {"available": available, "machines": []}
+        return {"available": available, "machines": [], "box_elsewhere": box_elsewhere}
     return {
         "available": available,
         "machines": [await machine_summary(session, machine, workspace)],
+        "box_elsewhere": box_elsewhere,
     }
 
 
-# `response_model=None`: it answers a JSON body, or the refusal's own (`BoxServesAnotherWorkspace`).
+# `response_model=None`: it answers a JSON body, or the refusal's own (`PersonBoxesFull`).
 @router.post("/ensure", response_model=None)
 async def ensure(
     user: Annotated[User, Depends(get_current_user)],
@@ -500,26 +520,13 @@ async def _ensure_for(
         )
     except MachineUnavailable as error:
         raise refusal("ensure", "unavailable", 503, str(error)) from None
-    except BoxServesAnotherWorkspace as error:
-        # A box serves one workspace: Console says which, by name only, to its
-        # own member (the claim names it only then).
+    except PersonBoxesFull as error:
+        # Console words it by code, with the limit; waiting won't free a box.
         record_route_refusal("ensure", error.code)
         return JSONResponse(
             status_code=409,
-            content={
-                "detail": str(error),
-                "code": error.code,
-                **(
-                    {"workspace_name": error.workspace_name}
-                    if error.workspace_name
-                    else {}
-                ),
-            },
+            content={"detail": str(error), "code": error.code, "max": error.limit},
         )
-    except BoxRetired as error:
-        # The claim retired the owner's box: that stands, the claim doesn't.
-        await session.commit()
-        raise refusal("ensure", "box_retired", 409, str(error)) from None
     except CloudMachineConflict as error:
         raise refusal("ensure", "conflict", 409, str(error)) from None
     # The person opening hosted agents starts a box start's clock.
@@ -648,7 +655,10 @@ async def lifecycle(
         if machine.error_code == BOX_MISSING and machine.backend == "box":
             # Its box is gone: the new one enrols afresh, as on Core's re-ask.
             await forget_missing_box(
-                factory, machine, await workspaces_on(factory, machine.id), by="retry"
+                factory,
+                machine,
+                await workspaces_on(factory, machine.id, every_row=True),
+                by="retry",
             )
             machine.heartbeat = None
             machine.heartbeat_at = None

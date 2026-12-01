@@ -850,6 +850,17 @@ class HostedMigrations:
                 refusals.append("admin_stopped")
             if machine.data_volume_id is None:
                 refusals.append("no_v1_disk")
+            if sum(1 for served in plan.workspaces if served.still_member) > 1:
+                # A v1 machine serving several workspaces the person is still
+                # in has a seat (folders, agents, logins) for each, and a box
+                # serves one workspace. (A workspace they've left doesn't move
+                # anyway, as before.) Its
+                # files can't all go into one box without one workspace's
+                # members' agents reaching another's (maybe another
+                # organisation's), and copying one seat alone would lose the
+                # others once the snapshot is cleaned up. So it isn't moved
+                # until a second step copies each seat into its own box.
+                refusals.append("several_workspaces")
             if record is not None and await self._past_flip_of(record):
                 # A move rolled back past its flip named its box for removal,
                 # and that box's namespace is never issued again: only a
@@ -1213,6 +1224,12 @@ def _next(record: HostedMigration | None, refusals: list[str]) -> str:
         return (
             "Nothing: box_name_retired. Once the rolled-back box is confirmed "
             "gone, retry the move (`retry`)."
+        )
+    if "several_workspaces" in refusals:
+        return (
+            "Nothing: " + ", ".join(refusals) + ". This v1 machine serves more "
+            "than one workspace, and a box serves one: it moves once each "
+            "workspace's files can go to that workspace's own box."
         )
     if refusals:
         return "Nothing: " + ", ".join(refusals) + "."

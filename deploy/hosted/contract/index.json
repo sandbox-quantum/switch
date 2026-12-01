@@ -1225,12 +1225,76 @@
       "sha256": "16fac58fdb514a1d26995554ad30d77e12cc9a59d5de87e4087d89f93f899e89"
     },
     {
+      "path": "admission/good/provisioner-the-same-person-s-box-in-another-workspace-post-configmap-claude-managed-settings.json",
+      "sha256": "44df55417379f608a3b9f5dc2a9a02a732866808a91400d4bbe2463ed133eb84"
+    },
+    {
+      "path": "admission/good/provisioner-the-same-person-s-box-in-another-workspace-post-configmap-switch-ca.json",
+      "sha256": "8fbf356b1ac461beae36614c4bbe88a0b04cd2b25dbdc7d1f505703db9eb0d49"
+    },
+    {
+      "path": "admission/good/provisioner-the-same-person-s-box-in-another-workspace-post-namespace-box-namespace.json",
+      "sha256": "dcfd2ab2c7854fc2d195e5dc77a32491a8cd114494659d288428b72e1508dc88"
+    },
+    {
+      "path": "admission/good/provisioner-the-same-person-s-box-in-another-workspace-post-networkpolicy-agent-egress.json",
+      "sha256": "cdec7a022cdb7d35f9b1ea05aa739264a46420c79ce739855f099832437c23e0"
+    },
+    {
+      "path": "admission/good/provisioner-the-same-person-s-box-in-another-workspace-post-networkpolicy-default-deny.json",
+      "sha256": "c4dc03e3f63fda336c69bd1d34af1c4fc917a86eee2f8c5b903bcd4b26330ab7"
+    },
+    {
+      "path": "admission/good/provisioner-the-same-person-s-box-in-another-workspace-post-persistentvolumeclaim-data-agents.json",
+      "sha256": "385632a27f8934551d0918e492b9f0d12b862cb219dee51c27bce838490fe7d4"
+    },
+    {
+      "path": "admission/good/provisioner-the-same-person-s-box-in-another-workspace-post-persistentvolumeclaim-data-controller.json",
+      "sha256": "101dc2d4820c0c1d4074a1dbe44947a7894b14c969c67f3e769ec145a903eab7"
+    },
+    {
+      "path": "admission/good/provisioner-the-same-person-s-box-in-another-workspace-post-resourcequota-no-shared-services-priority.json",
+      "sha256": "69c58c837e812a0d9f4708cb9b57bbf83929bcf22f72b83091e8c1ead7c38605"
+    },
+    {
+      "path": "admission/good/provisioner-the-same-person-s-box-in-another-workspace-post-rolebinding-switch-box-watch.json",
+      "sha256": "61f5d4593a0edf9d0c24aa1d8b5e416232dec9c0dee855755a8291c362e497d7"
+    },
+    {
+      "path": "admission/good/provisioner-the-same-person-s-box-in-another-workspace-post-rolebinding-switch-operator-restart.json",
+      "sha256": "b4b364ff41416d3ebe85be8046437e0a4ea8cf8f04a5bca897c40ffb879a3509"
+    },
+    {
+      "path": "admission/good/provisioner-the-same-person-s-box-in-another-workspace-post-secret-switch-enrol.json",
+      "sha256": "cfede7b0eb24fcefbbdfce245c2a14deac16e0e2751ce6240672e1c3e05af6d8"
+    },
+    {
+      "path": "admission/good/provisioner-the-same-person-s-box-in-another-workspace-post-secret-switch-proxy-login.json",
+      "sha256": "04d0914fa080898b5b04a90d5d4e5cc8a11948c772cb41cb1c5276e634226585"
+    },
+    {
+      "path": "admission/good/provisioner-the-same-person-s-box-in-another-workspace-post-serviceaccount-box.json",
+      "sha256": "e0a21e9a84973ec6c52203a758ccb5af3aeedad275d6f460207be0c61c5f8fe4"
+    },
+    {
+      "path": "admission/good/provisioner-the-same-person-s-box-in-another-workspace-post-statefulset-box.json",
+      "sha256": "122ea67797bcd018fa78062760b8108b7736a84d9df9322089adb6f674c008d7"
+    },
+    {
+      "path": "admission/good/provisioner-the-same-person-s-box-in-another-workspace-put-secret-box-map.json",
+      "sha256": "1fe07ec7036e2c5d1715857327b3029bd1a6fbab9cb731fb6b44556ce75dcc23"
+    },
+    {
+      "path": "admission/good/provisioner-the-same-person-s-box-in-another-workspace-put-secret-box-owners.json",
+      "sha256": "5df2d0121bcfc4b4606c2c47487f820c0e43d0ab3f99d0a860fa04c40cfcf75e"
+    },
+    {
       "path": "admission/good/provisioner-the-update-pass-s-progress-saved-post-configmap-box-rollout.json",
-      "sha256": "6e47af679f19f24fc84a43cd314bc013abefd7d775f66e515e57c94776a77bc1"
+      "sha256": "2e59212db6e7cc0023c3384993b1c15eb46c9fa4008d714c6d455a1a5847d066"
     },
     {
       "path": "admission/good/provisioner-the-update-pass-s-progress-saved-put-configmap-box-rollout.json",
-      "sha256": "34fc09612eed463e4548326f7e82ba4869328934f569de8ee9e08a588c7f75e3"
+      "sha256": "5385665a80581910e6291d28dd28e41661060ba3c3e6a78f74372542d1a79ba8"
     },
     {
       "path": "admission/good/reaper-an-unclaimed-pool-box-s-namespace-deleted-delete-namespace-box-namespace.json",

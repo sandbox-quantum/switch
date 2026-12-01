@@ -98,6 +98,7 @@ _AFTER_SIXTEENTH = (
     "b3e7d1a9c4f2",  # server_settings
     "7b4d2e9c1a30",  # pending_decisions: posts of files
     "5f2c8e1a9d47",  # decision_settings: no model choice
+    "f2c8d4a6b1e3",  # cloud_machines.tenant_id: a box per person per workspace
     "c3e8a1f5d2b7",  # box_update_records
 )
 _HEAD = _AFTER_SIXTEENTH[-1]

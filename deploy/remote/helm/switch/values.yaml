@@ -278,6 +278,9 @@ switchCore:
   # Empty uses switch-core's default (0).
   hostedPoolSize: 0
   hostedLaunchCapacityPerWorkspace: ""
+  # The most live boxes one person may have, one per workspace (1-100). Empty
+  # uses switch-core's default (8).
+  hostedBoxesPerPerson: ""
   # The Hosted area for Switch operators. Each is an existing Secret,
   # mounted as a single file (subPath, mode 0400), because switch-core
   # refuses a key or operator list that is a link or that anyone else can

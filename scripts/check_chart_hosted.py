@@ -90,6 +90,7 @@ HOSTED_ENV = (
     "HOSTED_BOX_CEILING",
     "HOSTED_POOL_SIZE",
     "HOSTED_LAUNCH_CAPACITY_PER_WORKSPACE",
+    "HOSTED_BOXES_PER_PERSON",
     "VISIBILITY_KEYED_ID_KEY_PATH",
     "VISIBILITY_KEYED_ID_KEY_VERSION",
     "VISIBILITY_OPERATORS_PATH",
@@ -132,6 +133,7 @@ def test_the_pool_and_per_workspace_limit_render_only_when_set() -> None:
     env = core_env(render(*ON))
     assert env["HOSTED_POOL_SIZE"] == "10"
     assert "HOSTED_LAUNCH_CAPACITY_PER_WORKSPACE" not in env  # 0 is the default
+    assert env["HOSTED_BOXES_PER_PERSON"] == "8"
     env = core_env(
         render(
             *ON,
@@ -139,10 +141,13 @@ def test_the_pool_and_per_workspace_limit_render_only_when_set() -> None:
             "switchCore.hostedPoolSize=2",
             "--set",
             "switchCore.hostedLaunchCapacityPerWorkspace=3",
+            "--set",
+            "switchCore.hostedBoxesPerPerson=4",
         )
     )
     assert env["HOSTED_POOL_SIZE"] == "2"
     assert env["HOSTED_LAUNCH_CAPACITY_PER_WORKSPACE"] == "3"
+    assert env["HOSTED_BOXES_PER_PERSON"] == "4"
     for empty in ("", "0"):
         env = core_env(render(*ON, "--set", f"switchCore.hostedPoolSize={empty}"))
         assert "HOSTED_POOL_SIZE" not in env, empty
