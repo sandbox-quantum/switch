@@ -143,6 +143,9 @@ def _bridge(
         _session_factory=session_factory,
         _room_tenant=AsyncMock(return_value=TENANT_ZERO_ID),
     )
+    bridge._within_media_limits = lambda msg, human_actor: (
+        CollaborationCore._within_media_limits(bridge, msg, human_actor)
+    )
     bridge._post_sender_notice = lambda msg, body, message_type: (
         CollaborationCore._post_sender_notice(bridge, msg, body, message_type)
     )
