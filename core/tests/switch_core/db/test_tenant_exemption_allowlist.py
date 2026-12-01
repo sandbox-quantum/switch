@@ -413,10 +413,12 @@ _RAW_SESSION_FACTORY_MODULES = {
     # the store's lookup and `tenant_session`.
     "switch_core.visibility.hosted_migration",
     # The box update sweep: its unbound sessions touch only
-    # `server_audit_events` (when an owner was told, when a box was stopped)
-    # and `cloud_machines` (stopping the box), both tables with no tenant and
-    # no policy. A box's owner and workspace come in from the caller; the
-    # owner notice reads the person and workspace in its own module.
+    # `box_update_records` (what Core did about each box's update),
+    # `server_audit_events` (who was told, what was stopped) and
+    # `cloud_machines` (the boxes behind, and stopping one), all tables with
+    # no tenant and no policy (`GLOBAL_TABLES`). A box's workspace comes from
+    # the store's `workspaces_on`; the owner notice reads the person and
+    # workspace in its own module.
     "switch_core.visibility.box_updates",
     #
     # ── Factories handed in as `factory`. The check below only

@@ -1,14 +1,21 @@
-"""Deadlines for a box image update, and the stop an urgent one needs.
+"""Deadlines for a box image update, and the stop that keeps them, never mid-reply.
 
 The box operator updates a box's image only while it's asleep. A box that
-stays awake past its update's deadline is flagged; for a `critical` update,
-Core tells its owner `CRITICAL_NOTICE` before the deadline, then stops it at
-the deadline as if it fell asleep (`idle`), so the next message wakes it as
-usual, and the operator updates it in the meantime.
+sleeps on its own is moved then; one that stays awake would never be. So for
+an update with a deadline, Core tells the owner `STOP_NOTICE` before it, and
+from the deadline puts the box to sleep (`idle`), so the next message wakes it
+as usual on the new image:
 
-The target (image and severity, from the operator's configuration) and which
-awake boxes still run an older image are the caller's: this decides only what
-is due, and makes the stop.
+- `high` and `medium`: at the first `QUIET_SPELL` with no session running,
+  the same signal the idle sleep reads (`controller_machine_idle`). Never
+  while a turn runs.
+- `critical`: as soon as no session is running; if one still is
+  `CRITICAL_CUT_IN` past the deadline, stopped anyway, the one case that
+  may cut in.
+- `low`: no deadline; it waits for the box's next sleep.
+
+The target (image and severity, from the configuration) and which awake
+boxes still run an older image are the caller's.
 """
 
 from __future__ import annotations
@@ -30,6 +37,7 @@ from switch_core.db.stores.box_update_store import (
     update_record,
 )
 from switch_core.db.stores.hosted_machine_store import CloudMachineStore, workspaces_on
+from switch_core.gateway.cloud_controllers import controller_machine_idle
 from switch_core.tenant_context import no_tenant
 from switch_core.visibility.box_facts import BOX_KEY
 
@@ -49,9 +57,13 @@ DEADLINES: dict[Severity, timedelta | None] = {
     "low": None,
 }
 
-#: For a critical update, how long before its deadline the owner is told: the
-#: box is stopped at the deadline itself, never after it.
-CRITICAL_NOTICE = timedelta(hours=1)
+#: How long before an update's deadline the owner is told.
+STOP_NOTICE = timedelta(hours=1)
+#: High and medium: the box sleeps once it has been this long without a turn.
+QUIET_SPELL = timedelta(minutes=10)
+#: Critical: how long past the deadline a running turn is waited for before
+#: the box is stopped anyway.
+CRITICAL_CUT_IN = timedelta(minutes=15)
 
 
 @dataclass(frozen=True)
@@ -72,32 +84,44 @@ class UpdateTarget:
         return None if window is None else self.published_at + window
 
 
-Due = Literal["none", "flag", "notify", "stop"]
+Due = Literal["none", "notify", "stop"]
 
 
 def due(target: UpdateTarget, now: datetime, notified_at: datetime | None) -> Due:
-    """What a box still awake on an older image is due now. `high` and
-    `medium`: nothing before the deadline, flagged after (it moves on its
-    next sleep). `low`: never anything. `critical`: its owner told from
-    `CRITICAL_NOTICE` before the deadline, and the box stopped at the
-    deadline, whether or not the notice went out (the caller sends it first
-    then)."""
+    """What a box still awake on an older image is due now: its owner told
+    from `STOP_NOTICE` before the deadline; from the deadline, a stop
+    (`may_stop` decides whether now). `low`: never anything. The owner is
+    told first, at a stop, if they weren't."""
     deadline = target.deadline()
     if deadline is None:
         return "none"
-    if target.severity != "critical":
-        return "flag" if now >= deadline else "none"
     if now >= deadline:
         return "stop"
-    if notified_at is None and now >= deadline - CRITICAL_NOTICE:
+    if notified_at is None and now >= deadline - STOP_NOTICE:
         return "notify"
     return "none"
 
 
+def may_stop(target: UpdateTarget, machine: CloudMachine, now: datetime) -> bool:
+    """Whether a box past its update's deadline may be put to sleep now,
+    never mid-reply: for `high` and `medium`, once it has had `QUIET_SPELL`
+    with no session running; for `critical`, as soon as none is, or
+    regardless once `CRITICAL_CUT_IN` past the deadline."""
+    deadline = target.deadline()
+    if deadline is None or now < deadline:
+        return False
+    if target.severity == "critical":
+        return now >= deadline + CRITICAL_CUT_IN or controller_machine_idle(
+            machine, timedelta(0), now
+        )
+    return controller_machine_idle(machine, QUIET_SPELL, now)
+
+
 async def stop_for_update(
-    session: AsyncSession, machine_id: str, now: datetime
+    session: AsyncSession, machine_id: str, target: UpdateTarget, now: datetime
 ) -> bool:
-    """Stop an awake box for a critical update, as if it fell asleep (`idle`):
+    """Put an awake box past its update's deadline to sleep (`idle`), when
+    `may_stop` allows, read again under the machine's lock:
     the next message wakes it as usual, by then on the new image. Never
     replaces a stop that holds the box (a pause, a suspension, an
     administrator's, a turn-off, a move): `stop` leaves those. True when the
@@ -109,6 +133,7 @@ async def stop_for_update(
         or machine.backend != "box"
         or machine.state == "deleted"
         or machine.desired_state != "running"
+        or not may_stop(target, machine, now)
     ):
         return False
     store.stop(machine, "idle", now)
@@ -188,9 +213,11 @@ NotifyOwner = Callable[..., Awaitable[None]]
 
 @dataclass
 class SweepResult:
-    flagged: list[str] = field(default_factory=list)
     notified: list[str] = field(default_factory=list)
     stopped: list[str] = field(default_factory=list)
+    # Past the deadline, not stopped yet: a turn running, or not quiet long
+    # enough. Asked again next pass.
+    waiting: list[str] = field(default_factory=list)
 
 
 async def _record(
@@ -221,11 +248,11 @@ async def sweep_box_updates(
     notify: NotifyOwner,
     now: datetime,
 ) -> SweepResult:
-    """One pass over the boxes behind the current update: `high` and
-    `medium` past their deadline are only flagged (each moves on its next
-    sleep); for `critical`, the owner is told from `CRITICAL_NOTICE` before
-    the deadline, recorded first so the notice goes at most once per box and
-    image, and the box stopped at the deadline (told first if it wasn't).
+    """One pass over the boxes behind the current update. With a deadline
+    (`critical`, `high`, `medium`), the owner is told from `STOP_NOTICE`
+    before it, recorded first so the notice goes at most once per box and
+    image, and the box stopped at the deadline (told first if it wasn't). A
+    `low` update does nothing here: its boxes move on their next sleep.
     A notice that fails is logged, never retried, and never holds the stop.
     Each box in transactions of its own, so one failing leaves the rest."""
     result = SweepResult()
@@ -242,9 +269,6 @@ async def sweep_box_updates(
             told = None if record is None else record.notified_at
             action = due(target, now, told)
             if action == "none":
-                continue
-            if action == "flag":
-                result.flagged.append(box.machine_id)
                 continue
             assert deadline is not None
             first = False
@@ -280,6 +304,7 @@ async def sweep_box_updates(
                         stop_at=deadline,
                     )
                 except Exception as exc:
+                    # The type only: a notice's message names the person.
                     logger.error(
                         "Box update notice failed for machine %s (%s)",
                         box.machine_id,
@@ -288,7 +313,7 @@ async def sweep_box_updates(
             if action == "stop":
                 with no_tenant():
                     async with session_factory() as session:
-                        if await stop_for_update(session, box.machine_id, now):
+                        if await stop_for_update(session, box.machine_id, target, now):
                             await record_stopped(
                                 session, box.machine_id, target.image, now
                             )
@@ -300,6 +325,8 @@ async def sweep_box_updates(
                                 deadline,
                             )
                             result.stopped.append(box.machine_id)
+                        else:
+                            result.waiting.append(box.machine_id)
                         await session.commit()
         except Exception as exc:
             logger.error(
@@ -307,11 +334,6 @@ async def sweep_box_updates(
                 box.machine_id,
                 type(exc).__name__,
             )
-    if result.flagged:
-        logger.warning(
-            "%d box(es) still awake on an older image past the update's deadline",
-            len(result.flagged),
-        )
     return result
 
 
