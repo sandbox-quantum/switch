@@ -14,6 +14,7 @@ import pytest
 
 from switch_core.db.models import TenantMember, User, require_tenant_id
 from switch_core.db.stores.hosted_machine_store import (
+    BOX_ONE_WORKSPACE_CODE,
     MACHINES_FULL,
     WORKSPACE_MACHINES_FULL,
     CloudMachineConflict,
@@ -81,7 +82,6 @@ def _limit(app, per_workspace: int, capacity: int = 10) -> None:
 KEY = KeyedIdKey(b"a-made-up-test-key-of-thirty-two-bytes-or-more", "k1")
 
 
-@pytest.mark.usefixtures("hosted_v2_on")
 async def test_a_workspace_at_its_limit_refuses_a_new_machine(
     controller_app,  # noqa: F811
     hosted_metrics: MetricsRegistry,  # noqa: F811
@@ -110,7 +110,6 @@ async def test_a_workspace_at_its_limit_refuses_a_new_machine(
     assert require_tenant_id() not in line
 
 
-@pytest.mark.usefixtures("hosted_v2_on")
 async def test_two_claims_at_once_at_the_last_slot_let_exactly_one_through(
     controller_app,  # noqa: F811
     monkeypatch,
@@ -161,7 +160,6 @@ async def test_two_claims_at_once_at_the_last_slot_let_exactly_one_through(
     assert sorted(results) == sorted(["claimed", WORKSPACE_MACHINES_FULL])
 
 
-@pytest.mark.usefixtures("hosted_v2_on")
 async def test_under_the_limit_a_claim_goes_ahead_then_stops_at_it(controller_app):  # noqa: F811
     app = controller_app
     _limit(app, per_workspace=2)
@@ -172,11 +170,12 @@ async def test_under_the_limit_a_claim_goes_ahead_then_stops_at_it(controller_ap
     assert third.json() == {"detail": WORKSPACE_MACHINES_FULL}
 
 
-@pytest.mark.usefixtures("hosted_v2_on")
-async def test_a_box_joining_a_workspace_counts_there(controller_app):  # noqa: F811
-    """The owner's box joins tenant-b, which then has one machine: at a limit
-    of 1, nobody else in tenant-b can claim one. Joining a workspace already
-    at its limit is refused too."""
+async def test_a_box_claimed_from_another_workspace_is_refused_and_counts_nowhere(
+    controller_app,  # noqa: F811
+) -> None:
+    """A box serves one workspace: the owner's box claimed from tenant-b is
+    refused, not joined, so tenant-b still has room for its own one at a
+    limit of 1."""
     app = controller_app
     _limit(app, per_workspace=1)
     async with app.factory() as session:
@@ -184,22 +183,16 @@ async def test_a_box_joining_a_workspace_counts_there(controller_app):  # noqa: 
         await session.commit()
     app.settings.allowed_tenant_ids = ["*"]
     with tenant_scope("tenant-b"):
-        joined = await _claim_as(app, app.owner_id)
-        assert joined.status_code == 200, joined.text
-        refused = await _claim_as(app, await _person(app, "bea", "tenant-b"))
+        refused = await _claim_as(app, app.owner_id)
         assert refused.status_code == 409
-        assert refused.json() == {"detail": WORKSPACE_MACHINES_FULL}
-    async with app.factory() as session:
-        await add_tenant(session, "tenant-c")
-        await session.commit()
-    with tenant_scope("tenant-c"):
-        dee = await _person(app, "dee", "tenant-c")
-        assert (await _claim_as(app, dee)).status_code == 200  # tenant-c's one
-        # The owner's box would be tenant-c's second: refused, and not joined.
-        assert (await _claim_as(app, app.owner_id)).status_code == 409
+        assert refused.json()["code"] == BOX_ONE_WORKSPACE_CODE
+        bea = await _claim_as(app, await _person(app, "bea", "tenant-b"))
+        assert bea.status_code == 200, bea.text  # tenant-b's one
+        cai = await _claim_as(app, await _person(app, "cai", "tenant-b"))
+        assert cai.status_code == 409
+        assert cai.json() == {"detail": WORKSPACE_MACHINES_FULL}
 
 
-@pytest.mark.usefixtures("hosted_v2_on")
 async def test_the_server_wide_capacity_still_applies_on_top(controller_app):  # noqa: F811
     app = controller_app
     _limit(app, per_workspace=5, capacity=1)
@@ -208,7 +201,6 @@ async def test_the_server_wide_capacity_still_applies_on_top(controller_app):  #
     assert refused.json() == {"detail": MACHINES_FULL}
 
 
-@pytest.mark.usefixtures("hosted_v2_on")
 async def test_zero_means_no_per_workspace_limit(controller_app):  # noqa: F811
     app = controller_app
     _limit(app, per_workspace=0)

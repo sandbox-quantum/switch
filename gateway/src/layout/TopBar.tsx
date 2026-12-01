@@ -11,8 +11,10 @@ import { useAuth } from "../data/AuthContext";
 import { useOrganizationRenamed } from "../data/organizationEvents";
 import {
   type OrganizationName,
+  goesByOrganization,
   loadOrganizationNames,
   organizationName,
+  switcherWorkspaces,
 } from "../data/workspaceSwitcher";
 import CreateInvitationDialog from "../pages/workspace/CreateInvitationDialog";
 import { areaOf, outsideWorkspace, underAreaOutsideWorkspace } from "../routes/routeTable";
@@ -59,8 +61,9 @@ function PageLabel({ label }: { label: string | undefined }) {
   );
 }
 
-/** The breadcrumb: "Organization / Workspace", which opens the
- * workspace switcher, then the page. In organization settings, an area
+/** The breadcrumb: "Organization / Workspace", or the organization alone
+ * where the workspace goes by its name (`goesByOrganization`), which opens
+ * the workspace switcher, then the page. In organization settings, an area
  * outside the workspace, the way back to it instead: back to the page it was
  * entered from, or, when it was opened directly, to workspace settings. */
 function WorkspaceCrumbs({
@@ -114,6 +117,9 @@ function WorkspaceCrumbs({
   };
 
   const organization = organizationName(currentOrganizationId, organizations);
+  const alone =
+    tenant !== null &&
+    goesByOrganization(tenant, organization, switcherWorkspaces(tenant, session?.tenants ?? []));
 
   let crumbs: ReactNode;
   if (outside) {
@@ -141,18 +147,19 @@ function WorkspaceCrumbs({
         color="inherit"
         aria-haspopup="menu"
         aria-expanded={anchor !== null}
+        data-testid="workspace-switcher"
         onClick={(e: MouseEvent<HTMLElement>) => setAnchor(e.currentTarget)}
         endIcon={<ExpandMoreOutlined sx={{ fontSize: 18 }} />}
         sx={{ ...CRUMB_TEXT, px: 1, textTransform: "none", minWidth: 0 }}
       >
-        {organization !== null && (
+        {organization !== null && !alone && (
           <>
             {organization}
             <Separator />
           </>
         )}
         <Box component="span" sx={{ fontWeight: 700 }}>
-          {tenant?.name}
+          {alone ? organization : tenant?.name}
         </Box>
       </Button>
     );

@@ -1,5 +1,11 @@
+import type {
+  ConnectorCardView,
+  ConnectorFix,
+  ConnectorTone,
+} from '@switch-console/chat-ui/contracts/connectors';
 import type { ConnectionCatalogEntry } from '@shared/core/switch-servers/connection-catalog';
 import type { ConnectorAppsPage } from '@shared/core/switch-servers/dashboard-pages';
+import { cardQuickAction } from './connectors-catalog';
 
 export type ConnectorCardKind =
   | 'coming_soon'
@@ -70,24 +76,16 @@ export function connectorAppSetUp({
   return { by: 'command' };
 }
 
-/** The one fix a card or profile offers: set the app up, or turn it on for the workspace. */
-export type ConnectorFix = 'set_up' | 'turn_on';
-
 export type ConnectorCardState = {
   kind: ConnectorCardKind;
   /** The card's badge. */
   label: string;
   /** Why, under the badge; null when the badge says it all. */
   detail: string | null;
-  tone: 'muted' | 'problem' | 'good';
+  tone: ConnectorTone;
   /** What the person looking can do about it themselves; null when nothing. */
   fix: ConnectorFix | null;
 };
-
-export const FIX_LABEL = {
-  set_up: 'Set up',
-  turn_on: 'Turn on',
-} as const satisfies Record<ConnectorFix, string>;
 
 /** A service whose app is not set up, as {@link ConnectorAppSetUp} says who sets it up. */
 function appNotSetUpState(
@@ -237,9 +235,36 @@ export function connectorCardState(
   return { kind: 'connect', label: 'Not connected', detail: null, tone: 'muted', fix: null };
 }
 
-/** The badge variant for a card's tone. */
-export const TONE_BADGE = {
-  problem: 'destructive',
-  good: 'outline',
-  muted: 'secondary',
-} as const satisfies Record<ConnectorCardState['tone'], string>;
+const BLOCKED: ReadonlySet<ConnectorCardKind> = new Set([
+  'needs_setup',
+  'unavailable',
+  'workspace_off',
+]);
+
+/**
+ * A catalog entry as the shared catalog draws its card: its one state, with
+ * the badge only where its control does not already say it, and the control
+ * {@link cardQuickAction} picks.
+ */
+export function connectorCardView(
+  entry: ConnectionCatalogEntry,
+  viewer: ConnectorViewer,
+  busy: boolean
+): ConnectorCardView {
+  const state = connectorCardState(entry, viewer);
+  return {
+    slug: entry.slug,
+    name: entry.name,
+    description: entry.description,
+    meta: entry.category,
+    comingSoon: state.kind === 'coming_soon',
+    blocked: BLOCKED.has(state.kind),
+    badge:
+      state.kind !== 'connect' && state.kind !== 'connected'
+        ? { label: state.label, tone: state.tone }
+        : null,
+    detail: state.detail,
+    quick: cardQuickAction(entry, state),
+    busy,
+  };
+}
