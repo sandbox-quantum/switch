@@ -57,6 +57,12 @@ MAX_MACHINE_WORKSPACES = 8
 #: The room-facing words for an operator's pause and an admin's turn-off.
 #: Fixed text, never anything from the request.
 MACHINE_PAUSED = "Your hosted agents are paused by Switch. Contact your admin."
+#: While the account's deletion (or test-account reset) tears its machines
+#: down: fixed text, as above.
+MACHINE_ACCOUNT_DELETING = (
+    "Your account is being deleted, so it can't get a cloud box. "
+    "Finish deleting it, or ask your admin."
+)
 MACHINE_TURNED_OFF = (
     "Hosted agents are turned off for you in this workspace. "
     "Ask your admin to turn them on."
@@ -417,6 +423,25 @@ async def move_holds(session: AsyncSession, owner_id: str) -> bool:
     return step in MOVE_HOLD_STEPS
 
 
+async def owner_deleting(session: AsyncSession, owner_id: str) -> bool:
+    """Whether the owner's account is being deleted or reset: its machines
+    are being torn down (`users.hosted_deleting_at`), and no claim makes or
+    revives one for it."""
+    deleting_at = await session.scalar(
+        select(User.hosted_deleting_at).where(User.id == owner_id)
+    )
+    return deleting_at is not None
+
+
+async def refuse_if_deleting(session: AsyncSession, owner_id: str) -> None:
+    """The hold on an account being deleted or reset: nothing is claimed,
+    revived or handed back for it. `claim` asks it, so no path gets past;
+    `ensure_machine` asks it first too, so it doesn't hand back the box being
+    torn down as it is."""
+    if await owner_deleting(session, owner_id):
+        raise CloudMachineConflict(MACHINE_ACCOUNT_DELETING)
+
+
 async def owner_suspended(session: AsyncSession, owner_id: str) -> bool:
     """Whether the owner's account is suspended (`accounts/suspension.py`):
     their box is stopped as `suspended` and nothing starts, wakes or
@@ -692,6 +717,7 @@ class CloudMachineStore:
         # workspace joining mid-move would be one the move didn't plan for.
         if await owner_moving(session, owner_id):
             raise CloudMachineConflict(MACHINE_MIGRATING)
+        await refuse_if_deleting(session, owner_id)
         machine = await self.live_for_owner(session, owner_id)
         if machine is not None:
             machine = await self.locked(session, machine.id)

@@ -53,16 +53,17 @@ SERVICE_CONNECTIONS = "service_connections"
 # messages reach nobody, as before.
 FOLLOW_THE_CONVERSATION = "follow_the_conversation"
 
-# Decision routing: in a room with auto-route on (`!auto-route on`, or
-# `DECISION_AUTO_ROUTE_DEFAULT_ON` in a room that has not chosen), a person's
+# Decision routing: in a room whose routing mode is Auto-route (`!routing
+# auto`, or a workspace or server default), a person's
 # message that no rule delivered to any agent is sent, once it is saved, to
 # the decision service its workspace uses (`decision/settings.py`: the
 # workspace's choice, else `DECISION_ENDPOINT_URL`), which picks the one agent
 # that should answer it, or nobody (`delivery/decision.py`). It builds on the
 # follow-the-conversation filters, so the server refuses it without that flag.
 # With it off nothing of auto-route is offered: the decision settings and room
-# auto-route routes are not mounted, rooms carry no `auto_route`, and
-# `!auto-route` is not a command (`bridges/agent/commands.py`).
+# auto-route routes are not mounted, rooms carry no `auto_route`, Auto-route
+# rooms act as Follow-ups, and `!auto-route` is not a command
+# (`bridges/agent/commands.py`).
 DECISION_ROUTING = "decision_routing"
 
 # Agent chats in Switch Console: an agent's page opens on its chats, and an

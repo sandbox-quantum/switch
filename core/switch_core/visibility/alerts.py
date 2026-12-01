@@ -108,6 +108,12 @@ class Condition(StrEnum):
     # The box operator's live boxes passed 80% (`box_map_80`) or 95%
     # (`box_map_95`) of its ceiling, from its report with each claim.
     BOX_MAP_NEAR_CEILING = "box_map_near_ceiling"  # A14
+    # A deleted account's v1 machine, disk or snapshot handed to the operator
+    # over a day ago (A15) or past the 7 days promised (A16), and not yet
+    # recorded destroyed. Raised and cleared by the hosted sweep only. Its
+    # target is the machine's keyed id.
+    V1_LEFTOVERS_WAITING = "v1_leftovers_waiting"  # A15
+    V1_LEFTOVERS_OVERDUE = "v1_leftovers_overdue"  # A16
 
 
 class TargetType(StrEnum):
@@ -118,6 +124,7 @@ class TargetType(StrEnum):
     USER = "user"
     CAP = "cap"  # a provisioning cap: one of CAP_TARGETS
     MEMBER = "member"  # a user in one workspace: "<user keyed id>:<workspace keyed id>"
+    CLOUD_MACHINE = "cloud_machine"  # a cloud machine's keyed id
 
 
 SEVERITY: Mapping[Condition, str] = {
@@ -135,6 +142,8 @@ SEVERITY: Mapping[Condition, str] = {
     Condition.BOX_REMOVAL_UNJUSTIFIED: "critical",
     Condition.BOX_REMOVAL_STUCK: "warning",
     Condition.BOX_MAP_NEAR_CEILING: "warning",
+    Condition.V1_LEFTOVERS_WAITING: "warning",
+    Condition.V1_LEFTOVERS_OVERDUE: "critical",
 }
 
 TARGET_OF: Mapping[Condition, TargetType] = {
@@ -152,6 +161,8 @@ TARGET_OF: Mapping[Condition, TargetType] = {
     Condition.BOX_REMOVAL_UNJUSTIFIED: TargetType.BOX,
     Condition.BOX_REMOVAL_STUCK: TargetType.BOX,
     Condition.BOX_MAP_NEAR_CEILING: TargetType.CAP,
+    Condition.V1_LEFTOVERS_WAITING: TargetType.CLOUD_MACHINE,
+    Condition.V1_LEFTOVERS_OVERDUE: TargetType.CLOUD_MACHINE,
 }
 
 BOX_CONDITIONS = frozenset(
@@ -224,7 +235,7 @@ def _valid_target(condition: Condition, target_id: str) -> bool:
     """Every target is checked before it's written: a keyed id, a node name,
     a listed service, or A7's one fixed target. Nothing else gets in."""
     kind = TARGET_OF[condition]
-    if kind in (TargetType.BOX, TargetType.USER):
+    if kind in (TargetType.BOX, TargetType.USER, TargetType.CLOUD_MACHINE):
         return is_keyed_id(target_id)
     if kind is TargetType.CAP:
         if condition is Condition.BOX_MAP_NEAR_CEILING:
@@ -602,6 +613,10 @@ def alert_title(condition: Condition, target_id: str, figure: float | None) -> s
         case Condition.BOX_MAP_NEAR_CEILING:
             level = "95%" if target_id == "box_map_95" else "80%"
             return f"The box operator's live boxes passed {level} of its ceiling ({n}%)"
+        case Condition.V1_LEFTOVERS_WAITING:
+            return f"A deleted account's v1 copy on machine {t} has waited over a day to be destroyed"
+        case Condition.V1_LEFTOVERS_OVERDUE:
+            return f"A deleted account's v1 copy on machine {t} is past its 7 days"
         case Condition.TURN_OFF_FAILED:
             user, _, workspace = target_id.partition(":")
             return (
@@ -626,6 +641,8 @@ DETAIL: Mapping[Condition, str] = {
     Condition.BOX_REMOVAL_UNJUSTIFIED: "Nothing is deleted for it. If the box is a person's live box, an admin must repair its entry (the deployment repository's runbook).",
     Condition.BOX_REMOVAL_STUCK: "Check the box provisioner's and the reaper's logs for this box. Its disk is still in the cluster.",
     Condition.BOX_MAP_NEAR_CEILING: "New boxes are refused at the ceiling. Check that removals are going through, or raise the operator's ceiling.",
+    Condition.V1_LEFTOVERS_WAITING: "Destroy its v1 VM, disk and snapshot with the migration clean-up, then record it (switch-hosted-migration leftovers-destroyed).",
+    Condition.V1_LEFTOVERS_OVERDUE: "The person was told their copy goes within 7 days. Destroy it now, then record it (switch-hosted-migration leftovers-destroyed).",
 }
 
 

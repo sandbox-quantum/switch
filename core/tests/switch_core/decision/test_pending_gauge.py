@@ -48,6 +48,8 @@ async def _waiting(
                 room_id=room.id,
                 room_seq=seq,
                 message_key=f"$m{seq}-{uuid.uuid4().hex[:6]}",
+                group_id=None,
+                from_seq=None,
             )
         await session.commit()
 
