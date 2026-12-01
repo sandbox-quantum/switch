@@ -28,7 +28,10 @@ def _sts(inits: bool = True) -> dict:
     }
     if inits:
         spec["initContainers"] = [{"name": "starter", "image": OLD, "command": ["/start"]}]
-    return {"metadata": {"name": "box"}, "spec": {"replicas": 1, "template": {"spec": spec}}}
+    return {
+        "metadata": {"name": "box", "resourceVersion": "7"},
+        "spec": {"replicas": 1, "template": {"spec": spec}},
+    }
 
 
 def test_the_patch_swaps_only_images() -> None:
@@ -38,7 +41,8 @@ def test_the_patch_swaps_only_images() -> None:
     assert sts == before
     spec = patch["spec"]["template"]["spec"]
     assert (
-        set(patch) == {"spec"}
+        set(patch) == {"spec", "metadata"}
+        and patch["metadata"] == {"resourceVersion": "7"}
         and set(patch["spec"]) == {"template"}
         and set(spec) == {"containers", "initContainers"}
     )

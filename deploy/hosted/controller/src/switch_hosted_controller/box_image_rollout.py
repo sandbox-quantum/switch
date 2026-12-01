@@ -49,6 +49,7 @@ class Moved:
     at: float
     ready: bool = False
     woke_at: float | None = None  # first seen awake after the move
+    came_ready: bool = False  # woken and ready on the new image (not just slept past the wait)
 
 
 @dataclass
@@ -86,6 +87,20 @@ def _stage_of(namespace: str, images: list[Any], settings: RolloutSettings) -> s
     return "later"
 
 
+def _canary_unproven(state: Rollout, settings: RolloutSettings, current: dict[str, dict]) -> bool:
+    """With canary boxes configured (and present), none of them has yet run the new image: woken and ready on it,
+    whether this rollout moved it or it was already there (an operator that lost its progress)."""
+    present = [ns for ns in settings.canary if ns in current]
+    if not present:
+        return False
+    if any(m.came_ready for m in state.moved.values() if m.namespace in settings.canary):
+        return False
+    return not any(
+        _ready(current[ns]) and all(image == settings.image for image in _images(current[ns]))
+        for ns in present
+    )
+
+
 def rollout_pass(
     kube: RolloutKube,
     boxes: Iterable[str],
@@ -111,12 +126,16 @@ def rollout_pass(
     for moved in state.moved.values():
         sts = current.get(moved.namespace)
         if moved.ready:
+            # Done by sleeping past the wait: it still proves the image once it wakes ready.
+            if not moved.came_ready and sts is not None and _ready(sts):
+                moved.came_ready = True
             continue
         if sts is None:
             moved.ready = True  # gone (removed): nothing to wait for
             continue
         if _ready(sts):
             moved.ready = True
+            moved.came_ready = True
             continue
         if _asleep(sts):
             # Still asleep: if the patch applied (its template has the target image) and it has slept past the
@@ -156,6 +175,10 @@ def rollout_pass(
     for stage in STAGES:
         # Dropped images move at once; each later stage waits for every earlier move to come ready.
         if stage != "dropped" and waiting:
+            break
+        if stage in ("tenth", "rest") and _canary_unproven(state, settings, current):
+            # The canary must actually run the new image once before anyone else gets it: a canary that only
+            # slept past the wait proves nothing.
             break
         moved_now = 0
         for ns in stages[stage]:

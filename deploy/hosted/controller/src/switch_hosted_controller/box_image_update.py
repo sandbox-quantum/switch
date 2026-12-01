@@ -53,8 +53,11 @@ def image_patch(sts: dict[str, Any], image: str) -> dict[str, Any]:
         spec["initContainers"] = inits
     patch: dict[str, Any] = {"spec": {"template": {"spec": spec}}}
     version = (sts.get("metadata") or {}).get("resourceVersion")
-    if isinstance(version, str) and version:
-        patch["metadata"] = {"resourceVersion": version}
+    if not isinstance(version, str) or not version:
+        # Never an unconditional write: without the version read, a wake in
+        # between couldn't be refused.
+        raise ValueError("the box's StatefulSet was read without a resourceVersion")
+    patch["metadata"] = {"resourceVersion": version}
     return patch
 
 

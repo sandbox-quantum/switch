@@ -155,11 +155,18 @@ def test_a_restarted_operator_carries_on_where_the_last_one_left_off() -> None:
     assert rollout_kube.written == [(BOX_A, TARGET)]  # not moved again, and B still waits for it
     assert restarted._rollout.moved[BOX_A].stage == "canary"
 
-    # Without the saved progress, a new operator would move B at once (the canary is already on the target).
+    # Without the saved progress, a new operator still holds B: the canary is on the target but hasn't run it
+    # yet. Once it has woken and come ready on it, B goes.
     kube_lost = FakeKube()
     kube_lost.boxes = {"m-a": BOX_A, "m-b": BOX_B}
     rollout_kube.written.clear()
     operator(kube_lost, rollout_kube, Clock(), rollout={"canary": [BOX_A]}).run_once()
+    assert rollout_kube.written == []
+    rollout_kube.sts[BOX_A]["spec"]["replicas"] = 1
+    rollout_kube.sts[BOX_A]["status"] = {"readyReplicas": 1}
+    kube_ready = FakeKube()
+    kube_ready.boxes = {"m-a": BOX_A, "m-b": BOX_B}
+    operator(kube_ready, rollout_kube, Clock(), rollout={"canary": [BOX_A]}).run_once()
     assert rollout_kube.written == [(BOX_B, TARGET)]
 
 

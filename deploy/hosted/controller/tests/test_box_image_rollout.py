@@ -117,7 +117,30 @@ def test_a_moved_box_still_asleep_past_the_wait_counts_as_done():
     assert kube.updated == [ns(1)]
     state = rollout_pass(kube, kube.sts, s, state, 61)
     assert state.moved[ns(1)].ready
+    # The canary only slept: it proved nothing, so the 10% still waits for it to run the new image once.
+    assert kube.updated == [ns(1)]
+    kube.wake(ns(1))
+    state = rollout_pass(kube, kube.sts, s, state, 90)
     assert len(kube.updated) == 2  # the 10% of the other 10
+
+
+def test_without_a_canary_the_tenth_goes_after_the_dropped_boxes():
+    kube = Kube({ns(i): OLD for i in range(1, 11)})
+    rollout_pass(kube, kube.sts, settings(canary=frozenset()), Rollout(), 0)
+    assert len(kube.updated) == 1
+
+
+def test_a_read_without_a_resource_version_is_never_patched():
+    import pytest
+
+    sts = {
+        "spec": {
+            "replicas": 0,
+            "template": {"spec": {"containers": [{"name": "box", "image": OLD}]}},
+        }
+    }
+    with pytest.raises(ValueError):
+        image_patch(sts, NEW)
 
 
 def test_a_stage_whose_boxes_never_sleep_raises_one_stall_alert(caplog):  # type: ignore[no-untyped-def]
