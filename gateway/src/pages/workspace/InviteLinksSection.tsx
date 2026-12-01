@@ -25,6 +25,19 @@ export function invitationStatus(inv: Invitation, now: number): LinkStatus {
   return "Active";
 }
 
+/** What to call a status: an e-mail invite that was used was accepted, a
+ * shareable link that was used ran out of uses. */
+export function statusLabel(inv: Invitation, now: number): string {
+  const status = invitationStatus(inv, now);
+  if (status !== "Used") return status;
+  return inv.email === null ? "Used up" : "Accepted";
+}
+
+/** What the invite is, in the words of its actions. */
+function kindOf(inv: Invitation): "invite" | "link" {
+  return inv.email === null ? "link" : "invite";
+}
+
 const PINNED_ACTIONS = ["actions"];
 
 interface Props {
@@ -35,10 +48,10 @@ interface Props {
   members: Member[] | null;
 }
 
-/** The workspace's invite links: the active ones, newest first, each
- * revocable; the ended ones on request. A link's token is shown once, when it
- * is made, so nothing here can show it again. Only an active link can be
- * revoked: the server refuses one that has already ended. */
+/** The workspace's invitations, e-mail invites and shareable links alike:
+ * the active ones, newest first, each revocable; the ended ones on request. A
+ * token is shown once, when it is made, so nothing here can show it again.
+ * Only an active one can be revoked: the server refuses one that has ended. */
 export default function InviteLinksSection({ tenantId, inOrganization, members }: Props) {
   const load = useCallback(() => fetchInvitations(tenantId), [tenantId]);
   const { data: invitations, error, loading, refetch } = useLoad(load);
@@ -79,7 +92,7 @@ export default function InviteLinksSection({ tenantId, inOrganization, members }
         headerName: "For",
         flex: 1,
         minWidth: 200,
-        valueFormatter: (value) => (value as string | null) ?? "Anyone with the link",
+        valueFormatter: (value) => (value as string | null) ?? "Shareable link",
       },
       {
         field: "role",
@@ -93,19 +106,25 @@ export default function InviteLinksSection({ tenantId, inOrganization, members }
               field: "status",
               headerName: "Status",
               width: 110,
-              valueGetter: (_value, row) => invitationStatus(row, now),
+              valueGetter: (_value, row) => statusLabel(row, now),
               renderCell: ({ row }) => {
-                const status = invitationStatus(row, now);
-                return status === "Active" ? (
-                  <Chip label={status} size="small" color="success" />
+                const label = statusLabel(row, now);
+                return invitationStatus(row, now) === "Active" ? (
+                  <Chip label={label} size="small" color="success" />
                 ) : (
-                  <Chip label={status} size="small" />
+                  <Chip label={label} size="small" />
                 );
               },
             } satisfies TableColumn<Invitation>,
           ]
         : []),
-      { field: "uses_remaining", headerName: "Uses left", width: 100 },
+      {
+        field: "uses_remaining",
+        headerName: "Uses left",
+        width: 100,
+        // An e-mail invite is for one person: its uses say nothing more.
+        valueGetter: (value, row) => (row.email === null ? (value as number) : EM_DASH),
+      },
       {
         field: "expires_at",
         headerName: "Expires",
@@ -128,12 +147,12 @@ export default function InviteLinksSection({ tenantId, inOrganization, members }
         disableColumnMenu: true,
         renderCell: ({ row, tabIndex }) => (
           <RowActionsMenu
-            label={`Actions for the link ${row.email === null ? "for anyone" : `for ${row.email}`}`}
+            label={`Actions for ${row.email === null ? "the shareable link" : `the invite for ${row.email}`}`}
             actions={
               invitationStatus(row, now) === "Active"
                 ? [
                     {
-                      label: "Revoke link",
+                      label: kindOf(row) === "link" ? "Revoke link" : "Revoke invite",
                       icon: <LinkOffOutlined fontSize="small" />,
                       destructive: true,
                       onClick: () => setRevoking(row),
@@ -158,15 +177,15 @@ export default function InviteLinksSection({ tenantId, inOrganization, members }
     <Stack spacing={1.5}>
       <Stack direction="row" sx={{ alignItems: "flex-end", justifyContent: "space-between" }}>
         <Stack spacing={0.5}>
-          <Typography variant="h6">Invite links</Typography>
+          <Typography variant="h6">Invitations</Typography>
           <Typography variant="body2" color="text.secondary">
-            Anyone with an active link can join with its role. A link is shown only when it's
-            created.
+            E-mail invites and shareable links, until they expire. Revoke one to stop it working.
+            A link is shown only when it's created.
           </Typography>
         </Stack>
         <FormControlLabel
           control={<Switch checked={showEnded} onChange={(e) => setShowEnded(e.target.checked)} />}
-          label="Show ended links"
+          label="Show ended"
           sx={{ mr: 0 }}
         />
       </Stack>
@@ -191,8 +210,8 @@ export default function InviteLinksSection({ tenantId, inOrganization, members }
           columns={columns}
           pinnedRight={PINNED_ACTIONS}
           emptyState={
-            <TableEmptyState title={showEnded ? "No invite links yet" : "No active invite links"}>
-              Invite users to make a link to this workspace.
+            <TableEmptyState title={showEnded ? "No invitations yet" : "No active invitations"}>
+              Invite users to send invites or make a shareable link.
             </TableEmptyState>
           }
           height={480}
@@ -202,8 +221,12 @@ export default function InviteLinksSection({ tenantId, inOrganization, members }
       {revoking !== null && (
         <ConfirmDialog
           open
-          title="Revoke this invite link?"
-          description="It stops working at once. Anyone who has already joined with it stays."
+          title={kindOf(revoking) === "link" ? "Revoke this shareable link?" : `Revoke the invite for ${revoking.email}?`}
+          description={
+            kindOf(revoking) === "link"
+              ? "It stops working at once. Anyone who has already joined with it stays."
+              : "Its link stops working at once. You can invite them again later."
+          }
           confirmLabel="Revoke"
           tone="destructive"
           onConfirm={() => revoke(revoking)}

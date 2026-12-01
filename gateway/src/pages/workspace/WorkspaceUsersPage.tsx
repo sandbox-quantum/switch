@@ -11,7 +11,7 @@ import UsersTable from "./UsersTable";
 import { useLoad } from "./useLoad";
 
 /** Workspace settings › Users: everyone in the workspace, and for those who
- * administer it, the invite links that bring people in. A member sees the
+ * administer it, the invitations that bring people in. A member sees the
  * roster read-only. */
 export default function WorkspaceUsersPage() {
   const { session, capabilities, refresh } = useAuth();

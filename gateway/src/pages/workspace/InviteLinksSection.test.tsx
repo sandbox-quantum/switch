@@ -50,13 +50,13 @@ describe("InviteLinksSection", () => {
     vi.unstubAllGlobals();
   });
 
-  it("lists the active links, newest first, with who made each", async () => {
+  it("lists the active invites and links, newest first, with who made each", async () => {
     stubFetch(LINKS);
     render(<InviteLinksSection tenantId="t1" inOrganization={false} members={MEMBERS} />);
 
     await waitFor(() => expect(shownIds()).toEqual(["new", "old"]));
     const newest = screen.getByTestId("row-new");
-    expect(within(newest).getByText("Anyone with the link")).toBeTruthy();
+    expect(within(newest).getByText("Shareable link")).toBeTruthy();
     expect(within(newest).getByText("Workspace admin")).toBeTruthy();
     expect(within(newest).getByText("Someone no longer here")).toBeTruthy();
     expect(within(screen.getByTestId("row-old")).getByText("Ann")).toBeTruthy();
@@ -70,7 +70,8 @@ describe("InviteLinksSection", () => {
     await waitFor(() => expect(shownIds()).toEqual(["new", "old"]));
     expect(screen.queryByText("Someone no longer here")).toBeNull();
     expect(screen.queryByText("Ann")).toBeNull();
-    expect(within(screen.getByTestId("row-old")).getByText("—")).toBeTruthy();
+    // Who made it, unknown yet; and uses, which an e-mail invite doesn't show.
+    expect(within(screen.getByTestId("row-old")).getAllByText("—")).toHaveLength(2);
   });
 
   it("shows the ended links on request, and offers to revoke only active ones", async () => {
@@ -78,11 +79,11 @@ describe("InviteLinksSection", () => {
     render(<InviteLinksSection tenantId="t1" inOrganization={false} members={MEMBERS} />);
     await waitFor(() => expect(shownIds()).toHaveLength(2));
 
-    fireEvent.click(screen.getByLabelText("Show ended links"));
+    fireEvent.click(screen.getByLabelText("Show ended"));
 
     expect(shownIds()).toHaveLength(5);
     expect(within(screen.getByTestId("row-expired")).getByText("Expired")).toBeTruthy();
-    expect(within(screen.getByTestId("row-used")).getByText("Used")).toBeTruthy();
+    expect(within(screen.getByTestId("row-used")).getByText("Accepted")).toBeTruthy();
     expect(within(screen.getByTestId("row-revoked")).getByText("Revoked")).toBeTruthy();
     for (const ended of ["expired", "used", "revoked"]) {
       expect(within(screen.getByTestId(`row-${ended}`)).queryByRole("button")).toBeNull();
@@ -90,13 +91,37 @@ describe("InviteLinksSection", () => {
     expect(within(screen.getByTestId("row-old")).getByRole("button", { name: /Actions for/ })).toBeTruthy();
   });
 
+  it("tells a used-up link from an accepted invite, and gives uses only for links", async () => {
+    stubFetch([...LINKS, invitation({ id: "spent", uses_remaining: 0 })]);
+    render(<InviteLinksSection tenantId="t1" inOrganization={false} members={MEMBERS} />);
+    await waitFor(() => expect(shownIds()).toHaveLength(2));
+    expect(within(screen.getByTestId("row-old")).getAllByText("—")).toHaveLength(1);
+    expect(within(screen.getByTestId("row-new")).getByText("1")).toBeTruthy();
+
+    fireEvent.click(screen.getByLabelText("Show ended"));
+
+    expect(within(screen.getByTestId("row-spent")).getByText("Used up")).toBeTruthy();
+    expect(within(screen.getByTestId("row-used")).getByText("Accepted")).toBeTruthy();
+  });
+
+  it("names a shareable link in its revoke action", async () => {
+    stubFetch(LINKS);
+    render(<InviteLinksSection tenantId="t1" inOrganization={false} members={MEMBERS} />);
+    await waitFor(() => expect(shownIds()).toHaveLength(2));
+
+    fireEvent.click(screen.getByRole("button", { name: "Actions for the shareable link" }));
+    fireEvent.click(screen.getByText("Revoke link"));
+
+    expect(within(screen.getByRole("dialog")).getByText("Revoke this shareable link?")).toBeTruthy();
+  });
+
   it("revokes a link after a confirm, then reads the list again", async () => {
     const fetchMock = stubFetch(LINKS);
     render(<InviteLinksSection tenantId="t1" inOrganization={false} members={MEMBERS} />);
     await waitFor(() => expect(shownIds()).toHaveLength(2));
 
-    fireEvent.click(screen.getByRole("button", { name: "Actions for the link for old@example.com" }));
-    fireEvent.click(screen.getByText("Revoke link"));
+    fireEvent.click(screen.getByRole("button", { name: "Actions for the invite for old@example.com" }));
+    fireEvent.click(screen.getByText("Revoke invite"));
     fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Revoke" }));
 
     await waitFor(() =>
@@ -110,7 +135,7 @@ describe("InviteLinksSection", () => {
   it("reads the list again when a link is made elsewhere on the page", async () => {
     const fetchMock = stubFetch([]);
     render(<InviteLinksSection tenantId="t1" inOrganization={false} members={MEMBERS} />);
-    expect(await screen.findByText("No active invite links")).toBeTruthy();
+    expect(await screen.findByText("No active invitations")).toBeTruthy();
 
     act(() => announceInvitationCreated());
 

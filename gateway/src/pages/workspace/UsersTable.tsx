@@ -267,7 +267,7 @@ export default function UsersTable({
         <ConfirmDialog
           open
           title="Step down to Member?"
-          description={`You'll stop being an admin of ${workspaceName}: no more managing its users, invite links, or other people's agents and rooms. Another admin can make you one again.`}
+          description={`You'll stop being an admin of ${workspaceName}: no more managing its users, invitations, or other people's agents and rooms. Another admin can make you one again.`}
           confirmLabel="Step down"
           tone="plain"
           onConfirm={() => stepDown(pending.member)}
