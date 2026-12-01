@@ -842,3 +842,62 @@ async def test_stopping_a_ready_machine_reads_as_ready_until_it_stops(
     await observe(app.client, app.machine_id, state="stopping", revision=2)
     summary = (await app.client.get(f"/hosted-machines/{app.machine_id}")).json()
     assert summary["state"] == "stopping"
+
+
+async def test_each_workspace_sees_only_its_own_box(controller_app):  # noqa: F811
+    """A person has a box in each workspace they use: each workspace lists,
+    reads and acts on its own, and another workspace's box of theirs is not
+    found there, as someone else's machine is."""
+    from tests.switch_core.hosted_machine_helpers import seed_machine
+
+    app = controller_app
+    await update_machine(
+        app.factory, app.machine_id, backend="box", tenant_id=TENANT_ZERO_ID
+    )
+    async with app.factory() as session:
+        await add_tenant(session, "tenant-b")
+        await session.commit()
+    with tenant_scope("tenant-b"):
+        async with app.factory() as session:
+            other = await seed_machine(
+                session,
+                owner_id=app.owner_id,
+                state="ready",
+                desired_state="running",
+                stop_reason=None,
+                revision=1,
+                backend="box",
+            )
+            await session.commit()
+            other_id = other.id
+    # Even with a row here, as an older box shared into a second workspace
+    # had, another workspace's box is not this workspace's.
+    async with app.factory() as session:
+        from tests.switch_core.hosted_machine_helpers import add_workspace
+
+        await add_workspace(session, other, created_at=datetime.now(UTC))
+        await session.commit()
+
+    here = (await app.client.get("/hosted-machines")).json()["machines"]
+    assert [m["machine_id"] for m in here] == [app.machine_id]
+    assert (await app.client.get(f"/hosted-machines/{other_id}")).status_code == 404
+    refused = await app.client.post(
+        f"/hosted-machines/{other_id}/lifecycle", json={"action": "stop", "revision": 1}
+    )
+    assert refused.status_code == 404
+    assert (await machine_of(app.factory, other_id)).desired_state == "running"
+
+    with tenant_scope("tenant-b"):
+        there = (await app.client.get("/hosted-machines")).json()["machines"]
+        assert [m["machine_id"] for m in there] == [other_id]
+        assert (
+            await app.client.get(f"/hosted-machines/{app.machine_id}")
+        ).status_code == 404
+        assert (await _lifecycle(app, "stop", 1)).status_code == 404
+        stopped = await app.client.post(
+            f"/hosted-machines/{other_id}/lifecycle",
+            json={"action": "stop", "revision": 1},
+        )
+        assert stopped.status_code == 200, stopped.text
+    assert (await machine_of(app.factory, app.machine_id)).desired_state == "running"
+    assert (await machine_of(app.factory, other_id)).desired_state == "stopped"

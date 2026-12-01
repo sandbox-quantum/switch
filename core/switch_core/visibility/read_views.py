@@ -687,8 +687,13 @@ async def operator_reveal(
     if kind is KeyedIdKind.USER:
         candidates = {box.owner_id for box in boxes}
     else:
+        # Each box serves its own workspace (`tenant_id`); one written before
+        # that column, if any remains, by the workspaces it serves.
         for box in boxes:
-            candidates.update(await tenants_of_cloud_machine(factory, box.id))
+            if box.tenant_id is not None:
+                candidates.add(box.tenant_id)
+            else:
+                candidates.update(await tenants_of_cloud_machine(factory, box.id))
     raw = next((c for c in candidates if key.keyed_id(kind, c) == body.keyed_id), None)
     answer = None if raw is None else await _reveal_answer(factory, kind, raw)
     if answer is None:

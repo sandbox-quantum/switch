@@ -401,8 +401,17 @@ async def ensure_machine(
 async def _owned(
     session: AsyncSession, machine_id: str, owner_id: str
 ) -> tuple[CloudMachine, MachineWorkspace]:
-    """The owner's machine, as it serves the bound workspace."""
+    """The owner's machine, as it serves the bound workspace. A box is the
+    bound workspace's own (`tenant_id`): another of the owner's boxes, in a
+    workspace of theirs this request isn't bound to, is not found here, as
+    someone else's machine is. A v1 machine serves every workspace it's in."""
     machine = await CloudMachineStore().owned(session, machine_id, owner_id)
+    if (
+        machine is not None
+        and machine.backend == "box"
+        and machine.tenant_id != require_tenant_id()
+    ):
+        machine = None
     workspace = None if machine is None else await workspace_on(session, machine.id)
     if machine is None or workspace is None:
         raise HTTPException(404, "Cloud machine not found.")
@@ -451,11 +460,12 @@ async def owned_machines(
     config: Annotated[SwitchConfig, Depends(get_config)],
     settings: Annotated[HostedControllerSettings | None, Depends(hosted_settings)],
 ) -> dict:
-    """The owner's machine, when it serves the bound workspace: in another
-    workspace it is the same machine, joined from there. `available` says
-    whether the bound workspace may claim one here at all, so a client can
-    offer cloud agents only where claiming one can work."""
-    machine = await CloudMachineStore().live_for_owner(session, user.id)
+    """The owner's machine in the bound workspace: their box in it, or their
+    v1 machine where it serves it. Each workspace has its own box, so another
+    workspace's box is never listed here. `available` says whether the bound
+    workspace may claim one here at all, so a client can offer cloud agents
+    only where claiming one can work."""
+    machine = await CloudMachineStore().live_for(session, user.id, require_tenant_id())
     on_v1 = _on_v1(machine)
     available = (
         settings is not None
