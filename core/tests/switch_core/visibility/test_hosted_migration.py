@@ -46,6 +46,7 @@ from switch_core.gateway.cloud_controllers import (
 from switch_core.hosted_migration_cli import record_body
 from switch_core.tenant_context import no_tenant, tenant_scope
 from switch_core.visibility import dependencies
+from switch_core.visibility.alerts import Condition, open_alerts
 from switch_core.visibility.box_identity import box_keyed_id_at
 from switch_core.visibility.box_provision import (
     _namespace_to_issue,
@@ -70,6 +71,11 @@ from switch_core.visibility.hosted_migration import (
     CopyReport,
     HostedMigrations,
     MigrationRefused,
+    hand_over_leftovers,
+    leftovers_alerts,
+    moving_refusals,
+    open_leftovers,
+    record_leftovers_destroyed,
 )
 from switch_core.visibility.keyed_id import KeyedIdKey, KeyedIdKind
 from switch_core.visibility.operator_actions import ActionRefused, OperatorActions
@@ -1913,3 +1919,195 @@ async def test_the_record_carries_the_attempt(
     body = record_body(await world.migrations.record(ada.id))
     assert body["attempt"] == 0
     assert len(body) == 8
+
+
+# ── an account's deletion ────────────────────────────────────────────────
+
+
+async def _leftover_events(
+    factory: async_sessionmaker[AsyncSession],
+) -> list[ServerAuditEvent]:
+    return [
+        e for e in await _audit(factory) if e.action == "hosted.migration_leftovers"
+    ]
+
+
+async def test_a_move_under_way_refuses_the_teardown_and_a_finished_one_does_not(
+    session_factory: async_sessionmaker[AsyncSession], people: dict[str, Any]
+) -> None:
+    world = World(session_factory)
+    ada, op = people["ada"], people["op"].id
+    machine_id, _controller, _agent = await world.v1_machine(ada)
+    others = {people["op"].id}
+    async with session_factory() as session:
+        assert await moving_refusals(session, {ada.id} | others) == []
+    await world.step(ada, op)
+    await _set_step(session_factory, ada, "frozen")
+    async with session_factory() as session:
+        [refusal] = await moving_refusals(session, {ada.id} | others)
+        assert "step frozen" in refusal and ada.id not in refusal
+        assert await moving_refusals(session, others) == []
+        assert await moving_refusals(session, set()) == []
+        with pytest.raises(MigrationRefused) as refused:
+            await hand_over_leftovers(session, ada.id, None)
+        assert refused.value.code == "moving"
+    for step in ("rolled_back", "cleaned"):
+        await _set_step(session_factory, ada, step)
+        async with session_factory() as session:
+            assert await moving_refusals(session, {ada.id}) == []
+
+
+async def test_a_finished_move_s_leftovers_are_handed_over_once_and_its_row_goes(
+    session_factory: async_sessionmaker[AsyncSession], people: dict[str, Any]
+) -> None:
+    world = World(session_factory)
+    ada, op = people["ada"], people["op"].id
+    machine_id, _controller, _agent = await world.v1_machine(ada)
+    await world.to_done(ada, machine_id, op)
+
+    with no_tenant():
+        async with session_factory() as session:
+            assert await hand_over_leftovers(session, ada.id, op)
+            await session.commit()
+        async with session_factory() as session:
+            assert await session.get(HostedMigration, ada.id) is None
+            assert not await hand_over_leftovers(session, ada.id, op)
+    [event] = await _leftover_events(session_factory)
+    assert (event.target_type, event.target_id) == ("cloud_machine", machine_id)
+    assert event.actor_user_id == op
+    assert event.details["instance_id"] == INSTANCE
+    assert event.details["data_volume_id"] == VOLUME
+    assert event.details["snapshot_id"] == SNAPSHOT
+    assert event.details["step"] == "done"
+    # Names the machine and the cloud resources, never the person.
+    assert ada.id not in str(event.details) and ada.email not in str(event.details)
+
+
+async def test_a_cleaned_move_is_handed_over_too_since_core_never_saw_it_destroyed(
+    session_factory: async_sessionmaker[AsyncSession], people: dict[str, Any]
+) -> None:
+    world = World(session_factory)
+    ada, op = people["ada"], people["op"].id
+    machine_id, _controller, _agent = await world.v1_machine(ada)
+    await world.to_done(ada, machine_id, op)
+    await _set_step(session_factory, ada, "cleaned")
+
+    with no_tenant():
+        async with session_factory() as session:
+            assert await hand_over_leftovers(session, ada.id, None)
+            await session.commit()
+        async with session_factory() as session:
+            assert await session.get(HostedMigration, ada.id) is None
+    [event] = await _leftover_events(session_factory)
+    assert (event.target_id, event.details["step"]) == (machine_id, "cleaned")
+    assert event.details["snapshot_id"] == SNAPSHOT
+
+
+async def _handed_over(
+    session_factory: async_sessionmaker[AsyncSession], people: dict[str, Any]
+) -> tuple[World, str]:
+    world = World(session_factory)
+    ada, op = people["ada"], people["op"].id
+    machine_id, _controller, _agent = await world.v1_machine(ada)
+    await world.to_done(ada, machine_id, op)
+    with no_tenant():
+        async with session_factory() as session:
+            assert await hand_over_leftovers(session, ada.id, op)
+            await session.commit()
+    return world, machine_id
+
+
+async def test_leftovers_wait_on_the_queue_until_recorded_destroyed(
+    session_factory: async_sessionmaker[AsyncSession], people: dict[str, Any]
+) -> None:
+    _world, machine_id = await _handed_over(session_factory, people)
+    op = people["op"].id
+    async with session_factory() as session:
+        [item] = await open_leftovers(session)
+    assert item.machine_id == machine_id
+    assert item.resources["snapshot_id"] == SNAPSHOT
+
+    # A dry run says what it would close and closes nothing.
+    assert (
+        await record_leftovers_destroyed(session_factory, machine_id, operator_id=op)
+    ).machine_id == machine_id
+    async with session_factory() as session:
+        assert len(await open_leftovers(session)) == 1
+    with pytest.raises(MigrationRefused) as refused:
+        await record_leftovers_destroyed(
+            session_factory, "another-machine", operator_id=op, execute=True
+        )
+    assert refused.value.code == "no_leftovers"
+
+    await record_leftovers_destroyed(
+        session_factory, machine_id, operator_id=op, execute=True
+    )
+    async with session_factory() as session:
+        assert await open_leftovers(session) == []
+    with pytest.raises(MigrationRefused):
+        await record_leftovers_destroyed(
+            session_factory, machine_id, operator_id=op, execute=True
+        )
+    [closed] = [
+        e
+        for e in await _audit(session_factory)
+        if e.action == "hosted.migration_leftovers_destroyed"
+    ]
+    assert (closed.target_id, closed.actor_user_id) == (machine_id, op)
+
+
+async def test_leftovers_alert_after_a_day_critically_past_seven_and_clear_once_destroyed(
+    session_factory: async_sessionmaker[AsyncSession], people: dict[str, Any]
+) -> None:
+    _world, machine_id = await _handed_over(session_factory, people)
+    async with session_factory() as session:
+        [item] = await open_leftovers(session)
+    target = KEY.keyed_id(KeyedIdKind.MACHINE, machine_id)
+
+    async def open_now() -> set[tuple[str, str]]:
+        with no_tenant():
+            async with session_factory() as session:
+                return {
+                    (a.condition.value, a.target_id)
+                    for a in await open_alerts(
+                        session,
+                        (
+                            Condition.V1_LEFTOVERS_WAITING,
+                            Condition.V1_LEFTOVERS_OVERDUE,
+                        ),
+                    )
+                }
+
+    start = item.handed_over_at
+    await leftovers_alerts(session_factory, KEY, start + timedelta(hours=23))
+    assert await open_now() == set()
+    await leftovers_alerts(session_factory, KEY, start + timedelta(hours=25))
+    assert await open_now() == {("v1_leftovers_waiting", target)}
+    await leftovers_alerts(session_factory, KEY, start + timedelta(days=7, hours=1))
+    assert await open_now() == {
+        ("v1_leftovers_waiting", target),
+        ("v1_leftovers_overdue", target),
+    }
+    await record_leftovers_destroyed(
+        session_factory, machine_id, operator_id=people["op"].id, execute=True
+    )
+    await leftovers_alerts(session_factory, KEY, start + timedelta(days=8))
+    assert await open_now() == set()
+
+
+async def test_a_box_that_isn_t_the_person_s_is_refused_as_a_target(
+    session_factory: async_sessionmaker[AsyncSession], people: dict[str, Any]
+) -> None:
+    """The namespace a move acts on is only ever read for the person's own
+    machine: another person's is refused, never named."""
+    world = World(session_factory)
+    ada, op = people["ada"], people["op"]
+    machine_id, _controller, _agent = await world.v1_machine(ada)
+    with no_tenant():
+        async with session_factory() as session:
+            machine = await session.get(CloudMachine, machine_id)
+            assert machine is not None
+            assert await world.migrations._box_namespace(session, machine, ada.id)
+            with pytest.raises(MigrationRefused) as refused:
+                await world.migrations._box_namespace(session, machine, op.id)
+    assert refused.value.code == "target_mismatch"

@@ -151,7 +151,7 @@ export const FOLLOW_UP_NOTE =
 const FOLLOW_UP_REASONS = {
   thread_follow_up: 'you spoke or were tagged in this thread more recently than any other agent',
   channel_follow_up: 'it continues their exchange with you',
-  main_agent: "you are this room's assigned agent",
+  main_agent: "this room's routing sends every message to you (One agent)",
   one_to_one: 'you are the only agent in this room and they are the only person',
 } as const;
 

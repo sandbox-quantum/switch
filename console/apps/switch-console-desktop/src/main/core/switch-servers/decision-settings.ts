@@ -1,18 +1,25 @@
+import { decisionRefusalFromBody } from '@switch-console/chat-ui/client/decision-routing-wire';
+import type {
+  DecisionRefusal,
+  DecisionSettingsInput,
+  DecisionTestInput,
+} from '@switch-console/chat-ui/contracts/decision-routing';
+import type { DefaultRoutingMode } from '@switch-console/chat-ui/contracts/room-settings';
 import {
-  clearDecisionSettings,
   fetchDecisionSettings,
+  fetchDefaultRouting,
   GatewayError,
   testDecisionSettings,
   updateDecisionSettings,
+  updateDefaultRouting,
 } from '@main/core/switch-servers/gateway-client';
 import type {
-  ClearDecisionSettingsResult,
-  DecisionSettingsInput,
-  DecisionTestInput,
   FetchDecisionSettingsResult,
+  FetchDefaultRoutingResult,
   SwitchServer,
   TestDecisionSettingsResult,
   UpdateDecisionSettingsResult,
+  UpdateDefaultRoutingResult,
 } from '@shared/core/switch-servers/switch-servers';
 
 /**
@@ -40,10 +47,11 @@ export async function fetchDecisionSettingsFromServer(
 }
 
 /**
- * Save the selected workspace's decision settings. A refusal of the values
- * (a threshold out of range, a URL that isn't http(s), Bedrock the server
- * doesn't allow) is `invalid` with the gateway's own sentence; an unexpected
- * 500 still throws, since it is a bug rather than a form error.
+ * Save the selected workspace's decision settings. A refusal of the values (an
+ * own endpoint on a server that takes none, a model named, a threshold out of
+ * range, a URL that isn't http(s)) is `refused` with the server's reason and,
+ * where it gave one, its code; an unexpected 500 still throws, since it is a
+ * bug rather than a form error.
  */
 export async function updateDecisionSettingsOnServer(
   server: SwitchServer,
@@ -52,22 +60,40 @@ export async function updateDecisionSettingsOnServer(
   try {
     return { kind: 'saved', settings: await updateDecisionSettings(server, input) };
   } catch (cause) {
-    const invalid = invalidResult(cause);
-    if (invalid) return invalid;
+    const refusal = refusalOf(cause);
+    if (refusal) return { kind: 'refused', refusal };
     const result = recoverableResult(cause);
     if (result) return result;
     throw cause;
   }
 }
 
-/** Return the selected workspace to the server default, answering with the
- * settings as they now stand. */
-export async function clearDecisionSettingsOnServer(
+/** Load the selected workspace's default routing; `unsupported` from a server that predates it. */
+export async function fetchDefaultRoutingFromServer(
   server: SwitchServer
-): Promise<ClearDecisionSettingsResult> {
+): Promise<FetchDefaultRoutingResult> {
   try {
-    return { kind: 'cleared', settings: await clearDecisionSettings(server) };
+    return { kind: 'loaded', routing: await fetchDefaultRouting(server) };
   } catch (cause) {
+    if (cause instanceof GatewayError && cause.kind === 'http' && cause.status === 404) {
+      return { kind: 'unsupported' };
+    }
+    const result = recoverableResult(cause);
+    if (result) return result;
+    throw cause;
+  }
+}
+
+/** Set the selected workspace's default routing, or return it to the server's. */
+export async function updateDefaultRoutingOnServer(
+  server: SwitchServer,
+  mode: DefaultRoutingMode | null
+): Promise<UpdateDefaultRoutingResult> {
+  try {
+    return { kind: 'saved', routing: await updateDefaultRouting(server, mode) };
+  } catch (cause) {
+    const invalid = invalidResult(cause);
+    if (invalid) return invalid;
     const result = recoverableResult(cause);
     if (result) return result;
     throw cause;
@@ -89,6 +115,26 @@ export async function testDecisionSettingsOnServer(
     const result = recoverableResult(cause);
     if (result) return result;
     throw cause;
+  }
+}
+
+/** A 400 or 422 refusing a save, with the gateway's reason and code. */
+function refusalOf(cause: unknown): DecisionRefusal | null {
+  if (!(cause instanceof GatewayError) || cause.kind !== 'http') return null;
+  if (cause.status !== 400 && cause.status !== 422) return null;
+  const fromBody = decisionRefusalFromBody(parsedBody(cause.body));
+  return {
+    code: cause.code ?? fromBody?.code ?? null,
+    message: cause.detail ?? fromBody?.message ?? cause.message,
+  };
+}
+
+function parsedBody(body: string | undefined): unknown {
+  if (!body) return null;
+  try {
+    return JSON.parse(body);
+  } catch {
+    return null;
   }
 }
 

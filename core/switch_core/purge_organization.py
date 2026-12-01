@@ -113,7 +113,7 @@ BACKUPS_NOTE = (
 )
 
 
-async def _installers(config: SwitchConfig) -> MessagingInstallerRegistry:
+async def messaging_installers(config: SwitchConfig) -> MessagingInstallerRegistry:
     """An installer for each platform this deployment has an app for, as the
     server registers them, able to revoke and release but serving nothing."""
     installers = MessagingInstallerRegistry()
@@ -487,7 +487,7 @@ async def _run(config: SwitchConfig, arguments: argparse.Namespace) -> int:
                     http=http,
                     registration=registration,
                 ),
-                installers=await _installers(config),
+                installers=await messaging_installers(config),
                 keyring=config.keyring,
                 signals=signals,
                 controller_removed=controller_removal_publisher(signals),

@@ -1509,6 +1509,20 @@ def _egress_port(s: dict) -> None:
     _body(s)["spec"]["egress"][2]["ports"][0]["port"] = 3129
 
 
+def _egress_mixed(s: dict) -> None:
+    """Neither of agent-egress's two shapes: today's rule (DNS, Core, squid) with DNS dropped, which isn't the
+    squid-only template either, since it still reaches Core directly."""
+    rules = _body(s)["spec"]["egress"]
+    _body(s)["spec"]["egress"] = [rules[1], rules[2]]
+
+
+def _egress_extra_rule(s: dict) -> None:
+    """Today's rule with one rule more (another address, another port)."""
+    _body(s)["spec"]["egress"].append(
+        {"to": [{"ipBlock": {"cidr": "192.0.2.0/28"}}], "ports": [{"protocol": "TCP", "port": 22}]}
+    )
+
+
 def _core_range(cidr: str) -> Callable[[dict], None]:
     """The box's direct route to Core (egress rule 1) to `cidr` in place of the configured range."""
 
@@ -1649,14 +1663,21 @@ BAD: list[Bad] = [
     Bad("p3-configmap-binary-data", CA, _set(("binaryData",), {"x": "eA=="}), (P3C,), "no binary data"),
     Bad("p3-networkpolicy-ingress-allowed", DENY, _set(("spec", "ingress"), [{}]), (P3N,), "both policies select every pod and allow nothing in"),
     Bad("p3-networkpolicy-deny-lets-egress-out", DENY, _set(("spec", "policyTypes"), ["Ingress"]), (P3N,), "default-deny must deny everything, in and out"),
-    Bad("p3-networkpolicy-egress-to-another-port", EGRESS, _egress_port, (P3N,), "agent-egress must be exactly the template's"),
-    Bad("p3-networkpolicy-core-another-range", EGRESS, _core_range("198.51.100.0/28"), (P3N,), "agent-egress must be exactly the template's"),
+    Bad("p3-networkpolicy-egress-to-another-port", EGRESS, _egress_port, (P3N,), "agent-egress must be exactly one of its two templates"),
+    Bad("p3-networkpolicy-core-another-range", EGRESS, _core_range("198.51.100.0/28"), (P3N,), "agent-egress must be exactly one of its two templates"),
     # Bringing an existing box's agent-egress up to date is held to the same shape as making it, and never runs
     # inside a migration's copy window (the runner's rule then).
-    Bad("p3-networkpolicy-update-to-another-range", EGRESS_PUT, _core_range("198.51.100.0/28"), (P3N,), "agent-egress must be exactly the template's, updated too"),
-    Bad("p3-networkpolicy-update-to-another-port", EGRESS_PUT, _egress_port, (P3N,), "agent-egress must be exactly the template's, updated too"),
-    Bad("m2b-egress-updated-inside-the-window", EGRESS_PUT, _window("baseline"), (M2B,), "inside the copy window, only the migration runner may touch agent-egress"),
-    Bad("p3-networkpolicy-core-a-wider-range", EGRESS, _core_range("192.0.2.0/24"), (P3N,), "agent-egress must be exactly the template's"),
+    Bad("p3-networkpolicy-update-to-another-range", EGRESS_PUT, _core_range("198.51.100.0/28"), (P3N,), "agent-egress must be exactly one of its two templates"),
+    Bad("p3-networkpolicy-update-to-another-port", EGRESS_PUT, _egress_port, (P3N,), "agent-egress must be exactly one of its two templates"),
+    Bad("m2b-egress-updated-inside-the-window", EGRESS_PUT, _window("baseline"), (M2B,), "inside the copy window, only the migration runner may put agent-egress back"),
+    # Exactly one of agent-egress's shapes, field by field, made or updated: never a mix of the two, a rule more,
+    # or a wider range.
+    Bad("p3-networkpolicy-mixed-shape", EGRESS, _egress_mixed, (P3N,), "agent-egress must be exactly one of its two templates"),
+    Bad("p3-networkpolicy-update-to-a-mixed-shape", EGRESS_PUT, _egress_mixed, (P3N,), "agent-egress must be exactly one of its two templates"),
+    Bad("p3-networkpolicy-a-rule-more", EGRESS, _egress_extra_rule, (P3N,), "agent-egress must be exactly one of its two templates"),
+    Bad("p3-networkpolicy-update-with-a-rule-more", EGRESS_PUT, _egress_extra_rule, (P3N,), "agent-egress must be exactly one of its two templates"),
+    Bad("p3-networkpolicy-update-to-a-wider-range", EGRESS_PUT, _core_range("192.0.2.0/24"), (P3N,), "agent-egress must be exactly one of its two templates"),
+    Bad("p3-networkpolicy-core-a-wider-range", EGRESS, _core_range("192.0.2.0/24"), (P3N,), "agent-egress must be exactly one of its two templates"),
     Bad("p3-quota-pods-allowed", QUOTA, _set(("spec", "hard"), {"pods": "1"}), (P3Q,), "the quota is the template's"),
     Bad("p3-disk-another-class", PVC, _set(("spec", "storageClassName"), "gp2"), (P3Q,), "a disk is gp3, ReadWriteOnce"),
     Bad("p3-account-mounts-its-token", SA, _set(("automountServiceAccountToken",), True), (P3Q,), "the box's account mounts no token"),
