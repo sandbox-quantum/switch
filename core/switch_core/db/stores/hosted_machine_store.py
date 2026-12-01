@@ -565,7 +565,9 @@ async def held_after_suspension(
         return "paused"
     if await move_holds(session, owner_id):
         return "migration"
-    tenants = await tenants_of_cloud_machine(factory, machine_id)
+    # The workspaces the box serves: its own, for a box, whatever rows are
+    # left on it from before a box per workspace.
+    tenants = [row.tenant_id for row in await workspaces_on(factory, machine_id)]
     if not tenants:
         return "idle"
     for tenant_id in tenants:

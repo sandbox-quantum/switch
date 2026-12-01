@@ -211,3 +211,29 @@ async def test_a_pause_revokes_a_stray_rows_controller_too(
     await access.pause(actor_id=operator_id, user_id=user_id, reason="Misuse")
     assert sorted(revoker.revoked) == sorted(controllers)
     assert {tenant for tenant, _ in revoker.revoked} == {a, b}
+
+
+async def test_a_lifted_suspension_keeps_an_older_box_turned_off_in_its_own_workspace(
+    rls_harness: RLSHarness,
+) -> None:
+    """An older box in A still holding B's row serves only A: turned off in A,
+    it stays held as turned off once a suspension is lifted, whatever B's
+    leftover row says."""
+    user_id, admin_id, [a, b] = await _world(rls_harness, workspaces=2)
+    machine_id, _ = await _box(rls_harness, user_id, [a, b])
+    access = _access(rls_harness, FakeRevoker())
+    await access.set_member(
+        actor_id=admin_id, tenant_id=a, user_id=user_id, enabled=False, reason="Off"
+    )
+    for task in list(access.pending):
+        await task
+    with no_tenant():
+        async with rls_harness.owner() as session:
+            await suspend_boxes(session, user_id, datetime.now(UTC))
+            await session.commit()
+        async with rls_harness.owner() as session:
+            await lift_box_suspension(
+                session, rls_harness.owner, user_id, datetime.now(UTC)
+            )
+            await session.commit()
+    assert (await _machine(rls_harness, machine_id)).stop_reason == "turned_off"

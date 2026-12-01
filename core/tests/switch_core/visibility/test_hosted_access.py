@@ -1263,11 +1263,11 @@ async def test_a_raw_id_or_a_workspace_keyed_id_never_resolves_to_a_user(
     assert await block_reason(rls_harness.restricted, user_id, None) is None
 
 
-async def test_a_message_in_another_workspace_wakes_a_box_turned_off_elsewhere(
+async def test_a_message_through_a_leftover_row_never_wakes_a_turned_off_box(
     rls_harness: RLSHarness,
 ) -> None:
-    """A shared box stopped by a partial turn-off in X serves Y again on Y's
-    next message; X stays blocked."""
+    """An older box in X still holding Y's row serves only X: turned off in X,
+    neither X's message nor one through Y's leftover row wakes it."""
     from switch_core.gateway.cloud_controllers import wake_controller_machine
 
     user_id, admin_id, [x, y] = await _world(rls_harness, workspaces=2)
@@ -1290,15 +1290,16 @@ async def test_a_message_in_another_workspace_wakes_a_box_turned_off_elsewhere(
             )
             await session.commit()
     assert (await _machine(rls_harness, machine_id)).desired_state == "stopped"
-    # Y's message: the box starts for Y.
+    # Y's message: Y's controller is on a leftover row, so it finds no box.
     with tenant_scope(y):
         async with rls_harness.restricted() as session:
-            await wake_controller_machine(
+            woken = await wake_controller_machine(
                 session, controller_in[y], datetime.now(UTC), "message"
             )
             await session.commit()
+    assert woken is None
     machine = await _machine(rls_harness, machine_id)
-    assert machine.desired_state == "running" and machine.stop_reason is None
+    assert (machine.desired_state, machine.stop_reason) == ("stopped", "turned_off")
     assert (
         await block_reason(rls_harness.restricted, user_id, x)
         is StopReason.TURNED_OFF_BY_ADMIN
