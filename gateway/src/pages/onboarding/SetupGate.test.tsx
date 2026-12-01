@@ -130,7 +130,7 @@ describe("SetupGate", () => {
     expect(await screen.findByText("The dashboard")).toBeTruthy();
   });
 
-  it("sends a click again by itself when the page loaded again before the server answered", async () => {
+  it("never sends a press again on its own: it says the acceptance didn't arrive and asks again", async () => {
     server({ answered: true, accepted: null });
     // The first press never got an answer: the page loaded again under it.
     api.acceptLicense.mockImplementationOnce(() => new Promise(() => {}));
@@ -138,14 +138,16 @@ describe("SetupGate", () => {
     await screen.findByText(/The terms\./);
     fireEvent.click(screen.getByRole("button", { name: "I have reviewed and accept the license" }));
     await waitFor(() => expect(api.acceptLicense).toHaveBeenCalledTimes(1));
-    // The page goes away and loads again: nothing to press, the click is sent
-    // once more, and the console says so both times, with nothing of the person.
+    // The page goes away and loads again; the console says so both times,
+    // with nothing of the person.
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     cleanup();
     renderGate();
-    expect(await screen.findByText("The dashboard")).toBeTruthy();
-    expect(api.acceptLicense).toHaveBeenCalledTimes(2);
-    expect(api.acceptLicense).toHaveBeenLastCalledWith("v2");
+    expect(
+      await screen.findByText("We didn’t get your acceptance, please press Accept again."),
+    ).toBeTruthy();
+    // Consent comes only from a press the person sees go through.
+    expect(api.acceptLicense).toHaveBeenCalledTimes(1);
     expect(window.sessionStorage.getItem("switch.license.accepting:u1")).toBeNull();
     const logged = warn.mock.calls.map((call) => JSON.stringify(call)).join("\n");
     expect(logged).toContain("License accept pending when the license page loaded again");
@@ -153,6 +155,9 @@ describe("SetupGate", () => {
     expect(logged).not.toContain("u1");
     expect(logged).not.toContain("ada@example.com");
     warn.mockRestore();
+    fireEvent.click(screen.getByRole("button", { name: "I have reviewed and accept the license" }));
+    expect(await screen.findByText("The dashboard")).toBeTruthy();
+    expect(api.acceptLicense).toHaveBeenCalledTimes(2);
   });
 
   it("says when a click couldn't be recorded, and never resends it on its own after that", async () => {

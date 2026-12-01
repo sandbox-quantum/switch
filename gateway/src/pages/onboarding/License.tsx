@@ -36,8 +36,9 @@ export function LicensePanel({ text }: { text: string }) {
 
 /** The tab's note that its person pressed accept for a license version, kept
  * until the server has recorded it: a page that loads again before the answer
- * (a reload, the session read again) sends it again rather than losing the
- * click. Session storage, so it never outlives the tab. */
+ * says the acceptance didn't arrive and asks for another press, rather than
+ * losing it silently; it is never sent again on its own. Session storage, so it
+ * never outlives the tab. */
 export function pendingAcceptKey(userId: string): string {
   return `switch.license.accepting:${userId}`;
 }
@@ -61,6 +62,7 @@ export function LicenseStep({
   const [submitting, setSubmitting] = useState(false);
   const [acceptError, setAcceptError] = useState<string | null>(null);
   const resumed = useRef(false);
+  const [unanswered, setUnanswered] = useState(false);
 
   const accept = useCallback(
     async (version: string) => {
@@ -68,6 +70,7 @@ export function LicenseStep({
       window.sessionStorage.setItem(key, version);
       setSubmitting(true);
       setAcceptError(null);
+      setUnanswered(false);
       try {
         const accepted = await acceptLicense(version);
         window.sessionStorage.removeItem(key);
@@ -84,25 +87,27 @@ export function LicenseStep({
     [userId, onAccepted],
   );
 
-  // A click this tab made for this version that the server never answered,
-  // because the page loaded again in between: sent again, once.
+  // A press this tab made that the server never answered, because the page
+  // loaded again in between. Accepting the license is consent, so it is never
+  // sent again on the person's behalf: they are told, and press Accept again.
   useEffect(() => {
     if (license === null || resumed.current) return;
     resumed.current = true;
-    if (window.sessionStorage.getItem(pendingAcceptKey(userId)) === license.version) {
-      // To find what loads this page again under a press: where, and how it
-      // was reached. No ids, nothing of the person.
-      const navigation = performance.getEntriesByType("navigation")[0] as
-        | PerformanceNavigationTiming
-        | undefined;
-      console.warn("License accept pending when the license page loaded again; sending it again", {
-        path: window.location.pathname,
-        navigation: navigation?.type ?? null,
-        visible: document.visibilityState,
-      });
-      void accept(license.version);
-    }
-  }, [license, userId, accept]);
+    const key = pendingAcceptKey(userId);
+    if (window.sessionStorage.getItem(key) === null) return;
+    window.sessionStorage.removeItem(key);
+    // To find what loads this page again under a press: where, and how it
+    // was reached. No ids, nothing of the person.
+    const navigation = performance.getEntriesByType("navigation")[0] as
+      | PerformanceNavigationTiming
+      | undefined;
+    console.warn("License accept pending when the license page loaded again; asking again", {
+      path: window.location.pathname,
+      navigation: navigation?.type ?? null,
+      visible: document.visibilityState,
+    });
+    setUnanswered(true);
+  }, [license, userId]);
 
   // The other half: this page going away while a press is still pending.
   useEffect(
@@ -129,6 +134,9 @@ export function LicenseStep({
       {signingUp && <SignUpSteps active={3} />}
       <div className="flex flex-col gap-5">
         {(error ?? acceptError) && <Alert variant="destructive">{error ?? acceptError}</Alert>}
+        {unanswered && !acceptError && (
+          <Alert role="status">We didn’t get your acceptance, please press Accept again.</Alert>
+        )}
         {license ? <LicensePanel text={license.text} /> : !error && <Spinner className="mx-auto size-5" />}
         <Button className={PRIMARY_BUTTON} disabled={license === null || submitting} onClick={() => license && void accept(license.version)}>
           {submitting && <Spinner className="size-4" />}I have reviewed and accept the license
