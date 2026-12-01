@@ -61,6 +61,7 @@ from switch_core.gateway.dependencies import (
 from switch_core.gateway.hosted_machines import controller_settings
 from switch_core.logging_context import STRUCTURED_FIELDS
 from switch_core.observability.hosted import (
+    REPORT_FRESH_SECONDS,
     after_commit,
     reconciler_heard,
     record_cloud_error,
@@ -808,6 +809,9 @@ async def pool(
 
 
 BOX_NOT_BOUND = "The box is still being handed to its person; try again shortly."
+BOX_STILL_REPORTING = (
+    "The box's controller is still reporting, so the box is not missing."
+)
 
 
 async def _locked_machine(
@@ -879,6 +883,7 @@ async def prepare(
                 row = await workspace_on(scoped, machine.id)
                 assert row is not None
                 controller = await live_controller(scoped, row)
+                stored_code = row.enrollment_code_encrypted
                 try:
                     code = (
                         None
@@ -895,6 +900,21 @@ async def prepare(
                     )
                 except CloudEnrollmentUnavailable as error:
                     raise HTTPException(409, str(error)) from None
+                if (
+                    machine.backend == "box"
+                    and row.controller_id is not None
+                    and row.enrollment_code_encrypted != stored_code
+                ):
+                    logger.warning(
+                        "Cloud machine %s: minted an enrollment code in workspace %s "
+                        "that replaces its controller %s.",
+                        machine.id,
+                        workspace.tenant_id,
+                        row.controller_id,
+                    )
+                    record_machine_event(
+                        scoped, "enrollment", "replaces_controller", machine.backend
+                    )
                 await scoped.commit()
                 controllers.append(
                     {
@@ -1117,6 +1137,18 @@ async def observe(
         await session.commit()
         return machine_item(machine)
     if body.error_code == BOX_MISSING and machine.backend == "box":
+        if machine.heartbeat_at is not None and now - machine.heartbeat_at <= timedelta(
+            seconds=REPORT_FRESH_SECONDS
+        ):
+            # Its controller reported moments ago, so the box isn't missing.
+            # Refused, not taken: the scaler reports it again next pass, and
+            # a box that's really gone is judged once its reports stop.
+            await session.commit()
+            logger.warning(
+                "Cloud machine %s: refused a box_missing report while its controller is still reporting.",
+                machine.id,
+            )
+            raise HTTPException(409, BOX_STILL_REPORTING)
         ask_again = await _box_missing(session, factory, config, settings, machine, now)
         await session.commit()
         if ask_again:

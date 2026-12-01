@@ -6,6 +6,9 @@
 #   SWITCH_MACHINE_NAME  the name the user sees on their Machines page
 #   /etc/switch/enrol/code  a one-time enrolment code the user made in their
 #                        own account (10 minutes). Only read on first start.
+#   /var/run/secrets/switch/box-identity/token  the pod's own identity token,
+#                        which Switch checks when the box enrols. A box made
+#                        before it has none.
 #
 # The controller's credential and state live on the user's volume
 # (/data/controller/state, see below), so a restarted or moved pod carries on as the same
@@ -31,6 +34,7 @@ fi
 SWITCH_CONTROLLER_DATA_DIR=$data
 export SWITCH_CONTROLLER_DATA_DIR
 code_file=/etc/switch/enrol/code
+identity_file=/var/run/secrets/switch/box-identity/token
 # `state` is made 0700 from the start, so there is no
 # moment where it exists with the default mode before the controller's chmod.
 (umask 077 && mkdir -p "$data")
@@ -44,8 +48,13 @@ enrol_box() {
     echo "switch-box: not enrolled and no enrolment code at $code_file" >&2
     exit 2
   fi
+  identity=
+  if [ -s "$identity_file" ]; then
+    identity=$identity_file
+  fi
   echo "switch-box: enrolling as \"$SWITCH_MACHINE_NAME\" with $SWITCH_SERVER"
   switch-agent-controller enroll --box \
+    ${identity:+--box-identity-file "$identity"} \
     --server "$SWITCH_SERVER" \
     --code "$(cat "$code_file")" \
     --name "$SWITCH_MACHINE_NAME" \

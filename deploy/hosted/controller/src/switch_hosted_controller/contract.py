@@ -59,6 +59,7 @@ from . import (
 )
 from .box_names import REMOVALS_SECRET, box_namespace, user_namespace
 from .box_operator_main import OperatorKubeApi
+from .egress_lists import BOX_IDENTITY_MOUNT, BOX_IDENTITY_VOLUME
 from .reaper import BOX_MAP_SECRET, BOX_OWNERS_SECRET, POOL_MAP_SECRET
 from .reaper_main import ReaperKubeApi
 from .remover_main import RemoverKubeApi
@@ -1474,6 +1475,25 @@ def _controller_mounts_agents_disk(s: dict) -> None:
     )
 
 
+def _agents_mount_identity(s: dict) -> None:
+    _container(s, "agents")["volumeMounts"].append(dict(BOX_IDENTITY_MOUNT))
+
+
+def _identity_token(**change: Any) -> Callable[[dict], None]:
+    """The identity volume's token with `change` made (None drops the key)."""
+
+    def apply(s: dict) -> None:
+        (volume,) = [v for v in _tmpl(s)["volumes"] if v["name"] == BOX_IDENTITY_VOLUME["name"]]
+        token = volume["projected"]["sources"][0]["serviceAccountToken"]
+        for key, value in change.items():
+            if value is None:
+                token.pop(key)
+            else:
+                token[key] = value
+
+    return apply
+
+
 def _egress_port(s: dict) -> None:
     _body(s)["spec"]["egress"][2]["ports"][0]["port"] = 3129
 
@@ -1616,7 +1636,10 @@ BAD: list[Bad] = [
     Bad("p4-another-controller-command", STS, lambda s: _container(s, "controller")["args"].append("--extra"), (P4,), "the template's commands only"),
     Bad("p4-env-from-a-configmap", STS, lambda s: _container(s, "agents").__setitem__("envFrom", [{"configMapRef": {"name": "switch-ca"}}]), (P4,), "Secrets reach the containers only as the box's proxy login"),
     Bad("p4-the-agents-disk-in-the-controller", STS, _controller_mounts_agents_disk, (P4,), "the controller's disk only in controller"),
-    Bad("p4-an-extra-volume", STS, lambda s: _tmpl(s)["volumes"].append({"name": "extra", "emptyDir": {}}), (P4,), "only the template's seven volumes"),
+    Bad("p4-an-extra-volume", STS, lambda s: _tmpl(s)["volumes"].append({"name": "extra", "emptyDir": {}}), (P4,), "only the template's volumes"),
+    Bad("p4-the-identity-token-in-agents", STS, _agents_mount_identity, (P4,), "the box's identity token only in controller, read-only"),
+    Bad("p4-an-identity-token-for-the-api", STS, _identity_token(audience=None), (P4,), "the box's identity token is exactly the template's"),
+    Bad("p4-a-long-lived-identity-token", STS, _identity_token(expirationSeconds=86400), (P4,), "the box's identity token is exactly the template's"),
     # P5: the add-only lists.
     Bad("p5-box-map-deleted", BOX_MAP, lambda s: _to(s, "DELETE", s["request"]["path"]), rbac=True),
     Bad("p5-box-map-entry-removed", BOX_MAP, _drop_old_entry, (P5,), "an existing box map entry may never change or go"),

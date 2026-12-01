@@ -10,16 +10,17 @@ management."""
 from __future__ import annotations
 
 from collections.abc import Iterator
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import httpx
 import pytest
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.db.audit import ServerAuditAction, record_server_audit_event
 from switch_core.db.models import (
     AgentController,
+    CloudMachine,
     MachineWorkspace,
     ServerAuditEvent,
     require_tenant_id,
@@ -129,7 +130,19 @@ async def _listed(hosted: httpx.AsyncClient, machine_id: str) -> dict:
     return item
 
 
-async def _missing(box: Box, revision: int | None = None) -> httpx.Response:
+async def _missing(
+    box: Box, revision: int | None = None, reporting: bool = False
+) -> httpx.Response:
+    """A box_missing report. A box really missing has stopped reporting, so
+    its controller's last report is made old unless `reporting`."""
+    if not reporting:
+        async with box.controller.harness.session_factory() as session:
+            await session.execute(
+                update(CloudMachine)
+                .where(CloudMachine.id == box.machine_id)
+                .values(heartbeat_at=datetime.now(UTC) - timedelta(minutes=10))
+            )
+            await session.commit()
     machine = await _state(box.controller.harness, box)
     return await box.hosted.post(
         f"/hosted-controller/machines/{box.machine_id}/observation",
@@ -251,6 +264,26 @@ async def test_a_failed_provision_and_a_v1_machine_are_never_expected(
 
 
 # ── a missing report ──
+
+
+@pytest.mark.usefixtures("hosted_v2_on")
+async def test_a_box_whose_controller_is_still_reporting_is_not_missing(
+    harness: Harness,
+) -> None:
+    """Refused with a 409, so the scaler reports it again: nothing recorded,
+    nothing revoked, the box still ready. Once its reports stop, the same
+    report is taken."""
+    owner = await add_member(harness.session_factory, "ada")
+    async with _app(harness, owner) as hosted, harness.client() as client:
+        box = await _ready_made_box(harness, owner, hosted, client)
+        answer = await _missing(box, reporting=True)
+        assert answer.status_code == 409, answer.text
+        assert await _entries(harness, box.machine_id, result="missing") == []
+        assert await _revoke_records(harness, box.machine_id) == []
+        assert (await _controller(harness, box)).revoked_at is None
+        assert (await _state(harness, box)).state == "ready"
+        assert (await _missing(box)).status_code == 200
+        assert len(await _entries(harness, box.machine_id, result="missing")) == 1
 
 
 @pytest.mark.usefixtures("hosted_v2_on")

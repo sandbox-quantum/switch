@@ -571,6 +571,50 @@ describe('box mode', () => {
     }
   });
 
+  it("enrolls a box with its pod's identity token, read from the file it is given", async () => {
+    const bodies: unknown[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (_url: string, init: RequestInit) => {
+        bodies.push(JSON.parse(String(init.body)));
+        return new Response(
+          JSON.stringify({ controller_id: 'controller-1', credential: 'swcc_test' }),
+          { status: 201, headers: { 'Content-Type': 'application/json' } }
+        );
+      })
+    );
+    const token = join(dir, 'token');
+    writeFileSync(token, 'a.pod.token\n');
+    const args = (dataDir: string, file: string) => [
+      'enroll',
+      '--box',
+      '--box-identity-file',
+      file,
+      '--server',
+      'https://switch.example.com',
+      '--code',
+      'swce_test',
+      '--data-dir',
+      dataDir,
+      '--secret-store',
+      'file',
+    ];
+    const code = await main(args(join(dir, 'box'), token), true);
+    const empty = join(dir, 'empty');
+    writeFileSync(empty, '');
+    const refused = await main(args(join(dir, 'other'), empty), true);
+    vi.unstubAllGlobals();
+    expect(code).toBe(EXIT_OK);
+    expect(bodies).toEqual([
+      expect.objectContaining({
+        proof: { kind: 'enrollment_code', code: 'swce_test', box_identity: 'a.pod.token' },
+      }),
+    ]);
+    expect(refused).toBe(EXIT_CONFIGURATION);
+    expect(await main(['enroll', '--box-identity-file', token], false)).toBe(EXIT_CONFIGURATION);
+    expect(lastLine()).toMatch(/^switch-agent-controller: Unknown option '--box-identity-file'/);
+  });
+
   it('outside box mode, knows none of the box-only commands or flags', async () => {
     expect(await main(['launcher', '--data-dir', dir], false)).toBe(EXIT_CONFIGURATION);
     expect(lastLine()).toBe("switch-agent-controller: Unknown command 'launcher'.");

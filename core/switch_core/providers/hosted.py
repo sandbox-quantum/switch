@@ -100,6 +100,16 @@ class HostedControllerSettings(BaseModel):
     # The move-over from `token` on the box-only controller routes: until this
     # time (UTC) they also take it. Only with `box_controller_token` set.
     box_routes_accept_controller_until: datetime | None = None
+    # The cluster's service-account token issuer (its OIDC issuer URL), whose
+    # keys sign the token a box proves its pod with at enrollment
+    # (`management.box_identity`). Unset, no proof can be verified: a box
+    # with none still enrolls until `box_identity_required_after`, and a box
+    # with one is refused.
+    box_identity_issuer: str | None = None
+    # The move-over to that proof: until this time (UTC) a box may still
+    # enroll without one, warned and counted, and takes over none of its
+    # machine's agents. Unset, proof is required once the issuer is set.
+    box_identity_required_after: datetime | None = None
     agent_api_endpoint: str
 
     @field_validator("provisioner_token", mode="before")
@@ -200,6 +210,11 @@ class HostedControllerSettings(BaseModel):
             raise ValueError(
                 "box_routes_accept_controller_until needs box_controller_token"
             )
+        if (
+            self.box_identity_required_after is not None
+            and self.box_identity_required_after.tzinfo is None
+        ):
+            raise ValueError("box_identity_required_after must carry a UTC offset")
         latest = datetime.now(UTC) + OPERATOR_OVERLAP_MAX
         for name in (
             "operator_token_previous_until",
@@ -214,6 +229,16 @@ class HostedControllerSettings(BaseModel):
             if until > latest:
                 raise ValueError(f"{name} may be at most 24 hours ahead")
         return self
+
+    @field_validator("box_identity_issuer")
+    @classmethod
+    def https_issuer(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        url = urlsplit(value)
+        if url.scheme != "https" or not url.hostname or url.query or url.fragment:
+            raise ValueError("box_identity_issuer must be an HTTPS issuer URL")
+        return value
 
     @field_validator("agent_api_endpoint")
     @classmethod

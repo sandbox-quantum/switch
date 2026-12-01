@@ -1,5 +1,5 @@
 import { existsSync, realpathSync } from 'node:fs';
-import { mkdir, rm } from 'node:fs/promises';
+import { mkdir, readFile, rm } from 'node:fs/promises';
 import { homedir, hostname } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
@@ -312,6 +312,9 @@ async function openState(dataDirFlag: string | undefined) {
   };
 }
 
+/** `enroll`'s flag only a box takes: its pod identity token (a projected service-account token), which Switch checks. */
+const BOX_ENROLL_OPTIONS = { 'box-identity-file': { type: 'string' } } as const;
+
 async function enrollCommand(args: string[], box: boolean): Promise<number> {
   const { values } = parseArgs({
     args,
@@ -322,6 +325,7 @@ async function enrollCommand(args: string[], box: boolean): Promise<number> {
       description: { type: 'string' },
       'data-dir': { type: 'string' },
       'secret-store': { type: 'string' },
+      ...(box ? BOX_ENROLL_OPTIONS : {}),
     },
     strict: true,
   });
@@ -348,8 +352,17 @@ async function enrollCommand(args: string[], box: boolean): Promise<number> {
     const keys = generateSealingKeyPair();
     // A box never sends a device id: see `runController`'s `deviceId` below.
     const deviceId = box ? null : await readDeviceId(SYSTEM_SOURCES, dataDir);
+    const identityFile = (values as { 'box-identity-file'?: string })['box-identity-file'];
+    const boxIdentity =
+      typeof identityFile === 'string' ? (await readFile(identityFile, 'utf8')).trim() : undefined;
+    if (boxIdentity === '')
+      throw new ConfigurationError(`--box-identity-file ${identityFile} is empty.`);
     const enrolled = await enroll(fetch, server, {
-      proof: { kind: 'enrollment_code', code: values.code },
+      proof: {
+        kind: 'enrollment_code',
+        code: values.code,
+        ...(boxIdentity === undefined ? {} : { box_identity: boxIdentity }),
+      },
       public_key: { alg: 'X25519', key: keys.publicKey },
       controller: {
         kind: 'daemon',
