@@ -428,7 +428,9 @@ async def revoke_owned_box_controllers(
                 await session.commit()
         if machine is not None:
             await _revoke_box_controllers(
-                factory, machine, await workspaces_on(factory, machine_id)
+                factory,
+                machine,
+                await workspaces_on(factory, machine_id, every_row=True),
             )
 
 

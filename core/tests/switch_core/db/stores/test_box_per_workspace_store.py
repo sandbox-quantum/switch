@@ -89,3 +89,32 @@ async def test_a_v1_machine_serves_every_workspace_and_stays_one_per_person(fact
         assert machine.tenant_id is None
     with pytest.raises(IntegrityError):
         await _box(factory, "owner-a", TENANT_B, backend="vm")
+
+
+async def test_another_workspace_s_row_left_on_a_box_is_not_served(factory):
+    """An older box that served two workspaces keeps the second's row; the
+    box serves only its own workspace, so the second finds nothing, while a
+    teardown still sees every row."""
+    from datetime import UTC, datetime
+
+    from switch_core.db.stores.hosted_machine_store import (
+        workspace_on,
+        workspaces_on,
+    )
+    from tests.switch_core.hosted_machine_helpers import add_workspace
+
+    box = await _box(factory, "owner-a", TENANT_ZERO_ID)
+    with tenant_scope(TENANT_B):
+        async with factory() as session:
+            machine = await CloudMachineStore().get(session, box)
+            await add_workspace(session, machine, created_at=datetime.now(UTC))
+            await session.commit()
+        async with factory() as session:
+            assert await workspace_on(session, box) is None
+    with tenant_scope(TENANT_ZERO_ID):
+        async with factory() as session:
+            assert await workspace_on(session, box) is not None
+    assert [w.tenant_id for w in await workspaces_on(factory, box)] == [TENANT_ZERO_ID]
+    assert sorted(
+        w.tenant_id for w in await workspaces_on(factory, box, every_row=True)
+    ) == sorted([TENANT_ZERO_ID, TENANT_B])

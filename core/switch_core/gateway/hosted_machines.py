@@ -648,7 +648,10 @@ async def lifecycle(
         if machine.error_code == BOX_MISSING and machine.backend == "box":
             # Its box is gone: the new one enrols afresh, as on Core's re-ask.
             await forget_missing_box(
-                factory, machine, await workspaces_on(factory, machine.id), by="retry"
+                factory,
+                machine,
+                await workspaces_on(factory, machine.id, every_row=True),
+                by="retry",
             )
             machine.heartbeat = None
             machine.heartbeat_at = None

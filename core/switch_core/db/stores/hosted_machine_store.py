@@ -201,16 +201,25 @@ class WorkspaceOnMachine:
 
 
 async def workspaces_on(
-    factory: async_sessionmaker[AsyncSession], machine_id: str
+    factory: async_sessionmaker[AsyncSession],
+    machine_id: str,
+    *,
+    every_row: bool = False,
 ) -> list[WorkspaceOnMachine]:
     """Every workspace the machine serves, oldest first: each read on a
     session of its own with that workspace bound, since the machine belongs
-    to none of them."""
+    to none of them. A box serves only its own workspace (`workspace_on`);
+    `every_row` lists any other workspace's row left on it too, for a caller
+    revoking or tearing down whatever the box holds."""
     found = []
     for tenant_id in await tenants_of_cloud_machine(factory, machine_id):
         with tenant_scope(tenant_id):
             async with factory() as session:
-                workspace = await workspace_on(session, machine_id)
+                workspace = (
+                    await _workspace_row(session, machine_id)
+                    if every_row
+                    else await workspace_on(session, machine_id)
+                )
                 if workspace is None:
                     continue
                 found.append(
@@ -226,15 +235,51 @@ async def workspaces_on(
     return found
 
 
-async def workspace_on(
+async def _workspace_row(
     session: AsyncSession, machine_id: str
 ) -> MachineWorkspace | None:
-    """The bound workspace's row on the machine, None when the machine does not serve it."""
+    """The bound workspace's row on the machine, whether or not the machine
+    serves that workspace now."""
     return cast(
         MachineWorkspace | None,
         await session.scalar(
             select(MachineWorkspace).where(
                 MachineWorkspace.tenant_id == require_tenant_id(),
+                MachineWorkspace.machine_id == machine_id,
+            )
+        ),
+    )
+
+
+async def workspace_on(
+    session: AsyncSession, machine_id: str
+) -> MachineWorkspace | None:
+    """The bound workspace's row on the machine, None when the machine does not
+    serve it. A box serves only its own workspace (`tenant_id`): another
+    workspace's row left on it (an older box that served two) is treated as
+    not there, so nothing in that workspace reaches the box through it."""
+    tenant_id = require_tenant_id()
+    owner = await session.execute(
+        select(CloudMachine.backend, CloudMachine.tenant_id).where(
+            CloudMachine.id == machine_id
+        )
+    )
+    found = owner.first()
+    if (
+        found is not None
+        and found.backend == "box"
+        and found.tenant_id
+        not in (
+            None,
+            tenant_id,
+        )
+    ):
+        return None
+    return cast(
+        MachineWorkspace | None,
+        await session.scalar(
+            select(MachineWorkspace).where(
+                MachineWorkspace.tenant_id == tenant_id,
                 MachineWorkspace.machine_id == machine_id,
             )
         ),
@@ -914,7 +959,10 @@ class CloudMachineStore:
             bump_revision(machine, now)
             if revoke is not None:
                 await revoke_box_controllers(
-                    factory, machine, await workspaces_on(factory, machine.id), revoke
+                    factory,
+                    machine,
+                    await workspaces_on(factory, machine.id, every_row=True),
+                    revoke,
                 )
             await session.flush()
             logger.info(

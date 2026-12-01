@@ -774,7 +774,9 @@ class OrganizationPurge:
                     revoked = await revoke_box_controllers(
                         self.session_factory,
                         machine,
-                        await workspaces_on(self.session_factory, machine_id),
+                        await workspaces_on(
+                            self.session_factory, machine_id, every_row=True
+                        ),
                         self.revoke_box_controller,
                     )
                 except Exception as exc:
