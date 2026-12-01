@@ -175,6 +175,7 @@ function snapshot(overrides: Partial<CloudSnapshot> = {}): CloudSnapshot {
     machine: machine(),
     controller: controller("missing"),
     agents: [],
+    boxElsewhere: false,
     ...overrides,
   };
 }
@@ -896,4 +897,22 @@ describe("GetStartedPage", () => {
       { timeout: 6000 }
     );
   }, 15000);
+});
+
+describe("A cloud box in another workspace", () => {
+  it("says each workspace signs in once, only to someone with a box elsewhere", async () => {
+    device.snapshot = snapshot({ controller: reporting(["claude", "codex"]), boxElsewhere: true });
+    renderPage();
+    fireEvent.click(await screen.findByRole("button", { name: "Set up AI provider" }));
+    expect(
+      screen.getByText(
+        "Each workspace has its own cloud box, so sign in to your AI provider once here.",
+      ),
+    ).toBeTruthy();
+    cleanup();
+    device.snapshot = snapshot({ controller: reporting(["claude", "codex"]) });
+    renderPage();
+    fireEvent.click(await screen.findByRole("button", { name: "Set up AI provider" }));
+    expect(screen.queryByText(/Each workspace has its own cloud box/)).toBeNull();
+  });
 });

@@ -472,12 +472,21 @@ async def owned_machines(
         and (box_cluster_on() or on_v1)
         and machines_enabled(config, settings, user.id, on_v1=on_v1)
     )
+    # Whether the owner already has a box in another workspace, so getting
+    # started here can say each workspace signs in once: a yes or no, never
+    # which workspace.
+    tenant_id = require_tenant_id()
+    box_elsewhere = any(
+        other.backend == "box" and other.tenant_id != tenant_id
+        for other in await CloudMachineStore().live_of_owner(session, user.id)
+    )
     workspace = None if machine is None else await workspace_on(session, machine.id)
     if machine is None or workspace is None:
-        return {"available": available, "machines": []}
+        return {"available": available, "machines": [], "box_elsewhere": box_elsewhere}
     return {
         "available": available,
         "machines": [await machine_summary(session, machine, workspace)],
+        "box_elsewhere": box_elsewhere,
     }
 
 

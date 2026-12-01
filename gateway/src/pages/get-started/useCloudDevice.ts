@@ -17,6 +17,8 @@ export type CloudSnapshot = {
   machine: CloudMachine | null;
   controller: Controller | null;
   agents: ManagedAgent[];
+  /** The person already has a cloud box in another workspace: each signs in once. */
+  boxElsewhere: boolean;
 };
 
 function message(error: unknown, fallback: string): string {
@@ -48,6 +50,7 @@ export function useCloudDevice(): {
           machine: null,
           controller: null,
           agents: await fetchManagedAgents(),
+          boxElsewhere: hosted.box_elsewhere === true,
         });
         return;
       }
@@ -62,7 +65,13 @@ export function useCloudDevice(): {
       }
       const [controllers, agents] = await Promise.all([fetchControllers(), fetchManagedAgents()]);
       const controller = controllers.find((each) => each.id === machine?.controller_id) ?? null;
-      setSnapshot({ available: true, machine, controller, agents });
+      setSnapshot({
+        available: true,
+        machine,
+        controller,
+        agents,
+        boxElsewhere: hosted.box_elsewhere === true,
+      });
       setError(null);
     } catch (caught) {
       setError(message(caught, "Switch Cloud could not be reached."));

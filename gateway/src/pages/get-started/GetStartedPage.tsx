@@ -706,6 +706,11 @@ function ProviderPage({
             ? "Your Switch Cloud starts with no AI logins. Pick an AI provider to power switch-buddy and sign in to it:"
             : "Pick an AI provider to power switch-buddy:"}
         </p>
+        {localDevice === null && snapshot?.boxElsewhere && (
+          <p className="text-sm text-foreground-muted">
+            Each workspace has its own cloud box, so sign in to your AI provider once here.
+          </p>
+        )}
         <ul className="grid gap-3 sm:grid-cols-3">
           {shown.map((card) => (
             <ProviderChoiceCard

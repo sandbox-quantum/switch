@@ -250,6 +250,7 @@ async def test_other_owners_machines_read_as_missing(controller_app):  # noqa: F
     assert (await app.client.get("/hosted-machines")).json() == {
         "available": True,
         "machines": [],
+        "box_elsewhere": False,
     }
     assert (
         await app.client.get(f"/hosted-machines/{app.machine_id}")
@@ -816,6 +817,7 @@ async def test_a_workspace_the_machine_does_not_serve_lists_no_machine(
         assert (await app.client.get("/hosted-machines")).json() == {
             "available": False,
             "machines": [],
+            "box_elsewhere": False,
         }
         assert (
             await app.client.get(f"/hosted-machines/{app.machine_id}")
@@ -878,8 +880,11 @@ async def test_each_workspace_sees_only_its_own_box(controller_app):  # noqa: F8
         await add_workspace(session, other, created_at=datetime.now(UTC))
         await session.commit()
 
-    here = (await app.client.get("/hosted-machines")).json()["machines"]
-    assert [m["machine_id"] for m in here] == [app.machine_id]
+    listed = (await app.client.get("/hosted-machines")).json()
+    assert [m["machine_id"] for m in listed["machines"]] == [app.machine_id]
+    # It knows there's a box elsewhere, never which workspace it's in.
+    assert listed["box_elsewhere"] is True
+    assert "tenant-b" not in json.dumps(listed)
     assert (await app.client.get(f"/hosted-machines/{other_id}")).status_code == 404
     refused = await app.client.post(
         f"/hosted-machines/{other_id}/lifecycle", json={"action": "stop", "revision": 1}
@@ -888,8 +893,9 @@ async def test_each_workspace_sees_only_its_own_box(controller_app):  # noqa: F8
     assert (await machine_of(app.factory, other_id)).desired_state == "running"
 
     with tenant_scope("tenant-b"):
-        there = (await app.client.get("/hosted-machines")).json()["machines"]
-        assert [m["machine_id"] for m in there] == [other_id]
+        listed_there = (await app.client.get("/hosted-machines")).json()
+        assert [m["machine_id"] for m in listed_there["machines"]] == [other_id]
+        assert listed_there["box_elsewhere"] is True
         assert (
             await app.client.get(f"/hosted-machines/{app.machine_id}")
         ).status_code == 404
