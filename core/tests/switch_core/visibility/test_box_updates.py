@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 from datetime import UTC, datetime, timedelta
 
@@ -10,11 +11,14 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.db.models import TENANT_ZERO_ID, CloudMachine, User
 from switch_core.db.session_scope import tenant_session
+from switch_core.db.stores.box_update_store import update_record
 from switch_core.visibility.box_updates import (
     CRITICAL_NOTICE,
     PendingBox,
+    StoredPendingUpdates,
     SweepResult,
     UpdateTarget,
+    box_update_pass,
     due,
     stop_for_update,
     sweep_box_updates,
@@ -256,3 +260,117 @@ async def test_no_target_does_nothing(
     notices = _Notices()
     result = await sweep_box_updates(session_factory, _Pending(None, []), notices, T0)
     assert result == SweepResult() and notices.sent == []
+
+
+# ── The boxes behind, from the scaler's reported digest ─────────────────────
+
+TARGET_DIGEST = "sha256:" + "b" * 64
+OLD_DIGEST = "sha256:" + "a" * 64
+
+
+async def _report(session_factory, machine_id: str, digest: str | None) -> None:  # type: ignore[no-untyped-def]
+    async with session_factory() as session:
+        machine = await session.get(CloudMachine, machine_id)
+        machine.heartbeat = {"box": {"image": digest}} if digest else None
+        await session.commit()
+
+
+async def test_only_awake_boxes_reported_on_another_digest_are_behind(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    behind, current, unknown = (
+        await _box(session_factory),
+        await _box(session_factory),
+        await _box(session_factory),
+    )
+    asleep = await _box(session_factory, stop_reason="idle", desired="stopped")
+    await _report(session_factory, behind, OLD_DIGEST)
+    await _report(session_factory, current, TARGET_DIGEST)
+    await _report(session_factory, unknown, None)
+    await _report(session_factory, asleep, OLD_DIGEST)
+    target = UpdateTarget(f"registry.example/box@{TARGET_DIGEST}", "critical", T0)
+
+    found, boxes = await StoredPendingUpdates(session_factory, target).read()
+
+    assert found == target
+    mine = {b.machine_id: b for b in boxes}
+    assert behind in mine
+    assert not {current, unknown, asleep} & set(mine)
+    assert mine[behind].tenant_id == TENANT_ZERO_ID
+
+
+async def test_no_configured_update_reads_nothing(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    assert await StoredPendingUpdates(session_factory, None).read() == (None, [])
+
+
+def test_the_target_comes_from_the_setting() -> None:
+    from switch_core.config import HostedBoxUpdate
+
+    update = HostedBoxUpdate(
+        image=f"registry.example/box@{TARGET_DIGEST}",
+        severity="high",
+        published_at=T0,
+    )
+    assert UpdateTarget.from_config(update) == UpdateTarget(update.image, "high", T0)
+    assert UpdateTarget.from_config(None) is None
+    with pytest.raises(ValueError):
+        HostedBoxUpdate(
+            image="registry.example/box:latest", severity="high", published_at=T0
+        )
+
+
+async def test_the_pass_runs_against_the_reported_digests(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    machine_id = await _box(session_factory)
+    await _report(session_factory, machine_id, OLD_DIGEST)
+    target = UpdateTarget(f"registry.example/box@{TARGET_DIGEST}", "critical", T0)
+    notices = _Notices()
+    run = box_update_pass(session_factory, target, notices)
+    result = await run(T0 + timedelta(hours=24))
+    assert machine_id in result.stopped
+    assert (
+        len([n for n in notices.sent if n["stop_at"] == T0 + timedelta(hours=24)]) >= 1
+    )
+
+
+async def test_two_sweeps_at_once_send_one_notice(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """Notify once holds across processes: the record's row is the claim."""
+    box = await _pending_box(session_factory)
+    target = UpdateTarget("img@sha256:cc", "critical", T0)
+    pending, notices = _Pending(target, [box]), _Notices()
+    at = T0 + timedelta(hours=24) - CRITICAL_NOTICE
+    results = await asyncio.gather(
+        sweep_box_updates(session_factory, pending, notices, at),
+        sweep_box_updates(session_factory, pending, notices, at),
+    )
+    assert sum(len(r.notified) for r in results) == 1
+    assert len(notices.sent) == 1
+
+
+async def test_the_record_holds_when_the_owner_was_told_and_the_box_stopped(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    box = await _pending_box(session_factory)
+    target = UpdateTarget("img@sha256:dd", "critical", T0)
+    deadline = T0 + timedelta(hours=24)
+    pending = _Pending(target, [box])
+    await sweep_box_updates(
+        session_factory, pending, _Notices(), deadline - CRITICAL_NOTICE
+    )
+    async with session_factory() as session:
+        record = await update_record(session, box.machine_id, target.image)
+    assert record is not None
+    assert (record.severity, record.stop_at, record.stopped_at) == (
+        "critical",
+        deadline,
+        None,
+    )
+    await sweep_box_updates(session_factory, pending, _Notices(), deadline)
+    async with session_factory() as session:
+        record = await update_record(session, box.machine_id, target.image)
+    assert record is not None and record.stopped_at is not None

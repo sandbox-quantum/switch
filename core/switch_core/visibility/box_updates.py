@@ -17,15 +17,24 @@ import logging
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
-from typing import Literal, Protocol
+from typing import TYPE_CHECKING, Literal, Protocol
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.db.audit import ServerAuditAction, record_server_audit_event
-from switch_core.db.models import ServerAuditEvent
-from switch_core.db.stores.hosted_machine_store import CloudMachineStore
+from switch_core.db.models import CloudMachine
+from switch_core.db.stores.box_update_store import (
+    record_notified,
+    record_stopped,
+    update_record,
+)
+from switch_core.db.stores.hosted_machine_store import CloudMachineStore, workspaces_on
 from switch_core.tenant_context import no_tenant
+from switch_core.visibility.box_facts import BOX_KEY
+
+if TYPE_CHECKING:
+    from switch_core.config import HostedBoxUpdate
 
 logger = logging.getLogger(__name__)
 
@@ -50,6 +59,13 @@ class UpdateTarget:
     image: str
     severity: Severity
     published_at: datetime
+
+    @classmethod
+    def from_config(cls, update: HostedBoxUpdate | None) -> UpdateTarget | None:
+        """The target `HOSTED_BOX_UPDATE` names, or None without one."""
+        if update is None:
+            return None
+        return cls(update.image, update.severity, update.published_at)
 
     def deadline(self) -> datetime | None:
         window = DEADLINES[self.severity]
@@ -118,6 +134,53 @@ class PendingUpdates(Protocol):
     async def read(self) -> tuple[UpdateTarget | None, list[PendingBox]]: ...
 
 
+def digest_of(image: str) -> str:
+    """The `sha256:…` digest of a pinned image (`name@sha256:…`), as the
+    scaler reports a box's (`heartbeat["box"]["image"]`)."""
+    return image.rsplit("@", 1)[-1]
+
+
+@dataclass(frozen=True)
+class StoredPendingUpdates:
+    """The awake boxes behind `target`, from the digest the box scaler last
+    reported for each (`heartbeat["box"]["image"]`). A box with no digest
+    reported yet isn't counted: what it runs isn't known. Each box's
+    workspace for the notice is the one it serves."""
+
+    session_factory: async_sessionmaker[AsyncSession]
+    target: UpdateTarget | None
+
+    async def read(self) -> tuple[UpdateTarget | None, list[PendingBox]]:
+        if self.target is None:
+            return None, []
+        wanted = digest_of(self.target.image)
+        with no_tenant():
+            async with self.session_factory() as session:
+                rows = (
+                    await session.execute(
+                        select(
+                            CloudMachine.id,
+                            CloudMachine.owner_id,
+                            CloudMachine.heartbeat,
+                        ).where(
+                            CloudMachine.backend == "box",
+                            CloudMachine.state != "deleted",
+                            CloudMachine.desired_state == "running",
+                        )
+                    )
+                ).all()
+                await session.commit()
+        behind: list[PendingBox] = []
+        for machine_id, owner_id, heartbeat in rows:
+            running = ((heartbeat or {}).get(BOX_KEY) or {}).get("image")
+            if not isinstance(running, str) or running == wanted:
+                continue
+            served = await workspaces_on(self.session_factory, machine_id)
+            if served:
+                behind.append(PendingBox(machine_id, owner_id, served[0].tenant_id))
+        return self.target, behind
+
+
 #: The owner notice (`box_update_notice.notify_box_update`, the session factory
 #: and mailer bound): called after the sweep has committed, holding nothing.
 NotifyOwner = Callable[..., Awaitable[None]]
@@ -128,22 +191,6 @@ class SweepResult:
     flagged: list[str] = field(default_factory=list)
     notified: list[str] = field(default_factory=list)
     stopped: list[str] = field(default_factory=list)
-
-
-async def _notified_at(
-    session: AsyncSession, machine_id: str, image: str
-) -> datetime | None:
-    found = await session.scalar(
-        select(ServerAuditEvent.occurred_at)
-        .where(
-            ServerAuditEvent.action == ServerAuditAction.HOSTED_BOX_UPDATE_NOTIFIED,
-            ServerAuditEvent.details["machine_id"].astext == machine_id,
-            ServerAuditEvent.details["image"].astext == image,
-        )
-        .order_by(ServerAuditEvent.occurred_at)
-        .limit(1)
-    )
-    return found
 
 
 async def _record(
@@ -190,8 +237,9 @@ async def sweep_box_updates(
         try:
             with no_tenant():
                 async with session_factory() as session:
-                    told = await _notified_at(session, box.machine_id, target.image)
+                    record = await update_record(session, box.machine_id, target.image)
                     await session.commit()
+            told = None if record is None else record.notified_at
             action = due(target, now, told)
             if action == "none":
                 continue
@@ -199,17 +247,30 @@ async def sweep_box_updates(
                 result.flagged.append(box.machine_id)
                 continue
             assert deadline is not None
+            first = False
             if told is None:
                 with no_tenant():
                     async with session_factory() as session:
-                        await _record(
+                        # One row per box and image: another process that got
+                        # here first has sent the notice, so this one doesn't.
+                        first = await record_notified(
                             session,
-                            ServerAuditAction.HOSTED_BOX_UPDATE_NOTIFIED,
-                            box,
-                            target,
+                            box.machine_id,
+                            target.image,
+                            target.severity,
                             deadline,
+                            now,
                         )
+                        if first:
+                            await _record(
+                                session,
+                                ServerAuditAction.HOSTED_BOX_UPDATE_NOTIFIED,
+                                box,
+                                target,
+                                deadline,
+                            )
                         await session.commit()
+            if first:
                 result.notified.append(box.machine_id)
                 try:
                     await notify(
@@ -228,6 +289,9 @@ async def sweep_box_updates(
                 with no_tenant():
                     async with session_factory() as session:
                         if await stop_for_update(session, box.machine_id, now):
+                            await record_stopped(
+                                session, box.machine_id, target.image, now
+                            )
                             await _record(
                                 session,
                                 ServerAuditAction.HOSTED_BOX_UPDATE_STOPPED,
@@ -249,3 +313,18 @@ async def sweep_box_updates(
             len(result.flagged),
         )
     return result
+
+
+def box_update_pass(
+    session_factory: async_sessionmaker[AsyncSession],
+    target: UpdateTarget | None,
+    notify: NotifyOwner,
+) -> Callable[[datetime], Awaitable[SweepResult]]:
+    """The sweep as one step of the hosted sweep's pass (`after`): against the
+    configured target and the boxes the scaler reports behind it."""
+    pending = StoredPendingUpdates(session_factory, target)
+
+    async def run(now: datetime) -> SweepResult:
+        return await sweep_box_updates(session_factory, pending, notify, now)
+
+    return run
