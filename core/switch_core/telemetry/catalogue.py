@@ -850,11 +850,17 @@ CATALOGUE: Mapping[str, Mapping[str, PropertyType]] = {
     # One run falling due. `posted` went to the room; `paused` stopped the
     # schedule instead (its author lost the room, the agent that set it left,
     # or none of its agents are left); `skipped` held a run for a room that
-    # takes no posts. `late` is a run sent after it was due, once.
+    # takes no posts, or whose allowance for scheduled posts was spent. `late`
+    # is a run sent after it was due, once.
     "room_schedule_fired": {
         "outcome": one_of("posted", "paused", "skipped"),
         "reason": one_of(
-            "none", "author_lost_room", "setter_left", "no_agents", "room_read_only"
+            "none",
+            "author_lost_room",
+            "setter_left",
+            "no_agents",
+            "room_read_only",
+            "room_allowance",
         ),
         "schedule_kind": SCHEDULE_KIND,
         "by_buddy": BOOLEAN,
