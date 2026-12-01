@@ -26,8 +26,6 @@ from tests.switch_core.gateway.test_box_ready_both_orders import (
 from tests.switch_core.gateway.test_cloud_controller_machines import _hosted_app
 from tests.switch_core.management.harness import Harness, add_member, build_harness
 
-pytestmark = pytest.mark.usefixtures("hosted_v2_on")
-
 
 @pytest.fixture
 def harness(session_factory: async_sessionmaker[AsyncSession]) -> Harness:

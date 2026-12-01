@@ -915,6 +915,9 @@
         "apiVersion": "v1",
         "kind": "Pod",
         "metadata": {
+          "annotations": {
+            "switch.dev/nudge": "1800000000"
+          },
           "labels": {
             "app": "switch-box"
           },

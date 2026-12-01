@@ -57,7 +57,6 @@ async def _pause(app: ControllerApp) -> None:
     )
 
 
-@pytest.mark.usefixtures("hosted_v2_on")
 async def test_a_paused_owner_can_neither_start_stop_nor_retry(controller_app):  # noqa: F811
     app = controller_app
     await _pause(app)
@@ -69,7 +68,6 @@ async def test_a_paused_owner_can_neither_start_stop_nor_retry(controller_app): 
     assert (machine.desired_state, machine.stop_reason) == ("stopped", "paused")
 
 
-@pytest.mark.usefixtures("hosted_v2_on")
 async def test_a_turned_off_owner_can_neither_start_stop_nor_retry(controller_app):  # noqa: F811
     app = controller_app
     await _turn_off(app)
@@ -79,7 +77,6 @@ async def test_a_turned_off_owner_can_neither_start_stop_nor_retry(controller_ap
         assert refused.json() == {"detail": MACHINE_TURNED_OFF}
 
 
-@pytest.mark.usefixtures("hosted_v2_on")
 async def test_ensure_is_refused_for_a_turned_off_owner(controller_app):  # noqa: F811
     app = controller_app
     await _turn_off(app)
@@ -99,7 +96,6 @@ async def test_ensure_never_wakes_a_paused_box(controller_app):  # noqa: F811
     assert (machine.desired_state, machine.stop_reason) == ("stopped", "paused")
 
 
-@pytest.mark.usefixtures("hosted_v2_on")
 async def test_prepare_hands_out_no_code_for_a_blocked_workspace(controller_app):  # noqa: F811
     app = controller_app
     await _turn_off(app)
@@ -113,8 +109,7 @@ async def test_prepare_hands_out_no_code_for_a_blocked_workspace(controller_app)
     assert machine.state != "error" and machine.error is None
 
 
-# The pause is v2's: with v2 off a claim never reads it.
-@pytest.mark.usefixtures("hosted_v2_on")
+# The pause is a box power: without a box cluster a claim never reads it.
 async def test_a_paused_owner_with_no_box_claims_none(controller_app):  # noqa: F811
     app = controller_app
     await _pause(app)
@@ -136,7 +131,6 @@ class _NoRevoke:
         return None
 
 
-@pytest.mark.usefixtures("hosted_v2_on")
 async def test_a_code_from_before_a_pause_never_enrols_after_the_resume(
     controller_app,  # noqa: F811
 ):
@@ -170,7 +164,6 @@ async def test_a_code_from_before_a_pause_never_enrols_after_the_resume(
     assert after["enrollment_code"] not in (None, "swce_synthetic-1")
 
 
-@pytest.mark.usefixtures("hosted_v2_on")
 async def test_the_owners_summary_shows_a_marked_box_as_stopped_by_its_owner(
     controller_app,  # noqa: F811
 ):

@@ -350,6 +350,12 @@ class MachineStatus(_StatusBody):
     # int, so a report can't put anything else in the hosted metrics. Absent
     # where the valve is off, and from older controllers.
     valve_parks: int | None = Field(default=None, ge=0, le=1_000_000, strict=True)
+    # How busy the box's processors were since its previous report, as a
+    # share of the processors it sees, from its /proc/stat. The box can make this up
+    # (its owner's agents run there), like its memory and disk: for
+    # dashboards only, never billing, limits or placement. Absent where the
+    # controller can't read it, and from controllers older than this field.
+    cpu_used_percent: float | None = Field(default=None, ge=0, le=100)
 
     @model_validator(mode="before")
     @classmethod
@@ -455,6 +461,7 @@ class _BeforeBoxesMachineStatus(MachineStatus):
     gateway_agents: Any = None
     gateway_refused: Any = None
     valve_parks: Any = None
+    cpu_used_percent: Any = None
 
     @model_validator(mode="before")
     @classmethod
@@ -743,13 +750,14 @@ def operation_wire(operation: AgentControllerOperation) -> dict[str, Any]:
 
 
 def operation_view(operation: AgentControllerOperation) -> dict[str, Any]:
-    """An operation as its owner sees it in the gateway: everything, state included."""
+    """An operation as its owner sees it in the gateway: everything, state
+    included, but a sealed login it carries for its controller alone."""
     return {
         "id": operation.id,
         "controller_id": operation.controller_id,
         "agent_id": operation.agent_id,
         "kind": operation.kind,
-        "params": operation.params,
+        "params": {k: v for k, v in (operation.params or {}).items() if k != "sealed"},
         "state": operation.state,
         "lease_expires_at": wire_time_or_none(operation.lease_expires_at),
         "result": operation.result,
