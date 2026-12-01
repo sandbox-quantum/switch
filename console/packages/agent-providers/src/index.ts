@@ -131,6 +131,7 @@ export {
   EVERY_AGENT,
   isDeviceConsentNeededMessage,
   isDevicePolicyChangedMessage,
+  isSafeAgentId,
   policyAllowsBypass,
   allowedDirectories,
   policyAllowsDirectory,

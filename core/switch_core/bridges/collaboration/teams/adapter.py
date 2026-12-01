@@ -973,6 +973,13 @@ class TeamsAdapter(PlatformAdapter):
         return _NO_DEFAULT_TEAM
 
     @classmethod
+    def outbound_urls(cls, connection_config: dict[str, object]) -> list[str]:
+        service_url = connection_config.get("service_url")
+        if isinstance(service_url, str) and service_url:
+            return [service_url]
+        return []
+
+    @classmethod
     async def verify_credentials(
         cls,
         connection_config: dict[str, object],
