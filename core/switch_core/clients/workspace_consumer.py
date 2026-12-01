@@ -81,8 +81,11 @@ class WorkspaceConsumer(Consumer[Actor[WorkspaceConsumerConfig]]):
             room.room_id,
             event.sender,
         )
-        with log_context(
-            bridge="collaboration", platform=self._collaboration_core.bridge_type
+        with (
+            log_context(
+                bridge="collaboration", platform=self._collaboration_core.bridge_type
+            ),
+            _deferred_while_throttled(),
         ):
             await self._collaboration_core.handle_outbound_media(room, event, self)
 

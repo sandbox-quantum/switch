@@ -36,6 +36,7 @@ from switch_core.bridges.collaboration.adapter import (
     CardRejectedError,
     MessagePartlySent,
     PlatformAdapter,
+    PlatformThrottled,
     PrivateNoticeRefused,
     SupportsReadBack,
     SupportsSharedConnection,
@@ -4686,9 +4687,15 @@ class CollaborationCore:
                     return
                 self._cancel_outbound_group_flush(group_id)
                 self._outbound_groups.pop(group_id, None)
-                await self._relay_outbound_group(
-                    pending, channel_id, sender_name, thread_root_ref
-                )
+                try:
+                    await self._relay_outbound_group(
+                        pending, channel_id, sender_name, thread_root_ref
+                    )
+                except PlatformThrottled:
+                    # Nothing went out. Only this last file is handed over
+                    # again, so the others are kept for it to complete.
+                    self._outbound_groups[group_id] = pending
+                    raise
                 return
 
         if not await self._claim_outbound(channel_id, event.event_id):

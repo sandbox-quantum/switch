@@ -2665,14 +2665,22 @@ class SlackAdapter(PlatformAdapter):
             else f"*{label}* sent `{filename}`"
         )
 
+        web_client = self._web_client
         try:
-            result = await self._web_client.files_upload_v2(
-                channel=channel_id,
-                file=data,
-                filename=filename,
-                initial_comment=comment,
-                thread_ts=thread_ts,
+            result = await self._waiting_out_rate_limits(
+                lambda: web_client.files_upload_v2(
+                    channel=channel_id,
+                    file=data,
+                    filename=filename,
+                    initial_comment=comment,
+                    thread_ts=thread_ts,
+                ),
+                what="upload a file",
             )
+        except SlackStillRateLimited:
+            # The file is shared by the last call of an upload, so nothing of
+            # it is in the channel: it is uploaded again later, whole.
+            raise
         except SlackApiError as e:
             logger.error(
                 "Failed to upload attachment '%s' to Slack channel %s: %s",
@@ -2736,15 +2744,21 @@ class SlackAdapter(PlatformAdapter):
             else f"*{label}* sent {names}"
         )
 
+        web_client = self._web_client
         try:
-            result = await self._web_client.files_upload_v2(
-                channel=channel_id,
-                file_uploads=[
-                    {"file": file.data, "filename": file.filename} for file in files
-                ],
-                initial_comment=comment,
-                thread_ts=thread_ts,
+            result = await self._waiting_out_rate_limits(
+                lambda: web_client.files_upload_v2(
+                    channel=channel_id,
+                    file_uploads=[
+                        {"file": file.data, "filename": file.filename} for file in files
+                    ],
+                    initial_comment=comment,
+                    thread_ts=thread_ts,
+                ),
+                what="upload files",
             )
+        except SlackStillRateLimited:
+            raise
         except SlackApiError as e:
             logger.error(
                 "Failed to upload %d attachments to Slack channel %s: %s",

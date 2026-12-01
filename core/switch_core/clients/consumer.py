@@ -205,6 +205,9 @@ class Consumer[ActorT: Actor[Any]]:
             return
         try:
             await self.on_media(room, event)
+        except DeliveryDeferred:
+            # Not acted on yet: the transport hands it over again later.
+            raise
         except Exception:
             logger.exception(
                 "Error in on_media for %s in %s", self.transport_user_id, room.room_id

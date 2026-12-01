@@ -17,6 +17,7 @@ from slack_sdk.errors import SlackApiError
 
 from switch_core.bridges.collaboration.adapter import (
     MessagePartlySent,
+    OutboundAttachment,
     PlatformThrottled,
 )
 from switch_core.bridges.collaboration.slack import adapter as slack_adapter
@@ -38,6 +39,7 @@ class _StubWebClient:
         self.attempts: list[dict[str, Any]] = []
         self.posted: list[dict[str, Any]] = []
         self.updates: list[dict[str, Any]] = []
+        self.uploads: list[dict[str, Any]] = []
 
     async def chat_postMessage(self, **kwargs: Any) -> FakeResponse:
         self.attempts.append(kwargs)
@@ -51,6 +53,15 @@ class _StubWebClient:
             raise SlackApiError("refused", response)
         self.posted.append(kwargs)
         return FakeResponse({"ok": True, "ts": f"{len(self.posted)}.0"})
+
+    async def files_upload_v2(self, **kwargs: Any) -> FakeResponse:
+        self.attempts.append(kwargs)
+        refusal = self._script.pop(0) if self._script else None
+        if refusal is not None:
+            assert isinstance(refusal, FakeResponse)
+            raise SlackApiError("refused", refusal)
+        self.uploads.append(kwargs)
+        return FakeResponse({"ok": True, "files": []})
 
     async def chat_update(self, **kwargs: Any) -> FakeResponse:
         self.attempts.append(kwargs)
@@ -74,7 +85,7 @@ def _adapter(client: _StubWebClient) -> SlackAdapter:
     adapter._web_client = client  # type: ignore[assignment]
 
     async def rendering(name: str) -> Any:
-        return SimpleNamespace(field_label=name, icon_url=None)
+        return SimpleNamespace(field_label=name, body_label=name, icon_url=None)
 
     adapter.agent_rendering = rendering  # type: ignore[method-assign]
     return adapter
@@ -251,3 +262,47 @@ async def test_an_edit_waits_out_a_rate_limit(slept: list[float]) -> None:
 
     assert slept == [4.0]
     assert client.updates == [{"channel": "C1", "ts": "5.0", "text": "edited"}]
+
+
+async def test_a_file_upload_waits_out_a_rate_limit(slept: list[float]) -> None:
+    client = _StubWebClient([_rate_limited("4")])
+
+    await _adapter(client).send_attachment(
+        "C1", "scout", "plan.pdf", "application/pdf", b"bytes"
+    )
+
+    assert slept == [4.0]
+    assert [call["filename"] for call in client.uploads] == ["plan.pdf"]
+    assert client.posted == []
+
+
+async def test_a_file_slack_keeps_throttling_is_handed_back_not_swapped_for_a_notice(
+    slept: list[float],
+) -> None:
+    client = _StubWebClient([_rate_limited("2")] * 3)
+
+    with pytest.raises(PlatformThrottled) as raised:
+        await _adapter(client).send_attachment(
+            "C1", "scout", "plan.pdf", "application/pdf", b"bytes"
+        )
+
+    assert raised.value.retry_after == 2.0
+    # No upload and no "couldn't be uploaded" notice: it is posted later.
+    assert client.uploads == []
+    assert client.posted == []
+
+
+async def test_several_files_slack_keeps_throttling_are_handed_back(
+    slept: list[float],
+) -> None:
+    client = _StubWebClient([_rate_limited("2")] * 3)
+    files = [
+        OutboundAttachment(filename=name, mimetype="text/plain", data=b"x")
+        for name in ("a.txt", "b.txt")
+    ]
+
+    with pytest.raises(PlatformThrottled):
+        await _adapter(client).send_attachments("C1", "scout", files)
+
+    assert client.uploads == []
+    assert client.posted == []
