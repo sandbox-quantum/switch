@@ -47,6 +47,7 @@ from switch_core.visibility.audit_log import (
     check_reason,
     record_operator_result,
 )
+from switch_core.visibility.box_identity import box_keyed_id
 from switch_core.visibility.box_provision import boxes_made
 from switch_core.visibility.cluster_report import latest_cluster_report
 from switch_core.visibility.dependencies import get_keyed_id_key
@@ -498,7 +499,7 @@ async def shared_cloud_overview(
         )
         box_rows.append(
             OverviewBox(
-                box=key.keyed_id(KeyedIdKind.BOX, box.id),
+                box=box_keyed_id(key, box),
                 user=user_keyed,
                 workspaces=[key.keyed_id(KeyedIdKind.WORKSPACE, t) for t in tenants],
                 state=box_state(box),

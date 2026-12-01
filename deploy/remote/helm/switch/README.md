@@ -519,15 +519,21 @@ no further setup.
   `decision.networkPolicy.enabled: false`.
 
 To use a decision service run elsewhere instead, leave `decision.enabled` off
-and set `switchCore.decision.endpointUrl`. Workspaces are offered the
-backends that service lists in its `/health`; `bedrockEnabled` matters only
-for a service too old to list them, to offer Haiku on Bedrock. If that service requires a token, put it in a Secret and
+and set `switchCore.decision.endpointUrl`. Every workspace uses the model
+that service is configured with. If that service requires a token, put it in a Secret and
 name it in `switchCore.decision.apiKey.existingSecret` (key
 `existingSecretKey`, default `token`); switch-core sends it as
 `DECISION_API_KEY`. Setting both `decision.enabled` and an endpoint is refused
 at render time. With neither,
 auto-route is unavailable until a workspace admin sets up a backend in Switch
-Console. `switchCore.decision.timeoutSeconds` sets `DECISION_TIMEOUT_SECONDS`.
+Console. `switchCore.decision.timeoutSeconds` sets `DECISION_TIMEOUT_SECONDS`
+(empty keeps switch-core's default of 7 s, which sits above the decision
+service's 6 s deadline; keep it there). `switchCore.decision.breakerFailures`
+and `breakerCooloffSeconds` set `DECISION_BREAKER_FAILURES` and
+`DECISION_BREAKER_COOLOFF_S`, the breaker each switch-core pod opens after
+that many decisions in a row fail (defaults 5 and 300 s). To turn auto-route
+off for the whole server during an incident, run `switch-auto-route off` in a
+switch-core pod; see `docs/old/decision-routing.md`.
 
 ## Agent management
 
@@ -583,18 +589,16 @@ Hosted agents give each person a box on a shared cluster. switch-core runs
 them only when the hosted controller config (`hostedControllerSecret`) carries
 the box operator's `provisioner_token`: that is what says a box cluster is set
 up. Without it, hosted agents are off, whatever else is set, and switch-core
-starts as usual. `hostedBoxProvisioning` no longer turns anything on in
-switch-core; it is kept so values that set it still render, and with it true
-the chart still passes `hostedPoolSize`.
+starts as usual. `hostedBoxProvisioning` is no longer read; it is kept so
+values that set it still render.
 
 ```yaml
 switchCore:
-  hostedBoxProvisioning: true        # passes hostedPoolSize
   hostedControllerSecret: switch-hosted-controller   # with provisioner_token
   hostedLaunchCapacity: 20
   hostedProvisionsPerMinute: 5       # optional; switch-core's default is 5
   hostedBoxCeiling: 50               # optional; switch-core's default is 50
-  hostedPoolSize: 10                 # optional; the warm pool, default 10 (0 for none, at most 50)
+  hostedPoolSize: 10                 # optional; the warm pool, default 0 (none)
   hostedLaunchCapacityPerWorkspace: 0  # optional; 0 (the default) is no limit
   visibilityKeyedIdKeySecret: switch-visibility-key          # key: keyed-id.key
   visibilityOperatorsSecret: switch-visibility-operators     # key: operators.json
@@ -607,9 +611,10 @@ switchCore:
   feature flags (with `secrets.controllerTokenSecret`, as above): without the
   others no box is ever made, and without the keyed-id key the Hosted area and
   the box operator's restart and drain actions can't work.
-- **The warm pool** (`hostedPoolSize`, 10 by default) keeps that many boxes
+- **The warm pool** (`hostedPoolSize`, 0 by default) keeps that many boxes
   made ahead, so a new person's first start takes one rather than waiting for
-  a box to be made. It's passed only with `hostedBoxProvisioning` true. Spare boxes count towards `hostedLaunchCapacity` and
+  a box to be made. It's passed only with `hostedControllerSecret` set, and
+  switch-core makes pool boxes only with a box cluster. Spare boxes count towards `hostedLaunchCapacity` and
   `hostedBoxCeiling` (50 when empty), and the chart refuses to render unless
   each is at least the pool plus 2, which switch-core also checks at start-up.
   Each spare is a running box, so the pool is a standing cost: set it to how

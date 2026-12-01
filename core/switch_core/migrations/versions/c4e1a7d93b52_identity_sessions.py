@@ -17,7 +17,7 @@ Expand only: a release from before this revision neither reads nor writes
 the table or the column.
 
 Revision ID: c4e1a7d93b52
-Revises: 8e3f1a6c2d94
+Revises: 5f2c8e1a9d47
 Create Date: 2026-11-17 12:00:00.000000
 
 """
@@ -28,7 +28,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision: str = "c4e1a7d93b52"
-down_revision: str | None = "8e3f1a6c2d94"
+down_revision: str | None = "5f2c8e1a9d47"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 expand_only: bool = True

@@ -594,6 +594,13 @@
       ]
     },
     {
+      "route": "GET /gateway/decision-settings/default-routing",
+      "auth": "session",
+      "flags": [
+        "follow_the_conversation"
+      ]
+    },
+    {
       "route": "GET /gateway/docs",
       "auth": "none",
       "flags": []
@@ -976,6 +983,13 @@
       "route": "GET /gateway/rooms/{room_id}/roles",
       "auth": "session",
       "flags": []
+    },
+    {
+      "route": "GET /gateway/rooms/{room_id}/routing",
+      "auth": "session",
+      "flags": [
+        "follow_the_conversation"
+      ]
     },
     {
       "route": "GET /gateway/rooms/{room_id}/schedules",
@@ -1514,6 +1528,13 @@
       "flags": []
     },
     {
+      "route": "POST /gateway/hosted-network/report",
+      "auth": "none",
+      "flags": [
+        "box_cluster"
+      ]
+    },
+    {
       "route": "POST /gateway/hosted-provisioner/actions/{action_id}/result",
       "auth": "none",
       "flags": [
@@ -1591,6 +1612,13 @@
       "route": "POST /gateway/management/controllers",
       "auth": "session",
       "flags": []
+    },
+    {
+      "route": "POST /gateway/management/controllers/{controller_id}/provider-logins/{provider}/check",
+      "auth": "session",
+      "flags": [
+        "box_cluster"
+      ]
     },
     {
       "route": "POST /gateway/management/enrollment-codes",
@@ -2046,6 +2074,13 @@
       ]
     },
     {
+      "route": "PUT /gateway/decision-settings/default-routing",
+      "auth": "session",
+      "flags": [
+        "follow_the_conversation"
+      ]
+    },
+    {
       "route": "PUT /gateway/management/agents/{agent_id}",
       "auth": "session",
       "flags": []
@@ -2108,6 +2143,13 @@
       "route": "PUT /gateway/rooms/{room_id}/observe",
       "auth": "session",
       "flags": []
+    },
+    {
+      "route": "PUT /gateway/rooms/{room_id}/routing",
+      "auth": "session",
+      "flags": [
+        "follow_the_conversation"
+      ]
     },
     {
       "route": "PUT /gateway/rooms/{room_id}/schedules/{schedule_id}",

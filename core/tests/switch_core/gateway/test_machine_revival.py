@@ -111,7 +111,7 @@ async def _enrolled_machine(
     harness: Harness, owner: User, backend: Literal["vm", "box"] = "vm"
 ) -> tuple[str, str]:
     """A machine whose controller enrolled: (machine id, controller id). A
-    box needs v2 on to be prepared."""
+    box needs a box cluster to be prepared."""
     factory = harness.session_factory
     machine = await _claim(factory, owner, backend=backend)
     async with _hosted_app(factory, owner) as hosted:
@@ -121,7 +121,6 @@ async def _enrolled_machine(
     return machine.id, str(enrolled["controller_id"])
 
 
-@pytest.mark.usefixtures("hosted_v2_on")
 async def test_a_cleaned_up_machine_comes_back_with_its_id_and_nothing_old(
     harness: Harness,
 ) -> None:
@@ -143,7 +142,8 @@ async def test_a_cleaned_up_machine_comes_back_with_its_id_and_nothing_old(
     assert revived.backend == "box"  # box provisioning makes its box
     assert revived.state == "queued" and revived.desired_state == "running"
     assert revived.revision > old_revision
-    assert revived.heartbeat is None and revived.error_code is None
+    # Nothing old: only the mark that its new box is made from scratch.
+    assert revived.heartbeat == {"from_pool": False} and revived.error_code is None
     async with factory() as session:
         machines = list(
             await session.scalars(
@@ -179,7 +179,6 @@ async def test_a_cleaned_up_machine_comes_back_with_its_id_and_nothing_old(
     assert fresh["id"] is None and fresh["enrollment_code"]
 
 
-@pytest.mark.usefixtures("hosted_v2_on")
 async def test_a_paused_owner_revives_nothing(harness: Harness) -> None:
     factory = harness.session_factory
     owner = await add_member(factory, "ada")
@@ -221,7 +220,6 @@ async def test_a_revived_machine_is_claimed_as_new(harness: Harness) -> None:
     assert claimed.change == "new"
 
 
-@pytest.mark.usefixtures("hosted_v2_on")
 async def test_a_revived_box_is_ready_as_new_and_timed_from_its_revival(
     harness: Harness, reported: RecordingSink
 ) -> None:
@@ -286,7 +284,9 @@ async def test_a_workspace_the_owner_left_loses_its_row(harness: Harness) -> Non
                 TenantMember(tenant_id="tenant-b", user_id=owner.id, role="member")
             )
             await session.commit()
-    machine = await _claim(factory, owner)
+    # A box serves one workspace, so the second workspace's row comes from a
+    # v1 machine that served both, cleaned up and revived as a box.
+    machine = await _claim(factory, owner, backend="vm")
     with tenant_scope("tenant-b"):
         joined = await _claim(factory, owner)
     assert joined.id == machine.id
@@ -359,7 +359,6 @@ async def _expire_retention(harness: Harness, machine_id: str) -> None:
         await session.commit()
 
 
-@pytest.mark.usefixtures("hosted_v2_on")
 async def test_a_box_deleted_at_retention_has_its_controller_revoked(
     harness: Harness,
 ) -> None:
@@ -413,7 +412,6 @@ async def test_a_box_deleted_at_retention_has_its_controller_revoked(
         assert controller is not None and controller.revoked_at == first_revoked_at
 
 
-@pytest.mark.usefixtures("hosted_v2_on")
 async def test_a_box_deleted_at_retention_with_its_controller_already_revoked(
     harness: Harness,
 ) -> None:
@@ -447,7 +445,6 @@ async def test_a_box_deleted_at_retention_with_its_controller_already_revoked(
         assert controller.revoked_by is None  # the pause's mark is cleared
 
 
-@pytest.mark.usefixtures("hosted_v2_on")
 async def test_a_v1_machine_deleted_at_retention_keeps_its_controller_as_before(
     harness: Harness,
 ) -> None:
@@ -478,7 +475,6 @@ async def test_a_v1_machine_deleted_at_retention_keeps_its_controller_as_before(
     assert await _box_to_remove(factory) == []
 
 
-@pytest.mark.usefixtures("hosted_v2_on")
 async def test_a_box_deleted_at_retention_and_at_zero_is_revived_on_the_next_claim(
     harness: Harness,
 ) -> None:

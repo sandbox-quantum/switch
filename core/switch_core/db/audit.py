@@ -37,9 +37,9 @@ from switch_core.security_events import (
 )
 
 # Set, to true, in the details of every audit event a platform operator's
-# server command records (`switch-accounts`, `switch-connector-apps`,
-# `switch-promote-org-admin`, `switch-suspend`): no account is behind the
-# change, so the event names no actor.
+# server command records (`switch-accounts`, `switch-auto-route`,
+# `switch-connector-apps`, `switch-promote-org-admin`, `switch-suspend`): no
+# account is behind the change, so the event names no actor.
 PLATFORM_OPERATOR_COMMAND = "platform_operator_command"
 
 
@@ -244,6 +244,10 @@ class OrganizationIssueKind(StrEnum):
 
 
 class ServerAuditAction(StrEnum):
+    # The operator turned auto-route off, or back on, for the whole server
+    # (`switch-auto-route`), with the reason given.
+    AUTO_ROUTE_TURNED_OFF = "auto_route.turned_off"
+    AUTO_ROUTE_TURNED_ON = "auto_route.turned_on"
     CONNECTOR_APP_SAVED = "connector_app.saved"
     CONNECTOR_APP_IMPORTED = "connector_app.imported"
     CONNECTOR_APP_REMOVED = "connector_app.removed"
@@ -254,6 +258,10 @@ class ServerAuditAction(StrEnum):
     USER_PROMOTED = "user.promoted"
     USER_DEMOTED = "user.demoted"
     USER_DELETED = "user.deleted"
+    # An account's deletion, or a test-account reset, began tearing down its
+    # cloud machines (`AccountDeletion.tear_down_machines`): who asked, once
+    # per deletion however often it's asked again.
+    USER_MACHINES_TEARDOWN = "user.machines_teardown"
     USER_DELETION_REFUSED = "user.deletion_refused"
     USER_DELETION_FAILED = "user.deletion_failed"
     # Every session the account held was ended, by the person ("Sign out of
@@ -312,7 +320,13 @@ class ServerAuditAction(StrEnum):
     HOSTED_MIGRATION_STEP = "hosted.migration_step"
     HOSTED_MIGRATION_DONE = "hosted.migration_done"
     HOSTED_MIGRATION_ROLLED_BACK = "hosted.migration_rolled_back"
+    HOSTED_MIGRATION_RETRIED = "hosted.migration_retried"
     HOSTED_MIGRATION_CLEANED = "hosted.migration_cleaned"
+    # A deleted account's v1 machine, disk and snapshot, left outside Core for
+    # the operator to destroy.
+    HOSTED_MIGRATION_LEFTOVERS = "hosted.migration_leftovers"
+    # The operator destroyed those leftovers, and read each back as gone.
+    HOSTED_MIGRATION_LEFTOVERS_DESTROYED = "hosted.migration_leftovers_destroyed"
     # The warm pool: a pool box given to its person (the claim), and one the
     # reaper destroyed after Core retired it (never a person's).
     HOSTED_POOL_BOX_CLAIMED = "hosted.pool_box_claimed"

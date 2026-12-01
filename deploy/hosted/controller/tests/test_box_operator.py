@@ -158,6 +158,28 @@ class FakeKube:
     def get_namespace(self, name):  # type: ignore[no-untyped-def]
         return copy.deepcopy(self.objects.get(("Namespace", "", name)))
 
+    # A box's network policy, read and replaced as the real client does (`agent-egress` only).
+    def get_policy(self, namespace, name):  # type: ignore[no-untyped-def]
+        found = self.objects.get(("NetworkPolicy", namespace, name))
+        return None if found is None else copy.deepcopy(found)
+
+    def get_box(self, namespace):  # type: ignore[no-untyped-def]
+        found = self.objects.get(("StatefulSet", namespace, "box"))
+        return None if found is None else copy.deepcopy(found)
+
+    def replace(self, obj, resource_version):  # type: ignore[no-untyped-def]
+        meta = obj["metadata"]
+        key = (obj["kind"], meta["namespace"], meta["name"])
+        if "NetworkPolicyReplace" in self.refuse:
+            raise Refused(403)
+        current = self.objects[key]
+        assert current["metadata"].get("resourceVersion", "1") == resource_version
+        stored = copy.deepcopy(obj)
+        stored["metadata"]["resourceVersion"] = str(int(resource_version) + 1)
+        self.objects[key] = stored
+        self.__dict__.setdefault("replaced", []).append(key)
+        return copy.deepcopy(stored)
+
     def volumes_left(self, namespace):  # type: ignore[no-untyped-def]
         return self.__dict__.get("pvs", {}).get(namespace, 0)
 
@@ -740,18 +762,30 @@ def test_the_operator_builds_exactly_the_ticked_template():
     template v2.3 (93c93f78…) rendered with `kubectl create --dry-run=client -o json` and the fixed
     render values (fixture sha256 7293ce26…), with the same
     two placeholders as before swapped in: the AWS account id for 123456789012 and the server address for
-    10.0.0.10. Core is now reached by name, so the render's three server values are read as the
-    name and its range: `NO_PROXY` and the URL carry the host, the policy's route its ranges.
-    Every one of the 14 objects must be equal, field for field."""
+    10.0.0.10. Boxes now reach Core through squid, by name, with no DNS of their own: `NO_PROXY` loses the
+    server address, the URL carries Core's host, and agent-egress keeps only its route to squid (the DNS rule and
+    the server's route taken out). Every one of the 14 objects must be equal, field for field."""
 
     text = (Path(__file__).parent / "fixtures" / "box-template-split-v2.3-render.json").read_text()
-    text = (
-        text.replace('"10.0.0.10,.svc,', '"switch-core.example.net,.svc,')
-        .replace('"https://10.0.0.10"', '"https://switch-core.example.net"')
-        .replace('"10.0.0.10/32"', '"10.0.0.0/28"')
+    text = text.replace('"10.0.0.10,.svc,', '".svc,').replace(
+        '"https://10.0.0.10"', '"https://switch-core.example.net"'
     )
-    assert "10.0.0.10" not in text
     rendered = json.loads(text)["items"]
+    for item in rendered:
+        if item["kind"] == "NetworkPolicy" and item["metadata"]["name"] == "agent-egress":
+            item["spec"]["egress"] = [
+                r for r in item["spec"]["egress"] if "ipBlock" not in r["to"][0]
+            ]
+        if item["kind"] == "StatefulSet":
+            for c in item["spec"]["template"]["spec"]["containers"]:
+                if c["name"] == "controller":
+                    at = next(
+                        i
+                        for i, e in enumerate(c["env"])
+                        if e["name"] == "SWITCH_CONTROLLER_GATEWAY_PROXY"
+                    )
+                    c["env"].insert(at + 1, {"name": "NODE_USE_ENV_PROXY", "value": "1"})
+    assert "10.0.0.10" not in json.dumps(rendered)
     config = config_from(
         {
             **RAW_CONFIG,
@@ -1367,6 +1401,39 @@ def test_a_box_made_before_the_starter_without_the_cap_is_still_reused(caplog): 
     )
 
 
+def test_a_box_made_before_core_went_through_the_proxy_is_still_reused(caplog):  # type: ignore[no-untyped-def]
+    """A box made with Core's host in NO_PROXY, no NODE_USE_ENV_PROXY, and an agent-egress with DNS and a direct
+    route to Core: re-used as it is, nothing written, each said in the log."""
+    from switch_hosted_controller.box_operator import (
+        _before_core_through_proxy,
+        _before_core_through_proxy_egress,
+    )
+
+    kube = FakeKube()
+    config = cfg()
+    BoxOperator(FakeCore(), kube, config).provision(action())
+    box = kube.objects[("StatefulSet", NS, "box")]
+    box["spec"] = _before_core_through_proxy(box["spec"])
+    controller = next(
+        c for c in box["spec"]["template"]["spec"]["containers"] if c["name"] == "controller"
+    )
+    env = {e["name"]: e.get("value") for e in controller["env"]}
+    assert (
+        env["NO_PROXY"].startswith("switch-core.example.net,") and "NODE_USE_ENV_PROXY" not in env
+    )
+    key = ("NetworkPolicy", NS, "agent-egress")
+    kube.objects[key] = _before_core_through_proxy_egress(kube.objects[key], config)
+    assert len(kube.objects[key]["spec"]["egress"]) == 3
+    made = list(kube.created)
+    caplog.set_level("WARNING", logger="switch_hosted_controller.box_operator")
+    assert _again(kube, config) == ("done", NS, None)
+    assert kube.created == made
+    messages = [r.getMessage() for r in caplog.records]
+    assert any("earlier template (before Core went through the proxy)" in m for m in messages)
+    # Its rule is the one it works with, so nothing replaced it.
+    assert len(kube.objects[key]["spec"]["egress"]) == 3 and "replaced" not in kube.__dict__
+
+
 def test_todays_box_is_reused_without_a_warning(caplog):  # type: ignore[no-untyped-def]
     kube = FakeKube()
     BoxOperator(FakeCore(), kube, cfg()).provision(action())
@@ -1462,6 +1529,7 @@ PINNED_TEMPLATE_FIELDS = {
             "HTTPS_PROXY",
             "HTTP_PROXY",
             "NODE_EXTRA_CA_CERTS",
+            "NODE_USE_ENV_PROXY",
             "NO_PROXY",
             "SWITCH_BOX_MEMORY_LIMIT_BYTES",
             "SWITCH_CONTROLLER_DATA_DIR",
@@ -2774,31 +2842,248 @@ def test_a_removals_list_not_made_yet_is_read_as_empty():
 # ── Core by name: the direct route out and NO_PROXY ─────────────────────────
 
 
-def test_the_box_policy_routes_out_directly_only_to_the_listed_ranges_on_443():
-    """Core reached by name behind a private endpoint with an address per zone: one route out to each listed
-    range, on 443 only, and no other address. If the name ever resolved elsewhere, that connection is blocked:
-    the policy names ranges, never the host, so a wrong name fails closed."""
+def test_the_box_policy_routes_out_only_to_squid():
+    """No direct route out, Core's included, and no DNS: a box reaches everything through squid, which resolves
+    every name it asks for, so every way out is the proxy's and is counted there."""
     config = cfg(server_cidrs=["10.0.1.0/28", "10.0.2.0/28"])
     objects = {(o["kind"], o["metadata"]["name"]): o for _, o in box_objects(action(), config)}
     egress = objects[("NetworkPolicy", "agent-egress")]["spec"]["egress"]
-    direct = [rule for rule in egress if any("ipBlock" in peer for peer in rule["to"])]
-    assert direct == [
+    assert egress == [
         {
-            "to": [{"ipBlock": {"cidr": "10.0.1.0/28"}}, {"ipBlock": {"cidr": "10.0.2.0/28"}}],
-            "ports": [{"protocol": "TCP", "port": 443}],
+            "to": [
+                {
+                    "namespaceSelector": {
+                        "matchLabels": {"kubernetes.io/metadata.name": "egress-proxy"}
+                    },
+                    "podSelector": {"matchLabels": {"app": "squid"}},
+                }
+            ],
+            "ports": [{"protocol": "TCP", "port": config.proxy_port}],
         }
     ]
     assert "switch-core.example.net" not in json.dumps(objects[("NetworkPolicy", "agent-egress")])
 
 
-def test_no_proxy_holds_the_host_so_core_never_goes_through_the_proxy():
+def test_core_goes_through_the_proxy_by_name():
+    """Core's host isn't in NO_PROXY: the box has no DNS, so Core is reached through squid like everything else."""
     pod = next(o for _, o in box_objects(action(), cfg()) if o["kind"] == "StatefulSet")["spec"][
         "template"
     ]["spec"]
     for container in pod["containers"]:
         env = {e["name"]: e.get("value") for e in container.get("env", [])}
         assert env["NO_PROXY"] == env["no_proxy"]
-        assert env["NO_PROXY"].split(",")[0] == "switch-core.example.net"
+        assert "switch-core.example.net" not in env["NO_PROXY"].split(",")
     controller = next(c for c in pod["containers"] if c["name"] == "controller")
-    switch_server = {e["name"]: e.get("value") for e in controller["env"]}["SWITCH_SERVER"]
-    assert switch_server == "https://switch-core.example.net"
+    env = {e["name"]: e.get("value") for e in controller["env"]}
+    assert env["SWITCH_SERVER"] == "https://switch-core.example.net"
+    # Node's fetch and WebSocket only use HTTPS_PROXY with this: without it the controller dials Core directly.
+    assert env["NODE_USE_ENV_PROXY"] == "1" and env["HTTPS_PROXY"].startswith("http://")
+
+
+# ── A box's rule out, kept to the current configuration ─────────────────────
+
+
+def _bound_box(kube: FakeKube, *, cidrs=None, before_proxy=False):  # type: ignore[no-untyped-def]
+    """A box made by the operator (in the box map) under `cidrs`, or the configuration's own ranges. With
+    `before_proxy`, as made before Core went through the proxy: its controller reaches Core directly, and its
+    agent-egress has DNS and a direct route to Core's ranges (the only rule a range change still touches)."""
+    from switch_hosted_controller.box_operator import (
+        _before_core_through_proxy,
+        _before_core_through_proxy_egress,
+    )
+
+    made = cfg(**({"server_cidrs": cidrs} if cidrs else {}))
+    BoxOperator(FakeCore(), kube, made).provision(action())
+    if before_proxy:
+        box = kube.objects[("StatefulSet", NS, "box")]
+        box["spec"] = _before_core_through_proxy(box["spec"])
+        key = ("NetworkPolicy", NS, "agent-egress")
+        kube.objects[key] = _before_core_through_proxy_egress(kube.objects[key], made)
+    kube.boxes[MACHINE] = NS
+    for obj in kube.objects.values():
+        obj["metadata"].setdefault("resourceVersion", "1")
+    return made
+
+
+def _egress(kube: FakeKube) -> dict:
+    return kube.objects[("NetworkPolicy", NS, "agent-egress")]
+
+
+def _cidrs(policy: dict) -> list[str]:
+    return [
+        peer["ipBlock"]["cidr"]
+        for rule in policy["spec"]["egress"]
+        for peer in rule["to"]
+        if "ipBlock" in peer
+    ]
+
+
+def test_a_box_with_an_old_rule_gets_the_current_one_on_the_next_check():
+    """The address range changed after a box that reaches Core directly was made: on the operator's next egress
+    check the box's `agent-egress` is replaced with the one it works with, under today's range, so it reaches Core
+    again once woken."""
+    from switch_hosted_controller.box_operator import egress_for_box, egress_policy
+
+    kube = FakeKube()
+    _bound_box(kube, cidrs=["10.20.30.0/28"], before_proxy=True)
+    assert _cidrs(_egress(kube)) == ["10.20.30.0/28"]
+    now = cfg()
+    op = BoxOperator(FakeCore(), kube, now, clock=lambda: 1000.0)
+
+    assert op.refresh_egress() == 1
+
+    assert _cidrs(_egress(kube)) == list(now.server_cidrs)
+    assert kube.replaced == [("NetworkPolicy", NS, "agent-egress")]
+    box = kube.objects[("StatefulSet", NS, "box")]
+    assert _egress(kube)["spec"] == egress_for_box(egress_policy(NS, now), box, now)["spec"]
+
+
+def test_a_box_that_reaches_core_directly_keeps_its_route_to_core():
+    """A box made before Core went through the proxy, under today's range: its rule (DNS, Core's ranges, the proxy)
+    is the one it works with, so the check leaves it alone rather than taking away its way to Core."""
+    kube = FakeKube()
+    made = _bound_box(kube, before_proxy=True)
+    op = BoxOperator(FakeCore(), kube, made, clock=lambda: 1000.0)
+    assert op.refresh_egress() == 0
+    assert _cidrs(_egress(kube)) == list(made.server_cidrs)
+    assert "replaced" not in kube.__dict__
+
+
+def test_a_box_that_reaches_core_through_the_proxy_gets_the_proxy_only_rule():
+    """Today's box with an earlier rule left on it (DNS and a direct route to Core): replaced with the proxy only."""
+    from switch_hosted_controller.box_operator import _before_core_through_proxy_egress
+
+    kube = FakeKube()
+    made = _bound_box(kube)
+    key = ("NetworkPolicy", NS, "agent-egress")
+    kube.objects[key] = _before_core_through_proxy_egress(kube.objects[key], made)
+    kube.objects[key]["metadata"]["resourceVersion"] = "1"
+    op = BoxOperator(FakeCore(), kube, made, clock=lambda: 1000.0)
+    assert op.refresh_egress() == 1
+    assert _cidrs(_egress(kube)) == [] and len(_egress(kube)["spec"]["egress"]) == 1
+
+
+def test_an_unchanged_rule_is_not_touched():
+    kube = FakeKube()
+    made = _bound_box(kube)
+    op = BoxOperator(FakeCore(), kube, made, clock=lambda: 1000.0)
+    assert op.refresh_egress() == 0
+    assert "replaced" not in kube.__dict__
+
+
+def test_the_check_runs_at_most_every_few_minutes():
+    from switch_hosted_controller.box_operator import EGRESS_RECHECK_S
+
+    kube = FakeKube()
+    _bound_box(kube, cidrs=["10.20.30.0/28"], before_proxy=True)
+    clock = {"now": 1000.0}
+    op = BoxOperator(FakeCore(), kube, cfg(), clock=lambda: clock["now"])
+    assert op.refresh_egress() == 1
+    # Changed again behind its back: not looked at until the next check is due.
+    _egress(kube)["spec"]["egress"][1]["to"] = [{"ipBlock": {"cidr": "10.20.30.0/28"}}]
+    clock["now"] += EGRESS_RECHECK_S - 1
+    assert op.refresh_egress() == 0
+    clock["now"] += 1
+    assert op.refresh_egress() == 1
+
+
+def test_a_box_in_a_migration_s_copy_window_is_left_to_the_runner():
+    kube = FakeKube()
+    _bound_box(kube, cidrs=["10.20.30.0/28"], before_proxy=True)
+    kube.objects[("Namespace", "", NS)]["metadata"]["labels"][
+        "pod-security.kubernetes.io/enforce"
+    ] = "baseline"
+    op = BoxOperator(FakeCore(), kube, cfg(), clock=lambda: 1000.0)
+    assert op.refresh_egress() == 0
+    assert _cidrs(_egress(kube)) == ["10.20.30.0/28"]
+
+
+def test_a_box_with_no_rule_is_left_alone():
+    """A pool box (no rule until bound) or a rule set aside: nothing is made or replaced."""
+    kube = FakeKube()
+    _bound_box(kube, cidrs=["10.20.30.0/28"])
+    del kube.objects[("NetworkPolicy", NS, "agent-egress")]
+    op = BoxOperator(FakeCore(), kube, cfg(), clock=lambda: 1000.0)
+    assert op.refresh_egress() == 0
+    assert ("NetworkPolicy", NS, "agent-egress") not in kube.objects
+
+
+def test_a_box_made_again_gets_today_s_rule_instead_of_failing():
+    """Made again (Core asked once more for an existing box) under a changed range: `_make_one` used to fail with
+    "Already there, and not ours"; it now replaces the rule and the box is done."""
+    kube = FakeKube()
+    _bound_box(kube, cidrs=["10.20.30.0/28"], before_proxy=True)
+    core = FakeCore()
+    BoxOperator(core, kube, cfg()).provision(action())
+    assert core.calls[-1][2] == "done", core.calls
+    assert _cidrs(_egress(kube)) == list(cfg().server_cidrs)
+
+
+def _bound_pool_box(window: str):  # type: ignore[no-untyped-def]
+    """A pool box made before Core went through the proxy (so its rule keeps a direct route to Core's ranges),
+    bound under an older range, its namespace then labelled `window`, and bound again (a retry) under the current
+    configuration."""
+    from switch_hosted_controller.box_operator import _before_core_through_proxy
+
+    kube, _ = _pooled()
+    box = kube.objects[("StatefulSet", POOL_NS, "box")]
+    box["spec"] = _before_core_through_proxy(box["spec"])
+    BoxOperator(PoolCore(), kube, cfg(server_cidrs=["10.20.30.0/28"])).bind(bind_action())
+    egress = kube.objects[("NetworkPolicy", POOL_NS, "agent-egress")]
+    egress["metadata"]["resourceVersion"] = "1"
+    kube.objects[("Namespace", "", POOL_NS)]["metadata"].setdefault("labels", {})[
+        "pod-security.kubernetes.io/enforce"
+    ] = window
+    BoxOperator(PoolCore(), kube, cfg()).bind(bind_action())
+    return kube
+
+
+def test_a_bind_in_a_copy_window_never_replaces_the_rule():
+    """The bind and remake path asks what the periodic check asks: in a migration's copy window (`enforce:
+    baseline`) the rule is the runner's, so the operator doesn't try to replace it."""
+    kube = _bound_pool_box("baseline")
+    assert "replaced" not in kube.__dict__
+    assert _cidrs(kube.objects[("NetworkPolicy", POOL_NS, "agent-egress")]) == ["10.20.30.0/28"]
+
+
+def test_a_bind_outside_a_copy_window_brings_the_rule_up_to_date():
+    kube = _bound_pool_box("restricted")
+    assert kube.replaced == [("NetworkPolicy", POOL_NS, "agent-egress")]
+    assert _cidrs(kube.objects[("NetworkPolicy", POOL_NS, "agent-egress")]) == list(
+        cfg().server_cidrs
+    )
+
+
+def test_a_refused_replace_is_an_alert_and_leaves_the_rule(caplog):  # type: ignore[no-untyped-def]
+    kube = FakeKube()
+    _bound_box(kube, cidrs=["10.20.30.0/28"], before_proxy=True)
+    kube.refuse.add("NetworkPolicyReplace")
+    caplog.set_level("ERROR", logger="switch_hosted_controller.box_operator")
+    op = BoxOperator(FakeCore(), kube, cfg(), clock=lambda: 1000.0)
+    assert op.refresh_egress() == 0
+    assert any("ALERT" in r.message and "agent-egress" in r.message for r in caplog.records)
+    assert _cidrs(_egress(kube)) == ["10.20.30.0/28"]
+
+
+def test_the_egress_check_never_writes_a_rule_for_a_box_that_has_none():
+    """A box with no `agent-egress` (a pool box before its bind, or a box mapped to a person whose rule was set
+    aside) gets none written by the egress check: no create and no replace, on every pass."""
+    from switch_hosted_controller.box_operator import EGRESS_RECHECK_S
+
+    kube, _ = _pooled()
+    # The pool box in the box map as well, so the check reads it rather than skipping it as unmapped.
+    kube.boxes[POOL_ID] = POOL_NS
+    _bound_box(kube, cidrs=["10.20.30.0/28"])
+    del kube.objects[("NetworkPolicy", NS, "agent-egress")]
+    created = list(kube.created)
+    clock = {"now": 1000.0}
+    op = BoxOperator(FakeCore(), kube, cfg(), clock=lambda: clock["now"])
+
+    for _ in range(3):
+        assert op.refresh_egress() == 0
+        clock["now"] += EGRESS_RECHECK_S
+
+    assert ("NetworkPolicy", NS, "agent-egress") not in kube.objects
+    assert ("NetworkPolicy", POOL_NS, "agent-egress") not in kube.objects
+    assert kube.created == created
+    assert "replaced" not in kube.__dict__

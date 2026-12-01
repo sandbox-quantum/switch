@@ -3,8 +3,9 @@
 Every new Switch Cloud machine is a box. Hosted agents v1, where a machine is
 an EC2 VM the v1 hosted controller runs (`chart/`, `machine/`, `terraform/`),
 is frozen: a person who already has a v1 machine keeps it, running, waking and
-managed as before, and no new v1 machine is made. The rest of this section
-describes boxes.
+managed as before, and no new v1 machine is made. v1 is being removed: its
+code goes once its last machine has moved to a box (`switch-hosted-migration`).
+The rest of this section describes boxes.
 
 A box is a Kubernetes StatefulSet named `box` in a
 namespace of its own (`agents-user-<keyed id>`) on the box cluster, one per
@@ -86,7 +87,7 @@ to set it (with `HOSTED_LAUNCH_CAPACITY` left at 0, nothing else changes).
 `HOSTED_LAUNCH_CAPACITY` is how many machines may exist at once across the
 server, one per user, 0–100; 0
 means the server cannot run them. **With hosted agents v2 on,**
-`HOSTED_LAUNCH_CAPACITY_PER_WORKSPACE` (0–100) caps the live machines serving
+`HOSTED_LAUNCH_CAPACITY_PER_WORKSPACE` (0 or more) caps the live machines serving
 any one workspace under that, so one workspace can't take them all; a box
 serving several workspaces counts in each. 0 means no per-workspace limit, and
 Core warns at start. Choose it, with the allow-lists, before v2 serves more
@@ -336,7 +337,7 @@ its controllers stop reporting for the minute or two the reboot takes.
 
 | Setting | Default | Meaning |
 |---|---|---|
-| `HOSTED_LAUNCH_CAPACITY` | 0 | Boxes at once, at most 100. 0 disables. v1 machines are not counted. |
+| `HOSTED_LAUNCH_CAPACITY` | 0 | Boxes at once. 0 disables. v1 machines are not counted. |
 | `HOSTED_IDLE_STOP_MINUTES` | 30 | Idle minutes before a machine sleeps. 0 disables. At most 1440. |
 | `HOSTED_DISK_RETENTION_DAYS` | 7 | Days a disk is kept after its last agent leaves. 1–90. |
 

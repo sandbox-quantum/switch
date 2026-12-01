@@ -259,18 +259,18 @@ switchCore:
   hostedLaunchCapacity: 0
   hostedDiskRetentionDays: 7
   hostedIdleStopMinutes: 30
-  # No longer used by switch-core, which runs hosted agents (a box per person
-  # on a shared cluster) only when the hosted controller config carries the
-  # box operator's provisioner_token. Kept so values that set it still render:
-  # true only still passes hostedPoolSize, as before.
+  # No longer read: switch-core runs hosted agents (a box per person on a
+  # shared cluster) only when the hosted controller config carries the box
+  # operator's provisioner_token. Kept so values that set it still render.
   hostedBoxProvisioning: false
   # How many boxes switch-core asks for per minute (1-60), and how
   # many may exist at once (1-10000). Empty uses switch-core's defaults (5
   # and 50).
   hostedProvisionsPerMinute: ""
   hostedBoxCeiling: ""
-  # Passed only with hostedBoxProvisioning true. The warm pool: how
+  # Passed only with hostedControllerSecret set. The warm pool: how
   # many boxes wait, made ahead, for the next person's first start (0-50).
+  # 0 by default, so a server sets its pool on purpose.
   # Spare boxes count towards hostedLaunchCapacity and hostedBoxCeiling (empty:
   # switch-core's 50), so the chart refuses to render unless each is at
   # least the pool plus 2. 0 or empty makes none. Each spare is a running box,
@@ -278,7 +278,7 @@ switchCore:
   # And the most live machines serving one workspace (0-100, 0 for no limit;
   # spares count against no workspace until they're bound to a person).
   # Empty uses switch-core's default (0).
-  hostedPoolSize: 10
+  hostedPoolSize: 0
   hostedLaunchCapacityPerWorkspace: ""
   # The Hosted area for Switch operators. Each is an existing Secret,
   # mounted as a single file (subPath, mode 0400), because switch-core
@@ -585,10 +585,10 @@ switchCore:
     # 1 to 3600.
     windowSeconds: 300
   # Auto-route's server default: the decision service switch-core asks who
-  # should answer an untagged message in a room with auto-route on (the
+  # should answer an untagged message in an Auto-route room (the
   # "decision_routing" feature flag, featureFlags.enabled below). Every
-  # workspace that has not chosen its own backend in Switch Console's Decision
-  # routing settings uses it. With decision.enabled (below) the chart runs the
+  # workspace uses it, unless (not on Switch Cloud) it set its own endpoint in
+  # Switch Console's Settings → Message routing. With decision.enabled (below) the chart runs the
   # service itself and points switch-core at it; leave endpointUrl empty then.
   # Set endpointUrl instead to use a decision service run elsewhere.
   decision:
@@ -601,19 +601,27 @@ switchCore:
     apiKey:
       existingSecret: ""
       existingSecretKey: token
-    # DECISION_BEDROCK_ENABLED: workspaces may choose Claude Haiku on Amazon
-    # Bedrock, which runs inside the decision service on its own AWS
-    # credentials. With decision.enabled, decision.bedrock.enabled sets this.
-    # Read only when the decision service doesn't list its backends in
-    # /health; one that lists them decides what workspaces are offered.
-    bedrockEnabled: false
-    # DECISION_TIMEOUT_SECONDS; empty keeps switch-core's default.
+    # DECISION_TIMEOUT_SECONDS; empty keeps switch-core's default, 7 s: the
+    # decision service's own 6 s deadline (DECISION_DEADLINE_S) plus about a
+    # second for the queue and the network. Keep it above that deadline.
     timeoutSeconds: ""
-    # DECISION_AUTO_ROUTE_DEFAULT_ON: auto-route is on in every room that has
-    # not turned it on or off itself (`!auto-route`, or the room's toggle in
-    # the dashboard), wherever the room's workspace has a decision service.
-    # false leaves it off until a room turns it on.
-    autoRouteDefaultOn: true
+    # DECISION_BREAKER_FAILURES and DECISION_BREAKER_COOLOFF_S: after this many
+    # decisions in a row get no answer from the decision service, each
+    # switch-core pod stops asking for this many seconds, and auto-route rooms
+    # follow the follow-up rules meanwhile, with no notice. Empty keeps
+    # switch-core's defaults, 5 failures and 300 s.
+    breakerFailures: ""
+    breakerCooloffSeconds: ""
+    # DECISION_DEFAULT_ROUTING: the routing mode of every room that has not
+    # chosen its own (`!routing`, or the room's routing in Console or the
+    # dashboard) in a workspace that has not set a default: auto_route,
+    # follow_ups or mentions_only. Empty keeps switch-core's default,
+    # auto_route (which acts as follow_ups where the room's workspace has no
+    # decision service).
+    defaultRouting: ""
+    # Deprecated, replaced by defaultRouting: false, with defaultRouting
+    # empty, sets it to follow_ups.
+    autoRouteDefaultOn: null
   # The agent controller release switch-core tells every controller to run
   # (CONTROLLER_RELEASE_VERSION / _URL / _SHA256), except Switch Console's own,
   # which updates with Console. A controller that runs

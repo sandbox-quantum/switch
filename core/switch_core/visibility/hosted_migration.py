@@ -32,6 +32,13 @@ Then the person gives their AI logins again in Console (nothing moves them).
 A rollback is open until the clean-up, which only records that the window has
 passed: destroying the VM, disk and snapshot is outside Core.
 
+A rollback past the flip names the box for removal, and its name is never
+issued again, so `run` can't simply start over. An operator's **retry**
+(`retry`, with a fixed cause code) starts the move again once that box is
+confirmed gone: the attempt goes up, and the next flip gives the machine a
+box of generation N, with a name of its own (`box_identity`). At most
+`MAX_RETRIES`; after that a further move is the lead's decision.
+
 Every call is a dry run unless `execute` is set: it says what would happen and
 changes nothing. One run at a time per person (a lock, refused at once if
 held). Operators only: the caller has checked that, and the operator is the
@@ -41,6 +48,7 @@ counts, never names, file names or anything the person wrote. v2 only.
 
 from __future__ import annotations
 
+import logging
 import re
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
@@ -60,6 +68,7 @@ from switch_core.db.models import (
     CloudMachine,
     HostedMigration,
     SealedProviderLogin,
+    ServerAuditEvent,
     TenantMember,
 )
 from switch_core.db.session_scope import tenant_session
@@ -74,16 +83,24 @@ from switch_core.db.stores.hosted_machine_store import (
 )
 from switch_core.db.tenant_lookup import tenants_of_cloud_machine
 from switch_core.tenant_context import no_tenant
+from switch_core.visibility.alerts import (
+    Condition,
+    Verdict,
+    apply_alert,
+    open_alerts,
+)
+from switch_core.visibility.box_identity import box_keyed_id, box_keyed_id_at
 from switch_core.visibility.box_provision import (
-    NAMESPACE_PREFIX,
-    _recorded_namespace,
+    box_namespace_for,
     boxes_made,
-    namespace_for,
+    current_box_namespace,
 )
 from switch_core.visibility.box_removal import removal_state
 from switch_core.visibility.keyed_id import KeyedIdKey, KeyedIdKind
 
 #: How long the v1 VM, disk and snapshot are kept after a move.
+logger = logging.getLogger(__name__)
+
 ROLLBACK_WINDOW = timedelta(days=7)
 #: An EBS snapshot id, as EC2 writes them.
 SNAPSHOT_ID = re.compile(r"^snap-[0-9a-f]{8,17}$")
@@ -119,6 +136,13 @@ AFTER_FLIP: frozenset[str] = frozenset(
 )
 #: Steps during which Core holds the box stopped (`stop_reason` `migration`).
 HELD: frozenset[str] = frozenset({"holding", "held", "copy_failed", "copied"})
+#: How many times an operator may retry a move rolled back past its flip.
+MAX_RETRIES = 2
+#: Why a move is retried, as the operator says it: a fixed code, never text,
+#: so the audit carries nothing anyone wrote.
+RETRY_CAUSES: frozenset[str] = frozenset(
+    {"copy_failed", "box_failed", "enrol_failed", "other"}
+)
 
 
 class MigrationRefused(Exception):
@@ -170,6 +194,11 @@ class Plan:
     reported_at: datetime | None = None
     boxes_made: int | None = None
     box_ceiling: int | None = None
+    #: 0 for the first move, then 1 and 2 after each retry.
+    attempt: int = 0
+    #: The box's namespace: its current box's, or the one a retried move's
+    #: next flip gives it. None when it's decided only as the box is made.
+    namespace: str | None = None
     next: str = ""
 
 
@@ -189,7 +218,7 @@ class Manifest:
 
     machine_id: str
     person: str | None  # keyed
-    namespace: str | None  # the box's, `agents-user-<keyed id>`
+    namespace: str | None  # the box's own, as Core issued it
     snapshot_id: str | None
     workspaces: list[tuple[str, list[str]]]  # (tenant id, agent ids)
     # Each workspace's row id on the machine: the key of its seat on the v1
@@ -219,6 +248,8 @@ class MigrationRecord:
     v1_data_volume_id: str | None
     snapshot_id: str | None
     done_at: datetime | None
+    #: 0 for the first move, then 1 and 2 after each retry.
+    attempt: int
 
 
 class HostedMigrations:
@@ -251,12 +282,20 @@ class HostedMigrations:
                 machine = await self._machine_of(session, owner_id, record)
                 plan = Plan(
                     person=self._keyed(KeyedIdKind.USER, owner_id),
-                    box=self._keyed(KeyedIdKind.BOX, machine.id) if machine else None,
+                    box=(
+                        box_keyed_id(self._key, machine)
+                        if machine is not None and self._key is not None
+                        else None
+                    ),
                     step=record.step if record else None,
                     box_ceiling=self._config.hosted_box_ceiling,
                     boxes_made=await boxes_made(session),
                 )
+                plan.attempt = record.attempt if record else 0
                 if machine is not None:
+                    plan.namespace = await self._planned_namespace(
+                        session, machine, owner_id, plan.attempt
+                    )
                     disk = (machine.heartbeat or {}).get("disk") or {}
                     plan.disk_total_bytes = _int_or_none(disk.get("total_bytes"))
                     available = _int_or_none(disk.get("available_bytes"))
@@ -282,6 +321,7 @@ class HostedMigrations:
                     v1_data_volume_id=record.v1_data_volume_id if record else None,
                     snapshot_id=record.snapshot_id if record else None,
                     done_at=record.done_at if record else None,
+                    attempt=record.attempt if record else 0,
                 )
 
     async def copy_manifest(self, owner_id: str) -> Manifest:
@@ -295,8 +335,10 @@ class HostedMigrations:
                     )
                 machine = await session.get(CloudMachine, record.machine_id)
                 _require_box_of(machine, owner_id, record)
+                assert machine is not None
                 machine_id = record.machine_id
                 snapshot_id = record.snapshot_id
+                namespace = await self._box_namespace(session, machine, owner_id)
         workspaces = []
         seat_keys: dict[str, str] = {}
         v1_controller_ids: dict[str, str] = {}
@@ -344,11 +386,10 @@ class HostedMigrations:
                     raise MigrationRefused(
                         "bad_definition", "An agent on the box has no definition."
                     )
-        person = self._keyed(KeyedIdKind.USER, owner_id)
         return Manifest(
             machine_id=machine_id,
-            person=person,
-            namespace=None if person is None else f"{NAMESPACE_PREFIX}{person}",
+            person=self._keyed(KeyedIdKind.USER, owner_id),
+            namespace=namespace,
             snapshot_id=snapshot_id,
             workspaces=workspaces,
             seat_keys=seat_keys,
@@ -431,7 +472,13 @@ class HostedMigrations:
                         )
                     try:
                         await self._store.flip_to_box(
-                            session, self._factory, machine, owner_id, self._revoke, now
+                            session,
+                            self._factory,
+                            machine,
+                            owner_id,
+                            self._revoke,
+                            now,
+                            box_generation=record.attempt,
                         )
                     except CloudMachineConflict as error:
                         raise MigrationRefused("not_frozen", str(error)) from None
@@ -581,13 +628,14 @@ class HostedMigrations:
                             data_volume_id=record.v1_data_volume_id,
                             instance_type=record.v1_instance_type,
                             box_namespace=await self._box_namespace(
-                                session, machine.id, owner_id
+                                session, machine, owner_id
                             ),
                             now=now,
                         )
                     except CloudMachineConflict as error:
                         raise MigrationRefused("not_a_box", str(error)) from None
                 record.step = "rolled_back"
+                record.rolled_back_from = before
                 record.updated_at = now
                 await self._audit(
                     session,
@@ -600,6 +648,80 @@ class HostedMigrations:
                 )
                 await session.commit()
         return Outcome(True, before, "rolled_back", _undo_note(before))
+
+    async def retry(
+        self, owner_id: str, *, operator_id: str, cause: str, execute: bool = False
+    ) -> Outcome:
+        """Start a move rolled back past its flip again, under a fresh name.
+
+        Refused unless the move was rolled back from after its flip, that
+        box's removal is confirmed gone (its namespace, claims and disk), and
+        fewer than `MAX_RETRIES` retries were made; and for anything that
+        would refuse a new move (the person paused or suspended, no v1 disk,
+        boxes not allowed or the ceiling reached). Then the attempt goes up,
+        the retry is audited with its attempt and `cause` (one of
+        `RETRY_CAUSES`), and the v1 machine is frozen as a first run freezes
+        it. The next flip gives the machine a box of that generation."""
+        _require_v2()
+        if cause not in RETRY_CAUSES:
+            raise MigrationRefused(
+                "bad_cause", f"The cause must be one of {sorted(RETRY_CAUSES)}."
+            )
+        if execute:
+            self._require_key()
+        plan = await self.plan(owner_id)
+        refusals = [r for r in plan.refusals if r != "box_name_retired"]
+        if refusals:
+            raise MigrationRefused(refusals[0], f"Refused: {refusals[0]}.")
+        now = self._now()
+        with no_tenant():
+            async with self._factory() as session:
+                if execute:
+                    await self._lock(session, owner_id)
+                record = await session.get(
+                    HostedMigration, owner_id, with_for_update=execute
+                )
+                if record is None or record.step != "rolled_back":
+                    raise MigrationRefused(
+                        "not_retryable", "Only a rolled-back move is retried."
+                    )
+                if not await self._past_flip(session, record):
+                    raise MigrationRefused(
+                        "not_retryable",
+                        "The move was rolled back before its flip: run it again.",
+                    )
+                if record.attempt >= MAX_RETRIES:
+                    raise MigrationRefused(
+                        "retries_exhausted",
+                        f"The move was retried {MAX_RETRIES} times: another try "
+                        "is the lead's decision.",
+                    )
+                if await removal_state(session, record.machine_id) != "gone":
+                    raise MigrationRefused(
+                        "box_not_gone",
+                        "The rolled-back box isn't confirmed gone yet.",
+                    )
+                attempt = record.attempt + 1
+                if not execute:
+                    await session.rollback()
+                    return Outcome(
+                        False,
+                        "rolled_back",
+                        "freezing",
+                        f"Retry {attempt} of {MAX_RETRIES}: freeze the v1 machine; "
+                        "the move's box gets a new name.",
+                    )
+                record.attempt = attempt
+                await self._audit(
+                    session,
+                    operator_id,
+                    owner_id,
+                    record.machine_id,
+                    ServerAuditAction.HOSTED_MIGRATION_RETRIED,
+                    record,
+                    extra={"cause": cause},
+                )
+                return await self._freeze(session, owner_id, record, operator_id, now)
 
     async def clean_up(
         self, owner_id: str, *, operator_id: str, execute: bool = False
@@ -677,6 +799,7 @@ class HostedMigrations:
             session.add(record)
         record.machine_id = machine.id
         record.step = "freezing"
+        record.rolled_back_from = None
         record.v1_instance_id = machine.instance_id
         record.v1_data_volume_id = machine.data_volume_id
         record.v1_instance_type = machine.instance_type
@@ -727,10 +850,10 @@ class HostedMigrations:
                 refusals.append("admin_stopped")
             if machine.data_volume_id is None:
                 refusals.append("no_v1_disk")
-            if record is not None and await self._box_removed(machine.id):
+            if record is not None and await self._past_flip_of(record):
                 # A move rolled back past its flip named its box for removal,
-                # and that box's namespace is never issued again: another
-                # attempt would be handed it. A second try is a lead decision.
+                # and that box's namespace is never issued again: only a
+                # retry (`retry`) starts it over, under a fresh name.
                 refusals.append("box_name_retired")
         if starting or (record is not None and record.step == "snapshot"):
             if not await self._box_allowed(machine):
@@ -748,28 +871,51 @@ class HostedMigrations:
         return refusals
 
     async def _box_namespace(
-        self, session: AsyncSession, machine_id: str, owner_id: str
+        self, session: AsyncSession, machine: CloudMachine, owner_id: str
     ) -> str:
-        """The box's namespace: the one its provisions recorded, or for a box
-        not made yet, the person-keyed one it would have had."""
-        recorded = await _recorded_namespace(session, machine_id)
-        if recorded is not None:
-            return recorded
-        person = self._keyed(KeyedIdKind.USER, owner_id)
-        if person is None:
+        """The machine's current box's namespace: the one its provisions
+        recorded; for a box not made yet, a retried move's box-keyed one, or
+        the person-keyed one a first move's box would have had."""
+        if self._key is None:
             raise MigrationRefused("no_key", "The keyed-id key isn't loaded.")
-        return namespace_for(person)
+        if machine.owner_id != owner_id:
+            raise MigrationRefused("target_mismatch", "The box isn't this person's.")
+        return await current_box_namespace(session, self._key, machine)
 
-    async def _box_removed(self, machine_id: str) -> bool:
-        """Whether a box of this machine was named for removal and not
-        withdrawn: pending, claimed or gone."""
+    async def _planned_namespace(
+        self,
+        session: AsyncSession,
+        machine: CloudMachine,
+        owner_id: str,
+        attempt: int,
+    ) -> str | None:
+        """For the plan: the box's namespace, or the one the next flip gives
+        a retried move's box. None for a first move's box not made yet: that
+        is decided as it's made."""
+        if self._key is None:
+            return None
+        if machine.backend == "box":
+            return await self._box_namespace(session, machine, owner_id)
+        if attempt > 0:
+            return box_namespace_for(box_keyed_id_at(self._key, machine.id, attempt))
+        return None
+
+    async def _past_flip(self, session: AsyncSession, record: HostedMigration) -> bool:
+        """Whether the last rollback undid a move past its flip. A record
+        from before `rolled_back_from` was kept says so by its box's
+        removal."""
+        if record.rolled_back_from is not None:
+            return record.rolled_back_from in AFTER_FLIP
+        return await removal_state(session, record.machine_id) in (
+            "pending",
+            "claimed",
+            "gone",
+        )
+
+    async def _past_flip_of(self, record: HostedMigration) -> bool:
         with no_tenant():
             async with self._factory() as session:
-                return await removal_state(session, machine_id) in (
-                    "pending",
-                    "claimed",
-                    "gone",
-                )
+                return await self._past_flip(session, record)
 
     async def _suspended(self, owner_id: str) -> bool:
         with no_tenant():
@@ -920,7 +1066,8 @@ class HostedMigrations:
     ) -> None:
         details: dict[str, Any] = {
             "step": record.step,
-            "box": self._keyed(KeyedIdKind.BOX, machine_id),
+            "box": await self._box_of(session, machine_id),
+            "attempt": record.attempt,
         }
         if record.step == "copied":
             details.update(
@@ -938,6 +1085,15 @@ class HostedMigrations:
             target_id=self._keyed(KeyedIdKind.USER, owner_id),
             details=details,
         )
+
+    async def _box_of(self, session: AsyncSession, machine_id: str) -> str | None:
+        """The keyed id of the machine's current box, for the audit."""
+        if self._key is None:
+            return None
+        machine = await session.get(CloudMachine, machine_id)
+        if machine is None:
+            return None
+        return box_keyed_id(self._key, machine)
 
     def _require_key(self) -> None:
         """A change is audited under the person's and box's keyed ids, so
@@ -1053,6 +1209,11 @@ def _check_copy(
 
 
 def _next(record: HostedMigration | None, refusals: list[str]) -> str:
+    if refusals == ["box_name_retired"]:
+        return (
+            "Nothing: box_name_retired. Once the rolled-back box is confirmed "
+            "gone, retry the move (`retry`)."
+        )
     if refusals:
         return "Nothing: " + ", ".join(refusals) + "."
     step = None if record is None else record.step
@@ -1084,3 +1245,239 @@ def _undo_note(step: str) -> str:
 
 def _int_or_none(value: object) -> int | None:
     return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
+# ── an account's deletion ────────────────────────────────────────────────
+
+# A move under way: its v1 machine is frozen for a rollback, or its box is
+# being copied into. Deleting either would break the move or leave a copy.
+MOVE_FINISHED_STEPS = frozenset({"done", "rolled_back", "cleaned"})
+
+
+async def moving_refusals(session: AsyncSession, owner_ids: set[str]) -> list[str]:
+    """One refusal for each of `owner_ids` whose move to a box is under way.
+    For a caller about to tear the accounts' machines down. Names the step,
+    never the person."""
+    if not owner_ids:
+        return []
+    with no_tenant():
+        steps = list(
+            await session.scalars(
+                select(HostedMigration.step)
+                .where(
+                    HostedMigration.owner_id.in_(owner_ids),
+                    HostedMigration.step.not_in(MOVE_FINISHED_STEPS),
+                )
+                .order_by(HostedMigration.owner_id)
+            )
+        )
+    return [
+        f"A move to a cloud box is under way (step {step}). It has to finish "
+        "or be rolled back first, then the deletion can run again."
+        for step in steps
+    ]
+
+
+def leftovers_of(record: HostedMigration) -> dict[str, str | None]:
+    """What a finished move left outside Core, by kind: the v1 machine, its
+    disk, the snapshot and the copy's volume. Every finished step counts,
+    `cleaned` too: the clean-up records only that the rollback window
+    passed. The hand-over and a deletion's confirm dialog both read this."""
+    if record.step not in MOVE_FINISHED_STEPS:
+        return {}
+    return {
+        "instance_id": record.v1_instance_id,
+        "data_volume_id": record.v1_data_volume_id,
+        "snapshot_id": record.snapshot_id,
+        "copy_source_volume_id": record.copy_source_volume_id,
+    }
+
+
+async def hand_over_leftovers(
+    session: AsyncSession, owner_id: str, actor_id: str | None
+) -> bool:
+    """Before an account's rows go: hand its finished move's v1 machine, disk,
+    snapshot and copy volume, which live outside Core, to the operator, and
+    delete the move's row, which would otherwise hold the machine row the
+    deletion removes. True when there was a row. Adds to `session`; the caller
+    commits.
+
+    It writes `hosted.migration_leftovers`, naming only the cloud resources
+    and the machine (never the person), and logs a fixed warning that the
+    operator's alert reads, so a copy of the person's files doesn't outlive
+    the account unnoticed. A `cleaned` move too: the clean-up records only
+    that the rollback window passed, and the destroying is done outside
+    Core, so nothing here says it happened. Safe to call again: the row is
+    gone after the first. A move under way is refused before this
+    (`moving_refusals`); called on one anyway, it raises."""
+    with no_tenant():
+        record = await session.get(HostedMigration, owner_id, with_for_update=True)
+        if record is None:
+            return False
+        if record.step not in MOVE_FINISHED_STEPS:
+            raise MigrationRefused(
+                "moving", "A move under way can't be handed over; refuse it first."
+            )
+        leftovers = leftovers_of(record)
+        if any(leftovers.values()):
+            await record_server_audit_event(
+                session,
+                actor_user_id=actor_id,
+                action=ServerAuditAction.HOSTED_MIGRATION_LEFTOVERS,
+                target_type="cloud_machine",
+                target_id=record.machine_id,
+                details={
+                    "machine_id": record.machine_id,
+                    "step": record.step,
+                    "attempt": record.attempt,
+                    **leftovers,
+                },
+            )
+            # A fixed line, the alert's: the resources are in the audit event.
+            logger.warning(
+                "Hosted migration leftovers to destroy: a deleted account's v1 "
+                "machine, disk or snapshot (operator audit hosted.migration_leftovers)"
+            )
+        await session.delete(record)
+        await session.flush()
+    return True
+
+
+# ── the leftovers queue ──────────────────────────────────────────────────
+
+# An item is open from its `hosted.migration_leftovers` event until a later
+# `hosted.migration_leftovers_destroyed` for the same machine. The operator
+# is alerted after a day, and critically past the 7 days the person is told.
+LEFTOVERS_WARN_AFTER = timedelta(days=1)
+LEFTOVERS_DEADLINE = timedelta(days=7)
+
+
+@dataclass(frozen=True)
+class Leftovers:
+    machine_id: str
+    handed_over_at: datetime
+    resources: dict[str, str | None]
+
+
+async def open_leftovers(session: AsyncSession) -> list[Leftovers]:
+    """The leftovers handed over and not yet recorded destroyed, oldest first."""
+    with no_tenant():
+        rows = list(
+            await session.scalars(
+                select(ServerAuditEvent)
+                .where(
+                    ServerAuditEvent.action.in_(
+                        (
+                            ServerAuditAction.HOSTED_MIGRATION_LEFTOVERS.value,
+                            ServerAuditAction.HOSTED_MIGRATION_LEFTOVERS_DESTROYED.value,
+                        )
+                    ),
+                    ServerAuditEvent.target_type == "cloud_machine",
+                )
+                .order_by(ServerAuditEvent.occurred_at, ServerAuditEvent.id)
+            )
+        )
+    items: dict[str, Leftovers] = {}
+    for row in rows:
+        machine_id = str(row.target_id)
+        if row.action == ServerAuditAction.HOSTED_MIGRATION_LEFTOVERS.value:
+            details = row.details or {}
+            items[machine_id] = Leftovers(
+                machine_id,
+                row.occurred_at,
+                {
+                    name: details.get(name)
+                    for name in (
+                        "instance_id",
+                        "data_volume_id",
+                        "snapshot_id",
+                        "copy_source_volume_id",
+                    )
+                },
+            )
+        else:
+            items.pop(machine_id, None)
+    return sorted(items.values(), key=lambda item: item.handed_over_at)
+
+
+async def list_leftovers(
+    factory: async_sessionmaker[AsyncSession],
+) -> list[Leftovers]:
+    """`open_leftovers` on a session of its own, for the operator's command."""
+    with no_tenant():
+        async with factory() as session:
+            return await open_leftovers(session)
+
+
+async def record_leftovers_destroyed(
+    factory: async_sessionmaker[AsyncSession],
+    machine_id: str,
+    *,
+    operator_id: str,
+    execute: bool = False,
+) -> Leftovers:
+    """Record that the operator destroyed a machine's leftovers and read each
+    back as gone, which takes the item off the queue. Refused for a machine
+    with no open item. A dry run unless `execute`."""
+    with no_tenant():
+        async with factory() as session:
+            await session.execute(
+                text("SELECT pg_advisory_xact_lock(hashtext(:name))"),
+                {"name": "switch-migration-leftovers"},
+            )
+            item = next(
+                (
+                    i
+                    for i in await open_leftovers(session)
+                    if i.machine_id == machine_id
+                ),
+                None,
+            )
+            if item is None:
+                raise MigrationRefused(
+                    "no_leftovers", "That machine has no leftovers waiting."
+                )
+            if not execute:
+                return item
+            await record_server_audit_event(
+                session,
+                actor_user_id=operator_id,
+                action=ServerAuditAction.HOSTED_MIGRATION_LEFTOVERS_DESTROYED,
+                target_type="cloud_machine",
+                target_id=machine_id,
+                details={"machine_id": machine_id, **item.resources},
+            )
+            await session.commit()
+    return item
+
+
+async def leftovers_alerts(
+    factory: async_sessionmaker[AsyncSession], key: KeyedIdKey, now: datetime
+) -> None:
+    """Raise A15 for each item open over a day and A16 for each past its 7
+    days, by the machine's keyed id, and clear either once it no longer
+    holds. An alert that fails is logged and the rest carry on."""
+    conditions = (Condition.V1_LEFTOVERS_WAITING, Condition.V1_LEFTOVERS_OVERDUE)
+    with no_tenant():
+        async with factory() as session:
+            items = await open_leftovers(session)
+            raised = {
+                (alert.condition, alert.target_id)
+                for alert in await open_alerts(session, conditions)
+            }
+    wanted: set[tuple[Condition, str]] = set()
+    for item in items:
+        target = key.keyed_id(KeyedIdKind.MACHINE, item.machine_id)
+        age = now - item.handed_over_at
+        if age > LEFTOVERS_WARN_AFTER:
+            wanted.add((Condition.V1_LEFTOVERS_WAITING, target))
+        if age > LEFTOVERS_DEADLINE:
+            wanted.add((Condition.V1_LEFTOVERS_OVERDUE, target))
+    changes = [(c, t, True) for c, t in wanted - raised] + [
+        (c, t, False) for c, t in raised - wanted
+    ]
+    for condition, target, on in changes:
+        try:
+            await apply_alert(factory, Verdict(condition, target, on, None), now)
+        except Exception:  # noqa: BLE001 -- the rest carry on
+            logger.exception("Could not update a v1 leftovers alert")

@@ -170,10 +170,10 @@ are collected (`docs/old/observability.md`):
 Only that process reports them, so no reading means no process is running
 the mirror. Any process that signs people in counts
 `switch.workos.link_failed`: linked organizations whose workspace setup
-failed at sign-in.
-`deploy/observability/monitors.json` alerts on the mirror's metrics, not on
-`switch.workos.link_failed`; import those monitors with `WORKOS_DIRECTORY=1`
-(see its README).
+failed at sign-in. Alert on each, and only on a deployment that runs the
+mirror: these gauges report nothing elsewhere, so a monitor that fires on no
+data would fire for ever there. Those monitors are maintained with the
+deployment's infrastructure, outside this repository.
 
 For each person it matches (by the WorkOS user their account signs in as):
 

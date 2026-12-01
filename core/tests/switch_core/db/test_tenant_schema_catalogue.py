@@ -163,6 +163,10 @@ class TestEveryTableIsScopedUnlessItIsNamedGlobal:
             # row, and the box operator's last report about itself.
             "hosted_pool_boxes",
             "hosted_operator_reports",
+            # What the operator turns on or off for the whole server while it
+            # runs (auto-route's kill switch): one row per setting, naming no
+            # workspace.
+            "server_settings",
         }
 
     async def test_the_history_tables_are_exactly_these(self) -> None:

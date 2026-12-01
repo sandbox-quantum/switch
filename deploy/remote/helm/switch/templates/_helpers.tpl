@@ -416,19 +416,6 @@ Usage: {{ include "switch.decisionTokenEnv" (dict "root" . "name" "DECISION_API_
 {{- end }}
 
 {{/*
-Whether workspaces may choose Haiku on Bedrock (DECISION_BEDROCK_ENABLED).
-Non-empty for yes, nothing for no.
-*/}}
-{{- define "switch.decisionBedrockEnabled" -}}
-{{- if or .Values.switchCore.decision.bedrockEnabled (and .Values.decision.enabled .Values.decision.bedrock.enabled) -}}
-{{- if not (include "switch.decisionEndpointUrl" .) -}}
-{{- fail "switchCore.decision.bedrockEnabled needs a decision service to run Haiku on Bedrock in: set decision.enabled or switchCore.decision.endpointUrl." -}}
-{{- end -}}
-true
-{{- end -}}
-{{- end }}
-
-{{/*
 Decision pod selector labels, shared by its Deployment, Service and
 NetworkPolicy.
 */}}
@@ -1014,16 +1001,29 @@ nothing on an AuthKit sign-in's button: shown as the dashboard's own default. */
       name: {{ .Values.switchCore.decision.apiKey.existingSecret }}
       key: {{ .Values.switchCore.decision.apiKey.existingSecretKey }}
 {{- end }}
-{{- if include "switch.decisionBedrockEnabled" . }}
-- name: DECISION_BEDROCK_ENABLED
-  value: "true"
-{{- end }}
 {{- with .Values.switchCore.decision.timeoutSeconds }}
 - name: DECISION_TIMEOUT_SECONDS
   value: {{ . | quote }}
 {{- end }}
-- name: DECISION_AUTO_ROUTE_DEFAULT_ON
-  value: {{ .Values.switchCore.decision.autoRouteDefaultOn | toString | quote }}
+{{- with .Values.switchCore.decision.breakerFailures }}
+- name: DECISION_BREAKER_FAILURES
+  value: {{ . | quote }}
+{{- end }}
+{{- with .Values.switchCore.decision.breakerCooloffSeconds }}
+- name: DECISION_BREAKER_COOLOFF_S
+  value: {{ . | quote }}
+{{- end }}
+{{- $defaultRouting := .Values.switchCore.decision.defaultRouting }}
+{{- if and (not $defaultRouting) (eq (toString .Values.switchCore.decision.autoRouteDefaultOn) "false") }}
+{{- $defaultRouting = "follow_ups" }}
+{{- end }}
+{{- with $defaultRouting }}
+{{- if not (has . (list "auto_route" "follow_ups" "mentions_only")) }}
+{{- fail (printf "switchCore.decision.defaultRouting must be auto_route, follow_ups or mentions_only. Got %q." .) }}
+{{- end }}
+- name: DECISION_DEFAULT_ROUTING
+  value: {{ . | quote }}
+{{- end }}
 {{- if not (or .Values.gateway.enabled .Values.switchCore.serveDashboard) }}
 {{- fail "gateway.enabled and switchCore.serveDashboard are both off, so nothing serves the operator dashboard. Turn one of them on." }}
 {{- end }}
