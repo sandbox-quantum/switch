@@ -35,6 +35,12 @@
   },
   {
     "pages": true,
+    "service": "switch-hosted-provisioner",
+    "source": "box_operator.py",
+    "words": "Box operator ALERT: the cluster refused bringing a box's agent-egress up to date"
+  },
+  {
+    "pages": true,
     "service": "switch-egress-lists",
     "source": "egress_lists.py",
     "words": "box-owners ALERT"
