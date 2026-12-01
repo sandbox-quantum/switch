@@ -148,6 +148,10 @@ from switch_core.gateway.dependencies import (
     get_usage_store,
     get_user_store,
 )
+from switch_core.gateway.directory_errors import (
+    NOTHING_CHANGED,
+    directory_failed,
+)
 from switch_core.gateway.email_domains import email_domain, join_domain_refusal
 from switch_core.gateway.invite_mail import (
     InviteEmail,
@@ -204,9 +208,7 @@ from switch_core.gateway.schemas import (
 )
 from switch_core.gateway.service_connections import service_refusal
 from switch_core.gateway.workspace_creation import (
-    NOTHING_CHANGED,
     create_organization_for,
-    directory_failed,
     refuse_a_workspace_name_taken,
 )
 from switch_core.invitation_revocation import revoke_invitations_made_by

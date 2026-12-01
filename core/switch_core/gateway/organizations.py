@@ -110,6 +110,11 @@ from switch_core.gateway.dependencies import (
     get_system_session,
     get_user_store,
 )
+from switch_core.gateway.directory_errors import (
+    NOTHING_CHANGED,
+    directory_failed,
+    directory_sign_in_required,
+)
 from switch_core.gateway.schemas import (
     CurrentOrganizationResponse,
     OrganizationAuditEventDetail,
@@ -132,11 +137,8 @@ from switch_core.gateway.schemas import (
 )
 from switch_core.gateway.service_connections import service_refusal
 from switch_core.gateway.workspace_creation import (
-    NOTHING_CHANGED,
     create_organization_for,
     create_workspace,
-    directory_failed,
-    directory_sign_in_required,
     lock_workspace_allowance,
     refuse_a_workspace_name_taken,
 )

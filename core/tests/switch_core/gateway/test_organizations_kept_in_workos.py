@@ -34,15 +34,15 @@ from switch_core.db.stores.user_store import UserStore
 from switch_core.gateway import dependencies as gw_deps
 from switch_core.gateway.admin_tokens import CREATING_AN_ORGANIZATION, SIGN_IN_ENDED
 from switch_core.gateway.auth import LINKED_ORGANIZATION_REFUSAL
-from switch_core.gateway.license_acceptance import current_license
-from switch_core.gateway.license_acceptance import router as license_router
-from switch_core.gateway.tenants import LAST_OPEN_WORKSPACE
-from switch_core.gateway.workspace_creation import (
+from switch_core.gateway.directory_errors import (
     IN_AN_ORGANIZATION_ALREADY,
     NOT_IN_IT_ANY_MORE,
     OPERATOR_CANNOT_CREATE,
-    ensure_default_workspace,
 )
+from switch_core.gateway.license_acceptance import current_license
+from switch_core.gateway.license_acceptance import router as license_router
+from switch_core.gateway.tenants import LAST_OPEN_WORKSPACE
+from switch_core.gateway.workspace_creation import ensure_default_workspace
 from tests.switch_core.gateway.test_member_changes_with_workos import (
     ISSUER,
     WORKOS_ORGANIZATION,
