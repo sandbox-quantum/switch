@@ -67,9 +67,9 @@ version of their own to them without also giving them a release of their own.
   failed or declined tool calls counted). The steps behind it are under View
   activity. It is posted without a push notification and redrawn every ten
   seconds; past an hour it shows when the turn started as a timestamp Discord
-  keeps current, since Discord limits edits to older messages. A turn that
-  finishes within five seconds gets no status at all, the 👀 and the reply
-  saying it all, and an attention post is taken down once nobody has to act.
+  keeps current, since Discord limits edits to older messages. A turn that's
+  over before its status goes up, about five seconds in, gets no status at
+  all, the 👀 and the reply saying it all, and an attention post is taken down once nobody has to act.
 - **An answered Discord approval or question leaves a one-line record** ("Approved
   by @kim · Allow once · request `A3`", "Expired before it was answered") in
   place of the card, instead of disappearing. Cards whose options are on

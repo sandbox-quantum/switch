@@ -1461,7 +1461,12 @@ class AgentSessionActivityPublisher:
         error_summary: str | None,
     ) -> float | None:
         """Seconds the turn's status is still held back: 0 to post it now, None
-        never to post it (see `status_post_delay_seconds`)."""
+        never to post it (see `status_post_delay_seconds`).
+
+        A turn that ends before its status was ever posted, and ends well, gets
+        none at all, however long it took: nobody saw it running, its reply is
+        already in the conversation, and a status posted now would land after
+        that reply as a line about work that is over."""
         delay = self._adapter.status_post_delay_seconds
         if delay <= 0 or error_summary is not None:
             return 0.0
@@ -1472,8 +1477,7 @@ class AgentSessionActivityPublisher:
             elapsed if elapsed is not None else (now - drawn.first_seen).total_seconds()
         )
         if view.ended:
-            quick = age < delay and view.turn.status in ("completed", "interrupted")
-            return None if quick else 0.0
+            return None if view.turn.status in ("completed", "interrupted") else 0.0
         return max(0.0, delay - age)
 
     async def _nudge(

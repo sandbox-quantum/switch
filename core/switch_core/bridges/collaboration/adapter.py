@@ -659,10 +659,10 @@ class PlatformAdapter(ABC):
 
     #: How long a turn runs before its status is posted at all.
     #:
-    #: Zero posts it as the turn opens. Above zero, a turn that is over sooner
-    #: and has nothing to report — it finished, or someone stopped it — never
-    #: gets a status: its reply says all of it, and the status would only be a
-    #: second line in the conversation for every quick answer. The working
+    #: Zero posts it as the turn opens. Above zero, a turn that is over before
+    #: its status went up and has nothing to report — it finished, or someone
+    #: stopped it — never gets one: its reply says all of it, and the status
+    #: would only be a second line in the conversation, after that reply. The working
     #: mark and the platform's typing nudge still say at once that the agent
     #: has it. A turn that fails gets its status whenever it ends.
     status_post_delay_seconds: ClassVar[float] = 0.0
