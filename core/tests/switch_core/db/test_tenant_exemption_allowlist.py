@@ -76,6 +76,11 @@ _ALLOWED_MODULES = {
     # workspace: enumerate, then read each one's connections under its own
     # policy, the same shape as service-token upkeep above.
     "switch_core.gateway.connector_apps",
+    # The room routing migration's dry run reports on every workspace's rooms
+    # for the operator: enumerate, then read each one's rooms under its own
+    # policy in a read-only transaction, the same shape as the Connectors
+    # page above.
+    "switch_core.routing_migration_dryrun",
     # Data retention deletes what each workspace no longer keeps, hourly:
     # enumerate, then bind each tenant and work under its own policy, the same
     # shape as session-activity upkeep.
@@ -218,6 +223,10 @@ _ALLOWED_MODULES = {
     # in audit_log). Reached only from `require_operator` routes and the
     # operator worker's bearer.
     "switch_core.visibility.operator_actions",
+    # The rooms-by-routing gauge counts every workspace's rooms for one
+    # server-wide reading: enumerate, then count each one's rooms under its
+    # own policy, the same shape as the usage snapshot.
+    "switch_core.decision.routing_gauge",
     # The platform operator's server commands run with no caller to take a
     # tenant from: `switch-orgs list` enumerates every organization and its
     # workspaces to print them, and `switch-promote-org-admin` resolves the
@@ -464,6 +473,13 @@ _RAW_SESSION_FACTORY_MODULES = {
     "switch_core.operator_commands",
     "switch_core.accounts_admin",
     "switch_core.connector_apps_admin",
+    # The operator's auto-route switch (`server_settings`, in
+    # `rls_ddl.GLOBAL_TABLES`): one row for the whole server, written by
+    # `switch-auto-route` with its server audit event, and re-read by every
+    # process's decision gate, each in a session bound to none under
+    # `no_tenant()`. Neither reads anything in a workspace.
+    "switch_core.auto_route_admin",
+    "switch_core.decision.gate",
 }
 
 # Calls that end in `session_factory` but hand one back rather than open a

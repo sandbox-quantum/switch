@@ -435,7 +435,8 @@ def test_log_says_whether_the_conversation_context_was_used(make_client, caplog)
         for rec in caplog.records
         if rec.getMessage().startswith("decide ")
     ]
-    assert lines[0].endswith("context=none") and lines[1].endswith("context=exchange")
+    # BODY follows a message of tom's to nobody: people talking.
+    assert lines[0].endswith("context=people") and lines[1].endswith("context=exchange")
     text = _assert_clean(caplog)
     assert "back-and-forth" not in text and "sara" not in text
 

@@ -3,7 +3,7 @@
   "expect": "refuse",
   "from_good": "good/provisioner-a-box-s-out-of-date-agent-egress-brought-up-to-date-put-networkpolicy-agent-egress.json",
   "group": "networking.k8s.io",
-  "message": "inside the copy window, only the migration runner may touch agent-egress",
+  "message": "inside the copy window, only the migration runner may put agent-egress back",
   "name": "agent-egress",
   "namespace": "agents-box-k1-0000000000000021",
   "object": {

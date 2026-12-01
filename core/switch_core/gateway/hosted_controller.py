@@ -117,6 +117,7 @@ from switch_core.visibility.cluster_report import (
 )
 from switch_core.visibility.dependencies import process_keyed_id_key
 from switch_core.visibility.hosted_access import block_reason_in
+from switch_core.visibility.hosted_migration import leftovers_alerts
 from switch_core.visibility.reason_codes import StopReason
 from switch_core.visibility.recent_moves import recent_moves
 
@@ -718,6 +719,10 @@ async def sweep_hosted_machines(
     await sweep_pool(factory, config, now)
     # Boxes named for removal over a day ago and still not gone.
     await _stuck_removal_alerts(session, factory, now)
+    # Deleted accounts' v1 copies the operator hasn't recorded destroyed.
+    key = process_keyed_id_key()
+    if key is not None:
+        await leftovers_alerts(factory, key, now)
     return candidates
 
 

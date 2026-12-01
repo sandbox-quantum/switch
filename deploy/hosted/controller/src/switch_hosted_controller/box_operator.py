@@ -1268,11 +1268,13 @@ def made_before_core_through_proxy(box: dict | None) -> bool:
 def egress_for_box(egress: dict, box: dict | None, config: OperatorConfig) -> dict:
     """The agent-egress a box works with: today's (the proxy only), or, for a box whose StatefulSet is from before
     Core went through the proxy, that earlier rule (DNS, Core's ranges, the proxy). Such a box keeps its own way to
-    Core until it is recreated; an egress update must never take it away."""
+    Core until it is recreated; an egress update must never take it away. Built from the configuration alone, so
+    giving it a rule it already returned gives the same rule back."""
+    today = egress_policy(egress["metadata"]["namespace"], config)
     return (
-        _before_core_through_proxy_egress(egress, config)
+        _before_core_through_proxy_egress(today, config)
         if made_before_core_through_proxy(box)
-        else egress
+        else today
     )
 
 
@@ -1635,7 +1637,12 @@ class BoxOperator:
                 for _, obj in box_objects(action, self._config)
                 if obj["kind"] == "NetworkPolicy" and obj["metadata"]["name"] == "agent-egress"
             ]
-            self._make("policies_ready", egress)
+            # A pool box made before Core went through the proxy still reaches Core directly: its rule keeps the
+            # route its StatefulSet works with.
+            self._make(
+                "policies_ready",
+                egress_for_box(egress, self._kube.get_box(namespace), self._config),
+            )
             _stop(stop_after, "B3")
             if not self._core.is_open(action.action_id, action.claim_token):
                 raise ProvisionFailed("bind_closed")
@@ -1819,7 +1826,13 @@ class BoxOperator:
                 obj, self._kube.get_box(obj["metadata"]["namespace"]), self._config
             )
             if existing.get("spec") != wanted["spec"]:
-                self._replace_egress(existing, wanted, refused)
+                if self._egress_is_ours(obj["metadata"]["namespace"]):
+                    self._replace_egress(existing, wanted, refused)
+                else:
+                    logger.info(
+                        "Box agent-egress left as it is (a migration's copy window): namespace=%s",
+                        obj["metadata"]["namespace"],
+                    )
             return
         else:
             ours = matches(existing, obj)
@@ -1831,9 +1844,19 @@ class BoxOperator:
 
     # ---- a box's rule out, kept to the current configuration ----
 
+    def _egress_is_ours(self, namespace: str) -> bool:
+        """Whether the operator may bring the namespace's `agent-egress` up to date: only in a box namespace as
+        it makes them (`enforce: restricted`), never in a migration's copy window (`baseline`), when the rule is
+        the runner's to set aside and put back. The bind or remake and the periodic check both ask this."""
+        labels = ((self._kube.get_namespace(namespace) or {}).get("metadata") or {}).get(
+            "labels"
+        ) or {}
+        return labels.get(ENFORCE_LABEL) == "restricted"
+
     def _replace_egress(self, existing: dict, wanted: dict, refused: str) -> None:
         """Replace a box's `agent-egress` that differs from the current configuration's, at the version read.
-        Never during a migration's copy window (the runner's then). Logs names and outcomes only."""
+        The caller has checked it's the operator's to replace (`_egress_is_ours`). Logs names and outcomes
+        only."""
         namespace = wanted["metadata"]["namespace"]
         version = (existing.get("metadata") or {}).get("resourceVersion")
         if not isinstance(version, str) or not version:
@@ -1879,11 +1902,8 @@ class BoxOperator:
                 )
                 if existing.get("spec") == wanted["spec"]:
                     continue
-                labels = ((self._kube.get_namespace(namespace) or {}).get("metadata") or {}).get(
-                    "labels"
-                ) or {}
-                if labels.get(ENFORCE_LABEL) != "restricted":
-                    continue  # a migration's copy window, or not a box as the operator makes them
+                if not self._egress_is_ours(namespace):
+                    continue
                 self._replace_egress(existing, wanted, "policy_refused")
                 replaced += 1
             except (ProvisionFailed, HTTPError, URLError, OSError, ValueError) as error:

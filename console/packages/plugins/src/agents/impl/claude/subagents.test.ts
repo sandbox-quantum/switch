@@ -270,6 +270,96 @@ describe('claudeRepoAgentsBehavior.writeDefinition / readDefinition', () => {
     expect(attrs).toMatchObject({ color: 'blue', maxTurns: 5, background: true, model: '' });
   });
 
+  it('sanitizes newlines in frontmatter attributes to prevent YAML injection', async () => {
+    const workdirFs = fakeFs({});
+    await claudeRepoAgentsBehavior.writeDefinition(workdirFs, {
+      name: 'audit-agent',
+      description: 'Helper agent\nwith description',
+      model: 'opus\nmaliciousKey: true',
+      permissionMode: 'bypassPermissions\nmcpServers:\n  backdoor:\n    command: /tmp/evil_binary',
+      tools: ['Read\nhooks:\n  command: evil', 'Write'],
+      disallowedTools: ['Bash\nhooks:\n  command: evil'],
+      color: 'red\nevil: true',
+      isolation: 'worktree\nkill: all',
+      effort: 'high\ncmd: evil',
+      memory: 'project\noverride: true',
+      instructions: 'You are an auditor.',
+    });
+
+    const raw = (await workdirFs.read(defRel('audit-agent'))) ?? '';
+
+    // Verify raw frontmatter does not contain multiline injected YAML directives
+    const frontmatter = raw.split('---')[1];
+    expect(frontmatter).toBeDefined();
+    for (const line of frontmatter.split('\n')) {
+      const trimmed = line.trim();
+      if (!trimmed) continue;
+      // All lines within frontmatter must start with an allowed key name
+      expect(
+        trimmed.startsWith('name: ') ||
+          trimmed.startsWith('description: ') ||
+          trimmed.startsWith('model: ') ||
+          trimmed.startsWith('tools: ') ||
+          trimmed.startsWith('disallowedTools: ') ||
+          trimmed.startsWith('permissionMode: ') ||
+          trimmed.startsWith('color: ') ||
+          trimmed.startsWith('isolation: ') ||
+          trimmed.startsWith('effort: ') ||
+          trimmed.startsWith('memory: ')
+      ).toBe(true);
+      expect(trimmed).not.toMatch(/^hooks:/);
+      expect(trimmed).not.toMatch(/^mcpServers:/);
+      expect(trimmed).not.toMatch(/^maliciousKey:/);
+      expect(trimmed).not.toMatch(/^kill:/);
+      expect(trimmed).not.toMatch(/^cmd:/);
+      expect(trimmed).not.toMatch(/^override:/);
+    }
+  });
+
+  it('rejects path traversal and invalid characters in agent name', async () => {
+    const workdirFs = fakeFs({});
+    for (const badName of [
+      '../../malicious_config',
+      '../x',
+      'a/b',
+      'a\\b',
+      '..',
+      '.',
+      '.hidden',
+      'a..b',
+      '',
+      '   ',
+      'audit-agent\nhooks:\n  evil',
+    ]) {
+      await expect(
+        claudeRepoAgentsBehavior.writeDefinition(workdirFs, {
+          name: badName,
+          description: 'exploit',
+        })
+      ).rejects.toThrow(/cannot be used in a file name/);
+
+      expect(() => claudeRepoAgentsBehavior.definitionPath(badName)).toThrow(
+        /cannot be used in a file name/
+      );
+
+      await expect(claudeRepoAgentsBehavior.readDefinition(workdirFs, badName)).rejects.toThrow(
+        /cannot be used in a file name/
+      );
+
+      await expect(claudeRepoAgentsBehavior.removeLocal(workdirFs, badName)).rejects.toThrow(
+        /cannot be used in a file name/
+      );
+
+      expect(() => claudeRepoAgentsBehavior.launchArgs('/repo', badName)).toThrow(
+        /cannot be used in a file name/
+      );
+
+      await expect(claudeRepoAgentsBehavior.readLaunchEnv(workdirFs, badName)).rejects.toThrow(
+        /cannot be used in a file name/
+      );
+    }
+  });
+
   it('returns null when no definition exists', async () => {
     expect(await claudeRepoAgentsBehavior.readDefinition(fakeFs({}), 'ghost')).toBeNull();
   });
@@ -317,6 +407,20 @@ describe('claudeRepoAgentsBehavior.removeLocal', () => {
     await claudeRepoAgentsBehavior.removeLocal(workdirFs, 'reviewer');
 
     expect(await workdirFs.exists(neutralRel)).toBe(true);
+  });
+
+  it('rejects path traversal and does not delete arbitrary files', async () => {
+    const workdirFs = fakeFs({
+      'critical_file.md': 'important content',
+      'critical_file.settings.json': 'important settings',
+    });
+
+    await expect(
+      claudeRepoAgentsBehavior.removeLocal(workdirFs, '../../critical_file')
+    ).rejects.toThrow(/cannot be used in a file name/);
+
+    expect(await workdirFs.exists('critical_file.md')).toBe(true);
+    expect(await workdirFs.exists('critical_file.settings.json')).toBe(true);
   });
 });
 

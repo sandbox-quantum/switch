@@ -3,7 +3,7 @@
   "expect": "refuse",
   "from_good": "good/provisioner-a-box-s-out-of-date-agent-egress-brought-up-to-date-put-networkpolicy-agent-egress.json",
   "group": "networking.k8s.io",
-  "message": "agent-egress must be exactly the template's, updated too",
+  "message": "agent-egress must be exactly one of its two templates",
   "name": "agent-egress",
   "namespace": "agents-box-k1-0000000000000021",
   "object": {

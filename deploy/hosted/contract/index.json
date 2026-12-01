@@ -86,7 +86,7 @@
     },
     {
       "path": "admission/bad/m2b-egress-updated-inside-the-window.json",
-      "sha256": "83a5e74aaf5900ff8a89b9447b22a634b1341636cf3c434138109ae7b3ae0542"
+      "sha256": "83b12ffdfc39448b12330411c7e389ca3849277d5d04465c648c310e8674853a"
     },
     {
       "path": "admission/bad/m3-content-another-machine-label.json",
@@ -249,20 +249,52 @@
       "sha256": "5901caf849ce41fdb88820443d906d206945781e1d0be0a7c24a34b609e48aed"
     },
     {
+      "path": "admission/bad/p3-networkpolicy-a-rule-more.json",
+      "sha256": "c2e60b5cc29f796ee6aaffb3ee93a02df43a0c0ac7b5b843be0605d6e2782312"
+    },
+    {
+      "path": "admission/bad/p3-networkpolicy-core-a-wider-range.json",
+      "sha256": "aab88c167add4a1a71c61be07797ee8085fc1f995ea109da18a8cf9dbefa1494"
+    },
+    {
+      "path": "admission/bad/p3-networkpolicy-core-another-range.json",
+      "sha256": "213b58ea0638f110e26d77c32d72c0e4cc054cedd562ab6b453acde6cc3648d2"
+    },
+    {
       "path": "admission/bad/p3-networkpolicy-deny-lets-egress-out.json",
       "sha256": "308385af4baf63b052abbaf2fca6034f8c4cd0e103022e18dd30515ef3e5a334"
     },
     {
       "path": "admission/bad/p3-networkpolicy-egress-to-another-port.json",
-      "sha256": "5cf20623a7982bf4211d3df3f490ddbf24a93f41e5d919d768502ca36002e5cd"
+      "sha256": "4b715a7c4d3d15416dfca5ba68413a316c5b6b3cb8f24d3ef6c3c9ce8d5bd45a"
     },
     {
       "path": "admission/bad/p3-networkpolicy-ingress-allowed.json",
       "sha256": "5a5e6fa24c0ed691a9f1a2bb52c16dfa52aa76ff48a1f76edbcde320cb5610cc"
     },
     {
+      "path": "admission/bad/p3-networkpolicy-mixed-shape.json",
+      "sha256": "9bca6e7c358659a92e36f1dce62e3e003d3d378c600b043a680d365b7cea7e2e"
+    },
+    {
+      "path": "admission/bad/p3-networkpolicy-update-to-a-mixed-shape.json",
+      "sha256": "06058713e9a988ce87d683f0e2bc8dcd47eff8f08f12a560735ebcc8af138dea"
+    },
+    {
+      "path": "admission/bad/p3-networkpolicy-update-to-a-wider-range.json",
+      "sha256": "a3c6a1976cd02b52411b89726cd47c8f2c9a58a066f1107526c466e1437c1a93"
+    },
+    {
       "path": "admission/bad/p3-networkpolicy-update-to-another-port.json",
-      "sha256": "fd7e536484cf452c0ea43d0568fd005c2fa251ebb826c30f7151deb4998fe92f"
+      "sha256": "d0482efdf67443da28c3f05e3958d72b9a7060c7aea07415e702a0e72c1dcbbd"
+    },
+    {
+      "path": "admission/bad/p3-networkpolicy-update-to-another-range.json",
+      "sha256": "8eceea108bff1d19914b376655060689002f95165feb2c2e7f2327d31c280dc8"
+    },
+    {
+      "path": "admission/bad/p3-networkpolicy-update-with-a-rule-more.json",
+      "sha256": "0ebf1dbc83adde88568a75f571ac543021214861c9c80c05234ab07a8dbbc5ac"
     },
     {
       "path": "admission/bad/p3-quota-pods-allowed.json",

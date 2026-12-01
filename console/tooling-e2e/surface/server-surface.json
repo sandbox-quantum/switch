@@ -599,6 +599,13 @@
       ]
     },
     {
+      "route": "GET /gateway/decision-settings/default-routing",
+      "auth": "session",
+      "flags": [
+        "follow_the_conversation"
+      ]
+    },
+    {
       "route": "GET /gateway/docs",
       "auth": "none",
       "flags": []
@@ -976,6 +983,13 @@
       "route": "GET /gateway/rooms/{room_id}/roles",
       "auth": "session",
       "flags": []
+    },
+    {
+      "route": "GET /gateway/rooms/{room_id}/routing",
+      "auth": "session",
+      "flags": [
+        "follow_the_conversation"
+      ]
     },
     {
       "route": "GET /gateway/rooms/{room_id}/schedules",
@@ -2050,6 +2064,13 @@
       ]
     },
     {
+      "route": "PUT /gateway/decision-settings/default-routing",
+      "auth": "session",
+      "flags": [
+        "follow_the_conversation"
+      ]
+    },
+    {
       "route": "PUT /gateway/management/agents/{agent_id}",
       "auth": "session",
       "flags": []
@@ -2112,6 +2133,13 @@
       "route": "PUT /gateway/rooms/{room_id}/observe",
       "auth": "session",
       "flags": []
+    },
+    {
+      "route": "PUT /gateway/rooms/{room_id}/routing",
+      "auth": "session",
+      "flags": [
+        "follow_the_conversation"
+      ]
     },
     {
       "route": "PUT /gateway/rooms/{room_id}/schedules/{schedule_id}",
