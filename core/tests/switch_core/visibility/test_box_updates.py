@@ -12,9 +12,12 @@ from switch_core.db.models import TENANT_ZERO_ID, CloudMachine, User
 from switch_core.db.session_scope import tenant_session
 from switch_core.visibility.box_updates import (
     CRITICAL_NOTICE,
+    PendingBox,
+    SweepResult,
     UpdateTarget,
     due,
     stop_for_update,
+    sweep_box_updates,
 )
 from tests.switch_core.hosted_machine_helpers import seed_machine
 
@@ -111,3 +114,145 @@ async def test_the_stop_never_replaces_a_hold(
     async with session_factory() as session:
         machine = await session.get(CloudMachine, machine_id)
         assert machine.stop_reason == held
+
+
+# ── The sweep ────────────────────────────────────────────────────────────────
+
+
+class _Pending:
+    def __init__(self, target, boxes) -> None:  # type: ignore[no-untyped-def]
+        self.target, self.boxes = target, boxes
+
+    async def read(self):  # type: ignore[no-untyped-def]
+        return self.target, self.boxes
+
+
+class _Notices:
+    def __init__(self, fail: bool = False) -> None:
+        self.sent: list[dict] = []
+        self.fail = fail
+
+    async def __call__(self, **notice) -> None:  # type: ignore[no-untyped-def]
+        self.sent.append(notice)
+        if self.fail:
+            raise RuntimeError("relay down")
+
+
+async def _pending_box(session_factory) -> PendingBox:  # type: ignore[no-untyped-def]
+    machine_id = await _box(session_factory)
+    async with session_factory() as session:
+        machine = await session.get(CloudMachine, machine_id)
+        return PendingBox(machine_id, machine.owner_id, TENANT_ZERO_ID)
+
+
+async def test_a_critical_box_is_told_once_then_stopped_at_the_deadline(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    box = await _pending_box(session_factory)
+    target = UpdateTarget("img@sha256:bb", "critical", T0)
+    deadline = T0 + timedelta(hours=24)
+    pending, notices = _Pending(target, [box]), _Notices()
+
+    early = await sweep_box_updates(session_factory, pending, notices, T0)
+    assert early == SweepResult()
+    told = await sweep_box_updates(
+        session_factory, pending, notices, deadline - CRITICAL_NOTICE
+    )
+    assert told.notified == [box.machine_id] and told.stopped == []
+    again = await sweep_box_updates(
+        session_factory, pending, notices, deadline - timedelta(minutes=1)
+    )
+    assert again == SweepResult()
+    assert notices.sent == [
+        {
+            "owner_id": box.owner_id,
+            "tenant_id": TENANT_ZERO_ID,
+            "severity": "critical",
+            "stop_at": deadline,
+        }
+    ]
+    stopped = await sweep_box_updates(session_factory, pending, notices, deadline)
+    assert stopped.stopped == [box.machine_id] and stopped.notified == []
+    async with session_factory() as session:
+        machine = await session.get(CloudMachine, box.machine_id)
+        assert (machine.desired_state, machine.stop_reason) == ("stopped", "idle")
+    assert len(notices.sent) == 1
+
+
+async def test_a_box_never_told_is_told_and_stopped_in_the_same_pass(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """Core down through the notice hour: at the deadline the owner is told,
+    then the box stopped, in one pass, never later."""
+    box = await _pending_box(session_factory)
+    target = UpdateTarget("img@sha256:bb", "critical", T0)
+    notices = _Notices()
+    result = await sweep_box_updates(
+        session_factory, _Pending(target, [box]), notices, T0 + timedelta(hours=24)
+    )
+    assert result.notified == [box.machine_id] == result.stopped
+    assert len(notices.sent) == 1
+
+
+async def test_a_failed_notice_is_never_retried_and_never_holds_the_stop(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    box = await _pending_box(session_factory)
+    target = UpdateTarget("img@sha256:bb", "critical", T0)
+    pending, notices = _Pending(target, [box]), _Notices(fail=True)
+    deadline = T0 + timedelta(hours=24)
+    await sweep_box_updates(
+        session_factory, pending, notices, deadline - CRITICAL_NOTICE
+    )
+    await sweep_box_updates(
+        session_factory, pending, notices, deadline - timedelta(minutes=5)
+    )
+    result = await sweep_box_updates(session_factory, pending, notices, deadline)
+    assert len(notices.sent) == 1
+    assert result.stopped == [box.machine_id]
+
+
+async def test_high_and_medium_are_only_flagged(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    box = await _pending_box(session_factory)
+    notices = _Notices()
+    for severity, window in (
+        ("high", timedelta(hours=72)),
+        ("medium", timedelta(days=14)),
+    ):
+        target = UpdateTarget(f"img@sha256:{severity}", severity, T0)
+        result = await sweep_box_updates(
+            session_factory, _Pending(target, [box]), notices, T0 + window
+        )
+        assert result.flagged == [box.machine_id]
+        assert result.notified == result.stopped == []
+    assert notices.sent == []
+    async with session_factory() as session:
+        machine = await session.get(CloudMachine, box.machine_id)
+        assert machine.desired_state == "running"
+
+
+async def test_a_new_image_gets_its_own_notice(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """Told once per box and image: a later critical update tells again."""
+    box = await _pending_box(session_factory)
+    notices = _Notices()
+    first = UpdateTarget("img@sha256:one", "critical", T0)
+    second = UpdateTarget("img@sha256:two", "critical", T0 + timedelta(hours=2))
+    await sweep_box_updates(
+        session_factory, _Pending(first, [box]), notices, T0 + timedelta(hours=23)
+    )
+    await sweep_box_updates(
+        session_factory, _Pending(second, [box]), notices, T0 + timedelta(hours=25)
+    )
+    assert len(notices.sent) == 2
+
+
+async def test_no_target_does_nothing(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    notices = _Notices()
+    result = await sweep_box_updates(session_factory, _Pending(None, []), notices, T0)
+    assert result == SweepResult() and notices.sent == []
