@@ -19,6 +19,7 @@ from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.authz import ORGANIZATION_ADMIN_ROLE
+from switch_core.connections.broker import INTERNAL, ServiceError
 from switch_core.db.models import (
     Invitation,
     OidcIdentity,
@@ -33,6 +34,7 @@ from switch_core.db.stores.invitation_store import InvitationStore
 from switch_core.db.stores.join_domain_store import JoinDomainStore
 from switch_core.db.stores.user_store import UserStore
 from switch_core.gateway import dependencies as gw_deps
+from switch_core.gateway import organizations
 from switch_core.gateway.auth import LINKED_ORGANIZATION_REFUSAL
 from switch_core.gateway.license_acceptance import current_license
 from switch_core.organization_directory import (
@@ -143,8 +145,8 @@ class _Directory:
 
 class _SignInWhileRemoving(_Directory):
     """When asked to remove someone, checks whether a sign-in at that moment
-    would be blocked. This runs after their workspaces are left and before
-    their organization row is deleted."""
+    would be blocked. This runs with their organization row locked, before
+    their workspaces are left and the row is deleted."""
 
     def __init__(
         self, session_factory: async_sessionmaker[AsyncSession], tenant_id: str
@@ -656,9 +658,12 @@ class TestRemoving:
         async with tenant_session(session_factory, tenant_id) as session:
             assert await session.get(TenantMember, (tenant_id, bob)) is None
 
-    async def test_a_failed_removal_says_their_workspaces_were_already_left(
+    async def test_a_failed_removal_leaves_their_workspaces_too(
         self, session_factory, unavailable: _Directory
     ) -> None:
+        """The directory is asked before anything is taken away: someone it
+        still lists would be added back to its workspaces at their next
+        sign-in anyway."""
         ada, bob = _name("ada"), _name("bob")
         tenant_id = await _workspace(
             session_factory, {ada: ("admin", "org_admin"), bob: ("member", "member")}
@@ -669,12 +674,41 @@ class TestRemoving:
         ) as client:
             response = await client.delete(f"/organizations/current/members/{bob}")
 
-        _unavailable(
-            response,
-            "They're still in the organization, but they have already been "
-            "removed from its workspaces.",
-        )
+        _unavailable(response)
         assert await _role(session_factory, tenant_id, bob) == "member"
+        async with tenant_session(session_factory, tenant_id) as session:
+            assert await session.get(TenantMember, (tenant_id, bob)) is not None
+
+    async def test_workspaces_not_left_after_the_directory_removed_them_are_said(
+        self,
+        session_factory,
+        directory: _Directory,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """The mirror finishes it once the directory no longer lists them."""
+        ada, bob = _name("ada"), _name("bob")
+        tenant_id = await _workspace(
+            session_factory, {ada: ("admin", "org_admin"), bob: ("member", "member")}
+        )
+
+        async def failing(*args: object, **kwargs: object) -> None:
+            raise ServiceError(
+                502, INTERNAL, "A connection could not be revoked.", retryable=True
+            )
+
+        monkeypatch.setattr(organizations, "remove_membership", failing)
+
+        async with _client(_with(session_factory, directory), ada, tenant_id) as client:
+            response = await client.delete(f"/organizations/current/members/{bob}")
+
+        assert response.status_code == 502, response.text
+        assert response.json()["detail"] == (
+            "A connection could not be revoked. They've been removed from the "
+            "organization in its account, and Switch finishes taking them out of "
+            "its workspaces shortly."
+        )
+        organization_id = await _organization_of(session_factory, tenant_id)
+        assert directory.asked == [("remove", organization_id, bob)]
 
     async def test_a_sign_in_during_the_removal_gives_no_workspace_back(
         self, session_factory

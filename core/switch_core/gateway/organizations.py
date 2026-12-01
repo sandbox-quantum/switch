@@ -986,10 +986,27 @@ _ACCESS_ALREADY_ENDED = (
     "They're still in the organization, but their access to workspaces as an "
     "organization admin has already ended."
 )
-_WORKSPACES_ALREADY_LEFT = (
-    "They're still in the organization, but they have already been removed "
-    "from its workspaces."
-)
+
+
+def _removed_there_only(error: ServiceError) -> JSONResponse:
+    """The refusal when a linked organization has removed someone and Switch
+    then could not finish taking them out of its workspaces: the mirror
+    finishes it, when WorkOS tells it or at the daily check."""
+    logger.warning(
+        "Removed from a linked organization in its directory, but not yet "
+        "from its workspaces here: %s",
+        error.message,
+    )
+    return JSONResponse(
+        status_code=error.status_code,
+        content={
+            "detail": f"{error.message} They've been removed from the "
+            "organization in its account, and Switch finishes taking them out "
+            "of its workspaces shortly.",
+            "code": error.code,
+            "retryable": False,
+        },
+    )
 
 
 async def _ask_directory(
@@ -1471,8 +1488,9 @@ async def remove_organization_member(
     An `org_admin` also stands in workspaces they hold no membership row in,
     and what they hold there is taken away first
     (`_end_access_through_organization`). Refuses the last `org_admin` too.
-    The directory is asked last, once every check has passed
-    (`_ask_directory`). Recorded in the organization's audit log; removing an
+    The directory is asked once every check has passed (`_ask_directory`):
+    for a linked organization before anything is taken away here, so a
+    failure there changes nothing, and last for any other. Recorded in the organization's audit log; removing an
     `org_admin` is e-mailed to the organization's admins and the person
     removed after the response, with nothing here holding a connection.
     """
@@ -1540,6 +1558,18 @@ async def remove_organization_member(
         workspaces = await workspaces_in_organization(
             session_factory, user_id, organization_id
         )
+        # Asked before anything is taken away here: the members of a linked
+        # organization follow it, so someone it still listed after a failure
+        # would be added back to its workspaces at their next sign-in or the
+        # daily check. Once it has removed them, what is left here follows
+        # it too, through the mirror if not now (`_removed_there_only`).
+        await _ask_directory(
+            organization_directory.remove,
+            organization,
+            user_id,
+            member_change=member_change,
+            already_taken=None,
+        )
     was_admin = member.role == ORGANIZATION_ADMIN_ROLE
     warning = None
     if was_admin:
@@ -1553,7 +1583,7 @@ async def remove_organization_member(
                 revocation=revocation,
             )
         except ServiceError as error:
-            return service_refusal(error)
+            return _removed_there_only(error) if linked else service_refusal(error)
     if workspaces:
         try:
             left_warning = await _remove_from_workspaces(
@@ -1565,21 +1595,16 @@ async def remove_organization_member(
                 actor_id=user.id,
             )
         except ServiceError as error:
-            return service_refusal(error)
+            return _removed_there_only(error)
         warning = " ".join(part for part in (warning, left_warning) if part) or None
-
-    already_taken = None
-    if workspaces:
-        already_taken = _WORKSPACES_ALREADY_LEFT
-    elif was_admin:
-        already_taken = _ACCESS_ALREADY_ENDED
-    await _ask_directory(
-        organization_directory.remove,
-        organization,
-        user_id,
-        member_change=member_change,
-        already_taken=already_taken,
-    )
+    if not linked:
+        await _ask_directory(
+            organization_directory.remove,
+            organization,
+            user_id,
+            member_change=member_change,
+            already_taken=_ACCESS_ALREADY_ENDED if was_admin else None,
+        )
     role = member.role
     removed = await user_store.get(session, user_id)
     if removed is None:

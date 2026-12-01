@@ -130,10 +130,12 @@ workspace's audit log and the organization's as made by Switch.
 Removing someone from a linked organization in Switch also removes them from
 its workspaces, with their personal API keys and service connections there.
 The removal is refused if they own agents in one of the workspaces or are
-the last admin of one. A sign-in or daily check during the removal cannot
-add a workspace back. If WorkOS refuses the removal, they stay in the
-organization and the admin is told so. Their next sign-in or the daily check
-gives the workspaces back as a Member, but not their keys or connections.
+the last admin of one. WorkOS is asked before anything is taken away in
+Switch, so if it refuses, nothing changes and the admin is told so. A
+sign-in or daily check during the removal cannot add a workspace back. If
+Switch can't finish taking them out of the workspaces after WorkOS has
+removed them, the admin is told, and the mirror finishes it when WorkOS
+reports the removal or at the daily check.
 
 ## Workspaces
 
@@ -288,9 +290,9 @@ organization wants its own way of signing in (single sign-on, MFA), the
 dashboard sends the admin through the sign-in again, to that organization,
 and makes the change on their return; a session that ended at WorkOS ends
 in Switch too. Switch's own checks still run first; the service may refuse
-by its own rules, and its reason is shown. If a demotion or removal has
-already taken away the person's workspace access when a sign-in is needed,
-the dashboard says so before sending the admin to sign in again to finish.
+by its own rules, and its reason is shown. If a demotion has already
+taken away the person's workspace access when a sign-in is needed, the
+dashboard says so before sending the admin to sign in again to finish.
 If the service refuses a token that has not run out, it is not set up to
 accept this AuthKit application's tokens: Switch answers 503, says to make
 the change in the account settings, and logs an error, rather than sending
