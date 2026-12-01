@@ -18,7 +18,7 @@ import {
   isDevicePolicyChangedMessage,
   readDevicePolicy,
   isProviderRecheckRequest,
-  isSafeId,
+  isSafeAgentId,
   isStopMessage,
   PROVIDER_RECHECKED_KIND,
   type ProviderRecheckReply,
@@ -422,7 +422,7 @@ async function devicePolicyCommand(change: 'allow' | 'disallow', args: string[])
   if (positionals.length !== (everyAgent ? 0 : 1))
     throw new UsageError(`${change} takes one agent id, or --every-agent.`);
   const agentId = everyAgent ? EVERY_AGENT : positionals[0]!;
-  if (!everyAgent && !isSafeId(agentId)) throw new UsageError(`'${agentId}' is not an agent id.`);
+  if (!isSafeAgentId(agentId)) throw new UsageError(`'${agentId}' is not an agent id.`);
   const directory = values.directory === undefined ? null : resolve(expandHome(values.directory));
   const bypass = values.bypass === true;
   if (change === 'allow' && !bypass && directory === null)

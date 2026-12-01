@@ -195,6 +195,8 @@ describe('the session service endpoint', () => {
     const e = await endpoint([{ kind: 'token', token: 'synthetic-one', expiresAt: HOUR_LATER }]);
     expect((await e.post('github', '{not json')).status).toBe(400);
     expect((await e.post('github', { rejected: 7 })).status).toBe(400);
+    expect((await e.post('github', { rejected: null, repository: '../user' })).status).toBe(400);
+    expect((await e.post('github', { rejected: null, repository: 'org/..' })).status).toBe(400);
     expect((await e.post('github', { rejected: null })).status).toBe(200);
   });
 

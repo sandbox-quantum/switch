@@ -12,7 +12,7 @@ from types import SimpleNamespace
 import pytest
 
 from switch_core import hosted_migration_cli as cli
-from switch_core.visibility.hosted_migration import MigrationRecord
+from switch_core.visibility.hosted_migration import Leftovers, MigrationRecord
 
 
 def _report(tmp_path: Path, body: object) -> Path:
@@ -147,3 +147,34 @@ async def test_without_a_box_cluster_nothing_runs(
     arguments = cli._parser().parse_args(["plan", "u-1"])
     with pytest.raises(cli.CommandError, match="no box cluster is configured"):
         await cli._run(config, arguments)  # type: ignore[arg-type]
+
+
+def test_the_leftovers_commands_parse_and_the_close_needs_an_operator() -> None:
+    assert cli._parser().parse_args(["leftovers"]).command == "leftovers"
+    closed = cli._parser().parse_args(
+        ["leftovers-destroyed", "m-1", "--operator", "op-1", "--execute"]
+    )
+    assert (closed.machine_id, closed.operator, closed.execute) == ("m-1", "op-1", True)
+    with pytest.raises(SystemExit):
+        cli._parser().parse_args(["leftovers-destroyed", "m-1"])
+
+
+def test_a_leftovers_item_prints_the_machine_its_time_and_the_resources() -> None:
+    item = Leftovers(
+        "m-1",
+        datetime(2026, 11, 30, tzinfo=UTC),
+        {
+            "instance_id": "i-0abc",
+            "data_volume_id": "vol-0abc",
+            "snapshot_id": None,
+            "copy_source_volume_id": None,
+        },
+    )
+    assert cli.leftovers_body(item) == {
+        "machine_id": "m-1",
+        "handed_over_at": "2026-11-30T00:00:00+00:00",
+        "instance_id": "i-0abc",
+        "data_volume_id": "vol-0abc",
+        "snapshot_id": None,
+        "copy_source_volume_id": None,
+    }

@@ -29,6 +29,7 @@ from switch_core.visibility.box_provision import (
 )
 from switch_core.visibility.box_removal import (
     named_box_ids,
+    removal_namespace,
     removal_state,
     stuck_removals,
 )
@@ -665,3 +666,18 @@ async def test_an_earlier_boxs_name_is_alerted_as_that_box(app) -> None:
     assert await _alerted(app) == {first_box, second_box}
     second = await _claim(app)
     assert second["box_keyed_id"] == second_box
+
+
+async def test_a_retried_boxs_namespace_with_nothing_recorded_is_its_own(app) -> None:
+    """With no provision recorded for the machine's current box, a first box
+    is the person-keyed name made before names were recorded, and a retried
+    move's box (generation 1) its own box-keyed one, never the person's."""
+    async with app.factory() as session:
+        machine = await session.get(CloudMachine, app.machine_id)
+        assert machine is not None
+        assert await removal_namespace(session, machine) == _person_keyed(app)
+        machine.box_generation = 1
+        assert await removal_namespace(session, machine) == box_namespace_for(
+            box_keyed_id_at(KEY, app.machine_id, 1)
+        )
+        await session.rollback()
