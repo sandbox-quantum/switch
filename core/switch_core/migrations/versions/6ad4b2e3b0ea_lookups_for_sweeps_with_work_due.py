@@ -12,6 +12,10 @@ The DDL below is a verbatim copy of `switch_core/db/tenant_lookup.py` as it
 stood when this migration was written, copied rather than imported so a later
 edit cannot change what this revision means.
 
+The two lookups that name no tenant and run every five seconds, due
+attachment groups and runtime states that are not idle, each get an index
+that answers them.
+
 Expand only: a process from before this revision never calls them.
 
 Revision ID: 6ad4b2e3b0ea
@@ -22,6 +26,7 @@ Create Date: 2026-11-30 00:00:00.000000
 
 from collections.abc import Sequence
 
+import sqlalchemy as sa
 from alembic import op
 
 revision: str = "6ad4b2e3b0ea"
@@ -110,6 +115,19 @@ _DROP = (
 
 
 def upgrade() -> None:
+    # The two lookups that name no tenant and run every five seconds get an
+    # index that answers them, so they do not scan their tables.
+    op.create_index(
+        "ix_pending_attachment_groups_due",
+        "pending_attachment_groups",
+        ["deadline", "tenant_id"],
+    )
+    op.create_index(
+        "ix_agent_runtime_states_not_idle",
+        "agent_runtime_states",
+        ["tenant_id"],
+        postgresql_where=sa.text("state <> 'idle'"),
+    )
     for statement in _CREATE:
         op.execute(statement)
 
@@ -117,3 +135,7 @@ def upgrade() -> None:
 def downgrade() -> None:
     for statement in _DROP:
         op.execute(statement)
+    op.drop_index("ix_agent_runtime_states_not_idle", table_name="agent_runtime_states")
+    op.drop_index(
+        "ix_pending_attachment_groups_due", table_name="pending_attachment_groups"
+    )
