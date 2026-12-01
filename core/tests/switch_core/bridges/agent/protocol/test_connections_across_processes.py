@@ -1750,3 +1750,80 @@ class TestTheRecheck:
         async with session_factory() as session:
             left = set(await session.scalars(select(AgentSessionCommandRelay.id)))
         assert left == {"stale"}
+
+    async def test_a_pass_that_skipped_an_agent_moved_meanwhile_keeps_no_fingerprint(
+        self,
+        processes: tuple[Process, Process],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """An agent moved here while the pass read the rows is left as it is,
+        so what this process holds is not what the fingerprint was taken of:
+        the next re-check reads the tenant in full again."""
+        a, b = processes
+        await _open(a)
+        await _eventually(lambda: b.registry.is_live(AGENT))
+        read_tenant = b.shared._store.read_tenant
+
+        async def moved_while_read(*args: Any, **kwargs: Any) -> Any:
+            found = await read_tenant(*args, **kwargs)
+            b.shared._bump(AGENT)
+            return found
+
+        monkeypatch.setattr(b.shared._store, "read_tenant", moved_while_read)
+        b.shared._fingerprints.clear()
+
+        await b.shared.recheck_all()
+
+        assert TENANT_ZERO_ID not in b.shared._fingerprints
+
+    async def test_a_pass_that_fails_part_way_keeps_no_fingerprint(
+        self,
+        processes: tuple[Process, Process],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """The fingerprint stands for rows applied here, so a pass that fails
+        before applying them leaves none, and the next re-check reads again."""
+        a, b = processes
+        await _open(a)
+        await _eventually(lambda: b.registry.is_live(AGENT))
+
+        def cannot_apply(*args: Any, **kwargs: Any) -> None:
+            raise RuntimeError("apply failed")
+
+        monkeypatch.setattr(b.shared, "_apply", cannot_apply)
+        b.shared._fingerprints.clear()
+
+        await b.shared.recheck_all()
+
+        assert TENANT_ZERO_ID not in b.shared._fingerprints
+
+    async def test_a_pass_that_took_a_session_command_keeps_no_fingerprint(
+        self,
+        processes: tuple[Process, Process],
+        session_factory: SessionFactory,
+    ) -> None:
+        """Waiting commands are counted, not named: one taken by this pass and
+        another written before the next would leave the count unchanged. So a
+        pass that took any keeps no fingerprint, and the next one reads."""
+        _, b = processes
+        await b.shared.recheck_all()
+        async with session_factory() as session:
+            session.add(
+                AgentSessionCommandRelay(
+                    id="waiting",
+                    tenant_id=TENANT_ZERO_ID,
+                    agent_id=AGENT,
+                    process_id=b.shared.process_id,
+                    frame={"type": "interrupt"},
+                )
+            )
+            await session.commit()
+
+        await b.shared.recheck_all()
+
+        async with session_factory() as session:
+            left = await session.scalar(
+                select(func.count()).select_from(AgentSessionCommandRelay)
+            )
+        assert left == 0
+        assert TENANT_ZERO_ID not in b.shared._fingerprints

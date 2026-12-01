@@ -451,6 +451,8 @@ class SharedConnections:
                     )
 
     async def _reload_tenant(self, tenant_id: str) -> None:
+        # Kept again only by a pass that finishes having applied all it read.
+        self._fingerprints.pop(tenant_id, None)
         versions = dict(self._versions)
         async with tenant_session(self._session_factory, tenant_id) as session:
             # Before the rows, so a change between the two makes the next
@@ -491,7 +493,6 @@ class SharedConnections:
                     session, tenant_id=tenant_id, agent_id=agent_id
                 )
             await session.commit()
-        self._fingerprints[tenant_id] = fingerprint
         for agent_id in archived:
             logger.warning(
                 "[CONN] agent=%s held a connection in archived workspace %s; ended",
@@ -508,11 +509,13 @@ class SharedConnections:
             )
             self._endings[agent_id] = "suspended"
             found.pop(agent_id)
+        skipped = False
         for agent_id in set(found) | self._registry.agents_recorded_in(tenant_id):
             async with self._registry.slots(agent_id):
                 if self._versions.get(agent_id, 0) != versions.get(agent_id, 0):
                     # Moved or read again since this pass read the rows, so
                     # what it holds is newer than what this pass found.
+                    skipped = True
                     continue
                 self._apply(agent_id, tenant_id, found.get(agent_id, _EMPTY))
         for agent_id in archived:
@@ -521,6 +524,12 @@ class SharedConnections:
             self._registry.ended_elsewhere(agent_id)
             self._publish_changed(tenant_id, agent_id, [], ending="suspended")
         self._deliver(relayed)
+        # Only what this pass read and applied in full may stand in for a read:
+        # an agent it skipped holds state from after the fingerprint, and the
+        # waiting commands are counted rather than named, so one taken here and
+        # another written since would leave the count where it was.
+        if not skipped and not relayed:
+            self._fingerprints[tenant_id] = fingerprint
 
     def _deliver(self, relayed: list[tuple[str, dict[str, Any]]]) -> None:
         for agent_id, frame in relayed:
