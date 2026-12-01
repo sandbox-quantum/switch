@@ -55,6 +55,7 @@ from switch_core.observability.hosted import (
     reports_memory,
 )
 from switch_core.telemetry import emit_after_commit
+from switch_core.tenant_context import current_tenant_id
 from switch_core.visibility.box_provision import (
     provision_times,
     record_controllers_revoked,
@@ -487,6 +488,34 @@ ENROLLED_KEY = "enrolled"
 # The revision whose cluster steps (`start_steps`) were counted, so a resent
 # observation doesn't count them twice.
 STEPS_KEY = "start_steps_revision"
+# When Core first gave a box its enrolment code at the machine's revision, for
+# the start's `code_issued` stage: what follows, to `box_running`, is the box's
+# pod seeing the code (the kubelet's Secret refresh) and its starter finishing.
+CODE_KEY = "code_issued"
+
+
+def note_code_issued(machine: CloudMachine, now: datetime) -> None:
+    """Core just handed a box an enrolment code: the first at this revision is
+    kept, for the start's stages. The caller holds the machine's lock and
+    commits. Nothing for a v1 machine."""
+    if machine.backend != "box":
+        return
+    previous = (machine.heartbeat or {}).get(CODE_KEY)
+    if isinstance(previous, dict) and previous.get("revision") == machine.revision:
+        return
+    machine.heartbeat = {
+        **(machine.heartbeat or {}),
+        CODE_KEY: {"revision": machine.revision, "at": now.isoformat()},
+    }
+
+
+def _pool_word(machine: CloudMachine, first_start: bool) -> str:
+    """`yes` or `no` for a first start whose claim recorded whether it took a
+    warm pool box, else `none`."""
+    from_pool = (machine.heartbeat or {}).get(FROM_POOL_KEY)
+    if not first_start or not isinstance(from_pool, bool):
+        return "none"
+    return "yes" if from_pool else "no"
 
 
 def note_enrolled(machine: CloudMachine, now: datetime) -> None:
@@ -551,7 +580,7 @@ def note_start_click(machine: CloudMachine, now: datetime) -> None:
     started = heartbeat.get(START_KEY)
     if machine.state == "ready" and machine.desired_state == "running":
         if first_click:
-            record_start_stage("first_start", "total", 0.0)
+            record_start_stage("first_start", "total", 0.0, _pool_word(machine, True))
     elif not (
         isinstance(started, dict) and started.get("revision") == machine.revision
     ):
@@ -664,6 +693,7 @@ async def _record_start_timings(
         if started is not None
         else ("first_start" if new_machine else "wake")
     )
+    pool = _pool_word(machine, case == "first_start")
     requested = claimed = provisioned = None
     if case == "first_start":
         requested, claimed, provisioned = await provision_times(
@@ -671,7 +701,7 @@ async def _record_start_timings(
         )
         if requested is not None:
             record_start_stage(
-                case, "since_box_request", (now - requested).total_seconds()
+                case, "since_box_request", (now - requested).total_seconds(), pool
             )
     if started is None:
         return  # the clock never started: nobody was waiting
@@ -697,15 +727,126 @@ async def _record_start_timings(
         if isinstance(enrolled, dict) and enrolled.get("revision") == machine.revision
         else None
     )
+    code = heartbeat.get(CODE_KEY)
+    code_at = (
+        _when(code.get("at"))
+        if isinstance(code, dict) and code.get("revision") == machine.revision
+        else None
+    )
     marks += [
+        # The code comes before the box counts running: a box's pod is ready
+        # only once its starter has seen the code, so `box_running` after
+        # `code_issued` is the pod seeing it (the kubelet's Secret refresh).
+        ("code_issued", code_at),
         ("box_running", machine.running_observed_at),
         ("controller_enrolled", enrolled_at),
         ("controller_reported", reported_at),
         ("ready", now),
     ]
-    for stage, seconds in start_segments(clock, marks):
-        record_start_stage(case, stage, seconds)
-    record_start_stage(case, "total", max((now - clock).total_seconds(), 0.0))
+    segments = start_segments(clock, marks)
+    total = max((now - clock).total_seconds(), 0.0)
+    for stage, seconds in segments:
+        record_start_stage(case, stage, seconds, pool)
+    record_start_stage(case, "total", total, pool)
+    # Kept for the first reply (`note_first_reply`), at this revision.
+    machine.heartbeat = {
+        **heartbeat,
+        START_KEY: {**started, "ready_at": now.isoformat(), "pool": pool},
+    }
+    _log_start("hosted.box_start", case, pool, {**dict(segments), "total": total})
+
+
+def _log_start(event: str, case: str, pool: str, seconds: dict[str, float]) -> None:
+    """One line with a fixed event name for a box start's timings: its case,
+    whether it took a pool box, and each stage's seconds, rounded. No person,
+    workspace or machine: a log-based metric is built from it where the
+    metric export doesn't reach."""
+    logger.info(
+        "Box start timed: %s",
+        event,
+        extra={
+            STRUCTURED_FIELDS: {
+                "switch": {
+                    "event": event,
+                    "case": case,
+                    "from_pool": pool,
+                    **{
+                        f"{stage}_seconds": round(value, 1)
+                        for stage, value in seconds.items()
+                    },
+                }
+            }
+        },
+    )
+
+
+async def note_first_reply(
+    session_factory: async_sessionmaker[AsyncSession], agent_id: str, now: datetime
+) -> None:
+    """An agent just posted: if it runs on a box whose start became ready at
+    this revision and hasn't replied since, that's the start's first reply,
+    timed from the person's request (`first_reply`) and from ready
+    (`reply_after_ready`), and kept so it's counted once. Called for every
+    agent message (`agent_replies`), so the common case, nothing to time, is
+    one read. Ours to call only in the agent's own workspace."""
+    tenant_id = current_tenant_id()
+    if tenant_id is None:
+        return
+    async with session_factory() as session:
+        found = (
+            await session.execute(
+                select(CloudMachine.id, CloudMachine.heartbeat)
+                .join(MachineWorkspace, MachineWorkspace.machine_id == CloudMachine.id)
+                .join(
+                    AgentDefinition,
+                    (AgentDefinition.tenant_id == MachineWorkspace.tenant_id)
+                    & (AgentDefinition.controller_id == MachineWorkspace.controller_id),
+                )
+                .where(
+                    AgentDefinition.tenant_id == tenant_id,
+                    AgentDefinition.agent_id == agent_id,
+                    CloudMachine.backend == "box",
+                    CloudMachine.state == "ready",
+                )
+            )
+        ).first()
+        if found is None or not _awaits_reply(found.heartbeat):
+            return
+        machine = await CloudMachineStore().locked(session, found.id)
+        if machine is None:
+            return
+        started = (machine.heartbeat or {}).get(START_KEY)
+        if not (
+            isinstance(started, dict)
+            and started.get("revision") == machine.revision
+            and _awaits_reply(machine.heartbeat)
+        ):
+            return
+        clock = _when(started.get("clicked_at"))
+        ready = _when(started.get("ready_at"))
+        case, pool = str(started.get("case")), str(started.get("pool"))
+        machine.heartbeat = {
+            **(machine.heartbeat or {}),
+            START_KEY: {**started, "replied_at": now.isoformat()},
+        }
+        await session.commit()
+    seconds: dict[str, float] = {}
+    if clock is not None:
+        seconds["first_reply"] = max((now - clock).total_seconds(), 0.0)
+    if ready is not None:
+        seconds["reply_after_ready"] = max((now - ready).total_seconds(), 0.0)
+    for stage, value in seconds.items():
+        record_start_stage(case, stage, value, pool)
+    _log_start("hosted.box_first_reply", case, pool, seconds)
+
+
+def _awaits_reply(heartbeat: Any) -> bool:
+    started = (heartbeat or {}).get(START_KEY) if isinstance(heartbeat, dict) else None
+    return (
+        isinstance(started, dict)
+        and "ready_at" in started
+        and "replied_at" not in started
+    )
 
 
 def _when(value: Any) -> datetime | None:

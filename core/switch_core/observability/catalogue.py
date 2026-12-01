@@ -1239,12 +1239,16 @@ HOSTED_START_SECONDS = _spec(
     "s",
     "A hosted agents v2 box start, timed from the person's first request that "
     "needs it (the start clock), in stages that add up to `total`: by `case` "
-    "(first_start or wake) and `stage` only, both fixed words "
-    "(`observability.hosted.START_CASES` and `START_STAGES`). `since_box_request` "
-    "times a first start from its box request instead, which may predate the "
-    "click (a sign-up). Never a user, workspace or machine.",
+    "(first_start or wake) and `stage`, both fixed words "
+    "(`observability.hosted.START_CASES` and `START_STAGES`), and `from_pool` "
+    "(`yes`, `no` or `none`). `since_box_request` times a first start from its "
+    "box request instead, which may predate the click (a sign-up); "
+    "`first_reply` and `reply_after_ready` time the agent's first message, from "
+    "the click and from ready, and aren't part of `total`. Never a user, "
+    "workspace or machine.",
     "case",
     "stage",
+    "from_pool",
     bounds=(
         1.0,
         2.0,
