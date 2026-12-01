@@ -239,7 +239,9 @@ export default function TopBar() {
         justifyContent: "space-between",
         flexShrink: 0,
         color: "text.primary",
-        pl: "var(--surface-gutter)",
+        // The badge's mark sits on the rail's centre line, above the nav icons:
+        // half the rail, less the badge's 10px padding and half its 24px slot.
+        pl: "calc(var(--nav-rail-width) / 2 - 22px)",
         pr: "calc(var(--surface-gutter) + 8px)",
       }}
     >

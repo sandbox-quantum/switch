@@ -103,7 +103,9 @@ export default function ProductSwitcher() {
           },
         }}
       >
-        <Mark src="/switch_badge_mark.svg" width={18} height={18} />
+        <Box sx={{ display: "flex", justifyContent: "center", width: 24 }}>
+          <Mark src="/switch_badge_mark.svg" width={18} height={18} />
+        </Box>
         <Box aria-hidden sx={{ width: "1px", height: 12, backgroundColor: "var(--sw-border)" }} />
         <Typography
           component="span"
