@@ -430,6 +430,11 @@ class SwitchConfig(BaseSettings):
     # Separate from the box's 3-minute start timeout.
     hosted_wait_limit_minutes: int = Field(default=10, ge=1, le=60)
     hosted_disk_retention_days: int = Field(default=7, ge=1, le=90)
+    # A box with no managed agents yet, claimed or brought back less than this
+    # long ago, is onboarding: Core never retains or removes it, and an idle one
+    # sleeps instead, so a person who takes their time setting up isn't stuck.
+    # Past it, an agentless box is retained as before (the cost cap). 0 is off.
+    hosted_onboarding_grace_hours: int = Field(default=24, ge=0, le=168)
     # How fast and how many boxes Core asks the box provisioner for: a burst
     # or a slow trickle can't fill the cluster.
     hosted_provisions_per_minute: int = Field(default=5, ge=1, le=60)

@@ -137,7 +137,6 @@ async def _click(harness: Harness, machine_id: str, at: datetime) -> None:
         await session.commit()
 
 
-@pytest.mark.usefixtures("hosted_v2_on")
 async def test_a_first_start_is_timed_from_the_click_in_stages_that_add_up(
     harness: Harness,
     hosted_metrics: MetricsRegistry,  # noqa: F811
@@ -172,7 +171,6 @@ async def test_a_first_start_is_timed_from_the_click_in_stages_that_add_up(
     assert not [key for key in found if key[0] == "wake"]
 
 
-@pytest.mark.usefixtures("hosted_v2_on")
 async def test_a_wake_is_timed_without_provision_stages(
     harness: Harness,
     hosted_metrics: MetricsRegistry,  # noqa: F811
@@ -216,7 +214,6 @@ async def test_a_wake_is_timed_without_provision_stages(
     assert abs(sum(parts) - found[("wake", "total")][1]) < 0.01
 
 
-@pytest.mark.usefixtures("hosted_v2_on")
 async def test_a_first_click_on_a_box_already_ready_is_a_first_start_of_nothing(
     harness: Harness,
     hosted_metrics: MetricsRegistry,  # noqa: F811
@@ -237,7 +234,9 @@ async def test_a_first_click_on_a_box_already_ready_is_a_first_start_of_nothing(
     assert machine.heartbeat is not None and FIRST_CLICK_KEY in machine.heartbeat
 
 
-async def test_with_v2_off_no_clock_is_kept(harness: Harness, monkeypatch) -> None:
+async def test_without_a_box_cluster_no_clock_is_kept(
+    harness: Harness, monkeypatch
+) -> None:
     monkeypatch.setattr(box_cluster, "_process_on", False)
     owner = await add_member(harness.session_factory, "ada")
     async with (

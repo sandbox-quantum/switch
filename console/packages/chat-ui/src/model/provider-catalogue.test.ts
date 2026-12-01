@@ -29,7 +29,29 @@ describe('providerLoginKinds', () => {
   });
 });
 
+describe('providerLoginKinds on a Switch Cloud box', () => {
+  it("never offers Codex's own sign-in, only an OpenAI API key", () => {
+    for (const thisComputer of [true, false])
+      expect(providerLoginKinds('codex', thisComputer, true)).toEqual([
+        { value: 'api-key', label: 'API key' },
+      ]);
+  });
+
+  it("leaves every other provider's logins as they are", () => {
+    for (const provider of ['claude', 'cursor', 'opencode', 'antigravity', 'pi'])
+      for (const thisComputer of [true, false])
+        expect(providerLoginKinds(provider, thisComputer, true)).toEqual(
+          providerLoginKinds(provider, thisComputer)
+        );
+  });
+});
+
 describe('loginHint', () => {
+  it("asks Codex for an OpenAI API key, by OpenAI's name", () => {
+    expect(loginHint('codex', 'Codex', 'api-key', 'key')).toBe('Paste an OpenAI API key.');
+    expect(loginHint('cursor', 'Cursor CLI', 'api-key', 'key')).toBe('Paste a Cursor CLI API key.');
+  });
+
   it("names each provider's own sign-in file", () => {
     expect(loginHint('codex', 'Codex', 'auth-json', 'key')).toContain('~/.codex/auth.json');
     expect(loginHint('opencode', 'OpenCode', 'auth-json', 'key')).toContain(
