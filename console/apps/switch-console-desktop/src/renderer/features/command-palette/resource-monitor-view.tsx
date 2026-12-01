@@ -1,3 +1,4 @@
+import { formatBytes } from '@switch-console/chat-ui/model/format-bytes';
 import {
   Tooltip,
   TooltipContent,
@@ -7,7 +8,6 @@ import { Activity, ArrowLeft, Check, Copy } from 'lucide-react';
 import { observer } from 'mobx-react-lite';
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { appState } from '@renderer/lib/stores/app-state';
-import { formatBytes } from '@renderer/utils/formatBytes';
 import type { ResourceAppProcess, ResourceSnapshot } from '@shared/resource-monitor';
 import { appProcessLabel, formatReport, sortAppProcesses } from './resource-monitor-utils';
 

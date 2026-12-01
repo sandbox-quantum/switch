@@ -39,12 +39,18 @@ from switch_core.db.models import (
 from switch_core.db.session_scope import tenant_session
 from switch_core.db.stores.agent_store import AgentStore
 from switch_core.db.stores.api_key_store import ApiKeyStore
+from switch_core.db.stores.hosted_machine_store import CloudMachineStore, box_deleted
 from switch_core.db.stores.organization_store import OrganizationStore
 from switch_core.db.stores.template_store import TemplateStore
 from switch_core.db.stores.user_store import UserStore
 from switch_core.gateway import dependencies as gw_deps
 from switch_core.gateway.auth import create_jwt
 from switch_core.gateway.auth_routes import router
+from switch_core.visibility.box_removal import (
+    claim_removal,
+    record_removal_gone,
+    removal_state,
+)
 from tests.conftest import TEST_KEYRING, RLSHarness
 from tests.switch_core.accounts.test_account_deletion import (
     ADMIN_EMAIL,
@@ -251,7 +257,7 @@ async def test_it_purges_an_organization_nobody_else_is_in(
         )
 
     assert response.status_code == 200, response.text
-    assert response.json() == {"ok": True}
+    assert response.json() == {"finished": True, "waiting": None}
     assert 'switch_auth=""' in response.headers["set-cookie"]
     assert installer.released == [f"T-{solo}"]
     assert ("client.changed", {"tenant_id": solo}) in signals.published
@@ -389,7 +395,7 @@ async def test_in_a_shared_organization_it_purges_only_what_the_caller_is_alone_
         assert await session.get(OrganizationMember, (organization_id, user_id)) is None
 
 
-async def test_a_purge_that_must_wait_is_refused_with_nothing_deleted(
+async def test_a_purge_that_must_wait_says_so_with_nothing_deleted(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
     user_id, email, solo, organization_id = await _solo_workspace(session_factory)
@@ -419,8 +425,12 @@ async def test_a_purge_that_must_wait_is_refused_with_nothing_deleted(
             "/auth/me/reset-test-account", json={"email": email}
         )
 
-    assert response.status_code == 409
-    assert "service token(s) not yet revoked" in response.json()["detail"]
+    # Waiting, not refused: asking again once the tokens are revoked finishes
+    # it. Nobody is signed out meanwhile.
+    assert response.status_code == 200, response.text
+    assert response.json()["finished"] is False
+    assert "service token(s) not yet revoked" in response.json()["waiting"]
+    assert "set-cookie" not in response.headers
     async with session_factory() as session:
         assert await session.get(User, user_id) is not None
         assert await session.get(Tenant, solo) is not None
@@ -596,8 +606,12 @@ async def test_in_a_shared_organization_a_cloud_machine_is_torn_down_first(
         waiting = await client.post(
             "/auth/me/reset-test-account", json={"email": email}
         )
-        assert waiting.status_code == 409, waiting.text
-        assert "being torn down" in waiting.json()["detail"]
+        # Not a refusal: the teardown has started, so it says so and waits,
+        # signing nobody out.
+        assert waiting.status_code == 200, waiting.text
+        assert waiting.json()["finished"] is False
+        assert "being torn down" in waiting.json()["waiting"]
+        assert "set-cookie" not in waiting.headers
         async with session_factory() as session:
             assert await session.get(Tenant, mine) is not None
             assert await session.get(User, user_id) is not None
@@ -611,6 +625,8 @@ async def test_in_a_shared_organization_a_cloud_machine_is_torn_down_first(
         )
 
     assert response.status_code == 200, response.text
+    assert response.json() == {"finished": True, "waiting": None}
+    assert 'switch_auth=""' in response.headers["set-cookie"]
     async with session_factory() as session:
         assert await session.get(User, user_id) is None
         assert await session.get(Tenant, mine) is None
@@ -776,3 +792,132 @@ async def test_the_reset_check_is_not_found_unless_resets_are_allowed(
     async with _client(app, user_id, email, solo) as client:
         answer = await client.get("/auth/me/deletion", params={"mode": "reset"})
     assert answer.status_code == 404
+
+
+# ── A box (hosted agents' cloud machine) ─────────────────────────────────────
+
+
+async def _box(session_factory, tenant_id: str, user_id: str) -> str:
+    async with tenant_session(session_factory, tenant_id) as session:
+        machine = await seed_machine(
+            session,
+            owner_id=user_id,
+            state="ready",
+            desired_state="running",
+            stop_reason=None,
+            revision=1,
+            backend="box",
+        )
+        await session.commit()
+        return machine.id
+
+
+async def _scaler_stops(session_factory, machine_id: str) -> None:
+    """The box scaler takes a box wanted deleted to 0 and reports it stopped,
+    so Core counts it deleted (`box_deleted`), naming its disk for removal."""
+    async with session_factory() as session:
+        machine = await CloudMachineStore().locked(session, machine_id)
+        assert machine is not None and machine.desired_state == "deleted"
+        await box_deleted(session, machine, datetime.now(UTC))
+        await session.commit()
+
+
+async def _removal_runs(session_factory, machine_id: str) -> None:
+    """The provisioner claims the removal and confirms the disk gone."""
+    async with session_factory() as session:
+        claimed = await claim_removal(session, datetime.now(UTC))
+        assert claimed is not None and claimed.machine_id == machine_id
+        await session.commit()
+    async with session_factory() as session:
+        assert await record_removal_gone(
+            session, machine_id, claimed.claim_token, datetime.now(UTC)
+        )
+        await session.commit()
+
+
+async def test_starting_over_waits_for_the_box_disk_and_never_revives_it(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """A box is gone for good: the reset waits until its disk is confirmed
+    removed, and the account's next box is a new one, never the old row (and
+    its disk) brought back."""
+    user_id, email, solo, _ = await _solo_workspace(session_factory)
+    machine_id = await _box(session_factory, solo, user_id)
+
+    app, _, _ = _app(session_factory, enabled=True)
+    async with _client(app, user_id, email, solo) as client:
+        first = await client.post("/auth/me/start-over", json={"email": email})
+        assert first.json()["finished"] is False
+        await _scaler_stops(session_factory, machine_id)
+        removing = await client.post("/auth/me/start-over", json={"email": email})
+        assert removing.json()["finished"] is False
+        assert "its disk is being removed" in removing.json()["waiting"]
+        assert "set-cookie" not in removing.headers
+        async with session_factory() as session:
+            assert await session.get(Tenant, solo) is not None
+        await _removal_runs(session_factory, machine_id)
+        done = await client.post("/auth/me/start-over", json={"email": email})
+
+    assert done.json() == {"finished": True, "waiting": None}
+    async with session_factory() as session:
+        assert await session.get(Tenant, solo) is None
+        assert await removal_state(session, machine_id) == "gone"
+        assert not await CloudMachineStore()._revivable(session, user_id)
+
+
+async def test_resetting_keeps_the_box_row_until_its_disk_is_removed(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """Deleting the account deletes its machine rows, and the removal works
+    from the row: so the reset finishes only once the disk is confirmed gone,
+    never leaving a disk nobody can remove."""
+    user_id, email, mine, _ = await _shared_organization(session_factory)
+    machine_id = await _box(session_factory, mine, user_id)
+
+    app, _, _ = _app(session_factory, enabled=True)
+    async with _client(app, user_id, email, mine) as client:
+        first = await client.post("/auth/me/reset-test-account", json={"email": email})
+        assert first.status_code in (200, 409), first.text
+        await _scaler_stops(session_factory, machine_id)
+        removing = await client.post(
+            "/auth/me/reset-test-account", json={"email": email}
+        )
+        assert "its disk is being removed" in removing.text
+        async with session_factory() as session:
+            assert await session.get(User, user_id) is not None
+            assert await session.get(CloudMachine, machine_id) is not None
+        await _removal_runs(session_factory, machine_id)
+        done = await client.post("/auth/me/reset-test-account", json={"email": email})
+
+    assert done.status_code == 200, done.text
+    async with session_factory() as session:
+        assert await session.get(User, user_id) is None
+        assert await session.get(CloudMachine, machine_id) is None
+        assert await removal_state(session, machine_id) == "gone"
+
+
+async def test_a_sole_organization_reset_also_waits_for_the_box_disk(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """When the purge itself deletes the account (an organization nobody else
+    is in), the reset's own teardown still runs first."""
+    user_id, email, solo, _ = await _solo_workspace(session_factory)
+    machine_id = await _box(session_factory, solo, user_id)
+
+    app, _, _ = _app(session_factory, enabled=True)
+    async with _client(app, user_id, email, solo) as client:
+        await client.post("/auth/me/reset-test-account", json={"email": email})
+        await _scaler_stops(session_factory, machine_id)
+        removing = await client.post(
+            "/auth/me/reset-test-account", json={"email": email}
+        )
+        assert "its disk is being removed" in removing.text
+        async with session_factory() as session:
+            assert await session.get(CloudMachine, machine_id) is not None
+        await _removal_runs(session_factory, machine_id)
+        done = await client.post("/auth/me/reset-test-account", json={"email": email})
+
+    assert done.status_code == 200, done.text
+    async with session_factory() as session:
+        assert await session.get(User, user_id) is None
+        assert await removal_state(session, machine_id) == "gone"

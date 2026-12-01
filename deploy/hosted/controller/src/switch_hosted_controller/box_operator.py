@@ -462,39 +462,22 @@ def template_revision(config: OperatorConfig) -> str:
     return f"{TEMPLATE_VERSION}-{hashlib.sha256(made_of.encode()).hexdigest()[:12]}"
 
 
-def box_objects(action: ProvisionAction, config: OperatorConfig) -> list[tuple[str, dict]]:
-    """Every object of the user's box, each with the step it belongs to, in the order they must exist: the namespace,
-    then its network policies (before anything that could run), then the rest, the StatefulSet last and at 0
-    replicas. Built from the operator's own configuration and Core's three
-    checked fields only."""
-    size = config.sizes.get(action.size or config.default_size)
-    if size is None:
-        raise ProvisionFailed("object_refused")
-    ns = action.namespace or namespace_for(action.user)
-    if not NAMESPACE_RE.fullmatch(ns):
-        raise ProvisionFailed("name_refused")
-    # The box's identity (the template's __USER__): its name minus `agents-`, so `user-k1-…` for a person-keyed box,
-    # exactly as before, and `box-k1-…` for a box-keyed one. Its one name label is the shape's own (P1).
-    label, user_name = name_label(ns)
-    # The zone from the name's own keyed id: unchanged for a person-keyed box, so an existing box still matches.
-    zone = zone_for(user_name.split("-", 1)[1], config.zones)
+AGENT_EGRESS = "agent-egress"
+#: How often every live box's `agent-egress` is checked against the operator's current configuration (a woken box
+#: runs with the rule it was made with until then; a stale one only ever reaches less, never more).
+EGRESS_RECHECK_S = 300.0
+#: The box namespace's label that marks a migration's copy window (`enforce: baseline`): its `agent-egress` is the
+#: migration runner's to set aside and put back then, never the operator's.
+ENFORCE_LABEL = "pod-security.kubernetes.io/enforce"
 
-    def meta(name: str) -> dict:
-        return {"name": name, "namespace": ns}
 
-    # As split template v2 has it. The machine-id annotation is what makes an existing namespace this box's own: one
-    # made for any other machine never matches.
-    namespace = namespace_object(ns, action.machine_id)
-    default_deny = {
+def egress_policy(ns: str, config: OperatorConfig) -> dict:
+    """A box's one rule out (`agent-egress`), from the operator's configuration alone: DNS, the Switch server's
+    ranges on 443, and the egress proxy."""
+    return {
         "apiVersion": "networking.k8s.io/v1",
         "kind": "NetworkPolicy",
-        "metadata": meta("default-deny"),
-        "spec": {"podSelector": {}, "policyTypes": ["Ingress", "Egress"]},
-    }
-    egress = {
-        "apiVersion": "networking.k8s.io/v1",
-        "kind": "NetworkPolicy",
-        "metadata": meta("agent-egress"),
+        "metadata": {"name": AGENT_EGRESS, "namespace": ns},
         "spec": {
             "podSelector": {},
             "policyTypes": ["Egress"],
@@ -528,6 +511,38 @@ def box_objects(action: ProvisionAction, config: OperatorConfig) -> list[tuple[s
             ],
         },
     }
+
+
+def box_objects(action: ProvisionAction, config: OperatorConfig) -> list[tuple[str, dict]]:
+    """Every object of the user's box, each with the step it belongs to, in the order they must exist: the namespace,
+    then its network policies (before anything that could run), then the rest, the StatefulSet last and at 0
+    replicas. Built from the operator's own configuration and Core's three
+    checked fields only."""
+    size = config.sizes.get(action.size or config.default_size)
+    if size is None:
+        raise ProvisionFailed("object_refused")
+    ns = action.namespace or namespace_for(action.user)
+    if not NAMESPACE_RE.fullmatch(ns):
+        raise ProvisionFailed("name_refused")
+    # The box's identity (the template's __USER__): its name minus `agents-`, so `user-k1-…` for a person-keyed box,
+    # exactly as before, and `box-k1-…` for a box-keyed one. Its one name label is the shape's own (P1).
+    label, user_name = name_label(ns)
+    # The zone from the name's own keyed id: unchanged for a person-keyed box, so an existing box still matches.
+    zone = zone_for(user_name.split("-", 1)[1], config.zones)
+
+    def meta(name: str) -> dict:
+        return {"name": name, "namespace": ns}
+
+    # As split template v2 has it. The machine-id annotation is what makes an existing namespace this box's own: one
+    # made for any other machine never matches.
+    namespace = namespace_object(ns, action.machine_id)
+    default_deny = {
+        "apiVersion": "networking.k8s.io/v1",
+        "kind": "NetworkPolicy",
+        "metadata": meta("default-deny"),
+        "spec": {"podSelector": {}, "policyTypes": ["Ingress", "Egress"]},
+    }
+    egress = egress_policy(ns, config)
     quota = {
         "apiVersion": "v1",
         "kind": "ResourceQuota",
@@ -1318,6 +1333,12 @@ class OperatorKube(Protocol):
     def create_or_get(
         self, obj: dict
     ) -> dict | None: ...  # None when created, else the existing object
+    def replace(
+        self, obj: dict, resource_version: str
+    ) -> dict: ...  # PUT at that version: Refused on 403/422, HTTPError 409 if it changed meanwhile
+    def get_policy(
+        self, namespace: str, name: str
+    ) -> dict | None: ...  # a box's network policy, None when there is none
     def box_map(self) -> tuple[dict[str, str], str]: ...  # the map and its resourceVersion
     def write_box_map(
         self, boxes: dict[str, str], resource_version: str
@@ -1375,6 +1396,7 @@ class BoxOperator:
         self._sleep = sleep
         self._names_admitted = False
         self._names_checked: float | None = None
+        self._egress_checked: float | None = None
         self._t2_refused_until = 0.0
         self._inventory_refused_until = 0.0
         self._removal: dict[str, Any] | None = (
@@ -1454,6 +1476,7 @@ class BoxOperator:
         """Takes the held removal one step on, then claims and makes at most one box. False when Core had nothing
         waiting."""
         self.removal_once()
+        self.refresh_egress()
         raw = self._claim()
         if raw is None:
             return False
@@ -1707,6 +1730,12 @@ class BoxOperator:
                 self._agents_disk = _pvc_storage(existing)
         elif obj["kind"] == "ConfigMap" and obj["metadata"]["name"] == CA_CONFIGMAP:
             ours = ca_matches(existing, obj, self._config)
+        elif obj["kind"] == "NetworkPolicy" and obj["metadata"]["name"] == AGENT_EGRESS:
+            # A box made, bound or made again under an older configuration (a Switch server range since changed)
+            # gets today's rule rather than keeping the old one for good.
+            if existing.get("spec") != obj["spec"]:
+                self._replace_egress(existing, obj, refused)
+            return
         else:
             ours = matches(existing, obj)
         if not ours:
@@ -1714,6 +1743,67 @@ class BoxOperator:
                 "Already there, and not ours: %s %s", obj["kind"], obj["metadata"]["name"]
             )
             raise ProvisionFailed(refused)
+
+    # ---- a box's rule out, kept to the current configuration ----
+
+    def _replace_egress(self, existing: dict, wanted: dict, refused: str) -> None:
+        """Replace a box's `agent-egress` that differs from the current configuration's, at the version read.
+        Never during a migration's copy window (the runner's then). Logs names and outcomes only."""
+        namespace = wanted["metadata"]["namespace"]
+        version = (existing.get("metadata") or {}).get("resourceVersion")
+        if not isinstance(version, str) or not version:
+            raise ProvisionFailed(refused)
+        body = copy.deepcopy(wanted)
+        body["metadata"]["resourceVersion"] = version
+        try:
+            self._cluster(refused, self._kube.replace, body, version)
+        except Refused as error:
+            logger.error(
+                "Box operator ALERT: the cluster refused bringing a box's agent-egress up to date (%s): namespace=%s",
+                error.status or "refused",
+                namespace,
+            )
+            raise ProvisionFailed(refused) from None
+        logger.info("Box agent-egress brought up to date: namespace=%s", namespace)
+
+    def refresh_egress(self) -> int:
+        """Every EGRESS_RECHECK_S: each live box's `agent-egress`, compared with the current configuration's and
+        replaced where it differs, so a box woken after a change runs with today's rule. A box in a migration's
+        copy window, or with no rule (set aside, or a pool box), is left alone. Returns how many were replaced;
+        never stops a claim."""
+        now = self._clock()
+        if self._egress_checked is not None and now - self._egress_checked < EGRESS_RECHECK_S:
+            return 0
+        self._egress_checked = now
+        try:
+            boxes, _ = self._kube.box_map()
+            live = sorted(set(live_boxes(boxes, self._removals()).values()))
+        except Exception as error:
+            logger.warning("Box map not read for the egress check (%s).", type(error).__name__)
+            return 0
+        replaced = 0
+        for namespace in live:
+            try:
+                existing = self._kube.get_policy(namespace, AGENT_EGRESS)
+                if existing is None:
+                    continue
+                wanted = egress_policy(namespace, self._config)
+                if existing.get("spec") == wanted["spec"]:
+                    continue
+                labels = ((self._kube.get_namespace(namespace) or {}).get("metadata") or {}).get(
+                    "labels"
+                ) or {}
+                if labels.get(ENFORCE_LABEL) != "restricted":
+                    continue  # a migration's copy window, or not a box as the operator makes them
+                self._replace_egress(existing, wanted, "policy_refused")
+                replaced += 1
+            except (ProvisionFailed, HTTPError, URLError, OSError, ValueError) as error:
+                logger.warning(
+                    "Box agent-egress not checked (%s): namespace=%s",
+                    type(error).__name__,
+                    namespace,
+                )
+        return replaced
 
     # ---- retired boxes (`box-removals`) ----
 

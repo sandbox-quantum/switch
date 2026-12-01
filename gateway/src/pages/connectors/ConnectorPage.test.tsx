@@ -24,7 +24,7 @@ function signedIn({ admin = false, orgAdmin = false, operator = false, connector
       administersOrganization: orgAdmin,
       isOperator: operator,
       canManageConnectorApps: connectorApps,
-      features: { gateway_v2: true },
+      features: {},
     },
     isOperator: operator,
   } as unknown as ReturnType<typeof useAuth>);
@@ -149,7 +149,7 @@ describe("a connector's page", () => {
 
     expect(await screen.findByText("Connected as ada-example · Read and write")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Disconnect" })).toBeTruthy();
-    const general = screen.getByRole("region", { name: "General" });
+    const general = screen.getByRole("heading", { name: "General" }).closest("section") as HTMLElement;
     expect(within(general).getByText("Sign in at Example")).toBeTruthy();
     expect(within(general).getByText("1 hour")).toBeTruthy();
     expect(within(general).getByRole("link", { name: /Privacy policy/ })).toHaveProperty(
@@ -242,15 +242,15 @@ describe("a connector's page", () => {
 
     const connect = (await screen.findByRole("button", { name: "Connect" })) as HTMLButtonElement;
     expect(connect.disabled).toBe(true);
-    expect(connect.parentElement?.getAttribute("aria-label")).toMatch(/^Switched off in Acme by a workspace admin/);
-    expect(screen.getByText("Off in Acme")).toBeTruthy();
+    expect(connect.parentElement?.getAttribute("title")).toMatch(/^Switched off in Acme by a workspace admin/);
+    expect(screen.getByText("Off in this workspace")).toBeTruthy();
 
     cleanup();
     server(serviceConnection({ auth_type: "api_key", connectable: false, unavailable_reason: "Example can't be connected here." }));
     renderPage();
     const keys = (await screen.findByRole("button", { name: "Add keys" })) as HTMLButtonElement;
     expect(keys.disabled).toBe(true);
-    expect(keys.parentElement?.getAttribute("aria-label")).toBe("Example can't be connected here.");
+    expect(keys.parentElement?.getAttribute("title")).toBe("Example can't be connected here.");
   });
 
   it("says a connector not built yet is coming, not off, and claims nothing of how it signs in", async () => {
@@ -260,7 +260,7 @@ describe("a connector's page", () => {
 
     expect(await screen.findByText("Coming soon")).toBeTruthy();
     expect(screen.queryByText(/A workspace admin can turn it on/)).toBeNull();
-    expect(screen.queryByRole("button", { name: "Connect" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Connect( |$)/ })).toBeNull();
     expect(screen.queryByRole("link", { name: "Workspace settings" })).toBeNull();
     expect(screen.queryByText("Sign-in")).toBeNull();
     expect(screen.queryByText("Agent access lasts")).toBeNull();
@@ -657,7 +657,7 @@ describe("connecting from a connector's page", () => {
     });
     renderPage();
 
-    fireEvent.click(await screen.findByRole("button", { name: "Connect" }));
+    fireEvent.click(await screen.findByRole("button", { name: /^Connect / }));
     await waitFor(() => expect(assign).toHaveBeenCalledWith("https://switch.example.test/authorize?state=flow-1"));
     expect(calls.map((call) => `${call.method} ${call.path}`)).toContain("POST /service-connections/example/flows/web");
     expect(screen.queryByText("Connect from Switch Console")).toBeNull();
@@ -670,7 +670,7 @@ describe("connecting from a connector's page", () => {
     });
     renderPage("github");
 
-    fireEvent.click(await screen.findByRole("button", { name: "Connect" }));
+    fireEvent.click(await screen.findByRole("button", { name: /^Connect / }));
     await waitFor(() => expect(assign).toHaveBeenCalledWith("https://switch.example.test/gh?state=flow-2"));
     expect(calls.map((call) => `${call.method} ${call.path}`)).toContain("POST /provider-connections/github/flows/web");
   });
@@ -755,7 +755,7 @@ describe("connecting from a connector's page", () => {
       "DELETE /service-connections/example/flows/flow-1": {},
     });
     renderPage("example", { back: { label: "planner", to: "/agents/a1" } });
-    fireEvent.click(await screen.findByRole("button", { name: "Connect" }));
+    fireEvent.click(await screen.findByRole("button", { name: /^Connect / }));
     await waitFor(() => expect(assign).toHaveBeenCalled());
     cleanup();
 
@@ -808,7 +808,7 @@ describe("connecting by pasting a token in place of a sign-in", () => {
     });
     renderPage("datadog");
 
-    fireEvent.click(await screen.findByRole("button", { name: "Connect" }));
+    fireEvent.click(await screen.findByRole("button", { name: /^Connect / }));
     expect(screen.queryByText("Connect from Switch Console")).toBeNull();
     const dialog = await screen.findByRole("dialog");
     expect(within(dialog).getByText(/To sign in with your account instead, connect it from Switch Console/)).toBeTruthy();
@@ -858,7 +858,7 @@ describe("connecting by pasting a token in place of a sign-in", () => {
     expect(within(choices).getByRole("region", { name: "Switch GitHub App" })).toBeTruthy();
     expect(within(choices).getByText("Agents act as you, wherever the token reaches")).toBeTruthy();
     expect(within(choices).getByRole("button", { name: "Sign in with GitHub" })).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "Connect" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Connect( |$)/ })).toBeNull();
     fireEvent.click(within(choices).getByRole("button", { name: "Use a token" }));
     const dialog = await screen.findByRole("dialog", { name: "Connect GitHub with a personal access token" });
     expect(within(dialog).queryByText(/connect it from Switch Console/)).toBeNull();
@@ -913,7 +913,7 @@ describe("connecting by pasting a token in place of a sign-in", () => {
       expect(within(token).getByText("Available now")).toBeTruthy();
       expect(screen.getByText("A personal access token (the Switch GitHub App isn't set up here)")).toBeTruthy();
       // Only the token's button connects: no Connect beside the name.
-      expect(screen.queryByRole("button", { name: "Connect" })).toBeNull();
+      expect(screen.queryByRole("button", { name: /^Connect( |$)/ })).toBeNull();
       fireEvent.click(within(token).getByRole("button", { name: "Use a token" }));
       const dialog = await screen.findByRole("dialog", { name: "Connect GitHub with a personal access token" });
       expect(within(dialog).queryByText(/connect it from Switch Console/)).toBeNull();
@@ -959,7 +959,7 @@ describe("connecting by pasting a token in place of a sign-in", () => {
     });
     renderPage("datadog");
 
-    fireEvent.click(await screen.findByRole("button", { name: "Connect" }));
+    fireEvent.click(await screen.findByRole("button", { name: /^Connect / }));
     const dialog = await screen.findByRole("dialog");
     fireEvent.click(within(dialog).getByRole("button", { name: "API and application keys" }));
     expect(within(dialog).getByText(/Never expires; only Datadog can revoke it\./)).toBeTruthy();
@@ -994,7 +994,7 @@ describe("connecting by pasting a token in place of a sign-in", () => {
     );
     renderPage("datadog");
 
-    fireEvent.click(await screen.findByRole("button", { name: "Connect" }));
+    fireEvent.click(await screen.findByRole("button", { name: /^Connect / }));
     const dialog = await screen.findByRole("dialog");
     fireEvent.change(within(dialog).getByLabelText("Personal access token"), { target: { value: "bad" } });
     fireEvent.click(within(dialog).getByRole("button", { name: "Connect" }));

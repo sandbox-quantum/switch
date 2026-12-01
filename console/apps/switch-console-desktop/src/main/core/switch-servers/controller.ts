@@ -63,6 +63,7 @@ import {
   type UpdateDecisionSettingsResult,
   type UpdateTrustSettingsParams,
   type UpdateTrustSettingsResult,
+  type TestAccountResetProgress,
 } from '@shared/core/switch-servers/switch-servers';
 import type { JoinableWorkspaces, PendingInvitations } from '@shared/core/workspaces/invitations';
 import { isWithdrawnWorkspace, type Workspace } from '@shared/core/workspaces/workspaces';
@@ -828,11 +829,16 @@ export const switchServersController = createRPCController({
     await forgetSession(params.serverId);
   },
 
-  /** Wipe the signed-in test account on the server, then forget its session here. */
-  resetTestAccount: async (params: { serverId: string; email: string }): Promise<void> => {
+  /** Wipe the signed-in test account on the server, then forget its session
+   * here; while the server still waits on a cloud machine, say so and keep it. */
+  resetTestAccount: async (params: {
+    serverId: string;
+    email: string;
+  }): Promise<TestAccountResetProgress> => {
     const server = await requireReachableServer(params.serverId);
-    await resetMyTestAccount(server, params.email);
-    await forgetSession(params.serverId);
+    const progress = await resetMyTestAccount(server, params.email);
+    if (progress.finished) await forgetSession(params.serverId);
+    return progress;
   },
 
   /**

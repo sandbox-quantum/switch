@@ -167,6 +167,7 @@ def _app(
     signup_mode: str = "default_tenant",
     mailer: InviteMailer | None = None,
     invite_emails_per_day: int = 50,
+    one_organization_one_workspace: bool = True,
 ) -> FastAPI:
     async def _session_dep():
         async with session_factory() as session:
@@ -217,6 +218,7 @@ def _app(
         gateway_cookie_secure=False,
         gateway_tenant_choice_enabled=False,
         gateway_max_workspaces_per_user=max_workspaces_per_user,
+        one_organization_one_workspace=one_organization_one_workspace,
         gateway_signup_mode=signup_mode,
         gateway_invite_emails_per_day=invite_emails_per_day,
         dashboard_base_url="https://switch.example.com/",
@@ -446,7 +448,9 @@ class TestCreateTenant:
         )
         token = _token(user_id, "second-founder@example.invalid", TENANT_A)
 
-        async with _client(_app(session_factory), token) as client:
+        async with _client(
+            _app(session_factory, one_organization_one_workspace=False), token
+        ) as client:
             first = await client.post("/tenants", json={"name": "Widgets Inc"})
             assert first.status_code == 201, first.text
             second = await client.post("/tenants", json={"name": "Widgets Inc"})
@@ -620,7 +624,11 @@ class TestWorkspaceCreationLimit:
         )
         token = _token(user_id, "serial-founder@example.invalid", TENANT_A)
 
-        app = _app(session_factory, max_workspaces_per_user=2)
+        app = _app(
+            session_factory,
+            max_workspaces_per_user=2,
+            one_organization_one_workspace=False,
+        )
         async with _client(app, token) as client:
             assert (
                 await client.post("/tenants", json={"name": "First"})
@@ -667,7 +675,11 @@ class TestWorkspaceCreationLimit:
         )
         token = _token(user_id, "hand-off@example.invalid", TENANT_A)
 
-        app = _app(session_factory, max_workspaces_per_user=1)
+        app = _app(
+            session_factory,
+            max_workspaces_per_user=1,
+            one_organization_one_workspace=False,
+        )
         async with _client(app, token) as client:
             first = await client.post("/tenants", json={"name": "Handed Over"})
             async with session_factory() as session:
@@ -1058,6 +1070,37 @@ class TestInvitationLifecycle:
             membership = await session.get(TenantMember, (TENANT_A, invitee_id))
             assert membership is not None
             assert membership.role == "admin"
+
+    async def test_someone_who_created_an_organization_still_joins_another(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        """One organization each is what a person creates; invitations are
+        how they join more."""
+        await _make_tenant(session_factory, TENANT_A)
+        admin_id = await _make_member(
+            session_factory, name="host", tenant_id=TENANT_A, role="admin"
+        )
+        _id, token = await self._mint(
+            session_factory, tenant_id=TENANT_A, admin_id=admin_id, role="member"
+        )
+        await _make_tenant(session_factory, TENANT_B)
+        founder_id = await _make_member(
+            session_factory, name="founder", tenant_id=TENANT_B, role="admin"
+        )
+        async with session_factory() as session:
+            founder = await session.get(User, founder_id)
+            assert founder is not None
+            founder.organizations_created = 1
+            await session.commit()
+        caller_token = _token(founder_id, "founder@example.invalid", TENANT_B)
+
+        async with _client(_app(session_factory), caller_token) as client:
+            refused = await client.post("/tenants", json={"name": "Another"})
+            joined = await client.post("/invitations/accept", json={"token": token})
+
+        assert refused.status_code == 409, refused.text
+        assert joined.status_code == 200, joined.text
+        assert joined.json()["id"] == TENANT_A
 
     async def test_the_service_account_cannot_accept_an_admin_invitation(
         self, session_factory: async_sessionmaker[AsyncSession]
@@ -3135,7 +3178,6 @@ class TestBudgetRoutes:
                 )
             )
 
-    @pytest.mark.usefixtures("hosted_v2_on")
     async def test_each_budget_change_is_recorded_with_before_and_after(
         self, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:
@@ -3185,7 +3227,6 @@ class TestBudgetRoutes:
         assert rows[1].details == {"before": terms, "after": after}
         assert rows[2].details == {"before": after}
 
-    @pytest.mark.usefixtures("hosted_v2_on")
     async def test_a_budget_change_that_fails_records_nothing(
         self, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:
@@ -3210,7 +3251,6 @@ class TestBudgetRoutes:
         rows = await self._budget_audit(session_factory)
         assert [r.action for r in rows] == ["budget.created"]
 
-    @pytest.mark.usefixtures("hosted_v2_on")
     async def test_a_daily_ai_cap_can_t_be_set_but_an_old_one_still_reads(
         self, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:
@@ -3254,7 +3294,7 @@ class TestBudgetRoutes:
         session_factory: async_sessionmaker[AsyncSession],
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        """The v1/v2 switch: with hosted agents v2 on, each entry carries the
+        """The box-cluster switch: with a box cluster, each entry carries the
         member names over HTTP, not just in the handler's return value."""
         from switch_core import box_cluster
         from switch_core.db.audit import AuditAction, record_audit_event

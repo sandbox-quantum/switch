@@ -427,6 +427,11 @@ class SwitchConfig(BaseSettings):
     # Separate from the box's 3-minute start timeout.
     hosted_wait_limit_minutes: int = Field(default=10, ge=1, le=60)
     hosted_disk_retention_days: int = Field(default=7, ge=1, le=90)
+    # A box with no managed agents yet, claimed or brought back less than this
+    # long ago, is onboarding: Core never retains or removes it, and an idle one
+    # sleeps instead, so a person who takes their time setting up isn't stuck.
+    # Past it, an agentless box is retained as before (the cost cap). 0 is off.
+    hosted_onboarding_grace_hours: int = Field(default=24, ge=0, le=168)
     # How fast and how many boxes Core asks the box provisioner for: a burst
     # or a slow trickle can't fill the cluster.
     hosted_provisions_per_minute: int = Field(default=5, ge=1, le=60)
@@ -555,6 +560,17 @@ class SwitchConfig(BaseSettings):
     # an operator provisioning workspaces for other people is not that.
     # docs/old/multi-tenancy-phase2-tenants.md, §5.
     gateway_max_workspaces_per_user: int = 3
+
+    # Each person may create one organization (`users.organizations_created`),
+    # and each organization has one workspace: anyone else joins by
+    # invitation. Bounds self-service only, so the platform operator may
+    # still create either, and organizations and workspaces that already
+    # exist are left as they are. Off restores the older model, where an
+    # organization's `org_admin` adds workspaces to it and a person creates
+    # organizations up to gateway_max_workspaces_per_user. Unset follows the
+    # deployment: on for Switch Cloud, off otherwise. Read it through
+    # `one_organization_one_workspace`.
+    gateway_one_organization_one_workspace: bool | None = None
 
     # Test and canary servers only. Lets a person wipe their own account
     # through `POST /auth/me/reset-test-account`: the messaging apps, rooms,
@@ -1654,6 +1670,12 @@ class SwitchConfig(BaseSettings):
         if self.managed_by_console:
             return "managed_by_console"
         return "self_hosted"
+
+    @property
+    def one_organization_one_workspace(self) -> bool:
+        if self.gateway_one_organization_one_workspace is not None:
+            return self.gateway_one_organization_one_workspace
+        return self.deployment_kind == "switch_cloud"
 
     @property
     def hosted_agents_enabled(self) -> bool:

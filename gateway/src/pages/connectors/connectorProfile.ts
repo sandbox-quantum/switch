@@ -4,6 +4,7 @@
  * connector is off in the workspace and who can change that, and the lines
  * its facts and lists read.
  */
+import type { ConnectorCardView } from "@switch-console/chat-ui/contracts/connectors";
 import type {
   ConnectedPerson,
   ServiceConnection,
@@ -284,4 +285,59 @@ export function revokeConfirmation(
  * act as its owner, the viewer (null) or someone else, by name. */
 export function openAgentNote(ownerName: string | null): string {
   return `Others can address it; it would act as ${ownerName ?? "you"}.`;
+}
+
+/** Who is looking, as far as a connector's card cares: whether they turn
+ * services on for the workspace, and whether they set up connector apps. */
+export interface CardViewer {
+  administers: boolean;
+  setsUpApps: boolean;
+}
+
+/**
+ * A connector's card as Switch Console's catalog draws it: one state, with
+ * its reason, and the one control the person looking can use. When several
+ * apply, the first of these wins: not built yet, not usable here (except an
+ * app not set up yet waits on the workspace's switch first), off in this
+ * workspace, needing a fresh sign-in, connected, and otherwise ready to
+ * connect where that can start from here.
+ */
+export function connectorCardView(
+  connection: ServiceConnection,
+  viewer: CardViewer,
+  meta: string,
+  busy: boolean,
+): ConnectorCardView {
+  const base = {
+    slug: connection.slug,
+    name: connection.name,
+    description: connection.description,
+    meta,
+    comingSoon: !connection.enabled,
+    blocked: !connection.workspace_enabled || !connection.connectable,
+    busy,
+  };
+  const muted = (label: string, detail: string | null, quick: ConnectorCardView["quick"]) => ({
+    ...base,
+    badge: { label, tone: "muted" as const },
+    detail,
+    quick,
+  });
+  if (!connection.enabled) return muted("Coming soon", null, null);
+  const setUpLater = connection.unavailable_code === "app_not_set_up" && !connection.workspace_enabled;
+  if (connection.unavailable_reason !== null && !setUpLater)
+    return connection.unavailable_code === "app_not_set_up" && viewer.setsUpApps
+      ? muted("Needs setup", `Set up its app once, and everyone here can connect ${connection.name}.`, "set_up")
+      : muted("Unavailable", connection.unavailable_reason, null);
+  if (!connection.workspace_enabled)
+    return connection.organization_locked
+      ? muted("Off in this workspace", "Set by your organization.", null)
+      : viewer.administers
+        ? muted("Off in this workspace", "Turn it on so people in this workspace can connect it.", "turn_on")
+        : muted("Off in this workspace", "Ask a workspace admin to turn it on.", null);
+  if (connection.status === "needs_reauthorization")
+    return { ...base, badge: { label: "Reconnect needed", tone: "problem" }, detail: brokenLine(connection), quick: null };
+  if (connection.status === "active") return { ...base, badge: null, detail: null, quick: "connected" };
+  const way = connectWay(connection);
+  return { ...base, badge: null, detail: null, quick: way === "web" || way === "key" || way === "paste" ? "connect" : null };
 }

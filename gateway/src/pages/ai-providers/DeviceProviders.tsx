@@ -94,14 +94,18 @@ export function providerRows(device: Controller, label: (provider: string) => st
     checked: report.checked_at
       ? { label: formatRelative(report.checked_at), title: absoluteTitle(report.checked_at) }
       : null,
-    canGive: report.installed && online && Boolean(device.public_key) && loginOffered(report.provider),
+    canGive:
+      report.installed &&
+      online &&
+      Boolean(device.public_key) &&
+      loginOffered(report.provider, device.kind === "ec2"),
     canRecheck: report.installed && online,
   }));
 }
 
-/** Whether this page can give `provider` a login: by what can be pasted or picked here. */
-export function loginOffered(provider: string): boolean {
-  return providerLoginKinds(provider, false).length > 0;
+/** Whether this page can give `provider` a login: by what can be pasted or picked here, and the device takes. */
+export function loginOffered(provider: string, cloud = false): boolean {
+  return providerLoginKinds(provider, false, cloud).length > 0;
 }
 
 /** A provider as a device last reported it: ready, or why not, in a few words. */
@@ -136,7 +140,8 @@ export function DeviceLoginForm({
   providerName: string;
   onClose: () => void;
 }) {
-  const kinds = providerLoginKinds(provider, false);
+  // A cloud box never takes Codex's own sign-in: only an OpenAI API key.
+  const kinds = providerLoginKinds(provider, false, device.kind === "ec2");
   if (kinds.length === 0) return null;
   const name = deviceName(device);
   return (

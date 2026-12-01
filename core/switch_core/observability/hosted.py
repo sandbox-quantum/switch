@@ -25,7 +25,7 @@ stored beyond counts.
 
 The series both kinds of machine can fill carry `backend`, the kind of
 machine from its row: `vm` for a v1 machine (`V1_BACKEND`) and `box` for a
-hosted agents v2 box (`BOX_BACKEND`). The rest (restarts, the valve, the
+box (`BOX_BACKEND`). The rest (restarts, the valve, the
 provider gateway and the like) only boxes report, and carry no `backend`.
 Nothing here runs without `OTLP_ENDPOINT`: no registry is installed then, and
 the sampler isn't started.
@@ -50,11 +50,16 @@ from switch_core.observability.catalogue import (
     CONTROLLER_CREDENTIAL_REFUSALS,
     HOSTED_AGENT_RESTARTS_10M,
     HOSTED_AGENTS,
+    HOSTED_AGENTS_PER_BOX_MAX,
     HOSTED_AGENTS_STOPPED,
     HOSTED_BOX_ANON_MEMORY,
+    HOSTED_BOX_CPU_USED,
     HOSTED_BOX_EVICTIONS,
     HOSTED_BOX_MEMORY_USED,
     HOSTED_BOX_REMOVALS,
+    HOSTED_BOX_START_STEP_SECONDS,
+    HOSTED_BOXES,
+    HOSTED_BOXES_BY_AGENTS,
     HOSTED_BOXES_EXPECTED,
     HOSTED_BOXES_REPORTING,
     HOSTED_BOXES_VALVE_MEMORY,
@@ -69,6 +74,7 @@ from switch_core.observability.catalogue import (
     HOSTED_OPERATOR_CEILING,
     HOSTED_POOL_BOXES,
     HOSTED_POOL_CLAIMS,
+    HOSTED_POOL_FALLBACKS,
     HOSTED_POOL_REAP_REFUSED,
     HOSTED_POOL_REFILL_SECONDS,
     HOSTED_POOL_RETIRED,
@@ -76,6 +82,7 @@ from switch_core.observability.catalogue import (
     HOSTED_PROVIDER_LOGIN_PROBLEMS,
     HOSTED_PROVISION_SECONDS,
     HOSTED_RECONCILER_SILENCE,
+    HOSTED_ROUTE_REFUSALS,
     HOSTED_SESSIONS,
     HOSTED_START_SECONDS,
     HOSTED_VALVE_PARKS,
@@ -110,7 +117,7 @@ GATEWAY_KINDS = ("agents", "refused")
 PROVIDERS = ("claude", "codex", "opencode", "cursor", "antigravity")
 LOGIN_PROBLEMS = ("missing", "expired")
 # The kinds of cloud machine (`cloud_machines.backend`): a v1 machine and a
-# hosted agents v2 box. Anything else is left out of the gauges, and `other`
+# box. Anything else is left out of the gauges, and `other`
 # on a counter.
 BACKENDS = ("vm", "box")
 V1_BACKEND = "vm"
@@ -324,7 +331,9 @@ def _used_percent(total: Any, free: Any) -> float | None:
 def record_box_report(machine: Mapping[str, Any], backend: str = V1_BACKEND) -> None:
     """How full a cloud machine's memory and disk were, recorded as its report
     arrives (once per machine: `reports_memory`), and a box's anonymous
-    memory where it sends it."""
+    memory and CPU where it sends them. The machine can make all of these up
+    (its owner's agents run there): they are for dashboards only, never for
+    billing, limits or placement without the cluster's own figures."""
     attributes = {"backend": backend_of(backend)}
     memory = _used_percent(
         machine.get("mem_total_bytes"), machine.get("mem_free_bytes")
@@ -336,6 +345,14 @@ def record_box_report(machine: Mapping[str, Any], backend: str = V1_BACKEND) -> 
     )
     if disk is not None:
         metrics().observe(HOSTED_DISK_USED, attributes, disk)
+    cpu = machine.get("cpu_used_percent")
+    if (
+        isinstance(cpu, int | float)
+        and not isinstance(cpu, bool)
+        and 0 <= cpu <= 100
+        and backend == BOX_BACKEND
+    ):
+        metrics().observe(HOSTED_BOX_CPU_USED, {}, float(cpu))
     anon = machine.get("mem_anon_bytes")
     if isinstance(anon, int) and not isinstance(anon, bool) and anon >= 0:
         metrics().observe(HOSTED_BOX_ANON_MEMORY, {}, float(anon))
@@ -347,7 +364,7 @@ def record_evictions(evictions: int | None) -> None:
         metrics().increment(HOSTED_BOX_EVICTIONS, {}, float(_count(evictions)))
 
 
-# A hosted agents v2 box start's cases (the requirement's A and B; a new agent
+# A box start's cases (the requirement's A and B; a new agent
 # or a resumed session on an awake box isn't a box start) and its stages, in
 # the order they happen: the one place these words are defined, which the
 # dashboard and the monitor read (`test_datadog_artifacts`).
@@ -357,6 +374,7 @@ START_STAGES = (
     "box_claimed",  # to the operator claiming the request (first start)
     "box_provisioned",  # to the operator's result (first start)
     "box_running",  # to the scaler seeing the box running
+    "controller_enrolled",  # to the box's controller enrolling (first start)
     "controller_reported",  # to the box's controller reporting
     "ready",  # to Core marking the box ready
     "total",  # the click to ready: the stages above, added up
@@ -369,6 +387,35 @@ def record_start_stage(case: str, stage: str, seconds: float) -> None:
     negative or absurd figure (a clock change) is not."""
     if case in START_CASES and stage in START_STAGES and 0 <= seconds <= 86_400:
         metrics().observe(HOSTED_START_SECONDS, {"case": case, "stage": stage}, seconds)
+
+
+# The cluster's own steps inside a box start's `box_running` stage, in order,
+# as the box scaler reads them from the box pod's status (`start_steps` on its
+# observation). Each is the time from the step before.
+START_STEPS = (
+    "scaled_to_pod_created",  # the scaler scaling up to the pod existing
+    "pod_created_to_scheduled",  # to `PodScheduled`
+    "scheduled_to_initialized",  # to `Initialized` (the starter done)
+    "initialized_to_started",  # to the box container running (pull and start)
+    "started_to_ready",  # to `Ready`
+)
+MAX_STEP_SECONDS = 3600.0
+
+
+def record_start_steps(case: str, steps: Mapping[str, float]) -> None:
+    """A box start's cluster steps, as the scaler read them. Only the fixed
+    words are recorded, and a figure outside 0 to an hour is not."""
+    if case not in START_CASES:
+        return
+    for step in START_STEPS:
+        seconds = steps.get(step)
+        if isinstance(seconds, int | float) and not isinstance(seconds, bool):
+            if 0 <= seconds <= MAX_STEP_SECONDS:
+                metrics().observe(
+                    HOSTED_BOX_START_STEP_SECONDS,
+                    {"case": case, "step": step},
+                    float(seconds),
+                )
 
 
 def record_provisioned(seconds: float, backend: str = V1_BACKEND) -> None:
@@ -552,6 +599,12 @@ def _per_backend() -> dict[str, int]:
     return dict.fromkeys(BACKENDS, 0)
 
 
+# What an owned box is doing, for `switch.hosted.boxes`, and the buckets
+# `switch.hosted.boxes_by_agents` counts boxes in, by their agents.
+BOX_STATES = ("in_use", "awake_idle", "asleep", "retained", "starting", "error")
+AGENT_BUCKETS = ("0", "1", "2", "3-4", "5-8", "9+")
+
+
 @dataclass
 class HostedSnapshot:
     """The gauges' values, as of one sample. The ones both kinds of machine
@@ -580,6 +633,37 @@ class HostedSnapshot:
     gateway_agents: int = 0
     gateway_refused: int = 0
     box_counts: dict[str, int | None] = field(default_factory=dict)
+    boxes: dict[str, int] = field(default_factory=lambda: dict.fromkeys(BOX_STATES, 0))
+    boxes_by_agents: dict[str, int] = field(
+        default_factory=lambda: dict.fromkeys(AGENT_BUCKETS, 0)
+    )
+    agents_per_box_max: int = 0
+
+
+def agent_bucket(agents: int) -> str:
+    if agents <= 2:
+        return str(max(agents, 0))
+    if agents <= 4:
+        return "3-4"
+    if agents <= 8:
+        return "5-8"
+    return "9+"
+
+
+def box_state(row: MachineRow, sessions_running: int) -> str | None:
+    """Which of `BOX_STATES` an owned box is in, or None for one being
+    deleted."""
+    if row.state in ("deleting", "deleted") or row.desired_state == "deleted":
+        return None
+    if row.state == "error":
+        return "error"
+    if row.state == "retained" or row.desired_state == "retained":
+        return "retained"
+    if row.desired_state == "stopped":
+        return "asleep"
+    if row.state == "ready":
+        return "in_use" if sessions_running > 0 else "awake_idle"
+    return "starting"
 
 
 @dataclass(frozen=True)
@@ -592,6 +676,8 @@ class MachineRow:
     heartbeat: Mapping[str, Any] | None
     heartbeat_at: datetime | None
     backend: str = V1_BACKEND
+    # Which of the machine's boxes is current (`visibility/box_identity`).
+    box_generation: int = 0
 
 
 def _fresh(at: Any, now: datetime) -> bool:
@@ -616,6 +702,35 @@ def expected_to_run(row: MachineRow) -> bool:
     return row.state == "ready" and row.desired_state == "running"
 
 
+def _count_box(
+    snap: HostedSnapshot, row: MachineRow, reports: Mapping[Any, Any], now: datetime
+) -> None:
+    """One owned box into `boxes` and, by its last reports however old,
+    `boxes_by_agents`: a box asleep still has its agents."""
+    running = 0
+    agents: int | None = None
+    for report in reports.values():
+        if not isinstance(report, Mapping):
+            continue
+        summary = report.get("metrics")
+        if not isinstance(summary, Mapping):
+            continue
+        if _fresh(report.get("at"), now):
+            running += _count(summary.get("sessions_running"))
+        by_state = summary.get("agents")
+        if isinstance(by_state, Mapping):
+            agents = min(
+                (agents or 0) + sum(_count(n) for n in by_state.values()), MAX_COUNT
+            )
+    state = box_state(row, running)
+    if state is None:
+        return
+    snap.boxes[state] += 1
+    if agents is not None:
+        snap.boxes_by_agents[agent_bucket(agents)] += 1
+        snap.agents_per_box_max = max(snap.agents_per_box_max, agents)
+
+
 def snapshot_of(rows: list[MachineRow], now: datetime) -> HostedSnapshot:
     """The gauges, from the machines' stored summaries."""
     snap = HostedSnapshot()
@@ -631,7 +746,9 @@ def snapshot_of(rows: list[MachineRow], now: datetime) -> HostedSnapshot:
                 snap.boxes_reporting[backend] += 1
         reports = (row.heartbeat or {}).get("controllers") or {}
         if not isinstance(reports, Mapping):
-            continue
+            reports = {}
+        if backend == BOX_BACKEND:
+            _count_box(snap, row, reports, now)
         for workspace_id, report in reports.items():
             if not isinstance(report, Mapping) or not _fresh(report.get("at"), now):
                 continue
@@ -742,6 +859,15 @@ def snapshot_readings(snap: HostedSnapshot) -> Iterator[GaugeReading]:
         )
     yield GaugeReading(HOSTED_GATEWAY, float(snap.gateway_agents), {"kind": "agents"})
     yield GaugeReading(HOSTED_GATEWAY, float(snap.gateway_refused), {"kind": "refused"})
+    for state in BOX_STATES:
+        yield GaugeReading(HOSTED_BOXES, float(snap.boxes[state]), {"state": state})
+    for bucket in AGENT_BUCKETS:
+        yield GaugeReading(
+            HOSTED_BOXES_BY_AGENTS,
+            float(snap.boxes_by_agents[bucket]),
+            {"agents": bucket},
+        )
+    yield GaugeReading(HOSTED_AGENTS_PER_BOX_MAX, float(snap.agents_per_box_max), {})
 
 
 def _rise(previous: int | None, current: int | None) -> int:
@@ -753,8 +879,8 @@ def _rise(previous: int | None, current: int | None) -> int:
 
 
 _MACHINES = text(
-    "SELECT id, state, desired_state, heartbeat, heartbeat_at, backend "
-    "FROM cloud_machines WHERE state <> 'deleted'"
+    "SELECT id, state, desired_state, heartbeat, heartbeat_at, backend, "
+    "box_generation FROM cloud_machines WHERE state <> 'deleted'"
 )
 _POOL = text("SELECT state, count(*) AS boxes FROM hosted_pool_boxes GROUP BY state")
 _OPERATOR = text("SELECT boxes_live, box_ceiling FROM hosted_operator_reports LIMIT 1")
@@ -882,6 +1008,7 @@ class HostedSampler:
                 heartbeat=row.heartbeat if isinstance(row.heartbeat, Mapping) else None,
                 heartbeat_at=row.heartbeat_at,
                 backend=str(row.backend),
+                box_generation=int(row.box_generation),
             )
             for row in result
         ]
@@ -946,6 +1073,36 @@ def record_pool_claim(session: AsyncSession, path: str) -> None:
     )
 
 
+# Why a new box wasn't a warm pool box, so it was made from scratch (or, on
+# a full server, refused): the pool pick's checks in order, then `revived`
+# (the person's cleaned-up row was brought back, which never takes a pool
+# box) and `pool_off` (a pool is set, but this server can't take from it).
+POOL_FALLBACKS = (
+    "no_key",
+    "operator_unseen",
+    "operator_cannot_bind",
+    "not_allowed",
+    "blocked",
+    "no_box",
+    "claim_lost",
+    "retried_move_name",
+    "revived",
+    "pool_off",
+)
+
+
+def record_pool_fallback(session: AsyncSession, reason: str) -> None:
+    """A new box that didn't get a warm pool box, by a fixed `reason`: logged
+    and counted once `session` commits, never who."""
+    word = reason if reason in POOL_FALLBACKS else "other"
+
+    def record() -> None:
+        logger.warning("A new box got no warm pool box (%s).", word)
+        metrics().increment(HOSTED_POOL_FALLBACKS, {"reason": word})
+
+    after_commit(session, record)
+
+
 def record_pool_retired(session: AsyncSession, reason: str) -> None:
     """Count one pool box retired, by a fixed `reason`, once `session`
     commits (`failed_before_owner` reads as `failed_claim`)."""
@@ -989,3 +1146,49 @@ def record_claim_refused(reason: str) -> None:
     if reason not in CLAIM_REFUSALS:
         return
     metrics().increment(HOSTED_CLAIM_REFUSED, {"reason": reason})
+
+
+# The hosted box routes whose refusals are counted, and why each was refused:
+# fixed words chosen by the branch that refused, never read from a message.
+REFUSED_ROUTES = (
+    "ensure",
+    "start",
+    "stop",
+    "retry",
+    "observation",
+    "prepare",
+    "provisioner_result",
+    "provisioner_step",
+    "removal_gone",
+    "pool_gone",
+)
+ROUTE_REFUSALS = (
+    "revision_mismatch",
+    "retained",
+    "deleted",
+    "paused",
+    "turned_off",
+    "admin_stopped",
+    "migrating",
+    "not_in_error",
+    "unavailable",
+    "conflict",
+    "not_found",
+    "not_bound",
+    "owner_left",
+    "enrollment_unavailable",
+    "stale_claim",
+    "other",
+)
+
+
+def record_route_refusal(route: str, reason: str) -> None:
+    """One refused request on a hosted box route. A word outside the sets is
+    counted as `other`, never itself."""
+    metrics().increment(
+        HOSTED_ROUTE_REFUSALS,
+        {
+            "route": route if route in REFUSED_ROUTES else "other",
+            "reason": reason if reason in ROUTE_REFUSALS else "other",
+        },
+    )

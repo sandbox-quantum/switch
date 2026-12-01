@@ -13,6 +13,8 @@ change, and it is not this module's to make.
 
 from __future__ import annotations
 
+import html
+
 import markdown
 
 from switch_core.attachments import ATTACHMENT_GROUP_KEY
@@ -135,10 +137,18 @@ def _rendered(body: str, mentions: list[str] | None) -> str:
     still wants the id there for exactly that reason, so the form is shared
     rather than being made Matrix-only.
     """
-    html: str = markdown.markdown(body)
+    renderer = markdown.Markdown()
+    renderer.preprocessors.deregister("html_block")
+    renderer.inlinePatterns.deregister("html")
+    html_text: str = renderer.convert(body)
     for user_id in mentions or ():
         local = user_id.split(":")[0].lstrip("@")
-        html = html.replace(
-            f"@{local}", f'<a href="https://matrix.to/#/{user_id}">{local}</a>'
+        if not local:
+            continue
+        safe_user_id = html.escape(user_id, quote=True)
+        safe_local = html.escape(local, quote=False)
+        html_text = html_text.replace(
+            f"@{safe_local}",
+            f'<a href="https://matrix.to/#/{safe_user_id}">{safe_local}</a>',
         )
-    return html
+    return html_text

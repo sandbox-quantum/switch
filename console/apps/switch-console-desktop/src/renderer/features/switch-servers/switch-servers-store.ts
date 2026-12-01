@@ -16,6 +16,7 @@ import type {
   SwitchAuthConfig,
   SwitchServer,
   UpdateServerResult,
+  TestAccountResetProgress,
 } from '@shared/core/switch-servers/switch-servers';
 import { gatewaySessionEndedChannel } from '@shared/events/switchServerEvents';
 import { RpcError } from '@shared/lib/ipc/rpc-error';
@@ -820,10 +821,14 @@ export class SwitchServersStore {
     await Promise.all([this.refreshStatus(serverId), workspacesStore.refresh()]);
   }
 
-  /** Wipe the signed-in test account on `serverId`, as `deleteAccount` does. */
-  async resetTestAccount(serverId: string, email: string): Promise<void> {
-    await rpc.switchServers.resetTestAccount({ serverId, email });
-    await Promise.all([this.refreshStatus(serverId), workspacesStore.refresh()]);
+  /** Wipe the signed-in test account on `serverId`, as `deleteAccount` does;
+   * while it waits on a cloud machine, says what on and changes nothing here. */
+  async resetTestAccount(serverId: string, email: string): Promise<TestAccountResetProgress> {
+    const progress = await rpc.switchServers.resetTestAccount({ serverId, email });
+    if (progress.finished) {
+      await Promise.all([this.refreshStatus(serverId), workspacesStore.refresh()]);
+    }
+    return progress;
   }
 
   private clearError(): void {
