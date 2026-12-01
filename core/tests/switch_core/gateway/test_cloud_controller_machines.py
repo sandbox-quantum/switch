@@ -42,7 +42,12 @@ from switch_core.db.stores.hosted_machine_store import (
     workspace_on,
     workspaces_on,
 )
-from switch_core.gateway import cloud_controllers, hosted_controller, hosted_machines
+from switch_core.gateway import (
+    cloud_controllers,
+    hosted_controller,
+    hosted_machines,
+    hosted_sweep,
+)
 from switch_core.gateway.auth import get_current_user
 from switch_core.gateway.cloud_controllers import (
     set_cloud_enrollment,
@@ -163,6 +168,17 @@ def _hosted_app(
     return httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url="https://switch.example.test"
     )
+
+
+async def _swept(
+    session_factory: async_sessionmaker[AsyncSession], hosted: httpx.AsyncClient
+) -> None:
+    """Core's own pass of the sweep (`hosted_sweep`), with the hosted app's
+    config and settings: the controller's poll itself sweeps nothing."""
+    app = hosted._transport.app  # type: ignore[attr-defined]
+    config = app.dependency_overrides[get_config]()
+    settings = app.state.hosted_controller_settings
+    assert await hosted_sweep.sweep_once(session_factory, config, lambda: settings)
 
 
 async def _claim(
@@ -670,6 +686,7 @@ class TestControllerMachines:
             heartbeat_at=now - heartbeat_age,
         )
         async with _hosted_app(harness.session_factory, owner) as hosted:
+            await _swept(harness.session_factory, hosted)
             listed = await hosted.get("/hosted-controller/machines", headers=HEADERS)
         assert listed.status_code == 200, listed.text
         after = await _machine(harness.session_factory, machine.id)
@@ -711,6 +728,7 @@ class TestControllerMachines:
                 heartbeat=_heartbeat(workspace.id, now, 0),
                 heartbeat_at=now,
             )
+            await _swept(harness.session_factory, hosted)
             listed = await hosted.get("/hosted-controller/machines", headers=HEADERS)
         assert listed.status_code == 200, listed.text
         after = await _machine(harness.session_factory, machine.id)
