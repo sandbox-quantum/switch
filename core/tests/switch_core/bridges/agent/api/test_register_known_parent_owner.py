@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock
 import pytest
 from fastapi import HTTPException
 
+from switch_core.bridges.agent.api import handlers
 from switch_core.bridges.agent.api.handlers import (
     register_known_agent_endpoint,
     register_known_agents_bulk_endpoint,
@@ -17,6 +18,12 @@ from switch_core.bridges.agent.api.schemas import (
     RegisterKnownAgentBulkRequest,
     RegisterKnownAgentRequest,
 )
+
+
+@pytest.fixture(autouse=True)
+def _agents_not_counted(monkeypatch: pytest.MonkeyPatch) -> None:
+    """These fakes bind no tenant; the agent quotas are tested in test_quotas."""
+    monkeypatch.setattr(handlers, "require_agent_room", AsyncMock())
 
 
 def _protocol_with_parent(owner_id: str | None) -> AsyncMock:
