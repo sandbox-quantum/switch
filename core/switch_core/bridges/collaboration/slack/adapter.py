@@ -30,6 +30,7 @@ from switch_core.bridges.collaboration.adapter import (
     AgentIdentityConflict,
     MessagePartlySent,
     PlatformAdapter,
+    PlatformThrottled,
     RefusalKind,
     RemovalFailed,
     RequestCard,
@@ -151,8 +152,9 @@ _MESSAGE_TEXT_MAX = 40_000
 _MESSAGE_TEXT_RECOMMENDED = 4_000
 
 # Every attempt at one post, the first included, while Slack answers
-# `ratelimited`. Each waits the `Retry-After` Slack names, and the delivery
-# loop waits with it, so the bound is small.
+# `ratelimited`. Each waits the `Retry-After` Slack names, and the room's
+# delivery waits with it, so the bound is small: past it the post is handed
+# back to be posted later (`SlackStillRateLimited`).
 _SEND_ATTEMPTS = 3
 
 # These responses confirm that Slack rejected the format before publication.
@@ -317,6 +319,23 @@ def _retry_after_seconds(error: SlackApiError) -> int:
         return max(1, int(headers.get("Retry-After", _RATE_LIMIT_DEFAULT_DELAY)))
     except (TypeError, ValueError):
         return _RATE_LIMIT_DEFAULT_DELAY
+
+
+class SlackStillRateLimited(SlackApiError, PlatformThrottled):
+    """Slack answered `ratelimited` to every attempt at a post.
+
+    A `SlackApiError` still, so whatever handles Slack's refusals handles this
+    one as before (a later part of a split message is still `MessagePartlySent`);
+    a `PlatformThrottled` as well, so a post nothing of which went out is
+    posted again later instead of dropped.
+    """
+
+    def __init__(self, error: SlackApiError, *, retry_after: float) -> None:
+        # Not through `SlackApiError.__init__`, whose `super()` call would
+        # reach `PlatformThrottled` without the wait. Its message is the one
+        # `error` already carries; its response is set here as it would be.
+        PlatformThrottled.__init__(self, str(error), retry_after=retry_after)
+        self.response = error.response
 
 
 class SlackReactionsRateLimited(RuntimeError):
@@ -1143,14 +1162,19 @@ class SlackAdapter(PlatformAdapter):
         than losing what it posts.
 
         Slack names the wait in `Retry-After`. After `_SEND_ATTEMPTS` the last
-        refusal is raised like any other, so a caller handles a workspace that
-        stays throttled the way it handles every refusal."""
+        refusal is raised as `SlackStillRateLimited`, still a `SlackApiError`,
+        so a caller handles a workspace that stays throttled the way it
+        handles every refusal, and the relay can post it again later."""
         for attempt in range(1, _SEND_ATTEMPTS + 1):
             try:
                 return await call()
             except SlackApiError as error:
-                if attempt == _SEND_ATTEMPTS or not _rate_limit(error):
+                if not _rate_limit(error):
                     raise
+                if attempt == _SEND_ATTEMPTS:
+                    raise SlackStillRateLimited(
+                        error, retry_after=self._retry_after(error)
+                    ) from error
                 delay = self._retry_after(error)
                 logger.warning(
                     "Slack rate-limited the attempt to %s; trying again in %.0fs "
