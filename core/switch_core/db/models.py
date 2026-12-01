@@ -4104,6 +4104,9 @@ class MediaBlob(TenantScoped, Base):
     __tablename__ = "media_blobs"
     __table_args__ = (
         UniqueConstraint("tenant_id", "uri", name="uq_media_blobs_tenant_uri"),
+        # The orphaned-file sweep's walk through a tenant's files
+        # (`retention_store._FILES_AFTER`).
+        Index("ix_media_blobs_tenant_created", "tenant_id", "created_at", "id"),
     )
 
     id: Mapped[str] = mapped_column(Text, primary_key=True, default=_uuid)
