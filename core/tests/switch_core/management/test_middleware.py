@@ -289,6 +289,12 @@ class TestWithoutManagementInstalled:
             oauth_verify_issuer = True
             id_server_name = "test"
             service_connections_enabled = False
+            db_pool_size = 30
+            db_max_overflow = 10
+            agent_pool_share = 0.5
+            agent_requests_per_caller = 4
+            agent_unknown_token_lookups = 4
+            agent_open_caller_share = 0.5
 
         app, _ = create_agent_bridge_app(
             agent_store=object(),  # type: ignore[arg-type]

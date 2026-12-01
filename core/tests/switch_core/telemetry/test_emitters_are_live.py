@@ -85,6 +85,12 @@ def _config() -> Any:
         oauth_verify_issuer = True
         id_server_name = "test"
         service_connections_enabled = True
+        db_pool_size = 30
+        db_max_overflow = 10
+        agent_pool_share = 0.5
+        agent_requests_per_caller = 4
+        agent_unknown_token_lookups = 4
+        agent_open_caller_share = 0.5
 
     return _Config()
 

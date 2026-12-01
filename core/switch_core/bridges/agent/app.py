@@ -9,6 +9,7 @@ from fastapi.responses import JSONResponse
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from switch_core.body_limit import BodyLimit
+from switch_core.bridges.agent.admission import AgentAdmission, TokenLookups
 from switch_core.bridges.agent.api.activity_routes import router as activity_router
 from switch_core.bridges.agent.api.handlers import router as api_router
 from switch_core.bridges.agent.api.operations import router as operations_router
@@ -80,6 +81,7 @@ async def log_http_exceptions(request: Request, exc: HTTPException) -> JSONRespo
     return JSONResponse(
         status_code=exc.status_code,
         content={"detail": exc.detail},
+        headers=exc.headers,
     )
 
 
@@ -183,11 +185,15 @@ def create_agent_bridge_app(
 
     app.state.config = config
 
+    # One for both doors, as `api_key_cache` is: a stream of made-up tokens
+    # gets one budget of lookups however it is split between them.
+    token_lookups = TokenLookups(limit=config.agent_unknown_token_lookups)
     mcp_asgi, mcp_lifespan = create_mcp_app(
         agent_store=agent_store,
         api_key_store=api_key_store,
         protocol=protocol,
         config=config,
+        token_lookups=token_lookups,
     )
     app.mount("/mcp", mcp_asgi)
     app.router.lifespan_context = mcp_lifespan
@@ -199,10 +205,29 @@ def create_agent_bridge_app(
         api_key_cache=api_key_cache,
         session_factory=session_factory,  # type: ignore[arg-type]
         controller_auth=controller_auth,
+        token_lookups=token_lookups,
+    )
+    # Outside the bearer middleware, so a request past its caller's or the
+    # process's share waits, or is answered, before its credential is looked
+    # up. Inside the open gate and the breaker, which answer from memory.
+    app.add_middleware(
+        AgentAdmission,
+        limit=max(
+            1,
+            int(
+                config.agent_pool_share * (config.db_pool_size + config.db_max_overflow)
+            ),
+        ),
+        per_caller=config.agent_requests_per_caller,
     )
     # Outside the bearer middleware, so an open the process cannot take yet is
     # told when to come back before its credential is looked up.
-    app.add_middleware(OpenGate, limit=config.agent_open_limit, clock=time.monotonic)
+    app.add_middleware(
+        OpenGate,
+        limit=config.agent_open_limit,
+        caller_share=config.agent_open_caller_share,
+        clock=time.monotonic,
+    )
     # Outside the bearer middleware, so a caller that keeps repeating a refused
     # request is answered before its credential is looked up again.
     app.add_middleware(RefusalBreaker, clock=time.monotonic)
