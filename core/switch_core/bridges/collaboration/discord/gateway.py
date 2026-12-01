@@ -28,6 +28,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
+from collections import OrderedDict
 from collections.abc import Awaitable, Callable, Mapping
 from typing import TYPE_CHECKING, Any
 
@@ -69,6 +71,13 @@ _PLATFORM = "discord"
 _INITIAL_RETRY_DELAY = 5.0
 _MAX_RETRY_DELAY = 300.0
 
+# Reactions only feed product telemetry, and in a busy guild there can be many
+# more of them than messages, in guilds that never installed Switch too. So the
+# bridge a guild resolves to is kept this long for reactions, rather than read
+# for each one. Messages and everything else are still resolved every time.
+_REACTION_ROUTE_TTL_SECONDS = 60.0
+_REACTION_ROUTES_MAX = 10_000
+
 
 class DiscordGatewayClient:
     def __init__(
@@ -100,6 +109,11 @@ class DiscordGatewayClient:
         self._owned: OwnedKind | None = None
         # Channels whose update has been routed since this process started.
         self._channel_names_seen: set[int] = set()
+        # Each guild's bridge for reactions, or None for a guild with none, and
+        # when that was read (`_REACTION_ROUTE_TTL_SECONDS`).
+        self._reaction_routes: OrderedDict[int, tuple[float, DiscordAdapter | None]] = (
+            OrderedDict()
+        )
         # command_guild_id=None → commands register globally, once for the
         # application across every guild (decision #7); guild-scoped registration
         # is the self-registered adapter's, which serves one guild.
@@ -453,9 +467,23 @@ class DiscordGatewayClient:
         if payload.user_id == self._connection.bot_user_id:
             return
         with no_tenant():
-            adapter = await self._guild_adapter(payload.guild_id)
+            adapter = await self._reaction_adapter(payload.guild_id)
             if adapter is not None:
                 await adapter.dispatch_reaction(payload, added=added)
+
+    async def _reaction_adapter(self, guild_id: int) -> DiscordAdapter | None:
+        """`_guild_adapter` for a reaction, read at most once a minute per
+        guild."""
+        now = time.monotonic()
+        cached = self._reaction_routes.get(guild_id)
+        if cached is not None and now - cached[0] < _REACTION_ROUTE_TTL_SECONDS:
+            return cached[1]
+        adapter = await self._guild_adapter(guild_id)
+        self._reaction_routes.pop(guild_id, None)
+        self._reaction_routes[guild_id] = (now, adapter)
+        while len(self._reaction_routes) > _REACTION_ROUTES_MAX:
+            self._reaction_routes.popitem(last=False)
+        return adapter
 
     async def _on_channel_delete(self, channel: discord.abc.GuildChannel) -> None:
         with no_tenant():

@@ -108,9 +108,10 @@ version of their own to them without also giving them a release of their own.
   says where its link came from (`utm_source`, sent by the web dashboard as the
   `X-Switch-Referral` header) and the web's team survey asks how people heard
   of Switch. Only counts and fixed values are sent, never what anyone wrote.
-  The "I finished without replying." note a session host posts for an agent
-  is now Switch's, like its other notices: it is not metered, and not counted
-  as the agent's message.
+  The exact "I finished without replying." note a session host posts for an
+  agent is now Switch's, like its other notices: it is not metered, and not
+  counted as the agent's message. The longer note for a failed turn is
+  unchanged.
 - **Slack and Discord apps hear reactions.** The Slack app manifests subscribe
   to `reaction_added` and `reaction_removed`, and Discord connections ask for
   the reaction intents, which are not privileged. A workspace's own Slack app

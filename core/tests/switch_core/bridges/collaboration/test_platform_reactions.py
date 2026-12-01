@@ -328,6 +328,11 @@ class TestDiscord:
         assert service.calls == [str(GUILD_ID)]
         assert [event.reaction for event in seen] == ["👍"]
 
+        # A guild's bridge is read once a minute for reactions, not each time.
+        await gateway._on_reaction(_discord_reaction(), False)
+        assert service.calls == [str(GUILD_ID)]
+        assert len(seen) == 2
+
     def test_reactions_are_asked_for_and_none_is_privileged(self) -> None:
         shared = DiscordGatewayClient._build_intents(
             message_content=False, members=False

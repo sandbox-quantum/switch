@@ -1190,8 +1190,11 @@ How an agent's work goes once it is asked, reported as the agent's owner's
 
 `outcome` and `error_kind` together are the provider failures: a run of
 `rate_limited` or `overloaded` on one `model_family` is that provider's
-trouble, not Switch's. `no_reply` is what "I finished without replying" counts;
-those notices are Switch's own, so they are not in `message_sent`. Approvals
+trouble, not Switch's. `no_reply` is what "I finished without replying."
+counts; that exact line is Switch's notice, so it is not in `message_sent`. The
+host posts it through the agent's own `post_message`, so only the exact line is
+recognised: the longer line for a failed turn, which says why in free text,
+stays the agent's message, and that turn is `error` anyway. Approvals
 answered against requested, by `model_family`, say which models ask most and
 how often people say no.
 
@@ -1374,7 +1377,7 @@ made it (`template_installs`), never from a name: `buddy` is a switch-buddy,
 and `unknown` a lookup that failed. A switch-buddy made before template runs
 were recorded, and never matched to one since, reads as `other`.
 
-`model_family`: `fable` | `opus` | `sonnet` | `haiku` | `gpt-codex` | `gpt-5` | `gpt-4` | `o-series` | `gemini` | `deepseek` | `qwen` | `kimi` | `glm` | `grok` | `mistral` | `llama` | `default` | `other`. The family of model an agent ran,
+`model_family`: `fable` | `opus` | `sonnet` | `haiku` | `gpt-codex` | `gpt-5` | `gpt-4` | `o-series` | `gemini` | `deepseek` | `qwen` | `kimi` | `glm` | `grok` | `mistral` | `llama` | `default` | `other` | `unknown`. The family of model an agent ran,
 read from the model id its provider reported against a fixed table
 (`telemetry/models.py`) by substring, the more specific first (`gpt-5-codex` is
 `gpt-codex`, not `gpt-5`). Only the family is sent, never the id, which is

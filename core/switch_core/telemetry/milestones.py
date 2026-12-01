@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections import OrderedDict
 from collections.abc import Awaitable, Callable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -35,7 +36,9 @@ CLAIM_PREFIX = "person_milestone:"
 
 # Each process remembers the claims it has seen taken, so a milestone asked
 # about on every message costs a query once per person, not once per message.
-_seen: set[str] = set()
+# The oldest are forgotten past the bound; one forgotten is only asked again.
+_SEEN_MAX = 100_000
+_seen: OrderedDict[str, None] = OrderedDict()
 # Tasks kept alive until they finish.
 _running: set[asyncio.Task[None]] = set()
 
@@ -89,6 +92,7 @@ def reach(
         return
     claim = f"{CLAIM_PREFIX}{ids.user_id}:{milestone}"
     if claim in _seen:
+        _seen.move_to_end(claim)
         return
     try:
         task = asyncio.get_running_loop().create_task(
@@ -112,10 +116,10 @@ async def _claim_and_report(
     claim: str,
 ) -> None:
     try:
-        if not await claim_milestone(session_factory, claim):
-            _seen.add(claim)
+        taken = await claim_milestone(session_factory, claim)
+        _remember(claim)
+        if not taken:
             return
-        _seen.add(claim)
         resolved = route if isinstance(route, str) else await route()
         emit_safely_as(
             telemetry,
@@ -148,6 +152,13 @@ async def _seconds_since_signup(
         return None
     at = created if created.tzinfo else created.replace(tzinfo=UTC)
     return max(0.0, round((datetime.now(UTC) - at).total_seconds(), 1))
+
+
+def _remember(claim: str) -> None:
+    _seen[claim] = None
+    _seen.move_to_end(claim)
+    while len(_seen) > _SEEN_MAX:
+        _seen.popitem(last=False)
 
 
 def forget_seen_for_tests() -> None:

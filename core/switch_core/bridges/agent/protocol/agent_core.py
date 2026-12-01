@@ -232,19 +232,24 @@ LIST_ALL_ROOMS_MAX = 500
 
 
 # The line an agent's session host posts in the agent's name for a turn that
-# ended without the agent posting anything (`unpostedReply` in the host),
-# followed, for a turn that failed, by why. Switch Console's chat reads the
-# same words, so the body is kept as the host wrote it.
+# completed without the agent posting anything (`unpostedReply` in the host).
+# Switch Console's chat reads the same words, so the body is kept as written.
 HOST_NO_REPLY_LINE = "I finished without replying."
-_HOST_NO_REPLY_FAILED = f"{HOST_NO_REPLY_LINE} The turn failed"
 
 
 def is_host_no_reply(content: str) -> bool:
     """Whether a post is the host's no-reply line rather than the agent's own
     words. It is marked as said for the agent (`SAID_FOR_AGENT_FLAG`) and not
     metered, so it is neither a message the agent sent nor something the
-    tenant pays for, and a turn that ends with only it posted is `no_reply`."""
-    return content == HOST_NO_REPLY_LINE or content.startswith(_HOST_NO_REPLY_FAILED)
+    tenant pays for, and a turn that ends with only it posted is `no_reply`.
+
+    The host posts through the agent's own `post_message`, so Switch cannot
+    tell its line from the agent writing the same words: only the exact line
+    is recognised, which carries nothing an agent could use it to post for
+    free. The line for a failed turn, which goes on to say why in free text,
+    stays the agent's message, metered as before; that turn is `error`
+    whatever it posted."""
+    return content == HOST_NO_REPLY_LINE
 
 
 def _encode_room_cursor(created_at: datetime | str, room_id: str) -> str:

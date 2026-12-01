@@ -66,22 +66,14 @@ def _core(
     return core, client
 
 
-@pytest.mark.parametrize(
-    "body",
-    [
-        "I finished without replying.",
-        "I finished without replying. The turn failed: 529 overloaded.",
-        "I finished without replying. The turn failed.",
-    ],
-)
 async def test_the_hosts_line_is_said_for_the_agent_and_not_metered(
-    session_factory: async_sessionmaker[AsyncSession], body: str
+    session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
     core, client = _core(session_factory)
-    await core.send_message("agent-1", "room-1", body)
+    await core.send_message("agent-1", "room-1", "I finished without replying.")
 
     [sent] = client.sends
-    assert sent["body"] == body
+    assert sent["body"] == "I finished without replying."
     assert sent["metered"] is False
     assert sent["extra_content"] == {SAID_FOR_AGENT_FLAG: True}
 
@@ -92,6 +84,10 @@ async def test_the_hosts_line_is_said_for_the_agent_and_not_metered(
         "Done: I finished without replying to the old thread.",
         "I finished without replying. Anything else?",
         "I finished the refactor.",
+        # The failed turn's line goes on in free text, which an agent could
+        # write itself to post for free: it stays the agent's message.
+        "I finished without replying. The turn failed: 529 overloaded.",
+        "I finished without replying. The turn failed: " + "free text " * 50,
     ],
 )
 async def test_the_agents_own_words_are_its_message(
