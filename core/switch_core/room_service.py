@@ -68,6 +68,7 @@ from switch_core.db.stores.room_store import (
 )
 from switch_core.db.tenant_lookup import all_tenant_ids
 from switch_core.provisioning import Provisioning
+from switch_core.quotas import UNLIMITED, CreationQuotas, require_room_room, utc_now
 from switch_core.room_policy import (
     FIXED_MEMBERSHIP,
     PRIVATE_CHANNELS,
@@ -308,6 +309,7 @@ class RoomService:
     # attributes. Telemetry is genuinely optional here; `emit_safely` treats
     # None as "report nothing".
     _telemetry: TelemetryService | None = None
+    _quotas: CreationQuotas = UNLIMITED
     _room_agents_listeners: tuple[Callable[[str, list[str]], Awaitable[None]], ...] = ()
     _room_listeners: tuple[
         tuple[Callable[[str, str, list[str]], None], Callable[[str, list[str]], None]],
@@ -388,6 +390,11 @@ class RoomService:
                 batch(tenant_id, rooms)
             except Exception:
                 logger.exception("Room listener failed for %d rooms", len(rooms))
+
+    def use_quotas(self, quotas: CreationQuotas) -> None:
+        """What one workspace and one person may create (`quotas.py`). Set
+        by the server as it starts; without it nothing is counted."""
+        self._quotas = quotas
 
     def use_chats(self, chats: ChatService) -> None:
         """How people reach a room with no messaging app: their Switch Console
@@ -1017,6 +1024,8 @@ class RoomService:
             validate_role_name(spec.name)
         for alias in (config.aliases or {}).values():
             validate_alias_format(alias)
+        async with self._session_factory() as session:
+            await require_room_room(session, self._quotas, config.created_by, utc_now())
         # Validate the group up front so a bad id fails before we provision a
         # room / external channel. Filing a room in a group needs a workspace
         # admin; checked first, so a refusal does not reveal which groups exist.

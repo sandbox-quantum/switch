@@ -11,7 +11,8 @@ never holds a long lock, and each whether or not the others failed:
    were deleted by step 1 or by deleting a room. This runs whatever the
    policy: an orphaned file is not something any workspace chose to keep.
 3. Deletes settled approval requests, lapsed invitations and expired install
-   links once `SETTLED_GRACE` has passed.
+   links once `SETTLED_GRACE` has passed, and enrollment codes as soon as they
+   expire unused.
 
 After the tenants, it purges the audit history of workspaces deleted more than
 `AUDIT_HISTORY_HORIZON` ago (`retention/audit_history.py`). A live workspace's
@@ -62,6 +63,7 @@ class RetentionPass:
     approvals: int
     invitations: int
     install_states: int
+    enrollment_codes: int
     backlog: bool
     failed: tuple[str, ...]
 
@@ -109,7 +111,7 @@ class RetentionService:
             logger.exception("Retention could not sweep files in tenant %s", tenant_id)
             failed.append("media")
 
-        approvals = invitations = install_states = 0
+        approvals = invitations = install_states = enrollment_codes = 0
         settled_before = now - SETTLED_GRACE
         try:
             async with tenant_session(self._sessions, tenant_id) as db, db.begin():
@@ -121,6 +123,9 @@ class RetentionService:
                 )
                 install_states = await self._retention.delete_expired_install_states(
                     db, settled_before
+                )
+                enrollment_codes = (
+                    await self._retention.delete_expired_enrollment_codes(db, now)
                 )
         except Exception:
             logger.exception(
@@ -134,6 +139,7 @@ class RetentionService:
             approvals=approvals,
             invitations=invitations,
             install_states=install_states,
+            enrollment_codes=enrollment_codes,
             backlog=message_backlog or media_backlog,
             failed=tuple(failed),
         )
@@ -144,7 +150,14 @@ class RetentionService:
                 tenant_id,
                 result,
             )
-        elif messages or media or approvals or invitations or install_states:
+        elif (
+            messages
+            or media
+            or approvals
+            or invitations
+            or install_states
+            or enrollment_codes
+        ):
             logger.info("Retention in tenant %s: %s", tenant_id, result)
         return result
 

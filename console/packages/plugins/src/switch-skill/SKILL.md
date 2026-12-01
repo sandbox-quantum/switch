@@ -591,6 +591,15 @@ other than your owner may address you, you don't get your owner's room-owner
 or admin rights: you may add to a room your owner takes part in, but not
 change it. A refusal says which of these it was; relay it rather than retrying.
 
+**How much one person may create.** A server caps what each person and each
+workspace creates: agents (by default 100 a person and 500 a workspace, with
+each agent's subagents counted against it, 100 apiece), rooms and chats (5,000
+a workspace, and 100 a person in any hour), API keys, machines and enrollment
+codes. Past one, creating is refused with a sentence naming the setting; a
+batch of subagents is refused whole. Nothing that exists is removed. Relay it: the person can
+remove something they no longer use, or ask the server's operator to raise
+the limit. Don't retry, and don't split the work to get round it.
+
 ### Inspecting the instance
 
 - **`list_all_rooms`** / **`get_room_detail`** — enumerate the rooms on the

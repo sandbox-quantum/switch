@@ -159,6 +159,10 @@ After a 30-day grace period, every pass also deletes:
 - messaging install links that expired. Once expired, a replayed link is
   refused whether or not the row exists.
 
+With no grace period, it also deletes the controller enrollment codes a person
+issued that expired unused, with the credential each code was. A code given to
+a Switch Cloud machine is replaced by that machine's own flow and is left.
+
 ### What is deliberately not touched
 
 - **A live workspace's audit log** (`audit_events`). It is append-only by
