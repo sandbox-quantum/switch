@@ -1142,6 +1142,18 @@ class SwitchConfig(BaseSettings):
     # this window resumes without a gap; one away for longer is told it missed
     # events.
     agent_event_retention_seconds: float = Field(default=24 * 60 * 60, gt=0)
+    # How long a file staged in a Console chat waits for the message that
+    # carries it. One no message uses by then is deleted, its file with it, by
+    # the hourly data retention pass. A day, the age at which the same pass
+    # deletes any other file nothing refers to, so someone who attaches a file
+    # and finishes writing later still has it.
+    chat_staged_upload_ttl_seconds: float = Field(default=24 * 60 * 60, gt=0)
+    # The most files, and bytes, one person may have staged in a workspace's
+    # Console chats and not yet sent. A further upload is refused, with why,
+    # until a message uses them or they expire. The bytes fit ten files of
+    # `agent_media_max_bytes`.
+    chat_staged_upload_max_files: int = Field(default=50, ge=1)
+    chat_staged_upload_max_bytes: int = Field(default=200 * 1024 * 1024, ge=1)
     # Bound on the memo. One entry per distinct live token; the oldest is
     # evicted past this, so a flood of tokens cannot grow the process.
     agent_auth_cache_max_entries: int = 4096

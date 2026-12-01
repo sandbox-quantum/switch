@@ -43,7 +43,9 @@ from switch_core.db.models import (
 
 #: A stored file no attachment names and no staged chat upload is still
 #: waiting to send, for a `media_blobs` row aliased `b`. Shared with erasing a
-#: person, which deletes files by the same rule without the age condition.
+#: person, which deletes files by the same rule without the age condition. A
+#: staged upload no message used goes after a while
+#: (`delete_expired_staged_uploads`), and its file becomes one of these.
 UNREFERENCED_BLOB = """
     NOT EXISTS (
         SELECT 1 FROM message_attachments a
@@ -52,6 +54,23 @@ UNREFERENCED_BLOB = """
         SELECT 1 FROM chat_operations o
         WHERE o.tenant_id = b.tenant_id AND o.kind = 'upload'
           AND o.result->>'uri' = b.uri)
+"""
+
+# Console chat uploads staged before `created_before` that no message
+# carries: each operation row names a file no attachment does.
+_EXPIRED_STAGED_UPLOADS = """
+    DELETE FROM chat_operations o
+    WHERE o.tenant_id = :tenant_id
+      AND (o.user_id, o.request_id) IN (
+          SELECT s.user_id, s.request_id FROM chat_operations s
+          WHERE s.tenant_id = :tenant_id
+            AND s.kind = 'upload'
+            AND s.created_at < :created_before
+            AND NOT EXISTS (
+                SELECT 1 FROM message_attachments a
+                WHERE a.tenant_id = s.tenant_id AND a.uri = s.result->>'uri')
+          ORDER BY s.created_at
+          LIMIT :limit)
 """
 
 # A blob is written before the message that carries it, in a separate
@@ -251,6 +270,22 @@ class RetentionStore:
             text("DELETE FROM media_blobs WHERE id = ANY(:ids)"), {"ids": ids}
         )
         return len(ids)
+
+    async def delete_expired_staged_uploads(
+        self, session: AsyncSession, *, created_before: datetime, limit: int
+    ) -> int:
+        """Delete up to `limit` Console chat uploads staged before
+        `created_before` that no message uses. Their files are then
+        unreferenced, for `delete_unreferenced_media`."""
+        result = await session.execute(
+            text(_EXPIRED_STAGED_UPLOADS),
+            {
+                "tenant_id": require_tenant_id(),
+                "created_before": created_before,
+                "limit": limit,
+            },
+        )
+        return _rowcount(result)
 
     async def delete_settled_approvals(
         self, session: AsyncSession, before: datetime

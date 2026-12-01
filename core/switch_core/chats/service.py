@@ -27,11 +27,12 @@ import weakref
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, Literal, cast
 
 import markdown
 from sqlalchemy import (
+    BigInteger,
     ColumnElement,
     and_,
     delete,
@@ -40,6 +41,7 @@ from sqlalchemy import (
     func,
     or_,
     select,
+    text,
     update,
 )
 from sqlalchemy.dialects.postgresql import insert as pg_insert
@@ -189,6 +191,20 @@ def _sent_kind(command: tuple[str, str] | None, content: dict[str, object]) -> s
     return "media" if "url" in content else "message"
 
 
+#: The longest request id or upload id a Console client may name.
+CLIENT_ID_MAX_CHARS = 128
+
+
+def _require_client_id(field: str, value: str) -> None:
+    if len(value) > CLIENT_ID_MAX_CHARS:
+        raise ChatError(
+            422,
+            "ID_TOO_LONG",
+            f"{field} is {len(value)} characters long; Switch accepts at most "
+            f"{CLIENT_ID_MAX_CHARS}.",
+        )
+
+
 def _upload_key(upload_id: str) -> str:
     # Uploads share the per-user key space with requests; the prefix keeps a
     # client's upload id from ever colliding with one of its request ids.
@@ -213,6 +229,9 @@ class ChatService:
         usage_store: UsageStore,
         id_server_name: str,
         media_max_bytes: int,
+        staged_upload_max_files: int,
+        staged_upload_max_bytes: int,
+        staged_upload_ttl: timedelta,
         buddy_slack_handoff_enabled: bool,
         connections: AgentConnectionRegistry,
         trust_client: TrustClient,
@@ -248,6 +267,9 @@ class ChatService:
         self._usage_store = usage_store
         self._id_server_name = id_server_name
         self._media_max_bytes = media_max_bytes
+        self._staged_upload_max_files = staged_upload_max_files
+        self._staged_upload_max_bytes = staged_upload_max_bytes
+        self._staged_upload_ttl = staged_upload_ttl
         self._locks: weakref.WeakValueDictionary[tuple[str, ...], asyncio.Lock] = (
             weakref.WeakValueDictionary()
         )
@@ -1666,6 +1688,7 @@ class ChatService:
         that group. `read_visibility` and `write_visibility`, given together,
         say who may see and change the room; none leaves it private.
         """
+        _require_client_id("requestId", request_id)
         member_user_ids = sorted(set(member_user_ids) - {user.id})
         description = (description or "").strip() or None
         instructions = (instructions or "").strip() or None
@@ -1996,7 +2019,14 @@ class ChatService:
         filename: str,
         mimetype: str,
     ) -> StagedUpload:
-        """Store a file for a later send, keyed by the caller's upload id."""
+        """Store a file for a later send, keyed by the caller's upload id.
+
+        A file no message uses within `staged_upload_ttl` is deleted by the
+        data retention pass. One person may have at most
+        `staged_upload_max_files` files, of `staged_upload_max_bytes` in all,
+        staged and not yet sent in the workspace.
+        """
+        _require_client_id("uploadId", upload_id)
         mimetype = normalise_mime_type(mimetype) or "application/octet-stream"
         if not data:
             raise ChatError(422, "ATTACHMENT_REFUSED", f"'{filename}' is empty.")
@@ -2028,6 +2058,9 @@ class ChatService:
                 state="done",
                 room_id=room.id,
             ):
+                await self._require_room_to_stage(
+                    session, tenant_id, user.id, key, filename, len(data)
+                )
                 uri = f"switch-media://{uuid.uuid4().hex}"
                 await self._media_store.put(
                     session,
@@ -2095,6 +2128,9 @@ class ChatService:
         below do not count against the person. A retry of a send already
         posted is neither charged nor checked again (`_admitted_and_checked`).
         """
+        _require_client_id("requestId", request_id)
+        for upload_id in upload_ids:
+            _require_client_id("uploadId", upload_id)
         mentions = sorted(set(mention_agent_ids))
         people = sorted(set(mention_user_ids))
         typed = _span_texts(body, mention_spans)
@@ -2352,6 +2388,7 @@ class ChatService:
         an interrupt draws nothing, so the agent can always be stopped. A
         retry of a request already made is not charged again.
         """
+        _require_client_id("requestId", request_id)
         if (command == "retry") != (message_id is not None):
             raise ChatError(
                 422,
@@ -2693,6 +2730,63 @@ class ChatService:
         except SendRateLimited as error:
             raise ChatError(429, "RATE_LIMITED", str(error)) from error
 
+    async def _require_room_to_stage(
+        self,
+        session: AsyncSession,
+        tenant_id: str,
+        user_id: str,
+        key: str,
+        filename: str,
+        size: int,
+    ) -> None:
+        """Refuse a new file past the person's allowance of staged, unsent
+        files. Their uploads are counted one at a time, so two at once cannot
+        both slip under it."""
+        await session.execute(
+            text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),
+            {"key": f"chat-staged-uploads:{tenant_id}:{user_id}"},
+        )
+        count, total = (
+            await session.execute(
+                select(
+                    func.count(),
+                    func.coalesce(
+                        func.sum(ChatOperation.result["size"].astext.cast(BigInteger)),
+                        0,
+                    ),
+                ).where(
+                    ChatOperation.tenant_id == tenant_id,
+                    ChatOperation.user_id == user_id,
+                    ChatOperation.kind == "upload",
+                    ChatOperation.request_id != key,
+                    ~exists().where(
+                        MessageAttachment.tenant_id == ChatOperation.tenant_id,
+                        MessageAttachment.uri == ChatOperation.result["uri"].astext,
+                    ),
+                )
+            )
+        ).one()
+        expiry = _duration(self._staged_upload_ttl)
+        if count >= self._staged_upload_max_files:
+            raise ChatError(
+                422,
+                "ATTACHMENT_REFUSED",
+                f"'{filename}' was not uploaded: you already have {count} files "
+                "uploaded to your chats and not sent, the most Switch keeps for "
+                "you at once. Send them in a message, or wait: a file no message "
+                f"uses is deleted {expiry} after it was uploaded.",
+            )
+        if total + size > self._staged_upload_max_bytes:
+            raise ChatError(
+                422,
+                "ATTACHMENT_REFUSED",
+                f"'{filename}' was not uploaded: your files uploaded to your chats "
+                f"and not sent come to {total} bytes, and with this one's {size} "
+                f"they would pass the {self._staged_upload_max_bytes}-byte limit. "
+                "Send them in a message, or wait: a file no message uses is "
+                f"deleted {expiry} after it was uploaded.",
+            )
+
     async def _staged_upload(
         self, session: AsyncSession, user_id: str, room_id: str, upload_id: str
     ) -> StagedUpload:
@@ -2864,6 +2958,16 @@ def _owner_joins(user_id: str) -> ColumnElement[bool]:
         Room.metadata_.has_key("chat_operation_id"),
         _owns_agent_in_room(user_id),
     )
+
+
+def _duration(span: timedelta) -> str:
+    """A span in the largest whole unit it fills, for a refusal's words."""
+    seconds = int(span.total_seconds())
+    for unit, size in (("day", 86400), ("hour", 3600), ("minute", 60)):
+        if seconds >= size and seconds % size == 0:
+            count = seconds // size
+            return f"{count} {unit}{'' if count == 1 else 's'}"
+    return f"{seconds} seconds"
 
 
 def _staged_result(staged: StagedUpload) -> dict[str, object]:
