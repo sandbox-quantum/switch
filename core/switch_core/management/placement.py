@@ -131,13 +131,25 @@ def placement_refusal(
     now: datetime,
     interval_seconds: int,
     waking: bool,
+    box_starting: bool = False,
 ) -> tuple[str, str] | None:
     """The reason code and message refusing this placement, or None to allow
     it. A `waking` controller is a Switch Cloud machine that is starting: it is
-    judged by its last status report, since it is offline until it is up."""
+    judged by its last status report, since it is offline until it is up. On a
+    `box_starting` box (a Switch Cloud box starting or coming back) a
+    controller that has never reported is `machine_starting`, to retry, never
+    "never connected"."""
     state = controller_state(controller, leases)
     if state == "revoked":
         return reason_codes.CONTROLLER_REVOKED, "the controller has been revoked"
+    if box_starting and (state == "unknown" or controller.status is None):
+        # It has never reported (a new box, or one brought back that enrols
+        # afresh): nothing to judge it by until it's up. A box waking from
+        # sleep is judged by its last report, as any `waking` machine is.
+        return (
+            reason_codes.MACHINE_STARTING,
+            "the cloud box is getting ready; try again in a moment",
+        )
     # A machine that is starting has no live connection to judge it by yet.
     if not (waking and controller.status is not None):
         if state == "unknown":
@@ -192,6 +204,7 @@ def require_placement(
     now: datetime,
     interval_seconds: int,
     waking: bool,
+    box_starting: bool = False,
 ) -> None:
     refusal = placement_refusal(
         controller,
@@ -200,6 +213,7 @@ def require_placement(
         now=now,
         interval_seconds=interval_seconds,
         waking=waking,
+        box_starting=box_starting,
     )
     if refusal is not None:
         code, message = refusal

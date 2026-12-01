@@ -176,6 +176,15 @@ export const agentDefinitionSchema = z.object({
     z.union([z.string(), z.number(), z.boolean(), z.array(z.string())])
   ),
   instructions: z.string(),
+  /** Template/agent skills (`{ name, content }`), installed as `<name>/SKILL.md`. */
+  skills: z
+    .array(
+      z.object({
+        name: z.string().regex(/^[a-z0-9][a-z0-9_-]{0,63}$/),
+        content: z.string(),
+      })
+    )
+    .optional(),
   auto_approve: z.boolean(),
   /** The provider's own automatic review. Absent from servers older than the setting. */
   auto_mode: z.boolean().default(false),
@@ -333,6 +342,11 @@ export const statusReportSchema = z.object({
     /** Box only: `/proc/meminfo`'s `AnonPages` and `Cached`, in bytes. */
     mem_anon_bytes: z.number().int().nonnegative().max(MEMINFO_MAX_BYTES).optional(),
     mem_cached_bytes: z.number().int().nonnegative().max(MEMINFO_MAX_BYTES).optional(),
+    /**
+     * Box only: how busy the box's processors were since the last report, as
+     * a share (0-100) of those it sees, from `/proc/stat`. For charts only.
+     */
+    cpu_used_percent: z.number().min(0).max(100).optional(),
     /** Which machine, OS account and data folder this is (`readDeviceId`); left out when unknown. */
     device_id: deviceIdSchema.optional(),
   }),

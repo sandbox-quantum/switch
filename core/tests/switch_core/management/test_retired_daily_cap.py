@@ -70,7 +70,6 @@ async def _assignment(harness: Harness, controller: EnrolledController) -> dict:
     return answer.json()
 
 
-@pytest.mark.usefixtures("hosted_v2_on")
 async def test_no_assignment_carries_a_daily_cap_even_with_an_old_budget_stored(
     harness: Harness,
 ) -> None:

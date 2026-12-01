@@ -1,7 +1,6 @@
-"""The v1/v2 switch's extras, the parts that need no
-database: with hosted agents v2 off, v2's budget metrics are refused as before
-v2, budget changes are neither audited nor nudge controllers, and the
-controllers' notice routes answer as if absent. Their Postgres halves are in
+"""Box cluster extras that need no database: budget metrics, audited budget
+changes, the controllers' notice routes, machine rows naming their backend,
+box observations and strict status reports. Their Postgres halves are in
 `test_hosted_block_refusals.py` and `test_tenant_api_routes.py`."""
 
 from __future__ import annotations
@@ -36,7 +35,7 @@ NOTICE_ROUTES = ("restart-notice", "rest-notice", "reset-refused")
 
 
 @pytest.fixture
-def v2(monkeypatch: pytest.MonkeyPatch):
+def box_cluster_set(monkeypatch: pytest.MonkeyPatch):
     def _set(on: bool) -> None:
         monkeypatch.setattr(box_cluster, "_process_on", on)
 
@@ -69,8 +68,8 @@ _BUDGET_BODIES = [
 ]
 
 
-def test_v2_on_its_budget_metric_is_accepted(v2) -> None:
-    v2(True)
+def test_with_a_box_cluster_its_budget_metric_is_accepted(box_cluster_set) -> None:
+    box_cluster_set(True)
     body = {
         "agent_id": None,
         "metric": UsageMetric.AWAKE_MINUTES.value,
@@ -109,8 +108,10 @@ async def test_the_budget_is_read_before_a_change(monkeypatch, change: str) -> N
     assert row.await_count == 1
 
 
-async def test_v2_on_a_budget_change_is_audited(v2, monkeypatch) -> None:
-    v2(True)
+async def test_with_a_box_cluster_a_budget_change_is_audited(
+    box_cluster_set, monkeypatch
+) -> None:
+    box_cluster_set(True)
     record = AsyncMock()
     monkeypatch.setattr(tenants, "record_audit_event", record)
     await tenants._audit_budget(
@@ -129,8 +130,10 @@ def _notice(route: str) -> str:
 
 
 @pytest.mark.parametrize("route", NOTICE_ROUTES)
-def test_v2_on_the_notice_routes_are_reached(v2, route: str) -> None:
-    v2(True)
+def test_with_a_box_cluster_the_notice_routes_are_reached(
+    box_cluster_set, route: str
+) -> None:
+    box_cluster_set(True)
     app = FastAPI()
     app.include_router(controller_router)
     response = TestClient(app, raise_server_exceptions=False).post(
@@ -162,12 +165,14 @@ def _machine(backend: str):
     ("on", "backend"),
     [(on, backend) for on in (False, True) for backend in ("vm", "box")],
 )
-def test_a_machine_row_names_its_backend(v2, on: bool, backend: str) -> None:
+def test_a_machine_row_names_its_backend(
+    box_cluster_set, on: bool, backend: str
+) -> None:
     """A box's row always says `box`, so the v1 operator leaves it alone; a v1
     machine's carries no key without a box cluster, as before boxes."""
     from switch_core.gateway.hosted_controller import machine_item
 
-    v2(on)
+    box_cluster_set(on)
     item = machine_item(_machine(backend))  # type: ignore[arg-type]
     assert item.get("backend") == (backend if on or backend == "box" else None)
 
@@ -182,10 +187,10 @@ _OBSERVATIONS = [
 ]
 
 
-def test_v2_on_an_observation_may_name_v2s_fields(v2) -> None:
+def test_with_a_box_cluster_an_observation_may_name_box_fields(box_cluster_set) -> None:
     from switch_core.gateway.hosted_controller import Observation
 
-    v2(True)
+    box_cluster_set(True)
     body = {
         "state": "running",
         "revision": 1,
@@ -214,7 +219,7 @@ def _status_with(machine: dict, agent: dict) -> dict:
     return report
 
 
-# Values v2's strict types refuse, which upstream kept as sent.
+# Values the strict status types refuse, which upstream kept as sent.
 _LOOSE_MACHINE = {
     "mem_anon_bytes": "lots",
     "gateway_capped": "yes",
@@ -223,12 +228,12 @@ _LOOSE_MACHINE = {
 _LOOSE_AGENT = {"session": "sleepy", "busy": 1, "ai_calls_today": -3}
 
 
-def test_v2_on_the_same_report_is_refused(v2) -> None:
+def test_with_a_box_cluster_the_same_report_is_refused(box_cluster_set) -> None:
     from pydantic import ValidationError
 
     from switch_core.management.schemas import StatusReport
 
-    v2(True)
+    box_cluster_set(True)
     with pytest.raises(ValidationError):
         StatusReport.model_validate(_status_with({}, _LOOSE_AGENT))
 
@@ -268,15 +273,16 @@ async def test_a_machine_code_lives_15_minutes_only_for_a_box(
     ],
 )
 async def test_a_controllers_doors_refuse_only_a_box(
-    v2, monkeypatch, on: bool, backend, blocked_checked: bool, refused
+    box_cluster_set, monkeypatch, on: bool, backend, blocked_checked: bool, refused
 ) -> None:
     """The pause and turn-off are checked for a
-    box only, even with v2 on; with v2 off a box is refused as `hosted_v2_off`.
+    box only, even with a box cluster; without one a box is refused as
+    `hosted_v2_off`.
     One check stands at every door: enrolment, token, rotation, placement."""
     from switch_core.management import service
     from switch_core.management.errors import ManagementError
 
-    v2(on)
+    box_cluster_set(on)
     checked = AsyncMock()
     monkeypatch.setattr(service, "_refuse_if_blocked", checked)
     if refused:
@@ -347,16 +353,18 @@ async def test_a_status_report_reads_the_bound_agents_and_locks(monkeypatch) -> 
     assert locked.await_count == 1
     assert stored_status.await_args is not None
     stored = stored_status.await_args.kwargs["status"]
-    # The agent isn't bound to this controller: v2 drops its session state.
+    # The agent isn't bound to this controller: its session state is dropped.
     assert "session" not in stored["agents"][0]
 
 
-def test_v2_on_a_client_txn_id_is_checked_and_kept(v2) -> None:
+def test_with_a_box_cluster_a_client_txn_id_is_checked_and_kept(
+    box_cluster_set,
+) -> None:
     from fastapi import HTTPException
 
     from switch_core.bridges.agent.api.operations import reply_key
 
-    v2(True)
+    box_cluster_set(True)
     assert reply_key("reply:7f1c") == "reply:7f1c"
     assert reply_key(None) is None
     with pytest.raises(HTTPException) as refused:
@@ -365,8 +373,8 @@ def test_v2_on_a_client_txn_id_is_checked_and_kept(v2) -> None:
 
 
 def _hosted_config(tmp_path, **lists) -> str:
-    """A v1 server's hosted controller config: no v2 setting, and only the
-    lists given here."""
+    """A hosted controller config with no box settings, and only the lists
+    given here."""
     import json
 
     path = tmp_path / "hosted.json"
