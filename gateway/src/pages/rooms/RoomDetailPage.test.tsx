@@ -6,6 +6,8 @@ import * as hooks from "../../data/hooks";
 import RoomDetailPage from "./RoomDetailPage";
 
 const navigate = vi.fn();
+// Whether the server has the dashboard's Chats, where the room list then is.
+const flags = vi.hoisted(() => ({ gateway_chats: true }));
 vi.mock("react-router", () => ({
   useNavigate: () => navigate,
   useParams: () => ({ roomId: "r1" }),
@@ -14,7 +16,7 @@ vi.mock("react-router", () => ({
 vi.mock("../../data/AuthContext", () => ({
   useAuth: () => ({
     canAdminTenant: false,
-    capabilities: { administersOrganization: false, isOperator: false },
+    capabilities: { administersOrganization: false, isOperator: false, features: flags },
     session: { user: { id: "u-me" }, tenant: null, tenants: [] },
   }),
 }));
@@ -358,24 +360,21 @@ describe("RoomDetailPage permissions", () => {
     screen.getByText(/^In the room\. You can add agents, people and resources\./);
   });
 
-  it("shows no auto-route on a server without it, and the section where it has it", () => {
-    viewAs({ can_write: true, can_manage: false, can_unlink: false, auto_route: null });
-    expect(screen.queryByText("Auto-route")).toBeNull();
+  it("shows no routing on a server without it, and the shared control where it has it", () => {
+    viewAs({ can_write: true, can_manage: false, can_unlink: false, routing: undefined });
+    expect(screen.queryByRole("region", { name: "Routing" })).toBeNull();
     cleanup();
 
     viewAs({
       can_write: true,
       can_manage: false,
       can_unlink: false,
-      auto_route: {
-        on: false,
-        available: true,
-        reason: null,
-        fallback_agent: null,
-        fallback_agent_name: null,
-      },
+      auto_route: { available: true, reason: null, fallback_agent: null, fallback_agent_name: null },
+      routing: { mode: "follow_ups", agent: null, source: "workspace_default", fallback_agent: null },
     });
-    expect(screen.getByText("Auto-route")).toBeTruthy();
+    expect(screen.getByRole("region", { name: "Routing" })).toBeTruthy();
+    expect(screen.getByText("Follow-ups. This room follows the workspace default.")).toBeTruthy();
+    expect(screen.getByRole("radio", { name: "Workspace default (currently Follow-ups)" })).toBeTruthy();
   });
 
   it("lists a Switch Console chat's members as its people, to change in Console", () => {
@@ -565,7 +564,7 @@ describe("RoomDetailPage archive, delete and roles", () => {
     fireEvent.click(within(dialog).getByRole("button", { name: "Delete room" }));
 
     await waitFor(() => expect(api.deleteRoom).toHaveBeenCalledWith("r1", true));
-    expect(navigate).toHaveBeenCalledWith("/rooms", undefined);
+    expect(navigate).toHaveBeenCalledWith("/chats?tab=rooms", undefined);
   });
 
   it("says what is left to clean up when the channel could not be retired", async () => {
@@ -580,13 +579,40 @@ describe("RoomDetailPage archive, delete and roles", () => {
     fireEvent.click(within(dialog).getByRole("button", { name: "Delete room" }));
 
     await waitFor(() =>
-      expect(navigate).toHaveBeenCalledWith("/rooms", {
+      expect(navigate).toHaveBeenCalledWith("/chats?tab=rooms", {
         state: {
           notice:
             "The room was deleted, but its Slack channel could not be archived (missing scope). Archive it in Slack by hand.",
         },
       }),
     );
+  });
+
+  it("goes back to the Rooms page, with the notice, where the server has no Chats", async () => {
+    flags.gateway_chats = false;
+    try {
+      vi.mocked(api.deleteRoom).mockResolvedValue({
+        ok: true,
+        channel: { outcome: "failed", reason: "missing scope" },
+      });
+      viewAs({ can_write: true, can_manage: true, can_unlink: false, channel_on_delete: "archived" });
+      fireEvent.click(screen.getByRole("button", { name: "Back to rooms" }));
+      expect(navigate).toHaveBeenLastCalledWith("/rooms");
+      fireEvent.click(screen.getByRole("button", { name: "Delete room" }));
+      const dialog = await screen.findByRole("dialog", { name: "Delete planning?" });
+      fireEvent.click(within(dialog).getByRole("checkbox", { name: "Also archive the Slack channel" }));
+      fireEvent.click(within(dialog).getByRole("button", { name: "Delete room" }));
+      await waitFor(() =>
+        expect(navigate).toHaveBeenCalledWith("/rooms", {
+          state: {
+            notice:
+              "The room was deleted, but its Slack channel could not be archived (missing scope). Archive it in Slack by hand.",
+          },
+        }),
+      );
+    } finally {
+      flags.gateway_chats = true;
+    }
   });
 
   it("offers no choice where the platform keeps the channel, and says so", async () => {

@@ -14,12 +14,16 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 from pydantic import AliasChoices, BaseModel, Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from switch_core.decision.routing import RoutingMode
 from switch_core.feature_flags import (
     ALWAYS_ON_FEATURE_FLAGS,
     BUDDY_SLACK_HANDOFF,
     DECISION_ROUTING,
+    FLAG_REQUIRES,
     FOLLOW_THE_CONVERSATION,
+    GATEWAY_ONBOARDING,
     HOSTED_AGENTS,
+    HOSTED_AWAKE_BUDGETS,
     KNOWN_FEATURE_FLAGS,
     ORGANIZATION_CONNECTOR_APPS,
     SERVICE_CONNECTIONS,
@@ -29,6 +33,9 @@ from switch_core.keys import Keyring
 from switch_core.outbound import OutboundPolicy
 
 DeploymentKind = Literal["switch_cloud", "managed_by_console", "self_hosted"]
+
+# The modes DECISION_DEFAULT_ROUTING accepts (`decision/routing.DEFAULT_MODES`).
+DefaultRoutingSetting = Literal["auto_route", "follow_ups", "mentions_only"]
 
 # A Postgres time value: a bare count of milliseconds, or a count with a unit.
 _PG_INTERVAL_RE = re.compile(r"^\d+\s*(us|ms|s|min|h|d)?$")
@@ -258,18 +265,33 @@ class SwitchConfig(BaseSettings):
 
     # Decision routing (feature flag `decision_routing`): the decision service
     # Switch asks who should answer a message no rule delivered to anyone
-    # (`POST {DECISION_ENDPOINT_URL}`). These are the server default, used by
-    # every workspace that has not chosen a backend of its own in Switch
-    # Console (`decision_settings`); with no endpoint and no choice, auto-route
-    # is unavailable in that workspace and no message is sent anywhere. The
-    # key, when set, is sent as a bearer token. The timeout applies to every
-    # workspace's backend.
+    # (`POST {DECISION_ENDPOINT_URL}`). Every workspace uses it, and the model
+    # behind it is that service's configuration, unless (self-hosted servers
+    # only, not `switch_cloud`) a workspace set its own endpoint in Switch
+    # Console (`decision_settings`); with neither, auto-route is unavailable
+    # in that workspace and no message is sent anywhere. The key, when set, is
+    # sent as a bearer token. The timeout applies to every workspace's
+    # service. Its default, 7 s, is the server's decision service's own
+    # deadline (`DECISION_DEADLINE_S`, 6 s) plus about a second for the queue
+    # and the network, so Switch never gives up on an answer the service is
+    # still allowed to give.
     decision_endpoint_url: str | None = None
     decision_api_key: str | None = None
-    decision_timeout_seconds: float = 5.0
-    # Whether a workspace may choose Haiku on Amazon Bedrock, which runs in the
-    # server's decision service on the server's own AWS credentials.
-    decision_bedrock_enabled: bool = False
+    decision_timeout_seconds: float = 7.0
+    # The breaker in front of the decision service (`decision/gate.py`): after
+    # this many decisions in a row get no usable answer from the server's
+    # decision service, this process stops asking for this many seconds, and
+    # auto-route rooms follow the follow-up rules meanwhile, with no notice.
+    decision_breaker_failures: int = Field(default=5, ge=1, le=1000)
+    decision_breaker_cooloff_s: float = Field(default=300.0, gt=0, le=86400)
+    # The routing mode of a room that has not chosen one (`!routing`) in a
+    # workspace that has no default of its own (`decision/routing.py`):
+    # `auto_route`, `follow_ups` or `mentions_only`. Unset, `auto_route`. Read
+    # through `default_routing`.
+    decision_default_routing: DefaultRoutingSetting | None = None
+    # Deprecated, replaced by DECISION_DEFAULT_ROUTING: false, with that unset,
+    # makes the server's default `follow_ups`.
+    decision_auto_route_default_on: bool | None = None
     # A message still waiting for a decision after this long (a restart, a
     # long outage) is dropped and logged rather than answered late.
     decision_pending_max_age_seconds: int = Field(default=120, ge=1, le=3600)
@@ -280,7 +302,10 @@ class SwitchConfig(BaseSettings):
     @field_validator(
         "decision_endpoint_url",
         "decision_api_key",
+        "decision_default_routing",
         "gateway_signup_refused_header",
+        "gateway_public_url",
+        "messaging_public_url",
         mode="before",
     )
     @classmethod
@@ -363,9 +388,12 @@ class SwitchConfig(BaseSettings):
     # every password; a value that is set wins either way.
     gateway_password_login_enabled: bool = True
     # Open self sign-up with email and password: anyone who can reach the
-    # gateway can create an account in tenant zero. Only takes effect while
-    # password login is enabled and gateway_signup_mode is "default_tenant",
-    # the one mode that lands a new account in tenant zero.
+    # gateway can create an account. Only takes effect while password login is
+    # enabled and gateway_signup_mode is "default_tenant", where the account
+    # lands in tenant zero, or "open", where it lands in no workspace and the
+    # web dashboard has it create one. Sign-up does not verify that the address
+    # is the person's, so invitations to it are theirs to take: a public
+    # deployment needs email verification first.
     gateway_signup_enabled: bool = False
     # Counts every user created in the last hour (sign-up, admin-created and
     # OIDC first sign-in alike), read from the users table so it holds across
@@ -412,15 +440,65 @@ class SwitchConfig(BaseSettings):
     # decides where a request comes from and this server never checks. Unset
     # or blank turns the check off.
     gateway_signup_refused_header: str | None = None
-    # How many cloud machines the bound tenant may have at once; 0 means this
-    # server cannot run them. The `hosted_agents` flag is what offers them.
-    hosted_launch_capacity: int = Field(default=0, ge=0, le=100)
+    # How many cloud machines may exist at once across the whole server (one
+    # count, not per workspace); 0 means this server
+    # cannot run them. The `hosted_agents` flag is what offers them.
+    hosted_launch_capacity: int = Field(default=0, ge=0)
+    # How many live cloud machines may serve any one workspace, under
+    # `hosted_launch_capacity`, so one workspace can't take every machine. A box
+    # serving several workspaces counts in each. 0 means no per-workspace limit
+    # (Core warns at start when machines can run).
+    hosted_launch_capacity_per_workspace: int = Field(default=0, ge=0)
+    # The warm pool: how many boxes wait, made ahead, for the
+    # next person's first start. 0 makes none (and retires any waiting). Its
+    # size is the deployment's to set, with no maximum here: the box ceiling
+    # and the cost alarms are the spend stop. Waiting and requested pool boxes count towards
+    # `hosted_launch_capacity` and `hosted_box_ceiling`, and Core refuses to
+    # start if the pool would leave fewer than 2 of either for people.
+    hosted_pool_size: int = Field(default=0, ge=0)
     hosted_idle_stop_minutes: int = Field(default=30, ge=0, le=1440)
+    # How long a message may wait for room on a full box before it's let go and the agent shows
+    # `waiting_too_long`. Sent to each box controller in Core's answer to its status report.
+    # Separate from the box's 3-minute start timeout.
+    hosted_wait_limit_minutes: int = Field(default=10, ge=1, le=60)
     hosted_disk_retention_days: int = Field(default=7, ge=1, le=90)
+    # A box with no managed agents yet, claimed or brought back less than this
+    # long ago, is onboarding: Core never retains or removes it, and an idle one
+    # sleeps instead, so a person who takes their time setting up isn't stuck.
+    # Past it, an agentless box is retained as before (the cost cap). 0 is off.
+    hosted_onboarding_grace_hours: int = Field(default=24, ge=0, le=168)
+    # How fast and how many boxes Core asks the box provisioner for: a burst
+    # or a slow trickle can't fill the cluster.
+    hosted_provisions_per_minute: int = Field(default=5, ge=1, le=60)
+    hosted_box_ceiling: int = Field(default=50, ge=1, le=10_000)
     # How long a record of each service token Core issued is kept: which agent,
     # on whose connection, through which controller, with what reach.
     service_token_retention_days: int = Field(default=30, ge=1)
     hosted_controller_config_path: str | None = None
+    # Visibility. The keyed-id key: a file only Core's user can
+    # read (0400), never an environment variable. Its version prefixes every
+    # keyed id, so ids from an old key show up as not matching.
+    visibility_keyed_id_key_path: str | None = None
+    visibility_keyed_id_key_version: str = Field(default="k1", pattern=r"^k[0-9]{1,3}$")
+    # The Switch operator list: `{"operators": [user ids]}`, owner-only like
+    # the key, re-read when it changes. Unset, nobody is an operator. Separate
+    # from `users.role == "admin"` on purpose: that bit carries
+    # full workspace access, content included.
+    visibility_operators_path: str | None = None
+    # Operator rate limits: actions are
+    # pause, resume, restart and drain together, one drain counting as one.
+    # Raising one is allowed but warned about at start (`operator_limits`).
+    visibility_operator_actions_per_hour: int = Field(default=10, ge=1, le=1000)
+    visibility_operator_actions_server_per_hour: int = Field(
+        default=30, ge=1, le=10_000
+    )
+    visibility_operator_reveals_per_hour: int = Field(default=30, ge=1, le=1000)
+    # A11: this many actions by one operator within the window raise the alert.
+    visibility_operator_bulk_actions: int = Field(default=3, ge=1, le=1000)
+    visibility_operator_bulk_window_minutes: int = Field(default=10, ge=1, le=1440)
+    # At most this many drains in 24 hours across every operator
+    # Raising it is allowed, to 20, but warned about.
+    visibility_operator_drains_per_day: int = Field(default=3, ge=1, le=20)
     hosted_github_config_path: str | None = None
     # The GitHub App this deployment connects people's GitHub accounts through
     # and issues repository tokens from: its JSON settings
@@ -518,10 +596,16 @@ class SwitchConfig(BaseSettings):
     # docs/old/multi-tenancy-phase2-tenants.md, §5.
     gateway_max_workspaces_per_user: int = 3
 
-    # The version of the license someone accepts before creating an
-    # organization (`gateway/licenses.py`); unset, no license is asked for.
-    # A new version is asked of everyone who creates one after it is set.
-    gateway_license_version: str | None = None
+    # Each person may create one organization (`users.organizations_created`),
+    # and each organization has one workspace: anyone else joins by
+    # invitation. Bounds self-service only, so the platform operator may
+    # still create either, and organizations and workspaces that already
+    # exist are left as they are. Off restores the older model, where an
+    # organization's `org_admin` adds workspaces to it and a person creates
+    # organizations up to gateway_max_workspaces_per_user. Unset follows the
+    # deployment: on for Switch Cloud, off otherwise. Read it through
+    # `one_organization_one_workspace`.
+    gateway_one_organization_one_workspace: bool | None = None
 
     # Test and canary servers only. Lets a person wipe their own account
     # through `POST /auth/me/reset-test-account`: the messaging apps, rooms,
@@ -916,6 +1000,23 @@ class SwitchConfig(BaseSettings):
     # a collaboration bridge will relay out). Uploads over this raise instead
     # of being truncated or silently dropped.
     agent_media_max_bytes: int = 20 * 1024 * 1024
+
+    # The longest message, in characters, a sender may write to a room. Every
+    # room row is copied to each agent in the room, so one message costs this
+    # many times the agents there. A longer message is refused with a reason
+    # its sender can act on, never cut short. What Switch writes into a
+    # message (a Switch Trust note, a line for a file it could not relay) is
+    # not counted against its sender (`delivery/send_limits.py`).
+    max_message_chars: int = Field(default=64 * 1024, ge=1)
+
+    # How fast one sender's messages are accepted: `message_rate_burst` at
+    # once, then `message_rate_per_second`. One allowance per sender, shared
+    # by every room they write in, by design: an agent busy in several rooms
+    # draws on the one allowance. Counted in each process, so with several
+    # replicas a sender whose messages are spread across them gets that many
+    # times the rate.
+    message_rate_burst: int = Field(default=30, ge=1)
+    message_rate_per_second: float = Field(default=2.0, gt=0)
 
     # Development only. No agent host speaks the session interaction contract
     # yet, so there is no session whose requests could reach a channel. With
@@ -1475,6 +1576,22 @@ class SwitchConfig(BaseSettings):
         return self
 
     @model_validator(mode="after")
+    def _validate_hosted_pool_size(self) -> "SwitchConfig":
+        # The warm pool's boxes count towards both ceilings, so a pool must
+        # leave at least 2 of each for people's boxes. 0 is always fine.
+        size = self.hosted_pool_size
+        if size > 0 and (
+            size > self.hosted_launch_capacity - 2 or size > self.hosted_box_ceiling - 2
+        ):
+            raise ValueError(
+                f"HOSTED_POOL_SIZE {size} would leave fewer than 2 machines for "
+                "people: it must be at most HOSTED_LAUNCH_CAPACITY "
+                f"({self.hosted_launch_capacity}) and HOSTED_BOX_CEILING "
+                f"({self.hosted_box_ceiling}) less 2 each."
+            )
+        return self
+
+    @model_validator(mode="after")
     def _validate_max_workspaces_per_user(self) -> "SwitchConfig":
         if self.gateway_max_workspaces_per_user < 0:
             raise ValueError(
@@ -1515,16 +1632,6 @@ class SwitchConfig(BaseSettings):
             raise ValueError(
                 "DECISION_TIMEOUT_SECONDS must be positive, got "
                 f"{self.decision_timeout_seconds!r}."
-            )
-        if (
-            self.feature_flags[DECISION_ROUTING]
-            and not self.feature_flags[FOLLOW_THE_CONVERSATION]
-        ):
-            raise ValueError(
-                f"The {DECISION_ROUTING!r} feature flag needs "
-                f"{FOLLOW_THE_CONVERSATION!r} in FEATURE_FLAGS_ENABLED as well: "
-                "it asks about the messages the follow-the-conversation rules "
-                "leave with nobody."
             )
         return self
 
@@ -1577,6 +1684,13 @@ class SwitchConfig(BaseSettings):
                 f"FEATURE_FLAGS_ENABLED names unknown feature flag(s): {unknown}. "
                 f"Known flags: {sorted(KNOWN_FEATURE_FLAGS)}."
             )
+        for flag, needs in sorted(FLAG_REQUIRES.items()):
+            missing = sorted(need for need in needs if not self.feature_flags[need])
+            if self.feature_flags[flag] and missing:
+                raise ValueError(
+                    f"The {flag!r} feature flag needs {missing} in "
+                    "FEATURE_FLAGS_ENABLED as well."
+                )
         return self
 
     def _enabled_feature_flags(self) -> set[str]:
@@ -1602,8 +1716,22 @@ class SwitchConfig(BaseSettings):
         return "self_hosted"
 
     @property
+    def one_organization_one_workspace(self) -> bool:
+        if self.gateway_one_organization_one_workspace is not None:
+            return self.gateway_one_organization_one_workspace
+        return self.deployment_kind == "switch_cloud"
+
+    @property
     def hosted_agents_enabled(self) -> bool:
         return self.feature_flags[HOSTED_AGENTS]
+
+    @property
+    def hosted_awake_budgets_enabled(self) -> bool:
+        return self.feature_flags[HOSTED_AWAKE_BUDGETS]
+
+    @property
+    def gateway_onboarding_enabled(self) -> bool:
+        return self.feature_flags[GATEWAY_ONBOARDING]
 
     @property
     def service_connections_enabled(self) -> bool:
@@ -1620,6 +1748,23 @@ class SwitchConfig(BaseSettings):
     @property
     def decision_routing_enabled(self) -> bool:
         return self.feature_flags[DECISION_ROUTING]
+
+    @property
+    def default_routing(self) -> RoutingMode:
+        """The server's default routing mode: DECISION_DEFAULT_ROUTING, else
+        `follow_ups` where the deprecated DECISION_AUTO_ROUTE_DEFAULT_ON is
+        false, else `auto_route`. A server that does not route by decision
+        defaults to `follow_ups` in place of `auto_route`, which could not
+        act there."""
+        if self.decision_default_routing is not None:
+            mode = RoutingMode(self.decision_default_routing)
+        elif self.decision_auto_route_default_on is False:
+            mode = RoutingMode.FOLLOW_UPS
+        else:
+            mode = RoutingMode.AUTO_ROUTE
+        if mode is RoutingMode.AUTO_ROUTE and not self.decision_routing_enabled:
+            return RoutingMode.FOLLOW_UPS
+        return mode
 
     @property
     def buddy_slack_handoff_enabled(self) -> bool:
@@ -2215,8 +2360,14 @@ class SwitchConfig(BaseSettings):
             self.gateway_signup_enabled
             and self.gateway_password_login_enabled
             and not self.gateway_sso_enabled
-            and self.gateway_signup_mode == "default_tenant"
+            and self.gateway_signup_mode in ("default_tenant", "open")
         )
+
+    @property
+    def gateway_signup_joins_tenant_zero(self) -> bool:
+        # Console signs people up only where the new account has a workspace:
+        # it has no step for creating one.
+        return self.gateway_signup_open and self.gateway_signup_mode == "default_tenant"
 
     @property
     def gateway_oidc_metadata_url(self) -> str:
@@ -2287,4 +2438,17 @@ def deprecated_env_names() -> list[str]:
             "MATRIX_SERVER_NAME is deprecated and will stop being read in a later "
             "release; set ID_SERVER_NAME instead."
         )
+    if "DECISION_AUTO_ROUTE_DEFAULT_ON" in os.environ:
+        if "DECISION_DEFAULT_ROUTING" in os.environ:
+            warnings.append(
+                "DECISION_AUTO_ROUTE_DEFAULT_ON is deprecated and ignored while "
+                "DECISION_DEFAULT_ROUTING is set; remove it."
+            )
+        else:
+            warnings.append(
+                "DECISION_AUTO_ROUTE_DEFAULT_ON is deprecated and will stop being "
+                "read in a later release; set DECISION_DEFAULT_ROUTING to "
+                "auto_route, follow_ups or mentions_only instead (false reads as "
+                "follow_ups)."
+            )
     return warnings

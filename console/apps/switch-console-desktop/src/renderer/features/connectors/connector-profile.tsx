@@ -1,23 +1,25 @@
-import { ArrowLeft } from 'lucide-react';
+import {
+  ConnectorGeneral,
+  ConnectorNotice,
+  ConnectorProfileHeader,
+} from '@switch-console/chat-ui/components/connector-profile';
+import { FIX_LABEL } from '@switch-console/chat-ui/contracts/connectors';
+import { Button } from '@switch-console/chat-ui/primitives/button';
+import { Spinner } from '@switch-console/chat-ui/primitives/spinner';
 import { useState } from 'react';
 import { ConnectionIcon } from '@renderer/features/switch-servers/connection-icon';
 import { failureText } from '@renderer/lib/errors/describe-failure';
 import { rpc } from '@renderer/lib/ipc';
 import { useNavigate } from '@renderer/lib/layout/navigation-provider';
 import { useShowModal } from '@renderer/lib/modal/modal-provider';
-import { Badge } from '@renderer/lib/ui/badge';
-import { Button } from '@renderer/lib/ui/button';
-import { Spinner } from '@renderer/lib/ui/spinner';
-import type { ConnectionCatalogEntry } from '@shared/core/switch-servers/connection-catalog';
+import {
+  type ConnectionCatalogEntry,
+  githubThroughApp,
+} from '@shared/core/switch-servers/connection-catalog';
 import { pastedConnection } from './connect-flow';
 import { ConnectorAgentsSection } from './connector-agents-section';
 import { openConnectorAppSetUp } from './connector-app-set-up';
-import {
-  type ConnectorViewer,
-  FIX_LABEL,
-  TONE_BADGE,
-  connectorCardState,
-} from './connector-card-state';
+import { type ConnectorViewer, connectorCardState } from './connector-card-state';
 import {
   connectedAsLine,
   isYours,
@@ -32,7 +34,7 @@ import { offersAddAgent } from './grant-agents';
 import { useConnectService } from './use-connect-service';
 
 const ACTION_LABEL = {
-  connect: 'Connect to Switch',
+  connect: 'Connect',
   reconnect: 'Reconnect',
   paste_again: 'Paste a new one',
   replace: 'Replace key',
@@ -106,35 +108,19 @@ export function ConnectorProfile({
 
   return (
     <div className="flex flex-col gap-8">
-      <div className="flex flex-col gap-4">
-        <Button variant="ghost" size="sm" className="-ml-2 w-fit" onClick={onBack}>
-          <ArrowLeft className="size-4" />
-          Connectors
-        </Button>
-        <header className="flex items-start gap-4">
-          <ConnectionIcon slug={connection.slug} name={connection.name} size="xl" />
-          <div className="min-w-0 flex-1 space-y-1">
-            <div className="flex items-center gap-2">
-              <h1 className="truncate text-3xl font-semibold tracking-tight text-foreground">
-                {connection.name}
-              </h1>
-              {state.kind !== 'connect' && state.kind !== 'connected' && (
-                <Badge variant={TONE_BADGE[state.tone]}>{state.label}</Badge>
-              )}
-            </div>
-            <p className="text-sm text-foreground-muted">{connection.description}</p>
-            {connectedAs && <p className="text-sm">{connectedAs}</p>}
-            {connectedAs && pasted && connection.status === 'connected' && (
-              <p className="text-sm text-foreground-muted">
-                {pasted.reach} {pasted.lasts}.
-              </p>
-            )}
-            {/* The workspace's own notice below says it, with the switch for whoever may. */}
-            {state.detail && state.kind !== 'workspace_off' && (
-              <p className="text-sm text-foreground-muted">{state.detail}</p>
-            )}
-          </div>
-          <div className="flex shrink-0 gap-2">
+      <ConnectorProfileHeader
+        Icon={ConnectionIcon}
+        slug={connection.slug}
+        name={connection.name}
+        badge={
+          state.kind !== 'connect' && state.kind !== 'connected'
+            ? { label: state.label, tone: state.tone }
+            : null
+        }
+        description={connection.description}
+        back={{ label: 'Connectors', onBack }}
+        actions={
+          <>
             {state.fix === 'set_up' && (
               <Button
                 onClick={() =>
@@ -150,7 +136,7 @@ export function ConnectorProfile({
                 disabled={!connection.connectable}
                 onClick={() => connect(connection, action, afterConnected)}
               >
-                {ACTION_LABEL[action]}
+                {action === 'connect' ? `Connect ${connection.name}` : ACTION_LABEL[action]}
               </Button>
             )}
             {hasConnection && (
@@ -158,22 +144,36 @@ export function ConnectorProfile({
                 Disconnect
               </Button>
             )}
-          </div>
-        </header>
-      </div>
+          </>
+        }
+      >
+        {connectedAs && <p className="text-sm">{connectedAs}</p>}
+        {connectedAs && pasted && connection.status === 'connected' && (
+          <p className="text-sm text-foreground-muted">
+            {pasted.reach} {pasted.lasts}.
+          </p>
+        )}
+        {/* The workspace's own notice below says it, with the switch for whoever may. */}
+        {state.detail && state.kind !== 'workspace_off' && (
+          <p className="text-sm text-foreground-muted">{state.detail}</p>
+        )}
+      </ConnectorProfileHeader>
 
       {offNotice && (
-        <div className="flex items-center gap-3 rounded-lg border border-border p-3">
-          <p className="flex-1 text-sm">{offNotice.text}</p>
-          {offNotice.canEnable && (
-            <Button size="sm" disabled={enabling} onClick={() => void enable()}>
-              {enabling && <Spinner />}
-              {hasConnection || !connection.connectable
-                ? 'Enable for the workspace'
-                : 'Enable for the workspace and connect'}
-            </Button>
-          )}
-        </div>
+        <ConnectorNotice
+          action={
+            offNotice.canEnable && (
+              <Button size="sm" disabled={enabling} onClick={() => void enable()}>
+                {enabling && <Spinner />}
+                {hasConnection || !connection.connectable
+                  ? 'Enable for the workspace'
+                  : 'Enable for the workspace and connect'}
+              </Button>
+            )
+          }
+        >
+          {offNotice.text}
+        </ConnectorNotice>
       )}
       {error && (
         <p role="alert" className="text-sm text-destructive">
@@ -181,23 +181,17 @@ export function ConnectorProfile({
         </p>
       )}
 
-      <section className="flex flex-col gap-4">
-        <h2 className="text-sm font-semibold text-foreground">General</h2>
-        <div className="grid grid-cols-3 gap-6">
-          <Fact label="Category">
-            <span className="inline-flex items-center rounded-md border border-border px-2 py-0.5 text-sm">
-              {connection.category}
-            </span>
-          </Fact>
-          <Fact label="Sign-in">{signInLabel(connection)}</Fact>
-          <Fact label="Agent access lasts">{tokenLifetimeLabel(connection)}</Fact>
-        </div>
-        {connection.agent_access_note && (
-          <p className="text-sm text-foreground-muted">{connection.agent_access_note}</p>
-        )}
-      </section>
+      <ConnectorGeneral
+        category={connection.category}
+        facts={[
+          { label: 'Sign-in', value: signInLabel(connection) },
+          { label: 'Agent access lasts', value: tokenLifetimeLabel(connection) },
+        ]}
+        note={connection.agent_access_note}
+        more={null}
+      />
 
-      {connection.slug === 'github' && state.kind === 'connected' && (
+      {githubThroughApp(connection) && state.kind === 'connected' && (
         <GitHubAccessSection serverId={serverId} workspaceId={workspaceId} />
       )}
 
@@ -210,15 +204,6 @@ export function ConnectorProfile({
         onAddingChange={setAdding}
         notice={notice}
       />
-    </div>
-  );
-}
-
-function Fact({ label, children }: { label: string; children: React.ReactNode }) {
-  return (
-    <div>
-      <h3 className="text-xs font-medium tracking-wide text-foreground-muted uppercase">{label}</h3>
-      <div className="mt-1.5 text-sm text-foreground">{children}</div>
     </div>
   );
 }

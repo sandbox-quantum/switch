@@ -4,8 +4,8 @@ A sign-in through WorkOS AuthKit stands on the person's AuthKit session,
 which every application in the WorkOS environment shares. Its session cookie
 names the `identity_sessions` row recorded at sign-in (`isid`), and every
 authenticated request, socket and stream re-check asks `require_live` or
-`still_live` whether that row has ended: one indexed read, on a connection
-the check already holds.
+`live_on` whether that row has ended: one indexed read, on a connection the
+check already holds.
 
 The session is followed: when WorkOS was last asked about it more than
 `CHECK_EVERY` ago, the request that notices claims the next check (a
@@ -138,16 +138,11 @@ class IdentitySessions:
         assert row is not None
         self._follow(row)
 
-    async def still_live(self, user_id: str, identity_session: str) -> bool:
-        """`require_live` for a socket or stream asking again, on a short
-        session of its own."""
-        async with self._session_factory() as db:
-            return await self.live_on(db, user_id, identity_session)
-
     async def live_on(
         self, db: AsyncSession, user_id: str, identity_session: str
     ) -> bool:
-        """`still_live`, on a session the caller already holds."""
+        """`require_live` for a socket or stream asking again, answered rather
+        than raised, on a session the caller already holds."""
         row = await self._store.get(db, identity_session)
         if not self._live(row, user_id):
             return False
@@ -382,43 +377,47 @@ class IdentitySessions:
             return None
         return self._authkit.logout_url(row.session_id, return_to)
 
-    async def revoke_at_provider(
-        self, user_id: str, rows: list[IdentitySessionRow]
-    ) -> None:
-        """Revoke these sessions at WorkOS, for an account already gone (its
-        rows went with it), as `_revoke_active` does. One that could not be
+    async def end_after_deletion(
+        self,
+        user_id: str,
+        rows: list[IdentitySessionRow],
+        this_browser: IdentitySessionRow | None,
+        return_to: str | None,
+    ) -> str | None:
+        """End at WorkOS the sessions of an account already gone (its rows
+        went with it): `rows`, and `this_browser`, the one the account was
+        deleted from, so nothing signs straight back in to a new account even
+        if the browser never follows a logout. Revoked as `_revoke_active`
+        does. Answers where the browser goes to end its own session there
+        itself, only when it could not be revoked here; None once it has
+        ended, without one, or with no AuthKit. Any other that could not be
         revoked is logged as an error: the account cannot be put back to try
         again."""
-        if self._authkit is None or not rows:
-            return
-        _, failed = await self._revoke_active(rows)
+        if self._authkit is None:
+            return None
+        every = rows if this_browser is None else [*rows, this_browser]
+        if not every:
+            return None
+        _, failed = await self._revoke_active(every)
+        browser_failed = False
         for row in failed:
+            if row is this_browser:
+                browser_failed = True
+                continue
             logger.error(
                 "Could not revoke WorkOS session %s of deleted user %s",
                 row.session_id,
                 user_id,
             )
-
-    async def end_after_deletion(
-        self, user_id: str, row: IdentitySessionRow, return_to: str | None
-    ) -> str | None:
-        """End at WorkOS the session this browser deleted its account from,
-        once the account is gone, so nothing signs straight back in to a new
-        account even if the browser never follows a logout. Answers where the
-        browser goes to end it there itself, only when it could not be
-        revoked here; None once it has ended, or with no AuthKit."""
-        if self._authkit is None:
-            return None
-        _, failed = await self._revoke_active([row])
-        if not failed:
+        if this_browser is None or not browser_failed:
             return None
         logger.warning(
             "Could not revoke WorkOS session %s of deleted user %s; the browser "
             "is sent to end it",
-            row.session_id,
+            this_browser.session_id,
             user_id,
         )
-        return self._authkit.logout_url(row.session_id, return_to)
+        return self._authkit.logout_url(this_browser.session_id, return_to)
 
     async def end_all(self, user_id: str, *, keep: str | None) -> int:
         """End every live identity session of this person but `keep` (the one

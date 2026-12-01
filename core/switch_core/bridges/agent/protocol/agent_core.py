@@ -35,6 +35,7 @@ from switch_core.agent_icon import (
     prepare_icon_url,
     refuse_third_party_avatar,
 )
+from switch_core.agent_replies import agent_replied
 from switch_core.aliases import check_alias_collisions, validate_alias_format
 from switch_core.attachments import parse_attachment_group
 from switch_core.authz import (
@@ -96,8 +97,8 @@ from switch_core.clients.admin_messages import (
     platform_on_behalf_of,
     platform_replies_in_channel,
 )
-from switch_core.clients.agent_admin import AgentDeletionRequests
-from switch_core.db.audit import AuditAction, record_audit_event
+from switch_core.clients.agent_admin import AgentRequests
+from switch_core.db.audit import AuditAction, record_audit_event, request_actor
 from switch_core.db.models import (
     Agent,
     AgentRuntimeState,
@@ -155,6 +156,8 @@ from switch_core.room_schedules import (
     ScheduleError,
     addressed_first_run,
     first_run,
+    report_schedule_created,
+    report_schedule_removed,
 )
 from switch_core.room_service import (
     RemovalMiss,
@@ -171,6 +174,7 @@ from switch_core.security_events import SecuritySignal, log_security_event
 from switch_core.sessions.attachments import normalise_mime_type
 from switch_core.telemetry import TelemetryService, emit_after_commit, emit_safely
 from switch_core.telemetry.ages import age_days
+from switch_core.telemetry.origins import is_buddy
 from switch_core.telemetry.snapshot import normalise_known_agent_type
 from switch_core.tenant_context import current_tenant_id, tenant_scope
 from switch_core.transport import (
@@ -357,6 +361,12 @@ def _elided_root(root_id: str) -> dict[str, Any]:
     }
 
 
+class AgentClientNotRunning(ValueError):
+    """The agent's client is not running in Core yet (just after a restart):
+    a post can be sent again shortly. A ValueError, as before, for every
+    caller that already handles one."""
+
+
 class AgentExistsError(Exception):
     """Raised when registering an agent whose name is already taken and the
     caller did not opt into re-registration via ``overwrite=True``."""
@@ -437,10 +447,10 @@ class AgentCore:
     # The credential broker, set by the process wiring when service
     # connections are on; None means they are off, and nothing can be granted.
     service_broker: ServiceBroker | None = None
-    # Deletions agents have asked for, waiting for a person to confirm with
-    # `!delete-agent … confirm`. Set by the process wiring, shared with the
-    # admin client that runs that command.
-    deletion_requests: AgentDeletionRequests | None = None
+    # Deletions and changes agents have asked for, waiting for a person to
+    # confirm with `!delete-agent … confirm` or `!agent-change … confirm`. Set
+    # by the process wiring, shared with the admin client that runs those.
+    agent_requests: AgentRequests | None = None
     # The messaging apps this server registered as its own, set by the process
     # wiring; None when it registered none, the ordinary case.
     install_service: MessagingInstallService | None = None
@@ -689,6 +699,7 @@ class AgentCore:
 
         if newly_registered:
             runtime = normalise_known_agent_type(metadata)
+            created_by_buddy = await self._acting_agent_is_buddy()
             emit_safely(
                 self.telemetry,
                 "agent_registered",
@@ -697,6 +708,7 @@ class AgentCore:
                     "known_agent_type": runtime,
                     "registration_path": registration_path,
                     "has_parent": parent_agent_id is not None,
+                    "created_by_buddy": created_by_buddy,
                 },
             )
             if self.telemetry is not None:
@@ -714,6 +726,26 @@ class AgentCore:
             api_key=api_key,
             oauth_client_id=oauth_client_id,
         )
+
+    async def _acting_agent_is_buddy(self) -> bool:
+        """Whether the agent this request acts for is a switch-buddy, for
+        telemetry. False outside an agent's request, while telemetry is off,
+        and when its origin cannot be read: never a reason to fail the call."""
+        if self.telemetry is None or not self.telemetry.enabled:
+            return False
+        _, acting_agent_id = request_actor()
+        if acting_agent_id is None:
+            return False
+        try:
+            async with self.session_factory() as session:
+                return await is_buddy(session, acting_agent_id)
+        except Exception:
+            logger.warning(
+                "Could not read whether agent %s is a switch-buddy",
+                acting_agent_id,
+                exc_info=True,
+            )
+            return False
 
     async def _create_agent(
         self,
@@ -1325,7 +1357,7 @@ class AgentCore:
             ValueError: no such agent or room.
             RuntimeError: deletion requests are not wired in this process.
         """
-        if self.deletion_requests is None:
+        if self.agent_requests is None:
             raise RuntimeError(
                 "Agent deletion requests are not available: the process wiring "
                 "did not set them up"
@@ -1368,7 +1400,7 @@ class AgentCore:
             target_label = agent_label_with_identifier(target.display_name, target.name)
             transport_room_id = room.transport_room_id
 
-        self.deletion_requests.add(room_id, target_agent_id, caller_name)
+        self.agent_requests.add(room_id, target_agent_id, caller_name)
         admin = next(
             (
                 c
@@ -2037,11 +2069,16 @@ class AgentCore:
         thread_id: str | None = None,
         *,
         extra_content: dict[str, object] | None = None,
+        client_txn_id: str | None = None,
         ui: UISpec | None = None,
     ) -> SentMessage:
         """Send a message to a room. Returns its event_id and, when Switch
         Trust redacted or flagged it, what it did (`TrustFeedback`), so the
         agent learns its words changed.
+
+        `client_txn_id`, when given, makes the send idempotent for this agent:
+        a second send under the same key returns the first message's event id
+        and posts nothing.
 
         When thread_id is set the message is posted as a reply in that thread
         (the id is normalised to the thread root). `extra_content` carries
@@ -2051,6 +2088,8 @@ class AgentCore:
         agent is not a room member, the client is not running, or thread_id
         does not resolve to an event in the room.
         Raises PermissionError if auth fails (should not happen in same-process).
+        Raises `MessageRefused` for a message too long or sent faster than the
+        agent's allowance, before Switch Trust checks it (`send_limits.py`).
         Raises GuardrailBlockedError if Switch Trust blocks the content; a
         notice is posted to the room in place of it.
         """
@@ -2060,7 +2099,14 @@ class AgentCore:
         room = await self.require_room_poster(agent_id, room_id)
         client = self.client_lifecycle.get_by_agent_id(agent_id)
         if client is None:
-            raise ValueError("Agent client not running")
+            raise AgentClientNotRunning("Agent client not running")
+        if client_txn_id is not None:
+            # A resend of a post already made is that post: answered before
+            # Trust, so it is neither judged nor alerted on a second time.
+            already = await client.sent_under(room.transport_room_id, client_txn_id)
+            if already is not None:
+                return SentMessage(event_id=already, trust=None)
+        client.admit_message(content)
         thread_root_id: str | None = None
         if thread_id is not None:
             thread_root_id = await self._resolve_thread_root(
@@ -2087,6 +2133,8 @@ class AgentCore:
             thread_root_id=thread_root_id,
             extra_content=extra_content,
             metered=True,
+            authored=content,
+            client_txn_id=client_txn_id,
         )
         if event_id is None:
             raise ValueError("Failed to send message")
@@ -2110,6 +2158,8 @@ class AgentCore:
             logger.warning(
                 "Failed to clear typing indicator for room %s", room_id, exc_info=True
             )
+        # A box start's first reply is timed from here (`agent_replies`).
+        await agent_replied(agent_id, datetime.now(UTC))
         return SentMessage(
             event_id=event_id,
             trust=_trust_feedback(
@@ -2144,8 +2194,11 @@ class AgentCore:
         receivers can coalesce them into one logical message, since a media
         event carries one file.
 
-        Raises GuardrailBlockedError if Switch Trust blocks the caption or any
-        file's text; a notice is posted to the room and nothing is sent. A
+        Raises `MessageRefused` for a caption too long or a post sent faster
+        than the agent's allowance, before Switch Trust checks anything or a
+        file is stored (`send_limits.py`). Raises GuardrailBlockedError if
+        Switch Trust blocks the caption or any file's text; a notice is
+        posted to the room and nothing is sent. A
         file Switch Trust cannot read is sent with a notice saying so. When it
         redacted the caption or noted anything, the result also carries
         `trust` (`TrustFeedback.to_result`).
@@ -2169,6 +2222,7 @@ class AgentCore:
         client = self.client_lifecycle.get_by_agent_id(agent_id)
         if client is None:
             raise ValueError("Agent client not running")
+        client.admit_message(caption)
         thread_root_id: str | None = None
         if thread_id is not None:
             thread_root_id = await self._resolve_thread_root(
@@ -2270,6 +2324,9 @@ class AgentCore:
                         else None
                     ),
                     metered=True,
+                    # Held to the length limit on the agent's own caption,
+                    # without the file notes Switch added under it.
+                    authored=caption if index == 0 else None,
                 )
                 if event_id is None:
                     raise ValueError(f"Failed to send media message for '{filename}'")
@@ -2345,6 +2402,8 @@ class AgentCore:
         content: str,
         thread_id: str | None = None,
         target_roles: list[str] | None = None,
+        *,
+        client_txn_id: str | None = None,
         ui: UISpec | None = None,
     ) -> SendTargetedResult:
         """Send a message addressed to specific agents/users and/or roles.
@@ -2488,6 +2547,7 @@ class AgentCore:
             body,
             thread_id=thread_id,
             extra_content=room_wide_mention_content() if room_wide else None,
+            client_txn_id=client_txn_id,
             ui=ui,
         )
 
@@ -2622,17 +2682,25 @@ class AgentCore:
         """Send a status message to a room, and say what Switch Trust did to
         it, as `post_message` does (`_trust_feedback`).
 
+        Raises `MessageRefused` for one too long or sent faster than the
+        agent's allowance, before Switch Trust checks it (`send_limits.py`).
         Raises GuardrailBlockedError if Switch Trust blocks it.
         """
         room = await self.require_room_member(agent_id, room_id)
         client = self.client_lifecycle.get_by_agent_id(agent_id)
         if client is None:
             raise ValueError("Agent client not running")
+        client.admit_message(detail)
+        written = detail
         detail, pending_alert, verdict = await self._enforce_trust(
             room, detail, None, client
         )
         event_id = await client.send_message(
-            room.transport_room_id, f"*{detail}*", format="markdown", metered=True
+            room.transport_room_id,
+            f"*{detail}*",
+            format="markdown",
+            metered=True,
+            authored=written,
         )
         if event_id is None:
             if pending_alert is not None:
@@ -4457,6 +4525,7 @@ class AgentCore:
                 ),
             )
             view = await self._schedule_view(session, schedule, agent_id)
+            await report_schedule_created(session, self.telemetry, schedule)
             await session.commit()
         return view
 
@@ -4508,6 +4577,14 @@ class AgentCore:
                     )
                 except ScheduleError as e:
                     raise ValueError(str(e)) from e
+            if paused and not schedule.paused:
+                await report_schedule_removed(
+                    session,
+                    self.telemetry,
+                    schedule,
+                    change="paused",
+                    removed_by="agent",
+                )
             schedule.paused = paused
             await session.flush()
             view = await self._schedule_view(session, schedule, agent_id)
@@ -4521,6 +4598,9 @@ class AgentCore:
         async with self.session_factory() as session:
             await self._require_schedule_change(session, agent_id, room_id)
             schedule = await self._own_schedule(session, agent_id, room_id, schedule_id)
+            await report_schedule_removed(
+                session, self.telemetry, schedule, change="deleted", removed_by="agent"
+            )
             await RoomScheduleStore().delete(session, schedule)
             await session.commit()
 
@@ -4963,20 +5043,25 @@ class AgentCore:
                 connections=self.connections,
             )
 
-    async def _channel_web_url(self, room: Room) -> str | None:
+    async def channel_web_url(self, room: Room) -> str | None:
         """An https link to the room's channel on its app, or None.
 
-        Only a web address: a native scheme (`slack://`) is not something a
-        chat message can be trusted to open, so a room whose app gives only
-        that is linked through Switch Console instead.
+        Only a web address: a native scheme (`slack://`, `mattermost://`) is
+        not something a chat message can be trusted to open, so adapters that
+        use a native scheme for `channel_deeplink` expose their web address via
+        `channel_web_url`.
         """
         if not room.bridge_id or not room.external_channel_id:
             return None
         adapter = self.collab_lifecycle.get_adapter(room.bridge_id)
         if adapter is None:
             return None
+        web_url_fn = getattr(adapter, "channel_web_url", None)
         try:
-            url = await adapter.channel_deeplink(room.external_channel_id)
+            if web_url_fn is not None:
+                url = await web_url_fn(room.external_channel_id)
+            else:
+                url = await adapter.channel_deeplink(room.external_channel_id)
         except Exception:
             logger.warning(
                 "Could not build a channel link for room %s", room.id, exc_info=True
@@ -5055,7 +5140,7 @@ class AgentCore:
             id=room.id,
             name=room.name,
             description=room.description,
-            channel_url=await self._channel_web_url(room),
+            channel_url=await self.channel_web_url(room),
             channel_type=room.channel_type,
             admin_mode=room.admin_mode,
             instructions=room.instructions,

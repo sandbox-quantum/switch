@@ -21,8 +21,12 @@ OTLP_LOGS_ENABLED=true                                # optional
 In Helm the same settings are `switchCore.observability.*`, with one
 exception: `OTLP_HEADERS` is `secrets.otlpHeaders`, because the documented use
 for it is a collector's API key and every other credential in that chart comes
-from the Secret rather than the pod spec. Dashboards and alerts are checked in
-under [`deploy/observability/`](../../deploy/observability/).
+from the Secret rather than the pod spec.
+
+Monitors and dashboards are not kept in this repository. They are maintained
+with the deployment's infrastructure, outside it. A new metric is added to the
+catalogue here (see "The three things it emits"), and its monitors and panels
+there.
 
 ## Checking it actually works
 
@@ -170,6 +174,11 @@ which is the reference for what exists. Nothing not declared there can be
 recorded — the registry rejects an unknown name and an attribute the spec does
 not list.
 
+Nothing in this repository checks the monitors and dashboards against the
+catalogue any more: they live with the deployment's infrastructure. Renaming
+or removing a metric here leaves a panel that draws nothing and a monitor that
+never fires, so change the queries that read it there at the same time.
+
 **Traces** are not implemented. See "What is missing" below.
 
 **The agent event streams are counted but not timed.** A long poll is held
@@ -258,7 +267,7 @@ each:
   the send fails rather than going ahead unrecorded.
 
 And a few more record access, so that one actor's volume can be alerted on
-(the security detection rules in `deploy/observability/README.md`). They carry
+(by detection rules kept with the deployment's infrastructure). They carry
 ids and counts only, never message text, file names or tokens, and write
 nothing to the database:
 
@@ -363,6 +372,17 @@ handled in a way that leaves no trace.
   on a platform where the app routinely sits in them (a shared Telegram bot
   with Group Privacy off). Counted instead of logged, so the drops that are
   real losses — a bridge down, a migration's window — keep their own errors.
+- **`switch.messages.refused`** — a message or room command refused before
+  it was written, for being longer than `MAX_MESSAGE_CHARS` or for coming
+  faster than one sender's allowance (`MESSAGE_RATE_BURST`,
+  `MESSAGE_RATE_PER_SECOND`), which is one per sender across every room. The
+  sender is told; nobody else is, and a sender stuck at the limit looks from
+  the room like one who went quiet.
+- **`switch.trust.check_failures`** — a Switch Trust check that did not
+  complete lets its message or file through, with only a quiet "could not
+  check" note in the room. `reason:timeout` is counted apart from the rest:
+  a run of timeouts means messages are going through unchecked, whether
+  Switch Trust is slow or someone is trying to make it give up.
 
 If you add another place that catches an exception to keep something alive,
 this is the list it belongs on.
@@ -396,6 +416,16 @@ replica reports the same server-wide number: **read these with max, not sum**.
 A sample nobody has refreshed for four sweeps reports nothing rather than a
 stale number.
 
+**What holds auto-route back** is `switch.decision.killswitch_off` (the
+operator's `switch-auto-route off`, re-read by every replica every ten
+seconds, so read with max) and `switch.decision.breaker_open` (each process's
+own breaker, open or half-open after repeated failures; read with max to see
+whether any replica's is open). `switch.decision.untagged{outcome}` counts each
+person's untagged message once by what happened to it, and
+`switch.rooms.routing{mode, source}` counts rooms by routing mode and whether
+each chose it (`own`) or follows a default: sampled every minute from every
+workspace's rooms, the same on every replica, so read with max.
+
 Each message's decision record — one log line, with its fields as `decision.*`
 — is described in `docs/old/decision-routing.md`.
 
@@ -411,8 +441,10 @@ age growing instead of freezing it. No other process reports them, so their
 absence means nobody runs the mirror; read them with max, which also covers
 the moment the hold changes hands. It also counts
 `switch.workos.organization_deleted`, a WorkOS organization deleted while a
-Switch organization follows it. What each means is in
-`docs/old/workos-directory.md`.
+Switch organization follows it. `switch.workos.workspace_setup_failed`
+counts linked organizations whose workspace setup failed, by `stage`:
+`sign_in` from any process that signs people in, `daily_check` from the
+mirror's full check. What each means is in `docs/old/workos-directory.md`.
 
 ## Health: two routes, on purpose
 

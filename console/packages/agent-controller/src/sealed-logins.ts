@@ -32,6 +32,16 @@ export async function sealingKeys(secrets: SecretStore): Promise<SealingKeyPair 
 }
 
 /**
+ * The public half of this machine's sealing keypair as the store keeps it, or
+ * null when it keeps none. Only reads: unlike {@link sealingKeys}, it never
+ * makes one.
+ */
+export async function savedSealingPublicKey(secrets: SecretStore): Promise<string | null> {
+  const saved = await secrets.get(SEALING_KEY);
+  return saved === null ? null : keyPairSchema.parse(JSON.parse(saved)).publicKey;
+}
+
+/**
  * Registers the key with Switch, which keeps the first one it is given. Says
  * so and answers false when Switch holds another, or cannot take one: then no
  * login given to this machine could be opened here.
@@ -99,17 +109,29 @@ export class SealedLogins {
           message: `No ${provider} login has been given to this machine.`,
         },
       };
+    return this.open(provider, answer.sealed, String(answer.revision));
+  }
+
+  /**
+   * A sealed login opened here, as `fetch` opens the one Switch keeps: also
+   * for one sent only to be checked, which is never kept (`revision` says so).
+   */
+  open(
+    provider: Provider,
+    sealed: unknown,
+    revision: string
+  ): { login: GivenLogin } | { problem: LoginProblem } {
     try {
       const opened = openProviderLogin({
         keys: this.deps.keys,
         controllerId: this.deps.controllerId,
         provider,
-        sealed: answer.sealed,
+        sealed: sealed as Parameters<typeof openProviderLogin>[0]['sealed'],
       });
       const login = hostedCredentialSchema.safeParse({
         status: 'connected',
         provider,
-        revision: String(answer.revision),
+        revision,
         kind: opened.kind,
         credential: opened.credential,
       });

@@ -12,16 +12,18 @@ import logging
 from collections.abc import AsyncIterator, Iterator
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
+from typing import cast
 
 import bcrypt
 import httpx
 import pytest
-from fastapi import FastAPI
+from fastapi import BackgroundTasks, FastAPI
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 import switch_core.gateway.oidc_routes as oidc_routes
 from switch_core.accounts_admin import unlock
+from switch_core.clients.client_lifecycle_service import ClientLifecycleService
 from switch_core.db.audit import PLATFORM_OPERATOR_COMMAND
 from switch_core.db.models import TENANT_ZERO_ID, AuthAttempt, ServerAuditEvent, User
 from switch_core.db.stores.user_store import UserStore
@@ -563,11 +565,14 @@ class TestTheLockLeavesOtherWaysIn:
             async with world.factory() as session:
                 response = await oidc_routes.oidc_callback(
                     request=SimpleNamespace(session={}, client=None),  # type: ignore[arg-type]
+                    background=BackgroundTasks(),
                     config=oidc_config(),
                     session=session,
                     session_factory=world.factory,
                     user_store=UserStore(),
                     organization_directory=LocalDirectory(),
+                    hosted=None,
+                    client_lifecycle=cast(ClientLifecycleService, None),
                 )
 
         assert response.status_code == 303

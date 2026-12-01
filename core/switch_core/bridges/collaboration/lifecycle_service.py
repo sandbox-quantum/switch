@@ -887,7 +887,9 @@ class CollaborationBridgeLifecycleService:
             raise BridgeStartRefused(f"Bridge {bridge_id}: {exc}") from exc
         adapter_cls = self._adapter_registry.get(bridge_type)
         if adapter_cls is not None:
-            await adapter_cls.verify_credentials(connection_config)
+            await adapter_cls.verify_credentials(
+                connection_config, outbound_policy=self._config.outbound_policy
+            )
 
     async def start_all(self) -> None:
         # Every tenant's active bridges, read one tenant at a time. Which
@@ -1135,7 +1137,9 @@ class CollaborationBridgeLifecycleService:
         # would otherwise be stored, reported as success, and only surface later
         # as an unrelated-looking error. Failing here also avoids leaving an
         # orphan client identity behind for a bridge that was never viable.
-        await adapter_cls.verify_credentials(connection_config)
+        await adapter_cls.verify_credentials(
+            connection_config, outbound_policy=self._config.outbound_policy
+        )
 
         workspace_consumer_record = await self._client_lifecycle.create_client(
             client_type="bridge",
@@ -1546,6 +1550,7 @@ class CollaborationBridgeLifecycleService:
 
         Called from inside the adapter's own task, which binds nothing, so the
         bridge's tenant is carried here explicitly rather than inherited."""
+        await self._config.outbound_policy.check_url(service_url)
         async with tenant_session(self._session_factory, tenant_id) as session:
             await self._bridge_store.set_service_url(session, bridge_id, service_url)
             await session.commit()

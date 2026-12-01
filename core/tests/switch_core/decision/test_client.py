@@ -24,6 +24,7 @@ from switch_core.decision.client import (
     Decided,
     DecisionAgent,
     DecisionAnswer,
+    DecisionAttachment,
     DecisionMessage,
     DecisionRequest,
     DecisionRoom,
@@ -33,9 +34,12 @@ from switch_core.decision.client import (
     confidence_bucket,
     decide_url,
 )
+from switch_core.decision.routing import RoutingMode
 from switch_core.decision.settings import (
+    NO_BACKEND_CLOUD_REASON,
     NO_BACKEND_REASON,
     UNKNOWN_CHOICE_REASON,
+    WORKSPACE_OFF_REASON,
     DecisionAvailability,
     ServerDefault,
 )
@@ -156,7 +160,7 @@ def _client(
     url: str | None,
     *,
     api_key: str | None = None,
-    bedrock: bool = False,
+    endpoint_allowed: bool = True,
     enabled: bool = True,
     telemetry: _Telemetry | None = None,
     cache_seconds: float = 0,
@@ -168,9 +172,10 @@ def _client(
         availability=DecisionAvailability(
             enabled=enabled,
             server=ServerDefault(
-                endpoint_url=url, api_key=api_key, bedrock_enabled=bedrock
+                endpoint_url=url, api_key=api_key, endpoint_allowed=endpoint_allowed
             ),
             store=DecisionSettingsStore(),
+            default_routing=RoutingMode.FOLLOW_UPS,
         ),
         keyring=keyring,
         client=http,
@@ -186,7 +191,7 @@ async def _save(
     session_factory: async_sessionmaker[AsyncSession],
     tenant_id: str,
     *,
-    backend: str,
+    backend: str | None,
     endpoint: str | None = None,
     api_key: str | None = None,
     threshold: float | None = None,
@@ -275,7 +280,34 @@ class TestTheServerDefault:
         assert headers["authorization"] == "Bearer placeholder"
         assert "x-decision-backend" not in headers
         assert body == _request().model_dump(mode="json")
+        assert "attachments" not in body["message"]
         assert "confidence_threshold" not in body
+
+    async def test_attachments_are_sent_only_for_a_message_with_files(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        stub: _Stub,
+        http: httpx.AsyncClient,
+    ) -> None:
+        request = _request()
+        request.message.attachments = [
+            DecisionAttachment(name="screenshot.png", kind="image")
+        ]
+        request.recent[0].attachments = [
+            DecisionAttachment(name="app.log", kind="file")
+        ]
+
+        await _client(session_factory, http, stub.url).decide(
+            request, tenant_id=TENANT_ZERO_ID, room_id="room-1", decision_id="d-1"
+        )
+
+        [(_, body)] = stub.received
+        assert body["message"]["attachments"] == [
+            {"name": "screenshot.png", "kind": "image"}
+        ]
+        assert body["recent"][0]["attachments"] == [{"name": "app.log", "kind": "file"}]
+        assert "attachments" not in body["recent"][1]
+        assert body["thread"] == []
 
     async def test_no_key_sends_no_authorization(
         self,
@@ -485,92 +517,128 @@ class TestEachWorkspacesBackend:
         assert len(stub.received) == 3
         assert stub.received[-1][0]["authorization"] == "Bearer server-key"
 
-    async def test_none_overrides_the_server_default(
+    async def test_a_workspace_endpoint_is_not_used_where_the_server_forbids_it(
         self,
         session_factory: async_sessionmaker[AsyncSession],
         stub: _Stub,
+        other: _Stub,
         http: httpx.AsyncClient,
+        caplog: pytest.LogCaptureFixture,
     ) -> None:
-        await _tenant_b(session_factory)
-        await _save(session_factory, TENANT_ZERO_ID, backend="none")
-        client = _client(session_factory, http, stub.url)
-
-        outcome = await _decide(client, TENANT_ZERO_ID)
-        async with session_factory() as session:
-            assert not await client.available(session, TENANT_ZERO_ID)
-            assert await client.available(session, TENANT_B)
-
-        assert isinstance(outcome, Unavailable)
-        assert outcome.reason is not None and "turned auto-route off" in outcome.reason
-        assert stub.received == []
-
-    async def test_haiku_goes_to_the_servers_service_with_the_backend_header(
-        self,
-        session_factory: async_sessionmaker[AsyncSession],
-        stub: _Stub,
-        http: httpx.AsyncClient,
-    ) -> None:
+        # Saved on a self-hosted server that later became Switch Cloud's.
         await _save(
             session_factory,
             TENANT_ZERO_ID,
-            backend="haiku_anthropic",
-            api_key="fake-key-AwcA",
+            backend="endpoint",
+            endpoint=other.url,
+            api_key="workspace-key",
+            threshold=0.75,
         )
+        client = _client(
+            session_factory,
+            http,
+            stub.url,
+            api_key="server-key",
+            endpoint_allowed=False,
+        )
+
+        with caplog.at_level(logging.WARNING):
+            outcome = await _decide(client)
+
+        assert isinstance(outcome, Decided) and outcome.backend == "server_default"
+        assert other.received == []
+        [(headers, body)] = stub.received
+        assert headers["authorization"] == "Bearer server-key"
+        assert body["confidence_threshold"] == 0.75
+        assert "does not allow" in caplog.text
+
+    async def test_the_server_default_with_a_threshold(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        stub: _Stub,
+        http: httpx.AsyncClient,
+    ) -> None:
+        await _save(session_factory, TENANT_ZERO_ID, backend=None, threshold=0.8)
+
+        outcome = await _decide(_client(session_factory, http, stub.url))
+
+        assert isinstance(outcome, Decided) and outcome.backend == "server_default"
+        [(headers, body)] = stub.received
+        assert body["confidence_threshold"] == 0.8
+        assert "x-decision-backend" not in headers
+
+    @pytest.mark.parametrize(
+        "backend", ["haiku_anthropic", "haiku_bedrock", "self_hosted", "gemini"]
+    )
+    async def test_a_saved_model_choice_uses_the_server_default(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        stub: _Stub,
+        http: httpx.AsyncClient,
+        monkeypatch: pytest.MonkeyPatch,
+        backend: str,
+    ) -> None:
+        # Saved by an older release, before the migration rewrote it: the
+        # workspace's messages are decided by the operator's model, with no
+        # backend named and no key of the workspace's sent.
         client = _client(session_factory, http, stub.url, api_key="server-key")
+
+        async def older_row(session: AsyncSession, tenant_id: str) -> DecisionSettings:
+            return DecisionSettings(
+                tenant_id=tenant_id,
+                backend=backend,
+                api_key_encrypted=TEST_KEYRING.encrypt("fake-key-AwcA"),
+                threshold=0.7,
+            )
+
+        monkeypatch.setattr(client.availability.store, "get", older_row)
 
         outcome = await _decide(client)
 
-        assert isinstance(outcome, Decided) and outcome.backend == "haiku_anthropic"
-        [(headers, _)] = stub.received
-        assert headers["x-decision-backend"] == "anthropic"
-        assert headers["x-decision-anthropic-key"] == "fake-key-AwcA"
+        assert isinstance(outcome, Decided) and outcome.backend == "server_default"
+        [(headers, body)] = stub.received
         assert headers["authorization"] == "Bearer server-key"
-
-    @pytest.mark.parametrize(
-        ("backend", "header"),
-        [
-            ("haiku_bedrock", "bedrock"),
-            ("self_hosted", "systemone"),
-            ("gemini", "gemini_decision"),
-        ],
-    )
-    async def test_a_service_run_choice_names_its_backend_and_sends_no_key(
-        self,
-        session_factory: async_sessionmaker[AsyncSession],
-        stub: _Stub,
-        http: httpx.AsyncClient,
-        backend: str,
-        header: str,
-    ) -> None:
-        # Whether the service runs it is the service's say (its /health, read
-        # by the settings page), not DECISION_BEDROCK_ENABLED's: the decision
-        # is asked for either way.
-        await _save(session_factory, TENANT_ZERO_ID, backend=backend)
-
-        outcome = await _decide(
-            _client(session_factory, http, stub.url, api_key="server-key")
-        )
-
-        assert isinstance(outcome, Decided) and outcome.backend == backend
-        [(headers, _)] = stub.received
-        assert headers["x-decision-backend"] == header
-        assert headers["authorization"] == "Bearer server-key"
+        assert "x-decision-backend" not in headers
         assert "x-decision-anthropic-key" not in headers
+        assert body["confidence_threshold"] == 0.7
 
-    @pytest.mark.parametrize("backend", ["haiku_bedrock", "self_hosted", "gemini"])
-    async def test_a_service_run_choice_without_a_server_service_is_unavailable(
+    async def test_an_older_releases_none_keeps_auto_route_off(
         self,
         session_factory: async_sessionmaker[AsyncSession],
         stub: _Stub,
         http: httpx.AsyncClient,
-        backend: str,
+        monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        await _save(session_factory, TENANT_ZERO_ID, backend=backend)
+        client = _client(session_factory, http, stub.url)
+
+        async def older_row(session: AsyncSession, tenant_id: str) -> DecisionSettings:
+            return DecisionSettings(tenant_id=tenant_id, backend="none")
+
+        monkeypatch.setattr(client.availability.store, "get", older_row)
+
+        outcome = await _decide(client)
+
+        assert isinstance(outcome, Unavailable)
+        assert outcome.reason == WORKSPACE_OFF_REASON
+        assert stub.received == []
+
+    async def test_no_server_default_is_unavailable_with_the_reason(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        stub: _Stub,
+        http: httpx.AsyncClient,
+    ) -> None:
+        await _save(session_factory, TENANT_ZERO_ID, backend=None)
 
         outcome = await _decide(_client(session_factory, http, None))
+        on_cloud = await _decide(
+            _client(session_factory, http, None, endpoint_allowed=False)
+        )
 
         assert isinstance(outcome, Unavailable)
         assert outcome.reason == NO_BACKEND_REASON
+        assert isinstance(on_cloud, Unavailable)
+        assert on_cloud.reason == NO_BACKEND_CLOUD_REASON
         assert stub.received == []
 
     async def test_a_choice_this_release_does_not_know_is_off_not_a_crash(
@@ -604,15 +672,21 @@ class TestEachWorkspacesBackend:
         self,
         session_factory: async_sessionmaker[AsyncSession],
         stub: _Stub,
+        other: _Stub,
         http: httpx.AsyncClient,
     ) -> None:
         client = _client(session_factory, http, stub.url, cache_seconds=60)
         await _decide(client)
-        await _save(session_factory, TENANT_ZERO_ID, backend="none")
+        await _save(
+            session_factory, TENANT_ZERO_ID, backend="endpoint", endpoint=other.url
+        )
 
-        assert isinstance(await _decide(client), Decided)
+        await _decide(client)
+        assert other.received == []
         client.forget(TENANT_ZERO_ID)
-        assert isinstance(await _decide(client), Unavailable)
+        await _decide(client)
+        assert len(other.received) == 1
+        assert len(stub.received) == 2
 
 
 class TestTelemetry:
@@ -631,8 +705,16 @@ class TestTelemetry:
 
         [(made, first), (_, second)] = telemetry.events
         assert made == "decision_made"
-        assert set(first) == {"backend", "outcome", "confidence", "latency_ms"}
+        assert set(first) == {
+            "backend",
+            "outcome",
+            "confidence",
+            "latency_ms",
+            "fallback",
+        }
         assert first["backend"] == "server_default"
+        # The stub is an older service that says nothing about a fallback.
+        assert first["fallback"] == "unknown"
         assert first["outcome"] == "agent"
         assert first["confidence"] == "0.9_1.0"
         assert isinstance(first["latency_ms"], int) and first["latency_ms"] >= 0
@@ -730,13 +812,7 @@ class TestTheTestButton:
         [
             ("endpoint", 401, b'{"detail": "bad token"}', "unauthorized"),
             (
-                "haiku_anthropic",
-                502,
-                b'{"detail": "anthropic: 401 invalid x-api-key"}',
-                "key_refused",
-            ),
-            (
-                "haiku_anthropic",
+                "default",
                 400,
                 b'{"detail": "no", "code": "backend_unavailable"}',
                 "backend_unavailable",
@@ -790,27 +866,6 @@ class TestTheTestButton:
         assert "status 500" in outcome.error_message
         assert "internal-detail-Xq7" not in outcome.error_message
         assert "internal-detail-Xq7" not in caplog.text
-
-    async def test_haiku_without_a_server_service_or_key(
-        self,
-        session_factory: async_sessionmaker[AsyncSession],
-        stub: _Stub,
-        http: httpx.AsyncClient,
-    ) -> None:
-        no_service = await _client(session_factory, http, None).test(
-            backend="haiku_anthropic", endpoint=None, api_key="k", threshold=None
-        )
-        no_key = await _client(session_factory, http, stub.url).test(
-            backend="haiku_anthropic", endpoint=None, api_key=None, threshold=None
-        )
-        self_hosted = await _client(session_factory, http, None).test(
-            backend="self_hosted", endpoint=None, api_key=None, threshold=None
-        )
-
-        assert no_service.error_code == "not_configured"
-        assert no_key.error_code == "not_configured"
-        assert self_hosted.error_code == "not_configured"
-        assert stub.received == []
 
     async def test_the_server_default_with_the_servers_own_key(
         self,
@@ -891,7 +946,7 @@ class TestTheOutboundPolicy:
         assert isinstance(outcome, Decided) and outcome.backend == "endpoint"
         assert len(other.received) == 1
 
-    async def test_the_server_default_and_haiku_are_not_checked(
+    async def test_the_server_default_is_not_checked(
         self,
         session_factory: async_sessionmaker[AsyncSession],
         stub: _Stub,
@@ -900,17 +955,9 @@ class TestTheOutboundPolicy:
         client = _client(session_factory, http, stub.url, allowed="")
 
         default = await _decide(client)
-        await _save(
-            session_factory,
-            TENANT_ZERO_ID,
-            backend="haiku_anthropic",
-            api_key="fake-key",
-        )
-        haiku = await _decide(client)
 
         assert isinstance(default, Decided) and default.backend == "server_default"
-        assert isinstance(haiku, Decided) and haiku.backend == "haiku_anthropic"
-        assert len(stub.received) == 2
+        assert len(stub.received) == 1
 
     async def test_the_test_button_says_refused(
         self,
@@ -949,7 +996,95 @@ class TestMetrics:
         assert readings.count(DECISION_CONFIDENCE.name, **series) == 1
         assert readings.count(DECISION_MODEL_TIME.name, **series) == 1
         assert readings.total(DECISION_FAILURES.name) == 0
-        assert readings.attribute_values() <= {"server_default", "clef-flash", "agent"}
+        assert readings.attribute_values() <= {
+            "server_default",
+            "clef-flash",
+            "agent",
+            "unknown",
+        }
+
+    @pytest.mark.parametrize(
+        ("said", "fallback", "answered_by"),
+        [
+            (
+                {"fallback": "won", "answered_by": "bedrock"},
+                "won",
+                "bedrock",
+            ),
+            (
+                {"fallback": "not_needed", "answered_by": "bedrock_openai"},
+                "not_needed",
+                "bedrock_openai",
+            ),
+            (
+                {"fallback": "primary_failed", "answered_by": "bedrock"},
+                "primary_failed",
+                "bedrock",
+            ),
+            ({"fallback": None, "answered_by": "systemone"}, "none", "systemone"),
+            (
+                {"fallback": "from_the_future", "answered_by": "a-new-backend"},
+                "other",
+                "other",
+            ),
+            ({}, "unknown", "unknown"),
+        ],
+    )
+    async def test_the_fallback_and_who_answered_come_from_the_answer(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        stub: _Stub,
+        http: httpx.AsyncClient,
+        said: dict[str, object],
+        fallback: str,
+        answered_by: str,
+    ) -> None:
+        stub.body = json.dumps(
+            {**_GOOD, **said, "prompt_tokens": 812, "output_tokens": 1}
+        ).encode()
+
+        with recording_metrics() as registry:
+            outcome = await _decide(_client(session_factory, http, stub.url))
+            readings = Readings(registry)
+
+        assert isinstance(outcome, Decided)
+        assert outcome.answer.prompt_tokens == 812
+        assert outcome.answer.output_tokens == 1
+        assert (
+            readings.total(
+                DECISION_REQUESTS.name,
+                backend="server_default",
+                outcome="agent",
+                fallback=fallback,
+                answered_by=answered_by,
+            )
+            == 1
+        )
+
+    async def test_a_failure_has_no_fallback_or_answerer(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        stub: _Stub,
+        http: httpx.AsyncClient,
+    ) -> None:
+        stub.status = 502
+        stub.body = json.dumps(
+            {"detail": "deadline", "error_kind": "model_server_timeout"}
+        ).encode()
+
+        with recording_metrics() as registry:
+            await _decide(_client(session_factory, http, stub.url))
+            readings = Readings(registry)
+
+        assert (
+            readings.total(
+                DECISION_REQUESTS.name,
+                outcome="failed",
+                fallback="unknown",
+                answered_by="unknown",
+            )
+            == 1
+        )
 
     async def test_two_models_behind_the_server_default_are_told_apart(
         self,
@@ -981,34 +1116,6 @@ class TestMetrics:
         assert readings.total(DECISION_REQUESTS.name, backend="server_default") == 2
         for model in ("strands-decider-E4B", "gemini-decision-1"):
             assert readings.count(DECISION_CONFIDENCE.name, model=model) == 1
-
-    async def test_haiku_is_named_by_the_model_it_answered_with(
-        self,
-        session_factory: async_sessionmaker[AsyncSession],
-        stub: _Stub,
-        http: httpx.AsyncClient,
-    ) -> None:
-        await _save(
-            session_factory,
-            TENANT_ZERO_ID,
-            backend="haiku_anthropic",
-            api_key="fake-key-AwcA",
-        )
-        stub.body = json.dumps({**_GOOD, "model": "claude-haiku-5-5"}).encode()
-
-        with recording_metrics() as registry:
-            await _decide(_client(session_factory, http, stub.url))
-            readings = Readings(registry)
-
-        assert (
-            readings.total(
-                DECISION_REQUESTS.name,
-                backend="haiku_anthropic",
-                model="claude-haiku-5-5",
-                outcome="agent",
-            )
-            == 1
-        )
 
     async def test_a_workspace_endpoints_model_name_is_not_kept(
         self,
@@ -1205,6 +1312,10 @@ class TestBackendErrorKind:
             (
                 b'{"detail": "the words of the endpoint", "error_kind": "credentials_missing"}',
                 "credentials_missing",
+            ),
+            (
+                b'{"detail": "the words of the endpoint", "error_kind": "throttled"}',
+                "throttled",
             ),
             (
                 b'{"detail": "the words of the endpoint", "error_kind": "the words of the endpoint"}',

@@ -1,0 +1,887 @@
+{
+  "box_namespace": "^agents-(user|box)-k1-[0-9a-f]{16}$",
+  "builtin": [
+    "system:serviceaccount:kube-system:job-controller"
+  ],
+  "calls": {
+    "contract-migration-operator": [
+      {
+        "group": "",
+        "name": "",
+        "namespace": "(box)",
+        "resource": "configmaps",
+        "subresource": "",
+        "verb": "create"
+      },
+      {
+        "group": "",
+        "name": "",
+        "namespace": "(box)",
+        "resource": "persistentvolumeclaims",
+        "subresource": "",
+        "verb": "create"
+      },
+      {
+        "group": "batch",
+        "name": "",
+        "namespace": "(box)",
+        "resource": "jobs",
+        "subresource": "",
+        "verb": "create"
+      },
+      {
+        "group": "networking.k8s.io",
+        "name": "",
+        "namespace": "(box)",
+        "resource": "networkpolicies",
+        "subresource": "",
+        "verb": "create"
+      },
+      {
+        "group": "snapshot.storage.k8s.io",
+        "name": "",
+        "namespace": "",
+        "resource": "volumesnapshotcontents",
+        "subresource": "",
+        "verb": "create"
+      },
+      {
+        "group": "snapshot.storage.k8s.io",
+        "name": "",
+        "namespace": "(box)",
+        "resource": "volumesnapshots",
+        "subresource": "",
+        "verb": "create"
+      },
+      {
+        "group": "",
+        "name": "migration-manifest",
+        "namespace": "(box)",
+        "resource": "configmaps",
+        "subresource": "",
+        "verb": "delete"
+      },
+      {
+        "group": "",
+        "name": "migration-source",
+        "namespace": "(box)",
+        "resource": "persistentvolumeclaims",
+        "subresource": "",
+        "verb": "delete"
+      },
+      {
+        "group": "",
+        "name": "migration-copy-contract",
+        "namespace": "(box)",
+        "resource": "pods",
+        "subresource": "",
+        "verb": "delete"
+      },
+      {
+        "group": "batch",
+        "name": "migration-copy",
+        "namespace": "(box)",
+        "resource": "jobs",
+        "subresource": "",
+        "verb": "delete"
+      },
+      {
+        "group": "networking.k8s.io",
+        "name": "agent-egress",
+        "namespace": "(box)",
+        "resource": "networkpolicies",
+        "subresource": "",
+        "verb": "delete"
+      },
+      {
+        "group": "snapshot.storage.k8s.io",
+        "name": "(migration-content)",
+        "namespace": "",
+        "resource": "volumesnapshotcontents",
+        "subresource": "",
+        "verb": "delete"
+      },
+      {
+        "group": "snapshot.storage.k8s.io",
+        "name": "migration-copy",
+        "namespace": "(box)",
+        "resource": "volumesnapshots",
+        "subresource": "",
+        "verb": "delete"
+      },
+      {
+        "group": "",
+        "name": "migration-manifest",
+        "namespace": "(box)",
+        "resource": "configmaps",
+        "subresource": "",
+        "verb": "get"
+      },
+      {
+        "group": "",
+        "name": "(box)",
+        "namespace": "",
+        "resource": "namespaces",
+        "subresource": "",
+        "verb": "get"
+      },
+      {
+        "group": "",
+        "name": "data-agents",
+        "namespace": "(box)",
+        "resource": "persistentvolumeclaims",
+        "subresource": "",
+        "verb": "get"
+      },
+      {
+        "group": "",
+        "name": "migration-source",
+        "namespace": "(box)",
+        "resource": "persistentvolumeclaims",
+        "subresource": "",
+        "verb": "get"
+      },
+      {
+        "group": "",
+        "name": "(pv)",
+        "namespace": "",
+        "resource": "persistentvolumes",
+        "subresource": "",
+        "verb": "get"
+      },
+      {
+        "group": "",
+        "name": "squid",
+        "namespace": "egress-proxy",
+        "resource": "services",
+        "subresource": "",
+        "verb": "get"
+      },
+      {
+        "group": "apps",
+        "name": "box",
+        "namespace": "(box)",
+        "resource": "statefulsets",
+        "subresource": "",
+        "verb": "get"
+      },
+      {
+        "group": "batch",
+        "name": "migration-copy",
+        "namespace": "(box)",
+        "resource": "jobs",
+        "subresource": "",
+        "verb": "get"
+      },
+      {
+        "group": "networking.k8s.io",
+        "name": "agent-egress",
+        "namespace": "(box)",
+        "resource": "networkpolicies",
+        "subresource": "",
+        "verb": "get"
+      },
+      {
+        "group": "networking.k8s.io",
+        "name": "default-deny",
+        "namespace": "(box)",
+        "resource": "networkpolicies",
+        "subresource": "",
+        "verb": "get"
+      },
+      {
+        "group": "snapshot.storage.k8s.io",
+        "name": "(migration-content)",
+        "namespace": "",
+        "resource": "volumesnapshotcontents",
+        "subresource": "",
+        "verb": "get"
+      },
+      {
+        "group": "snapshot.storage.k8s.io",
+        "name": "migration-copy",
+        "namespace": "(box)",
+        "resource": "volumesnapshots",
+        "subresource": "",
+        "verb": "get"
+      },
+      {
+        "group": "storage.k8s.io",
+        "name": "gp3",
+        "namespace": "",
+        "resource": "storageclasses",
+        "subresource": "",
+        "verb": "get"
+      },
+      {
+        "group": "",
+        "name": "",
+        "namespace": "(box)",
+        "resource": "pods",
+        "subresource": "",
+        "verb": "list"
+      },
+      {
+        "group": "",
+        "name": "(box)",
+        "namespace": "",
+        "resource": "namespaces",
+        "subresource": "",
+        "verb": "patch"
+      }
+    ],
+    "system:serviceaccount:egress-lists:egress-lists": [
+      {
+        "group": "",
+        "name": "squid-boxes",
+        "namespace": "egress-proxy",
+        "resource": "configmaps",
+        "subresource": "",
+        "verb": "get"
+      },
+      {
+        "group": "",
+        "name": "egress-held",
+        "namespace": "switch-hosted",
+        "resource": "configmaps",
+        "subresource": "",
+        "verb": "get"
+      },
+      {
+        "group": "",
+        "name": "switch-proxy-login",
+        "namespace": "(box)",
+        "resource": "secrets",
+        "subresource": "",
+        "verb": "get"
+      },
+      {
+        "group": "",
+        "name": "egress-settings",
+        "namespace": "egress-lists",
+        "resource": "secrets",
+        "subresource": "",
+        "verb": "get"
+      },
+      {
+        "group": "",
+        "name": "squid-passwd",
+        "namespace": "egress-proxy",
+        "resource": "secrets",
+        "subresource": "",
+        "verb": "get"
+      },
+      {
+        "group": "",
+        "name": "box-map",
+        "namespace": "switch-hosted",
+        "resource": "secrets",
+        "subresource": "",
+        "verb": "get"
+      },
+      {
+        "group": "",
+        "name": "box-owners",
+        "namespace": "switch-hosted",
+        "resource": "secrets",
+        "subresource": "",
+        "verb": "get"
+      },
+      {
+        "group": "",
+        "name": "box-removals",
+        "namespace": "switch-hosted",
+        "resource": "secrets",
+        "subresource": "",
+        "verb": "get"
+      },
+      {
+        "group": "",
+        "name": "squid-boxes",
+        "namespace": "egress-proxy",
+        "resource": "configmaps",
+        "subresource": "",
+        "verb": "patch"
+      },
+      {
+        "group": "",
+        "name": "switch-proxy-login",
+        "namespace": "(box)",
+        "resource": "secrets",
+        "subresource": "",
+        "verb": "patch"
+      },
+      {
+        "group": "",
+        "name": "squid-passwd",
+        "namespace": "egress-proxy",
+        "resource": "secrets",
+        "subresource": "",
+        "verb": "patch"
+      }
+    ],
+    "system:serviceaccount:kube-system:job-controller": [
+      {
+        "group": "",
+        "name": "",
+        "namespace": "(box)",
+        "resource": "pods",
+        "subresource": "",
+        "verb": "create"
+      }
+    ],
+    "system:serviceaccount:switch-hosted:switch-drain": [
+      {
+        "group": "",
+        "name": "",
+        "namespace": "switch-drain-room",
+        "resource": "pods",
+        "subresource": "",
+        "verb": "create"
+      },
+      {
+        "group": "",
+        "name": "box-0",
+        "namespace": "(box)",
+        "resource": "pods",
+        "subresource": "eviction",
+        "verb": "create"
+      },
+      {
+        "group": "",
+        "name": "(drain-room)",
+        "namespace": "switch-drain-room",
+        "resource": "pods",
+        "subresource": "",
+        "verb": "delete"
+      },
+      {
+        "group": "",
+        "name": "(node)",
+        "namespace": "",
+        "resource": "nodes",
+        "subresource": "",
+        "verb": "get"
+      },
+      {
+        "group": "",
+        "name": "box-0",
+        "namespace": "(box)",
+        "resource": "pods",
+        "subresource": "",
+        "verb": "get"
+      },
+      {
+        "group": "",
+        "name": "(drain-room)",
+        "namespace": "switch-drain-room",
+        "resource": "pods",
+        "subresource": "",
+        "verb": "get"
+      },
+      {
+        "group": "",
+        "name": "",
+        "namespace": "",
+        "resource": "nodes",
+        "subresource": "",
+        "verb": "list"
+      },
+      {
+        "group": "",
+        "name": "(node)",
+        "namespace": "",
+        "resource": "nodes",
+        "subresource": "",
+        "verb": "patch"
+      }
+    ],
+    "system:serviceaccount:switch-hosted:switch-hosted-controller": [
+      {
+        "group": "",
+        "name": "",
+        "namespace": "(box)",
+        "resource": "events",
+        "subresource": "",
+        "verb": "create"
+      },
+      {
+        "group": "",
+        "name": "box-0",
+        "namespace": "(box)",
+        "resource": "pods",
+        "subresource": "",
+        "verb": "delete"
+      },
+      {
+        "group": "",
+        "name": "egress-held",
+        "namespace": "switch-hosted",
+        "resource": "configmaps",
+        "subresource": "",
+        "verb": "get"
+      },
+      {
+        "group": "",
+        "name": "box-0",
+        "namespace": "(box)",
+        "resource": "pods",
+        "subresource": "",
+        "verb": "get"
+      },
+      {
+        "group": "",
+        "name": "box-map",
+        "namespace": "switch-hosted",
+        "resource": "secrets",
+        "subresource": "",
+        "verb": "get"
+      },
+      {
+        "group": "",
+        "name": "box-removals",
+        "namespace": "switch-hosted",
+        "resource": "secrets",
+        "subresource": "",
+        "verb": "get"
+      },
+      {
+        "group": "apps",
+        "name": "squid",
+        "namespace": "egress-proxy",
+        "resource": "deployments",
+        "subresource": "",
+        "verb": "get"
+      },
+      {
+        "group": "apps",
+        "name": "switch-hosted-controller",
+        "namespace": "switch-hosted",
+        "resource": "deployments",
+        "subresource": "",
+        "verb": "get"
+      },
+      {
+        "group": "apps",
+        "name": "box",
+        "namespace": "(box)",
+        "resource": "statefulsets",
+        "subresource": "",
+        "verb": "get"
+      },
+      {
+        "group": "apps",
+        "name": "box",
+        "namespace": "(box)",
+        "resource": "statefulsets",
+        "subresource": "scale",
+        "verb": "get"
+      },
+      {
+        "group": "metrics.k8s.io",
+        "name": "(node)",
+        "namespace": "",
+        "resource": "nodes",
+        "subresource": "",
+        "verb": "get"
+      },
+      {
+        "group": "metrics.k8s.io",
+        "name": "box-0",
+        "namespace": "(box)",
+        "resource": "pods",
+        "subresource": "",
+        "verb": "get"
+      },
+      {
+        "group": "",
+        "name": "",
+        "namespace": "(box)",
+        "resource": "events",
+        "subresource": "",
+        "verb": "list"
+      },
+      {
+        "group": "",
+        "name": "",
+        "namespace": "",
+        "resource": "nodes",
+        "subresource": "",
+        "verb": "list"
+      },
+      {
+        "group": "",
+        "name": "box-0",
+        "namespace": "(box)",
+        "resource": "pods",
+        "subresource": "",
+        "verb": "patch"
+      },
+      {
+        "group": "",
+        "name": "switch-enrol",
+        "namespace": "(box)",
+        "resource": "secrets",
+        "subresource": "",
+        "verb": "patch"
+      },
+      {
+        "group": "apps",
+        "name": "box",
+        "namespace": "(box)",
+        "resource": "statefulsets",
+        "subresource": "scale",
+        "verb": "patch"
+      },
+      {
+        "group": "",
+        "name": "egress-held",
+        "namespace": "switch-hosted",
+        "resource": "configmaps",
+        "subresource": "",
+        "verb": "update"
+      }
+    ],
+    "system:serviceaccount:switch-hosted:switch-hosted-provisioner": [
+      {
+        "group": "",
+        "name": "",
+        "namespace": "(box)",
+        "resource": "configmaps",
+        "subresource": "",
+        "verb": "create"
+      },
+      {
+        "group": "",
+        "name": "",
+        "namespace": "",
+        "resource": "namespaces",
+        "subresource": "",
+        "verb": "create"
+      },
+      {
+        "group": "",
+        "name": "",
+        "namespace": "(box)",
+        "resource": "persistentvolumeclaims",
+        "subresource": "",
+        "verb": "create"
+      },
+      {
+        "group": "",
+        "name": "",
+        "namespace": "(box)",
+        "resource": "resourcequotas",
+        "subresource": "",
+        "verb": "create"
+      },
+      {
+        "group": "",
+        "name": "",
+        "namespace": "(box)",
+        "resource": "secrets",
+        "subresource": "",
+        "verb": "create"
+      },
+      {
+        "group": "",
+        "name": "",
+        "namespace": "(box)",
+        "resource": "serviceaccounts",
+        "subresource": "",
+        "verb": "create"
+      },
+      {
+        "group": "apps",
+        "name": "",
+        "namespace": "(box)",
+        "resource": "statefulsets",
+        "subresource": "",
+        "verb": "create"
+      },
+      {
+        "group": "networking.k8s.io",
+        "name": "",
+        "namespace": "(box)",
+        "resource": "networkpolicies",
+        "subresource": "",
+        "verb": "create"
+      },
+      {
+        "group": "rbac.authorization.k8s.io",
+        "name": "",
+        "namespace": "(box)",
+        "resource": "rolebindings",
+        "subresource": "",
+        "verb": "create"
+      },
+      {
+        "group": "",
+        "name": "claude-managed-settings",
+        "namespace": "(box)",
+        "resource": "configmaps",
+        "subresource": "",
+        "verb": "get"
+      },
+      {
+        "group": "",
+        "name": "switch-ca",
+        "namespace": "(box)",
+        "resource": "configmaps",
+        "subresource": "",
+        "verb": "get"
+      },
+      {
+        "group": "",
+        "name": "(box)",
+        "namespace": "",
+        "resource": "namespaces",
+        "subresource": "",
+        "verb": "get"
+      },
+      {
+        "group": "",
+        "name": "data-agents",
+        "namespace": "(box)",
+        "resource": "persistentvolumeclaims",
+        "subresource": "",
+        "verb": "get"
+      },
+      {
+        "group": "",
+        "name": "data-controller",
+        "namespace": "(box)",
+        "resource": "persistentvolumeclaims",
+        "subresource": "",
+        "verb": "get"
+      },
+      {
+        "group": "",
+        "name": "no-shared-services-priority",
+        "namespace": "(box)",
+        "resource": "resourcequotas",
+        "subresource": "",
+        "verb": "get"
+      },
+      {
+        "group": "",
+        "name": "box-map",
+        "namespace": "switch-hosted",
+        "resource": "secrets",
+        "subresource": "",
+        "verb": "get"
+      },
+      {
+        "group": "",
+        "name": "box-owners",
+        "namespace": "switch-hosted",
+        "resource": "secrets",
+        "subresource": "",
+        "verb": "get"
+      },
+      {
+        "group": "",
+        "name": "box-removals",
+        "namespace": "switch-hosted",
+        "resource": "secrets",
+        "subresource": "",
+        "verb": "get"
+      },
+      {
+        "group": "",
+        "name": "pool-map",
+        "namespace": "switch-hosted",
+        "resource": "secrets",
+        "subresource": "",
+        "verb": "get"
+      },
+      {
+        "group": "",
+        "name": "box",
+        "namespace": "(box)",
+        "resource": "serviceaccounts",
+        "subresource": "",
+        "verb": "get"
+      },
+      {
+        "group": "apps",
+        "name": "box",
+        "namespace": "(box)",
+        "resource": "statefulsets",
+        "subresource": "",
+        "verb": "get"
+      },
+      {
+        "group": "networking.k8s.io",
+        "name": "agent-egress",
+        "namespace": "(box)",
+        "resource": "networkpolicies",
+        "subresource": "",
+        "verb": "get"
+      },
+      {
+        "group": "networking.k8s.io",
+        "name": "default-deny",
+        "namespace": "(box)",
+        "resource": "networkpolicies",
+        "subresource": "",
+        "verb": "get"
+      },
+      {
+        "group": "rbac.authorization.k8s.io",
+        "name": "switch-box-watch",
+        "namespace": "(box)",
+        "resource": "rolebindings",
+        "subresource": "",
+        "verb": "get"
+      },
+      {
+        "group": "rbac.authorization.k8s.io",
+        "name": "switch-operator-restart",
+        "namespace": "(box)",
+        "resource": "rolebindings",
+        "subresource": "",
+        "verb": "get"
+      },
+      {
+        "group": "",
+        "name": "",
+        "namespace": "",
+        "resource": "persistentvolumes",
+        "subresource": "",
+        "verb": "list"
+      },
+      {
+        "group": "",
+        "name": "box-map",
+        "namespace": "switch-hosted",
+        "resource": "secrets",
+        "subresource": "",
+        "verb": "update"
+      },
+      {
+        "group": "",
+        "name": "box-owners",
+        "namespace": "switch-hosted",
+        "resource": "secrets",
+        "subresource": "",
+        "verb": "update"
+      },
+      {
+        "group": "",
+        "name": "box-removals",
+        "namespace": "switch-hosted",
+        "resource": "secrets",
+        "subresource": "",
+        "verb": "update"
+      },
+      {
+        "group": "",
+        "name": "pool-map",
+        "namespace": "switch-hosted",
+        "resource": "secrets",
+        "subresource": "",
+        "verb": "update"
+      },
+      {
+        "group": "networking.k8s.io",
+        "name": "agent-egress",
+        "namespace": "(box)",
+        "resource": "networkpolicies",
+        "subresource": "",
+        "verb": "update"
+      }
+    ],
+    "system:serviceaccount:switch-hosted:switch-hosted-reaper": [
+      {
+        "group": "",
+        "name": "(box)",
+        "namespace": "",
+        "resource": "namespaces",
+        "subresource": "",
+        "verb": "delete"
+      },
+      {
+        "group": "",
+        "name": "(box)",
+        "namespace": "",
+        "resource": "namespaces",
+        "subresource": "",
+        "verb": "get"
+      },
+      {
+        "group": "",
+        "name": "box-map",
+        "namespace": "switch-hosted",
+        "resource": "secrets",
+        "subresource": "",
+        "verb": "get"
+      },
+      {
+        "group": "",
+        "name": "box-owners",
+        "namespace": "switch-hosted",
+        "resource": "secrets",
+        "subresource": "",
+        "verb": "get"
+      },
+      {
+        "group": "",
+        "name": "pool-map",
+        "namespace": "switch-hosted",
+        "resource": "secrets",
+        "subresource": "",
+        "verb": "get"
+      },
+      {
+        "group": "",
+        "name": "",
+        "namespace": "",
+        "resource": "persistentvolumes",
+        "subresource": "",
+        "verb": "list"
+      }
+    ],
+    "system:serviceaccount:switch-hosted:switch-hosted-remover": [
+      {
+        "group": "",
+        "name": "(box)",
+        "namespace": "",
+        "resource": "namespaces",
+        "subresource": "",
+        "verb": "delete"
+      },
+      {
+        "group": "",
+        "name": "(box)",
+        "namespace": "",
+        "resource": "namespaces",
+        "subresource": "",
+        "verb": "get"
+      },
+      {
+        "group": "",
+        "name": "box-removals",
+        "namespace": "switch-hosted",
+        "resource": "secrets",
+        "subresource": "",
+        "verb": "get"
+      }
+    ]
+  },
+  "groups": {
+    "contract-migration-operator": [
+      "switch:migration-runners"
+    ]
+  },
+  "names": {
+    "(drain-room)": "drain-room-[a-z0-9]{1,20}",
+    "(migration-content)": "migration-copy-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}",
+    "(node)": "[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*",
+    "(pv)": "pvc-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
+  },
+  "unrecorded": [
+    "system:serviceaccount:__PLACER_NS__:switch-placer",
+    "system:serviceaccount:switch-node-gate:switch-node-gate"
+  ]
+}

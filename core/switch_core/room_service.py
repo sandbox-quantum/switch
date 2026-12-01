@@ -76,6 +76,7 @@ from switch_core.room_policy import (
 )
 from switch_core.telemetry import TelemetryService, emit_safely
 from switch_core.telemetry.ages import age_days
+from switch_core.telemetry.origins import is_buddy
 from switch_core.telemetry.snapshot import (
     normalise_actor_kind,
     normalise_channel_type,
@@ -1317,6 +1318,7 @@ class RoomService:
         # `await` there is evaluated before `emit_safely` is entered, outside
         # the guard meant to contain it.
         platform = await self._bridge_platform(bridge_id)
+        created_by_buddy = await self._made_by_buddy(config.created_by_agent_id)
 
         emit_safely(
             self._telemetry,
@@ -1330,6 +1332,7 @@ class RoomService:
                 "created_by_kind": config.created_by_kind,
                 "from_template": config.from_template,
                 "console_chat": config.chat_operation_id is not None,
+                "created_by_buddy": created_by_buddy,
             },
         )
         for spec in config.roles or []:
@@ -1425,7 +1428,7 @@ class RoomService:
                 room.id, transport_room_id, [user_external_id]
             )
 
-        agent_clients = self._resolve_agent_clients(agent_ids)
+        agent_clients = self._resolve_agent_clients(agent_ids, room.tenant_id)
         system_clients = self._resolve_system_clients(room.tenant_id)
         all_clients = {**agent_clients, **system_clients}
 
@@ -1674,7 +1677,7 @@ class RoomService:
             )
             return 0
 
-        agent_clients = self._resolve_agent_clients(new_agent_ids)
+        agent_clients = self._resolve_agent_clients(new_agent_ids, room.tenant_id)
 
         # One binding for the whole membership change: the two writes below
         # and the invite between them (which itself writes a membership row
@@ -1744,7 +1747,7 @@ class RoomService:
             if room is None:
                 raise ValueError(f"Room not found: {room_id}")
 
-        agent_clients = self._resolve_agent_clients(agent_ids)
+        agent_clients = self._resolve_agent_clients(agent_ids, room.tenant_id)
         removed = await take_agents_out_of_room(
             session_factory=self._session_factory,
             provisioning=self._provisioning,
@@ -1993,6 +1996,23 @@ class RoomService:
                 },
             )
         return changed
+
+    async def _made_by_buddy(self, agent_id: str | None) -> bool:
+        """Whether `agent_id` is a switch-buddy, for `room_created`. False with
+        no agent, while telemetry is off, and when it cannot be read: the room
+        is already made, and a lookup must not fail its creation."""
+        if agent_id is None or self._telemetry is None or not self._telemetry.enabled:
+            return False
+        try:
+            async with self._session_factory() as session:
+                return await is_buddy(session, agent_id)
+        except Exception:
+            logger.warning(
+                "Could not read whether agent %s is a switch-buddy",
+                agent_id,
+                exc_info=True,
+            )
+            return False
 
     async def _bridge_platform(self, bridge_id: str | None) -> str:
         """The platform a bridge id names, as the telemetry catalogue spells it.
@@ -2721,11 +2741,19 @@ class RoomService:
         if creator_left_out:
             raise self._creator_left_out(new_bridge)
 
-    def _resolve_agent_clients(self, agent_ids: list[str]) -> dict[str, str]:
-        """Returns {client_id: transport_user_id} for the given agent IDs."""
+    def _resolve_agent_clients(
+        self, agent_ids: list[str], tenant_id: str
+    ) -> dict[str, str]:
+        """`{client_id: transport_user_id}` for `tenant_id`'s agents among `agent_ids`.
+
+        The running registry holds every tenant's clients, so it is asked for
+        the room's tenant: an agent id from another tenant is refused with the
+        same error as an unknown one, rather than getting as far as the
+        membership write and failing differently there.
+        """
         result: dict[str, str] = {}
         for agent_id in agent_ids:
-            client = self._client_lifecycle.get_by_agent_id(agent_id)
+            client = self._client_lifecycle.get_tenant_agent(agent_id, tenant_id)
             if client is None:
                 raise ValueError(f"No running client for agent: {agent_id}")
             result[client.client_id] = client.transport_user_id

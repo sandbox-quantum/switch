@@ -8,7 +8,9 @@ linked, not by one of its people signing in.
 
 The directory is the record, so whatever it says is applied:
 
-- Someone it lists and Switch does not is added, with its role.
+- Someone it lists and Switch does not is added, with its role. They also
+  become a `member` of each of the organization's open workspaces
+  (`ensure_workspace_memberships`).
 - A member it lists as `org_admin` is made one.
 - An `org_admin` it lists as anything else is made a member, and loses what
   they held in the organization's workspaces they stood in only as its
@@ -24,12 +26,14 @@ with no owner) is applied all the same, logged at `error` and recorded as a
 
 A sign-in (`bring_in_memberships`) only grants: it never waits on taking
 access away, which the mirror (`workos_mirror.py`) does from the directory's
-events and its daily check (`apply_from_directory`).
+events and its daily check (`apply_from_directory`). Sign-in and the daily
+check also add any workspace rows a member is missing.
 """
 
 from __future__ import annotations
 
 import logging
+from collections.abc import Collection
 from dataclasses import dataclass
 from typing import Any
 
@@ -40,7 +44,9 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from switch_core.authz import ORGANIZATION_ADMIN_ROLE
 from switch_core.bridges.agent.registration_bootstrap import is_bootstrap_owner
 from switch_core.db.audit import (
+    AuditAction,
     OrganizationAuditAction,
+    record_audit_event,
     record_organization_audit_event,
 )
 from switch_core.db.models import (
@@ -53,18 +59,22 @@ from switch_core.db.models import (
 from switch_core.db.session_scope import organization_session, tenant_session
 from switch_core.db.stores.organization_store import OrganizationStore
 from switch_core.db.stores.user_store import UserStore
-from switch_core.db.tenant_lookup import directory_organizations_of_user
+from switch_core.db.tenant_lookup import (
+    directory_organizations_of_user,
+    tenants_of_organization,
+)
 from switch_core.gateway.auth import (
-    every_workspace_of,
     workspaces_in_organization,
     workspaces_reached_through_organization,
 )
 from switch_core.organization_access import (
     AccessRevocation,
     end_organization_admin_access,
+    lock_organization_member,
     remove_membership,
 )
 from switch_core.organization_directory import DirectoryMembership
+from switch_core.tenant_context import no_tenant
 
 logger = logging.getLogger(__name__)
 
@@ -75,17 +85,18 @@ async def bring_in_memberships(
     session_factory: async_sessionmaker[AsyncSession],
     user_id: str,
     memberships: list[DirectoryMembership],
-) -> None:
+) -> list[str]:
     """At sign-in: add `user_id` to each linked organization `memberships`
     lists them in, and make them Org Admin where it lists them as one, each
-    organization committed on its own. What it would take away is logged."""
+    organization committed on its own. What it would take away is logged.
+    Returns the IDs of the linked organizations that list them."""
     roles = {
         membership.workos_organization_id: membership.role for membership in memberships
     }
+    listed: list[str] = []
     for organization_id in await directory_organizations_of_user(
         session_factory, user_id, list(roles)
     ):
-        joined = False
         async with organization_session(session_factory, organization_id) as session:
             workos_organization_id, current = await _link_and_role(
                 session, organization_id, user_id
@@ -93,11 +104,12 @@ async def bring_in_memberships(
             wanted = (
                 roles.get(workos_organization_id) if workos_organization_id else None
             )
+            if wanted is not None:
+                listed.append(organization_id)
             if wanted is not None and _grants(current, wanted):
                 await _grant(
                     session, organization_id, user_id, current, wanted, SIGN_IN
                 )
-                joined = current is None
             elif current != wanted:
                 logger.warning(
                     "User %s is %s in organization %s and %s in WorkOS "
@@ -108,10 +120,56 @@ async def bring_in_memberships(
                     wanted or "not a member",
                     workos_organization_id,
                 )
-        if joined:
-            await _join_its_only_workspace(
-                session_factory, organization_id, user_id, SIGN_IN
+    return listed
+
+
+async def ensure_workspace_memberships(
+    session_factory: async_sessionmaker[AsyncSession],
+    user_store: UserStore,
+    organization_id: str,
+    *,
+    user_ids: Collection[str] | None,
+    source: str,
+) -> None:
+    """Add a `member` row for each of `user_ids` (`None` means everyone) in
+    each open workspace of `organization_id`. Only current members get one,
+    existing rows are kept, and each is audited with `source`."""
+    for tenant_id in await tenants_of_organization(session_factory, organization_id):
+        async with tenant_session(session_factory, tenant_id) as session:
+            tenant = await session.get(Tenant, tenant_id)
+            if tenant is None or tenant.archived_at is not None:
+                continue
+            added = await user_store.add_organization_members(
+                session,
+                tenant_id=tenant_id,
+                organization_id=organization_id,
+                user_ids=user_ids,
             )
+            for user_id in added:
+                await record_audit_event(
+                    session,
+                    tenant_id=tenant_id,
+                    actor_user_id=None,
+                    action=AuditAction.MEMBER_ADDED_BY_ORGANIZATION,
+                    target_type="user",
+                    target_id=user_id,
+                    details={"source": source, "role": "member"},
+                )
+                await record_organization_audit_event(
+                    session,
+                    organization_id=organization_id,
+                    actor_user_id=None,
+                    action=OrganizationAuditAction.MEMBER_ADDED_TO_WORKSPACE,
+                    target_type="user",
+                    target_id=user_id,
+                    details={
+                        "source": source,
+                        "workspace": tenant_id,
+                        "workspace_name": tenant.name,
+                        "role": "member",
+                    },
+                )
+            await session.commit()
 
 
 @dataclass(frozen=True)
@@ -142,6 +200,9 @@ async def apply_from_directory(
     conflicts it raises recorded in the same one, so a retry after a failure
     part-way (`ServiceError`, a busy connection) finds the workspaces already
     done done, and their conflicts recorded.
+
+    A removal holds the person's organization row until it deletes it
+    (`lock_organization_member`), so nothing adds a workspace back meanwhile.
     """
     async with organization_session(session_factory, organization_id) as session:
         linked, current = await _link_and_role(session, organization_id, user_id)
@@ -156,18 +217,99 @@ async def apply_from_directory(
             return
         if current == wanted:
             return
-        granted = wanted is not None and _grants(current, wanted)
-        if granted:
-            assert wanted is not None
+        granted = False
+        if wanted is not None and _grants(current, wanted):
             await _grant(session, organization_id, user_id, current, wanted, source)
+            granted = True
     if granted:
-        if current is None:
-            await _join_its_only_workspace(
-                session_factory, organization_id, user_id, source
-            )
+        await ensure_workspace_memberships(
+            session_factory,
+            dependencies.user_store,
+            organization_id,
+            user_ids=[user_id],
+            source=source,
+        )
         return
     assert current is not None
     details = {"source": source}
+    warnings: list[str] = []
+    if wanted is not None:
+        warnings = await _take_away_workspace_access(
+            session_factory,
+            dependencies,
+            organization_id=organization_id,
+            user_id=user_id,
+            current=current,
+            wanted=wanted,
+            details=details,
+        )
+
+    async with organization_session(session_factory, organization_id) as session:
+        admins = await dependencies.organization_store.lock_admins(
+            session, organization_id
+        )
+        if wanted is None:
+            await lock_organization_member(session, organization_id, user_id)
+        _, current = await _link_and_role(session, organization_id, user_id)
+        if current is None or current == wanted:
+            return
+        if wanted is None:
+            # Sessions opened under the lock must not inherit its organization binding.
+            with no_tenant():
+                warnings = await _take_away_workspace_access(
+                    session_factory,
+                    dependencies,
+                    organization_id=organization_id,
+                    user_id=user_id,
+                    current=current,
+                    wanted=wanted,
+                    details=details,
+                )
+        if current == ORGANIZATION_ADMIN_ROLE and admins <= 1:
+            await _conflict(
+                session, organization_id, user_id, {**details, "kind": "last_org_admin"}
+            )
+        if wanted is None:
+            await session.execute(
+                delete(OrganizationMember).where(
+                    OrganizationMember.organization_id == organization_id,
+                    OrganizationMember.user_id == user_id,
+                )
+            )
+            action = OrganizationAuditAction.MEMBER_REMOVED_FROM_DIRECTORY
+        else:
+            await _set_role(session, organization_id, user_id, wanted)
+            action = OrganizationAuditAction.MEMBER_DEMOTED_FROM_DIRECTORY
+        await record_organization_audit_event(
+            session,
+            organization_id=organization_id,
+            actor_user_id=None,
+            action=action,
+            target_type="user",
+            target_id=user_id,
+            details={
+                **details,
+                "from_role": current,
+                "role": wanted,
+                **({"warning": " ".join(warnings)} if warnings else {}),
+            },
+        )
+        await session.commit()
+
+
+async def _take_away_workspace_access(
+    session_factory: async_sessionmaker[AsyncSession],
+    dependencies: MirrorDependencies,
+    *,
+    organization_id: str,
+    user_id: str,
+    current: str,
+    wanted: str | None,
+    details: dict[str, Any],
+) -> list[str]:
+    """End what `user_id`'s organization role gave in each workspace, one
+    transaction each: `org_admin` access, and with `wanted=None` the rows
+    too. Returns a warning for each workspace with something not revoked."""
     revocation = dependencies.revocation
     warnings: list[str] = []
 
@@ -231,88 +373,7 @@ async def apply_from_directory(
                 warning = await revocation.finish(session, user_id, removal.revoked)
             if warning:
                 warnings.append(f"{tenant.name}: {warning}")
-
-    async with organization_session(session_factory, organization_id) as session:
-        admins = await dependencies.organization_store.lock_admins(
-            session, organization_id
-        )
-        _, current = await _link_and_role(session, organization_id, user_id)
-        if current is None or current == wanted:
-            return
-        if current == ORGANIZATION_ADMIN_ROLE and admins <= 1:
-            await _conflict(
-                session, organization_id, user_id, {**details, "kind": "last_org_admin"}
-            )
-        if wanted is None:
-            await session.execute(
-                delete(OrganizationMember).where(
-                    OrganizationMember.organization_id == organization_id,
-                    OrganizationMember.user_id == user_id,
-                )
-            )
-            action = OrganizationAuditAction.MEMBER_REMOVED_FROM_DIRECTORY
-        else:
-            await _set_role(session, organization_id, user_id, wanted)
-            action = OrganizationAuditAction.MEMBER_DEMOTED_FROM_DIRECTORY
-        await record_organization_audit_event(
-            session,
-            organization_id=organization_id,
-            actor_user_id=None,
-            action=action,
-            target_type="user",
-            target_id=user_id,
-            details={
-                **details,
-                "from_role": current,
-                "role": wanted,
-                **({"warning": " ".join(warnings)} if warnings else {}),
-            },
-        )
-        await session.commit()
-
-
-async def _join_its_only_workspace(
-    session_factory: async_sessionmaker[AsyncSession],
-    organization_id: str,
-    user_id: str,
-    source: str,
-) -> None:
-    """Someone who has just joined a linked organization with one workspace
-    joins that workspace too, as a member: as every product sharing the
-    directory has it, being in the organization is being in its workspace.
-    One with several, linked before organizations kept one, leaves where
-    they work to its admins, as before; so does an archived one. Taking
-    them out of the organization takes them out of it again
-    (`apply_from_directory`)."""
-    workspaces = await every_workspace_of(session_factory, organization_id)
-    if len(workspaces) != 1 or workspaces[0].archived_at is not None:
-        return
-    tenant = workspaces[0]
-    async with tenant_session(session_factory, tenant.id) as session:
-        if await session.get(TenantMember, (tenant.id, user_id)) is not None:
-            return
-        await UserStore().add_membership(
-            session,
-            tenant_id=tenant.id,
-            user_id=user_id,
-            role="member",
-            organization_role="member",
-        )
-        await record_organization_audit_event(
-            session,
-            organization_id=organization_id,
-            actor_user_id=None,
-            action=OrganizationAuditAction.MEMBER_ADDED_TO_WORKSPACE,
-            target_type="user",
-            target_id=user_id,
-            details={
-                "source": source,
-                "workspace": tenant.id,
-                "workspace_name": tenant.name,
-                "role": "member",
-            },
-        )
-        await session.commit()
+    return warnings
 
 
 def _grants(current: str | None, wanted: str | None) -> bool:

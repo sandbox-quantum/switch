@@ -62,6 +62,7 @@ import {
   type MigrationManagementPort,
   type TargetLookup,
 } from './agent-migration-service';
+import { createControllerRefusalProbe } from './controller-protocol-probe';
 import { deleteFiles, readFiles, stopWatchers } from './host-batch';
 import {
   credentialsStashKey,
@@ -555,7 +556,7 @@ const credentials: MigrationCredentialsPort = {
     }
     const workdir = await resolveWorkdirFsFor(agent.sshHost, agent.dir);
     try {
-      await writeNeutralAgentSettingsFs(workdir.fs, {
+      await writeNeutralAgentSettingsFs(workdir, {
         slug: identity.slug,
         apiEndpoint: endpoint,
         apiToken: token,
@@ -643,25 +644,13 @@ function controllerProtocol(): Promise<string> {
   return localControllerProtocol;
 }
 
-/**
- * Why the server cannot take this Console's controller, or null when it can.
- * A server that does not speak the controller's protocol refuses every call
- * it makes, enrollment first, with HTTP 426.
- */
-async function controllerRefusal(serverId: string): Promise<string | null> {
-  const server = await getServer(serverId);
-  if (!server) throw new Error('Console no longer knows this Switch server.');
-  const protocol = await controllerProtocol();
-  const response = await fetch(`${server.url}/v1/management/controllers/enroll`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json', 'Switch-Controller-Protocol': protocol },
-    body: '{}',
-    signal: AbortSignal.timeout(15_000),
-  });
-  if (response.status !== 426) return null;
-  const accepts = response.headers.get('switch-controller-protocol-accepts');
-  return `${server.name} accepts agent controller protocol ${accepts ?? 'older than this Console’s'}, but this Console’s controller speaks ${protocol}. Upgrade the server to move agents onto it.`;
-}
+/** Why the server cannot take this Console's controller, or null when it can. */
+const controllerRefusal = createControllerRefusalProbe({
+  fetch: (input, init) => fetch(input, init),
+  now: Date.now,
+  protocol: controllerProtocol,
+  server: getServer,
+});
 
 /** Repairs the controller an agent's machine runs for its server; see `AgentMigrationDeps.targets.heal`. */
 async function healMachine(agent: MigrationAgent): Promise<MachineHealth> {
@@ -763,13 +752,6 @@ export const agentMigrationService = new AgentMigrationService({
         workspaceId: agent.workspaceId,
         sshHost: agent.sshHost,
       }),
-    enable: async (agent) => {
-      if (!agent.serverId || !agent.workspaceId)
-        throw new Error(`${agent.name} is not on a Switch workspace.`);
-      if (agent.sshHost)
-        await hostControllerService.enable(agent.sshHost, agent.serverId, agent.workspaceId);
-      else await embeddedControllerService.enable(agent.serverId, agent.workspaceId);
-    },
     heal: (agent) => healMachine(agent),
   },
   management,

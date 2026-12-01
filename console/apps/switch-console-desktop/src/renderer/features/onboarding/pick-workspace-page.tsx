@@ -1,22 +1,28 @@
+import {
+  invitationSummary,
+  joinableSummary,
+  listedInvitations,
+  listedJoinable,
+  pickSubtitle,
+} from '@switch-console/chat-ui/model/workspace-offers';
+import { Button } from '@switch-console/chat-ui/primitives/button';
+import { Spinner } from '@switch-console/chat-ui/primitives/spinner';
 import { useQuery } from '@tanstack/react-query';
 import { Plus } from 'lucide-react';
 import { observer } from 'mobx-react-lite';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  invitationSummary,
   InvitedBadge,
-  joinableSummary,
-  listedInvitations,
-  listedJoinable,
   useJoinableWorkspaces,
   usePendingInvitations,
 } from '@renderer/features/workspaces/pending-invitations';
-import { workspacesStore } from '@renderer/features/workspaces/workspaces-store';
+import {
+  workspaceCreationKey,
+  workspacesStore,
+} from '@renderer/features/workspaces/workspaces-store';
 import { failureText } from '@renderer/lib/errors/describe-failure';
 import { rpc } from '@renderer/lib/ipc';
 import { report } from '@renderer/lib/telemetry/report';
-import { Button } from '@renderer/lib/ui/button';
-import { Spinner } from '@renderer/lib/ui/spinner';
 import { WizardFrame } from '@renderer/lib/ui/wizard-frame';
 import type { SwitchServer } from '@shared/core/switch-servers/switch-servers';
 import type { JoinableWorkspace, PendingInvitation } from '@shared/core/workspaces/invitations';
@@ -38,6 +44,10 @@ import { onboardingStore } from './onboarding-store';
  * a claim it never made. The third kind of row, workspaces open to the domain
  * of the account's address, is joined the same way and left out on the same
  * terms.
+ *
+ * Creating one is offered unless the server says the account may not, as the
+ * workspace switcher does: someone who already created their organization
+ * joins others by invitation.
  */
 export const PickWorkspacePage = observer(function PickWorkspacePage({
   server,
@@ -62,6 +72,11 @@ export const PickWorkspacePage = observer(function PickWorkspacePage({
   const invitations = listedInvitations(invitationsQuery.data);
   const joinableQuery = useJoinableWorkspaces(server.id);
   const joinable = listedJoinable(joinableQuery.data);
+  const creation = useQuery({
+    queryKey: workspaceCreationKey(server.id, null),
+    queryFn: () => rpc.switchServers.workspaceCreation(server.id),
+  });
+  const canCreate = creation.data?.canCreate ?? true;
 
   const open = useCallback(
     async (workspace: Workspace) => {
@@ -121,7 +136,7 @@ export const PickWorkspacePage = observer(function PickWorkspacePage({
   const offersPending = invitationsQuery.isPending || joinableQuery.isPending;
   const offersFailed = invitationsQuery.isError || joinableQuery.isError;
   useEffect(() => {
-    if (workspaces === null || offersPending || settled.current) return;
+    if (workspaces === null || offersPending || creation.isPending || settled.current) return;
     settled.current = true;
     onboardingStore.resolved(workspaces, offers);
     const shown = () =>
@@ -135,10 +150,19 @@ export const PickWorkspacePage = observer(function PickWorkspacePage({
     }
     // A question with one answer is not a question, and with none there is
     // nothing here to answer it with.
-    if (workspaces.length === 0) onCreate();
+    if (workspaces.length === 0 && canCreate) onCreate();
     else if (workspaces.length === 1) void open(workspaces[0]!);
     else shown();
-  }, [workspaces, offers, offersPending, offersFailed, open, onCreate]);
+  }, [
+    workspaces,
+    offers,
+    offersPending,
+    offersFailed,
+    creation.isPending,
+    canCreate,
+    open,
+    onCreate,
+  ]);
 
   return (
     <WizardFrame
@@ -241,32 +265,36 @@ export const PickWorkspacePage = observer(function PickWorkspacePage({
 
           {openError && <p className="text-sm text-destructive">{openError}</p>}
 
-          <div className="flex items-center gap-3">
-            <span className="h-px flex-1 bg-border" />
-            <span className="text-xs text-foreground-muted">or</span>
-            <span className="h-px flex-1 bg-border" />
-          </div>
+          {canCreate ? (
+            <>
+              <div className="flex items-center gap-3">
+                <span className="h-px flex-1 bg-border" />
+                <span className="text-xs text-foreground-muted">or</span>
+                <span className="h-px flex-1 bg-border" />
+              </div>
 
-          <button
-            type="button"
-            onClick={onCreate}
-            disabled={opening !== null}
-            className="flex items-center justify-center gap-2 rounded-[10px] border border-dashed border-border px-3.5 py-3 text-sm font-medium text-foreground hover:bg-[var(--sel-soft)] disabled:opacity-50"
-          >
-            <Plus className="size-4" />
-            Create your own workspace
-          </button>
+              <button
+                type="button"
+                onClick={onCreate}
+                disabled={opening !== null}
+                className="flex items-center justify-center gap-2 rounded-[10px] border border-dashed border-border px-3.5 py-3 text-sm font-medium text-foreground hover:bg-[var(--sel-soft)] disabled:opacity-50"
+              >
+                <Plus className="size-4" />
+                Create your own workspace
+              </button>
+            </>
+          ) : (
+            (workspaces ?? []).length + offers === 0 && (
+              <p className="text-sm text-foreground-muted">
+                You’re not in a workspace here yet. Ask a workspace admin to invite you.
+              </p>
+            )
+          )}
         </div>
       )}
     </WizardFrame>
   );
 });
-
-function pickSubtitle(memberships: number, offers: number): string {
-  if (offers === 0) return 'You’re a member of these.';
-  if (memberships === 0) return 'You can join these.';
-  return 'You’re a member of these, or can join them.';
-}
 
 function JoinableRow({
   offer,
@@ -296,7 +324,7 @@ function JoinableRow({
             {offer.workspaceName}
           </span>
           <span className="block truncate text-xs text-foreground-muted">
-            {joinableSummary(offer)}
+            {joinableSummary(offer.domain)}
           </span>
         </span>
         {joining ? (
@@ -337,7 +365,7 @@ function InvitationRow({
             {invitation.workspaceName}
           </span>
           <span className="block truncate text-xs text-foreground-muted">
-            {invitationSummary(invitation)}
+            {invitationSummary(invitation.invitedBy, invitation.role)}
           </span>
         </span>
         <InvitedBadge />

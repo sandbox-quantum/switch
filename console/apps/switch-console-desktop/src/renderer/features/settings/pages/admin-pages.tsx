@@ -1,3 +1,7 @@
+import { Alert, AlertTitle } from '@switch-console/chat-ui/primitives/alert';
+import { Button } from '@switch-console/chat-ui/primitives/button';
+import { PageHeader } from '@switch-console/chat-ui/primitives/page-header';
+import { Spinner } from '@switch-console/chat-ui/primitives/spinner';
 import { useQuery } from '@tanstack/react-query';
 import { ExternalLink, Info } from 'lucide-react';
 import { observer } from 'mobx-react-lite';
@@ -17,15 +21,11 @@ import { GuardrailsSection } from '@renderer/features/switch-servers/GuardrailsS
 import { openServerPage } from '@renderer/features/switch-servers/open-server-page';
 import { operatesServer } from '@renderer/features/switch-servers/workspace-admin';
 import { workspacesStore } from '@renderer/features/workspaces/workspaces-store';
-import { PageHeader } from '@renderer/lib/components/page-header';
 import { failureText } from '@renderer/lib/errors/describe-failure';
 import { rpc } from '@renderer/lib/ipc';
 import { useNavigate, useParams } from '@renderer/lib/layout/navigation-provider';
 import { openExternalUrl } from '@renderer/lib/open-external';
-import { Alert, AlertTitle } from '@renderer/lib/ui/alert';
-import { Button } from '@renderer/lib/ui/button';
 import { SearchInput } from '@renderer/lib/ui/search-input';
-import { Spinner } from '@renderer/lib/ui/spinner';
 import { dashboardPageUrl, type SwitchServer } from '@shared/core/switch-servers/switch-servers';
 import {
   administersOrganization,
@@ -136,7 +136,7 @@ function WorkspaceConnectors({
   );
 }
 
-/** Which decision service a workspace's auto-route rooms ask, for its admins. */
+/** How a workspace's rooms route untagged messages by default, and where Auto-route's picks come from, for its admins. */
 export function DecisionRoutingSettingsPage() {
   return (
     <OnSignedInServer>
@@ -147,11 +147,11 @@ export function DecisionRoutingSettingsPage() {
               <PageHeader
                 sticky
                 title="Message routing"
-                description="Controls which routing service determines the responding agent when a message is posted without tagging one directly."
+                description="What happens to a message posted without tagging an agent."
               >
                 <AdminNotice>
-                  {asRole(server, workspace)}, you are able to choose the decision service for every
-                  auto-route room in {workspace.name}.
+                  {asRole(server, workspace)}, you can set the default routing for every room in{' '}
+                  {workspace.name}.
                 </AdminNotice>
               </PageHeader>
               {/* Keyed so a workspace switch reads that workspace's own setting. */}

@@ -416,19 +416,6 @@ Usage: {{ include "switch.decisionTokenEnv" (dict "root" . "name" "DECISION_API_
 {{- end }}
 
 {{/*
-Whether workspaces may choose Haiku on Bedrock (DECISION_BEDROCK_ENABLED).
-Non-empty for yes, nothing for no.
-*/}}
-{{- define "switch.decisionBedrockEnabled" -}}
-{{- if or .Values.switchCore.decision.bedrockEnabled (and .Values.decision.enabled .Values.decision.bedrock.enabled) -}}
-{{- if not (include "switch.decisionEndpointUrl" .) -}}
-{{- fail "switchCore.decision.bedrockEnabled needs a decision service to run Haiku on Bedrock in: set decision.enabled or switchCore.decision.endpointUrl." -}}
-{{- end -}}
-true
-{{- end -}}
-{{- end }}
-
-{{/*
 Decision pod selector labels, shared by its Deployment, Service and
 NetworkPolicy.
 */}}
@@ -938,6 +925,10 @@ nothing on an AuthKit sign-in's button: shown as the dashboard's own default. */
   value: {{ .Values.switchCore.signupEnabled | quote }}
 - name: GATEWAY_SIGNUP_MAX_PER_HOUR
   value: {{ .Values.switchCore.signupMaxPerHour | quote }}
+{{- if .Values.switchCore.allowTestAccountReset }}
+- name: GATEWAY_ALLOW_TEST_ACCOUNT_RESET
+  value: "true"
+{{- end }}
 {{- $signupMode := .Values.switchCore.signup.mode }}
 {{- if not (has $signupMode (list "default_tenant" "invite_only" "open")) }}
 {{- fail (printf "switchCore.signup.mode must be one of default_tenant, invite_only, open. Got %q." $signupMode) }}
@@ -948,10 +939,6 @@ nothing on an AuthKit sign-in's button: shown as the dashboard's own default. */
   value: {{ .Values.switchCore.signup.maxWorkspacesPerUser | quote }}
 {{- with .Values.switchCore.signup.refusedHeader }}
 - name: GATEWAY_SIGNUP_REFUSED_HEADER
-  value: {{ . | quote }}
-{{- end }}
-{{- with .Values.switchCore.signup.licenseVersion }}
-- name: GATEWAY_LICENSE_VERSION
   value: {{ . | quote }}
 {{- end }}
 {{- include "switch.organizationDirectoryEnv" . }}
@@ -988,6 +975,13 @@ nothing on an AuthKit sign-in's button: shown as the dashboard's own default. */
 {{- if and (has "decision_routing" .Values.switchCore.featureFlags.enabled) (not (has "follow_the_conversation" .Values.switchCore.featureFlags.enabled)) }}
 {{- fail "The decision_routing feature flag needs follow_the_conversation in switchCore.featureFlags.enabled as well; switch-core refuses to start without it." }}
 {{- end }}
+{{- if has "gateway_onboarding" .Values.switchCore.featureFlags.enabled }}
+{{- range list "gateway_chats" "switch_buddy" "hosted_agents" }}
+{{- if not (has . $.Values.switchCore.featureFlags.enabled) }}
+{{- fail (printf "The gateway_onboarding feature flag needs %s in switchCore.featureFlags.enabled as well; switch-core refuses to start without it." .) }}
+{{- end }}
+{{- end }}
+{{- end }}
 {{- with include "switch.decisionEndpointUrl" . }}
 - name: DECISION_ENDPOINT_URL
   value: {{ . | quote }}
@@ -1007,12 +1001,27 @@ nothing on an AuthKit sign-in's button: shown as the dashboard's own default. */
       name: {{ .Values.switchCore.decision.apiKey.existingSecret }}
       key: {{ .Values.switchCore.decision.apiKey.existingSecretKey }}
 {{- end }}
-{{- if include "switch.decisionBedrockEnabled" . }}
-- name: DECISION_BEDROCK_ENABLED
-  value: "true"
-{{- end }}
 {{- with .Values.switchCore.decision.timeoutSeconds }}
 - name: DECISION_TIMEOUT_SECONDS
+  value: {{ . | quote }}
+{{- end }}
+{{- with .Values.switchCore.decision.breakerFailures }}
+- name: DECISION_BREAKER_FAILURES
+  value: {{ . | quote }}
+{{- end }}
+{{- with .Values.switchCore.decision.breakerCooloffSeconds }}
+- name: DECISION_BREAKER_COOLOFF_S
+  value: {{ . | quote }}
+{{- end }}
+{{- $defaultRouting := .Values.switchCore.decision.defaultRouting }}
+{{- if and (not $defaultRouting) (eq (toString .Values.switchCore.decision.autoRouteDefaultOn) "false") }}
+{{- $defaultRouting = "follow_ups" }}
+{{- end }}
+{{- with $defaultRouting }}
+{{- if not (has . (list "auto_route" "follow_ups" "mentions_only")) }}
+{{- fail (printf "switchCore.decision.defaultRouting must be auto_route, follow_ups or mentions_only. Got %q." .) }}
+{{- end }}
+- name: DECISION_DEFAULT_ROUTING
   value: {{ . | quote }}
 {{- end }}
 {{- if not (or .Values.gateway.enabled .Values.switchCore.serveDashboard) }}
@@ -1274,13 +1283,27 @@ to Microsoft (a federated credential, so no secret) is mounted.
 {{- end }}
 
 {{/*
+The wait-for init containers' own security context. They run as the user
+their pod runs as (its securityContext), so they need no image user of their
+own: busybox's nc and wget work as anyone.
+*/}}
+{{- define "switch.waitSecurityContext" -}}
+securityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities:
+    drop: [ALL]
+{{- end }}
+
+{{/*
 Wait-for init container template.
 Usage: {{ include "switch.waitFor" (dict "name" "postgres" "host" (include "switch.postgresHost" .) "port" "5432") }}
 */}}
 {{- define "switch.waitFor" -}}
 - name: wait-for-{{ .name }}
-  image: busybox:1.36
+  image: busybox:1.36@sha256:73aaf090f3d85aa34ee199857f03fa3a95c8ede2ffd4cc2cdb5b94e566b11662
   command: ["sh", "-c", "until nc -z {{ .host }} {{ .port }}; do echo 'waiting for {{ .name }}...'; sleep 2; done"]
+  {{- include "switch.waitSecurityContext" . | nindent 2 }}
 {{- end }}
 
 {{/*
@@ -1289,8 +1312,9 @@ Usage: {{ include "switch.waitForHttp" (dict "name" "gateway" "url" "http://host
 */}}
 {{- define "switch.waitForHttp" -}}
 - name: wait-for-{{ .name }}
-  image: busybox:1.36
+  image: busybox:1.36@sha256:73aaf090f3d85aa34ee199857f03fa3a95c8ede2ffd4cc2cdb5b94e566b11662
   command: ["sh", "-c", "until wget -q --spider {{ .url }}; do echo 'waiting for {{ .name }}...'; sleep 2; done"]
+  {{- include "switch.waitSecurityContext" . | nindent 2 }}
 {{- end }}
 
 {{/*

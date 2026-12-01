@@ -7,6 +7,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import logging
 import uuid
 from datetime import UTC, datetime
 from types import SimpleNamespace
@@ -28,18 +29,28 @@ from switch_core.db.models import (
     OidcIdentity,
     Organization,
     OrganizationMember,
+    Tenant,
+    TenantMember,
     User,
 )
 from switch_core.db.stores.identity_session_store import IdentitySessionStore
 from switch_core.db.stores.user_store import UserStore
+from switch_core.gateway import authkit_sign_in
 from switch_core.gateway import dependencies as gw_deps
 from switch_core.gateway.auth import decode_jwt
+from switch_core.logging_context import structured_fields
+from switch_core.observability.metrics import MetricsRegistry, install, uninstall
 from switch_core.organization_directory import (
     DirectoryMembership,
     DirectoryUnavailable,
     LocalDirectory,
 )
+from switch_core.security_events import LOGGER_NAME as SECURITY_LOGGER_NAME
 from switch_core.workos_authkit import AuthKit
+from tests.switch_core.gateway.test_organization_directory_routes import (
+    _FailingLifecycle,
+)
+from tests.switch_core.gateway.test_organization_routes import _FakeClientLifecycle
 
 API = "https://api.workos.example.test"
 CLIENT_ID = "client_SWITCH"
@@ -116,6 +127,7 @@ def _app(
     workos: _WorkOS,
     config: SwitchConfig,
     directory: object = None,
+    lifecycle: object = None,
 ) -> FastAPI:
     async def _session_dep():
         async with session_factory() as session:
@@ -127,10 +139,15 @@ def _app(
     gateway.dependency_overrides[gw_deps.get_system_session] = _session_dep
     gateway.dependency_overrides[gw_deps.get_session_factory] = lambda: session_factory
     gateway.dependency_overrides[gw_deps.get_user_store] = lambda: UserStore()
+    gateway.dependency_overrides[gw_deps.get_client_lifecycle] = lambda: (
+        _FakeClientLifecycle(session_factory) if lifecycle is None else lifecycle
+    )
     gateway.dependency_overrides[gw_deps.get_organization_directory] = (
         LocalDirectory if directory is None else (lambda: directory)
     )
     gateway.add_middleware(SessionMiddleware, secret_key="test")
+    # No cloud machines here, so a sign-in warms none.
+    gateway.state.hosted_controller_settings = None
     gateway.state.authkit = AuthKit(
         httpx.AsyncClient(transport=httpx.MockTransport(workos.handler)),
         "workos-api-key-placeholder",  # gitleaks:allow
@@ -388,14 +405,20 @@ class TestCompletingASignIn:
         assert "switch_auth" not in response.cookies
 
     async def test_an_impersonated_sign_in_is_refused(
-        self, session_factory: async_sessionmaker[AsyncSession]
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        caplog: pytest.LogCaptureFixture,
     ) -> None:
+        """Logged by the WorkOS user impersonated, never by who did it."""
+        caplog.set_level(logging.WARNING)
         workos = _WorkOS()
         workos.impersonator = {"email": "support@example.test", "reason": "debug"}
         app = _app(session_factory, workos, _config())
         async with _client(app) as client:
             response = await _come_back(client, await _start(client))
         assert _sign_in_error(response) == "impersonation"
+        assert "Refused a WorkOS impersonation of user" in caplog.text
+        assert "support@example.test" not in caplog.text
         async with session_factory() as session:
             assert await UserStore().get_by_email(session, "ada@example.test") is None
 
@@ -424,8 +447,14 @@ class TestCompletingASignIn:
         ("error", "code"), [("access_denied", "cancelled"), ("server_error", "refused")]
     )
     async def test_a_sign_in_workos_sends_back_with_an_error_says_so(
-        self, session_factory: async_sessionmaker[AsyncSession], error: str, code: str
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        caplog: pytest.LogCaptureFixture,
+        error: str,
+        code: str,
     ) -> None:
+        """The security log keeps the reason it has always given these."""
+        caplog.set_level(logging.INFO, logger=SECURITY_LOGGER_NAME)
         app = _app(session_factory, _WorkOS(), _config())
         async with _client(app) as client:
             authorize = await _start(client)
@@ -434,6 +463,12 @@ class TestCompletingASignIn:
                 params={"error": error, "state": authorize["state"]},
             )
         assert _sign_in_error(response) == code
+        [failed] = [
+            structured_fields(record)
+            for record in caplog.records
+            if record.name == SECURITY_LOGGER_NAME
+        ]
+        assert failed["security_details"]["reason"] == "provider_refused"
 
     async def test_a_state_this_browser_did_not_keep_restarts_once_then_gives_up(
         self, session_factory: async_sessionmaker[AsyncSession]
@@ -594,6 +629,146 @@ class TestBringingInOrganizations:
         [record] = [r for r in caplog.records if "may be behind" in r.message]
         assert record.levelname == "ERROR"
 
+    async def _linked(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        *,
+        workspace: bool,
+    ) -> tuple[str, str, str | None]:
+        linked = f"org_workos_{uuid.uuid4().hex[:8]}"
+        organization_id = f"org-{uuid.uuid4().hex[:8]}"
+        tenant_id = str(uuid.uuid4()) if workspace else None
+        async with session_factory() as session:
+            session.add(
+                Organization(
+                    id=organization_id,
+                    slug=organization_id,
+                    name="Acme",
+                    workos_organization_id=linked,
+                )
+            )
+            await session.flush()
+            if tenant_id is not None:
+                session.add(
+                    Tenant(
+                        id=tenant_id,
+                        name="Acme",
+                        slug=tenant_id,
+                        organization_id=organization_id,
+                    )
+                )
+            await session.commit()
+        return linked, organization_id, tenant_id
+
+    async def test_a_viewer_lands_in_the_default_workspace_it_makes(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        """The first member to sign in, whatever their role, has somewhere
+        to go, and is not its admin."""
+        linked, organization_id, _ = await self._linked(
+            session_factory, workspace=False
+        )
+        directory = _Directory([DirectoryMembership(linked, "member")])
+        app = _app(session_factory, _WorkOS(), self._config(), directory)
+        async with _client(app) as client:
+            response = await _come_back(client, await _start(client))
+        user, _ = await _signed_in_as(session_factory, response)
+
+        async with session_factory() as session:
+            [workspace] = await session.scalars(
+                select(Tenant).where(Tenant.organization_id == organization_id)
+            )
+            membership = await session.get(TenantMember, (workspace.id, user.id))
+        assert workspace.name == "Default"
+        assert membership is not None and membership.role == "member"
+        claims = decode_jwt(response.cookies["switch_auth"], _config().keyring)
+        assert claims["tenant_id"] == workspace.id
+
+    async def test_a_member_with_no_workspace_row_gets_one(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        linked, organization_id, tenant_id = await self._linked(
+            session_factory, workspace=True
+        )
+        directory = _Directory([DirectoryMembership(linked, "org_admin")])
+        app = _app(session_factory, _WorkOS(), self._config(), directory)
+        async with _client(app) as client:
+            response = await _come_back(client, await _start(client))
+        user, _ = await _signed_in_as(session_factory, response)
+
+        async with session_factory() as session:
+            workspaces = list(
+                await session.scalars(
+                    select(Tenant.id).where(Tenant.organization_id == organization_id)
+                )
+            )
+            assert tenant_id is not None
+            membership = await session.get(TenantMember, (tenant_id, user.id))
+        assert workspaces == [tenant_id]
+        assert membership is not None and membership.role == "member"
+
+    async def test_a_failure_making_the_workspace_does_not_stop_the_sign_in(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        linked, organization_id, _ = await self._linked(
+            session_factory, workspace=False
+        )
+        directory = _Directory([DirectoryMembership(linked, "member")])
+        app = _app(
+            session_factory, _WorkOS(), self._config(), directory, _FailingLifecycle()
+        )
+        registry = MetricsRegistry()
+        install(registry)
+        try:
+            async with _client(app) as client:
+                response = await _come_back(client, await _start(client))
+            counted = [
+                (dict(number.attributes), number.value)
+                for payload in registry.collect()
+                if payload.name == "switch.workos.workspace_setup_failed"
+                for number in payload.numbers
+            ]
+        finally:
+            uninstall()
+
+        user, _ = await _signed_in_as(session_factory, response)
+        assert counted == [({"stage": "sign_in"}, 1)]
+        [record] = [r for r in caplog.records if "Workspace setup failed" in r.message]
+        assert record.levelname == "ERROR"
+        async with session_factory() as session:
+            member = await session.get(OrganizationMember, (organization_id, user.id))
+        assert member is not None
+
+    async def test_an_organization_the_directory_no_longer_lists_is_left_alone(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        """Switch still has them in it; taking that away is the mirror's."""
+        _, organization_id, _ = await self._linked(session_factory, workspace=False)
+        app = _app(session_factory, _WorkOS(), self._config(), _Directory([]))
+        async with _client(app) as client:
+            response = await _come_back(client, await _start(client))
+        user, _ = await _signed_in_as(session_factory, response)
+        async with session_factory() as session:
+            session.add(
+                OrganizationMember(
+                    organization_id=organization_id, user_id=user.id, role="member"
+                )
+            )
+            await session.commit()
+
+        async with _client(app) as client:
+            await _come_back(client, await _start(client))
+
+        async with session_factory() as session:
+            workspaces = list(
+                await session.scalars(
+                    select(Tenant).where(Tenant.organization_id == organization_id)
+                )
+            )
+        assert workspaces == []
+
 
 class TestHandingTheSignInBackToConsole:
     async def test_the_code_carries_the_session_into_consoles_cookie(
@@ -640,12 +815,13 @@ class TestTheAddressASignInCameFrom:
         return SimpleNamespace(client=SimpleNamespace(host=client), headers={})
 
     def test_a_clients_own_address_is_sent(self) -> None:
-        assert oidc_routes._client_ip(self._request("198.51.100.7")) == "198.51.100.7"  # type: ignore[arg-type]
+        request = self._request("198.51.100.7")
+        assert authkit_sign_in.client_ip(request) == "198.51.100.7"  # type: ignore[arg-type]
 
     def test_an_ipv4_address_carried_in_ipv6_is_sent_as_ipv4(self) -> None:
         request = self._request("::ffff:198.51.100.7")
-        assert oidc_routes._client_ip(request) == "198.51.100.7"  # type: ignore[arg-type]
+        assert authkit_sign_in.client_ip(request) == "198.51.100.7"  # type: ignore[arg-type]
 
     @pytest.mark.parametrize("proxy", ["10.0.0.5", "127.0.0.1", "fd00::1", ""])
     def test_a_proxys_address_or_none_is_not_sent(self, proxy: str) -> None:
-        assert oidc_routes._client_ip(self._request(proxy)) is None  # type: ignore[arg-type]
+        assert authkit_sign_in.client_ip(self._request(proxy)) is None  # type: ignore[arg-type]

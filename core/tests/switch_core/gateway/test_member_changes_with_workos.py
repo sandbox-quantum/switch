@@ -44,6 +44,7 @@ from switch_core.workos_authkit import AuthKit
 from switch_core.workos_directory import WorkOSDirectory
 from tests.switch_core.gateway.test_organization_routes import (
     _KEYRING,
+    _agent,
     _app,
     _client,
     _name,
@@ -99,7 +100,9 @@ class _WorkOS:
                     {
                         "id": listed[0],
                         "user_id": subject,
-                        "organization_id": request.url.params["organization_id"],
+                        "organization_id": request.url.params.get(
+                            "organization_id", WORKOS_ORGANIZATION
+                        ),
                         "role": {"slug": listed[1]},
                     }
                 ],
@@ -189,8 +192,9 @@ def _with(
         gateway_tenant_choice_enabled=False,
         gateway_signup_mode="open",
         gateway_max_workspaces_per_user=3,
-        gateway_license_version=None,
         organizations_created_in_directory=True,
+        one_organization_one_workspace=False,
+        dashboard_base_url="https://rooms.example.test",
     )
     return app
 
@@ -418,6 +422,7 @@ class TestChangingMembers:
         tenant_id, _ = await _linked(
             session_factory, {ada: ("admin", "org_admin"), bob: ("member", "member")}
         )
+        await _agent(session_factory, tenant_id, bob)
         isid = await _signed_in_through_workos(session_factory, ada)
         workos = _WorkOS({f"user_{bob}": ("om_bob", "viewer")})
 
@@ -427,7 +432,9 @@ class TestChangingMembers:
             refused = await client.delete(f"/organizations/current/members/{bob}")
 
         assert refused.status_code == 409
-        assert "workspaces first" in refused.json()["detail"]
+        assert refused.json()["detail"] == (
+            "Unable to remove user with active workspace agents"
+        )
         assert workos.refreshes == []
 
     async def test_a_token_not_accepted_after_access_was_ended_says_so(
@@ -452,7 +459,7 @@ class TestChangingMembers:
         assert refused.status_code == 503
         detail = refused.json()["detail"]
         assert "doesn't accept changes from Switch" in detail
-        assert "already been taken away" in detail
+        assert "has already ended" in detail
         assert await _role(session_factory, organization_id, cy) == "org_admin"
 
 

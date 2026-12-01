@@ -36,7 +36,6 @@ const modalHost = vi.hoisted(() => ({
     throw new Error('No modal host is mounted.');
   },
 }));
-const gatewayLayout = vi.hoisted(() => ({ v2: false }));
 const opened = vi.hoisted(() => vi.fn(async (_url: string, _failure: string) => true));
 
 vi.mock('@renderer/lib/open-external', async (importOriginal) => ({
@@ -48,7 +47,7 @@ const featureFlags = vi.hoisted(() => ({
     success: true,
     data: {
       serverId: 'server',
-      flags: { service_connections: true, gateway_v2: gatewayLayout.v2 },
+      flags: { service_connections: true },
       fetchedAt: 1,
       error: null,
     },
@@ -147,13 +146,13 @@ vi.mock('@renderer/lib/modal/modal-provider', () => ({
   useModalContext: () => ({ setCloseGuard: () => {} }),
 }));
 
+import { Dialog, DialogContent } from '@switch-console/chat-ui/primitives/dialog';
 import {
   type ConnectStart,
   ConnectServiceModal,
 } from '@renderer/features/connectors/connect-service-modal';
 import { connectorsView } from '@renderer/features/connectors/connectors-view';
 import { DisconnectServiceDialog } from '@renderer/features/connectors/disconnect-dialog';
-import { Dialog, DialogContent } from '@renderer/lib/ui/dialog';
 
 type DisconnectArgs = {
   workspaceId: string;
@@ -231,6 +230,8 @@ function entry(overrides: Partial<ConnectionCatalogEntry>): ConnectionCatalogEnt
     status: 'not_connected',
     unavailable_reason: null,
     unavailable_code: null,
+    sign_in_unavailable_reason: null,
+    server_setup_needed: false,
     read_only_reason: null,
     pass_through: true,
     token_lifetime: 3600,
@@ -274,7 +275,6 @@ beforeEach(() => {
   server.managed = false;
   server.servesGateway = false;
   server.listed = true;
-  gatewayLayout.v2 = false;
   for (const mock of Object.values(workspaces)) mock.mockReset();
   for (const mock of Object.values(switchServers)) mock.mockReset();
   workspaces.getConnectionAgents.mockResolvedValue([]);
@@ -549,7 +549,7 @@ it("offers the server's operator to set up an app that is not set up, on the car
 
   navigation.navigate('connectors', { connector: 'example' });
   await vi.waitFor(() => expect(page.querySelector('h1')?.textContent).toBe('Example'));
-  expect(button(/^Connect to Switch$/, page)).toBeUndefined();
+  expect(button(/^Connect Example$/, page)).toBeUndefined();
   await act(async () => button(/^Set up$/, page)!.click());
   expect(navigation.view()).toBe('settings');
   expect(navigation.params()).toEqual({
@@ -580,7 +580,6 @@ it('sends Set up to Connector apps in Settings for a server Console does not lis
 it("opens the gateway's connector apps under Platform on a server that does not say who may set them up", async () => {
   admin.operator = true;
   server.servesGateway = true;
-  gatewayLayout.v2 = true;
   const page = await discover([NOT_SET_UP]);
   expect(switchServers.connectorAppManagement).toHaveBeenCalledWith('workspace');
   const connectorApps = {
@@ -602,29 +601,9 @@ it("opens the gateway's connector apps under Platform on a server that does not 
   expect(navigation.view()).toBe('connectors');
 });
 
-it('opens connector apps at the path a gateway in the current layout serves', async () => {
-  admin.operator = true;
-  server.servesGateway = true;
-  const page = await discover([NOT_SET_UP]);
-  const connectorApps = { serverId: 'server', url: 'https://switch.example.com/connectors' };
-  expect(switchServers.connectorAppManagement).toHaveBeenCalledWith('workspace');
-
-  await act(async () =>
-    page.querySelector<HTMLButtonElement>('button[aria-label="Set up Example"]')!.click()
-  );
-  expect(switchServers.openGatewayPage).toHaveBeenCalledWith(connectorApps);
-
-  navigation.navigate('connectors', { connector: 'example' });
-  await vi.waitFor(() => expect(page.querySelector('h1')?.textContent).toBe('Example'));
-  await act(async () => button(/^Set up$/, page)!.click());
-  expect(switchServers.openGatewayPage).toHaveBeenCalledTimes(2);
-  expect(switchServers.openGatewayPage).toHaveBeenLastCalledWith(connectorApps);
-});
-
 it('offers Set up to an org admin the server says may, in Organization settings', async () => {
   admin.administers = true;
   server.servesGateway = true;
-  gatewayLayout.v2 = true;
   switchServers.connectorAppManagement.mockResolvedValue({ canManage: true, inDashboard: true });
   const page = await discover([NOT_SET_UP]);
   const connectorApps = {
@@ -645,24 +624,8 @@ it('offers Set up to an org admin the server says may, in Organization settings'
   expect(switchServers.openGatewayPage).toHaveBeenLastCalledWith(connectorApps);
 });
 
-it("offers Set up to an org admin the server says may, at the old layout's page", async () => {
-  admin.administers = true;
-  server.servesGateway = true;
-  switchServers.connectorAppManagement.mockResolvedValue({ canManage: true, inDashboard: true });
-  const page = await discover([NOT_SET_UP]);
-  const connectorApps = { serverId: 'server', url: 'https://switch.example.com/connectors' };
-
-  expect(switchServers.connectorAppManagement).toHaveBeenCalledWith('workspace');
-  expect(button(/^Example/, grid(page)!)!.textContent).toMatch(/Needs setup/);
-  await act(async () =>
-    page.querySelector<HTMLButtonElement>('button[aria-label="Set up Example"]')!.click()
-  );
-  expect(switchServers.openGatewayPage).toHaveBeenCalledWith(connectorApps);
-});
-
 it("sends anyone else on a one-organization server to their organization's admin", async () => {
   server.servesGateway = true;
-  gatewayLayout.v2 = true;
   switchServers.connectorAppManagement.mockResolvedValue({ canManage: false, inDashboard: true });
   const page = await discover([NOT_SET_UP]);
   const organizationAdmin =
@@ -679,7 +642,6 @@ it("sends anyone else on a one-organization server to their organization's admin
 it('names the command, with no Set up, to anyone the server says may not set apps up', async () => {
   admin.administers = true;
   server.servesGateway = true;
-  gatewayLayout.v2 = true;
   switchServers.connectorAppManagement.mockResolvedValue({ canManage: false, inDashboard: false });
   const page = await discover([NOT_SET_UP]);
   const command =
@@ -700,7 +662,6 @@ it('names the command, with no Set up, to anyone the server says may not set app
 it('says when it cannot check who may set apps up, and leaves Set up to the operator', async () => {
   admin.operator = true;
   server.servesGateway = true;
-  gatewayLayout.v2 = true;
   switchServers.connectorAppManagement.mockRejectedValue(new Error('session read failed'));
   const page = await discover([NOT_SET_UP]);
 
@@ -735,7 +696,7 @@ it('tells anyone else who sets the app up, with no button to press', async () =>
   await act(async () => card.click());
   await vi.waitFor(() => expect(page.querySelector('h1')?.textContent).toBe('Example'));
   expect(button(/^Set up$/, page)).toBeUndefined();
-  expect(button(/^Connect to Switch$/, page)).toBeUndefined();
+  expect(button(/^Connect Example$/, page)).toBeUndefined();
 });
 
 it("says GitHub can't work on a server without https, and offers this computer's sign-in instead", async () => {
@@ -875,6 +836,24 @@ async function disconnect(page: HTMLElement): Promise<void> {
   await vi.waitFor(() => expect(dialog()).toBeNull());
 }
 
+it('shows the warning a disconnect gives, with the page it names as a link', async () => {
+  serveDisconnect();
+  const page_url = 'https://vendor.example.test/settings/tokens';
+  workspaces.disconnectService.mockResolvedValue({
+    warning: `Switch cannot revoke it. Delete it there: ${page_url}`,
+  });
+  const page = await render();
+  await openAtlassian(page);
+
+  await act(async () => button(/^Disconnect$/, page)!.click());
+  const dialog = () => document.querySelector<HTMLElement>('[data-slot="dialog-content"]');
+  await vi.waitFor(() => expect(dialog()?.textContent).toContain('M1 loses Atlassian.'));
+  await act(async () => button(/^Disconnect$/, dialog()!)!.click());
+  await vi.waitFor(() => expect(dialog()?.querySelector('a')?.getAttribute('href')).toBe(page_url));
+  // Shown without its scheme, and with hyphens a line cannot end at.
+  expect(dialog()!.querySelector('a')!.textContent).toBe('vendor.example.test/settings/tokens');
+});
+
 it('offers Connect on the profile after a disconnect, made in the workspace shown', async () => {
   serveDisconnect();
   const page = await render();
@@ -885,7 +864,7 @@ it('offers Connect on the profile after a disconnect, made in the workspace show
     workspaceId: 'workspace',
     service: 'atlassian',
   });
-  expect(button(/^Connect to Switch$/, page)).toBeDefined();
+  expect(button(/^Connect Atlassian$/, page)).toBeDefined();
   expect(button(/^Disconnect$/, page)).toBeUndefined();
   expect(page.textContent).not.toContain('Connected as ada');
   expect(page.textContent).toContain('None of your agents use Atlassian yet.');
@@ -908,7 +887,7 @@ it('says on the profile when re-reading the catalog fails, with Retry', async ()
 
   workspaces.getServiceConnections.mockImplementation(serve);
   await act(async () => button(/^retry$/i, page)!.click());
-  await vi.waitFor(() => expect(button(/^Connect to Switch$/, page)).toBeDefined());
+  await vi.waitFor(() => expect(button(/^Connect Atlassian$/, page)).toBeDefined());
   expect(page.querySelector('[role="alert"]')).toBeNull();
 });
 
@@ -1074,6 +1053,7 @@ const PASTED_TOKEN = {
     { name: 'pat', label: 'Personal access token', secret: true, help: null, choices: null },
   ],
   help_url: null,
+  create_url: null,
   expires: 'vendor' as const,
   access_note: 'Reaches what your token allows.',
 };

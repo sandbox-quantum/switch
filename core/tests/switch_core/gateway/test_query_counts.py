@@ -55,6 +55,7 @@ from switch_core.db.stores.room_group_store import RoomGroupStore
 from switch_core.db.stores.room_role_store import RoomRoleStore
 from switch_core.db.stores.room_store import RoomStore
 from switch_core.db.stores.user_store import UserStore
+from switch_core.decision.routing import RoutingMode
 from switch_core.gateway import dependencies as gw_deps
 from switch_core.gateway import rooms as rooms_module
 from switch_core.gateway.agents import router as agents_router
@@ -135,7 +136,8 @@ def _app(
             decision_routing_enabled=False,
             decision_endpoint_url=None,
             decision_api_key=None,
-            decision_bedrock_enabled=False,
+            feature_flags={"switch_cloud": False},
+            default_routing=RoutingMode.FOLLOW_UPS,
         ),
     }
     app.dependency_overrides.update(overrides)

@@ -12,10 +12,11 @@ export interface SsoButton {
  * single one when none are configured. None while OIDC is off. */
 export function ssoButtons(config: AuthConfig): SsoButton[] {
   if (!config.oidc_enabled) return [];
-  if (config.oidc_login_options.length === 0) {
+  const options = config.oidc_login_options ?? [];
+  if (options.length === 0) {
     return [{ id: null, label: config.oidc_provider_label ?? "SSO" }];
   }
-  return config.oidc_login_options.map((option: OidcLoginOption) => ({
+  return options.map((option: OidcLoginOption) => ({
     id: option.id,
     label: option.label,
   }));

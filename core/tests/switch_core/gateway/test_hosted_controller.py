@@ -2,6 +2,7 @@
 one to boot (the controller it enrolled as, or a one-time code to enroll with),
 and recording what the operator controller observed of it."""
 
+import asyncio
 import json
 import logging
 from dataclasses import dataclass
@@ -55,6 +56,7 @@ from tests.switch_core.hosted_machine_helpers import (
     add_tenant,
     add_workspace,
     link_controller,
+    no_revoke,
     place_managed_agent,
     seed_machine,
 )
@@ -74,6 +76,7 @@ MACHINE_ITEM_KEYS = {
     "retain_until",
     "expedite_deletion",
     "bundle_revision",
+    "backend",
 }
 
 
@@ -87,12 +90,36 @@ class FakeEnrollment:
 
     def __init__(self) -> None:
         self.minted: list[tuple[str, str]] = []
+        #: Codes a test has made unusable (expired or used), and codes Core retired.
+        self.dead: set[str] = set()
+        self.retired: list[str] = []
+        #: Controllers Core revoked, and those it announced.
+        self.revoked: list[str] = []
+        self.announced: list[str] = []
 
     async def machine_enrollment_code(
         self, session: AsyncSession, workspace: MachineWorkspace, now: datetime
     ) -> str:
         self.minted.append((require_tenant_id(), workspace.id))
         return f"swce_synthetic-{len(self.minted)}"
+
+    async def machine_enrollment_code_live(
+        self, session: AsyncSession, code: str, now: datetime
+    ) -> bool:
+        return code not in self.dead and code not in self.retired
+
+    async def retire_machine_enrollment_code(
+        self, session: AsyncSession, code: str
+    ) -> None:
+        self.retired.append(code)
+
+    async def revoke_machine_controller(
+        self, session: AsyncSession, tenant_id: str, controller_id: str
+    ) -> None:
+        self.revoked.append(controller_id)
+
+    def announce_revoked(self, controller_ids: list[str]) -> None:
+        self.announced.extend(controller_ids)
 
 
 @dataclass
@@ -134,6 +161,8 @@ async def controller_app(session_factory):
         await session.commit()
     settings = HostedControllerSettings(
         allowed_tenant_ids=[require_tenant_id()],
+        # Every account in it: an unset list is nobody, and "*" says everyone.
+        allowed_user_ids=["*"],
         token=TOKEN,
         agent_api_endpoint="https://switch.example.com/api/agent",
     )
@@ -141,8 +170,15 @@ async def controller_app(session_factory):
         keyring=TEST_KEYRING,
         hosted_idle_stop_minutes=0,
         hosted_disk_retention_days=7,
+        # No onboarding grace unless a test asks: today's rules.
+        hosted_onboarding_grace_hours=0,
         hosted_launch_capacity=2,
         hosted_agents_enabled=True,
+        # The rest of what a claim reads, at `SwitchConfig`'s defaults.
+        hosted_launch_capacity_per_workspace=0,
+        hosted_pool_size=0,
+        hosted_provisions_per_minute=5,
+        hosted_box_ceiling=50,
     )
     app = FastAPI()
     app.state.hosted_controller_settings = settings
@@ -378,6 +414,7 @@ async def test_machines_lists_every_live_machine_with_the_contract_keys(
         "retain_until": None,
         "expedite_deletion": False,
         "bundle_revision": 1,
+        "backend": "vm",
     }
 
 
@@ -571,6 +608,81 @@ async def test_prepare_hands_over_one_enrollment_code_per_revision(controller_ap
     assert (
         await workspace_of(app.factory, app.machine_id)
     ).enrollment_code_revision == 2
+
+
+async def test_prepare_replaces_a_dead_code_and_retires_it(controller_app):
+    """A box whose first start comes after its code expired (or was used)
+    gets a fresh code at the same revision, never the dead one, and the old one
+    is retired so only one is live. A v2 box's (sweep row 16)."""
+    app = controller_app
+    await update_machine(app.factory, app.machine_id, backend="box")
+    first = (await prepare(app.client, app.machine_id)).json()["controllers"][0]
+    assert first["enrollment_code"] == "swce_synthetic-1"
+    again = (await prepare(app.client, app.machine_id)).json()["controllers"][0]
+    assert again["enrollment_code"] == "swce_synthetic-1"  # still live: the same
+    assert app.enrollment.retired == []
+    app.enrollment.dead.add("swce_synthetic-1")
+    fresh = (await prepare(app.client, app.machine_id)).json()["controllers"][0]
+    assert fresh["enrollment_code"] == "swce_synthetic-2"
+    assert app.enrollment.retired == ["swce_synthetic-1"]
+    workspace = await workspace_of(app.factory, app.machine_id)
+    assert workspace.enrollment_code_revision == 1  # same revision, new code
+
+
+async def test_two_prepares_at_once_mint_one_code(controller_app):
+    """The machine's lock serialises them, so the
+    second finds the first's code live and returns it."""
+    app = controller_app
+    first, second = await asyncio.gather(
+        prepare(app.client, app.machine_id), prepare(app.client, app.machine_id)
+    )
+    assert first.status_code == second.status_code == 200
+    codes = {r.json()["controllers"][0]["enrollment_code"] for r in (first, second)}
+    assert codes == {"swce_synthetic-1"}
+    assert len(app.enrollment.minted) == 1
+
+
+async def test_a_new_revision_retires_the_previous_unused_code(controller_app):
+    app = controller_app
+    await update_machine(app.factory, app.machine_id, backend="box")
+    await prepare(app.client, app.machine_id)
+    await update_machine(app.factory, app.machine_id, revision=2)
+    await prepare(app.client, app.machine_id)
+    assert app.enrollment.retired == ["swce_synthetic-1"]
+
+
+@pytest.mark.parametrize(("backend", "cleared"), [("box", True), ("vm", False)])
+async def test_the_listing_clears_a_spent_code_only_for_a_v2_box(
+    controller_app, monkeypatch, backend: str, cleared: bool
+):
+    """Sweep row 17: the once-a-minute clearing of stored codes that can no
+    longer enrol is a v2 box's; a v1 machine's copy is kept, as upstream. The
+    fake enrolment keeps no code rows, so a stored code reads as spent."""
+    from switch_core.gateway import hosted_controller
+
+    app = controller_app
+    await update_machine(app.factory, app.machine_id, backend=backend)
+    await prepare(app.client, app.machine_id)
+    assert (await workspace_of(app.factory, app.machine_id)).enrollment_code_encrypted
+    monkeypatch.setattr(hosted_controller, "_codes_cleared_at", None)  # due now
+    await list_machines(app.client)
+    workspace = await workspace_of(app.factory, app.machine_id)
+    assert (workspace.enrollment_code_encrypted is None) is cleared
+
+
+async def test_with_a_box_cluster_a_v1_machines_code_is_reused_as_upstream(
+    controller_app,
+):
+    """Fresh codes after expiry are a v2 box's: a v1 machine's stored code for the
+    revision is handed out as it is, and nothing retired."""
+    app = controller_app
+    first = (await prepare(app.client, app.machine_id)).json()["controllers"][0]
+    app.enrollment.dead.add(first["enrollment_code"])
+    again = (await prepare(app.client, app.machine_id)).json()["controllers"][0]
+    assert again["enrollment_code"] == first["enrollment_code"]
+    await update_machine(app.factory, app.machine_id, revision=2)
+    await prepare(app.client, app.machine_id)
+    assert app.enrollment.retired == []
 
 
 async def test_prepare_names_the_controller_the_machine_enrolled_as(controller_app):
@@ -793,6 +905,50 @@ async def test_controller_observation_fixture_is_accepted(controller_app):
     assert saved.running_observed_at is not None
 
 
+async def test_an_eviction_count_is_logged_once_and_nothing_else_changes(
+    controller_app, caplog
+):
+    app = controller_app
+    await update_machine(app.factory, app.machine_id, state="provisioning", revision=1)
+    with caplog.at_level("WARNING", logger="switch_core.gateway.hosted_controller"):
+        plain = await observe(app.client, app.machine_id, state="running", revision=1)
+        counted = await observe(
+            app.client, app.machine_id, state="running", revision=1, evictions=2
+        )
+        zero = await observe(
+            app.client, app.machine_id, state="running", revision=1, evictions=0
+        )
+    # The field changes nothing in what Core records or answers.
+    assert plain == counted == zero
+    lines = [r.getMessage() for r in caplog.records if "pushed off" in r.getMessage()]
+    assert lines == [
+        f"Cloud machine {app.machine_id}: its box was pushed off its machine 2 time(s) since the last observation."
+    ]
+
+
+async def test_an_eviction_is_remembered_as_visibility_v2s_box_moved(controller_app):
+    """On this cluster a box only moves by eviction, so the count marks the box as moved for
+    15 minutes (platform), and only a count above zero does."""
+    from switch_core.visibility.recent_moves import recent_moves
+
+    app = controller_app
+    await update_machine(app.factory, app.machine_id, state="provisioning", revision=1)
+    await observe(app.client, app.machine_id, state="running", revision=1, evictions=0)
+    assert recent_moves.moved_at(app.machine_id, datetime.now(UTC)) is None
+    await observe(app.client, app.machine_id, state="running", revision=1, evictions=1)
+    moved = recent_moves.moved_at(app.machine_id, datetime.now(UTC))
+    assert moved is not None and datetime.now(UTC) - moved < timedelta(minutes=1)
+
+
+async def test_an_eviction_count_out_of_range_is_refused(controller_app):
+    app = controller_app
+    path = f"/hosted-controller/machines/{app.machine_id}/observation"
+    for evictions in (-1, 1_000_001, 1.5, [1]):
+        body = {"state": "running", "revision": 1, "evictions": evictions}
+        response = await app.client.post(path, headers=HEADERS, json=body)
+        assert response.status_code == 422
+
+
 async def test_observation_rejects_unknown_fields_and_codes(controller_app):
     app = controller_app
     path = f"/hosted-controller/machines/{app.machine_id}/observation"
@@ -810,6 +966,38 @@ async def test_observation_rejects_unknown_fields_and_codes(controller_app):
         json={"state": "running", "revision": 1},
     )
     assert missing.status_code == 404
+
+
+@pytest.mark.parametrize("desired", ["retained", "deleted"])
+async def test_a_stop_report_never_moves_a_retained_or_deleted_desired_state(
+    controller_app, desired
+):
+    """The box scaler scales a retained or deleted box to 0 and reports
+    `stopping`, then `stopped`. Those reports set the observed state only:
+    what Core wants for the machine, its retention and its stop reason stay
+    exactly as they were."""
+    app = controller_app
+    retain_until = (
+        datetime.now(UTC) + timedelta(days=7) if desired == "retained" else None
+    )
+    await update_machine(
+        app.factory,
+        app.machine_id,
+        state="ready",
+        desired_state=desired,
+        stop_reason=None,
+        retain_until=retain_until,
+        revision=2,
+    )
+    for observed in ("stopping", "stopped"):
+        item = await observe(app.client, app.machine_id, state=observed, revision=2)
+        assert item["state"] == observed
+        assert item["desired_state"] == desired
+    saved = await machine_of(app.factory, app.machine_id)
+    assert saved.desired_state == desired
+    assert saved.stop_reason is None
+    assert saved.revision == 2
+    assert (saved.retain_until is None) == (retain_until is None)
 
 
 async def test_stale_observation_is_ignored_unless_it_carries_an_error(
@@ -1216,6 +1404,28 @@ async def test_an_idle_machine_going_quiet_is_counted_either_way(
     assert stopped == [reason]
 
 
+@pytest.mark.parametrize(
+    ("agents", "reason"), [(1, "idle"), (0, "retained")], ids=["stopped", "released"]
+)
+async def test_an_idle_box_going_quiet_is_counted_as_a_box(
+    controller_app, machine_metrics, agents, reason
+):
+    """A box stopped or released when idle counts under
+    `backend:box`, whichever way it goes quiet."""
+    app = controller_app
+    await _idle_ready(app, minutes=30, agents=agents)
+    await update_machine(app.factory, app.machine_id, backend="box")
+    await list_machines(app.client)
+    stopped = [
+        dict(point.attributes)
+        for payload in machine_metrics.collect()
+        if payload.name == "switch.hosted.machine_events"
+        for point in payload.numbers
+        if dict(point.attributes)["event"] == "stopped"
+    ]
+    assert stopped == [{"event": "stopped", "reason": reason, "backend": "box"}]
+
+
 async def test_a_machine_asleep_with_agents_stays_asleep(controller_app):
     app = controller_app
     await enrolled(app, agents=1)
@@ -1361,13 +1571,16 @@ async def _claim(factory, owner_id: str) -> CloudMachine:
             owner_id=owner_id,
             capacity=2,
             now=datetime.now(UTC),
+            revoke=no_revoke,
+            per_workspace=0,
+            pool_pick=None,
         )
         machine = claimed.machine
         await session.commit()
         return machine
 
 
-async def test_released_machine_is_revived_or_replaced_by_a_claim(controller_app):
+async def test_a_released_machine_is_revived_by_a_claim(controller_app):
     app = controller_app
     app.config.hosted_idle_stop_minutes = 30
     machine_id, owner_id = await _empty_machine(app)
@@ -1381,8 +1594,9 @@ async def test_released_machine_is_revived_or_replaced_by_a_claim(controller_app
     await update_machine(
         app.factory, machine_id, state="deleted", desired_state="deleted"
     )
+    # Deleted, it comes back with its id, as a box (one machine id for life).
     replaced = await _claim(app.factory, owner_id)
-    assert replaced.id != machine_id
+    assert (replaced.id, replaced.backend) == (machine_id, "box")
     assert replaced.desired_state == "running"
 
 
@@ -1454,6 +1668,162 @@ async def test_a_stopped_machine_enrolls_its_revoked_controller_at_its_next_star
         assert await enroll_revoked_again(session, here, datetime.now(UTC)) is not None
         await session.commit()
     assert (await machine_of(app.factory, app.machine_id)).revision == before
+
+
+async def test_the_operator_s_machine_list_says_when_machines_are_open_to_all(
+    controller_app,
+):
+    app = controller_app
+    fastapi_app = app.client._transport.app
+    listed = await app.client.get("/hosted-controller/machines", headers=HEADERS)
+    assert "open_to_all" not in listed.json()  # the fixture lists its workspace
+    # Unset lists admit nobody with a box cluster: not open to all.
+    fastapi_app.state.hosted_controller_settings = app.settings.model_copy(
+        update={"allowed_tenant_ids": None, "allowed_user_ids": None}
+    )
+    listed = await app.client.get("/hosted-controller/machines", headers=HEADERS)
+    assert "open_to_all" not in listed.json()
+    fastapi_app.state.hosted_controller_settings = app.settings.model_copy(
+        update={"allowed_tenant_ids": ["*"], "allowed_user_ids": ["*"]}
+    )
+    listed = await app.client.get("/hosted-controller/machines", headers=HEADERS)
+    assert listed.json()["open_to_all"] is True
+    # The owner's own view never carries how the server is configured.
+    owned = await app.client.get("/hosted-machines")
+    assert owned.status_code == 200
+    assert "open_to_all" not in owned.json()
+    fastapi_app.state.hosted_controller_settings = app.settings.model_copy(
+        update={"allowed_tenant_ids": ["*"], "allowed_user_ids": [app.owner_id]}
+    )
+    listed = await app.client.get("/hosted-controller/machines", headers=HEADERS)
+    assert "open_to_all" not in listed.json()
+
+
+# ── The box-cluster switch: without a box cluster, v1 as before boxes ─────────────
+
+
+async def test_with_a_box_cluster_a_retained_box_is_left_retained(controller_app):
+    """With a box cluster, the listing never touches a retained box's retention:
+    it stays `retained`, with its `retain_until`, as before the switch."""
+    app = controller_app
+    until = datetime.now(UTC) + timedelta(days=7)
+    await update_machine(
+        app.factory,
+        app.machine_id,
+        backend="box",
+        state="ready",
+        desired_state="retained",
+        stop_reason=None,
+        retain_until=until,
+    )
+    await listed(app.client, app.machine_id)
+    machine = await machine_of(app.factory, app.machine_id)
+    assert (machine.desired_state, machine.stop_reason) == ("retained", None)
+    assert machine.retain_until == until
+
+
+async def test_without_a_box_cluster_a_box_marked_for_deletion_is_left_as_it_is(
+    controller_app, box_cluster_off
+):
+    app = controller_app
+    await update_machine(
+        app.factory,
+        app.machine_id,
+        backend="box",
+        state="ready",
+        desired_state="deleted",
+    )
+    await listed(app.client, app.machine_id)
+    machine = await machine_of(app.factory, app.machine_id)
+    assert machine.desired_state == "deleted"
+
+
+async def test_without_a_box_cluster_leaves_a_v1_machine_running(
+    controller_app, box_cluster_off
+):
+    app = controller_app
+    await update_machine(
+        app.factory, app.machine_id, state="ready", desired_state="running"
+    )
+    await listed(app.client, app.machine_id)
+    machine = await machine_of(app.factory, app.machine_id)
+    assert machine.backend == "vm" and machine.desired_state == "running"
+
+
+async def test_without_a_box_cluster_a_v1_code_is_reused_as_before(
+    controller_app, box_cluster_off
+):
+    """Before v2, the stored code for a revision was handed out as
+    it was; without a box cluster, still so, and nothing is retired."""
+    app = controller_app
+    first = (await prepare(app.client, app.machine_id)).json()["controllers"][0]
+    app.enrollment.dead.add(first["enrollment_code"])
+    again = (await prepare(app.client, app.machine_id)).json()["controllers"][0]
+    assert again["enrollment_code"] == first["enrollment_code"]
+    assert app.enrollment.retired == []
+
+
+async def test_without_a_box_cluster_the_listing_is_as_before_boxes(
+    controller_app, box_cluster_off
+):
+    """Production today: a v1 machine's row carries no `backend`, and the list
+    never says it's open to all, whatever the lists say."""
+    app = controller_app
+    fastapi_app = app.client._transport.app
+    for lists in (
+        {"allowed_tenant_ids": None, "allowed_user_ids": None},
+        {"allowed_tenant_ids": ["*"], "allowed_user_ids": ["*"]},
+    ):
+        fastapi_app.state.hosted_controller_settings = app.settings.model_copy(
+            update=lists
+        )
+        body = (
+            await app.client.get("/hosted-controller/machines", headers=HEADERS)
+        ).json()
+        assert "open_to_all" not in body
+        (row,) = [m for m in body["machines"] if m["machine_id"] == app.machine_id]
+        assert "backend" not in row and "box_expected" not in row
+
+
+async def test_without_a_box_cluster_the_owners_summary_is_as_before_boxes(
+    controller_app, box_cluster_off
+):
+    app = controller_app
+    owned = await app.client.get("/hosted-machines")
+    assert owned.status_code == 200, owned.text
+    (machine,) = owned.json()["machines"]
+    for key in ("backend", "start", "room", "awake"):
+        assert key not in machine
+
+
+async def test_without_a_box_cluster_a_wrong_token_is_refused_but_never_locked_out(
+    controller_app, box_cluster_off, monkeypatch
+):
+    """As before boxes: every wrong token gets a 401, counted, with no WARN and
+    no lockout, however many come from one address."""
+    from switch_core.bridges.agent import refusals
+
+    monkeypatch.setattr(refusals, "_DEFAULT", None)
+    app = controller_app
+    wrong = {"Authorization": "Bearer " + "w" * 40}
+    for _ in range(refusals.LOCKOUT_AFTER + 5):
+        refused = await app.client.get("/hosted-controller/machines", headers=wrong)
+        assert refused.status_code == 401
+    ok = await app.client.get("/hosted-controller/machines", headers=HEADERS)
+    assert ok.status_code == 200
+    assert refusals._DEFAULT is None  # the guard was never touched
+
+
+async def test_with_a_box_cluster_the_owners_summary_names_the_backend(controller_app):
+    """Console tells a v2 box by it (`backend`), not by guessing."""
+    app = controller_app
+    owned = await app.client.get("/hosted-machines")
+    assert owned.status_code == 200, owned.text
+    (machine,) = owned.json()["machines"]
+    assert machine["backend"] == "vm"
+    await update_machine(app.factory, app.machine_id, backend="box")
+    (machine,) = (await app.client.get("/hosted-machines")).json()["machines"]
+    assert machine["backend"] == "box"
 
 
 @pytest.fixture
@@ -1635,6 +2005,135 @@ async def test_an_error_while_stopping_counts_as_stop_failed(
 
     assert reported.events("cloud_machine_failed") == [{"reason": "reported"}]
     assert _failure_reasons(machine_metrics) == [reason]
+
+
+@pytest.mark.parametrize(
+    ("first_ready_hours_ago", "state", "observed_revision", "reason"),
+    [
+        # Never ready: the launch was refused or never came up.
+        (None, "provisioning", 2, "launch_refused"),
+        # Ready before: a machine that needs attention later isn't a launch.
+        (2, "provisioning", 2, "needs_attention"),
+        # A late report from an earlier revision, on a machine that is ready.
+        (2, "ready", 1, "needs_attention"),
+        # A late report from an earlier revision on one never ready: stopped
+        # before its first launch came up, then asked to run again. (A late
+        # report while it's queued or provisioning is ignored by design.)
+        (None, "stopped", 1, "launch_refused"),
+    ],
+)
+async def test_needing_attention_before_ever_being_ready_counts_as_launch_refused(
+    controller_app,
+    reported,
+    machine_metrics,
+    first_ready_hours_ago,
+    state,
+    observed_revision,
+    reason,
+):
+    """A machine that reports it needs attention and has never been ready (a
+    launch the controller refused, a box that never got ready) counts as
+    `launch_refused` on the hosted metric, which "launches failing" counts. One
+    that has been ready keeps `needs_attention`, which it doesn't. Product
+    telemetry keeps its `needs_attention` either way."""
+    app = controller_app
+    await update_machine(
+        app.factory,
+        app.machine_id,
+        state=state,
+        revision=2,
+        first_ready_at=(
+            None
+            if first_ready_hours_ago is None
+            else datetime.now(UTC) - timedelta(hours=first_ready_hours_ago)
+        ),
+    )
+    await observe(
+        app.client,
+        app.machine_id,
+        state="error",
+        revision=observed_revision,
+        error="The instance failed its status checks.",
+        error_code="machine_needs_attention",
+    )
+
+    assert reported.events("cloud_machine_failed") == [{"reason": "needs_attention"}]
+    assert _failure_reasons(machine_metrics) == [reason]
+
+
+@pytest.mark.parametrize(
+    ("desired_state", "first_ready", "reason", "finer"),
+    [
+        ("running", False, "needs_attention", "launch_refused"),
+        ("running", True, "needs_attention", None),
+        ("running", False, "reported", None),
+        ("deleted", False, "needs_attention", "stop_failed"),
+        ("stopped", True, "reported", "stop_failed"),
+    ],
+)
+def test_the_finer_failure_word(desired_state, first_ready, reason, finer) -> None:
+    """The rule on its own, without a database."""
+    from types import SimpleNamespace
+
+    from switch_core.gateway.hosted_controller import _observed_finer
+
+    machine = SimpleNamespace(
+        desired_state=desired_state,
+        first_ready_at=datetime.now(UTC) if first_ready else None,
+    )
+    assert _observed_finer(machine, reason) == finer  # type: ignore[arg-type]
+
+
+async def test_a_late_report_on_a_never_ready_machine_wanted_stopped_is_stop_failed(
+    controller_app, reported, machine_metrics
+):
+    """The wanted-down twin of the late-report case above: never ready, still
+    wanted stopped, an earlier revision's error counts as `stop_failed`."""
+    app = controller_app
+    await update_machine(
+        app.factory,
+        app.machine_id,
+        state="stopped",
+        desired_state="stopped",
+        stop_reason="owner",
+        revision=2,
+        first_ready_at=None,
+    )
+    await observe(
+        app.client,
+        app.machine_id,
+        state="error",
+        revision=1,
+        error="The instance failed its status checks.",
+        error_code="machine_needs_attention",
+    )
+
+    assert reported.events("cloud_machine_failed") == [{"reason": "needs_attention"}]
+    assert _failure_reasons(machine_metrics) == ["stop_failed"]
+
+
+async def test_an_error_while_stopping_stays_stop_failed_before_ever_being_ready(
+    controller_app, reported, machine_metrics
+):
+    """Wanted down, an error is `stop_failed` even on a machine never ready."""
+    app = controller_app
+    await update_machine(
+        app.factory,
+        app.machine_id,
+        state="stopping",
+        desired_state="deleted",
+        first_ready_at=None,
+    )
+    await observe(
+        app.client,
+        app.machine_id,
+        state="error",
+        revision=1,
+        error="The instance would not stop.",
+        error_code="machine_needs_attention",
+    )
+
+    assert _failure_reasons(machine_metrics) == ["stop_failed"]
 
 
 @pytest.mark.parametrize(

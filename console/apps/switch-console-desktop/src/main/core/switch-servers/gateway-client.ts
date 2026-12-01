@@ -1,4 +1,39 @@
 import type { SealedLogin } from '@switch-console/agent-providers';
+import {
+  decisionSettingsBody,
+  decisionSettingsFromJson,
+  type DecisionSettingsJson,
+  type DecisionTestJson,
+  decisionTestOutcomeFromJson,
+  defaultRoutingFromJson,
+  type DefaultRoutingJson,
+} from '@switch-console/chat-ui/client/decision-routing-wire';
+import {
+  roomRouting,
+  type RoomAutoRouteJson,
+  type RoomRoutingJson,
+  roomRoutingState,
+  roomTriageState,
+} from '@switch-console/chat-ui/client/room-settings-client';
+import type {
+  DecisionSettings,
+  DecisionSettingsInput,
+  DecisionTestInput,
+  DecisionTestOutcome,
+  DefaultRouting,
+} from '@switch-console/chat-ui/contracts/decision-routing';
+import type {
+  DefaultRoutingMode,
+  RoomRoutingChange,
+  RoomRoutingState,
+  RoomTriageState,
+} from '@switch-console/chat-ui/contracts/room-settings';
+import {
+  type BridgeConfigSchema,
+  bridgeConfigFields,
+} from '@switch-console/chat-ui/model/connect-messaging-app';
+import { policyNamesOwner } from '@switch-console/chat-ui/model/owner-policy';
+import { roomAccessForChannel } from '@switch-console/chat-ui/model/room-access';
 import type { AdvancedConfigValue } from '@switch-console/plugins/agents';
 import { z } from 'zod';
 import type { KnownAgentType } from '@main/core/agents/known-agent-type';
@@ -60,7 +95,6 @@ import type {
   SlackOwnAppSetup,
   SlackTokensChecked,
 } from '@shared/core/switch-servers/own-app-setup';
-import { policyNamesOwner } from '@shared/core/switch-servers/owner-policy';
 import {
   SERVICE_CALLBACK_PATH,
   type ServiceFlowStart,
@@ -81,19 +115,11 @@ import {
   type AddressingPolicy,
   type AddTeamsTeamResult,
   type AgentRenameOutcome,
-  type BridgeConfigField,
   type BridgeDirectoryUser,
   type BridgePerson,
   type ChannelRetirement,
   type ChatClaim,
   type ConnectedChat,
-  type DecisionBackend,
-  type DecisionBackendInfo,
-  type DecisionServiceChoice,
-  type DecisionSettings,
-  type DecisionSettingsInput,
-  type DecisionTestInput,
-  type DecisionTestOutcome,
   type DeleteBridgeResult,
   type LinkCode,
   type LinkedIdentity,
@@ -118,7 +144,6 @@ import {
   type SwitchApiKey,
   type ApiKeyLifetime,
   type CreatedRegistrationKey,
-  type RoomAutoRoute,
   type RoomScheduleDraft,
   type SwitchAuthConfig,
   type SwitchServer,
@@ -136,8 +161,8 @@ import {
   type RoomResourceKind,
   type NewRoomChannel,
   type RoomAccess,
-  roomAccessForChannel,
   DEFAULT_DIRECTORY_SEARCH_HINT,
+  type TestAccountResetProgress,
 } from '@shared/core/switch-servers/switch-servers';
 import type {
   Invitation,
@@ -297,6 +322,9 @@ type FetchOptions = {
   body?: unknown;
   /** A multipart body, sent as is; `fetch` sets its boundary. Excludes `body`. */
   formData?: FormData;
+  /** The route answers with a file someone uploaded, of any type, so a page
+   * that comes back successfully is that file, not another server answering. */
+  servesFiles?: true;
 };
 
 /**
@@ -445,7 +473,7 @@ export async function gatewayRequest(
     if (options.authenticated) noteSessionEnded(server.id);
     throw new GatewayError('unauthorized', 'Switch session expired — please sign in again.', 401);
   }
-  if (answeredWithPage(response)) {
+  if (answeredWithPage(response, options.servesFiles === true)) {
     throw new NoManagementApiError(server.name, server.url, response.status);
   }
   // Only a call made without a session can blame the address: a signed-in
@@ -468,10 +496,11 @@ function isHtmlResponse(response: Response): boolean {
  * answer the management API gives is JSON, its 404 included, so a page that
  * comes back successfully (a catch-all serving a web app) or as a 404 (a proxy
  * with no route for the path) is not from it. A proxy's 502 page means the
- * server is down, which the caller reports as it is.
+ * server is down, which the caller reports as it is. A route that serves
+ * uploaded files answers a page that someone uploaded with 200.
  */
-function answeredWithPage(response: Response): boolean {
-  return isHtmlResponse(response) && (response.ok || response.status === 404);
+function answeredWithPage(response: Response, servesFiles: boolean): boolean {
+  return isHtmlResponse(response) && ((response.ok && !servesFiles) || response.status === 404);
 }
 
 /** The `retryable` beside `detail` in a coded refusal, or undefined without one. */
@@ -608,147 +637,15 @@ export async function clearTrustSettings(server: SwitchServer): Promise<TrustSet
   return mapTrustSettings((await res.json()) as TrustSettingsJson);
 }
 
-type DecisionBackendInfoJson = {
-  label: string;
-  model: string;
-  threshold: number | null;
-  fallback: { backend: string; model: string; label: string; after_s: number } | null;
-};
-
-type DecisionSettingsJson = {
-  source: 'workspace' | 'server_default';
-  effective: {
-    backend: DecisionBackend;
-    endpoint: string | null;
-    threshold: number | null;
-    available: boolean;
-    reason: string | null;
-  };
-  workspace: {
-    backend: DecisionBackend;
-    /** Absent from a server that predates it. */
-    unrecognized_backend?: string | null;
-    endpoint: string | null;
-    threshold: number | null;
-    has_api_key: boolean;
-    api_key_last4: string | null;
-    api_key_unreadable: boolean;
-    updated_at: string;
-  } | null;
-  server_default: {
-    configured: boolean;
-    endpoint: string | null;
-    has_api_key: boolean;
-    /** Absent from a server that predates offers read from the decision service. */
-    info?: DecisionBackendInfoJson | null;
-  };
-  /** The fields past the two Haiku ones are absent from a server that
-   * predates offers read from the decision service. */
-  options: {
-    haiku_anthropic: boolean;
-    haiku_bedrock: boolean;
-    self_hosted?: boolean;
-    gemini?: boolean;
-    details?: Partial<Record<DecisionServiceChoice, DecisionBackendInfoJson>>;
-    source?: 'service' | 'configuration' | 'unavailable' | 'none';
-    note?: string | null;
-  };
-};
-
-function mapDecisionBackendInfo(
-  json: DecisionBackendInfoJson | null | undefined
-): DecisionBackendInfo | null {
-  if (json === null || json === undefined) return null;
-  return {
-    label: json.label,
-    model: json.model,
-    threshold: json.threshold,
-    fallback:
-      json.fallback === null
-        ? null
-        : {
-            backend: json.fallback.backend,
-            model: json.fallback.model,
-            label: json.fallback.label,
-            afterS: json.fallback.after_s,
-          },
-  };
-}
-
-function mapDecisionDetails(
-  json: Partial<Record<DecisionServiceChoice, DecisionBackendInfoJson>> | undefined
-): Partial<Record<DecisionServiceChoice, DecisionBackendInfo>> {
-  const details: Partial<Record<DecisionServiceChoice, DecisionBackendInfo>> = {};
-  for (const [choice, info] of Object.entries(json ?? {})) {
-    const mapped = mapDecisionBackendInfo(info);
-    if (mapped !== null) details[choice as DecisionServiceChoice] = mapped;
-  }
-  return details;
-}
-
-function mapDecisionSettings(json: DecisionSettingsJson): DecisionSettings {
-  const { workspace } = json;
-  return {
-    source: json.source,
-    effective: {
-      backend: json.effective.backend,
-      endpoint: json.effective.endpoint,
-      threshold: json.effective.threshold,
-      available: json.effective.available,
-      reason: json.effective.reason,
-    },
-    workspace:
-      workspace === null
-        ? null
-        : {
-            backend: workspace.backend,
-            unrecognizedBackend: workspace.unrecognized_backend ?? null,
-            endpoint: workspace.endpoint,
-            threshold: workspace.threshold,
-            hasApiKey: workspace.has_api_key,
-            apiKeyLast4: workspace.api_key_last4,
-            apiKeyUnreadable: workspace.api_key_unreadable,
-            updatedAt: workspace.updated_at,
-          },
-    serverDefault: {
-      configured: json.server_default.configured,
-      endpoint: json.server_default.endpoint,
-      hasApiKey: json.server_default.has_api_key,
-      info: mapDecisionBackendInfo(json.server_default.info),
-    },
-    options: {
-      haikuAnthropic: json.options.haiku_anthropic,
-      haikuBedrock: json.options.haiku_bedrock,
-      selfHosted: json.options.self_hosted ?? false,
-      gemini: json.options.gemini ?? false,
-      details: mapDecisionDetails(json.options.details),
-      source: json.options.source ?? (json.server_default.configured ? 'configuration' : 'none'),
-      note: json.options.note ?? null,
-    },
-  };
-}
-
-/** The wire body `PUT /decision-settings` and its test take; a field left
- * unset is left out, so the stored key survives a save that doesn't name one. */
-function decisionSettingsBody(input: DecisionTestInput): Record<string, unknown> {
-  if (input.backend === 'default') return { backend: 'default' };
-  return {
-    backend: input.backend,
-    ...(input.endpoint !== undefined ? { endpoint: input.endpoint } : {}),
-    ...(input.apiKey !== undefined ? { api_key: input.apiKey } : {}),
-    ...(input.clearApiKey !== undefined ? { clear_api_key: input.clearApiKey } : {}),
-    ...(input.threshold !== undefined ? { threshold: input.threshold } : {}),
-  };
-}
-
-/** The decision routing settings of the workspace the session selects, its
- * admins only (`GET /decision-settings`). */
+/** The decision settings of the workspace the session selects, its admins
+ * only (`GET /decision-settings`). */
 export async function fetchDecisionSettings(server: SwitchServer): Promise<DecisionSettings> {
   const res = await gatewayFetch(server, '/decision-settings', { authenticated: true });
-  return mapDecisionSettings((await res.json()) as DecisionSettingsJson);
+  return decisionSettingsFromJson((await res.json()) as DecisionSettingsJson);
 }
 
-/** Save the selected workspace's decision routing settings (`PUT /decision-settings`). */
+/** Save the selected workspace's decision settings (`PUT /decision-settings`):
+ * the server's model, or the workspace's own endpoint where the server takes one. */
 export async function updateDecisionSettings(
   server: SwitchServer,
   input: DecisionSettingsInput
@@ -758,29 +655,12 @@ export async function updateDecisionSettings(
     method: 'PUT',
     body: decisionSettingsBody(input),
   });
-  return mapDecisionSettings((await res.json()) as DecisionSettingsJson);
+  return decisionSettingsFromJson((await res.json()) as DecisionSettingsJson);
 }
 
-/** Return the selected workspace to the server default (`DELETE /decision-settings`,
- * which answers 204), then read the settings back as they now stand. */
-export async function clearDecisionSettings(server: SwitchServer): Promise<DecisionSettings> {
-  await gatewayFetch(server, '/decision-settings', { authenticated: true, method: 'DELETE' });
-  return fetchDecisionSettings(server);
-}
-
-type DecisionTestJson = {
-  ok: boolean;
-  agent: string | null;
-  model_choice: string | null;
-  confidence: number | null;
-  latency_ms: number | null;
-  backend: string | null;
-  error: { code: string; message: string } | null;
-};
-
-/** Run one sample decision against unsaved values, or the server default
- * (`POST /decision-settings/test`). A failed decision is an answer, not an
- * error: it comes back with `ok` false. */
+/** Run one sample decision against the endpoint as entered, or the server's
+ * model (`POST /decision-settings/test`). A failed decision is an answer, not
+ * an error: it comes back with `ok` false. */
 export async function testDecisionSettings(
   server: SwitchServer,
   input: DecisionTestInput
@@ -790,16 +670,30 @@ export async function testDecisionSettings(
     method: 'POST',
     body: decisionSettingsBody(input),
   });
-  const json = (await res.json()) as DecisionTestJson;
-  return {
-    ok: json.ok,
-    agent: json.agent,
-    modelChoice: json.model_choice,
-    confidence: json.confidence,
-    latencyMs: json.latency_ms,
-    backend: json.backend,
-    error: json.error === null ? null : { code: json.error.code, message: json.error.message },
-  };
+  return decisionTestOutcomeFromJson((await res.json()) as DecisionTestJson);
+}
+
+/** The routing every room of the selected workspace follows until it chooses
+ * its own (`GET /decision-settings/default-routing`), its admins only. */
+export async function fetchDefaultRouting(server: SwitchServer): Promise<DefaultRouting> {
+  const res = await gatewayFetch(server, '/decision-settings/default-routing', {
+    authenticated: true,
+  });
+  return defaultRoutingFromJson((await res.json()) as DefaultRoutingJson);
+}
+
+/** Set the selected workspace's default routing, or null to follow the
+ * server's (`PUT /decision-settings/default-routing`). */
+export async function updateDefaultRouting(
+  server: SwitchServer,
+  mode: DefaultRoutingMode | null
+): Promise<DefaultRouting> {
+  const res = await gatewayFetch(server, '/decision-settings/default-routing', {
+    authenticated: true,
+    method: 'PUT',
+    body: { mode },
+  });
+  return defaultRoutingFromJson((await res.json()) as DefaultRoutingJson);
 }
 
 type ServerDeclarationJson = {
@@ -864,10 +758,36 @@ export async function deleteMyAccount(server: SwitchServer, email: string): Prom
 /**
  * Wipe the signed-in account and everything it owns on a server that allows
  * test-account resets, confirmed by its email. A server that does not, or
- * refuses, is raised with its own reason.
+ * refuses, is raised with its own reason. While a cloud machine is still being
+ * torn down the server answers with what it waits on; a server older than that
+ * answer finished whenever it answered at all.
  */
-export async function resetMyTestAccount(server: SwitchServer, email: string): Promise<void> {
-  await confirmByEmail(server, '/auth/me/reset-test-account', 'POST', email);
+export async function resetMyTestAccount(
+  server: SwitchServer,
+  email: string
+): Promise<TestAccountResetProgress> {
+  let response: Response;
+  try {
+    response = await gatewayFetch(server, '/auth/me/reset-test-account', {
+      authenticated: true,
+      method: 'POST',
+      body: { email },
+    });
+  } catch (error) {
+    if (error instanceof GatewayError && error.detail) throw new Error(error.detail);
+    throw error;
+  }
+  const body = (await response.json().catch(() => ({}))) as {
+    finished?: unknown;
+    waiting?: unknown;
+  };
+  if (body.finished === false) {
+    return {
+      finished: false,
+      waiting: typeof body.waiting === 'string' && body.waiting ? body.waiting : null,
+    };
+  }
+  return { finished: true, waiting: null };
 }
 
 async function confirmByEmail(
@@ -1485,12 +1405,16 @@ export async function fetchInviteEmailEnabled(server: SwitchServer): Promise<boo
  *   workspace because it is not isolating them.
  * - `canAddWorkspace`: another workspace in the selected workspace's
  *   organization, which only its `org_admin` may do.
+ * - `oneWorkspacePerOrganization`: whether the server refuses the account
+ *   another workspace in any organization, each having its one; false on a
+ *   server older than the answer, which refused none up front.
  * - `organizations`: whether the server has organizations at all, which is
  *   what `canCreate` creates.
  */
 export type WorkspaceCreation = {
   canCreate: boolean;
   canAddWorkspace: boolean;
+  oneWorkspacePerOrganization: boolean;
   organizations: boolean;
 };
 
@@ -1507,17 +1431,29 @@ export async function fetchWorkspaceCreation(server: SwitchServer): Promise<Work
     res = await gatewayFetch(server, '/auth/session', { authenticated: true });
   } catch (cause) {
     if (cause instanceof GatewayError && cause.status === 404) {
-      return { canCreate: true, canAddWorkspace: false, organizations: false };
+      return {
+        canCreate: true,
+        canAddWorkspace: false,
+        oneWorkspacePerOrganization: false,
+        organizations: false,
+      };
     }
     throw cause;
   }
   const json = (await res.json()) as {
     can_create_workspace?: unknown;
     can_add_workspace?: unknown;
+    one_workspace_per_organization?: unknown;
   };
   return {
     canCreate: optionalFlag(server, json, 'can_create_workspace', true),
     canAddWorkspace: optionalFlag(server, json, 'can_add_workspace', false),
+    oneWorkspacePerOrganization: optionalFlag(
+      server,
+      json,
+      'one_workspace_per_organization',
+      false
+    ),
     // Answered by the same release that added organizations.
     organizations: json.can_add_workspace !== undefined,
   };
@@ -2253,61 +2189,6 @@ export async function beginMessagingAppInstall(
   return json.authorize_url;
 }
 
-/** Field names that hold a credential and must be masked on input. Mirrors the
- * operator dashboard's `isSecretField`, widened to catch `*_private_key` (the
- * Teams bridge's Graph encryption key), which its bare `api_key` alternation
- * misses. */
-const SECRET_FIELD_RE = /token|password|secret|api[_-]?key|private[_-]?key|credential/i;
-
-/** JSON Schema as Pydantic's `model_json_schema()` emits it for a bridge config. */
-type BridgeConfigSchemaProperty = {
-  title?: string;
-  description?: string;
-  format?: string;
-  type?: string;
-  default?: unknown;
-  /** Pydantic emits `bool | None` as `anyOf: [{type:"boolean"},{type:"null"}]`
-   * rather than a top-level `type`, so look through it. */
-  anyOf?: Array<{ type?: string }>;
-};
-
-type BridgeConfigSchema = {
-  properties?: Record<string, BridgeConfigSchemaProperty>;
-  required?: string[];
-};
-
-function primitiveType(prop: BridgeConfigSchemaProperty): string | undefined {
-  if (prop.type) return prop.type;
-  return prop.anyOf?.find((variant) => variant.type && variant.type !== 'null')?.type;
-}
-
-function humanizeFieldKey(key: string): string {
-  return key.replace(/_/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase());
-}
-
-function toConfigFields(schema: BridgeConfigSchema): BridgeConfigField[] {
-  const required = new Set(schema.required ?? []);
-  // Object key order follows the Pydantic model's field order, which puts the
-  // required credentials before the optional tuning knobs — worth preserving,
-  // so the form reads the way the platform's setup docs do.
-  return Object.entries(schema.properties ?? {}).map(([key, prop]) => {
-    const kind = primitiveType(prop) === 'boolean' ? 'boolean' : 'string';
-    const fallback = kind === 'boolean' ? false : null;
-    return {
-      key,
-      label: prop.title ?? humanizeFieldKey(key),
-      description: prop.description ?? null,
-      required: required.has(key),
-      secret: prop.format === 'password' || SECRET_FIELD_RE.test(key),
-      kind,
-      default:
-        typeof prop.default === 'string' || typeof prop.default === 'boolean'
-          ? prop.default
-          : fallback,
-    };
-  });
-}
-
 /**
  * The bridge types a server can register, with the credential fields each needs
  * (`GET /collaborations/types`).
@@ -2342,7 +2223,7 @@ export async function fetchBridgeTypes(server: SwitchServer): Promise<RemoteBrid
     docsSlug: t.docs_slug ?? null,
     iconSvg: t.icon_svg ?? null,
     receivesWebhooks: t.receives_webhooks ?? false,
-    fields: toConfigFields(t.config_schema ?? {}),
+    fields: bridgeConfigFields(t.config_schema ?? {}),
     // Absent on a server predating the capability — every platform could be
     // registered to create channels before it existed, so default true.
     channelCreationSupported: t.channel_creation_supported ?? true,
@@ -3936,8 +3817,11 @@ type RoomDetailJson = RoomSummaryJson & {
   transport_room_id?: string | null;
   archived_at?: string | null;
   /** Absent from a server that predates decision routing, and null on a
-   * server with it switched off. */
+   * server with it switched off. Read beside `routing` for whether
+   * Auto-route can act. */
   auto_route?: RoomAutoRouteJson | null;
+  /** Absent from a server that predates one routing mode per room. */
+  routing?: RoomRoutingJson | null;
 };
 
 /** The gateway `RoomAdminEntry` wire shape. */
@@ -3962,30 +3846,6 @@ function visibilityOf(value: string | undefined): RoomVisibility {
   // Absent only from a server that predates the setting, where every room was open.
   if (value === undefined) return 'public';
   return value === 'public' ? 'public' : 'private';
-}
-
-type RoomAutoRouteJson = {
-  on: boolean;
-  available: boolean;
-  reason: string | null;
-  fallback_agent: string | null;
-  /** Absent from a server that predates it. */
-  fallback_agent_name?: string | null;
-  /** Absent from a server that predates it. */
-  assigned_agent?: string | null;
-  assigned_agent_name?: string | null;
-};
-
-function mapRoomAutoRoute(json: RoomAutoRouteJson): RoomAutoRoute {
-  return {
-    on: json.on,
-    available: json.available,
-    reason: json.reason,
-    fallbackAgent: json.fallback_agent,
-    fallbackAgentName: json.fallback_agent_name ?? null,
-    assignedAgent: json.assigned_agent ?? null,
-    assignedAgentName: json.assigned_agent_name ?? null,
-  };
 }
 
 function mapRoomDetail(r: RoomDetailJson): RemoteRoomDetail {
@@ -4013,7 +3873,7 @@ function mapRoomDetail(r: RoomDetailJson): RemoteRoomDetail {
     externalChannelId: r.external_channel_id ?? null,
     transportRoomId: r.transport_room_id ?? null,
     archivedAt: r.archived_at ?? null,
-    ...(r.auto_route ? { autoRoute: mapRoomAutoRoute(r.auto_route) } : {}),
+    ...(r.routing ? { routing: roomRouting(r.routing, r.auto_route) } : {}),
   };
 }
 
@@ -4202,24 +4062,39 @@ export async function fetchArchivedRooms(server: SwitchServer): Promise<RemoteRo
 }
 
 /**
- * Change a room's auto-route setting (`PUT /rooms/{id}/auto-route`), the same
- * store `!auto-route` writes; a field left out is left alone. Answers with the
- * setting as it now stands.
+ * Set a room's routing mode, or return it to the workspace default
+ * (`PUT /rooms/{id}/routing`), the same setting `!routing` writes. Answers
+ * with the routing as it now stands.
  */
-export async function setRoomAutoRoute(
+export async function setRoomRouting(
   server: SwitchServer,
   roomId: string,
-  changes: { on?: boolean; fallbackAgent?: string | null }
-): Promise<RoomAutoRoute> {
+  change: RoomRoutingChange
+): Promise<RoomRoutingState> {
+  const res = await gatewayFetch(server, `/rooms/${encodeURIComponent(roomId)}/routing`, {
+    authenticated: true,
+    method: 'PUT',
+    body: { mode: change.mode, agent: change.agent },
+  });
+  return roomRoutingState((await res.json()) as RoomRoutingJson);
+}
+
+/**
+ * Name a room's triage agent for Auto-route, or nobody, through the
+ * auto-route route that `!auto-route fallback` shares. Answers with the agent
+ * and whether Auto-route can act.
+ */
+export async function setRoomTriageAgent(
+  server: SwitchServer,
+  roomId: string,
+  agentId: string | null
+): Promise<RoomTriageState> {
   const res = await gatewayFetch(server, `/rooms/${encodeURIComponent(roomId)}/auto-route`, {
     authenticated: true,
     method: 'PUT',
-    body: {
-      ...(changes.on !== undefined ? { on: changes.on } : {}),
-      ...(changes.fallbackAgent !== undefined ? { fallback_agent: changes.fallbackAgent } : {}),
-    },
+    body: { fallback_agent: agentId },
   });
-  return mapRoomAutoRoute((await res.json()) as RoomAutoRouteJson);
+  return roomTriageState((await res.json()) as RoomAutoRouteJson);
 }
 
 /**
@@ -4557,9 +4432,37 @@ export async function cloudMachineLifecycle(
 }
 
 /**
+ * The person's cloud machine already serves another workspace, and a box serves
+ * one workspace for now (`box_one_workspace`). `workspaceName` is that
+ * workspace's name, sent only while the person is a member of it.
+ */
+export class CloudMachineInOtherWorkspaceError extends Error {
+  constructor(
+    message: string,
+    readonly workspaceName: string | null
+  ) {
+    super(message);
+    this.name = 'CloudMachineInOtherWorkspaceError';
+  }
+}
+
+/** The `workspace_name` beside a `box_one_workspace` refusal, or null without one. */
+function otherWorkspaceName(body: string | undefined): string | null {
+  if (!body) return null;
+  try {
+    const parsed = JSON.parse(body) as { workspace_name?: unknown };
+    const name = typeof parsed.workspace_name === 'string' ? parsed.workspace_name.trim() : '';
+    return name.length > 0 ? name : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Claim and start the signed-in user's cloud machine so it is warm before an
  * agent needs it. Idempotent on the server. A refusal (409 none free, 503 not
- * offered) is raised with the server's own explanation.
+ * offered) is raised with the server's own explanation; one for a machine that
+ * already serves another workspace as {@link CloudMachineInOtherWorkspaceError}.
  */
 export async function ensureCloudMachine(server: SwitchServer) {
   let response: Response;
@@ -4569,6 +4472,12 @@ export async function ensureCloudMachine(server: SwitchServer) {
       method: 'POST',
     });
   } catch (error) {
+    if (error instanceof GatewayError && error.code === 'box_one_workspace') {
+      throw new CloudMachineInOtherWorkspaceError(
+        error.detail ?? 'Your cloud machine already serves another workspace.',
+        otherWorkspaceName(error.body)
+      );
+    }
     if (error instanceof GatewayError && error.detail) throw new Error(error.detail);
     throw error;
   }
@@ -4601,6 +4510,8 @@ export async function getConnectionCatalog(
     status: !entry.enabled ? 'coming_soon' : entry.status === 'active' ? 'connected' : entry.status,
     unavailable_reason: entry.enabled ? entry.unavailable_reason : null,
     unavailable_code: entry.enabled ? knownUnavailableCode(entry.unavailable_code) : null,
+    sign_in_unavailable_reason: entry.enabled ? entry.sign_in_unavailable_reason : null,
+    server_setup_needed: entry.enabled && entry.server_setup_needed,
     read_only_reason: entry.enabled ? entry.read_only_reason : null,
     pass_through: entry.pass_through,
     token_lifetime: entry.token_lifetime,
@@ -4634,6 +4545,8 @@ async function getOlderCatalog(server: SwitchServer): Promise<ConnectionCatalogE
         connectable: entry.enabled && entry.slug === 'github',
         unavailable_reason: null,
         unavailable_code: null,
+        sign_in_unavailable_reason: null,
+        server_setup_needed: false,
         read_only_reason: null,
         pass_through: false,
         token_lifetime: null,

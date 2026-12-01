@@ -25,6 +25,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Protocol
 
+from switch_core.authz import ORGANIZATION_ADMIN_ROLE
 from switch_core.db.models import Organization, User
 
 
@@ -33,14 +34,11 @@ class DirectoryOrganization:
     """What a new organization is known by in the directory, kept on its
     `organizations` row: all None for an organization Switch keeps itself.
     `name` is the directory's name for it, which can differ from the name
-    asked for when the directory answers with one the creator made before;
-    `workspace_id` is the directory's id for the organization's one
-    workspace, kept on the workspace Switch makes for it."""
+    asked for when the directory answers with one the creator made before."""
 
     workos_organization_id: str | None
     customer_id: str | None
     name: str | None
-    workspace_id: str | None
 
 
 @dataclass(frozen=True)
@@ -58,7 +56,7 @@ class DirectoryInvitation:
 
 
 NOT_IN_A_DIRECTORY = DirectoryOrganization(
-    workos_organization_id=None, customer_id=None, name=None, workspace_id=None
+    workos_organization_id=None, customer_id=None, name=None
 )
 
 
@@ -88,6 +86,16 @@ class DirectoryUnavailable(DirectoryError):
 
 class DirectoryRefusal(DirectoryError):
     """The directory refused the change by its own rules: trying again won't."""
+
+
+class OrganizationCreatedNotRead(DirectoryUnavailable):
+    """The directory created the organization but could not be read back for
+    what Switch keeps of it, so nothing is linked yet. Creating it again
+    finds the same one there and links it then."""
+
+    def __init__(self, workos_organization_id: str, message: str) -> None:
+        super().__init__(message)
+        self.workos_organization_id = workos_organization_id
 
 
 class DirectorySignInRequired(DirectoryError):
@@ -191,6 +199,22 @@ class OrganizationDirectory(Protocol):
         that follow it."""
         ...
 
+    async def created_by(self, workos_organization_id: str) -> str | None:
+        """The directory's id for the person who created the organization
+        `workos_organization_id`, as the members service recorded it, or None
+        if it recorded none: answered creating again, the service hands that
+        person this same organization."""
+        ...
+
+    async def creator_role(
+        self, organization: DirectoryOrganization, subject: str
+    ) -> str | None:
+        """The role the person signed in as `subject` holds, by the
+        directory, in the organization `create_organization` answered with,
+        or None if they hold none there: it may be one they created before
+        and have since left or been moved out of."""
+        ...
+
     async def join(self, organization: Organization, user_id: str, role: str) -> None:
         """Make `user_id` a `role` member of `organization`. Only asked for
         someone who is not a member yet."""
@@ -285,6 +309,15 @@ class LocalDirectory:
 
     async def discard_organization(self, organization: DirectoryOrganization) -> None:
         return None
+
+    async def created_by(self, workos_organization_id: str) -> str | None:
+        return None
+
+    async def creator_role(
+        self, organization: DirectoryOrganization, subject: str
+    ) -> str | None:
+        # Switch's own: its creator is its `org_admin`.
+        return ORGANIZATION_ADMIN_ROLE
 
     async def join(self, organization: Organization, user_id: str, role: str) -> None:
         return None

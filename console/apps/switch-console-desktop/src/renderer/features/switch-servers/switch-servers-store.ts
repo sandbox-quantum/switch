@@ -16,6 +16,7 @@ import type {
   SwitchAuthConfig,
   SwitchServer,
   UpdateServerResult,
+  TestAccountResetProgress,
 } from '@shared/core/switch-servers/switch-servers';
 import { gatewaySessionEndedChannel } from '@shared/events/switchServerEvents';
 import { RpcError } from '@shared/lib/ipc/rpc-error';
@@ -542,10 +543,15 @@ export class SwitchServersStore {
     }
   }
 
-  async addServer(name: string, url: string): Promise<SwitchServer | null> {
+  /** `allowUnencrypted`: the user confirmed a plain http address on another machine. */
+  async addServer(
+    name: string,
+    url: string,
+    allowUnencrypted: boolean
+  ): Promise<SwitchServer | null> {
     this.clearError();
     try {
-      const created = await rpc.switchServers.addServer({ name, url });
+      const created = await rpc.switchServers.addServer({ name, url, allowUnencrypted });
       const [servers, installIsEmpty] = await Promise.all([
         rpc.switchServers.listServers(),
         rpc.onboarding.installIsEmpty(),
@@ -610,10 +616,16 @@ export class SwitchServersStore {
     return found;
   }
 
-  async updateServer(id: string, name: string, url: string): Promise<UpdateServerResult | null> {
+  /** `allowUnencrypted`: the user confirmed a plain http address on another machine. */
+  async updateServer(
+    id: string,
+    name: string,
+    url: string,
+    allowUnencrypted: boolean
+  ): Promise<UpdateServerResult | null> {
     this.clearError();
     try {
-      const result = await rpc.switchServers.updateServer({ id, name, url });
+      const result = await rpc.switchServers.updateServer({ id, name, url, allowUnencrypted });
       const servers = await rpc.switchServers.listServers();
       runInAction(() => {
         this.servers = servers;
@@ -809,10 +821,14 @@ export class SwitchServersStore {
     await Promise.all([this.refreshStatus(serverId), workspacesStore.refresh()]);
   }
 
-  /** Wipe the signed-in test account on `serverId`, as `deleteAccount` does. */
-  async resetTestAccount(serverId: string, email: string): Promise<void> {
-    await rpc.switchServers.resetTestAccount({ serverId, email });
-    await Promise.all([this.refreshStatus(serverId), workspacesStore.refresh()]);
+  /** Wipe the signed-in test account on `serverId`, as `deleteAccount` does;
+   * while it waits on a cloud machine, says what on and changes nothing here. */
+  async resetTestAccount(serverId: string, email: string): Promise<TestAccountResetProgress> {
+    const progress = await rpc.switchServers.resetTestAccount({ serverId, email });
+    if (progress.finished) {
+      await Promise.all([this.refreshStatus(serverId), workspacesStore.refresh()]);
+    }
+    return progress;
   }
 
   private clearError(): void {

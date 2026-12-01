@@ -63,6 +63,7 @@ from switch_core.db.stores.ownership_lease_store import OwnershipLeaseStore
 from switch_core.db.stores.switch_core_process_store import SwitchCoreProcessStore
 from switch_core.db.stores.tenant_store import TenantStore
 from switch_core.db.stores.usage_store import UsageStore
+from switch_core.decision.gate import DecisionGate
 from switch_core.delivery.conversation import ConversationRules, ConversationSettings
 from switch_core.delivery.recipient import RecipientServices
 from switch_core.delivery.router import MessageRouter
@@ -107,6 +108,7 @@ from tests.integration.conftest import (
     _truncate_all,
 )
 from tests.ownership import process_lease_on
+from tests.routing import unlimited_sends
 
 # Agents driven by a host process, which is what the benchmark spawns. The
 # profile has to say so: `session_passive` would suppress the addressed
@@ -543,7 +545,9 @@ async def _serve(
             room_role_store=session_env.room_role_store,
         ),
         decisions=None,
+        decision_gate=DecisionGate.from_config(config),
         decision_max_age_seconds=120,
+        send_limits=unlimited_sends(),
     )
 
     provisioning: Provisioning = PostgresProvisioning(

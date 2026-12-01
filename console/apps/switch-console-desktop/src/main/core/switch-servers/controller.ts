@@ -40,10 +40,10 @@ import {
   normaliseServerUrl,
   type AddServerParams,
   type ApiKeyLifetime,
-  type ClearDecisionSettingsResult,
   type ClearTrustSettingsResult,
   type CreatedRegistrationKey,
   type FetchDecisionSettingsResult,
+  type FetchDefaultRoutingResult,
   type FetchWorkspaceGuardrailsResult,
   type FetchTrustSettingsResult,
   type PasswordLoginParams,
@@ -61,8 +61,11 @@ import {
   type TestDecisionSettingsResult,
   type UpdateDecisionSettingsParams,
   type UpdateDecisionSettingsResult,
+  type UpdateDefaultRoutingParams,
+  type UpdateDefaultRoutingResult,
   type UpdateTrustSettingsParams,
   type UpdateTrustSettingsResult,
+  type TestAccountResetProgress,
 } from '@shared/core/switch-servers/switch-servers';
 import type { JoinableWorkspaces, PendingInvitations } from '@shared/core/workspaces/invitations';
 import { isWithdrawnWorkspace, type Workspace } from '@shared/core/workspaces/workspaces';
@@ -77,10 +80,11 @@ import {
 } from './auth';
 import { openDashboardPage } from './dashboard-page';
 import {
-  clearDecisionSettingsOnServer,
   fetchDecisionSettingsFromServer,
+  fetchDefaultRoutingFromServer,
   testDecisionSettingsOnServer,
   updateDecisionSettingsOnServer,
+  updateDefaultRoutingOnServer,
 } from './decision-settings';
 import {
   getConnectionCatalog,
@@ -131,7 +135,12 @@ import {
 } from './github-browser-flow';
 import { deleteManagedClaudeCredential } from './managed-claude-credential';
 import { hostUnreachable, requireReachableServer, requireServer } from './require-server';
-import { assertServerAddress, NotTheServerAddressError } from './server-address';
+import {
+  assertEncryptedOrConfirmed,
+  assertServerAddress,
+  NotTheServerAddressError,
+} from './server-address';
+import { signOutOnServer } from './server-sign-out';
 import {
   addServer,
   DuplicateServerUrlError,
@@ -345,11 +354,17 @@ export const switchServersController = createRPCController({
   // insert, so that one press of Add produces exactly one event whichever way
   // it goes. Reported on the insert, because that is the whole of the action:
   // registering a URL is a row, and everything after it is bookkeeping.
-  addServer: async (params: AddServerParams): Promise<SwitchServer> => {
+  addServer: async (
+    params: AddServerParams & {
+      /** The user confirmed a plain http address on another machine. */
+      allowUnencrypted: boolean;
+    }
+  ): Promise<SwitchServer> => {
     let server: SwitchServer;
     try {
+      assertEncryptedOrConfirmed(params.url, params.allowUnencrypted);
       await assertServerAddress(params.url);
-      server = await addServer(params);
+      server = await addServer({ name: params.name, url: params.url });
     } catch (error) {
       trackEvent('server_added', {
         server_kind: serverKindOf({ managed: false, managementKind: null, url: params.url }),
@@ -393,13 +408,21 @@ export const switchServersController = createRPCController({
     return { kind: 'unknown', origin };
   },
 
-  updateServer: async (params: UpdateServerParams): Promise<UpdateServerResult> => {
+  updateServer: async (
+    params: UpdateServerParams & {
+      /** The user confirmed a plain http address on another machine. */
+      allowUnencrypted: boolean;
+    }
+  ): Promise<UpdateServerResult> => {
     const previous = await requireServer(params.id);
     // Compared normalised, so a no-op edit (or one that only respells the
     // address) neither re-checks it nor rewrites any agent's config.
     const urlChanged = normaliseServerUrl(previous.url) !== normaliseServerUrl(params.url);
-    if (urlChanged) await assertServerAddress(params.url);
-    const server = await updateServer(params);
+    if (urlChanged) {
+      assertEncryptedOrConfirmed(params.url, params.allowUnencrypted);
+      await assertServerAddress(params.url);
+    }
+    const server = await updateServer({ id: params.id, name: params.name, url: params.url });
 
     // The address is what an agent's SWITCH_API_ENDPOINT points at. When it
     // changes, cascade it to every member agent's stored config so they don't
@@ -460,6 +483,8 @@ export const switchServersController = createRPCController({
     const connection = await withReachableServerWorkspaceSession(serverId, (server) =>
       getGitHubConnection(server)
     );
+    if (connection.install_url === null)
+      throw new Error('The Switch GitHub App is not set up on this server.');
     if (
       !/^https:\/\/github\.com\/apps\/[a-z0-9-]+\/installations\/new$/.test(connection.install_url)
     )
@@ -604,33 +629,43 @@ export const switchServersController = createRPCController({
     withReachableWorkspaceSession(workspaceId, fetchWorkspaceGuardrailsFromServer),
 
   /**
-   * A workspace's decision routing settings, its admins only. Scoped to the
-   * workspace named, not the server: each workspace chooses its own decision
-   * backend, so the call runs with that workspace's tenant selected.
+   * Where a workspace's Auto-route decisions come from, its admins only:
+   * the server's model, or the workspace's own endpoint where the server
+   * takes one. Scoped to the workspace named, not the server, so the call
+   * runs with that workspace's tenant selected.
    */
   getDecisionSettings: (workspaceId: string): Promise<FetchDecisionSettingsResult> =>
     withReachableWorkspaceSession(workspaceId, fetchDecisionSettingsFromServer),
 
   updateDecisionSettings: ({
     workspaceId,
-    ...input
+    input,
   }: UpdateDecisionSettingsParams): Promise<UpdateDecisionSettingsResult> =>
     withReachableWorkspaceSession(workspaceId, (server) =>
       updateDecisionSettingsOnServer(server, input)
     ),
 
-  /** Return the workspace to the server's default decision backend. */
-  clearDecisionSettings: (workspaceId: string): Promise<ClearDecisionSettingsResult> =>
-    withReachableWorkspaceSession(workspaceId, clearDecisionSettingsOnServer),
-
-  /** Run one sample decision against the unsaved values, or the server
-   * default, nothing stored. */
+  /** Run one sample decision against the endpoint as entered, or the
+   * server's model, nothing stored. */
   testDecisionSettings: ({
     workspaceId,
-    ...input
+    input,
   }: TestDecisionSettingsParams): Promise<TestDecisionSettingsResult> =>
     withReachableWorkspaceSession(workspaceId, (server) =>
       testDecisionSettingsOnServer(server, input)
+    ),
+
+  /** The routing every room of a workspace follows until it chooses its own, its admins only. */
+  getDefaultRouting: (workspaceId: string): Promise<FetchDefaultRoutingResult> =>
+    withReachableWorkspaceSession(workspaceId, fetchDefaultRoutingFromServer),
+
+  /** Set a workspace's default routing, or null to follow the server's. */
+  setDefaultRouting: ({
+    workspaceId,
+    mode,
+  }: UpdateDefaultRoutingParams): Promise<UpdateDefaultRoutingResult> =>
+    withReachableWorkspaceSession(workspaceId, (server) =>
+      updateDefaultRoutingOnServer(server, mode)
     ),
 
   /**
@@ -751,6 +786,7 @@ export const switchServersController = createRPCController({
     // Read before the cookie goes, so the kind of server is still knowable — and
     // caught, because nobody should be unable to sign out because of it.
     const server = await getServer(serverId).catch(() => null);
+    if (server) await signOutOnServer(server);
     await forgetSession(serverId);
     if (server) trackEvent('server_sign_out', { server_kind: serverKindOf(server) });
   },
@@ -806,11 +842,16 @@ export const switchServersController = createRPCController({
     await forgetSession(params.serverId);
   },
 
-  /** Wipe the signed-in test account on the server, then forget its session here. */
-  resetTestAccount: async (params: { serverId: string; email: string }): Promise<void> => {
+  /** Wipe the signed-in test account on the server, then forget its session
+   * here; while the server still waits on a cloud machine, say so and keep it. */
+  resetTestAccount: async (params: {
+    serverId: string;
+    email: string;
+  }): Promise<TestAccountResetProgress> => {
     const server = await requireReachableServer(params.serverId);
-    await resetMyTestAccount(server, params.email);
-    await forgetSession(params.serverId);
+    const progress = await resetMyTestAccount(server, params.email);
+    if (progress.finished) await forgetSession(params.serverId);
+    return progress;
   },
 
   /**

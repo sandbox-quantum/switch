@@ -24,6 +24,7 @@ import asyncio
 import json
 import logging
 import sys
+import time
 from collections.abc import Awaitable, Callable
 
 from sqlalchemy import func, select
@@ -47,9 +48,11 @@ from switch_core.db.stores.reference_store import ReferenceStore
 from switch_core.db.stores.room_role_store import RoomRoleStore
 from switch_core.db.stores.room_store import RoomStore
 from switch_core.db.tenant_lookup import all_tenant_ids
+from switch_core.decision.gate import DecisionGate
 from switch_core.delivery.conversation import ConversationRules, ConversationSettings
 from switch_core.delivery.recipient import RecipientServices
 from switch_core.delivery.router import MessageRouter
+from switch_core.delivery.send_limits import SendLimits
 from switch_core.provisioning.postgres import PostgresProvisioning
 from switch_core.room_moderation import (
     AccountRemoval,
@@ -189,7 +192,9 @@ async def _router(
             room_role_store=room_role_store,
         ),
         decisions=None,
+        decision_gate=DecisionGate.from_config(config),
         decision_max_age_seconds=config.decision_pending_max_age_seconds,
+        send_limits=SendLimits.from_config(config, clock=time.monotonic),
     )
 
     async def close() -> None:

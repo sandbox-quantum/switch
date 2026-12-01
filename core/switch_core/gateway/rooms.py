@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 from typing import Annotated, Any, Literal, cast
@@ -37,8 +38,10 @@ from switch_core.db.stores.user_store import UserStore
 from switch_core.decision.room import (
     AutoRouteRefused,
     AutoRouteState,
+    auto_route_from,
     auto_route_state,
     room_agent,
+    room_routing_state,
     set_auto_route_fallback,
     set_auto_route_on,
 )
@@ -71,6 +74,7 @@ from switch_core.gateway.dependencies import (
     get_template_store,
     get_user_store,
 )
+from switch_core.gateway.routing import get_decision_availability, routing_detail
 from switch_core.gateway.schemas import (
     BulkArchiveRequest,
     BulkArchiveResponse,
@@ -306,10 +310,9 @@ async def _build_room_detail(
             for uid, name in await room_store.people_in_room(session, room.id)
             if uid not in taken
         ]
+    routing = await room_routing_state(session, decisions, room)
     auto_route = (
-        _auto_route_detail(await auto_route_state(session, decisions, room))
-        if decisions.enabled
-        else None
+        _auto_route_detail(auto_route_from(routing)) if decisions.enabled else None
     )
     # Not held across the deeplink, which can ask the platform on a cache miss.
     await session.commit()
@@ -380,6 +383,7 @@ async def _build_room_detail(
         room_admin_candidates=candidates,
         **flags,
         auto_route=auto_route,
+        routing=routing_detail(routing),
     )
 
 
@@ -425,14 +429,6 @@ def _auto_route_detail(state: AutoRouteState) -> RoomAutoRoute:
         assigned_agent=state.assigned_agent,
         assigned_agent_name=state.assigned_agent_name,
     )
-
-
-def get_decision_availability(
-    config: Annotated[SwitchConfig, Depends(get_config)],
-) -> DecisionAvailability:
-    """Whether auto-route can act in a room: the server's flag and default,
-    and the room's workspace's choice (`decision/settings.py`)."""
-    return DecisionAvailability.from_config(config)
 
 
 async def _list_room_role_details(
@@ -735,7 +731,7 @@ async def create_room_from_yaml(
         builtins = await rooms_yaml.builtins_for(
             user_id=user.id, name=user.name, email=user.email, text=text, inputs=inputs
         )
-        parsed = rooms_yaml.parse_template(text, inputs=inputs, builtins=builtins)
+        parsed = await rooms_yaml.read_template(text, inputs=inputs, builtins=builtins)
         await rooms_yaml.check_entity_params(parsed, reader=reader)
         if isinstance(parsed.spec, GroupSpec):
             return await rooms_yaml.provision_group(
@@ -960,7 +956,8 @@ async def run_template_document(
             if port is not None
             else None
         )
-        plan = plan_template(
+        plan = await asyncio.to_thread(
+            plan_template,
             body.template,
             body.filled,
             inputs,
@@ -1051,7 +1048,7 @@ async def _run_as_person(
                 text=document,
                 inputs=inputs,
             )
-            parsed = rooms_yaml.parse_template(
+            parsed = await rooms_yaml.read_template(
                 document, inputs=inputs, builtins=builtins
             )
             await rooms_yaml.check_entity_params(parsed, reader=reader)
@@ -1473,9 +1470,11 @@ async def put_auto_route(
 ) -> RoomAutoRoute:
     """Turn the room's auto-route on or off, and name or clear its triage
     agent: the same settings as `!auto-route` and `!auto-route fallback`.
-    Both are room settings, for the room's owner or a workspace admin.
-    Turning it on where it cannot act (`available` false) is refused with
-    409 and the reason."""
+    Both are room settings, for the room's owner or a workspace admin. On
+    sets the room's routing mode to Auto-route, off to Follow-ups
+    (`PUT /rooms/{id}/routing` sets every mode; this route is kept for a
+    release). Turning it on where it cannot act (`available` false) is
+    refused with 409 and the reason."""
     principal = Principal(user.id, is_admin)
     room = await authorize_room(session, room_store, room_id, principal, "configure")
     try:

@@ -1,13 +1,15 @@
+import { oidcSignInButtons } from '@switch-console/chat-ui/model/sign-in-options';
+import { Button } from '@switch-console/chat-ui/primitives/button';
+import { Input } from '@switch-console/chat-ui/primitives/input';
+import { Label } from '@switch-console/chat-ui/primitives/label';
+import { Spinner } from '@switch-console/chat-ui/primitives/spinner';
 import { TriangleAlert } from 'lucide-react';
 import { observer } from 'mobx-react-lite';
 import { useEffect, useState } from 'react';
+import { cloudMachineElsewhere } from '@renderer/features/locations/components/add-agent-modal/cloud-machine-elsewhere';
 import { failureText } from '@renderer/lib/errors/describe-failure';
 import { toast } from '@renderer/lib/hooks/use-toast';
 import { rpc } from '@renderer/lib/ipc';
-import { Button } from '@renderer/lib/ui/button';
-import { Input } from '@renderer/lib/ui/input';
-import { Label } from '@renderer/lib/ui/label';
-import { Spinner } from '@renderer/lib/ui/spinner';
 import type { SignupMachine, SwitchAuthConfig } from '@shared/core/switch-servers/switch-servers';
 import { SignInProviderLogo } from './sign-in-provider-logo';
 import { loadSwitchCloudOrigin, managedCloudServerId } from './switch-cloud-origin';
@@ -100,6 +102,9 @@ function warmCloudMachine(serverId: string): void {
     const flags = await rpc.featureFlags.current(serverId);
     if (!flags.success || !flags.data.flags['hosted_agents']) return;
     rpc.switchServers.ensureCloudMachine(serverId).catch((cause: unknown) => {
+      // Not a failure: the box serves another workspace, and the new-agent form says so
+      // when Switch Cloud is picked here.
+      if (cloudMachineElsewhere(cause)) return;
       toast({
         title: 'Your cloud machine did not start',
         description: failureText(cause, 'Switch could not start your cloud machine.'),
@@ -264,10 +269,10 @@ export const ServerSignInFields = observer(function ServerSignInFields({
     if (signIn.submitting) return;
     if (await signIn.signInWithOidc(provider)) onSignedIn({ machine: null });
   };
-  const oidcButtons: { id: string | null; label: string }[] =
-    config && config.oidcLoginOptions.length > 0
-      ? config.oidcLoginOptions
-      : [{ id: null, label: config?.oidcProviderLabel ?? 'SSO' }];
+  const oidcButtons = oidcSignInButtons(
+    config?.oidcLoginOptions ?? [],
+    config?.oidcProviderLabel ?? null
+  );
 
   if (!config) {
     return (

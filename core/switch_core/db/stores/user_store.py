@@ -2,10 +2,10 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Collection
-from datetime import timedelta
-from typing import NamedTuple
+from datetime import UTC, datetime, timedelta
+from typing import Any, NamedTuple
 
-from sqlalchemy import case, func, select, update
+from sqlalchemy import case, func, literal, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -567,6 +567,31 @@ class UserStore:
         user.metadata_ = {**(user.metadata_ or {}), _LAST_TENANT_KEY: tenant_id}
         await session.flush()
 
+    async def record_team_survey(
+        self, session: AsyncSession, user: User, answers: dict[str, Any]
+    ) -> None:
+        """Keep `user`'s answers to "Tell us about your team", replacing any
+        given before. The caller has checked them against the choices."""
+        user.team_survey = answers
+        user.team_survey_answered_at = datetime.now(UTC)
+        await session.flush()
+
+    async def record_created_directory_organization(
+        self, session: AsyncSession, user: User, workos_organization_id: str
+    ) -> None:
+        """Keep `workos_organization_id` as the directory organization `user`
+        created (`User.created_directory_organization_id`)."""
+        user.created_directory_organization_id = workos_organization_id
+        await session.flush()
+
+    async def record_license_acceptance(
+        self, session: AsyncSession, user: User, version: str
+    ) -> None:
+        """Record that `user` accepted the license whose version is `version`, now."""
+        user.license_accepted_version = version
+        user.license_accepted_at = datetime.now(UTC)
+        await session.flush()
+
     async def lock_operators(self, session: AsyncSession) -> set[str]:
         """The platform operators' ids, with each of their `users` rows locked
         until the transaction ends, in id order so two callers lock them in
@@ -626,6 +651,39 @@ class UserStore:
             session, tenant_id=tenant_id, user_id=user_id, role=organization_role
         )
         return membership
+
+    async def add_organization_members(
+        self,
+        session: AsyncSession,
+        *,
+        tenant_id: str,
+        organization_id: str,
+        user_ids: Collection[str] | None,
+    ) -> list[str]:
+        """Add a `member` row in `tenant_id` for each of `user_ids` still in
+        `organization_id`, and return the IDs added. `None` means everyone.
+
+        Reads the organization rows `FOR SHARE`, so it waits for a removal in
+        progress and does not undo it."""
+        members = (
+            select(
+                literal(tenant_id, TenantMember.tenant_id.type),
+                OrganizationMember.user_id,
+                literal("member", TenantMember.role.type),
+            )
+            .where(OrganizationMember.organization_id == organization_id)
+            .order_by(OrganizationMember.user_id)
+            .with_for_update(read=True, of=OrganizationMember)
+        )
+        if user_ids is not None:
+            members = members.where(OrganizationMember.user_id.in_(user_ids))
+        added = await session.execute(
+            insert(TenantMember)
+            .from_select(["tenant_id", "user_id", "role"], members)
+            .on_conflict_do_nothing(index_elements=["tenant_id", "user_id"])
+            .returning(TenantMember.user_id)
+        )
+        return sorted(added.scalars())
 
     async def _join_organization(
         self, session: AsyncSession, *, tenant_id: str, user_id: str, role: str

@@ -24,6 +24,7 @@ from switch_core.bridges.agent.commands import (
     _cmd_assign_agent,
     _cmd_auto_route,
     _cmd_follow_ups,
+    _cmd_routing,
     _cmd_unassign_agent,
 )
 from switch_core.bridges.agent.protocol.types import AgentEvent, MessagePayload
@@ -51,6 +52,8 @@ from switch_core.db.stores.external_user_store import ExternalUserStore
 from switch_core.db.stores.room_role_store import RoomRoleStore
 from switch_core.db.stores.room_store import RoomStore
 from switch_core.decision.client import DynamicDecisionClient
+from switch_core.decision.gate import DecisionGate
+from switch_core.decision.routing import RoutingMode
 from switch_core.decision.settings import DecisionAvailability, ServerDefault
 from switch_core.delivery import router as router_module
 from switch_core.delivery.addressing import AddressingResolver
@@ -75,10 +78,12 @@ class Journey:
         world: World,
         settings: ConversationSettings,
         decisions: DynamicDecisionClient | None = None,
+        decision_gate: DecisionGate | None = None,
     ) -> None:
         self.world = world
         self.settings = settings
         self.decisions = decisions
+        self.decision_gate = decision_gate
         self.process: Process
         self.room: Room
         self.clients: dict[str, Client] = {}
@@ -93,6 +98,7 @@ class Journey:
             world.session_factory,
             conversation=self.settings,
             decisions=self.decisions,
+            decision_gate=self.decision_gate,
         )
         async with world.session_factory() as session:
             room = await RoomStore().get(session, world.room_id)
@@ -277,9 +283,10 @@ class Journey:
                 else DecisionAvailability(
                     enabled=False,
                     server=ServerDefault(
-                        endpoint_url=None, api_key=None, bedrock_enabled=False
+                        endpoint_url=None, api_key=None, endpoint_allowed=True
                     ),
                     store=DecisionSettingsStore(),
+                    default_routing=RoutingMode.FOLLOW_UPS,
                 )
             ),
         )
@@ -308,7 +315,9 @@ def _seconds_ago(seconds: float) -> ColumnElement[datetime]:
     return func.now() - timedelta(seconds=seconds)
 
 
-ON = ConversationSettings(enabled=True, window_seconds=300)
+ON = ConversationSettings(
+    enabled=True, window_seconds=300, default_routing=RoutingMode.FOLLOW_UPS
+)
 
 
 @pytest.fixture
@@ -425,7 +434,7 @@ class TestJourneys:
         question = await room.say("bob", "anyone know why the deploy failed?", at=10)
         chat = await room.say("alice", "morning all", at=20)
 
-        assert reply.startswith("From now on, every message here goes to")
+        assert reply.startswith("Routing here is now **One agent (helper)**")
         assert await room.reached(question) == {"helper"}
         assert await room.reached(chat) == {"helper"}
 
@@ -450,9 +459,9 @@ class TestJourneys:
             "alice", "which tests are slow?", at=40, thread=answer
         )
 
-        assert "Follow-ups are **off**" in off
+        assert off.startswith("Routing here is now **Mentions only**")
         assert await room.reached(while_off) == set()
-        assert "Follow-ups are **on**" in on
+        assert on.startswith("Routing here is now **Follow-ups**")
         assert await room.reached(while_on) == {"helper"}
 
     async def test_14_unassign_and_a_refused_assign(
@@ -465,13 +474,126 @@ class TestJourneys:
         refused = await room.command("bob", "assign-agent", "@reviewer", at=30)
         after = await room.say("bob", "can someone check the release notes?", at=40)
 
-        assert "is no longer assigned" in unassigned
+        assert unassigned.startswith(
+            "Routing here is now **Follow-ups** (the server default)"
+        )
         assert await room.reached(question) == set()
         # Assigning is a room setting, and bob is not the room's owner.
         assert refused.startswith(
             "Only the room's owner, a room admin or a workspace admin"
         )
         assert await room.reached(after) == set()
+
+
+class TestRoutingModes:
+    """`!routing` sets one mode, and each mode decides what an untagged
+    message does, end to end."""
+
+    async def command_routing(self, room: Journey, args: str, *, at: float) -> str:
+        event = SimpleNamespace(
+            command="routing",
+            args=args,
+            thread_id=None,
+            user_id=room.world.mxid("alice"),
+        )
+        await _cmd_routing(
+            room._host(at),  # type: ignore[arg-type]
+            RoomRef(room_id=room.room.transport_room_id),
+            event,  # type: ignore[arg-type]
+            False,
+        )
+        return room.notices[-1]
+
+    async def test_mentions_only_delivers_nothing_untagged(self, room: Journey) -> None:
+        reply = await self.command_routing(room, "mentions", at=0)
+        await room.say("alice", "@helper what does just up do?", at=5)
+        await room.post("helper", "It starts the stack", at=10)
+        untagged = await room.say("alice", "and just down?", at=20)
+        tagged = await room.say("alice", "@helper and just down?", at=30)
+
+        assert reply.startswith("Routing here is now **Mentions only**")
+        assert await room.reached(untagged) == set()
+        assert await room.reached(tagged) == {"helper"}
+
+    async def test_one_agent_gets_every_untagged_message(self, room: Journey) -> None:
+        reply = await self.command_routing(room, "one-agent @helper", at=0)
+        answer = await room.post("reviewer", "One nit", at=5)
+        in_thread = await room.say("alice", "which nit?", at=10, thread=answer)
+        question = await room.say("bob", "anyone around?", at=20)
+
+        assert reply.startswith("Routing here is now **One agent (helper)**")
+        assert await room.reached(in_thread) == {"helper"}
+        assert await room.reached(question) == {"helper"}
+
+    async def test_follow_ups_reach_the_thread_s_agent(self, room: Journey) -> None:
+        await self.command_routing(room, "follow-ups", at=0)
+        answer = await room.post("reviewer", "One nit", at=5)
+
+        told = await room.say("alice", "which nit?", at=10, thread=answer)
+
+        assert await room.reached(told) == {"reviewer"}
+
+    async def test_a_one_to_one_room_on_follow_ups(
+        self, world: World, room: Journey
+    ) -> None:
+        # Journey puts alice and bob in the room; a one-to-one room has alice.
+        await world.remove_agent("reviewer")
+        await world.leave("bob")
+
+        told = await room.say("alice", "can you look at the logs?", at=0)
+
+        assert await room.reached(told) == {"helper"}
+        assert (await room.payloads(told))["helper"].follow_up == "one_to_one"
+
+    async def test_a_one_to_one_room_on_mentions_only(
+        self, world: World, room: Journey
+    ) -> None:
+        await world.remove_agent("reviewer")
+        await world.leave("bob")
+        await self.command_routing(room, "mentions", at=0)
+
+        told = await room.say("alice", "can you look at the logs?", at=10)
+
+        assert await room.reached(told) == set()
+
+    async def test_default_follows_the_workspace_default(
+        self, world: World, room: Journey
+    ) -> None:
+        await self.command_routing(room, "follow-ups", at=0)
+        async with tenant_session(world.session_factory, TENANT_ZERO_ID) as session:
+            await DecisionSettingsStore().set_default_routing(
+                session, TENANT_ZERO_ID, RoutingMode.MENTIONS_ONLY
+            )
+            await session.commit()
+        answer = await room.post("helper", "It starts the stack", at=5)
+        own = await room.say("alice", "why?", at=10, thread=answer)
+        reply = await self.command_routing(room, "default", at=20)
+        defaulted = await room.say("alice", "why two?", at=30, thread=answer)
+
+        assert await room.reached(own) == {"helper"}
+        assert reply.startswith(
+            "Routing here is now **Mentions only** (the workspace default)"
+        )
+        assert await room.reached(defaulted) == set()
+
+    async def test_show_and_usage(self, room: Journey) -> None:
+        shown = await self.command_routing(room, "", at=0)
+        usage = await self.command_routing(room, "sometimes", at=5)
+        no_agent = await self.command_routing(room, "one-agent", at=10)
+        unknown = await self.command_routing(room, "one-agent @nobody", at=15)
+
+        assert shown.startswith("Routing here is **Follow-ups** (the server default)")
+        assert usage.startswith("Usage: `!routing`")
+        assert no_agent.startswith("Name the agent")
+        assert unknown.startswith("No agent named `nobody`")
+
+    async def test_auto_route_is_refused_where_it_cannot_act(
+        self, room: Journey
+    ) -> None:
+        refused = await self.command_routing(room, "auto", at=0)
+
+        assert refused.endswith("Nothing was changed.")
+        assert "Auto-route isn't switched on here" in refused
 
 
 class TestWhyTheAgentWasGivenIt:
@@ -774,7 +896,12 @@ class TestAttachments:
 class TestWithTheFlagOff:
     async def test_nothing_changes(self, world: World) -> None:
         room = await Journey(
-            world, ConversationSettings(enabled=False, window_seconds=300)
+            world,
+            ConversationSettings(
+                enabled=False,
+                window_seconds=300,
+                default_routing=RoutingMode.FOLLOW_UPS,
+            ),
         ).start()
         await room.say("alice", "@helper what does just migrate do?", at=0)
         answer = await room.post("helper", "It applies migrations", at=10)
@@ -875,8 +1002,7 @@ class TestCommandsWhileTheFlagIsOff:
         assert len(replies) == 3
         assert all("isn't switched on" in r for r in replies)
         async with world.session_factory() as session:
-            assert await RoomStore().main_agent_id(session, world.room_id) is None
-            assert await RoomStore().follow_ups_enabled(session, world.room_id)
+            assert await RoomStore().routing_choice(session, world.room_id) is None
 
 
 class TestReadOnceForTheRoom:

@@ -136,6 +136,7 @@ class OrganizationStore:
                 OrganizationMember.organization_id == organization_id,
                 OrganizationMember.role == "org_admin",
             )
+            .order_by(OrganizationMember.user_id)
             .with_for_update()
         )
         return len(rows.all())
