@@ -43,6 +43,13 @@ from switch_core.db.models import (
     SwitchCoreProcess,
 )
 
+#: How long a closed connection's row is still read with the agent's slots
+#: (`read_agent`, `read_tenant`): long enough for every process to see a close
+#: as such rather than as a row gone, far shorter than the hour it is kept for
+#: (`connection_rows.py`'s prune), so a move and the periodic re-check read
+#: only the connections that can matter.
+CLOSED_ROWS_READ = timedelta(minutes=2)
+
 
 @dataclass(frozen=True)
 class ConnectionRow:
@@ -198,7 +205,13 @@ class AgentConnectionStore:
                 AgentConnectionRecord.accepts,
                 AgentConnectionRecord.closed_at.is_not(None),
                 _held(process_id, lease_ttl),
-            ).where(connections_where)
+            ).where(
+                connections_where,
+                or_(
+                    AgentConnectionRecord.closed_at.is_(None),
+                    AgentConnectionRecord.closed_at > func.now() - CLOSED_ROWS_READ,
+                ),
+            )
         )
         by_agent: dict[str, AgentSlotRows] = {}
 

@@ -1104,6 +1104,20 @@ class SwitchConfig(BaseSettings):
     # evicted past it. Kept as the controller-token cache keeps its rows, for
     # `AGENT_AUTH_CACHE_TTL_SECONDS` or while the signal connection listens.
     room_access_cache_max_entries: int = Field(default=20_000, ge=1)
+    # Session activity rows (each step of a turn a session host reports) one
+    # agent may add: `session_activity_new_rows_burst` at once, then
+    # `session_activity_new_rows_per_second`, counted in each process. A
+    # report that updates a row already stored is never counted. And the most
+    # rows one agent, and one of its sessions, may hold within the activity
+    # retention. Past any of these a new row is refused with 429
+    # (`session_activity/allowance.py`).
+    session_activity_new_rows_burst: int = Field(default=500, ge=1)
+    session_activity_new_rows_per_second: float = Field(default=5.0, gt=0)
+    session_activity_max_rows_per_agent: int = Field(default=50_000, ge=1)
+    session_activity_max_rows_per_session: int = Field(default=5_000, ge=1)
+    # The most entries a client's stream position may hold: its own events
+    # and one per room. A longer one is refused when the stream opens.
+    agent_position_max_entries: int = Field(default=1_000, ge=1)
 
     # AGENT_MANAGEMENT_ENABLED, replaced: agent management is always on. Read
     # only to refuse a deployment that still turns it on.

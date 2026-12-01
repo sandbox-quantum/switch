@@ -17,11 +17,13 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.bridges.agent.auth import get_agent_from_scope
 from switch_core.bridges.agent.dependencies import (
+    get_activity_allowance,
     get_session_factory,
     get_session_start_limiter,
     get_telemetry,
 )
-from switch_core.db.models import Agent, ApprovalRequest
+from switch_core.db.models import Agent, ApprovalRequest, require_tenant_id
+from switch_core.session_activity.allowance import ActivityAllowance
 from switch_core.session_activity.service import (
     MAX_DETAIL_CHARS,
     MAX_MODEL_CHARS,
@@ -51,6 +53,7 @@ Factory = Annotated[async_sessionmaker[AsyncSession], Depends(get_session_factor
 AuthenticatedAgent = Annotated[Agent, Depends(get_agent_from_scope)]
 Telemetry = Annotated[TelemetryService | None, Depends(get_telemetry)]
 Limiter = Annotated[SessionStartLimiter, Depends(get_session_start_limiter)]
+Allowance = Annotated[ActivityAllowance, Depends(get_activity_allowance)]
 
 _Id = Annotated[str, Field(min_length=1, max_length=200)]
 
@@ -205,8 +208,20 @@ async def report_started(
 
 @router.post("/{session_id}/activity", response_model_by_alias=True)
 async def report_activity(
-    session_id: _Id, body: ActivityReport, agent: AuthenticatedAgent, factory: Factory
+    session_id: _Id,
+    body: ActivityReport,
+    agent: AuthenticatedAgent,
+    factory: Factory,
+    allowance: Allowance,
 ) -> ActivityReceipt:
+    await allowance.admit(
+        factory,
+        tenant_id=require_tenant_id(),
+        agent_id=agent.id,
+        session_id=session_id,
+        turn_id=body.turn_id,
+        item_id=body.item_id,
+    )
     recorded = await AgentSessionActivityService(factory).report_item(
         agent.id,
         session_id,

@@ -1,3 +1,4 @@
+from collections.abc import Collection
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
@@ -76,6 +77,29 @@ class UsageStore:
                 "amount": amount,
             },
         )
+
+    async def models_this_hour(
+        self,
+        session: AsyncSession,
+        *,
+        tenant_id: str,
+        client_id: str,
+        metrics: Collection[UsageMetric],
+    ) -> set[str]:
+        """The model names `metrics` are counted under for the client in the
+        current hour's bucket, the one `record` writes to."""
+        rows = await session.scalars(
+            select(TenantUsage.model)
+            .where(
+                TenantUsage.tenant_id == tenant_id,
+                TenantUsage.client_id == client_id,
+                TenantUsage.metric.in_([metric.value for metric in metrics]),
+                TenantUsage.bucket_start
+                == func.date_trunc("hour", func.now(), literal("UTC")),
+            )
+            .distinct()
+        )
+        return set(rows)
 
     async def totals(
         self,
