@@ -8,11 +8,10 @@ from __future__ import annotations
 from typing import Any
 
 import pytest
-from sqlalchemy import delete
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from switch_core.db.models import Room
 from switch_core.db.session_scope import tenant_session
+from switch_core.db.stores.room_store import RoomStore
 from switch_core.gateway.chats import _ChatStream, _removed
 from tests.switch_core.gateway.conftest import _Harness
 from tests.switch_core.statement_counts import StatementCounts
@@ -110,8 +109,8 @@ async def test_a_pass_that_reads_one_room_costs_the_same_whatever_the_number_of_
 async def test_a_room_deleted_between_the_passes_two_reads_is_skipped_then_untracked(
     chats: _Harness, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The pass reads the caller's rooms, then the rows of the ones it reads,
-    in two statements: a room deleted in between is left out of this pass,
+    """The pass reads the caller's room ids, then the rows of the rooms it
+    announces or reads: a room deleted in between is left out of this pass,
     and the next one says it is gone."""
     doomed = await _chat(chats, "doomed")
     kept = await _chat(chats, "kept")
@@ -124,7 +123,7 @@ async def test_a_room_deleted_between_the_passes_two_reads_is_skipped_then_untra
 
     async def deleted_first(session: AsyncSession, room_ids: set[str]) -> Any:
         async with tenant_session(chats.factory, TENANT) as other:
-            await other.execute(delete(Room).where(Room.id == doomed))
+            await RoomStore().delete(other, doomed)
             await other.commit()
         return await real(session, room_ids)
 

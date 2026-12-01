@@ -170,7 +170,7 @@ async def test_losing_the_tenant_role_revokes_access(chats: _Harness) -> None:
     )
     assert read.status_code == 403
     listed = await chats.client.get("/chats", headers=chats.as_user(chats.bob))
-    assert listed.json() == {"chats": []}
+    assert listed.json() == {"chats": [], "nextCursor": None}
 
 
 async def test_removing_a_member_and_leaving(chats: _Harness) -> None:

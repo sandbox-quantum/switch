@@ -14,7 +14,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from fastapi import HTTPException
+from fastapi import HTTPException, Response
 from sqlalchemy import insert
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -151,7 +151,13 @@ class TestAgentPermissions:
 
             async def manageable(user: User, admin: bool) -> dict[str, bool]:
                 summaries = await list_agents(
-                    session, AgentStore(), UserStore(), _detail_protocol(), user, admin
+                    session,
+                    AgentStore(),
+                    UserStore(),
+                    _detail_protocol(),
+                    user,
+                    admin,
+                    Response(),
                 )
                 return {s.name: s.can_manage for s in summaries}
 
@@ -212,7 +218,13 @@ class TestAgentPermissions:
             self._deleted_meanwhile(monkeypatch, gone.id)
 
             summaries = await list_agents(
-                session, AgentStore(), UserStore(), _detail_protocol(), owner, False
+                session,
+                AgentStore(),
+                UserStore(),
+                _detail_protocol(),
+                owner,
+                False,
+                Response(),
             )
 
             assert [s.name for s in summaries] == ["stays"]
@@ -287,7 +299,13 @@ class TestAgentPermissions:
             await session.flush()
 
             summaries = await list_agents(
-                session, AgentStore(), UserStore(), _detail_protocol(), owner, False
+                session,
+                AgentStore(),
+                UserStore(),
+                _detail_protocol(),
+                owner,
+                False,
+                Response(),
             )
 
             assert {s.name: (s.can_manage, s.can_rename) for s in summaries} == {
@@ -314,7 +332,13 @@ class TestAgentPermissions:
 
             async def editable(user: User, admin: bool) -> dict[str, bool]:
                 summaries = await list_agents(
-                    session, AgentStore(), UserStore(), _detail_protocol(), user, admin
+                    session,
+                    AgentStore(),
+                    UserStore(),
+                    _detail_protocol(),
+                    user,
+                    admin,
+                    Response(),
                 )
                 return {s.name: s.can_edit_options for s in summaries}
 
@@ -339,7 +363,13 @@ class TestAgentPermissions:
 
             async def transfer(user: User) -> dict[str, tuple[bool, str | None]]:
                 summaries = await list_agents(
-                    session, AgentStore(), UserStore(), _detail_protocol(), user, False
+                    session,
+                    AgentStore(),
+                    UserStore(),
+                    _detail_protocol(),
+                    user,
+                    False,
+                    Response(),
                 )
                 return {
                     s.name: (s.can_transfer, s.transfer_blocked_reason)
@@ -373,6 +403,7 @@ class TestAgentPermissions:
                     _detail_protocol(),
                     user,
                     is_admin,
+                    Response(),
                 )
                 assert summary.can_transfer is False
                 return summary.transfer_blocked_reason or ""
