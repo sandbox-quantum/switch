@@ -144,10 +144,11 @@ class InvocationResult:
     dry_run: bool = False
     actions: list[dict[str, str]] = field(default_factory=list)
     branch: str | None = None
-    findings_total: int = 0
+    # None until the script queries findings; an early exit leaves them unset.
+    findings_total: int | None = None
     findings_fixed: int = 0
     findings_failed: int = 0
-    severity_counts: dict[str, int] = field(default_factory=dict)
+    severity_counts: dict[str, int] | None = None
     log_paths: set[str] = field(default_factory=set)
     errors: list[str] = field(default_factory=list)
     scan_log_tail: list[str] = field(default_factory=list)
@@ -600,6 +601,18 @@ def record_blocked_findings(
         "skip_failed_findings",
         ", ".join(f"{finding_id(f)} ({count} failed fixes)" for f, count in blocked),
     )
+
+
+def record_fixable_findings(
+    result: InvocationResult, fixable: list[dict[str, str]]
+) -> dict[str, int]:
+    counts: dict[str, int] = {}
+    for f in fixable:
+        sev = f.get("severity", "UNKNOWN").upper()
+        counts[sev] = counts.get(sev, 0) + 1
+    result.findings_total = len(fixable)
+    result.severity_counts = counts
+    return counts
 
 
 def report_failed_fix(notifier: Notifier, result: InvocationResult) -> None:
@@ -1085,8 +1098,8 @@ def _run_scan_workflow(
             result.log_paths.add(report_log)
         fixable, blocked = split_blocked_findings(findings)
         record_blocked_findings(result, blocked)
+        record_fixable_findings(result, fixable)
         remaining = len(fixable)
-        result.findings_total = remaining
 
         if remaining > 0:
             next_finding = fixable[0]
@@ -1118,15 +1131,10 @@ def _run_scan_workflow(
         result.log_paths.add(report_log)
     fixable, blocked = split_blocked_findings(findings)
     record_blocked_findings(result, blocked)
+    severity_counts = record_fixable_findings(result, fixable)
     total = len(fixable)
-    result.findings_total = total
 
     if total > 0:
-        severity_counts: dict[str, int] = {}
-        for f in fixable:
-            sev = f.get("severity", "UNKNOWN").upper()
-            severity_counts[sev] = severity_counts.get(sev, 0) + 1
-        result.severity_counts = severity_counts
         result.add_action("get_findings", f"{total} open finding(s)")
 
         scan_msg = format_scan_notification(total, severity_counts)
