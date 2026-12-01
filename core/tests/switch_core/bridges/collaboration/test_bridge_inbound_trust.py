@@ -60,6 +60,9 @@ class _FakeHumanActor:
         self.admitted: list[str | None] = []
         self._fail_send = fail_send
 
+    async def admit_media(self, sizes: list[int]) -> None:
+        return None
+
     def admit_message(self, authored: str | None) -> None:
         self.admitted.append(authored)
 
@@ -481,6 +484,9 @@ class _RefusingHumanActor(_FakeHumanActor):
     def __init__(self, *refusals: MessageRefused) -> None:
         super().__init__()
         self._refusals = list(refusals)
+
+    async def admit_media(self, sizes: list[int]) -> None:
+        return None
 
     def admit_message(self, authored: str | None) -> None:
         raise self._refusals.pop(0)

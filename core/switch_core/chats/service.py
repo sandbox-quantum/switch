@@ -105,6 +105,11 @@ from switch_core.db.stores.session_activity_store import (
 from switch_core.db.stores.usage_store import UsageStore
 from switch_core.db.stores.user_store import UserStore
 from switch_core.delivery.addressing import MENTIONS_KEY, AddressingResolver
+from switch_core.delivery.media_limits import (
+    MediaPostTooLarge,
+    MediaRateLimited,
+    WorkspaceMediaFull,
+)
 from switch_core.delivery.send_limits import MessageTooLong, SendRateLimited
 from switch_core.messages.notify import MessageListener
 from switch_core.messages.row import attachments_in, message_row, new_event_id
@@ -2062,6 +2067,7 @@ class ChatService:
                     session, tenant_id, user.id, key, filename, len(data)
                 )
                 uri = f"switch-media://{uuid.uuid4().hex}"
+                await self._admit_media(session, user.id, [len(data)])
                 await self._media_store.put(
                     session,
                     MediaBlob(
@@ -2188,6 +2194,10 @@ class ChatService:
                 await self._staged_upload(session, user.id, room.id, upload_id)
                 for upload_id in upload_ids
             ]
+            try:
+                self._router.media_limits.check_post([u.size for u in uploads])
+            except MediaPostTooLarge as error:
+                raise ChatError(422, "ATTACHMENT_REFUSED", str(error)) from error
             root = await self._thread_root(session, room, thread_root_id)
             # `!set-alias @helper @h`, typed here as on any platform, is a room
             # command: written as the command event a bridge writes for it, so
@@ -2714,6 +2724,22 @@ class ChatService:
             notes_text = "\n".join(notes)
             body = f"{body}\n\n{notes_text}" if body.strip() else notes_text
         return body
+
+    async def _admit_media(
+        self, session: AsyncSession, user_id: str, sizes: list[int]
+    ) -> None:
+        """Refuse files past the limits on one post, one person's bytes or
+        the workspace's stored total (`media_limits.py`), as a ChatError."""
+        try:
+            await self._router.media_limits.admit(
+                session, user_id, sizes, actor="human"
+            )
+        except MediaRateLimited as error:
+            raise ChatError(429, "RATE_LIMITED", str(error)) from error
+        except WorkspaceMediaFull as error:
+            raise ChatError(422, "MEDIA_QUOTA_FULL", str(error)) from error
+        except MediaPostTooLarge as error:
+            raise ChatError(422, "ATTACHMENT_REFUSED", str(error)) from error
 
     def _admit_message(self, user_id: str, body: str, command: str | None) -> None:
         """Refuse a message too long or sent too fast, as a ChatError. A

@@ -302,6 +302,9 @@ class TestSendMessage:
         class _Client:
             agent = SimpleNamespace(name="member")
 
+            async def admit_media(self, sizes: list[int]) -> None:
+                return None
+
             def admit_message(self, authored: str | None) -> None:
                 return None
 

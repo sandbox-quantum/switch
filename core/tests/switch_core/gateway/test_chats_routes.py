@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import time
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
 from datetime import UTC, datetime, timedelta
@@ -47,6 +48,7 @@ from switch_core.db.stores.agent_store import AgentStore
 from switch_core.db.stores.message_store import MessageStore
 from switch_core.db.stores.room_store import RoomStore
 from switch_core.db.stores.user_store import UserStore
+from switch_core.delivery.media_limits import MediaLimits
 from switch_core.events import CommandEvent
 from switch_core.gateway import chats as chats_module
 from switch_core.gateway.auth import session_is_current
@@ -785,6 +787,54 @@ async def test_an_upload_and_a_download_are_security_events_of_the_person(
         ("shot.png", "image/png", b"\x89PNG\r\n\x1a\n", "inline"),
     ],
 )
+async def test_a_send_of_more_files_than_a_post_takes_is_refused(
+    chats: _Harness,
+) -> None:
+    chats.service._router.media_limits = MediaLimits(
+        files_per_post=1,
+        bytes_per_post=10_000,
+        sender_bytes_burst=10_000,
+        sender_bytes_per_second=1.0,
+        workspace_quota_bytes=10_000,
+        clock=time.monotonic,
+    )
+    agent = await chats.agent("helper", owner=chats.alice)
+    room_id = await chats.new_chat(chats.alice, agent, "c1")
+    for upload_id in ("u1", "u2"):
+        staged = await chats.upload(chats.alice, room_id, upload_id, b"x", "a.png")
+        assert staged.status_code == 200
+
+    refused = await chats.send(chats.alice, room_id, "s1", "", uploadIds=["u1", "u2"])
+
+    assert refused.status_code == 422
+    assert _code(refused) == "ATTACHMENT_REFUSED"
+    assert "at most 1 in one post" in refused.text
+
+
+async def test_staging_a_file_past_the_workspace_quota_is_refused(
+    chats: _Harness,
+) -> None:
+    chats.service._router.media_limits = MediaLimits(
+        files_per_post=10,
+        bytes_per_post=10_000,
+        sender_bytes_burst=10_000,
+        sender_bytes_per_second=1.0,
+        workspace_quota_bytes=1_000,
+        clock=time.monotonic,
+    )
+    agent = await chats.agent("helper", owner=chats.alice)
+    room_id = await chats.new_chat(chats.alice, agent, "c1")
+    assert (
+        await chats.upload(chats.alice, room_id, "u1", b"x" * 900, "a.png")
+    ).status_code == 200
+
+    refused = await chats.upload(chats.alice, room_id, "u2", b"x" * 200, "b.png")
+
+    assert refused.status_code == 422
+    assert _code(refused) == "MEDIA_QUOTA_FULL"
+    assert "WORKSPACE_MEDIA_QUOTA_BYTES" in refused.text
+
+
 async def test_chat_files_are_served_so_they_cannot_run_as_switch_web(
     chats: _Harness, name: str, content_type: str, data: bytes, disposition: str
 ) -> None:
