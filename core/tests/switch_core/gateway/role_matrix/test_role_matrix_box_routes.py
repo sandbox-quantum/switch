@@ -1,9 +1,9 @@
-"""Hosted agents v2's routes, asked by every persona of a server with v2 on.
+"""The box routes, asked by every persona of a server with a box cluster.
 
-`test_role_matrix.py` asks the matrix's server, a v1 one, where these routes
-are as if absent. This asks the same gateway with v2 switched on (as
-HOSTED_BOX_PROVISIONING switches it on) and holds each route to
-`HOSTED_V2_ROUTES`: whoever may not use it is refused by the route itself.
+`test_role_matrix.py` asks the matrix's server, which has no box cluster, where
+these routes are as if absent. This asks the same gateway with a box cluster
+and holds each route to `BOX_ROUTES`: whoever may not use it is refused by the
+route itself.
 
 The server's operator list names one persona, the organization admin, chosen
 because it is not a deployment admin: being on the list is what makes a Switch
@@ -33,7 +33,7 @@ from tests.switch_core.gateway.role_matrix.harness import (
     seed_people,
 )
 from tests.switch_core.gateway.role_matrix.routes import (
-    HOSTED_V2_ROUTES,
+    BOX_ROUTES,
     LISTED_OPERATOR,
     ROUTES,
 )
@@ -44,20 +44,20 @@ def _shown(expected: Expected) -> str:
     return str(sorted(expected)) if isinstance(expected, frozenset) else str(expected)
 
 
-def test_every_v2_route_in_the_matrix_says_who_may_use_it_with_v2_on() -> None:
-    assert set(HOSTED_V2_ROUTES) <= set(ROUTES)
+def test_every_box_route_in_the_matrix_says_who_may_use_it() -> None:
+    assert set(BOX_ROUTES) <= set(ROUTES)
 
 
-@pytest.mark.parametrize("route", sorted(HOSTED_V2_ROUTES))
-async def test_each_v2_route_answers_each_persona_as_it_should(
+@pytest.mark.parametrize("route", sorted(BOX_ROUTES))
+async def test_each_box_route_answers_each_persona_as_it_should(
     session_factory: async_sessionmaker[AsyncSession],
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
     route: str,
 ) -> None:
-    gateway, people = await _v2_gateway(session_factory, monkeypatch, tmp_path)
+    gateway, people = await _box_gateway(session_factory, monkeypatch, tmp_path)
 
-    case = HOSTED_V2_ROUTES[route]
+    case = BOX_ROUTES[route]
     wrong: list[str] = []
     async with client(gateway) as http:
         for persona in Persona:
@@ -166,7 +166,7 @@ TOKENS = (CONTROLLER_TOKEN, PROVISIONER_TOKEN, OPERATOR_TOKEN, REAPER_TOKEN)
 REFUSED = {401, 403}
 
 
-async def _v2_gateway(
+async def _box_gateway(
     session_factory: async_sessionmaker[AsyncSession],
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
@@ -204,7 +204,7 @@ async def _v2_gateway(
     return gateway, people
 
 
-@pytest.mark.parametrize("route", sorted(HOSTED_V2_ROUTES))
+@pytest.mark.parametrize("route", sorted(BOX_ROUTES))
 async def test_a_session_route_refuses_the_signed_out_and_every_machine_token(
     session_factory: async_sessionmaker[AsyncSession],
     monkeypatch: pytest.MonkeyPatch,
@@ -212,8 +212,8 @@ async def test_a_session_route_refuses_the_signed_out_and_every_machine_token(
     route: str,
 ) -> None:
     """No session is 401, and a machine's bearer is never a session."""
-    gateway, people = await _v2_gateway(session_factory, monkeypatch, tmp_path)
-    case = HOSTED_V2_ROUTES[route]
+    gateway, people = await _box_gateway(session_factory, monkeypatch, tmp_path)
+    case = BOX_ROUTES[route]
     async with client(gateway) as http:
         # The path as the owner's world fills it; no cookie is sent with it.
         world = World(session_factory, people, Persona.OWNER.value, http, gateway)
@@ -237,7 +237,7 @@ async def test_a_machine_route_takes_its_own_token_and_nothing_else(
 ) -> None:
     """Every persona's session is refused like no credential at all, so is
     every other machine's token, and the route's own token gets past the check."""
-    gateway, people = await _v2_gateway(session_factory, monkeypatch, tmp_path)
+    gateway, people = await _box_gateway(session_factory, monkeypatch, tmp_path)
     method, path, body, params, own = MACHINE_ROUTES[route]
     async with client(gateway) as http:
 
@@ -262,16 +262,16 @@ async def test_a_machine_route_takes_its_own_token_and_nothing_else(
 
 
 @pytest.mark.parametrize("route", sorted(MACHINE_ROUTES))
-async def test_a_machine_route_is_absent_with_v2_off_even_to_its_own_token(
+async def test_a_machine_route_is_absent_without_a_box_cluster_even_to_its_own_token(
     session_factory: async_sessionmaker[AsyncSession],
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
     route: str,
 ) -> None:
-    """With v2 off, `hosted_v2.require_hosted_v2` (on the router, or on
+    """Without a box cluster, `require_box_cluster` (on the router, or on
     `/cluster` itself) answers 404 before any credential check: the route's own
     token, with the token settings wired, finds nothing, as no credential does."""
-    gateway, _ = await _v2_gateway(session_factory, monkeypatch, tmp_path, on=False)
+    gateway, _ = await _box_gateway(session_factory, monkeypatch, tmp_path, on=False)
     method, path, body, params, own = MACHINE_ROUTES[route]
     async with client(gateway) as http:
         answers = {
@@ -312,7 +312,7 @@ async def test_a_workspace_admin_is_refused_another_workspace(
     naming any other is refused (`hosted_access_routes.set_member_hosted`)."""
     from tests.switch_core.gateway.role_matrix.routes import Ask
 
-    gateway, people = await _v2_gateway(session_factory, monkeypatch, tmp_path)
+    gateway, people = await _box_gateway(session_factory, monkeypatch, tmp_path)
     async with client(gateway) as http:
         world = World(
             session_factory, people, Persona.WORKSPACE_ADMIN.value, http, gateway

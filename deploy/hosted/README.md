@@ -3,8 +3,9 @@
 Every new Switch Cloud machine is a box. Hosted agents v1, where a machine is
 an EC2 VM the v1 hosted controller runs (`chart/`, `machine/`, `terraform/`),
 is frozen: a person who already has a v1 machine keeps it, running, waking and
-managed as before, and no new v1 machine is made. The rest of this section
-describes boxes.
+managed as before, and no new v1 machine is made. v1 is being removed: its
+code goes once its last machine has moved to a box (`switch-hosted-migration`).
+The rest of this section describes boxes.
 
 A box is a Kubernetes StatefulSet named `box` in a
 namespace of its own (`agents-user-<keyed id>`) on the box cluster, one per

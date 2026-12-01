@@ -9,6 +9,8 @@ export type BuddyAgent = {
 export type TemplateRunResult =
   | { kind: 'created'; agentId: string; name: string }
   | { kind: 'name_taken' }
+  /** The Switch Cloud box is starting or coming back (`machine_starting`): try again shortly. */
+  | { kind: 'starting' }
   | { kind: 'failed'; message: string };
 
 export type CreateBuddyDeps = {
@@ -22,9 +24,19 @@ export type CreateBuddyDeps = {
     machine: string;
   }) => Promise<TemplateRunResult>;
   recordRun?: () => Promise<void>;
+  /** Waits `ms` between tries while a cloud box gets ready; a test passes its own. */
+  sleep?: (ms: number) => Promise<void>;
+  /** The clock for that wait; a test passes its own. */
+  now?: () => number;
 };
 
 const NAME_ATTEMPTS = 5;
+/** How long making switch-buddy waits for a Switch Cloud box that's getting ready, and how often it tries. */
+export const BOX_READY_WAIT_MS = 2 * 60 * 1000;
+export const BOX_READY_RETRY_MS = 5 * 1000;
+/** The designer's words when the box didn't come back in time (10a, copy v1). */
+export const BOX_NOT_READY_MESSAGE =
+  "We couldn't get your cloud box ready. Try again, or contact us if it keeps happening.";
 
 /**
  * Creates the person's switch-buddy from the template, retrying with the next
@@ -42,15 +54,27 @@ export async function createBuddy(
   if (mine) return { agentId: mine.agentId, name: mine.name };
   const template = await deps.getTemplate();
   const taken = new Set(existing.map((agent) => agent.name));
+  const now = deps.now ?? Date.now;
+  const sleep = deps.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+  const giveUpAt = now() + BOX_READY_WAIT_MS;
   for (let attempt = 0; attempt < NAME_ATTEMPTS; attempt++) {
     const name = buddyAgentName(person, taken);
-    const result = await deps.runTemplate({
-      content: template.content,
-      name: template.name,
-      agentName: name,
-      provider,
-      machine,
-    });
+    const run = () =>
+      deps.runTemplate({
+        content: template.content,
+        name: template.name,
+        agentName: name,
+        provider,
+        machine,
+      });
+    // A Switch Cloud box still starting or coming back can't take switch-buddy
+    // yet: wait for it, trying again, rather than failing with "never connected".
+    let result = await run();
+    while (result.kind === 'starting' && now() < giveUpAt) {
+      await sleep(BOX_READY_RETRY_MS);
+      result = await run();
+    }
+    if (result.kind === 'starting') throw new Error(BOX_NOT_READY_MESSAGE);
     if (result.kind === 'created') {
       void deps.recordRun?.();
       return { agentId: result.agentId, name: result.name };
