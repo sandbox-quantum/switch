@@ -1429,6 +1429,9 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
         usage_store=usage_store,
         id_server_name=config.id_server_name,
         media_max_bytes=config.agent_media_max_bytes,
+        staged_upload_max_files=config.chat_staged_upload_max_files,
+        staged_upload_max_bytes=config.chat_staged_upload_max_bytes,
+        staged_upload_ttl=timedelta(seconds=config.chat_staged_upload_ttl_seconds),
         buddy_slack_handoff_enabled=config.buddy_slack_handoff_enabled,
         connections=connections,
         trust_client=trust_client,
@@ -1842,7 +1845,14 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
                 if management is not None and box_cluster
                 else None
             )
-            data_retention_task = asyncio.create_task(retention_loop(session_factory))
+            data_retention_task = asyncio.create_task(
+                retention_loop(
+                    session_factory,
+                    staged_upload_ttl=timedelta(
+                        seconds=config.chat_staged_upload_ttl_seconds
+                    ),
+                )
+            )
             erasure_task = asyncio.create_task(
                 erasure_loop(
                     session_factory,
