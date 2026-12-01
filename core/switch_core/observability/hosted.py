@@ -373,20 +373,34 @@ START_STAGES = (
     "box_requested",  # the click to the box request (0 when asked for earlier)
     "box_claimed",  # to the operator claiming the request (first start)
     "box_provisioned",  # to the operator's result (first start)
-    "box_running",  # to the scaler seeing the box running
+    "code_issued",  # to Core giving the box its enrolment code
+    "box_running",  # to the scaler seeing the box running: the pod seeing the code
     "controller_enrolled",  # to the box's controller enrolling (first start)
     "controller_reported",  # to the box's controller reporting
     "ready",  # to Core marking the box ready
     "total",  # the click to ready: the stages above, added up
     "since_box_request",  # a first start's box request to ready
+    "first_reply",  # the click to the agent's first message, after ready
+    "reply_after_ready",  # ready to the agent's first message
 )
+# Whether a first start's box came from the warm pool: `yes`, `no` (made from
+# scratch), or `none` for a wake, or a start the claim didn't record.
+START_POOL = ("yes", "no", "none")
 
 
-def record_start_stage(case: str, stage: str, seconds: float) -> None:
+def record_start_stage(case: str, stage: str, seconds: float, from_pool: str) -> None:
     """One stage of a box start. Only the fixed words are ever recorded; a
     negative or absurd figure (a clock change) is not."""
     if case in START_CASES and stage in START_STAGES and 0 <= seconds <= 86_400:
-        metrics().observe(HOSTED_START_SECONDS, {"case": case, "stage": stage}, seconds)
+        metrics().observe(
+            HOSTED_START_SECONDS,
+            {
+                "case": case,
+                "stage": stage,
+                "from_pool": from_pool if from_pool in START_POOL else "none",
+            },
+            seconds,
+        )
 
 
 # The cluster's own steps inside a box start's `box_running` stage, in order,

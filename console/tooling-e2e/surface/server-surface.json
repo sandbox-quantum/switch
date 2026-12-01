@@ -1528,6 +1528,13 @@
       "flags": []
     },
     {
+      "route": "POST /gateway/hosted-network/report",
+      "auth": "none",
+      "flags": [
+        "box_cluster"
+      ]
+    },
+    {
       "route": "POST /gateway/hosted-provisioner/actions/{action_id}/result",
       "auth": "none",
       "flags": [
