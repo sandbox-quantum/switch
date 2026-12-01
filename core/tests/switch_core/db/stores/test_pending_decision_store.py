@@ -46,6 +46,8 @@ async def _add(
             room_id=room_id,
             room_seq=seq,
             message_key=f"$m{seq}",
+            group_id=None,
+            from_seq=None,
         )
         await session.commit()
 
@@ -65,7 +67,7 @@ async def _claim(
 
 
 def _pending(room_id: str, seq: int) -> Pending:
-    return Pending(room_id, seq, f"$m{seq}", 0.0, time.monotonic())
+    return Pending(room_id, seq, f"$m{seq}", None, None, 0.0, time.monotonic())
 
 
 def _keys(pendings: list[Pending]) -> list[tuple[str, int, str]]:
@@ -181,3 +183,29 @@ async def test_a_deleted_room_takes_its_waiting_messages_with_it(
         await session.delete(found)
         await session.commit()
         assert (await session.scalars(select(PendingDecision))).all() == []
+
+
+async def test_a_post_keeps_its_group_and_first_row(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    room = await _room(session_factory)
+    async with tenant_session(session_factory, TENANT_ZERO_ID) as session:
+        await STORE.add(
+            session,
+            tenant_id=TENANT_ZERO_ID,
+            room_id=room,
+            room_seq=7,
+            message_key="grp-1",
+            group_id="grp-1",
+            from_seq=5,
+        )
+        await session.commit()
+
+    [claimed] = await _claim(session_factory)
+
+    assert (claimed.room_seq, claimed.message_key, claimed.group_id) == (
+        7,
+        "grp-1",
+        "grp-1",
+    )
+    assert claimed.from_seq == 5

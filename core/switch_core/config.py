@@ -14,6 +14,7 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 from pydantic import AliasChoices, BaseModel, Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from switch_core.decision.routing import RoutingMode
 from switch_core.feature_flags import (
     ALWAYS_ON_FEATURE_FLAGS,
     BUDDY_SLACK_HANDOFF,
@@ -32,6 +33,9 @@ from switch_core.keys import Keyring
 from switch_core.outbound import OutboundPolicy
 
 DeploymentKind = Literal["switch_cloud", "managed_by_console", "self_hosted"]
+
+# The modes DECISION_DEFAULT_ROUTING accepts (`decision/routing.DEFAULT_MODES`).
+DefaultRoutingSetting = Literal["auto_route", "follow_ups", "mentions_only"]
 
 # A Postgres time value: a bare count of milliseconds, or a count with a unit.
 _PG_INTERVAL_RE = re.compile(r"^\d+\s*(us|ms|s|min|h|d)?$")
@@ -253,22 +257,33 @@ class SwitchConfig(BaseSettings):
 
     # Decision routing (feature flag `decision_routing`): the decision service
     # Switch asks who should answer a message no rule delivered to anyone
-    # (`POST {DECISION_ENDPOINT_URL}`). These are the server default, used by
-    # every workspace that has not chosen a backend of its own in Switch
-    # Console (`decision_settings`); with no endpoint and no choice, auto-route
-    # is unavailable in that workspace and no message is sent anywhere. The
-    # key, when set, is sent as a bearer token. The timeout applies to every
-    # workspace's backend.
+    # (`POST {DECISION_ENDPOINT_URL}`). Every workspace uses it, and the model
+    # behind it is that service's configuration, unless (self-hosted servers
+    # only, not `switch_cloud`) a workspace set its own endpoint in Switch
+    # Console (`decision_settings`); with neither, auto-route is unavailable
+    # in that workspace and no message is sent anywhere. The key, when set, is
+    # sent as a bearer token. The timeout applies to every workspace's
+    # service. Its default, 7 s, is the server's decision service's own
+    # deadline (`DECISION_DEADLINE_S`, 6 s) plus about a second for the queue
+    # and the network, so Switch never gives up on an answer the service is
+    # still allowed to give.
     decision_endpoint_url: str | None = None
     decision_api_key: str | None = None
-    decision_timeout_seconds: float = 5.0
-    # Whether a workspace may choose Haiku on Amazon Bedrock, which runs in the
-    # server's decision service on the server's own AWS credentials.
-    decision_bedrock_enabled: bool = False
-    # Whether auto-route is on in a room that has not turned it on or off
-    # itself (`!auto-route`). It acts only where the room's workspace has a
-    # decision service, and a room's own choice always wins.
-    decision_auto_route_default_on: bool = True
+    decision_timeout_seconds: float = 7.0
+    # The breaker in front of the decision service (`decision/gate.py`): after
+    # this many decisions in a row get no usable answer from the server's
+    # decision service, this process stops asking for this many seconds, and
+    # auto-route rooms follow the follow-up rules meanwhile, with no notice.
+    decision_breaker_failures: int = Field(default=5, ge=1, le=1000)
+    decision_breaker_cooloff_s: float = Field(default=300.0, gt=0, le=86400)
+    # The routing mode of a room that has not chosen one (`!routing`) in a
+    # workspace that has no default of its own (`decision/routing.py`):
+    # `auto_route`, `follow_ups` or `mentions_only`. Unset, `auto_route`. Read
+    # through `default_routing`.
+    decision_default_routing: DefaultRoutingSetting | None = None
+    # Deprecated, replaced by DECISION_DEFAULT_ROUTING: false, with that unset,
+    # makes the server's default `follow_ups`.
+    decision_auto_route_default_on: bool | None = None
     # A message still waiting for a decision after this long (a restart, a
     # long outage) is dropped and logged rather than answered late.
     decision_pending_max_age_seconds: int = Field(default=120, ge=1, le=3600)
@@ -279,6 +294,7 @@ class SwitchConfig(BaseSettings):
     @field_validator(
         "decision_endpoint_url",
         "decision_api_key",
+        "decision_default_routing",
         "gateway_signup_refused_header",
         "gateway_public_url",
         "messaging_public_url",
@@ -1715,6 +1731,23 @@ class SwitchConfig(BaseSettings):
         return self.feature_flags[DECISION_ROUTING]
 
     @property
+    def default_routing(self) -> RoutingMode:
+        """The server's default routing mode: DECISION_DEFAULT_ROUTING, else
+        `follow_ups` where the deprecated DECISION_AUTO_ROUTE_DEFAULT_ON is
+        false, else `auto_route`. A server that does not route by decision
+        defaults to `follow_ups` in place of `auto_route`, which could not
+        act there."""
+        if self.decision_default_routing is not None:
+            mode = RoutingMode(self.decision_default_routing)
+        elif self.decision_auto_route_default_on is False:
+            mode = RoutingMode.FOLLOW_UPS
+        else:
+            mode = RoutingMode.AUTO_ROUTE
+        if mode is RoutingMode.AUTO_ROUTE and not self.decision_routing_enabled:
+            return RoutingMode.FOLLOW_UPS
+        return mode
+
+    @property
     def buddy_slack_handoff_enabled(self) -> bool:
         return self.feature_flags[BUDDY_SLACK_HANDOFF]
 
@@ -2323,4 +2356,17 @@ def deprecated_env_names() -> list[str]:
             "MATRIX_SERVER_NAME is deprecated and will stop being read in a later "
             "release; set ID_SERVER_NAME instead."
         )
+    if "DECISION_AUTO_ROUTE_DEFAULT_ON" in os.environ:
+        if "DECISION_DEFAULT_ROUTING" in os.environ:
+            warnings.append(
+                "DECISION_AUTO_ROUTE_DEFAULT_ON is deprecated and ignored while "
+                "DECISION_DEFAULT_ROUTING is set; remove it."
+            )
+        else:
+            warnings.append(
+                "DECISION_AUTO_ROUTE_DEFAULT_ON is deprecated and will stop being "
+                "read in a later release; set DECISION_DEFAULT_ROUTING to "
+                "auto_route, follow_ups or mentions_only instead (false reads as "
+                "follow_ups)."
+            )
     return warnings

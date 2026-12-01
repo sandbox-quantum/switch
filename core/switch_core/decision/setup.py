@@ -37,8 +37,8 @@ def build_decision_client(
         logger.warning(
             "The %r feature flag is on but DECISION_ENDPOINT_URL is not set: "
             "there is no server default, so auto-route is unavailable in every "
-            "workspace whose admins have not chosen a decision service in "
-            "%s, and Haiku is not offered.",
+            "workspace that has not set its own decision endpoint in %s "
+            "(self-hosted servers only).",
             DECISION_ROUTING,
             DECISION_ROUTING_PAGE,
         )
