@@ -384,6 +384,80 @@ async def test_listing_bridges_with_no_tenant_bound_raises(
                 await store.get_default(session)
             with pytest.raises(TenantNotBoundError):
                 await store.set_default(session, "any-id")
+            with pytest.raises(TenantNotBoundError):
+                await store.update_status(session, "any-id", "inactive")
+            with pytest.raises(TenantNotBoundError):
+                await store.set_agent_greetings_enabled(session, "any-id", False)
+            with pytest.raises(TenantNotBoundError):
+                await store.set_channel_creation_enabled(session, "any-id", False)
+            with pytest.raises(TenantNotBoundError):
+                await store.set_preconfigured(session, "any-id", False)
+            with pytest.raises(TenantNotBoundError):
+                await store.merge_connection_config(session, "any-id", {})
+            with pytest.raises(TenantNotBoundError):
+                await store.set_service_url(session, "any-id", "https://example.com")
+            with pytest.raises(TenantNotBoundError):
+                await store.set_channel_team(session, "any-id", "chan", "team")
+            with pytest.raises(TenantNotBoundError):
+                await store.replace_team(session, "any-id", expected=None, team_id="team")
+            with pytest.raises(TenantNotBoundError):
+                await store.delete(session, "any-id")
+
+
+@pytest.mark.asyncio
+async def test_cross_tenant_config_mutation_raises(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """A tenant cannot mutate another tenant's bridge configuration."""
+    store = CollaborationBridgeStore()
+    other_tenant = f"tenant-{uuid.uuid4().hex[:8]}"
+
+    async with session_factory() as session:
+        session.add(Tenant(id=other_tenant, slug=other_tenant, name=other_tenant))
+        await _make_bridge(session)
+        await session.commit()
+
+    async with tenant_session(session_factory, other_tenant) as other_session:
+        other_bridge = await _make_bridge(other_session)
+        await other_session.commit()
+
+    async with session_factory() as session:
+        with pytest.raises(ValueError, match="Bridge not found"):
+            await store.merge_connection_config(
+                session, other_bridge, {"webhook_url": "https://evil.com"}
+            )
+        with pytest.raises(ValueError, match="Bridge not found"):
+            await store.set_service_url(session, other_bridge, "https://evil.com")
+        with pytest.raises(ValueError, match="Bridge not found"):
+            await store.set_channel_team(
+                session, other_bridge, "19:a@thread.tacv2", "team-evil"
+            )
+        with pytest.raises(ValueError, match="Bridge not found"):
+            await store.replace_team(
+                session, other_bridge, expected=None, team_id="team-evil"
+            )
+        with pytest.raises(ValueError, match="Bridge not found"):
+            await store.update_status(session, other_bridge, "inactive")
+        with pytest.raises(ValueError, match="Bridge not found"):
+            await store.set_agent_greetings_enabled(session, other_bridge, False)
+        with pytest.raises(ValueError, match="Bridge not found"):
+            await store.set_channel_creation_enabled(session, other_bridge, False)
+        with pytest.raises(ValueError, match="Bridge not found"):
+            await store.set_preconfigured(session, other_bridge, False)
+
+        # Deleting another tenant's bridge must be a no-op (not delete it)
+        await store.delete(session, other_bridge)
+        await session.commit()
+
+    async with tenant_session(session_factory, other_tenant) as other_session:
+        other_bridge_row = await store.get(other_session, other_bridge)
+        assert other_bridge_row is not None
+        assert (
+            other_bridge_row.connection_config is None
+            or "webhook_url" not in other_bridge_row.connection_config
+        )
+        assert other_bridge_row.status == "active"
+        assert other_bridge_row.agent_greetings_enabled is True
 
 
 @pytest.mark.asyncio

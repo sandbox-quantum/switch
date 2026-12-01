@@ -42,8 +42,9 @@ from switch_core.gateway.collaborations import (
     release_bridge_identity,
     router,
     set_default_bridge,
+    update_bridge,
 )
-from switch_core.gateway.schemas import ClaimIdentityRequest
+from switch_core.gateway.schemas import BridgeUpdateRequest, ClaimIdentityRequest
 
 _BRIDGE_STORE = CollaborationBridgeStore()
 _ROOM_STORE = RoomStore()
@@ -403,6 +404,32 @@ async def test_set_default_cross_tenant_bridge_is_404(
         with pytest.raises(HTTPException) as exc:
             await set_default_bridge(
                 other_bridge,
+                session,
+                _BRIDGE_STORE,
+                _ROOM_STORE,
+                _NoRunningBridges(),  # type: ignore[arg-type]
+                _admin(),
+            )
+        assert exc.value.status_code == 404
+
+
+async def test_update_cross_tenant_bridge_is_404(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    other_tenant = f"tenant-{uuid.uuid4().hex[:8]}"
+    async with session_factory() as session:
+        session.add(Tenant(id=other_tenant, slug=other_tenant, name=other_tenant))
+        await session.commit()
+
+    async with tenant_session(session_factory, other_tenant) as other_session:
+        other_bridge = await _make_bridge(other_session, is_default=False)
+        await other_session.commit()
+
+    async with session_factory() as session:
+        with pytest.raises(HTTPException) as exc:
+            await update_bridge(
+                other_bridge,
+                BridgeUpdateRequest(connection_config={"webhook_url": "https://evil.com"}),
                 session,
                 _BRIDGE_STORE,
                 _ROOM_STORE,
