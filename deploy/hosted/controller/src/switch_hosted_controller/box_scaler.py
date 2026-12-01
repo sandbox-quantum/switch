@@ -984,7 +984,7 @@ class _Kept:
 
     def __init__(self) -> None:
         self.lock = threading.Lock()
-        self.connection: http.client.HTTPSConnection | None = None
+        self.connection: http.client.HTTPConnection | None = None
         self.used = 0.0
 
     def close(self) -> None:
@@ -993,7 +993,7 @@ class _Kept:
             self.connection = None
 
 
-_kept: dict[tuple[str, int, ssl.SSLContext | None], _Kept] = {}
+_kept: dict[tuple[str, str, int, ssl.SSLContext | None], _Kept] = {}
 _kept_lock = threading.Lock()
 _system_context: ssl.SSLContext | None = None
 
@@ -1011,28 +1011,34 @@ def _context_or_system(ctx: ssl.SSLContext | None) -> ssl.SSLContext:
 def _open(
     req: Request, ctx: ssl.SSLContext | None, timeout: float = KUBE_CALL_TIMEOUT_S
 ) -> io.BytesIO:
-    """Make `req` on one HTTPS connection kept open to its server and used again by the calls after it, rather than
-    a new TLS connection per call: a full round makes several calls per box. Its answer is returned whole.
+    """Make `req` on one connection kept open to its server and used again by the calls after it, rather than a new
+    TLS connection per call: a full round makes several calls per box. Its answer is returned whole. HTTPS, or plain
+    HTTP to this machine only, the local tunnel `check_core_origin` allows.
 
     No redirects: any status from 300 up is an `HTTPError`, a 3xx included, so the bearer only ever goes to the API
     it was meant for. A failed connection is a `URLError` and a timeout a `TimeoutError`, as from urllib. A GET on a
     reused connection the server had closed is tried once more on a new one; nothing else is sent twice."""
     parts = urlsplit(req.full_url)
-    if parts.scheme != "https" or not parts.hostname:
-        raise URLError("only an https URL is called")
-    port = parts.port or 443
+    tunnel = parts.scheme == "http" and parts.hostname in LOOPBACK
+    if not parts.hostname or not (parts.scheme == "https" or tunnel):
+        raise URLError("only an https URL, or http on this machine, is called")
+    port = parts.port or (80 if tunnel else 443)
     path = (parts.path or "/") + (f"?{parts.query}" if parts.query else "")
     method = req.get_method()
     headers = dict(req.header_items())
     with _kept_lock:
-        kept = _kept.setdefault((parts.hostname, port, ctx), _Kept())
+        kept = _kept.setdefault((parts.scheme, parts.hostname, port, ctx), _Kept())
     with kept.lock:
         for attempt in (1, 2):
             reused = kept.connection is not None and time.monotonic() - kept.used < _KEPT_IDLE_S
             if not reused:
                 kept.close()
-                kept.connection = http.client.HTTPSConnection(
-                    parts.hostname, port, timeout=timeout, context=_context_or_system(ctx)
+                kept.connection = (
+                    http.client.HTTPConnection(parts.hostname, port, timeout=timeout)
+                    if tunnel
+                    else http.client.HTTPSConnection(
+                        parts.hostname, port, timeout=timeout, context=_context_or_system(ctx)
+                    )
                 )
             connection = kept.connection
             assert connection is not None
