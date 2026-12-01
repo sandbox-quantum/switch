@@ -610,7 +610,7 @@ async def test_a_bridge_runs_at_most_its_downloads_at_once(
     assert sorted(bridge._adapter.fetched) == ["a.png", "b.png"]
 
 
-def _post(channel_id: str, ref: str) -> InboundMessage:
+def _channel_post(channel_id: str, ref: str) -> InboundMessage:
     return InboundMessage(
         channel_id=channel_id,
         channel_type="channel_public",
@@ -634,13 +634,13 @@ async def test_a_post_sent_after_one_still_downloading_reaches_the_room_after_it
 
     bridge = SimpleNamespace(_channel_order={}, _handle_post_in_order=handle)
     file_post = asyncio.create_task(
-        CollaborationCore._handle_post(bridge, _post("chan-1", "file-post"))
+        CollaborationCore._handle_post(bridge, _channel_post("chan-1", "file-post"))
     )
     text_post = asyncio.create_task(
-        CollaborationCore._handle_post(bridge, _post("chan-1", "text-post"))
+        CollaborationCore._handle_post(bridge, _channel_post("chan-1", "text-post"))
     )
     elsewhere = asyncio.create_task(
-        CollaborationCore._handle_post(bridge, _post("chan-2", "elsewhere"))
+        CollaborationCore._handle_post(bridge, _channel_post("chan-2", "elsewhere"))
     )
     await elsewhere
     await asyncio.sleep(0.01)
