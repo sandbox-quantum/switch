@@ -10,7 +10,7 @@ import { channelOnDeleteSummary } from '../model/room-delete-wording';
 import { Button } from '../primitives/button';
 import { Input } from '../primitives/input';
 import { Textarea } from '../primitives/textarea';
-import { RoomAutoRouteSection } from './room-auto-route-section';
+import { RoomRoutingSection } from './room-routing-section';
 import { SchedulesSection } from './room-schedules-section';
 import {
   AccessAndGroupFields,
@@ -157,10 +157,10 @@ export function RoomConfiguration({
             administersWorkspace={administersWorkspace}
             host={host}
           />
-          {/* Absent from a server that predates decision routing. */}
-          {room.autoRoute && (
-            <RoomAutoRouteSection
-              autoRoute={room.autoRoute}
+          {/* Absent from a server that predates one routing mode per room. */}
+          {room.routing && (
+            <RoomRoutingSection
+              routing={room.routing}
               agents={roomAgents}
               canWrite={permissions.canWrite}
               // Its owner's or an admin's on a server that predates room admins.

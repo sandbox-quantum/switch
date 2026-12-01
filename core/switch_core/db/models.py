@@ -3290,51 +3290,43 @@ class OrganizationTrustSettings(OrganizationScoped, Base):
     )
 
 
-# The backends a workspace may choose for decision routing
-# (`decision/settings.py`): none (auto-route off in the workspace), its own
-# endpoint, or Haiku run by the server's decision service.
-DECISION_BACKENDS = (
-    "none",
-    "endpoint",
-    "haiku_anthropic",
-    "haiku_bedrock",
-    "self_hosted",
-    "gemini",
-)
-
-
 class DecisionSettings(TenantScoped, Base):
-    """A workspace's choice of decision backend for auto-route
-    (`decision/settings.py`): at most one row per workspace.
+    """A workspace's decision routing settings (`decision/settings.py`) and
+    its default routing mode for rooms (`decision/routing.py`): at most one
+    row per workspace.
 
-    No row means the workspace uses the server default, the decision service
-    in the server's configuration (`DECISION_ENDPOINT_URL`). A row with
-    backend `none` turns auto-route off in the workspace even when the server
-    has a default. `api_key_encrypted` is under `config.keyring`: the bearer
-    token for an `endpoint`, the Anthropic key for `haiku_anthropic`, never
-    set for the other choices the server's decision service runs
-    (`haiku_bedrock`, `self_hosted`, `gemini`). `threshold` is sent to the service as the
+    No row, or a row with no `backend` (NULL), means the workspace uses the
+    server's decision service (`DECISION_ENDPOINT_URL`); `endpoint` is the
+    workspace's own decision service, allowed only on a self-hosted server.
+    `api_key_encrypted` is under `config.keyring`: the bearer token for an
+    `endpoint`, never set otherwise. `threshold` is sent to the service as the
     confidence it needs to name an agent; None leaves it to the service.
+    `default_routing` is the mode the workspace's rooms follow until they
+    choose their own; None follows the server's (`DECISION_DEFAULT_ROUTING`).
     """
 
     __tablename__ = "decision_settings"
     __table_args__ = (
         PrimaryKeyConstraint("tenant_id", name="pk_decision_settings"),
         CheckConstraint(
-            "backend IN ('none', 'endpoint', 'haiku_anthropic', 'haiku_bedrock', "
-            "'self_hosted', 'gemini')",
+            "backend = 'endpoint'",
             name="ck_decision_settings_backend",
         ),
         CheckConstraint(
             "threshold IS NULL OR (threshold >= 0 AND threshold <= 1)",
             name="ck_decision_settings_threshold",
         ),
+        CheckConstraint(
+            "default_routing IN ('auto_route', 'follow_ups', 'mentions_only')",
+            name="ck_decision_settings_default_routing",
+        ),
     )
 
-    backend: Mapped[str] = mapped_column(Text, nullable=False)
+    backend: Mapped[str | None] = mapped_column(Text, nullable=True)
     endpoint: Mapped[str | None] = mapped_column(Text, nullable=True)
     api_key_encrypted: Mapped[str | None] = mapped_column(Text, nullable=True)
     threshold: Mapped[float | None] = mapped_column(Float, nullable=True)
+    default_routing: Mapped[str | None] = mapped_column(Text, nullable=True)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         server_default=func.now(),
@@ -3731,8 +3723,8 @@ class PendingAttachmentGroup(TenantScoped, Base):
 
 
 class PendingDecision(TenantScoped, Base):
-    """A person's message waiting for the decision service to say who answers
-    it (`delivery/decision.py`).
+    """A person's message, or post of files, waiting for the decision service
+    to say who answers it (`delivery/decision.py`).
 
     Written by the router in the transaction that writes the message, when no
     rule delivered it to anyone in a room with auto-route on, and deleted in
@@ -3761,9 +3753,15 @@ class PendingDecision(TenantScoped, Base):
     )
 
     room_id: Mapped[str] = mapped_column(Text, nullable=False)
-    # The message's place in its room, and its key (`transport_event_id`).
+    # The message's place in its room, and its key (`transport_event_id`). For
+    # a post of files, the place of the file that completed it and the key its
+    # own events go under: its group's id, or its one file's id.
     room_seq: Mapped[int] = mapped_column(BigInteger, nullable=False)
     message_key: Mapped[str] = mapped_column(Text, nullable=False)
+    # For a post of several files: its group, and the room row its files are
+    # counted from (`PendingAttachmentGroup.from_seq`). None otherwise.
+    group_id: Mapped[str | None] = mapped_column(Text, nullable=True)
+    from_seq: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )
@@ -5651,6 +5649,29 @@ class ServerAuditEvent(Base):
     target_type: Mapped[str] = mapped_column(Text, nullable=False)
     target_id: Mapped[str | None] = mapped_column(Text, nullable=True)
     details: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
+
+
+class ServerSetting(Base):
+    """A setting for the whole server that the operator changes while it
+    runs, with no restart: one row per `key` (`db/stores/server_settings_store.py`).
+
+    Each key's `value` has its own shape, read by whoever owns the key; the
+    first is `auto_route_disabled`, the operator's switch that turns
+    auto-route off on every replica (`switch-auto-route`, `decision/gate.py`).
+    Not tenant-scoped: a server-wide setting belongs to no workspace, and a
+    workspace's own would be a new scoped table.
+    """
+
+    __tablename__ = "server_settings"
+
+    key: Mapped[str] = mapped_column(Text, primary_key=True)
+    value: Mapped[dict] = mapped_column(JSONB, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        onupdate=func.now(),
+        nullable=False,
+    )
 
 
 class AuthAttempt(Base):

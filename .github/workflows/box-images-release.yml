@@ -1,0 +1,235 @@
+# Builds the hosted box images on a release tag, signs them, and pushes them to
+# each environment's own registry, so the box operator's update pass can move
+# sleeping boxes onto them by digest.
+#
+#   switch-box-v<version>   a box release: the agent box image
+#                           (deploy/hosted/box/image, built by build.sh from
+#                           this checkout) and the box workers' image
+#                           (deploy/hosted/controller: operator, scaler and
+#                           the other workers).
+#
+# Each image is built once per architecture (amd64 and arm64, each on a runner
+# of its own), then pushed as one multi-arch index to every environment in turn, dev
+# first, with that environment's own AWS role, assumed through GitHub's OIDC
+# token: no AWS key is stored anywhere. Only a release tag pushes: a manual run
+# builds and pushes nothing, so no branch can reach a registry. Each push job
+# runs in its GitHub environment, so the OIDC token's subject is
+# `repo:<owner>/<repo>:environment:<env>`, which each role's trust names, and
+# pilot and prod's required reviewers approve each push. Tags matching
+# `switch-box-v*` are protected.
+#
+# Everything comes from the GitHub environment's variables (none is a secret):
+#
+#   BOX_IMAGES_ROLE_ARN       the role this workflow assumes in that account
+#   BOX_IMAGES_REGION         the registry's region
+#   BOX_IMAGES_REGISTRY       <account>.dkr.ecr.<region>.amazonaws.com
+#   BOX_IMAGES_BOX_REPO       the agent box image's repository, e.g. switch/<env>/box
+#   BOX_IMAGES_WORKERS_REPO   the box workers' image's repository
+#   BOX_IMAGES_SIGNING_KEY    awskms://<key ARN or alias>, the environment's
+#                             cosign key in KMS (the role may sign with it)
+#
+# Every pushed image is signed by its digest with the environment's KMS key,
+# and nothing is written to Sigstore's public log, so no registry or account
+# name is published. Verify with
+#
+#   cosign verify --key awskms://<key> --insecure-ignore-tlog <registry>/<repo>@<digest>
+#
+# The digests are written to the run's summary, for the target `image` and
+# `allowed_images` in each environment's config.
+name: box images release
+
+on:
+  push:
+    tags:
+      - "switch-box-v*"
+  # A manual run builds both images and pushes nothing.
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: box-images-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: build ${{ matrix.image }} (${{ matrix.arch }})
+    # Each architecture on a runner of its own, natively: build.sh builds for
+    # the machine it runs on, and the box nodes may be Graviton or Intel/AMD.
+    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: true
+      matrix:
+        image: [switch-agent-box, switch-box-workers]
+        arch: [amd64, arm64]
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - name: Check out
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Version
+        id: version
+        env:
+          REF_NAME: ${{ github.ref_name }}
+          REF_TYPE: ${{ github.ref_type }}
+          SHA: ${{ github.sha }}
+        run: |
+          if [ "$REF_TYPE" = tag ]; then
+            version=${REF_NAME#switch-box-v}
+            printf '%s' "$version" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z.]+)?$' \
+              || { echo "not a release tag: $REF_NAME" >&2; exit 1; }
+          else
+            version="manual-${SHA:0:12}"
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Set up pnpm
+        if: ${{ matrix.image == 'switch-agent-box' }}
+        uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+        with:
+          version: 11.5.3
+
+      - name: Set up Node
+        if: ${{ matrix.image == 'switch-agent-box' }}
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version-file: console/.nvmrc
+
+      - name: Build the agent box image
+        if: ${{ matrix.image == 'switch-agent-box' }}
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        # build.sh packs the controller from this checkout, checks the package,
+        # and builds both stages; it pushes nothing without PUSH_REPO.
+        run: |
+          deploy/hosted/box/image/build.sh --from-source "$VERSION"
+          docker image tag "switch-agent-box:$VERSION" "local/${{ matrix.image }}:$VERSION"
+
+      - name: Build the box workers' image
+        if: ${{ matrix.image == 'switch-box-workers' }}
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          docker build --pull -t "local/${{ matrix.image }}:$VERSION" deploy/hosted/controller
+
+      - name: Save the image
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          built=$(docker image inspect "local/${{ matrix.image }}:$VERSION" --format '{{.Architecture}}')
+          [ "$built" = "$ARCH" ] || { echo "built for $built, not $ARCH" >&2; exit 1; }
+          docker save "local/${{ matrix.image }}:$VERSION" | gzip -1 > "${{ matrix.image }}-$ARCH.tar.gz"
+
+      - name: Keep the image for the push jobs
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ${{ matrix.image }}-${{ matrix.arch }}
+          path: ${{ matrix.image }}-${{ matrix.arch }}.tar.gz
+          retention-days: 1
+
+  push:
+    name: push to ${{ matrix.environment }}
+    needs: build
+    # Only a release tag pushes.
+    if: ${{ github.ref_type == 'tag' && startsWith(github.ref_name, 'switch-box-v') }}
+    runs-on: ubuntu-24.04
+    # Each environment's own variables, and any approval rules it has.
+    environment: ${{ matrix.environment }}
+    permissions:
+      contents: read
+      # The OIDC token, for the AWS role.
+      id-token: write
+    strategy:
+      fail-fast: true
+      # One at a time, dev first: a refusal stops the rest.
+      max-parallel: 1
+      matrix:
+        environment: [development, pilot, production]
+    steps:
+      - name: Check the environment's settings
+        env:
+          ROLE_ARN: ${{ vars.BOX_IMAGES_ROLE_ARN }}
+          REGION: ${{ vars.BOX_IMAGES_REGION }}
+          REGISTRY: ${{ vars.BOX_IMAGES_REGISTRY }}
+          BOX_REPO: ${{ vars.BOX_IMAGES_BOX_REPO }}
+          WORKERS_REPO: ${{ vars.BOX_IMAGES_WORKERS_REPO }}
+          SIGNING_KEY: ${{ vars.BOX_IMAGES_SIGNING_KEY }}
+        run: |
+          for repo in "$BOX_REPO" "$WORKERS_REPO"; do
+            printf '%s' "$repo" | grep -qE '^[a-z0-9]+([._/-][a-z0-9]+)*$' \
+              || { echo "BOX_IMAGES_BOX_REPO and BOX_IMAGES_WORKERS_REPO must both be ECR repository names" >&2; exit 1; }
+          done
+          printf '%s' "$SIGNING_KEY" | grep -qE '^awskms://' \
+            || { echo "BOX_IMAGES_SIGNING_KEY must be an awskms:// key" >&2; exit 1; }
+          printf '%s' "$ROLE_ARN" | grep -qE '^arn:aws:iam::[0-9]{12}:role/[A-Za-z0-9+=,.@_/-]+$' \
+            || { echo "BOX_IMAGES_ROLE_ARN is missing or not a role ARN" >&2; exit 1; }
+          [ -n "$REGION" ] || { echo "BOX_IMAGES_REGION is not set" >&2; exit 1; }
+          printf '%s' "$REGISTRY" | grep -qE '^[0-9]{12}\.dkr\.ecr\.[a-z0-9-]+\.amazonaws\.com$' \
+            || { echo "BOX_IMAGES_REGISTRY is missing or not an ECR registry" >&2; exit 1; }
+
+      - name: Assume the environment's role
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
+        with:
+          role-to-assume: ${{ vars.BOX_IMAGES_ROLE_ARN }}
+          aws-region: ${{ vars.BOX_IMAGES_REGION }}
+          role-session-name: box-images-${{ github.run_id }}
+
+      - name: Log in to the registry
+        uses: aws-actions/amazon-ecr-login@7290e214a610b32bc0eef81748948b6d466a8783 # v2.2.0
+        with:
+          mask-password: "true"
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
+
+      - name: Install cosign
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+
+      - name: Fetch the images
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          path: images
+
+      - name: Push and sign
+        env:
+          REGISTRY: ${{ vars.BOX_IMAGES_REGISTRY }}
+          BOX_REPO: ${{ vars.BOX_IMAGES_BOX_REPO }}
+          WORKERS_REPO: ${{ vars.BOX_IMAGES_WORKERS_REPO }}
+          SIGNING_KEY: ${{ vars.BOX_IMAGES_SIGNING_KEY }}
+          VERSION: ${{ needs.build.outputs.version }}
+          ENVIRONMENT: ${{ matrix.environment }}
+        run: |
+          {
+            echo "### $ENVIRONMENT"
+            echo
+            echo "| image | digest |"
+            echo "|---|---|"
+          } >> "$GITHUB_STEP_SUMMARY"
+          for pair in "switch-agent-box:$BOX_REPO" "switch-box-workers:$WORKERS_REPO"; do
+            image=${pair%%:*}
+            repo=${pair#*:}
+            target="$REGISTRY/$repo:$VERSION"
+            # One image per architecture, then one multi-arch index over both,
+            # which is what a box pulls by digest.
+            for arch in amd64 arm64; do
+              gunzip -c "images/$image-$arch/$image-$arch.tar.gz" | docker load
+              docker image tag "local/$image:$VERSION" "$target-$arch"
+              docker push "$target-$arch"
+            done
+            docker buildx imagetools create -t "$target" "$target-amd64" "$target-arm64"
+            index=$(docker buildx imagetools inspect "$target" --format '{{json .Manifest}}' | jq -r .digest)
+            printf '%s' "$index" | grep -qE '^sha256:[0-9a-f]{64}$' || { echo "no digest for $target" >&2; exit 1; }
+            digest="$REGISTRY/$repo@$index"
+            # Signed by digest, never by tag, with the environment's KMS key and
+            # nothing sent to the public transparency log: the index and each
+            # architecture's image under it.
+            cosign sign --yes --recursive --key "$SIGNING_KEY" --tlog-upload=false "$digest"
+            echo "| $image | \`$index\` |" >> "$GITHUB_STEP_SUMMARY"
+          done

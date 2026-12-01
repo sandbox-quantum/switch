@@ -486,6 +486,14 @@
         "verb": "get"
       },
       {
+        "group": "metrics.k8s.io",
+        "name": "box-0",
+        "namespace": "(box)",
+        "resource": "pods",
+        "subresource": "",
+        "verb": "get"
+      },
+      {
         "group": "",
         "name": "",
         "namespace": "(box)",
@@ -539,6 +547,14 @@
         "group": "",
         "name": "",
         "namespace": "(box)",
+        "resource": "configmaps",
+        "subresource": "",
+        "verb": "create"
+      },
+      {
+        "group": "",
+        "name": "",
+        "namespace": "switch-hosted",
         "resource": "configmaps",
         "subresource": "",
         "verb": "create"
@@ -619,6 +635,14 @@
         "group": "",
         "name": "switch-ca",
         "namespace": "(box)",
+        "resource": "configmaps",
+        "subresource": "",
+        "verb": "get"
+      },
+      {
+        "group": "",
+        "name": "box-rollout",
+        "namespace": "switch-hosted",
         "resource": "configmaps",
         "subresource": "",
         "verb": "get"
@@ -742,6 +766,22 @@
         "resource": "persistentvolumes",
         "subresource": "",
         "verb": "list"
+      },
+      {
+        "group": "apps",
+        "name": "box",
+        "namespace": "(box)",
+        "resource": "statefulsets",
+        "subresource": "",
+        "verb": "patch"
+      },
+      {
+        "group": "",
+        "name": "box-rollout",
+        "namespace": "switch-hosted",
+        "resource": "configmaps",
+        "subresource": "",
+        "verb": "update"
       },
       {
         "group": "",

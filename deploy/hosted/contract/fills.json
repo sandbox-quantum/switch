@@ -15,6 +15,7 @@
   "__PREVIOUS_BOX_IMAGE_3__": "registry.example/hosted-agents-box@sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
   "__SERVER_CIDR__": "192.0.2.0/28",
   "__SERVER_HOST__": "switch-core.example.net",
+  "__SQUID_IP__": "203.0.113.53",
   "__ZONE__": "xx-example-1a",
   "kubernetes_service_ip": "203.0.113.1"
 }

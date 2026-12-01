@@ -323,7 +323,12 @@ export function controllerSystemUnit(
   config: SeparateUsersConfig,
   run: { cli: string; envFile: string | null; path: string }
 ): string {
-  const quote = (value: string) => `"${value.replace(/(["\\])/g, '\\$1').replace(/%/g, '%%')}"`;
+  const quote = (value: string) =>
+    `"${value
+      .replace(/(["\\])/g, '\\$1')
+      .replace(/\n/g, '\\n')
+      .replace(/\r/g, '\\r')
+      .replace(/%/g, '%%')}"`;
   const args = [
     config.node,
     run.cli,

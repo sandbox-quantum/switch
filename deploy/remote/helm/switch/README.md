@@ -519,15 +519,21 @@ no further setup.
   `decision.networkPolicy.enabled: false`.
 
 To use a decision service run elsewhere instead, leave `decision.enabled` off
-and set `switchCore.decision.endpointUrl`. Workspaces are offered the
-backends that service lists in its `/health`; `bedrockEnabled` matters only
-for a service too old to list them, to offer Haiku on Bedrock. If that service requires a token, put it in a Secret and
+and set `switchCore.decision.endpointUrl`. Every workspace uses the model
+that service is configured with. If that service requires a token, put it in a Secret and
 name it in `switchCore.decision.apiKey.existingSecret` (key
 `existingSecretKey`, default `token`); switch-core sends it as
 `DECISION_API_KEY`. Setting both `decision.enabled` and an endpoint is refused
 at render time. With neither,
 auto-route is unavailable until a workspace admin sets up a backend in Switch
-Console. `switchCore.decision.timeoutSeconds` sets `DECISION_TIMEOUT_SECONDS`.
+Console. `switchCore.decision.timeoutSeconds` sets `DECISION_TIMEOUT_SECONDS`
+(empty keeps switch-core's default of 7 s, which sits above the decision
+service's 6 s deadline; keep it there). `switchCore.decision.breakerFailures`
+and `breakerCooloffSeconds` set `DECISION_BREAKER_FAILURES` and
+`DECISION_BREAKER_COOLOFF_S`, the breaker each switch-core pod opens after
+that many decisions in a row fail (defaults 5 and 300 s). To turn auto-route
+off for the whole server during an incident, run `switch-auto-route off` in a
+switch-core pod; see `docs/old/decision-routing.md`.
 
 ## Agent management
 
@@ -592,7 +598,7 @@ switchCore:
   hostedLaunchCapacity: 20
   hostedProvisionsPerMinute: 5       # optional; switch-core's default is 5
   hostedBoxCeiling: 50               # optional; switch-core's default is 50
-  hostedPoolSize: 10                 # optional; the warm pool, default 0 (none, at most 50)
+  hostedPoolSize: 10                 # optional; the warm pool, default 0 (none)
   hostedLaunchCapacityPerWorkspace: 0  # optional; 0 (the default) is no limit
   hostedBoxesPerPerson: 8            # optional; switch-core's default is 8
   visibilityKeyedIdKeySecret: switch-visibility-key          # key: keyed-id.key

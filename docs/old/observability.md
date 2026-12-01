@@ -21,8 +21,12 @@ OTLP_LOGS_ENABLED=true                                # optional
 In Helm the same settings are `switchCore.observability.*`, with one
 exception: `OTLP_HEADERS` is `secrets.otlpHeaders`, because the documented use
 for it is a collector's API key and every other credential in that chart comes
-from the Secret rather than the pod spec. Dashboards and alerts are checked in
-under [`deploy/observability/`](../../deploy/observability/).
+from the Secret rather than the pod spec.
+
+Monitors and dashboards are not kept in this repository. They are maintained
+with the deployment's infrastructure, outside it. A new metric is added to the
+catalogue here (see "The three things it emits"), and its monitors and panels
+there.
 
 ## Checking it actually works
 
@@ -170,6 +174,11 @@ which is the reference for what exists. Nothing not declared there can be
 recorded — the registry rejects an unknown name and an attribute the spec does
 not list.
 
+Nothing in this repository checks the monitors and dashboards against the
+catalogue any more: they live with the deployment's infrastructure. Renaming
+or removing a metric here leaves a panel that draws nothing and a monitor that
+never fires, so change the queries that read it there at the same time.
+
 **Traces** are not implemented. See "What is missing" below.
 
 **The agent event streams are counted but not timed.** A long poll is held
@@ -258,7 +267,7 @@ each:
   the send fails rather than going ahead unrecorded.
 
 And a few more record access, so that one actor's volume can be alerted on
-(the security detection rules in `deploy/observability/README.md`). They carry
+(by detection rules kept with the deployment's infrastructure). They carry
 ids and counts only, never message text, file names or tokens, and write
 nothing to the database:
 
@@ -406,6 +415,16 @@ workspace's row-level security. Every replica samples the same rows, so every
 replica reports the same server-wide number: **read these with max, not sum**.
 A sample nobody has refreshed for four sweeps reports nothing rather than a
 stale number.
+
+**What holds auto-route back** is `switch.decision.killswitch_off` (the
+operator's `switch-auto-route off`, re-read by every replica every ten
+seconds, so read with max) and `switch.decision.breaker_open` (each process's
+own breaker, open or half-open after repeated failures; read with max to see
+whether any replica's is open). `switch.decision.untagged{outcome}` counts each
+person's untagged message once by what happened to it, and
+`switch.rooms.routing{mode, source}` counts rooms by routing mode and whether
+each chose it (`own`) or follows a default: sampled every minute from every
+workspace's rooms, the same on every replica, so read with max.
 
 Each message's decision record — one log line, with its fields as `decision.*`
 — is described in `docs/old/decision-routing.md`.

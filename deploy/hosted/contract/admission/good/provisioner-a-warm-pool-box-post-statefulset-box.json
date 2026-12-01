@@ -129,28 +129,32 @@
                   }
                 },
                 {
+                  "name": "NODE_USE_ENV_PROXY",
+                  "value": "1"
+                },
+                {
                   "name": "HTTPS_PROXY",
-                  "value": "http://squid.egress-proxy.svc:3128"
+                  "value": "http://203.0.113.53:3128"
                 },
                 {
                   "name": "https_proxy",
-                  "value": "http://squid.egress-proxy.svc:3128"
+                  "value": "http://203.0.113.53:3128"
                 },
                 {
                   "name": "HTTP_PROXY",
-                  "value": "http://squid.egress-proxy.svc:3128"
+                  "value": "http://203.0.113.53:3128"
                 },
                 {
                   "name": "http_proxy",
-                  "value": "http://squid.egress-proxy.svc:3128"
+                  "value": "http://203.0.113.53:3128"
                 },
                 {
                   "name": "NO_PROXY",
-                  "value": "switch-core.example.net,.svc,.cluster.local,localhost,127.0.0.1"
+                  "value": ".svc,.cluster.local,localhost,127.0.0.1"
                 },
                 {
                   "name": "no_proxy",
-                  "value": "switch-core.example.net,.svc,.cluster.local,localhost,127.0.0.1"
+                  "value": ".svc,.cluster.local,localhost,127.0.0.1"
                 },
                 {
                   "name": "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC",
@@ -268,11 +272,11 @@
                 },
                 {
                   "name": "NO_PROXY",
-                  "value": "switch-core.example.net,.svc,.cluster.local,localhost,127.0.0.1"
+                  "value": ".svc,.cluster.local,localhost,127.0.0.1"
                 },
                 {
                   "name": "no_proxy",
-                  "value": "switch-core.example.net,.svc,.cluster.local,localhost,127.0.0.1"
+                  "value": ".svc,.cluster.local,localhost,127.0.0.1"
                 },
                 {
                   "name": "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC",
@@ -578,28 +582,32 @@
                     }
                   },
                   {
+                    "name": "NODE_USE_ENV_PROXY",
+                    "value": "1"
+                  },
+                  {
                     "name": "HTTPS_PROXY",
-                    "value": "http://squid.egress-proxy.svc:3128"
+                    "value": "http://203.0.113.53:3128"
                   },
                   {
                     "name": "https_proxy",
-                    "value": "http://squid.egress-proxy.svc:3128"
+                    "value": "http://203.0.113.53:3128"
                   },
                   {
                     "name": "HTTP_PROXY",
-                    "value": "http://squid.egress-proxy.svc:3128"
+                    "value": "http://203.0.113.53:3128"
                   },
                   {
                     "name": "http_proxy",
-                    "value": "http://squid.egress-proxy.svc:3128"
+                    "value": "http://203.0.113.53:3128"
                   },
                   {
                     "name": "NO_PROXY",
-                    "value": "switch-core.example.net,.svc,.cluster.local,localhost,127.0.0.1"
+                    "value": ".svc,.cluster.local,localhost,127.0.0.1"
                   },
                   {
                     "name": "no_proxy",
-                    "value": "switch-core.example.net,.svc,.cluster.local,localhost,127.0.0.1"
+                    "value": ".svc,.cluster.local,localhost,127.0.0.1"
                   },
                   {
                     "name": "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC",
@@ -717,11 +725,11 @@
                   },
                   {
                     "name": "NO_PROXY",
-                    "value": "switch-core.example.net,.svc,.cluster.local,localhost,127.0.0.1"
+                    "value": ".svc,.cluster.local,localhost,127.0.0.1"
                   },
                   {
                     "name": "no_proxy",
-                    "value": "switch-core.example.net,.svc,.cluster.local,localhost,127.0.0.1"
+                    "value": ".svc,.cluster.local,localhost,127.0.0.1"
                   },
                   {
                     "name": "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC",

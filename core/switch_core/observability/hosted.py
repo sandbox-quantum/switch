@@ -60,6 +60,7 @@ from switch_core.observability.catalogue import (
     HOSTED_BOX_START_STEP_SECONDS,
     HOSTED_BOXES,
     HOSTED_BOXES_BY_AGENTS,
+    HOSTED_BOXES_BY_IMAGE,
     HOSTED_BOXES_EXPECTED,
     HOSTED_BOXES_REPORTING,
     HOSTED_BOXES_VALVE_MEMORY,
@@ -366,27 +367,41 @@ def record_evictions(evictions: int | None) -> None:
 
 # A box start's cases (the requirement's A and B; a new agent
 # or a resumed session on an awake box isn't a box start) and its stages, in
-# the order they happen: the one place these words are defined, which the
-# dashboard and the monitor read (`test_datadog_artifacts`).
+# the order they happen: the one place these words are defined, so the
+# dashboards and monitors that filter on them must use exactly these.
 START_CASES = ("first_start", "wake")
 START_STAGES = (
     "box_requested",  # the click to the box request (0 when asked for earlier)
     "box_claimed",  # to the operator claiming the request (first start)
     "box_provisioned",  # to the operator's result (first start)
-    "box_running",  # to the scaler seeing the box running
+    "code_issued",  # to Core giving the box its enrolment code
+    "box_running",  # to the scaler seeing the box running: the pod seeing the code
     "controller_enrolled",  # to the box's controller enrolling (first start)
     "controller_reported",  # to the box's controller reporting
     "ready",  # to Core marking the box ready
     "total",  # the click to ready: the stages above, added up
     "since_box_request",  # a first start's box request to ready
+    "first_reply",  # the click to the agent's first message, after ready
+    "reply_after_ready",  # ready to the agent's first message
 )
+# Whether a first start's box came from the warm pool: `yes`, `no` (made from
+# scratch), or `none` for a wake, or a start the claim didn't record.
+START_POOL = ("yes", "no", "none")
 
 
-def record_start_stage(case: str, stage: str, seconds: float) -> None:
+def record_start_stage(case: str, stage: str, seconds: float, from_pool: str) -> None:
     """One stage of a box start. Only the fixed words are ever recorded; a
     negative or absurd figure (a clock change) is not."""
     if case in START_CASES and stage in START_STAGES and 0 <= seconds <= 86_400:
-        metrics().observe(HOSTED_START_SECONDS, {"case": case, "stage": stage}, seconds)
+        metrics().observe(
+            HOSTED_START_SECONDS,
+            {
+                "case": case,
+                "stage": stage,
+                "from_pool": from_pool if from_pool in START_POOL else "none",
+            },
+            seconds,
+        )
 
 
 # The cluster's own steps inside a box start's `box_running` stage, in order,
@@ -638,6 +653,23 @@ class HostedSnapshot:
         default_factory=lambda: dict.fromkeys(AGENT_BUCKETS, 0)
     )
     agents_per_box_max: int = 0
+    # Owned boxes by short image digest (`short_image`), `unknown` if unreported.
+    boxes_by_image: dict[str, int] = field(default_factory=dict)
+
+
+#: How many distinct images the gauge names before folding the rest into
+#: `other`, so a bad report can't grow its series without bound.
+MAX_IMAGES = 20
+
+
+def short_image(digest: object) -> str:
+    """A box's image as the gauge names it: the digest's first 12 hex
+    characters, or `unknown`."""
+    if isinstance(digest, str) and digest.startswith("sha256:"):
+        hexpart = digest[len("sha256:") :]
+        if len(hexpart) == 64 and all(c in "0123456789abcdef" for c in hexpart):
+            return hexpart[:12]
+    return "unknown"
 
 
 def agent_bucket(agents: int) -> str:
@@ -726,6 +758,11 @@ def _count_box(
     if state is None:
         return
     snap.boxes[state] += 1
+    facts = (row.heartbeat or {}).get("box")
+    image = short_image(facts.get("image") if isinstance(facts, Mapping) else None)
+    if image not in snap.boxes_by_image and len(snap.boxes_by_image) >= MAX_IMAGES:
+        image = "other"
+    snap.boxes_by_image[image] = snap.boxes_by_image.get(image, 0) + 1
     if agents is not None:
         snap.boxes_by_agents[agent_bucket(agents)] += 1
         snap.agents_per_box_max = max(snap.agents_per_box_max, agents)
@@ -867,6 +904,8 @@ def snapshot_readings(snap: HostedSnapshot) -> Iterator[GaugeReading]:
             float(snap.boxes_by_agents[bucket]),
             {"agents": bucket},
         )
+    for image, count in sorted(snap.boxes_by_image.items()):
+        yield GaugeReading(HOSTED_BOXES_BY_IMAGE, float(count), {"image": image})
     yield GaugeReading(HOSTED_AGENTS_PER_BOX_MAX, float(snap.agents_per_box_max), {})
 
 
