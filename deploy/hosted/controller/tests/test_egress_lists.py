@@ -1377,7 +1377,7 @@ def test_a_pass_writes_the_host_rules_beside_the_box_files() -> None:
 
 def test_the_controller_reaches_every_provider_its_gateway_forwards_and_the_agents_none_of_them():
     """Anthropic, OpenAI and Vertex: the gateway's providers are on the controller's list, and refused to a split
-    box's agents even with the open web, so their calls go through the gateway and its daily cap."""
+    box's agents even with the open web, so their calls go through the gateway, which holds the key."""
     box = BoxEgress("agents-user-ada", (), split=True, open_web=True)
     files, conf = _conf(box)
     for host in ("api.anthropic.com", "api.openai.com", "aiplatform.googleapis.com"):
