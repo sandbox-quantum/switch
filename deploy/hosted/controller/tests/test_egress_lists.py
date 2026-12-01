@@ -112,7 +112,9 @@ def test_a_bad_default_part_is_refused(tmp_path):
 
 def test_an_unsplit_box_keeps_the_provider_hosts_on_its_own_login_as_today():
     box = BoxEgress("agents-user-bo", ())
-    assert set(box.agent_hosts()) == set(PARTS["base"]) | set(PARTS["ai-providers"])
+    assert set(box.agent_hosts()) == (
+        set(PARTS["base"]) | set(PARTS["provider-clis"]) | set(PARTS["ai-providers"])
+    )
     files = box_files(box)
     assert set(files) == {"bo.conf", "bo.list"}
     assert "github.com" not in files["bo.list"]
@@ -120,7 +122,8 @@ def test_an_unsplit_box_keeps_the_provider_hosts_on_its_own_login_as_today():
 
 def test_a_split_box_moves_the_provider_hosts_to_the_controllers_login_only():
     box = BoxEgress("agents-user-ada", ("github",), split=True)
-    assert not set(box.agent_hosts()) & set(PARTS["ai-providers"])
+    # Only Google's token endpoint, which the agents' own Antigravity renews its login at too.
+    assert set(box.agent_hosts()) & set(PARTS["ai-providers"]) == {"oauth2.googleapis.com"}
     assert set(PARTS["ai-providers"]) <= set(box.ctl_hosts())
     files = box_files(box)
     assert files["ada.conf"].splitlines()[1:] == [
@@ -133,9 +136,28 @@ def test_a_split_box_moves_the_provider_hosts_to_the_controllers_login_only():
     ]
     assert "aiplatform.googleapis.com" in files["ada.ctl.list"]
     # A Codex ChatGPT sign-in: the gateway calls its backend and renews it at OpenAI's sign-in, on its own login.
-    for host in ("chatgpt.com", "auth.openai.com"):
+    for host in ("chatgpt.com", "auth.openai.com", "platform.claude.com"):
         assert host in files["ada.ctl.list"].split()
         assert host not in files["ada.list"].split()
+
+
+def test_every_box_lets_its_agents_cursor_and_antigravity_reach_their_providers():
+    """Those two CLIs keep their login on the box and call their providers themselves. Their browser sign-in runs in
+    the controller, which on a split box goes out on its own login: so both logins name their hosts."""
+    for split in (False, True):
+        box = BoxEgress("agents-user-ada", (), split=split)
+        files = box_files(box)
+        for host in (
+            "api2.cursor.sh",
+            "agentn.api5.cursor.sh",
+            "cloudcode-pa.googleapis.com",
+            "www.googleapis.com",
+        ):
+            assert host in files["ada.list"].split()
+            if split:
+                assert host in files["ada.ctl.list"].split()
+    with pytest.raises(EgressConfigError):
+        parse_egress(json.dumps({"agents-user-ada": {"parts": ["provider-clis"]}}), BOXES, ())
 
 
 def test_github_downloads_are_off_unless_asked_for_on_their_own():
@@ -943,9 +965,10 @@ def test_an_open_split_box_reaches_any_host_but_the_ai_providers_and_its_control
     assert "http_access allow b_ada" in conf
     deny = conf.index("http_access deny b_ada ai_ada")
     assert deny < conf.index("http_access allow b_ada")  # the AI providers are refused first
+    # Google's token endpoint is left to the agents: their own Antigravity renews its login there.
     assert (
         "acl ai_ada dstdomain -n aiplatform.googleapis.com api.anthropic.com api.openai.com auth.openai.com "
-        "chatgpt.com oauth2.googleapis.com"
+        "chatgpt.com platform.claude.com"
     ) in conf
     assert "ada.list" not in files  # no list limits the agents
     assert files["ada.ctl.list"].split() == box.ctl_hosts()  # the controller's login is unchanged
