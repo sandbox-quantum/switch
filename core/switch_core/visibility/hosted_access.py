@@ -59,6 +59,7 @@ from switch_core.db.stores.hosted_machine_store import (
     owner_paused,
     owner_suspended,
     workspace_on,
+    workspaces_on,
 )
 from switch_core.db.tenant_lookup import tenants_of_cloud_machine, tenants_of_user
 from switch_core.keys import Keyring
@@ -517,9 +518,9 @@ class HostedAccess:
         machine_id: str,
         controllers: list[tuple[str, str]],
     ) -> None:
-        only_workspace = (
-            len(await tenants_of_cloud_machine(self.session_factory, machine_id)) <= 1
-        )
+        # The workspaces the box serves: a box serves only its own, so a stray
+        # row from before a box per workspace doesn't keep it running.
+        only_workspace = len(await workspaces_on(self.session_factory, machine_id)) <= 1
         # The box serves nobody else: stop it now, without waiting on the revoke.
         if only_workspace:
             await self._stop_box(machine_id, "turned_off")
@@ -602,21 +603,24 @@ class HostedAccess:
     async def _controllers_of(
         self, machine_id: str, *, tenant_id: str | None
     ) -> list[tuple[str, str]]:
-        """(workspace, controller) for the box's controllers: every workspace's
-        for a pause, one workspace's for a turn-off."""
-        tenants = (
-            [tenant_id]
-            if tenant_id is not None
-            else await tenants_of_cloud_machine(self.session_factory, machine_id)
-        )
-        found: list[tuple[str, str]] = []
-        for tenant in tenants:
-            async with tenant_session(self.session_factory, tenant) as session:
-                workspace = await workspace_on(session, machine_id)
-                await session.commit()
-            if workspace is not None and workspace.controller_id is not None:
-                found.append((tenant, workspace.controller_id))
-        return found
+        """(workspace, controller) for the box's controllers: every one it
+        holds for a pause, a stray row's from before a box per workspace
+        included (`every_row`), so nothing on it keeps a credential; the box's
+        own workspace's for a turn-off."""
+        if tenant_id is None:
+            return [
+                (row.tenant_id, row.controller_id)
+                for row in await workspaces_on(
+                    self.session_factory, machine_id, every_row=True
+                )
+                if row.controller_id is not None
+            ]
+        async with tenant_session(self.session_factory, tenant_id) as session:
+            workspace = await workspace_on(session, machine_id)
+            await session.commit()
+        if workspace is None or workspace.controller_id is None:
+            return []
+        return [(tenant_id, workspace.controller_id)]
 
     async def _revoke(
         self,

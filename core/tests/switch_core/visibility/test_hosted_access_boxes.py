@@ -195,3 +195,19 @@ async def test_a_pause_leaves_a_v1_machine_alone_beside_nothing_else(
     machine = await _machine(rls_harness, machine_id)
     assert machine.desired_state == "running" and machine.stop_reason is None
     assert revoker.revoked == []
+
+
+async def test_a_pause_revokes_a_stray_rows_controller_too(
+    rls_harness: RLSHarness,
+) -> None:
+    """A box from before a box per workspace, its own workspace A, still
+    holding B's row and controller: the box serves only A, but a pause
+    revokes everything it holds, B's controller included."""
+    user_id, operator_id, [a, b] = await _world(rls_harness, workspaces=2)
+    machine_id, controllers = await _box(rls_harness, user_id, [a, b])
+    assert (await _machine(rls_harness, machine_id)).tenant_id == a
+    revoker = FakeRevoker()
+    access = _access(rls_harness, revoker)
+    await access.pause(actor_id=operator_id, user_id=user_id, reason="Misuse")
+    assert sorted(revoker.revoked) == sorted(controllers)
+    assert {tenant for tenant, _ in revoker.revoked} == {a, b}

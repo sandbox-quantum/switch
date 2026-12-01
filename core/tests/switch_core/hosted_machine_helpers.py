@@ -17,7 +17,7 @@ from switch_core.db.models import (
     MachineWorkspace,
     Tenant,
 )
-from switch_core.db.stores.hosted_machine_store import workspace_on
+from switch_core.db.stores.hosted_machine_store import _workspace_row
 from switch_core.tenant_context import current_tenant_id
 
 
@@ -77,8 +77,10 @@ async def link_controller(
     session: AsyncSession, machine: CloudMachine
 ) -> AgentController:
     """The cloud controller the machine enrolled as in the bound workspace,
-    linked to the workspace's row on it."""
-    workspace = await workspace_on(session, machine.id)
+    linked to the workspace's row on it: the row whether or not the machine
+    serves that workspace now, so a test can seed an older box's second row
+    with its controller."""
+    workspace = await _workspace_row(session, machine.id)
     assert workspace is not None
     controller = AgentController(
         owner_id=machine.owner_id, name="Switch Cloud", kind="ec2"
