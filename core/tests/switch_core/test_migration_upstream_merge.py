@@ -91,8 +91,11 @@ _AFTER_FIFTEENTH = (
 # joining it with ours: the head.
 _MAIN_SIXTEENTH = "8e3f1a6c2d94"  # users.organizations_created
 _SIXTEENTH_MERGE = "e4b9d1c7a2f5"
-# Revisions after the sixteenth merge, in order; the last is the head.
-_AFTER_SIXTEENTH = ("fe9cf47d119d",)  # the session-activity writer announces
+# Ours after the sixteenth merge, in order; the last is the head.
+_AFTER_SIXTEENTH = (
+    "a7d3e9f1c4b2",  # users.hosted_deleting_at
+    "fe9cf47d119d",  # the session-activity writer announces
+)
 _HEAD = _AFTER_SIXTEENTH[-1]
 _EIGHTH_MAIN_MERGE = "97c1c62e3ca3"
 _MAIN_ARCHIVE_HEAD = "e2c7a94f1b38"
@@ -338,7 +341,7 @@ def _without_main_thirteenth(ran: list[str]) -> list[str]:
     """An upgrade from before the thirteenth merge ends with that merge, and
     runs main's `e223eae63078` once, somewhere after its parent `c18f5ebeef66`
     (when that runs too). Check that, and return the run without the two."""
-    # The revisions after the sixteenth merge last, in order.
+    # Ours after the sixteenth merge last, in order.
     assert ran[-len(_AFTER_SIXTEENTH) :] == list(_AFTER_SIXTEENTH)
     ran = ran[: -len(_AFTER_SIXTEENTH)]
     # The sixteenth merge last of the rest, and main's one after the fifteenth
@@ -412,8 +415,7 @@ async def _missing(engine: AsyncEngine) -> list[str]:
 
 
 def test_there_is_exactly_one_head_and_it_is_the_merge() -> None:
-    """One head, a straight line after the sixteenth merge, which joins a
-    straight line of ours after
+    """One head, ours after the sixteenth merge, which joins a straight line of ours after
     the fifteenth merge with main's one revision after it; the fifteenth joins
     the fourteenth with main's next;
     the fourteenth joins ours after the thirteenth merge with main's three
