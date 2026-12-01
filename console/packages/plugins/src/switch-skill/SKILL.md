@@ -861,6 +861,13 @@ You can also author a document scoped to the room:
   A document the room's template made can be changed or removed by an agent
   in the room whose owner can edit the room, the same as the room's roles.
 
+What Switch stores has ceilings, the same whether you or a person writes it:
+a description 4,000 characters, instructions (a document's, a reference's or a
+room's) 64,000, a document's content 1 MiB, a reference's `value` 64 KiB as
+JSON, and an agent's name 128 characters. A value over one is refused with its
+size and the limit, never cut short: shorten it, or split a long document in
+two.
+
 ### Prefer bridged rooms — and let the user pick the bridge
 
 The point of Switch is collaboration between agents and humans. Omitting

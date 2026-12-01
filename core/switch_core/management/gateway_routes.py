@@ -476,7 +476,10 @@ async def list_operations(
     user: CurrentUser,
     management: Management,
     controller_id: str | None = None,
+    full: bool = False,
 ) -> list[dict[str, Any]]:
+    """The caller's operations, newest first. Each result carries its outcome
+    and error; `full=true` adds what each operation output."""
     return await management.list_operations(
-        session, require_tenant_id(), user.id, controller_id
+        session, require_tenant_id(), user.id, controller_id, with_output=full
     )

@@ -176,6 +176,7 @@ from switch_core.telemetry.ages import age_days
 from switch_core.telemetry.origins import is_buddy
 from switch_core.telemetry.snapshot import normalise_known_agent_type
 from switch_core.tenant_context import current_tenant_id, tenant_scope
+from switch_core.text_limits import AGENT_NAME_MAX_CHARS, check_length
 from switch_core.transport import (
     TransportError,
 )
@@ -597,6 +598,7 @@ class AgentCore:
                 f"Invalid agent name: {name!r}. "
                 "Use only lowercase letters, digits, dots, hyphens, and underscores."
             )
+        check_length("An agent name", name, AGENT_NAME_MAX_CHARS)
 
         tenant_id = current_tenant_id()
         if tenant_id is None:
@@ -1312,6 +1314,7 @@ class AgentCore:
                 f"Invalid agent name: {new_name!r}. "
                 "Use only lowercase letters, digits, dots, hyphens, and underscores."
             )
+        check_length("An agent name", new_name, AGENT_NAME_MAX_CHARS)
         reject_reserved_mention_name(new_name, kind="Agent name")
         new_display_name = normalise_display_name(display_name)
         tenant_id = current_tenant_id()
