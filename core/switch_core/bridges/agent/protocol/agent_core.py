@@ -3147,6 +3147,13 @@ class AgentCore:
             roots = await self.message_store.list_by_transport_event_ids(
                 session, room_id, orphan_roots
             )
+            # Where the page ends, taken before a cut multi-file message's
+            # earlier parts are added: they can be older than the page's edge,
+            # and paging back from them would skip what was posted between.
+            page_times = [
+                ts for ts in (_epoch_ms(row.sent_at) for row in rows) if ts is not None
+            ]
+            oldest_ts: int | None = min(page_times) if page_times else None
             rows = await self._with_cut_attachment_groups(session, room_id, rows)
             attachments = await self.message_store.attachments_for(
                 session, [row.id for row in rows + roots]
@@ -3162,7 +3169,6 @@ class AgentCore:
         }
 
         groups: dict[str, dict[str, Any]] = {}
-        oldest_ts: int | None = None
         for row in rows:
             entry = entries[row.transport_event_id]
             root_id = self._thread_root_id(row)
@@ -3176,7 +3182,6 @@ class AgentCore:
             ts = entry["timestamp"]
             if ts is not None:
                 group["latest"] = max(group["latest"], ts)
-                oldest_ts = ts if oldest_ts is None else min(oldest_ts, ts)
 
         for root_id, group in groups.items():
             if group["root"] is None:

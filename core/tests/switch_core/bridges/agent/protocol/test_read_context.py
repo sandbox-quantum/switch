@@ -530,6 +530,46 @@ class TestTruncation:
 
 
 class TestWindowing:
+    async def test_paging_back_from_a_cut_group_skips_nothing(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        """`oldest_timestamp` is the page's own edge, not the earlier part of a
+        cut group read in to give it its text: someone else's message posted
+        between the parts is on the next page."""
+        async with session_factory() as session:
+            room_id, client_id = await _make_room(session)
+            for event_id, body, at, index in [
+                ("$part0", "two files", 0, 0),
+                ("$between", "", 1, None),
+                ("$part1", "two.pdf", 2, 1),
+            ]:
+                if index is None:
+                    await _write(session, room_id, client_id, event_id, at=at)
+                    continue
+                await _write(
+                    session,
+                    room_id,
+                    client_id,
+                    event_id,
+                    body=body,
+                    at=at,
+                    msgtype="m.file",
+                    attachments=[MessageAttachment(uri=f"mxc://s/{at}", filename=body)],
+                    content={
+                        "body": body,
+                        ATTACHMENT_GROUP_KEY: {"id": "g1", "index": index, "total": 2},
+                    },
+                )
+            await session.commit()
+
+        service = _service(session_factory)
+        first = await service.read_context("agent-1", room_id, limit=1)
+        assert first["oldest_timestamp"] == _ms(2)
+        second = await service.read_context(
+            "agent-1", room_id, before_ms=first["oldest_timestamp"]
+        )
+        assert "$between" in [t["root"]["id"] for t in second["threads"]]
+
     async def test_before_excludes_the_boundary(
         self, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:
