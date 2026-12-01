@@ -1133,6 +1133,70 @@
       "sha256": "16fac58fdb514a1d26995554ad30d77e12cc9a59d5de87e4087d89f93f899e89"
     },
     {
+      "path": "admission/good/provisioner-the-same-person-s-box-in-another-workspace-post-configmap-claude-managed-settings.json",
+      "sha256": "8fcb74f4fe0579faf883d8c6f45d597cd3474a2907d5f897795424e3e97ae3b2"
+    },
+    {
+      "path": "admission/good/provisioner-the-same-person-s-box-in-another-workspace-post-configmap-switch-ca.json",
+      "sha256": "4f75ac605b7f105400d9ccfe0eb2d91d0101556b4173c8fc71af792140a4e560"
+    },
+    {
+      "path": "admission/good/provisioner-the-same-person-s-box-in-another-workspace-post-namespace-box-namespace.json",
+      "sha256": "dcfd2ab2c7854fc2d195e5dc77a32491a8cd114494659d288428b72e1508dc88"
+    },
+    {
+      "path": "admission/good/provisioner-the-same-person-s-box-in-another-workspace-post-networkpolicy-agent-egress.json",
+      "sha256": "2a29ea2a6c0d15f901c176693adc1bc08422c3ad74bf0f84353e7fc28313ecd3"
+    },
+    {
+      "path": "admission/good/provisioner-the-same-person-s-box-in-another-workspace-post-networkpolicy-default-deny.json",
+      "sha256": "c4dc03e3f63fda336c69bd1d34af1c4fc917a86eee2f8c5b903bcd4b26330ab7"
+    },
+    {
+      "path": "admission/good/provisioner-the-same-person-s-box-in-another-workspace-post-persistentvolumeclaim-data-agents.json",
+      "sha256": "09f1dd470541f63bbcd6f1ec80ad9cca3d3886d7ebadf014e827ebb315033969"
+    },
+    {
+      "path": "admission/good/provisioner-the-same-person-s-box-in-another-workspace-post-persistentvolumeclaim-data-controller.json",
+      "sha256": "6afd87528729628d710476d39d241892a5d8afe6b525ea9dc8f4c44e3a96b5ce"
+    },
+    {
+      "path": "admission/good/provisioner-the-same-person-s-box-in-another-workspace-post-resourcequota-no-shared-services-priority.json",
+      "sha256": "42475cf5f447339f5b1bbab362159c92452fe381f9438b6199c2a2c58a9fa81d"
+    },
+    {
+      "path": "admission/good/provisioner-the-same-person-s-box-in-another-workspace-post-rolebinding-switch-box-watch.json",
+      "sha256": "64fa90ecfb00454721654d6aa95f9f549c24a755efab04bd78ab1a7d83a91548"
+    },
+    {
+      "path": "admission/good/provisioner-the-same-person-s-box-in-another-workspace-post-rolebinding-switch-operator-restart.json",
+      "sha256": "2a9e83035cba6bee8a5edf96b75317cbc8bc883c20926af52967a1a0484afe67"
+    },
+    {
+      "path": "admission/good/provisioner-the-same-person-s-box-in-another-workspace-post-secret-switch-enrol.json",
+      "sha256": "b50f3ae51269f1dee8a54dca22815ad6ff551e8e2fe256262afdebe5f8aa44dd"
+    },
+    {
+      "path": "admission/good/provisioner-the-same-person-s-box-in-another-workspace-post-secret-switch-proxy-login.json",
+      "sha256": "170a084fd5d6f5956be1be2d724758b8c7724dad40159caf60a265eba3771981"
+    },
+    {
+      "path": "admission/good/provisioner-the-same-person-s-box-in-another-workspace-post-serviceaccount-box.json",
+      "sha256": "36abb07de435508abb4313dc5e865fcd484c9cbdf0748b50226c22f3b1f47499"
+    },
+    {
+      "path": "admission/good/provisioner-the-same-person-s-box-in-another-workspace-post-statefulset-box.json",
+      "sha256": "b6dd523910523a64a5e47a32f118ba138daed077ba77088b7b425612cd4c2f9c"
+    },
+    {
+      "path": "admission/good/provisioner-the-same-person-s-box-in-another-workspace-put-secret-box-map.json",
+      "sha256": "1fe07ec7036e2c5d1715857327b3029bd1a6fbab9cb731fb6b44556ce75dcc23"
+    },
+    {
+      "path": "admission/good/provisioner-the-same-person-s-box-in-another-workspace-put-secret-box-owners.json",
+      "sha256": "5df2d0121bcfc4b4606c2c47487f820c0e43d0ab3f99d0a860fa04c40cfcf75e"
+    },
+    {
       "path": "admission/good/reaper-an-unclaimed-pool-box-s-namespace-deleted-delete-namespace-box-namespace.json",
       "sha256": "081a7e0e7a44ea216bb7cc303e641083e6b6e843d1059ababe7edd4705758e9c"
     },

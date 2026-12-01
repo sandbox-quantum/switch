@@ -779,8 +779,23 @@ def run_services() -> Cluster:
 
     _migration_copy(cluster, 6, box_keyed=False)
     _migration_copy(cluster, 7, box_keyed=True)
-    # Last: it adds entries to the home lists, which every later sample's setup would carry.
+    # Last, as these add entries to the home lists, which every later sample's setup would carry.
     _retry_takes_over_box_map(cluster, core, op)
+    # The same person's box in another workspace: a second machine, box-keyed (never their person-keyed name), with
+    # its own box-map entry and a second `box-owners` entry naming the same person.
+    second = {
+        "action_id": "contract-second-workspace",
+        "machine_id": _machine(11),
+        "user_keyed_id": _keyed(1),
+        "size": "base",
+        "claim_token": TOKEN,
+        "box_keyed_id": _keyed(11 + 32),
+        "namespace": box_namespace(_keyed(11 + 32)),
+    }
+    with cluster.acting(
+        ACCOUNT["provisioner"], "provisioner: the same person's box in another workspace"
+    ):
+        op.provision(box_operator.ProvisionAction.parse(second))
     return cluster
 
 
