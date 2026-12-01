@@ -1170,8 +1170,12 @@ class CollaborationCore:
                 session, self._bridge_id
             )
             client_records = {
-                user.client_id: await self._client_store.get(session, user.client_id)
-                for user in users
+                client.id: client
+                for client in await self._client_store.get_many(
+                    session,
+                    self._bridge_tenant_id,
+                    {user.client_id for user in users},
+                )
             }
 
         self._adapter.prime_mention_targets(
@@ -1311,7 +1315,10 @@ class CollaborationCore:
         """Bring the platform in line with `current`, the tenant's agents:
         the agents of `compared` this copy gave an identity to are renamed,
         relabelled or let go of to match it, then every agent's identity is
-        provisioned."""
+        provisioned. Nothing, in a quiet copy of a bridge whose platform
+        identities only the holder keeps (`provisions_identities_when_quiet`)."""
+        if not self._active and not self._adapter.provisions_identities_when_quiet:
+            return
         # Deleted, renamed or relabelled since the last run here, wherever that
         # was served: a change served by another process reaches this copy of
         # the bridge only through a re-read.
