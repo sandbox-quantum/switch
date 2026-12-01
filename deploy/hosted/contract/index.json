@@ -53,6 +53,90 @@
       "sha256": "a6fe88448697f4f9839e0484b0c37f2dd6872627897fc8f2a6eb19050d923e52"
     },
     {
+      "path": "admission/bad/image-update-a-command.json",
+      "sha256": "cbc66d51d9bedd02f48b7e823c5939ea989efb3f4e362b1c044a87c75b8ff494"
+    },
+    {
+      "path": "admission/bad/image-update-a-digest-not-listed.json",
+      "sha256": "8ecbd530120aaa5609b047217993d1f7cf5e06026f8870790d9a50e9ef9b68f7"
+    },
+    {
+      "path": "admission/bad/image-update-a-tag.json",
+      "sha256": "dd309ae06ffea147a991f503a7fe5993e1819eda87026e30e3bd0f1d6166c481"
+    },
+    {
+      "path": "admission/bad/image-update-a-template-annotation.json",
+      "sha256": "97f144e1be0460a8e9597fd4ff25fee9dc48a4cde0f25c0f82ee40f929d156d8"
+    },
+    {
+      "path": "admission/bad/image-update-a-template-label.json",
+      "sha256": "c6353c1612c7658e65361c885d562d2624f34f62f487a2efab5cbf675148552a"
+    },
+    {
+      "path": "admission/bad/image-update-a-volume-mount.json",
+      "sha256": "5c9e9f3dcad3ab63bf09975db627888c40da3905344b81038a9b79e2d3c2b1e5"
+    },
+    {
+      "path": "admission/bad/image-update-an-extra-container.json",
+      "sha256": "1de3e56e445aa8e374a0ed81b2889aa5001376839568e8d1d25b53a38e4667b4"
+    },
+    {
+      "path": "admission/bad/image-update-another-image-for-one-container.json",
+      "sha256": "9e967b082a8b93ebe982865ce66794471a0a7bfc1db8cc0dc1c2a1f1654c3f1d"
+    },
+    {
+      "path": "admission/bad/image-update-another-statefulset.json",
+      "sha256": "c82fe965f480ce3a2a977a5f8dfb60d2145bf6d4647a3e81c8fcd005551b2553"
+    },
+    {
+      "path": "admission/bad/image-update-args.json",
+      "sha256": "a2fad7ad4f89cde8ce98fe76cdaed2d82268d0ade942c8fe958cd94fb7159e28"
+    },
+    {
+      "path": "admission/bad/image-update-env.json",
+      "sha256": "ffdbce5751e8c3f4916b4a987e61488d1bdc2252a3b6eb3cc90be430ae02d3bb"
+    },
+    {
+      "path": "admission/bad/image-update-host-network.json",
+      "sha256": "408dd1eb2b0bc77d9b8deffeaf964fd44a85fc73893a364f3868580ed502ae7c"
+    },
+    {
+      "path": "admission/bad/image-update-node-selector.json",
+      "sha256": "64b28a1ea4ae8b97b44ce65f2a21990a93e377013984e2ae2b1661271119931d"
+    },
+    {
+      "path": "admission/bad/image-update-outside-a-box-namespace.json",
+      "sha256": "953f80c188c1e7de03455f3f488a2382e632c2487b4057c1d8262c8a1090d229"
+    },
+    {
+      "path": "admission/bad/image-update-replicas.json",
+      "sha256": "58dfd983664e1f44116babd97c6d18e472f5394009a2534135e8718540eaa8c2"
+    },
+    {
+      "path": "admission/bad/image-update-resources.json",
+      "sha256": "078de266b0ad254728d9409b096f50e51793ddf2bf8ccb560675078e92a95f93"
+    },
+    {
+      "path": "admission/bad/image-update-runtime-class.json",
+      "sha256": "51303d3e1971a35de9d268fdd0b00ae2a9229477520ee8011bcf52c7cbb57f75"
+    },
+    {
+      "path": "admission/bad/image-update-security-context.json",
+      "sha256": "ca19888490000693940fcdf9533589b5c7e035842742bc1ff7752a82f097d799"
+    },
+    {
+      "path": "admission/bad/image-update-service-account.json",
+      "sha256": "399894032ee291f53ab129c48028dafd124579bc6b007e0949fe89454ca52950"
+    },
+    {
+      "path": "admission/bad/image-update-the-init-containers-dropped.json",
+      "sha256": "295aaf3a76f0eadff0e3be41b102f072362ce33733f055b7669cf3fdca06a30a"
+    },
+    {
+      "path": "admission/bad/image-update-volumes.json",
+      "sha256": "bccc28de579bf946ac22ff269a184d69070470604daa4c7f9537982daf8f2f22"
+    },
+    {
       "path": "admission/bad/m1-another-label.json",
       "sha256": "b2e1f12454938b45bd96069d5755e4008f0c9bbc5ad7d0b616458c1132196397"
     },
@@ -861,6 +945,10 @@
       "sha256": "6f4dbbb673293493ec10e309ee81c69bf118777417abcc86bac1aff6089fb008"
     },
     {
+      "path": "admission/good/provisioner-a-box-moved-to-the-next-image-patch-statefulset-box.json",
+      "sha256": "19f6c9cc17cc5d5584b898d07f71db77377ffcbb3819362ed47d29b3f2a62696"
+    },
+    {
       "path": "admission/good/provisioner-a-box-named-for-removal-listed-put-secret-box-removals.json",
       "sha256": "c4c189a6472c42bd8c5a6e9a02107f9606b4e7d01b244eaceee07868ccf63d7f"
     },
@@ -1174,7 +1262,7 @@
     },
     {
       "path": "rbac.json",
-      "sha256": "2a45c2145c70245a3399df203e5d3f317fcd65c17a0c9edcd0f46614c25c470e"
+      "sha256": "af20f055f2399e80d83aa2f887032bc50a7c9bfe13f178e8ea7b5358f56fdc5f"
     },
     {
       "path": "tiers.json",

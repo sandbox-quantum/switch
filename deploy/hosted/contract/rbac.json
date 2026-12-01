@@ -752,6 +752,14 @@
         "verb": "list"
       },
       {
+        "group": "apps",
+        "name": "box",
+        "namespace": "(box)",
+        "resource": "statefulsets",
+        "subresource": "",
+        "verb": "patch"
+      },
+      {
         "group": "",
         "name": "box-map",
         "namespace": "switch-hosted",
