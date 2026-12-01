@@ -1920,14 +1920,14 @@ class PlatformAdapter(ABC):
         self,
         channel_id: str,
         message_ref: str,
-        session_ref: str | None = None,
+        session_ref: str,
         *,
-        end_session: bool = True,
-    ) -> bool:
+        end_session: bool,
+    ) -> None:
         """Delete an inline turn's status message, for a turn that only talked.
-        True once it is gone. The turn's session, on `session_ref` where that
-        is not the message itself, is ended first, unless `end_session` is
-        false: another turn there still has it."""
+        The turn's session, on `session_ref`, is ended first, unless
+        `end_session` is false: another turn there still has it. Raises
+        `RemovalFailed` when the message could not be deleted."""
         raise NotImplementedError
 
     async def open_session(

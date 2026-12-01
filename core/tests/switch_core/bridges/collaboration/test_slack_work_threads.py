@@ -15,6 +15,7 @@ from slack_sdk.errors import SlackApiError
 
 from switch_core.bridges.collaboration.adapter import (
     AskedQuestion,
+    RemovalFailed,
     RichContentFailed,
     TurnActivity,
     WorkEnding,
@@ -280,7 +281,10 @@ async def test_a_refused_delete_keeps_the_status_message() -> None:
         raise SlackApiError("no", FakeResponse({"error": "cant_delete_message"}))
 
     client.chat_delete = chat_delete  # type: ignore[method-assign]
-    assert not await _adapter(client).remove_status_message(CHANNEL, f"{CHANNEL}:5.0")
+    with pytest.raises(RemovalFailed):
+        await _adapter(client).remove_status_message(
+            CHANNEL, f"{CHANNEL}:5.0", session_ref=f"{CHANNEL}:5.0", end_session=True
+        )
 
 
 async def test_a_status_message_already_gone_counts_as_deleted() -> None:
@@ -290,7 +294,9 @@ async def test_a_status_message_already_gone_counts_as_deleted() -> None:
         raise SlackApiError("no", FakeResponse({"error": "message_not_found"}))
 
     client.chat_delete = chat_delete  # type: ignore[method-assign]
-    assert await _adapter(client).remove_status_message(CHANNEL, f"{CHANNEL}:5.0")
+    await _adapter(client).remove_status_message(
+        CHANNEL, f"{CHANNEL}:5.0", session_ref=f"{CHANNEL}:5.0", end_session=True
+    )
 
 
 async def test_a_closed_stream_in_a_work_thread_carries_on_in_a_new_one() -> None:
@@ -728,8 +734,8 @@ async def test_a_stop_not_acted_on_takes_the_session_off_stopping(
 async def test_removing_an_inline_reply_ends_the_session_on_its_thread() -> None:
     client = FakeWebClient()
     adapter = _adapter(client)
-    assert await adapter.remove_status_message(
-        CHANNEL, f"{CHANNEL}:4.0", session_ref=f"{CHANNEL}:3.0"
+    await adapter.remove_status_message(
+        CHANNEL, f"{CHANNEL}:4.0", session_ref=f"{CHANNEL}:3.0", end_session=True
     )
     [session] = _sessions(client)
     assert session["thread_ts"] == "3.0"
@@ -756,7 +762,7 @@ async def test_a_question_asked_in_a_thread_is_linked_with_its_thread() -> None:
 async def test_removing_while_another_turn_has_the_session_leaves_it_working() -> None:
     client = FakeWebClient()
     adapter = _adapter(client)
-    assert await adapter.remove_status_message(
+    await adapter.remove_status_message(
         CHANNEL, f"{CHANNEL}:5.0", session_ref=f"{CHANNEL}:1.0", end_session=False
     )
     assert _sessions(client) == []

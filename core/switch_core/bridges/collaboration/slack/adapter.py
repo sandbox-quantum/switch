@@ -2381,23 +2381,27 @@ class SlackAdapter(PlatformAdapter):
         self,
         channel_id: str,
         message_ref: str,
-        session_ref: str | None = None,
+        session_ref: str,
         *,
-        end_session: bool = True,
-    ) -> bool:
+        end_session: bool,
+    ) -> None:
         """Delete an inline status message whose turn only talked.
 
         The session goes `active` first, unless another turn still has it:
         deleting its message takes it out of the asker's Agents & tools. A
-        message already gone counts as deleted. False, with a warning, when
-        Slack refuses; the caller keeps the message then.
+        message already gone counts as deleted. Raises `RemovalFailed` when
+        Slack refuses, or when there is nothing to ask it with; the caller
+        keeps the message then.
         """
         client = self._web_client
         channel, ts = self._parse_message_ref(message_ref)
         if client is None or not ts:
-            return False
+            raise RemovalFailed(
+                f"Cannot delete the status message {message_ref}: "
+                + ("Slack disconnected." if client is None else "no message ts.")
+            )
         if end_session:
-            _, session_ts = self._parse_message_ref(session_ref or message_ref)
+            _, session_ts = self._parse_message_ref(session_ref)
             await self._set_session_status(
                 {"channel_id": channel, "thread_ts": session_ts, "status": "active"}
             )
@@ -2406,13 +2410,9 @@ class SlackAdapter(PlatformAdapter):
         except SlackApiError as error:
             code = error.response.get("error")
             if code != "message_not_found":
-                logger.warning(
-                    "Slack would not delete the status message %s (%s); keeping it.",
-                    message_ref,
-                    code,
-                )
-                return False
-        return True
+                raise RemovalFailed(
+                    f"Slack would not delete the status message {message_ref}: {code}"
+                ) from error
 
     def _permalink(self, message_ref: str, thread_ref: str | None = None) -> str | None:
         """A link to a message of this workspace, made rather than asked for.
@@ -2514,7 +2514,7 @@ class SlackAdapter(PlatformAdapter):
         }
         if any(_NO_STOP_SUBSCRIPTION in warning for warning in warnings):
             if self._native_stop is not False:
-                logger.info(
+                logger.warning(
                     "This Slack app is not subscribed to agent_session_stopped, "
                     "so agents' sessions show Switch's own Stop button rather "
                     "than Slack's. Add the event to the app to use Slack's."

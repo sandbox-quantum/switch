@@ -18,6 +18,7 @@ from switch_core.attachments import ATTACHMENT_GROUP_KEY
 from switch_core.bridges.collaboration.adapter import (
     ActivityMarkRefused,
     AskedQuestion,
+    RemovalFailed,
     RequestCard,
     RichContentFailed,
     RichContentThrottled,
@@ -1428,6 +1429,7 @@ class WorkThreadPlatform(RecordingPlatform):
 
     # A redraw that carries on in a new message, as a stream Slack closed does.
     move_next_update: bool = False
+    remove_refused: bool = False
     # Raised for every redraw while set.
     update_error: Exception | None = None
 
@@ -1440,16 +1442,17 @@ class WorkThreadPlatform(RecordingPlatform):
         self,
         channel_id: str,
         message_ref: str,
-        session_ref: str | None = None,
+        session_ref: str,
         *,
-        end_session: bool = True,
-    ) -> bool:
+        end_session: bool,
+    ) -> None:
         self.session_refs.append(session_ref)
         self.sessions_ended.append(end_session)
         self.drawn.append(
             Drawn("remove_status_message", channel_id, message_ref, None, None)
         )
-        return True
+        if self.remove_refused:
+            raise RemovalFailed("refused")
 
     async def update_rich(
         self,
@@ -2480,3 +2483,15 @@ async def test_a_stream_is_never_addressed_to_the_owner_in_the_askers_place(
     await _turn(service, bridged.room_id, "running", 1)
     [first] = await platform.wait_for(1)
     assert first.content.recipient_external_id is None
+
+
+async def test_an_inline_reply_slack_will_not_delete_is_kept_and_closed(
+    service, inline_publisher, inline_platform, bridged
+):
+    platform = inline_platform
+    platform.remove_refused = True
+    await _thread_turn(service, bridged.room_id, "running", 1)
+    await platform.wait_until(lambda: bool(platform.of("open_session")))
+    await _thread_turn(service, bridged.room_id, "completed", 3)
+    await platform.wait_until(lambda: bool(platform.of("close_session")))
+    assert platform.of("remove_status_message"), "it was asked"

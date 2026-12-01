@@ -1441,7 +1441,7 @@ class AgentSessionActivityPublisher:
         view: TurnView,
         channel_id: str,
         asked_on: str | None,
-        thread_ref: str | None = None,
+        thread_ref: str | None,
     ) -> AskedQuestion | None:
         """The message a turn answers, as a work thread points back at it.
 
@@ -1541,7 +1541,7 @@ class AgentSessionActivityPublisher:
         view: TurnView,
         target: _Target,
         answering: str | None,
-        asked: AskedQuestion | None = None,
+        asked: AskedQuestion | None,
     ) -> _Target | None:
         """Where a turn with a work thread is drawn, posting its message if due.
 
@@ -1618,12 +1618,20 @@ class AgentSessionActivityPublisher:
             # working while another of them still is.
             shared = await self._shares_session_with_a_running_turn(post)
             if nothing_to_show:
-                removed = await self._adapter.remove_status_message(
-                    target.channel_id,
-                    work_ref,
-                    session_ref=_session_ref(post),
-                    end_session=not shared,
-                )
+                try:
+                    await self._adapter.remove_status_message(
+                        target.channel_id,
+                        work_ref,
+                        session_ref=_session_ref(post),
+                        end_session=not shared,
+                    )
+                    removed = True
+                except RemovalFailed as error:
+                    logger.warning(
+                        "Keeping the status message of turn %s, which only talked: %s",
+                        view.turn.turn_id,
+                        error,
+                    )
             if not removed and not shared:
                 await self._adapter.close_session(
                     target.channel_id,
@@ -1871,7 +1879,7 @@ class AgentSessionActivityPublisher:
         state: str,
         drawn: _TurnDrawn,
         *,
-        inline: bool = False,
+        inline: bool,
     ) -> TurnStatusPost | None:
         """Post the turn in its thread, or at the channel root with none to thread under.
 
