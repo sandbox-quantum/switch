@@ -555,7 +555,7 @@
     {
       "definition": {
         "type": "timeseries",
-        "title": "Cloud machine claims refused at a limit, by reason (workspace_full: the per-workspace cap, hosted agents v2)",
+        "title": "Cloud machine claims refused at a limit, by reason (workspace_full: the per-workspace cap; person_full: the per-person cap)",
         "show_legend": true,
         "requests": [
           {

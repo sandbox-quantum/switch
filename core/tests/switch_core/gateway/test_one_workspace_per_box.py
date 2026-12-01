@@ -48,7 +48,12 @@ async def _no_revoke(*_args: object, **_kwargs: object) -> None:
 
 # The claim's arguments a test leaves alone: no controllers to revoke, no
 # per-workspace cap, no warm pool.
-CLAIM_DEFAULTS: dict = {"revoke": _no_revoke, "per_workspace": 0, "pool_pick": None}
+CLAIM_DEFAULTS: dict = {
+    "revoke": _no_revoke,
+    "per_workspace": 0,
+    "per_person": 0,
+    "pool_pick": None,
+}
 
 
 @pytest.fixture

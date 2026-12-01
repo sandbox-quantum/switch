@@ -83,6 +83,7 @@ async def claim_both(factory, owner_id, capacity=2):
             now=datetime.now(UTC),
             revoke=_no_revoke,
             per_workspace=0,
+            per_person=0,
             pool_pick=None,
         )
         await session.commit()
@@ -107,6 +108,7 @@ async def claimed_change(factory, owner_id, tenant_id=TENANT_ZERO_ID):
                 now=datetime.now(UTC),
                 revoke=_no_revoke,
                 per_workspace=0,
+                per_person=0,
                 pool_pick=None,
             )
             await session.commit()

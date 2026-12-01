@@ -25,7 +25,7 @@ from switch_core.db.models import (
     ServerAuditEvent,
     User,
 )
-from switch_core.tenant_context import tenant_scope
+from switch_core.tenant_context import current_tenant_id, tenant_scope
 from tests.conftest import RLSHarness
 from tests.switch_core.hosted_machine_helpers import seed_machine
 
@@ -207,6 +207,7 @@ async def test_an_operators_hold_on_a_box_is_counted_as_a_box(
         machine = await session.get(CloudMachine, machine_id)
         assert machine is not None
         machine.backend = "box"
+        machine.tenant_id = current_tenant_id()  # a box serves the bound workspace
         await session.commit()
     registry = MetricsRegistry()
     install(registry)

@@ -44,7 +44,10 @@ from tests.switch_core.hosted_machine_helpers import add_tenant
 @pytest.fixture(autouse=True)
 async def _a_box(controller_app):  # noqa: F811
     await update_machine(
-        controller_app.factory, controller_app.machine_id, backend="box"
+        controller_app.factory,
+        controller_app.machine_id,
+        backend="box",
+        tenant_id=require_tenant_id(),
     )
 
 

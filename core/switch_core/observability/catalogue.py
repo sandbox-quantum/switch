@@ -1040,7 +1040,8 @@ HOSTED_CLAIM_REFUSED = _spec(
     "sum",
     "{claim}",
     "Cloud machine claims refused at a limit. `reason` is a fixed word: "
-    "`workspace_full` (the workspace's `HOSTED_LAUNCH_CAPACITY_PER_WORKSPACE`). "
+    "`workspace_full` (the workspace's `HOSTED_LAUNCH_CAPACITY_PER_WORKSPACE`) or "
+    "`person_full` (the person's `HOSTED_BOXES_PER_PERSON`). "
     "Never which workspace or person.",
     "reason",
 )

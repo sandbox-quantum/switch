@@ -40,6 +40,7 @@ WORKSPACE_MACHINES_FULL = (
     "Every cloud machine this workspace may have is in use. Try again later, "
     "or ask your administrator."
 )
+PERSON_BOXES_FULL = "person_boxes_full"
 MACHINE_SUSPENDED = (
     "This account is suspended. Contact your workspace admin or the server's operator."
 )
@@ -151,6 +152,21 @@ PoolPick = Callable[[AsyncSession, str, datetime], Awaitable[str | None]]
 
 class CloudMachineConflict(Exception):
     """A machine cannot take the requested change; the message is the 409 detail."""
+
+
+class PersonBoxesFull(CloudMachineConflict):
+    """The owner already has `limit` live boxes, one in each of that many
+    workspaces: the most one person may have (`hosted_boxes_per_person`)."""
+
+    code = PERSON_BOXES_FULL
+
+    def __init__(self, limit: int) -> None:
+        super().__init__(
+            f"You have a cloud box in {limit} workspaces, which is the most you can "
+            "have. To use Switch Cloud here, leave a workspace you no longer need, "
+            "or contact us to raise your limit."
+        )
+        self.limit = limit
 
 
 class BoxServesAnotherWorkspace(CloudMachineConflict):
@@ -398,6 +414,36 @@ async def _pool_boxes_counted(session: AsyncSession) -> int:
     return counted or 0
 
 
+async def _refuse_if_person_full(
+    session: AsyncSession, owner_id: str, per_person: int
+) -> None:
+    """Refuse a claim for a new box when the owner already has `per_person`
+    live boxes, across every workspace (0: no limit). Called only where a box
+    would be made or revived for a workspace the owner has none in. Under the
+    caller's `lock_claims`."""
+    if per_person <= 0:
+        return
+    boxes = await session.scalar(
+        select(func.count())
+        .select_from(CloudMachine)
+        .where(
+            CloudMachine.owner_id == owner_id,
+            CloudMachine.state != "deleted",
+            CloudMachine.backend == "box",
+        )
+    )
+    if (boxes or 0) >= per_person:
+        from switch_core.observability.hosted import record_claim_refused
+
+        logger.warning(
+            "A cloud box claim was refused: the person has %d live boxes, the "
+            "per-person limit.",
+            boxes,
+        )
+        record_claim_refused("person_full")
+        raise PersonBoxesFull(per_person)
+
+
 class VmRowRefused(RuntimeError):
     """A claim tried to make or revive a v1 machine, which nothing may."""
 
@@ -419,17 +465,16 @@ def _only_boxes(machine: CloudMachine) -> None:
 
 async def _refuse_if_workspace_full(session: AsyncSession, per_workspace: int) -> None:
     """Refuse a claim when the bound workspace already has `per_workspace`
-    live boxes serving it (0: no limit). v1 machines aren't counted: they're
-    frozen, and no new one is made. Counted on the workspace's own rows, read
-    with it bound, under the caller's `lock_claims`."""
+    live boxes (0: no limit): boxes whose `tenant_id` is it, so a person's
+    boxes in other workspaces never count here. v1 machines aren't counted:
+    they're frozen, and no new one is made. Under the caller's `lock_claims`."""
     if per_workspace <= 0:
         return
     serving = await session.scalar(
         select(func.count())
-        .select_from(MachineWorkspace)
-        .join(CloudMachine, CloudMachine.id == MachineWorkspace.machine_id)
+        .select_from(CloudMachine)
         .where(
-            MachineWorkspace.tenant_id == require_tenant_id(),
+            CloudMachine.tenant_id == require_tenant_id(),
             CloudMachine.state != "deleted",
             CloudMachine.backend == "box",
         )
@@ -779,6 +824,7 @@ class CloudMachineStore:
         now: datetime,
         revoke: RevokeController,
         per_workspace: int,
+        per_person: int,
         pool_pick: PoolPick | None,
     ) -> Claimed:
         """The owner's machine, reused or newly claimed within `capacity`,
@@ -796,6 +842,10 @@ class CloudMachineStore:
 
         `per_workspace` (`hosted_launch_capacity_per_workspace`; 0 for none) caps the live machines serving the bound workspace: a new
         machine, or one joining this workspace, is refused at it.
+
+        `per_person` (`hosted_boxes_per_person`; 0 for none) caps the owner's
+        live boxes across every workspace: a new or revived box is refused at
+        it, at once (`PersonBoxesFull`).
 
         `pool_pick` (the warm pool's T1) runs only where a brand-new `box`
         row would be inserted, after every check above: an owner with a live
@@ -873,6 +923,8 @@ class CloudMachineStore:
             await session.flush()
             return Claimed(machine=machine, workspace=workspace, change=change)
 
+        # A box made or revived from here on is one more of the owner's.
+        await _refuse_if_person_full(session, owner_id, per_person)
         # Boxes only: v1 machines are frozen, and `capacity` is for boxes.
         live = await session.scalar(
             select(func.count())
@@ -914,6 +966,7 @@ class CloudMachineStore:
             state="queued",
             desired_state="running",
             backend="box",
+            tenant_id=require_tenant_id(),
             active_at=now,
             claimed_at=now,
             created_at=now,

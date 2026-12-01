@@ -27,6 +27,7 @@ from switch_core.db.stores.hosted_machine_store import (
     BoxServesAnotherWorkspace,
     CloudMachineConflict,
     CloudMachineStore,
+    PersonBoxesFull,
     admin_stopped,
     claim_conflict,
     idle_sleeping,
@@ -370,6 +371,7 @@ async def ensure_machine(
         # matches the namespace they already have.
         revoke=revoke_machine_controller,
         per_workspace=config.hosted_launch_capacity_per_workspace,
+        per_person=config.hosted_boxes_per_person,
         # The warm pool (T1): a brand-new box takes a waiting pool box when
         # one is free. None with no pool, so every box is made.
         pool_pick=pool_pick,
@@ -519,6 +521,13 @@ async def _ensure_for(
         )
     except MachineUnavailable as error:
         raise refusal("ensure", "unavailable", 503, str(error)) from None
+    except PersonBoxesFull as error:
+        # Console words it by code, with the limit; waiting won't free a box.
+        record_route_refusal("ensure", error.code)
+        return JSONResponse(
+            status_code=409,
+            content={"detail": str(error), "code": error.code, "max": error.limit},
+        )
     except BoxServesAnotherWorkspace as error:
         # A box serves one workspace: Console says which, by name only, to its
         # own member (the claim names it only then).

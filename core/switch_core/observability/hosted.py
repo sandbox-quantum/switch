@@ -1055,7 +1055,7 @@ class HostedSampler:
 
 
 # Why a cloud machine claim was refused at a limit: fixed words only.
-CLAIM_REFUSALS = ("workspace_full",)
+CLAIM_REFUSALS = ("workspace_full", "person_full")
 
 
 POOL_PATHS = ("pool", "fallback")
@@ -1178,6 +1178,7 @@ ROUTE_REFUSALS = (
     "owner_left",
     "enrollment_unavailable",
     "stale_claim",
+    "person_boxes_full",
     "other",
 )
 

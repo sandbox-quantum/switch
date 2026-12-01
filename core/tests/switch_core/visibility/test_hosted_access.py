@@ -275,6 +275,7 @@ async def test_a_user_with_no_box_is_paused_on_the_user_and_can_claim_nothing(
                     now=datetime.now(UTC),
                     revoke=no_revoke,
                     per_workspace=0,
+                    per_person=0,
                     pool_pick=None,
                 )
             await session.rollback()
@@ -1186,6 +1187,7 @@ async def test_the_pause_survives_its_box_row_going(rls_harness: RLSHarness) -> 
                     now=datetime.now(UTC),
                     revoke=no_revoke,
                     per_workspace=0,
+                    per_person=0,
                     pool_pick=None,
                 )
             await session.rollback()

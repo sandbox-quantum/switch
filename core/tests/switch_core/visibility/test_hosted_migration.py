@@ -570,6 +570,7 @@ async def test_nothing_starts_a_box_held_for_the_copy(
                 now=datetime.now(UTC),
                 revoke=no_revoke,
                 per_workspace=0,
+                per_person=0,
                 pool_pick=None,
             )
         await session.rollback()
@@ -1027,6 +1028,7 @@ async def test_a_person_mid_move_takes_no_new_workspace(
                         now=datetime.now(UTC),
                         revoke=no_revoke,
                         per_workspace=0,
+                        per_person=0,
                         pool_pick=None,
                     )
                 finally:

@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.clients.admin_messages import AUTO_REPLY_FLAG
 from switch_core.db.models import TENANT_ZERO_ID
+from switch_core.tenant_context import current_tenant_id
 from tests.routing import add_member, make_agent, make_room, process_on, said_by
 
 LINE = "I was restarted while working on this and lost my reply. Please send it again."
@@ -115,6 +116,7 @@ async def test_two_processes_sweeping_a_gone_box_close_its_turn_and_say_the_line
             revision=1,
         )
         machine.backend = "box"
+        machine.tenant_id = current_tenant_id()  # a box serves the bound workspace
         workspace = await db.scalar(
             select(MachineWorkspace).where(MachineWorkspace.machine_id == machine.id)
         )

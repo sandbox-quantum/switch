@@ -142,6 +142,7 @@ def _hosted_app(
         hosted_onboarding_grace_hours=0,
         hosted_launch_capacity=1,
         hosted_launch_capacity_per_workspace=0,
+        hosted_boxes_per_person=0,
         hosted_pool_size=0,
         hosted_provisions_per_minute=5,
         hosted_box_ceiling=50,
@@ -181,6 +182,7 @@ async def _claim(
             now=datetime.now(UTC),
             revoke=no_revoke,
             per_workspace=0,
+            per_person=0,
             pool_pick=None,
         )
         machine = claimed.machine

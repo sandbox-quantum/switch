@@ -594,6 +594,7 @@ switchCore:
   hostedBoxCeiling: 50               # optional; switch-core's default is 50
   hostedPoolSize: 10                 # optional; the warm pool, default 0 (none, at most 50)
   hostedLaunchCapacityPerWorkspace: 0  # optional; 0 (the default) is no limit
+  hostedBoxesPerPerson: 8            # optional; switch-core's default is 8
   visibilityKeyedIdKeySecret: switch-visibility-key          # key: keyed-id.key
   visibilityOperatorsSecret: switch-visibility-operators     # key: operators.json
   featureFlags:
@@ -615,6 +616,10 @@ switchCore:
   many new people you expect at once (0 for none, at most 50). Spares count
   against no workspace's `hostedLaunchCapacityPerWorkspace` until one is bound
   to a person, which is checked before the bind.
+- **A person has a box in each workspace** they use hosted agents in, up to
+  `hostedBoxesPerPerson` (8 when empty): a new box past it is refused at
+  once. Each box counts towards `hostedLaunchCapacity`, `hostedBoxCeiling`
+  and its own workspace's `hostedLaunchCapacityPerWorkspace`.
 - **The Hosted area** (for Switch operators) needs the keyed-id key and the
   operator list. Each Secret is mounted as a single file with mode 0400
   (`subPath`), because switch-core refuses either one if it's a link or anyone
