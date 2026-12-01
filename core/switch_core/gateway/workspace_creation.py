@@ -341,7 +341,7 @@ async def create_organization_for(
         # Kept, so creating it again is not refused for the membership the
         # organization made there gives them (`_refuse_a_member_elsewhere`).
         await user_store.record_created_directory_organization(
-            session, user.id, error.workos_organization_id
+            session, user, error.workos_organization_id
         )
         await session.commit()
         raise directory_failed(error, "") from None
@@ -353,7 +353,7 @@ async def create_organization_for(
         # answered with one, and that knows the creator there.
         assert subject is not None
         await user_store.record_created_directory_organization(
-            session, user.id, planned.recorded.workos_organization_id
+            session, user, planned.recorded.workos_organization_id
         )
         await session.commit()
         try:

@@ -399,6 +399,33 @@ class TestCreating:
             )
         assert linked == response.json()["organization"]["id"]
 
+    async def test_its_creator_in_another_organization_too_gets_their_own(
+        self, session_factory
+    ) -> None:
+        """auth-gateway answers someone who created an organization with that
+        one, whatever else they're in, so creating connects it and makes no
+        other."""
+        ada, isid = await _signed_in_newcomer(session_factory)
+        workos = _Accounts()
+        workos.trust_creator = f"user_{ada}"
+        workos.elsewhere = "org_SOMEONE_ELSES"
+
+        async with _client_on(
+            _with(session_factory, workos), ada, None, isid
+        ) as client:
+            response = await client.post("/organizations", json={"name": "Acme"})
+
+        assert response.status_code == 201, response.text
+        async with session_factory() as db:
+            linked = (
+                await db.scalars(
+                    select(Organization.workos_organization_id).where(
+                        Organization.workos_organization_id.is_not(None)
+                    )
+                )
+            ).all()
+        assert linked == [WORKOS_ORGANIZATION]
+
     async def test_one_created_but_not_read_back_is_connected_by_trying_again(
         self, session_factory
     ) -> None:
