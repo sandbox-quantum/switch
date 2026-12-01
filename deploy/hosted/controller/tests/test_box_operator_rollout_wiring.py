@@ -242,8 +242,11 @@ def test_a_rollout_halted_by_a_failed_canary_stays_halted_after_a_restart() -> N
     op = operator(kube, rollout_kube, clock, rollout={"canary": [BOX_A], "ready_within_s": 600})
     op.run_once()
     assert rollout_kube.written == [(BOX_A, TARGET)]
-    # The canary wakes but never comes ready: past its time, the rollout stops.
+    # The canary wakes but never comes ready: past its time from the wake, the rollout stops.
     rollout_kube.sts[BOX_A]["spec"]["replicas"] = 1
+    clock.now += ROLLOUT_RECHECK_S
+    op.run_once()  # the wake is seen, and the canary is timed from here
+    assert op._rollout.stopped is None
     clock.now += 601 + ROLLOUT_RECHECK_S
     op.run_once()
     assert op._rollout.stopped == BOX_A
