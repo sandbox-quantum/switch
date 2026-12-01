@@ -503,11 +503,18 @@ describe('what the relay refuses', () => {
       `/v1/controllers/${core.controllerId}/connection`,
       `/agents/${AGENT}/../../v1/management/controllers/${core.controllerId}/assignment`,
       `/agents/${AGENT}%2F..%2F..%2Fv1/x`,
+      `/sessions/%2e%2e/v1/management/controllers/${core.controllerId}/assignment`,
+      `/sessions/%2E%2E/v1/management/controllers/${core.controllerId}/assignment`,
+      `/agents/${AGENT}/%2e%2e/agent-2/ops/post_message`,
+      `/agents/${AGENT}/%2E%2E/agent-2/ops/post_message`,
+      `/agents/${AGENT}/%2e%2e/%2e%2e/v1/management/controllers/${core.controllerId}/assignment`,
+      `/agent-sessions/%2e%2e/v1/management/controllers/${core.controllerId}/assignment`,
     ]) {
       const response = await post(path, {});
       expect([403, 404], path).toContain(response.status);
     }
     expect(core.requests.filter((r) => r.path.startsWith('/v1/'))).toEqual([]);
+    expect(core.requests.filter((r) => r.path.includes('agent-2'))).toEqual([]);
   });
 
   it('stops accepting an agent’s token once it is unregistered', async () => {
