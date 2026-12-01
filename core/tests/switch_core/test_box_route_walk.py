@@ -30,6 +30,7 @@ from switch_core.box_cluster import (
 )
 from switch_core.bridges.agent.app import create_agent_bridge_app
 from switch_core.bridges.agent.protocol.event_buffer import EventBuffer
+from switch_core.gateway.auth import get_current_user
 from switch_core.gateway.hosted_controller import (
     box_controller_session,
     controller_session,
@@ -77,6 +78,11 @@ NEW_ROUTES = {
         "/v1/management/controllers/{controller_id}/agents/{agent_id}/restart-notice",
     ),
     ("gateway", "GET", "/hosted-controller/actions"),
+    (
+        "gateway",
+        "POST",
+        "/management/controllers/{controller_id}/provider-logins/{provider}/check",
+    ),
     ("gateway", "POST", "/hosted-controller/actions/{action_id}/steps"),
     ("gateway", "POST", "/hosted-controller/cluster"),
     ("gateway", "GET", "/hosted-controller/pool"),
@@ -249,6 +255,8 @@ PREFIX_AUTH = [
     ("/v1/management/controllers/", get_controller_principal),
     ("/shared-cloud/", require_operator),
     ("/tenants/", require_workspace_admin),
+    # Agent management's box-only routes: the owner's own session.
+    ("/management/controllers/", get_current_user),
 ]
 
 

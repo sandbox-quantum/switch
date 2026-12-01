@@ -3,7 +3,10 @@ import type { TenantMembership } from "./api";
 import {
   type OrganizationName,
   countsLabel,
+  goesByOrganization,
   organizationName,
+  rowCaption,
+  soleRowName,
   switcherSections,
   switcherWorkspaces,
 } from "./workspaceSwitcher";
@@ -81,6 +84,43 @@ describe("switcherSections", () => {
     expect(headed).toBe(false);
     expect(sections).toHaveLength(1);
     expect(names(sections[0].workspaces)).toEqual(["A", "B"]);
+  });
+});
+
+describe("goesByOrganization", () => {
+  it("goes by its organization's name where it is the only one of it here", () => {
+    const research = workspace("1", "Research", "o1");
+    expect(goesByOrganization(research, "Acme", [research, workspace("2", "B", "o2")])).toBe(true);
+  });
+
+  it("goes by it where it is called after it, in any case, though there are others", () => {
+    const acme = workspace("1", " acme ", "o1");
+    expect(goesByOrganization(acme, "Acme", [acme, workspace("2", "Design", "o1")])).toBe(true);
+  });
+
+  it("keeps its own name beside others of its organization, or with none to go by", () => {
+    const research = workspace("1", "Research", "o1");
+    expect(goesByOrganization(research, "Acme", [research, workspace("2", "Design", "o1")])).toBe(
+      false,
+    );
+    expect(goesByOrganization(research, null, [research])).toBe(false);
+  });
+});
+
+describe("soleRowName and rowCaption", () => {
+  it("names a section's one workspace for its organization, and says its own name beside the counts", () => {
+    const research = workspace("1", "Research", "o1");
+    const section = { organizationId: "o1", name: "Acme", workspaces: [research] };
+    expect(soleRowName(section)).toBe("Acme");
+    expect(rowCaption(research, "Acme", "3 users · 2 agents")).toBe("Research · 3 users · 2 agents");
+    expect(rowCaption(workspace("2", "acme", "o1"), "Acme", "")).toBe("");
+  });
+
+  it("names nothing for a section of several, or with no organization name", () => {
+    const one = workspace("1", "A", "o1");
+    expect(soleRowName({ organizationId: "o1", name: "Acme", workspaces: [one, one] })).toBeNull();
+    expect(soleRowName({ organizationId: null, name: null, workspaces: [one] })).toBeNull();
+    expect(rowCaption(one, "A", "1 user · 0 agents")).toBe("1 user · 0 agents");
   });
 });
 

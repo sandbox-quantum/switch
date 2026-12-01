@@ -1,4 +1,4 @@
-"""A suspended owner's hosted agents v2 box: stopped at once, never woken,
+"""A suspended owner's box: stopped at once, never woken,
 started, claimed or given a controller while the suspension lasts, and asleep
 again (so the next message wakes it) once it's lifted. Against Postgres, with
 real agent management."""
@@ -115,7 +115,6 @@ async def _wake(harness: Harness, controller_id: str) -> None:
         await session.commit()
 
 
-@pytest.mark.usefixtures("hosted_v2_on")
 async def test_suspending_the_owner_stops_a_running_box_at_once(
     harness: Harness,
 ) -> None:
@@ -141,7 +140,6 @@ async def test_suspending_the_owner_stops_a_running_box_at_once(
     assert audited is not None and audited.details["box_stopped"] is True
 
 
-@pytest.mark.usefixtures("hosted_v2_on")
 async def test_while_suspended_nothing_starts_wakes_or_enrols_the_box(
     harness: Harness,
 ) -> None:
@@ -200,7 +198,6 @@ async def test_while_suspended_nothing_starts_wakes_or_enrols_the_box(
     )
 
 
-@pytest.mark.usefixtures("hosted_v2_on")
 async def test_another_stop_never_replaces_the_suspension(harness: Harness) -> None:
     owner = await add_member(harness.session_factory, "ada")
     machine = await _claim(harness.session_factory, owner, backend="box")
@@ -214,7 +211,6 @@ async def test_another_stop_never_replaces_the_suspension(harness: Harness) -> N
         await session.rollback()
 
 
-@pytest.mark.usefixtures("hosted_v2_on")
 async def test_lifting_it_leaves_the_box_asleep_and_a_message_wakes_it(
     harness: Harness,
 ) -> None:
@@ -234,7 +230,6 @@ async def test_lifting_it_leaves_the_box_asleep_and_a_message_wakes_it(
     assert woken.desired_state == "running"
 
 
-@pytest.mark.usefixtures("hosted_v2_on")
 async def test_suspending_twice_or_with_no_box_is_harmless(harness: Harness) -> None:
     owner = await add_member(harness.session_factory, "ada")
     await _suspend(harness, owner.id)  # no box at all
@@ -294,7 +289,6 @@ async def _pause_mark(harness: Harness, owner_id: str) -> None:
         await session.commit()
 
 
-@pytest.mark.usefixtures("hosted_v2_on")
 @pytest.mark.parametrize("paused_when", ["before", "during"])
 async def test_lifting_it_keeps_a_pause_that_still_applies(
     harness: Harness, paused_when: str
@@ -323,7 +317,6 @@ async def test_lifting_it_keeps_a_pause_that_still_applies(
         await session.rollback()
 
 
-@pytest.mark.usefixtures("hosted_v2_on")
 async def test_lifting_it_keeps_a_turn_off_that_still_applies(
     harness: Harness,
 ) -> None:
@@ -352,7 +345,6 @@ async def test_lifting_it_keeps_a_turn_off_that_still_applies(
     assert await _reason(harness, machine.id) == "idle"
 
 
-@pytest.mark.usefixtures("hosted_v2_on")
 async def test_lifting_it_keeps_a_moves_hold_that_still_applies(
     harness: Harness,
 ) -> None:

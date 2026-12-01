@@ -1,3 +1,4 @@
+import { ownerOnlyPolicy } from '@switch-console/chat-ui/model/owner-policy';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   type LocalServerPhase,
@@ -8,7 +9,6 @@ import {
   HostUnreachableError,
   unknownHostReachability,
 } from '@shared/core/remote-hosts/reachability';
-import { ownerOnlyPolicy } from '@shared/core/switch-servers/owner-policy';
 import type { NewRoomChannel, RoomAccess } from '@shared/core/switch-servers/switch-servers';
 
 const getSessionCookie = vi.hoisted(() => vi.fn());
@@ -106,6 +106,7 @@ const {
   createRoom,
   deleteBridge,
   deleteRoom,
+  CloudMachineInOtherWorkspaceError,
   ensureCloudMachine,
   fetchAuthConfig,
   probeGateway,
@@ -2771,6 +2772,50 @@ describe('sign-up support', () => {
       new Error('Cloud machines are not offered here.')
     );
   });
+
+  it('raises a box that serves another workspace as its own refusal, with that workspace’s name', async () => {
+    const detail =
+      "Your cloud box already serves another workspace. Each person's box can serve one workspace for now.";
+    fetchMock.mockResolvedValueOnce(
+      errorResponse(
+        409,
+        JSON.stringify({ detail, code: 'box_one_workspace', workspace_name: ' Research ' })
+      )
+    );
+    const refusal = await ensureCloudMachine(SERVER).catch((error: unknown) => error);
+    expect(refusal).toBeInstanceOf(CloudMachineInOtherWorkspaceError);
+    expect(refusal).toMatchObject({
+      name: 'CloudMachineInOtherWorkspaceError',
+      message: detail,
+      workspaceName: 'Research',
+    });
+  });
+
+  it('leaves the other workspace unnamed when the refusal does not name it', async () => {
+    fetchMock.mockResolvedValueOnce(
+      errorResponse(409, JSON.stringify({ detail: 'In use.', code: 'box_one_workspace' }))
+    );
+    await expect(ensureCloudMachine(SERVER)).rejects.toMatchObject({
+      name: 'CloudMachineInOtherWorkspaceError',
+      workspaceName: null,
+    });
+    fetchMock.mockResolvedValueOnce(
+      errorResponse(
+        409,
+        JSON.stringify({ detail: 'In use.', code: 'box_one_workspace', workspace_name: '  ' })
+      )
+    );
+    await expect(ensureCloudMachine(SERVER)).rejects.toMatchObject({ workspaceName: null });
+  });
+
+  it('raises any other coded refusal as the server’s explanation, as before', async () => {
+    fetchMock.mockResolvedValueOnce(
+      errorResponse(409, JSON.stringify({ detail: 'None free.', code: 'no_machine_free' }))
+    );
+    const refusal = await ensureCloudMachine(SERVER).catch((error: unknown) => error);
+    expect(refusal).not.toBeInstanceOf(CloudMachineInOtherWorkspaceError);
+    expect(refusal).toEqual(new Error('None free.'));
+  });
 });
 
 describe('distributed Teams team placement', () => {
@@ -3914,6 +3959,20 @@ describe('workspace invitations', () => {
     await expect(fetchWorkspaceCreation(SERVER)).resolves.toEqual({
       canCreate: false,
       canAddWorkspace: true,
+      oneWorkspacePerOrganization: false,
+      organizations: true,
+    });
+    fetchMock.mockResolvedValue(
+      jsonResponse({
+        can_create_workspace: false,
+        can_add_workspace: false,
+        one_workspace_per_organization: true,
+      }) as never
+    );
+    await expect(fetchWorkspaceCreation(SERVER)).resolves.toEqual({
+      canCreate: false,
+      canAddWorkspace: false,
+      oneWorkspacePerOrganization: true,
       organizations: true,
     });
 
@@ -3923,18 +3982,21 @@ describe('workspace invitations', () => {
     await expect(fetchWorkspaceCreation(SERVER)).resolves.toEqual({
       canCreate: true,
       canAddWorkspace: false,
+      oneWorkspacePerOrganization: false,
       organizations: false,
     });
     fetchMock.mockResolvedValue(jsonResponse({ state: 'ready' }) as never);
     await expect(fetchWorkspaceCreation(SERVER)).resolves.toEqual({
       canCreate: true,
       canAddWorkspace: false,
+      oneWorkspacePerOrganization: false,
       organizations: false,
     });
     fetchMock.mockResolvedValue(errorResponse(404, '{"detail":"Not Found"}') as never);
     await expect(fetchWorkspaceCreation(SERVER)).resolves.toEqual({
       canCreate: true,
       canAddWorkspace: false,
+      oneWorkspacePerOrganization: false,
       organizations: false,
     });
   });

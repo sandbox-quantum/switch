@@ -39,6 +39,7 @@ from switch_core.gateway.hosted_machines import controller_settings
 from switch_core.providers.hosted import HostedControllerSettings
 from switch_core.security_events import SecuritySignal, log_security_event
 from switch_core.tenant_context import no_tenant
+from switch_core.visibility.box_identity import box_keyed_id_at
 from switch_core.visibility.dependencies import process_keyed_id_key
 from switch_core.visibility.keyed_id import KeyedIdKind
 
@@ -136,20 +137,22 @@ async def network_session(
 async def resolve_boxes(
     session: AsyncSession, boxes: set[str]
 ) -> dict[str, tuple[str, str]]:
-    """Squid id to (machine id, owner id), for the boxes Core can name."""
+    """Squid id to (machine id, owner id), for the boxes Core can name: a box-keyed box by its current generation's
+    keyed id (`box_identity`, so a box made again after a migration retry is still found), a person-keyed one by its
+    owner's."""
     key = process_keyed_id_key()
     if key is None or not boxes:
         return {}
     rows = (
         await session.execute(
-            select(CloudMachine.id, CloudMachine.owner_id).where(
-                CloudMachine.backend == "box", CloudMachine.state != "deleted"
-            )
+            select(
+                CloudMachine.id, CloudMachine.owner_id, CloudMachine.box_generation
+            ).where(CloudMachine.backend == "box", CloudMachine.state != "deleted")
         )
     ).all()
     found: dict[str, tuple[str, str]] = {}
-    for machine_id, owner_id in rows:
-        by_box = "box-" + key.keyed_id(KeyedIdKind.BOX, machine_id)
+    for machine_id, owner_id, generation in rows:
+        by_box = "box-" + box_keyed_id_at(key, machine_id, generation)
         by_owner = key.keyed_id(KeyedIdKind.USER, owner_id)
         for squid_id in (by_box, by_owner):
             if squid_id in boxes:

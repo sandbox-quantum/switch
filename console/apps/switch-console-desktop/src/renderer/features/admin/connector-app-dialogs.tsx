@@ -1,5 +1,6 @@
 import { Button } from '@switch-console/chat-ui/primitives/button';
 import { Checkbox } from '@switch-console/chat-ui/primitives/checkbox';
+import { CopyButton } from '@switch-console/chat-ui/primitives/copy-button';
 import {
   DialogContentArea,
   DialogFooter,
@@ -39,7 +40,6 @@ import {
   vendorName,
 } from './connector-apps';
 import { useReloadConnectorApps, useRememberChecks } from './connector-apps-queries';
-import { CopyButton } from './copy-button';
 
 export type SetupMode = 'set_up' | 'switch' | 'enter_again';
 

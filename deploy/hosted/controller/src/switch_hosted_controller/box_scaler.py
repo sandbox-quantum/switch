@@ -33,6 +33,8 @@ from .box_names import KNOWN_BOX_NAMESPACE_RE, is_box_keyed
 from .cluster_watch import ClusterWatch, RestartCounter, box_node
 from .evictions import EvictionWatch, status_document
 from .registration_codes import REGISTERED_KEY, REGISTERED_VALUE, RegistrationCodes
+from .start_steps import StartStepWatch
+from .starter_nudge import StarterNudge
 
 logger = logging.getLogger(__name__)
 
@@ -42,7 +44,15 @@ BOX_POD = "box-0"
 ENROL_SECRET = "switch-enrol"  # the box reads its one-time registration code from here at boot
 ENROL_KEY = "code"
 STARTER = "starter"  # template t2's init container (`box_operator._starter`)
+# The one annotation the scaler may set on a box pod (`starter_nudge.py`): a time in whole seconds, never a value
+# from the Secrets it nudges for. Napoleon's admission fence lets this identity change it and nothing else.
+NUDGE_ANNOTATION = "switch.dev/nudge"
 ENROL_TIMEOUT_S = 10.0
+# Every call the workers' round makes is capped, so a slow or unreachable API
+# costs that call a few seconds and the round moves on, never minutes: the
+# scaler, eviction watch, cluster report and restarts all share one loop.
+KUBE_CALL_TIMEOUT_S = 5.0
+CORE_CALL_TIMEOUT_S = 10.0
 RUNNING, STOPPED = "running", "stopped"
 # What the readers accept from the box map: exact box-keyed names, and person-keyed ones as before (`box_names`).
 NAMESPACE_RE = KNOWN_BOX_NAMESPACE_RE
@@ -194,6 +204,7 @@ class Core(Protocol):
         node: str | None = None,
         error_code: str | None = None,
         usage: dict[str, int] | None = None,
+        start_steps: dict[str, float] | None = None,
     ) -> None: ...
 
 
@@ -309,6 +320,8 @@ def _observe(
     room: RoomSignal | None = None,
     error_code: str | None = None,
     code_signal: RoomSignal | None = None,
+    start_steps: dict[str, float] | None = None,
+    steps_signal: RoomSignal | None = None,
 ) -> None:
     """Tell Core what the box is doing. With hosted agents v2 off, Core refuses v2's fields (`evictions`, `restarts`,
     `node`) with a 422, as upstream refuses any unknown field: the observation then goes again with upstream's fields
@@ -319,8 +332,11 @@ def _observe(
         if error and error_code and (code_signal is None or code_signal.allowed())
         else None
     )
+    steps = (
+        start_steps if start_steps and (steps_signal is None or steps_signal.allowed()) else None
+    )
     try:
-        if evictions is None and not facts and not room_field and code is None:
+        if evictions is None and not facts and not room_field and code is None and steps is None:
             core.observe(machine_id, observed, revision, error)
             return
         try:
@@ -333,12 +349,15 @@ def _observe(
                 **facts,
                 **({"waiting_for_room": True} if room_field else {}),
                 **({"error_code": code} if code is not None else {}),
+                **({"start_steps": steps} if steps is not None else {}),
             )
         except CoreRefused as refused:
             if refused.status != 422:
                 raise
             if room_field and room is not None:
                 room.refused()
+            if steps is not None and steps_signal is not None:
+                steps_signal.refused()
             if code is not None and code_signal is not None:
                 code_signal.refused()
             core.observe(machine_id, observed, revision, error)
@@ -426,6 +445,24 @@ def box_usage(kube: Any, namespace: str, pods: list[Mapping[str, Any]]) -> dict[
     return usage
 
 
+def _pods_of(kube: Any, watch: Any, machine_id: str, namespace: str) -> list[dict[str, Any]] | None:
+    """The box's pod as the eviction watch just listed it, or read by its name. None when neither can: then
+    there are no steps to send, and the start still goes on."""
+    if watch is not None and machine_id in watch.last_pods:
+        return list(watch.last_pods[machine_id])
+    if not hasattr(kube, "box_pods"):
+        return None
+    try:
+        return list(kube.box_pods(namespace))
+    except Exception as exc:
+        logger.warning(
+            "Machine %s: its pod wasn't readable for its start steps (%s).",
+            machine_id,
+            type(exc).__name__,
+        )
+        return None
+
+
 def reconcile_once(
     core: Core,
     kube: Kube,
@@ -447,6 +484,9 @@ def reconcile_once(
     room: RoomSignal | None = None,
     no_room: RoomSignal | None = None,
     held: set[str] | None = None,
+    start_steps: StartStepWatch | None = None,
+    steps_signal: RoomSignal | None = None,
+    nudge: StarterNudge | None = None,
 ) -> list[Step]:
     """One pass over the machines Core lists that map to a box namespace.
 
@@ -488,6 +528,14 @@ def reconcile_once(
     `codes`, when given, gives a box a live registration code just before its
     first start, restarts one stuck with a dead code, and empties the Secret
     once the box is registered. It never raises.
+
+    `start_steps`, when given, remembers the boxes it saw starting (and when it
+    scaled each up), and sends Core each one's cluster steps once, with the
+    observation that first reports it running (`start_steps.py`). An older
+    Core refuses the field (422): `steps_signal` then holds it back for an hour.
+
+    `nudge`, when given with `codes`, sets a running box's nudge annotation while its starter waits, so the kubelet
+    shows it a code or login just written now rather than at its next sync (`starter_nudge.py`). It never raises.
     """
     waiting = {} if waiting is None else waiting
     steps: list[Step] = []
@@ -556,6 +604,8 @@ def reconcile_once(
                             type(exc).__name__,
                         )
                 kube.set_replicas(namespace, 1)
+                if start_steps is not None:
+                    start_steps.scaled(machine_id)
             elif action == "scale_down":
                 kube.set_replicas(namespace, 0)
             if action:
@@ -583,7 +633,10 @@ def reconcile_once(
             error = None
             error_code = None
             waiting_for_room = False
+            cluster_steps: dict[str, float] | None = None
             if desired == RUNNING and observed != RUNNING:
+                if start_steps is not None:
+                    start_steps.starting(machine_id)
                 since = waiting.setdefault(machine_id, now())
                 pods = None
                 if room_since is not None and replicas >= 1:
@@ -622,6 +675,10 @@ def reconcile_once(
                             pods = kube.box_pods(namespace)
                     if pods and starter_waiting(pods):
                         codes.starter_waiting(machine_id, namespace)
+                        if nudge is not None:
+                            nudge.waiting(machine_id, namespace)
+                    elif nudge is not None:
+                        nudge.done(machine_id)
                 if error is not None or waiting_for_room:
                     pass
                 elif (
@@ -650,6 +707,14 @@ def reconcile_once(
                     room_since.pop(machine_id, None)
                 if codes is not None and desired == RUNNING and observed == RUNNING:
                     codes.ready(machine_id, namespace)
+                if nudge is not None:
+                    nudge.done(machine_id)
+                if start_steps is not None and desired != RUNNING:
+                    start_steps.forget(machine_id)
+                elif start_steps is not None:
+                    cluster_steps = start_steps.take(
+                        machine_id, lambda: _pods_of(kube, watch, machine_id, namespace)
+                    )
             seen = observed + (":room" if waiting_for_room else "")
             unchanged = (
                 last_observed is not None
@@ -657,6 +722,7 @@ def reconcile_once(
                 and error is None
                 and evictions is None
                 and not facts
+                and not cluster_steps
             )
             if not unchanged:
                 _observe(
@@ -673,6 +739,8 @@ def reconcile_once(
                     room,
                     error_code,
                     no_room,
+                    cluster_steps,
+                    steps_signal,
                 )
             if last_observed is not None:
                 last_observed[machine_id] = seen
@@ -765,7 +833,9 @@ class KubeApi:
         self._token = token
         self._ctx = ssl.create_default_context(cafile=ca_file)
 
-    def _call(self, method: str, path: str, body: dict | None = None, timeout: float = 20) -> dict:
+    def _call(
+        self, method: str, path: str, body: dict | None = None, timeout: float = KUBE_CALL_TIMEOUT_S
+    ) -> dict:
         req = Request(
             self._server + path,
             method=method,
@@ -817,6 +887,20 @@ class KubeApi:
         else:
             data = {ENROL_KEY: base64.b64encode(code.encode()).decode(), REGISTERED_KEY: None}
         self._call("PATCH", self._enrol_path(namespace), {"data": data}, timeout=ENROL_TIMEOUT_S)
+
+    def nudge_box(self, namespace: str, stamp: int) -> None:
+        """Sets the box pod's one nudge annotation to `stamp` (whole seconds), so the kubelet syncs the pod at once
+        and its Secret volumes show a code or proxy login just written, instead of at its next sync a minute or
+        more later. Nothing else on the pod is touched, and admission refuses this identity any other change."""
+        if not NAMESPACE_RE.fullmatch(namespace):
+            raise ValueError("not a user box namespace")
+        if isinstance(stamp, bool) or not isinstance(stamp, int) or stamp <= 0:
+            raise ValueError("the nudge is a positive whole number")
+        self._call(
+            "PATCH",
+            f"/api/v1/namespaces/{namespace}/pods/{BOX_POD}",
+            {"metadata": {"annotations": {NUDGE_ANNOTATION: str(stamp)}}},
+        )
 
     def box_pods(self, namespace: str) -> list[dict[str, Any]]:
         """The box's one pod, read by its fixed name (`box-0`), so the
@@ -880,7 +964,7 @@ class KubeApi:
         )
 
 
-def _open(req: Request, ctx: ssl.SSLContext, timeout: float = 20):
+def _open(req: Request, ctx: ssl.SSLContext, timeout: float = KUBE_CALL_TIMEOUT_S):
     # No redirects: the bearer only ever goes to the API it was meant for.
     return build_opener(_NoRedirect, HTTPSHandler(context=ctx)).open(req, timeout=timeout)
 
@@ -952,7 +1036,9 @@ class CoreApi:
             },
         )
         try:
-            with build_opener(*self._handlers, _NoRedirect).open(req, timeout=30) as r:
+            with build_opener(*self._handlers, _NoRedirect).open(
+                req, timeout=CORE_CALL_TIMEOUT_S
+            ) as r:
                 return json.load(r)
         except HTTPError as exc:
             raise CoreRefused(path, exc.code, exc.reason) from None
@@ -996,6 +1082,7 @@ class CoreApi:
         error_code: str | None = None,
         waiting_for_room: bool = False,
         usage: dict[str, int] | None = None,
+        start_steps: dict[str, float] | None = None,
     ) -> None:
         self._call(
             f"/machines/{machine_id}/observation",
@@ -1006,6 +1093,7 @@ class CoreApi:
                 **({"node": node} if node is not None else {}),
                 **({"usage": usage} if usage is not None else {}),
                 **({"waiting_for_room": True} if waiting_for_room else {}),
+                **({"start_steps": start_steps} if start_steps else {}),
                 "state": state,
                 "revision": revision,
                 "error": error,

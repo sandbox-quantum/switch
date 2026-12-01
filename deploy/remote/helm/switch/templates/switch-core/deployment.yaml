@@ -118,12 +118,11 @@ spec:
             - name: HOSTED_IDLE_STOP_MINUTES
               value: {{ .Values.switchCore.hostedIdleStopMinutes | quote }}
             {{- end }}
-            {{- /* hostedBoxProvisioning no longer turns anything on in switch-core,
-                   which runs hosted agents only with a box cluster (the hosted
-                   controller config's provisioner_token). It still decides
-                   whether hostedPoolSize is passed, so values written for it
-                   render as before. */}}
-            {{- if eq (toString .Values.switchCore.hostedBoxProvisioning) "true" }}
+            {{- /* The warm pool needs the hosted controller config (switch-core
+                   refuses a pool larger than its launch capacity, which is 0
+                   without it), and makes boxes only with a box cluster.
+                   hostedBoxProvisioning is no longer read. */}}
+            {{- if .Values.switchCore.hostedControllerSecret }}
             {{- with .Values.switchCore.hostedPoolSize }}
             {{- $pool := int . }}
             {{- $ceiling := int (default 50 $.Values.switchCore.hostedBoxCeiling) }}

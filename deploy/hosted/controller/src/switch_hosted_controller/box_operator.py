@@ -462,6 +462,45 @@ def template_revision(config: OperatorConfig) -> str:
     return f"{TEMPLATE_VERSION}-{hashlib.sha256(made_of.encode()).hexdigest()[:12]}"
 
 
+AGENT_EGRESS = "agent-egress"
+#: How often every live box's `agent-egress` is checked against the operator's current configuration (a woken box
+#: runs with the rule it was made with until then; a stale one only ever reaches less, never more).
+EGRESS_RECHECK_S = 300.0
+#: The box namespace's label that marks a migration's copy window (`enforce: baseline`): its `agent-egress` is the
+#: migration runner's to set aside and put back then, never the operator's.
+ENFORCE_LABEL = "pod-security.kubernetes.io/enforce"
+
+
+def egress_policy(ns: str, config: OperatorConfig) -> dict:
+    """A box's one rule out (`agent-egress`), from the operator's configuration alone: DNS, the Switch server's
+    ranges on 443, and the egress proxy."""
+    return {
+        "apiVersion": "networking.k8s.io/v1",
+        "kind": "NetworkPolicy",
+        "metadata": {"name": AGENT_EGRESS, "namespace": ns},
+        "spec": {
+            "podSelector": {},
+            "policyTypes": ["Egress"],
+            # Only squid. No DNS: squid resolves every name a box asks for, Core's host included (it isn't in the box's
+            # NO_PROXY), so no lookup leaves the box and every way out is the proxy's (a lookup is a way out that
+            # nothing else watches).
+            "egress": [
+                {
+                    "to": [
+                        {
+                            "namespaceSelector": {
+                                "matchLabels": {"kubernetes.io/metadata.name": "egress-proxy"}
+                            },
+                            "podSelector": {"matchLabels": {"app": "squid"}},
+                        }
+                    ],
+                    "ports": [{"protocol": "TCP", "port": config.proxy_port}],
+                },
+            ],
+        },
+    }
+
+
 def box_objects(action: ProvisionAction, config: OperatorConfig) -> list[tuple[str, dict]]:
     """Every object of the user's box, each with the step it belongs to, in the order they must exist: the namespace,
     then its network policies (before anything that could run), then the rest, the StatefulSet last and at 0
@@ -491,31 +530,7 @@ def box_objects(action: ProvisionAction, config: OperatorConfig) -> list[tuple[s
         "metadata": meta("default-deny"),
         "spec": {"podSelector": {}, "policyTypes": ["Ingress", "Egress"]},
     }
-    egress = {
-        "apiVersion": "networking.k8s.io/v1",
-        "kind": "NetworkPolicy",
-        "metadata": meta("agent-egress"),
-        "spec": {
-            "podSelector": {},
-            "policyTypes": ["Egress"],
-            # Only squid. No DNS: squid resolves every name a box asks for, Core's host included (it isn't in the box's
-            # NO_PROXY), so no lookup leaves the box and every way out is the proxy's (a lookup is a way out that
-            # nothing else watches).
-            "egress": [
-                {
-                    "to": [
-                        {
-                            "namespaceSelector": {
-                                "matchLabels": {"kubernetes.io/metadata.name": "egress-proxy"}
-                            },
-                            "podSelector": {"matchLabels": {"app": "squid"}},
-                        }
-                    ],
-                    "ports": [{"protocol": "TCP", "port": config.proxy_port}],
-                },
-            ],
-        },
-    }
+    egress = egress_policy(ns, config)
     quota = {
         "apiVersion": "v1",
         "kind": "ResourceQuota",
@@ -1234,6 +1249,33 @@ def _before_core_through_proxy_egress(egress: dict, config: OperatorConfig) -> d
     return out
 
 
+def made_before_core_through_proxy(box: dict | None) -> bool:
+    """Whether the box's StatefulSet is from before Core went through the proxy: its controller isn't told to use
+    HTTPS_PROXY, so it reaches Core directly and needs DNS and a direct route to Core."""
+    if box is None:
+        return False
+    containers = ((box.get("spec") or {}).get("template") or {}).get("spec", {}).get(
+        "containers"
+    ) or []
+    controller = next(
+        (c for c in containers if isinstance(c, dict) and c.get("name") == "controller"), None
+    )
+    if controller is None:
+        return False
+    return not any(e.get("name") == "NODE_USE_ENV_PROXY" for e in controller.get("env") or [])
+
+
+def egress_for_box(egress: dict, box: dict | None, config: OperatorConfig) -> dict:
+    """The agent-egress a box works with: today's (the proxy only), or, for a box whose StatefulSet is from before
+    Core went through the proxy, that earlier rule (DNS, Core's ranges, the proxy). Such a box keeps its own way to
+    Core until it is recreated; an egress update must never take it away."""
+    return (
+        _before_core_through_proxy_egress(egress, config)
+        if made_before_core_through_proxy(box)
+        else egress
+    )
+
+
 def _stop(stop_after: Callable[[str], None] | None, step: str) -> None:
     if stop_after is not None:
         stop_after(step)
@@ -1369,6 +1411,12 @@ class OperatorKube(Protocol):
     def create_or_get(
         self, obj: dict
     ) -> dict | None: ...  # None when created, else the existing object
+    def replace(
+        self, obj: dict, resource_version: str
+    ) -> dict: ...  # PUT at that version: Refused on 403/422, HTTPError 409 if it changed meanwhile
+    def get_policy(
+        self, namespace: str, name: str
+    ) -> dict | None: ...  # a box's network policy, None when there is none
     def box_map(self) -> tuple[dict[str, str], str]: ...  # the map and its resourceVersion
     def write_box_map(
         self, boxes: dict[str, str], resource_version: str
@@ -1383,6 +1431,9 @@ class OperatorKube(Protocol):
         self, name: str, data: dict[str, str], resource_version: str
     ) -> None: ...  # BoxMapConflict on 409
     def get_namespace(self, name: str) -> dict | None: ...  # None when there's none
+    def get_box(
+        self, namespace: str
+    ) -> dict | None: ...  # the box's StatefulSet, None when there's none
     def volumes_left(
         self, namespace: str
     ) -> int: ...  # persistent volumes whose claim was in `namespace`
@@ -1426,6 +1477,7 @@ class BoxOperator:
         self._sleep = sleep
         self._names_admitted = False
         self._names_checked: float | None = None
+        self._egress_checked: float | None = None
         self._t2_refused_until = 0.0
         self._inventory_refused_until = 0.0
         self._removal: dict[str, Any] | None = (
@@ -1505,6 +1557,7 @@ class BoxOperator:
         """Takes the held removal one step on, then claims and makes at most one box. False when Core had nothing
         waiting."""
         self.removal_once()
+        self.refresh_egress()
         raw = self._claim()
         if raw is None:
             return False
@@ -1758,15 +1811,16 @@ class BoxOperator:
                 self._agents_disk = _pvc_storage(existing)
         elif obj["kind"] == "ConfigMap" and obj["metadata"]["name"] == CA_CONFIGMAP:
             ours = ca_matches(existing, obj, self._config)
-        elif obj["kind"] == "NetworkPolicy" and obj["metadata"]["name"] == "agent-egress":
-            ours = matches(existing, obj)
-            if not ours and matches(existing, _before_core_through_proxy_egress(obj, self._config)):
-                ours = True
-                logger.warning(
-                    "Re-using box %s's agent-egress made before Core went through the proxy (DNS and a direct route to"
-                    " Core); it keeps that until it is recreated.",
-                    obj["metadata"]["namespace"],
-                )
+        elif obj["kind"] == "NetworkPolicy" and obj["metadata"]["name"] == AGENT_EGRESS:
+            # A box made, bound or made again under an older configuration (a Switch server range since changed)
+            # gets today's rule rather than keeping the old one for good: the rule its StatefulSet works with
+            # (`egress_for_box`).
+            wanted = egress_for_box(
+                obj, self._kube.get_box(obj["metadata"]["namespace"]), self._config
+            )
+            if existing.get("spec") != wanted["spec"]:
+                self._replace_egress(existing, wanted, refused)
+            return
         else:
             ours = matches(existing, obj)
         if not ours:
@@ -1774,6 +1828,71 @@ class BoxOperator:
                 "Already there, and not ours: %s %s", obj["kind"], obj["metadata"]["name"]
             )
             raise ProvisionFailed(refused)
+
+    # ---- a box's rule out, kept to the current configuration ----
+
+    def _replace_egress(self, existing: dict, wanted: dict, refused: str) -> None:
+        """Replace a box's `agent-egress` that differs from the current configuration's, at the version read.
+        Never during a migration's copy window (the runner's then). Logs names and outcomes only."""
+        namespace = wanted["metadata"]["namespace"]
+        version = (existing.get("metadata") or {}).get("resourceVersion")
+        if not isinstance(version, str) or not version:
+            raise ProvisionFailed(refused)
+        body = copy.deepcopy(wanted)
+        body["metadata"]["resourceVersion"] = version
+        try:
+            self._cluster(refused, self._kube.replace, body, version)
+        except Refused as error:
+            logger.error(
+                "Box operator ALERT: the cluster refused bringing a box's agent-egress up to date (%s): namespace=%s",
+                error.status or "refused",
+                namespace,
+            )
+            raise ProvisionFailed(refused) from None
+        logger.info("Box agent-egress brought up to date: namespace=%s", namespace)
+
+    def refresh_egress(self) -> int:
+        """Every EGRESS_RECHECK_S: each live box's `agent-egress`, compared with the current configuration's and
+        replaced where it differs, so a box woken after a change runs with today's rule. A box in a migration's
+        copy window, or with no rule (set aside, or a pool box), is left alone. Returns how many were replaced;
+        never stops a claim."""
+        now = self._clock()
+        if self._egress_checked is not None and now - self._egress_checked < EGRESS_RECHECK_S:
+            return 0
+        self._egress_checked = now
+        try:
+            boxes, _ = self._kube.box_map()
+            live = sorted(set(live_boxes(boxes, self._removals()).values()))
+        except Exception as error:
+            logger.warning("Box map not read for the egress check (%s).", type(error).__name__)
+            return 0
+        replaced = 0
+        for namespace in live:
+            try:
+                existing = self._kube.get_policy(namespace, AGENT_EGRESS)
+                if existing is None:
+                    continue
+                wanted = egress_for_box(
+                    egress_policy(namespace, self._config),
+                    self._kube.get_box(namespace),
+                    self._config,
+                )
+                if existing.get("spec") == wanted["spec"]:
+                    continue
+                labels = ((self._kube.get_namespace(namespace) or {}).get("metadata") or {}).get(
+                    "labels"
+                ) or {}
+                if labels.get(ENFORCE_LABEL) != "restricted":
+                    continue  # a migration's copy window, or not a box as the operator makes them
+                self._replace_egress(existing, wanted, "policy_refused")
+                replaced += 1
+            except (ProvisionFailed, HTTPError, URLError, OSError, ValueError) as error:
+                logger.warning(
+                    "Box agent-egress not checked (%s): namespace=%s",
+                    type(error).__name__,
+                    namespace,
+                )
+        return replaced
 
     # ---- retired boxes (`box-removals`) ----
 

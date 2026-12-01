@@ -85,6 +85,10 @@
       "sha256": "84f699e3b724e8f1f8f8a02fb091d9ec7d1703c65901ca9c96d39bb53dbb2626"
     },
     {
+      "path": "admission/bad/m2b-egress-updated-inside-the-window.json",
+      "sha256": "83a5e74aaf5900ff8a89b9447b22a634b1341636cf3c434138109ae7b3ae0542"
+    },
+    {
       "path": "admission/bad/m3-content-another-machine-label.json",
       "sha256": "c4241b283a81fa9baf29374b7e26a1cb9c9070a7b66fdc519118bcdb466f599f"
     },
@@ -165,6 +169,30 @@
       "sha256": "ffe7fcbf467a14fea73a8436ed24a695dbe107ab59bf0314d7d33a0cc4461b31"
     },
     {
+      "path": "admission/bad/nudge-a-label.json",
+      "sha256": "b88a1a04f9b52a8a9f184acc4cb0ffbf66df6eef1bdcb333a77dc9d5c88b898c"
+    },
+    {
+      "path": "admission/bad/nudge-a-value-not-a-time.json",
+      "sha256": "37c50b7625de8c5d3a507b8ffa16457ec5156166a24b44b7ab80ef01192b25de"
+    },
+    {
+      "path": "admission/bad/nudge-another-annotation.json",
+      "sha256": "76030dd0bbe6693910979f06f140fd11f3751d9b839073fc44262c40dc8aa6a0"
+    },
+    {
+      "path": "admission/bad/nudge-another-pod.json",
+      "sha256": "f6e8248cbdee4f7b33a95a5d1b9fb3317b044aaf872a022bd00cc2e5273c6bf5"
+    },
+    {
+      "path": "admission/bad/nudge-outside-a-box-namespace.json",
+      "sha256": "f168b0f0dbd6e2b0ad89c7a9a482df1d7a42c3c4da257f3d4d3927be96a58474"
+    },
+    {
+      "path": "admission/bad/nudge-the-spec.json",
+      "sha256": "e815a46776f306e0ec1780ba4dfd723d3e6bef51ea1118996bc52a395bf1d00e"
+    },
+    {
       "path": "admission/bad/p1-a-finalizer.json",
       "sha256": "165952ba47ed00335c1117a3d4e1e6dd96abe506181e915026fc60ab32947d2f"
     },
@@ -231,6 +259,10 @@
     {
       "path": "admission/bad/p3-networkpolicy-ingress-allowed.json",
       "sha256": "5a5e6fa24c0ed691a9f1a2bb52c16dfa52aa76ff48a1f76edbcde320cb5610cc"
+    },
+    {
+      "path": "admission/bad/p3-networkpolicy-update-to-another-port.json",
+      "sha256": "fd7e536484cf452c0ea43d0568fd005c2fa251ebb826c30f7151deb4998fe92f"
     },
     {
       "path": "admission/bad/p3-quota-pods-allowed.json",
@@ -398,7 +430,7 @@
     },
     {
       "path": "admission/bad/p7-a-write-in-an-unlabelled-namespace.json",
-      "sha256": "471605fe221ba7133b622ff4533b51e59835aa4ef39f93673aa079f1262c9175"
+      "sha256": "cdc407cd1f08bbf670aa10deb056159eea22308c580b1267137f26f5cbee3f29"
     },
     {
       "path": "admission/bad/p7-enrolment-secret-another-key.json",
@@ -801,6 +833,10 @@
       "sha256": "c4c189a6472c42bd8c5a6e9a02107f9606b4e7d01b244eaceee07868ccf63d7f"
     },
     {
+      "path": "admission/good/provisioner-a-box-s-out-of-date-agent-egress-brought-up-to-date-put-networkpolicy-agent-egress.json",
+      "sha256": "d8b2a1b8c544dcdd132df73c96a2484386a0212e00f62c46bf6be86e86894c24"
+    },
+    {
       "path": "admission/good/provisioner-a-max-box-box-keyed-post-configmap-claude-managed-settings.json",
       "sha256": "6ae30b375b76e25007fef7fa8f70200fea4f93249d33ff65141d42201af768d9"
     },
@@ -1074,7 +1110,7 @@
     },
     {
       "path": "admission/good/restart-worker-a-box-s-pod-restarted-delete-pod-box-0.json",
-      "sha256": "f9095691355f023cadaccb4c1eeca17c8e00b06237790cbca7b65781bec394b0"
+      "sha256": "7d08c37a5c92deb7f64394537e018fb25ab21aedffa2e13bc464ba110d8d734e"
     },
     {
       "path": "admission/good/scaler-a-box-held-without-its-proxy-login-put-configmap-egress-held.json",
@@ -1093,6 +1129,10 @@
       "sha256": "ff14671fee33717e7fa96994fc311106991bc42815de4a745a2396c46ad8b80b"
     },
     {
+      "path": "admission/good/scaler-a-waiting-box-nudged-patch-pod-box-0.json",
+      "sha256": "6548d1d8f7e7c06cfbbfea2803b9a151f51b57dbf3ff5f77eaadbc08a834ffe6"
+    },
+    {
       "path": "fills.json",
       "sha256": "373e8a1d6bb691d68d80e5244cec089c0e22c92c6d887fb51be4ed61281b531f"
     },
@@ -1102,7 +1142,7 @@
     },
     {
       "path": "rbac.json",
-      "sha256": "33320bb289a0c0368519b83422525304a19255c49a373b48e69dd0584ebe9fc8"
+      "sha256": "2a45c2145c70245a3399df203e5d3f317fcd65c17a0c9edcd0f46614c25c470e"
     },
     {
       "path": "tiers.json",

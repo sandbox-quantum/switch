@@ -52,6 +52,7 @@ def record(**changes) -> dict:
         "v1_data_volume_id": V1_DISK,
         "snapshot_id": SNAP,
         "done_at": None,
+        "attempt": 0,
     }
     return {**base, **changes}
 
@@ -598,12 +599,29 @@ def made_nothing(kube: FakeKube) -> bool:
         ({"step": "frozen"}, "not_held"),
         ({"snapshot_id": "not-a-snapshot"}, "bad_record"),
         ({"extra": 1}, "bad_record"),
+        ({"attempt": 3}, "bad_record"),
+        ({"attempt": -1}, "bad_record"),
+        ({"attempt": True}, "bad_record"),
+        ({"attempt": "1"}, "bad_record"),
+        ({"attempt": None}, "bad_record"),
     ],
 )
 def test_a_record_not_at_the_copy_step_is_refused(changes, code):
     with pytest.raises(Refused) as refused:
         load_record(json.dumps(record(**changes)))
     assert refused.value.code == code
+
+
+@pytest.mark.parametrize("attempt", [0, 1, 2])
+def test_each_attempt_of_a_move_is_taken(attempt):
+    """Core's record carries the move's attempt: 0 for the first, then 1 and 2
+    after a retry. A record without it is from a Core that can't retry."""
+    assert load_record(json.dumps(record(attempt=attempt))).snapshot_id == SNAP
+    without = record()
+    del without["attempt"]
+    with pytest.raises(Refused) as refused:
+        load_record(json.dumps(without))
+    assert refused.value.code == "bad_record"
 
 
 @pytest.mark.parametrize(

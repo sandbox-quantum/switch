@@ -12,12 +12,14 @@ import pytest
 from fastapi import FastAPI
 from pydantic import SecretStr
 
+from switch_core.db.models import CloudMachine
 from switch_core.gateway import hosted_controller
 from switch_core.gateway.dependencies import get_session_factory
 from switch_core.gateway.hosted_network import router as network_router
 from switch_core.logging_context import structured_fields
 from switch_core.providers.hosted import HostedControllerSettings
 from switch_core.security_events import LOGGER_NAME
+from switch_core.visibility.box_identity import box_keyed_id_at
 from switch_core.visibility.dependencies import set_process_keyed_id_key
 from switch_core.visibility.keyed_id import KeyedIdKind
 from tests.switch_core.gateway.test_hosted_controller import (  # noqa: F401
@@ -110,12 +112,11 @@ def _logged(caplog, action: str) -> list[tuple[dict, dict]]:
     ]
 
 
-@pytest.mark.usefixtures("hosted_v2_on")
 async def test_one_line_per_box_names_its_machine_owner_and_busiest_hosts(
     network_app, caplog
 ) -> None:
     app = network_app
-    by_box = "box-" + KEY.keyed_id(KeyedIdKind.BOX, app.machine_id)
+    by_box = "box-" + box_keyed_id_at(KEY, app.machine_id, 0)
     by_owner = KEY.keyed_id(KeyedIdKind.USER, app.owner.id)
     unknown = "box-k1-0000000000000000"
     caplog.set_level(logging.INFO, logger=LOGGER_NAME)
@@ -154,7 +155,35 @@ async def test_one_line_per_box_names_its_machine_owner_and_busiest_hosts(
     assert gap["requests"] == 4
 
 
-@pytest.mark.usefixtures("hosted_v2_on")
+async def test_a_box_made_again_after_a_migration_retry_is_named_by_its_generation(
+    network_app, session_factory, caplog
+) -> None:
+    """A retried move's box has a name of its own (`box_identity`): its report resolves to the machine, and the
+    retired first box's name resolves to nothing."""
+    app = network_app
+    async with session_factory() as session:
+        machine = await session.get(CloudMachine, app.machine_id)
+        machine.box_generation = 1
+        await session.commit()
+    retried = "box-" + box_keyed_id_at(KEY, app.machine_id, 1)
+    retired = "box-" + box_keyed_id_at(KEY, app.machine_id, 0)
+    caplog.set_level(logging.INFO, logger=LOGGER_NAME)
+    sent = await app.client.post(
+        "/hosted-network/report",
+        headers=_bearer(NETWORK),
+        json={
+            "window_seconds": 60,
+            "boxes": [_box(retried), _box(retired)],
+            "unattributed_requests": 0,
+        },
+    )
+    assert sent.status_code == 204, sent.text
+    targets = {
+        d["box"]: e["target_id"] for e, d in _logged(caplog, "hosted.box_network")
+    }
+    assert targets == {retried: app.machine_id, retired: None}
+
+
 async def test_the_reporter_has_its_own_bearer_and_its_limits(network_app) -> None:
     app = network_app
     body = {"window_seconds": 60, "boxes": []}
@@ -187,7 +216,6 @@ async def test_the_reporter_has_its_own_bearer_and_its_limits(network_app) -> No
         )
 
 
-@pytest.mark.usefixtures("hosted_v2_on")
 async def test_a_boxs_usage_is_logged_at_most_once_a_minute(
     controller_app,  # noqa: F811
     caplog,

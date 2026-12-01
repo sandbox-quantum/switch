@@ -158,6 +158,28 @@ class FakeKube:
     def get_namespace(self, name):  # type: ignore[no-untyped-def]
         return copy.deepcopy(self.objects.get(("Namespace", "", name)))
 
+    # A box's network policy, read and replaced as the real client does (`agent-egress` only).
+    def get_policy(self, namespace, name):  # type: ignore[no-untyped-def]
+        found = self.objects.get(("NetworkPolicy", namespace, name))
+        return None if found is None else copy.deepcopy(found)
+
+    def get_box(self, namespace):  # type: ignore[no-untyped-def]
+        found = self.objects.get(("StatefulSet", namespace, "box"))
+        return None if found is None else copy.deepcopy(found)
+
+    def replace(self, obj, resource_version):  # type: ignore[no-untyped-def]
+        meta = obj["metadata"]
+        key = (obj["kind"], meta["namespace"], meta["name"])
+        if "NetworkPolicyReplace" in self.refuse:
+            raise Refused(403)
+        current = self.objects[key]
+        assert current["metadata"].get("resourceVersion", "1") == resource_version
+        stored = copy.deepcopy(obj)
+        stored["metadata"]["resourceVersion"] = str(int(resource_version) + 1)
+        self.objects[key] = stored
+        self.__dict__.setdefault("replaced", []).append(key)
+        return copy.deepcopy(stored)
+
     def volumes_left(self, namespace):  # type: ignore[no-untyped-def]
         return self.__dict__.get("pvs", {}).get(namespace, 0)
 
@@ -1408,7 +1430,8 @@ def test_a_box_made_before_core_went_through_the_proxy_is_still_reused(caplog): 
     assert kube.created == made
     messages = [r.getMessage() for r in caplog.records]
     assert any("earlier template (before Core went through the proxy)" in m for m in messages)
-    assert any("agent-egress made before Core went through the proxy" in m for m in messages)
+    # Its rule is the one it works with, so nothing replaced it.
+    assert len(kube.objects[key]["spec"]["egress"]) == 3 and "replaced" not in kube.__dict__
 
 
 def test_todays_box_is_reused_without_a_warning(caplog):  # type: ignore[no-untyped-def]
@@ -2855,3 +2878,153 @@ def test_core_goes_through_the_proxy_by_name():
     assert env["SWITCH_SERVER"] == "https://switch-core.example.net"
     # Node's fetch and WebSocket only use HTTPS_PROXY with this: without it the controller dials Core directly.
     assert env["NODE_USE_ENV_PROXY"] == "1" and env["HTTPS_PROXY"].startswith("http://")
+
+
+# ── A box's rule out, kept to the current configuration ─────────────────────
+
+
+def _bound_box(kube: FakeKube, *, cidrs=None, before_proxy=False):  # type: ignore[no-untyped-def]
+    """A box made by the operator (in the box map) under `cidrs`, or the configuration's own ranges. With
+    `before_proxy`, as made before Core went through the proxy: its controller reaches Core directly, and its
+    agent-egress has DNS and a direct route to Core's ranges (the only rule a range change still touches)."""
+    from switch_hosted_controller.box_operator import (
+        _before_core_through_proxy,
+        _before_core_through_proxy_egress,
+    )
+
+    made = cfg(**({"server_cidrs": cidrs} if cidrs else {}))
+    BoxOperator(FakeCore(), kube, made).provision(action())
+    if before_proxy:
+        box = kube.objects[("StatefulSet", NS, "box")]
+        box["spec"] = _before_core_through_proxy(box["spec"])
+        key = ("NetworkPolicy", NS, "agent-egress")
+        kube.objects[key] = _before_core_through_proxy_egress(kube.objects[key], made)
+    kube.boxes[MACHINE] = NS
+    for obj in kube.objects.values():
+        obj["metadata"].setdefault("resourceVersion", "1")
+    return made
+
+
+def _egress(kube: FakeKube) -> dict:
+    return kube.objects[("NetworkPolicy", NS, "agent-egress")]
+
+
+def _cidrs(policy: dict) -> list[str]:
+    return [
+        peer["ipBlock"]["cidr"]
+        for rule in policy["spec"]["egress"]
+        for peer in rule["to"]
+        if "ipBlock" in peer
+    ]
+
+
+def test_a_box_with_an_old_rule_gets_the_current_one_on_the_next_check():
+    """The address range changed after a box that reaches Core directly was made: on the operator's next egress
+    check the box's `agent-egress` is replaced with the one it works with, under today's range, so it reaches Core
+    again once woken."""
+    from switch_hosted_controller.box_operator import egress_for_box, egress_policy
+
+    kube = FakeKube()
+    _bound_box(kube, cidrs=["10.20.30.0/28"], before_proxy=True)
+    assert _cidrs(_egress(kube)) == ["10.20.30.0/28"]
+    now = cfg()
+    op = BoxOperator(FakeCore(), kube, now, clock=lambda: 1000.0)
+
+    assert op.refresh_egress() == 1
+
+    assert _cidrs(_egress(kube)) == list(now.server_cidrs)
+    assert kube.replaced == [("NetworkPolicy", NS, "agent-egress")]
+    box = kube.objects[("StatefulSet", NS, "box")]
+    assert _egress(kube)["spec"] == egress_for_box(egress_policy(NS, now), box, now)["spec"]
+
+
+def test_a_box_that_reaches_core_directly_keeps_its_route_to_core():
+    """A box made before Core went through the proxy, under today's range: its rule (DNS, Core's ranges, the proxy)
+    is the one it works with, so the check leaves it alone rather than taking away its way to Core."""
+    kube = FakeKube()
+    made = _bound_box(kube, before_proxy=True)
+    op = BoxOperator(FakeCore(), kube, made, clock=lambda: 1000.0)
+    assert op.refresh_egress() == 0
+    assert _cidrs(_egress(kube)) == list(made.server_cidrs)
+    assert "replaced" not in kube.__dict__
+
+
+def test_a_box_that_reaches_core_through_the_proxy_gets_the_proxy_only_rule():
+    """Today's box with an earlier rule left on it (DNS and a direct route to Core): replaced with the proxy only."""
+    from switch_hosted_controller.box_operator import _before_core_through_proxy_egress
+
+    kube = FakeKube()
+    made = _bound_box(kube)
+    key = ("NetworkPolicy", NS, "agent-egress")
+    kube.objects[key] = _before_core_through_proxy_egress(kube.objects[key], made)
+    kube.objects[key]["metadata"]["resourceVersion"] = "1"
+    op = BoxOperator(FakeCore(), kube, made, clock=lambda: 1000.0)
+    assert op.refresh_egress() == 1
+    assert _cidrs(_egress(kube)) == [] and len(_egress(kube)["spec"]["egress"]) == 1
+
+
+def test_an_unchanged_rule_is_not_touched():
+    kube = FakeKube()
+    made = _bound_box(kube)
+    op = BoxOperator(FakeCore(), kube, made, clock=lambda: 1000.0)
+    assert op.refresh_egress() == 0
+    assert "replaced" not in kube.__dict__
+
+
+def test_the_check_runs_at_most_every_few_minutes():
+    from switch_hosted_controller.box_operator import EGRESS_RECHECK_S
+
+    kube = FakeKube()
+    _bound_box(kube, cidrs=["10.20.30.0/28"], before_proxy=True)
+    clock = {"now": 1000.0}
+    op = BoxOperator(FakeCore(), kube, cfg(), clock=lambda: clock["now"])
+    assert op.refresh_egress() == 1
+    # Changed again behind its back: not looked at until the next check is due.
+    _egress(kube)["spec"]["egress"][1]["to"] = [{"ipBlock": {"cidr": "10.20.30.0/28"}}]
+    clock["now"] += EGRESS_RECHECK_S - 1
+    assert op.refresh_egress() == 0
+    clock["now"] += 1
+    assert op.refresh_egress() == 1
+
+
+def test_a_box_in_a_migration_s_copy_window_is_left_to_the_runner():
+    kube = FakeKube()
+    _bound_box(kube, cidrs=["10.20.30.0/28"], before_proxy=True)
+    kube.objects[("Namespace", "", NS)]["metadata"]["labels"][
+        "pod-security.kubernetes.io/enforce"
+    ] = "baseline"
+    op = BoxOperator(FakeCore(), kube, cfg(), clock=lambda: 1000.0)
+    assert op.refresh_egress() == 0
+    assert _cidrs(_egress(kube)) == ["10.20.30.0/28"]
+
+
+def test_a_box_with_no_rule_is_left_alone():
+    """A pool box (no rule until bound) or a rule set aside: nothing is made or replaced."""
+    kube = FakeKube()
+    _bound_box(kube, cidrs=["10.20.30.0/28"])
+    del kube.objects[("NetworkPolicy", NS, "agent-egress")]
+    op = BoxOperator(FakeCore(), kube, cfg(), clock=lambda: 1000.0)
+    assert op.refresh_egress() == 0
+    assert ("NetworkPolicy", NS, "agent-egress") not in kube.objects
+
+
+def test_a_box_made_again_gets_today_s_rule_instead_of_failing():
+    """Made again (Core asked once more for an existing box) under a changed range: `_make_one` used to fail with
+    "Already there, and not ours"; it now replaces the rule and the box is done."""
+    kube = FakeKube()
+    _bound_box(kube, cidrs=["10.20.30.0/28"], before_proxy=True)
+    core = FakeCore()
+    BoxOperator(core, kube, cfg()).provision(action())
+    assert core.calls[-1][2] == "done", core.calls
+    assert _cidrs(_egress(kube)) == list(cfg().server_cidrs)
+
+
+def test_a_refused_replace_is_an_alert_and_leaves_the_rule(caplog):  # type: ignore[no-untyped-def]
+    kube = FakeKube()
+    _bound_box(kube, cidrs=["10.20.30.0/28"], before_proxy=True)
+    kube.refuse.add("NetworkPolicyReplace")
+    caplog.set_level("ERROR", logger="switch_hosted_controller.box_operator")
+    op = BoxOperator(FakeCore(), kube, cfg(), clock=lambda: 1000.0)
+    assert op.refresh_egress() == 0
+    assert any("ALERT" in r.message and "agent-egress" in r.message for r in caplog.records)
+    assert _cidrs(_egress(kube)) == ["10.20.30.0/28"]
