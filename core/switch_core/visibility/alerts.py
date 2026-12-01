@@ -61,13 +61,14 @@ from switch_core.observability.catalogue import HOSTED_ALERTS_OPEN
 from switch_core.observability.hosted import MachineRow, expected_to_run
 from switch_core.observability.metrics import GaugeReading
 from switch_core.tenant_context import no_tenant
+from switch_core.visibility.box_identity import box_keyed_id
 from switch_core.visibility.cluster_report import (
     NODE_NAME_RE,
     SHARED_SERVICES,
     ClusterReport,
     HeldReport,
 )
-from switch_core.visibility.keyed_id import KeyedIdKey, KeyedIdKind, is_keyed_id
+from switch_core.visibility.keyed_id import KeyedIdKey, is_keyed_id
 
 logger = logging.getLogger(__name__)
 
@@ -298,7 +299,7 @@ def box_verdicts(
     running is never in trouble, so its alerts clear."""
     out: list[Verdict] = []
     for row in rows:
-        box_id = key.keyed_id(KeyedIdKind.BOX, row.id)
+        box_id = box_keyed_id(key, row)
         facts = (row.heartbeat or {}).get("box") or {}
         if not isinstance(facts, Mapping):
             facts = {}
@@ -740,7 +741,7 @@ async def raised_since(
 # ── The evaluator ────────────────────────────────────────────────────────────
 
 _MACHINES = text(
-    "SELECT id, state, desired_state, heartbeat, heartbeat_at "
+    "SELECT id, state, desired_state, heartbeat, heartbeat_at, box_generation "
     "FROM cloud_machines WHERE state <> 'deleted'"
 )
 _TRY_LOCK = text("SELECT pg_try_advisory_lock(hashtext(:name))")
@@ -857,6 +858,7 @@ class AlertEvaluator:
                 desired_state=str(row.desired_state),
                 heartbeat=row.heartbeat if isinstance(row.heartbeat, Mapping) else None,
                 heartbeat_at=row.heartbeat_at,
+                box_generation=int(row.box_generation),
             )
             for row in result
         ]
