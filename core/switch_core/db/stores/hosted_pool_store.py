@@ -1,4 +1,4 @@
-"""The hosted agents v2 warm pool's rows (`hosted_pool_boxes`) and the box
+"""The warm pool's rows (`hosted_pool_boxes`) and the box
 operator's last report (`hosted_operator_reports`).
 
 Every function takes the caller's session and opens none: the callers are
