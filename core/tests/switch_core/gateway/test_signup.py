@@ -737,14 +737,20 @@ async def test_an_address_signs_up_again_once_its_hour_is_over(signup_app):
     assert response.status_code == 201, response.text
 
 
-async def test_sign_ups_through_a_proxy_are_left_to_the_deployment_wide_cap(
-    signup_app,
-):
-    """From a private address, every client behind the proxy shares it."""
+async def test_sign_ups_through_a_proxy_share_one_allowance(signup_app):
+    """From a private address, every client behind the proxy arrives with
+    it, so they are all counted under one allowance at the per-address limit."""
     app = signup_app
-    app.config.gateway_signup_max_per_hour_per_address = 1
+    app.config.gateway_signup_max_per_hour_per_address = 2
     assert (await _signup_from(app, "10.0.0.7", "a@example.com")).status_code == 201
-    assert (await _signup_from(app, "10.0.0.7", "b@example.com")).status_code == 201
+    assert (await _signup_from(app, "192.168.4.2", "b@example.com")).status_code == 201
+    refused = await _signup_from(app, "10.0.0.8", "c@example.com")
+    assert refused.status_code == 429, refused.text
+    assert refused.json()["detail"] == (
+        "Too many sign-ups from your network. Try again in 60 minutes."
+    )
+    elsewhere = await _signup_from(app, "203.0.113.7", "c@example.com")
+    assert elsewhere.status_code == 201, elsewhere.text
 
 
 @pytest.fixture

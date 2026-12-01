@@ -64,6 +64,7 @@ from switch_core.gateway.auth import (
     list_held_memberships,
     list_tenant_memberships,
     operator_entered_workspace,
+    password_check_slot,
     password_matches_off_loop,
     session_signed_in,
     set_session_cookie,
@@ -203,11 +204,15 @@ async def login(
     if not config.gateway_password_login_enabled:
         raise HTTPException(status_code=403, detail="Password login is disabled")
 
-    attempt = await admit_login(session, config, req.email, request)
-    user = await user_store.get_by_email(session, req.email)
-    # One connection at a time, and none held across bcrypt.
-    await session.commit()
-    if not await password_matches_off_loop(user, req.password):
+    # Held across the attempt's counting too, so a slow database fills the
+    # slots and turns further sign-ins away with 429.
+    async with password_check_slot(config) as slot:
+        attempt = await admit_login(session, config, req.email, request)
+        user = await user_store.get_by_email(session, req.email)
+        # One connection at a time, and none held across bcrypt.
+        await session.commit()
+        matched = await password_matches_off_loop(user, req.password, slot)
+    if not matched:
         # Counted for the alert on password guessing; nothing about who. The
         # security event names the account when there is one, for alerting
         # on one account being guessed at.
@@ -1121,7 +1126,11 @@ async def change_password(
     minted again from the row as it now stands: whoever changed the password
     stays signed in here, and every other copy of the old cookie is refused.
     """
-    if not await verify_password_off_loop(req.current_password, user.password_hash):
+    async with password_check_slot(config) as slot:
+        matched = await verify_password_off_loop(
+            req.current_password, user.password_hash, slot
+        )
+    if not matched:
         raise HTTPException(status_code=403, detail="Current password is incorrect")
 
     user.password_hash = await hash_password_off_loop(req.new_password)
