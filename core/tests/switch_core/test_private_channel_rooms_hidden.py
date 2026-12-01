@@ -17,7 +17,7 @@ from dataclasses import dataclass
 from typing import Any
 
 import pytest
-from fastapi import HTTPException
+from fastapi import HTTPException, Response
 from sqlalchemy import insert
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -293,6 +293,7 @@ async def _listed(session: AsyncSession, viewer: User, is_admin: bool) -> Any:
         UserStore(),
         viewer,
         is_admin,
+        Response(),
     )
 
 

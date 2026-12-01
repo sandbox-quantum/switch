@@ -16,6 +16,7 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
+from fastapi import Response
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.authz import Principal
@@ -80,6 +81,7 @@ async def _listed(
         _protocol(),  # type: ignore[arg-type]
         user,
         admin,
+        Response(),
     )
     return {e.name: (e.known_agent_options, e.oauth_client_id) for e in entries}
 

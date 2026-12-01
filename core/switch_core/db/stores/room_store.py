@@ -419,6 +419,40 @@ class RoomStore:
         result = await session.execute(stmt)
         return list(result.scalars().all())
 
+    async def page_readable(
+        self,
+        session: AsyncSession,
+        user_id: str,
+        *,
+        is_admin: bool,
+        include_archived: bool,
+        search: str | None,
+        after: tuple[datetime, str] | None,
+        limit: int,
+    ) -> list[Room]:
+        """`list_readable`, oldest first, the ones whose name or description
+        holds `search` (any case), past `after` (a room's creation and id):
+        `limit` rooms and one more, so the caller knows whether a page
+        follows."""
+        stmt = select(Room).where(readable_by(user_id, is_admin=is_admin))
+        if not include_archived:
+            stmt = stmt.where(Room.archived_at.is_(None))
+        if search:
+            needle = _like_needle(search)
+            stmt = stmt.where(
+                or_(
+                    Room.name.ilike(needle, escape=_LIKE_ESCAPE),
+                    Room.description.ilike(needle, escape=_LIKE_ESCAPE),
+                )
+            )
+        if after is not None:
+            stmt = stmt.where(
+                sa_tuple(Room.created_at, Room.id)
+                > sa_tuple(literal(after[0]), literal(after[1]))
+            )
+        stmt = stmt.order_by(Room.created_at, Room.id).limit(limit + 1)
+        return list((await session.execute(stmt)).scalars().all())
+
     async def visible_room_ids(
         self,
         session: AsyncSession,
@@ -1593,3 +1627,15 @@ def involves(
         )
         .correlate_except(room_agents, Agent),
     )
+
+
+_LIKE_ESCAPE = "\\"
+
+
+def _like_needle(text: str) -> str:
+    escaped = (
+        text.replace(_LIKE_ESCAPE, _LIKE_ESCAPE * 2)
+        .replace("%", f"{_LIKE_ESCAPE}%")
+        .replace("_", f"{_LIKE_ESCAPE}_")
+    )
+    return f"%{escaped}%"

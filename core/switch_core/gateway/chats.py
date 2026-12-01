@@ -69,6 +69,14 @@ from switch_core.gateway.auth import (
     session_still_enters,
 )
 from switch_core.gateway.dependencies import get_config, get_user_store
+from switch_core.gateway.paging import (
+    LIST_PAGE_MAX,
+    Cursor,
+    Limit,
+    decode_cursor,
+    next_cursor,
+    say_next,
+)
 from switch_core.security_events import SecuritySignal, log_security_event
 from switch_core.session_activity.listener import Change, RoomSubscription
 from switch_core.shielded import finish_shielded
@@ -109,6 +117,9 @@ async def chat_error_response(_request: Request, exc: Exception) -> JSONResponse
 
 class ChatList(CamelModel):
     chats: list[ChatSummary]
+    # Where the next page starts, when this one stopped short of the end
+    # (`gateway/paging.py`). Never set for the archived list.
+    next_cursor: str | None = None
 
 
 class ChatEnvelope(CamelModel):
@@ -321,15 +332,40 @@ async def _member_list(
 
 
 @router.get("", response_model=ChatList)
-async def list_chats(user: CurrentUser, service: Service) -> ChatList:
+async def list_chats(
+    user: CurrentUser,
+    service: Service,
+    response: Response,
+    limit: Limit = LIST_PAGE_MAX,
+    cursor: Cursor = None,
+) -> ChatList:
+    """The caller's chats, oldest first, a page at a time, less the ones they
+    hid with nothing said since: a page may hold fewer than `limit`."""
     tenant_id = require_tenant_id()
     await service.sync_owned_rooms(tenant_id, user.id)
     async with tenant_session(service.session_factory, tenant_id) as session:
         if not await service.has_tenant_role(session, tenant_id, user.id):
             return ChatList(chats=[])
-        rooms = await service.list_chats(session, user.id)
+        page, next_page = next_cursor(
+            await service.page_chats(
+                session,
+                user.id,
+                after=decode_cursor(cursor, by_time=True) if cursor else None,
+                limit=limit,
+            ),
+            limit,
+            lambda room: (room.created_at, room.id),
+            what="chats",
+            cursor=cursor,
+        )
+        say_next(response, next_page)
+        hidden = await service.hidden_with_nothing_since(
+            session, user.id, [room.id for room in page]
+        )
+        rooms = [room for room in page if room.id not in hidden]
         return ChatList(
-            chats=await _summaries(service, session, tenant_id, user, rooms)
+            chats=await _summaries(service, session, tenant_id, user, rooms),
+            next_cursor=next_page,
         )
 
 
@@ -915,9 +951,11 @@ class _ChatStream:
                     _removed(room_id, "access") for room_id in self.after if initial
                 )
                 return frames, False
-            rooms = await service.readable_and_listed(session, self.user.id)
-            readable = {room.id: room for room, _ in rooms}
-            listed = {room.id: room for room, is_listed in rooms if is_listed}
+            # Which rooms the caller is in and which are chats, as ids: a
+            # pass that finds nothing to say reads no room's row.
+            member_rooms = await service.member_rooms(session, self.user.id)
+            readable = {room.id for room in member_rooms}
+            listed = {room.id for room in member_rooms if room.listed}
             for room_id in [r for r in self.cursors if r not in readable]:
                 frames.append(self._untrack(room_id, "access"))
             if initial:
@@ -932,7 +970,7 @@ class _ChatStream:
                 frames.append(_removed(room_id, "unlisted"))
                 self.announced.discard(room_id)
                 self.sent.pop(room_id, None)
-            new = [room_id for room_id in readable if room_id not in self.cursors]
+            new = [room.id for room in member_rooms if room.id not in self.cursors]
             heads = (
                 await service.head_seqs(
                     session, [r for r in new if r not in self.after]
@@ -940,16 +978,15 @@ class _ChatStream:
                 if initial
                 else {}
             )
-            announce: list[Room] = []
+            announce: list[str] = []
             for room_id in new:
-                room = readable[room_id]
                 if initial and room_id in self.after:
                     self.cursors[room_id] = self.after[room_id]
                     if room_id in listed:
                         self.announced.add(room_id)
                 else:
                     if room_id in listed:
-                        announce.append(room)
+                        announce.append(room_id)
                     # A room joined since the stream opened is followed from
                     # where the caller joined it, so whatever was said before
                     # the stream noticed it is still sent.
@@ -959,15 +996,13 @@ class _ChatStream:
                         else await service.read_position(session, self.user.id, room_id)
                     )
                 service.listener.subscribe(room_id, self.on_room)
-            for room_id, room in listed.items():
-                if room not in announce and (
+            for room_id in [room.id for room in member_rooms if room.listed]:
+                if room_id not in announce and (
                     room_id not in self.announced
                     or resummarize
                     or room_id in resummarize_rooms
                 ):
-                    announce.append(room)
-            frames.extend(await self._announce(session, announce))
-            self.announced.update(room.id for room in announce)
+                    announce.append(room_id)
             to_read = [
                 room_id
                 for room_id in (list(self.cursors) if read is None else read)
@@ -978,15 +1013,23 @@ class _ChatStream:
             moved = await service.moved_rooms(
                 session, {room_id: self.cursors[room_id] for room_id in to_read}
             )
-            for room_id in to_read:
-                if room_id in moved:
-                    frames.extend(
-                        await self._read(
-                            session,
-                            readable[room_id],
-                            read.get(room_id) if read is not None else None,
-                        )
+            reading = [room_id for room_id in to_read if room_id in moved]
+            rooms = await service.rooms_by_id(session, set(announce))
+            # A room deleted, or left, since `member_rooms` read it is gone for
+            # this pass; the next one untracks it.
+            announce = [room_id for room_id in announce if room_id in rooms]
+            frames.extend(
+                await self._announce(session, [rooms[room_id] for room_id in announce])
+            )
+            self.announced.update(announce)
+            for room_id in reading:
+                frames.extend(
+                    await self._read(
+                        session,
+                        room_id,
+                        read.get(room_id) if read is not None else None,
                     )
+                )
         return frames, True
 
     async def _announce(self, session: AsyncSession, rooms: list[Room]) -> list[bytes]:
@@ -1005,36 +1048,41 @@ class _ChatStream:
         return frames
 
     async def _read(
-        self, session: AsyncSession, room: Room, rung_at: float | None
+        self, session: AsyncSession, room_id: str, rung_at: float | None
     ) -> list[bytes]:
         """The room's rows past this stream's cursor, as frames. Pages read for
         another stream are taken when they were read after the room was rung
         here (`rung_at`); a room read for any other reason is read here."""
         frames: list[bytes] = []
         while True:
-            after = self.cursors[room.id]
+            after = self.cursors[room_id]
             page = await self.service.stream_reads.page(
                 self.tenant_id,
-                room.id,
+                room_id,
                 after,
                 rung_at,
-                partial(_page, self.service, session, room, after),
+                partial(_page, self.service, session, room_id, after),
             )
             if page.last_seq is None:
                 return frames
-            self.cursors[room.id] = page.last_seq
+            self.cursors[room_id] = page.last_seq
             frames.extend(page.frames)
             if not page.full:
                 return frames
 
 
 async def _page(
-    service: ChatService, session: AsyncSession, room: Room, after_seq: int
+    service: ChatService, session: AsyncSession, room_id: str, after_seq: int
 ) -> Page:
     """The room's rows after `after_seq`, rendered as every member's stream
-    sends them: what a member sees of a row does not depend on who they are."""
-    rows = await service.messages_after(session, room.id, after_seq, _CATCH_UP_PAGE)
+    sends them: what a member sees of a row does not depend on who they are.
+    The room's own row is read here, once for every stream taking the page."""
+    rows = await service.messages_after(session, room_id, after_seq, _CATCH_UP_PAGE)
     if not rows:
+        return Page(frames=(), last_seq=None, full=False)
+    room = (await service.rooms_by_id(session, {room_id})).get(room_id)
+    if room is None:
+        # Deleted since its rows were read: the next pass untracks it.
         return Page(frames=(), last_seq=None, full=False)
     return Page(
         frames=tuple(

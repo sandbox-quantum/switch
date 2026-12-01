@@ -5,7 +5,14 @@ missed. Measured at the engine (`statement_counts.py`)."""
 
 from __future__ import annotations
 
-from switch_core.gateway.chats import _ChatStream
+from typing import Any
+
+import pytest
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from switch_core.db.session_scope import tenant_session
+from switch_core.db.stores.room_store import RoomStore
+from switch_core.gateway.chats import _ChatStream, _removed
 from tests.switch_core.gateway.conftest import _Harness
 from tests.switch_core.statement_counts import StatementCounts
 
@@ -72,3 +79,61 @@ async def test_a_recheck_still_finds_a_message_whose_notice_was_missed(
     bodies = [frame.decode() for frame in frames]
     assert len(bodies) == 1 and "are you there?" in bodies[0]
     assert quiet not in bodies[0]
+
+
+async def test_a_pass_that_reads_one_room_costs_the_same_whatever_the_number_of_rooms(
+    chats: _Harness, statement_counts: StatementCounts
+) -> None:
+    """Rows are loaded only for the room the pass reads, in one query."""
+    measured: dict[int, tuple[int, int]] = {}
+    rooms: list[str] = []
+    for count in range(1, 21):
+        rooms.append(await _chat(chats, f"r{count}"))
+        if count not in (1, 20):
+            continue
+        stream = _ChatStream(chats.service, TENANT, chats.alice, {})
+        await stream.refresh(None, initial=True)
+        sent = await chats.send(chats.bob, rooms[0], f"moved-{count}", "news")
+        assert sent.status_code == 200
+        with statement_counts.scope(f"moved-{count}") as moved:
+            frames, alive = await stream.refresh(None, initial=False)
+        stream.close()
+        assert alive and len(frames) == 1
+        measured[count] = (moved.count, moved.rows)
+
+    one, twenty = measured[1], measured[20]
+    assert twenty[0] == one[0], measured
+    assert twenty[1] <= one[1] + 19, measured
+
+
+async def test_a_room_deleted_between_the_passes_two_reads_is_skipped_then_untracked(
+    chats: _Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The pass reads the caller's room ids, then the rows of the rooms it
+    announces or reads: a room deleted in between is left out of this pass,
+    and the next one says it is gone."""
+    doomed = await _chat(chats, "doomed")
+    kept = await _chat(chats, "kept")
+    stream = _ChatStream(chats.service, TENANT, chats.alice, {})
+    await stream.refresh(None, initial=True)
+    for room_id in (doomed, kept):
+        sent = await chats.send(chats.bob, room_id, f"news-{room_id}", "news")
+        assert sent.status_code == 200
+    real = chats.service.rooms_by_id
+
+    async def deleted_first(session: AsyncSession, room_ids: set[str]) -> Any:
+        async with tenant_session(chats.factory, TENANT) as other:
+            await RoomStore().delete(other, doomed)
+            await other.commit()
+        return await real(session, room_ids)
+
+    monkeypatch.setattr(chats.service, "rooms_by_id", deleted_first)
+    frames, alive = await stream.refresh(None, initial=False)
+    monkeypatch.setattr(chats.service, "rooms_by_id", real)
+    after, still = await stream.refresh(None, initial=False)
+    stream.close()
+
+    bodies = [frame.decode() for frame in frames]
+    assert alive and still
+    assert len(bodies) == 1 and kept in bodies[0] and doomed not in bodies[0]
+    assert [frame.decode() for frame in after] == [_removed(doomed, "access").decode()]
