@@ -36,8 +36,11 @@ from switch_core.db.models import (
     room_agents,
 )
 from switch_core.db.stores.agent_store import AgentStore
+from switch_core.db.stores.decision_settings_store import DecisionSettingsStore
 from switch_core.db.stores.room_role_store import RoomRoleStore
 from switch_core.db.stores.room_store import RoomStore
+from switch_core.decision.routing import RoutingMode
+from switch_core.decision.settings import DecisionAvailability, ServerDefault
 from switch_core.delivery.addressing import SenderPrincipal
 from switch_core.transport import RoomRef
 
@@ -124,6 +127,14 @@ class _World:
             _room_role_store=RoomRoleStore(),
             _fake_resolve_sender=_resolve_sender,
             _follow_the_conversation_enabled=True,
+            _decision_availability=DecisionAvailability(
+                enabled=False,
+                server=ServerDefault(
+                    endpoint_url=None, api_key=None, endpoint_allowed=True
+                ),
+                store=DecisionSettingsStore(),
+                default_routing=RoutingMode.FOLLOW_UPS,
+            ),
             tenant_id=TENANT_ZERO_ID,
         )
 
@@ -134,7 +145,8 @@ class _World:
         )
         await _cmd_follow_ups(self.host(), RoomRef(room_id="!t:test"), event, False)  # type: ignore[arg-type]
         async with self.session_factory() as session:
-            return await RoomStore().follow_ups_enabled(session, self.room_id)
+            choice = await RoomStore().routing_choice(session, self.room_id)
+        return choice is None or choice.mode is not RoutingMode.MENTIONS_ONLY
 
     async def set_alias(self, *, as_: list[str], agent: str, alias: str) -> str | None:
         self.sender = as_
@@ -253,7 +265,7 @@ class TestRoomSettings:
         world, _ = await _world(session_factory)
 
         await world.follow_ups(as_=[], choice="")
-        assert "Follow-ups are **on**" in world.posted[-1]
+        assert world.posted[-1].startswith("Routing here is **Follow-ups**")
 
 
 class TestAliases:

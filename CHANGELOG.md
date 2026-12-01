@@ -53,6 +53,169 @@ version of their own to them without also giving them a release of their own.
 ### [Unreleased]
 
 #### Added
+- **The operator can turn auto-route off for the whole server, without a
+  restart.** `switch-auto-route off [--reason TEXT]`, `on` and `status`, run
+  where switch-core runs. Every replica follows at once over the signal bus,
+  and within 10 seconds if it missed the signal; a replica starting while it is
+  off starts off. While it is off, auto-route rooms behave as Follow-ups rooms
+  and no decision service is asked; rooms' settings are untouched, so turning
+  it back on restores them. Meanwhile each auto-route room says so: `!routing`,
+  the room's routing in the API (`available: false` with the reason, the
+  operator's included), and the room settings in Console and the gateway. Each
+  change is recorded in the server's audit log
+  (`auto_route.turned_off`, `auto_route.turned_on`). Stored in a new
+  `server_settings` table (migration `b3e7d1a9c4f2`).
+- **A breaker in front of the decision service.** After 5 decisions in a row
+  get no usable answer from the server's decision service
+  (`DECISION_BREAKER_FAILURES`), each process stops asking for 300 s
+  (`DECISION_BREAKER_COOLOFF_S`): auto-route rooms follow the follow-up rules at
+  once, with no "Auto-route is unavailable" notices, then one decision is tried
+  and an answer closes it. A workspace's own endpoint failing does not count.
+  The Helm chart sets both with `switchCore.decision.breakerFailures` and
+  `breakerCooloffSeconds`.
+- **Metrics for auto-route dashboards.** `switch.decision.requests` now carries
+  the decision service's fallback outcome and the backend that answered
+  (`fallback`, `answered_by`); `switch.decision.untagged{outcome}` counts every
+  person's untagged message by what happened to it;
+  `switch.decision.breaker_open` and `switch.decision.killswitch_off` show what
+  holds auto-route back; `switch.rooms.routing{mode,source}` counts rooms by
+  routing mode. The `decision_made` product event carries `fallback`. The
+  dashboard's decision routing section draws them, and two monitors watch the
+  breaker staying open and auto-route left turned off.
+
+#### Changed
+- **Each room has one routing mode: Auto-route, Follow-ups, Mentions only or
+  One agent.** It replaces the separate auto-route, follow-ups and
+  assigned-agent switches, and decides what a person's message that tags
+  nobody does. Follow-ups now includes the one-to-one rule (a room with one
+  agent and one person); Mentions only delivers nothing untagged; One agent
+  sends every such message to the named agent and nothing else; Auto-route
+  works as before, and as Follow-ups wherever auto-route can't act (no
+  decision service, or the operator's kill switch or the breaker holding it
+  back). Set it
+  with `!routing auto|follow-ups|mentions|one-agent @agent|default`, or
+  `GET/PUT /gateway/rooms/{id}/routing`; a room's detail carries `routing`
+  (mode, agent, where it comes from, the default it would follow, whether
+  Auto-route can act). `!auto-route on|off`, `!follow-ups on|off`,
+  `!assign-agent` and `!unassign-agent` keep working as aliases and reply
+  with the new mode; Slack, Discord and Telegram menus list `!routing`.
+- **A workspace default routing mode**, which every room that has not chosen
+  its own follows, including when it changes: `GET/PUT
+  /gateway/decision-settings/default-routing` (workspace admins). Without
+  one, rooms follow the server's `DECISION_DEFAULT_ROUTING` (`auto_route` by
+  default; Helm `switchCore.decision.defaultRouting`).
+- **Upgrading maps every room's settings to the mode that behaves the same**
+  (migration `3f7ef60b3c12`): an assigned agent becomes One agent, auto-route
+  on Auto-route, off Follow-ups (Mentions only where follow-ups were off), and
+  a room that never chose follows the defaults. The older keys stay readable
+  for this release. `python -m switch_core.routing_migration_dryrun` prints
+  each room's before and after without changing anything.
+- **The model behind auto-route is chosen by whoever runs Switch, not by a
+  workspace.** Settings → Message routing and `GET/PUT
+  /gateway/decision-settings` no longer offer a list of models (the decision
+  service's self-hosted model, Gemini, Claude Haiku on Bedrock or with a
+  workspace's Anthropic key): every workspace uses the server's decision
+  service, and the page names its model. On a self-hosted server a workspace
+  admin can still point the workspace at its own decision endpoint and test
+  it; with the `switch_cloud` flag on that is neither shown nor accepted, and
+  an endpoint saved earlier is not used. `GET /gateway/decision-settings` now
+  answers `{backend, endpoint, has_key, threshold, endpoint_allowed,
+  server_default: {label, model}, available, reason}`; `PUT` takes `backend`
+  `server_default` or `endpoint`, refusing any other with 422 (`detail.code`
+  `backend_not_offered`) and an endpoint on Switch Cloud with 422 (`detail.code`
+  `endpoint_not_allowed`). switch-core no longer sends `X-Decision-Backend` or
+  `X-Decision-Anthropic-Key`, and no longer reads `DECISION_BEDROCK_ENABLED`.
+  Migration `5f2c8e1a9d47` (not expand only) rewrites each saved model choice
+  to the server default, keeping its threshold and dropping a stored Anthropic
+  key, turns a saved "None" into the server default with the workspace's
+  default routing set to Follow-ups, and narrows the check on
+  `decision_settings.backend` to `endpoint`: the server default is stored as
+  no backend.
+- **The web dashboard's room page and Settings → Message routing match
+  Switch Console's.** A room's page shows its routing (the workspace default
+  or one of Auto-route, Follow-ups, Mentions only and One agent) with the
+  same control as Console's room panel, through `PUT /gateway/rooms/{id}/routing`.
+  Message routing sets the workspace's default routing and shows the model the
+  server uses, with no model list; a self-hosted server still offers the
+  workspace's own endpoint.
+- **A post with files and a caption is decided like a text message in an
+  auto-route room.** The agent the decision service picks gets the whole post,
+  its caption and every file, as one message, and a post of several files is
+  decided once they have all arrived (or the wait for the rest is over). The
+  decision request names the files the message carries, and those of earlier
+  messages in its context, as `attachments: [{name, kind}]`, sent only when
+  there are any; a decision record counts them (`attachments`,
+  `attachments_in_context`). A post with no caption is not sent to the
+  decision service, and is logged as `skipped_file_without_text`. Migration
+  `7b4d2e9c1a30` (expand only) adds `group_id` and `from_seq` to
+  `pending_decisions`.
+- **switch-core waits 7 s for a decision, not 5.** `DECISION_TIMEOUT_SECONDS`
+  defaults to 7: the decision service's own 6-second deadline plus about a
+  second for the queue and the network, so an answer the service gives at 5 to
+  6 s, or its fallback's, is no longer lost to an "Auto-route is unavailable"
+  notice. A deployment that sets it explicitly keeps its value; keep it above
+  the decision service's deadline.
+- **The "decisions are slow" monitor can go critical.** Its critical threshold
+  was 120 s, past any timeout, so it never could; it is now 3 s (p95 for 30
+  minutes), with the 1.5 s warning kept.
+- **The decision service has a deadline over each whole decision.**
+  `DECISION_DEADLINE_S` (default 6 s) bounds the call, or the race with its
+  fallback; when it passes, the service answers 502 with `error_kind:
+  "model_server_timeout"` and `"deadline_exceeded": true` instead of working
+  on for up to 30 s after switch-core has given up. It must stay below
+  switch-core's decision timeout, and `DECISION_FALLBACK_AFTER_S` must be
+  below it (the service refuses to start otherwise). `/health` reports it as
+  `deadline_s`.
+- **Rooms of up to 25 agents can be decided by Qwen and llama.cpp.** Agents
+  are lettered with every letter but N, which stays "none". Rooms of 13 or
+  fewer agents get exactly the request they got before; above 25 the
+  backend fails with a message naming the limit, so its fallback answers.
+- **Keep-warm for Qwen on Bedrock.** With `DECISION_BACKEND=bedrock_openai`,
+  the service sends Qwen a minimal call after 90 s without one, so the first
+  decision after a quiet spell is not slow. `DECISION_KEEPWARM_S` changes the
+  interval (at least 10 s), turns it on for another backend, or turns it off
+  with `0`. It writes no decide line, counts as no decision, and a failure is
+  at most one warning a minute. `/health` reports it as `keepwarm_s`.
+- **The decision prompt keeps the whole thread.** A prompt now keeps the
+  thread's latest 30 messages (`DECISION_THREAD_HISTORY_LIMIT`), while the
+  room's stays at 8 (`DECISION_HISTORY_LIMIT`); on a week of real decisions
+  this added a point of accuracy at no cost in latency. Threads of 8 messages
+  or fewer are asked exactly as before. `/health` shows both limits.
+- **Fewer messages between people handed to an agent.** When the latest
+  message is part of an exchange between people (the sender's last message
+  was to a person, the message before it is a person's and not to an agent,
+  or the sender is going back and forth with a person), every backend's
+  prompt now states those facts, plus how long ago an agent last spoke and
+  whether someone told an agent to stop answering, with a rule that such a
+  message is for nobody unless it names an agent. On 477 labelled real
+  decisions with Qwen, wrong deliveries fell from 4.6 % to 1.4 % and right
+  answers rose from 93.5 % to 96.8 %. The decide log line's `context` field
+  can now also be `people` or `exchange+people`. Requests with none of these
+  facts are unchanged.
+- **Decision requests can say a message carries files.** `message`,
+  `thread[]` and `recent[]` items take `attachments` (`name`, `kind`: image
+  or file); the prompt shows them as `(attached: image screenshot.png)`, and
+  a message of file names alone as its attachments. Requests without them are
+  unchanged.
+- **The decision service reports how each decision went.** `/decide` answers
+  also carry `fallback` (`not_needed`, `won`, `lost`, `primary_failed`, or
+  null without a fallback), `answered_by`, `prompt_tokens` and
+  `output_tokens`. With `OTLP_ENDPOINT` set, the service sends metrics to the
+  collector it ships logs to (`decision.calls`, `decision.fallback`,
+  `decision.deadline_exceeded`, `decision.backend_errors`, `decision.retries`,
+  `decision.tokens`, `decision.keepwarm`), every 15 s; `OTLP_METRICS_ENABLED=false`
+  turns them off. `DEPLOYMENT_ID` is now required whenever `OTLP_ENDPOINT` is
+  set and metrics or logs are on.
+- **The decision service keeps more Bedrock calls in flight.** Each Bedrock
+  client's connection pool and a thread pool of its own for Bedrock calls are
+  sized by `DECISION_AWS_MAX_POOL` (default 50, up from botocore's 10
+  connections and the event loop's shared CPUs + 4 threads), which a load of
+  1,000 decisions a minute filled.
+- **Throttling is its own decision error kind.** Bedrock's
+  `ThrottlingException` and `ServiceQuotaExceededException`, and any `429`,
+  are `error_kind: "throttled"` instead of `backend_refused`, which now means
+  refused credentials, access or content only. switch-core counts it as
+  `switch.decision.backend_errors{kind:throttled}` rather than `unknown`.
 
 - **Codex on Switch Cloud asks for an OpenAI API key up front, and checks it
   before anything is saved.** Getting started on the web no longer offers
@@ -114,6 +277,15 @@ version of their own to them without also giving them a release of their own.
   retired rather than handed to another workspace, and a deleted box is
   brought back only in the workspace it served; otherwise the owner gets a new
   box. v1 machines are unchanged.
+
+#### Deprecated
+- **`DECISION_AUTO_ROUTE_DEFAULT_ON`**, replaced by `DECISION_DEFAULT_ROUTING`.
+  `false` still reads as `follow_ups`, with a warning at startup; Helm's
+  `switchCore.decision.autoRouteDefaultOn` likewise sets `defaultRouting`.
+- **`PUT /gateway/rooms/{id}/auto-route` and the room detail's `auto_route`**
+  are kept for one release, mapped onto routing modes: turning auto-route on
+  sets Auto-route (replacing One agent rather than being refused), off sets
+  Follow-ups.
 
 #### Fixed
 - **Resetting a test account that waits on a cloud machine's teardown says it's
@@ -5338,17 +5510,20 @@ version of their own to them without also giving them a release of their own.
   `antigravity-acp` runtime queues the message as before. Any other ACP
   provider can opt in with the new `steersRunningTurn` hook.
 
-- **Settings → Message routing names the server default and each choice by
-  its model, and offers the server's self-hosted model and Gemini.** The
-  server default reads, for instance, "Server default: Qwen3 235B (Bedrock)";
-  the choices are the server's self-hosted model, Gemini (with the model it
-  falls back to when slow, and after how long), Claude Haiku on Bedrock,
-  Claude Haiku with your Anthropic key, your own endpoint and none, each
-  offered where the server's decision service runs it. Each choice shows its
-  model and the confidence threshold it uses by default, and the threshold
-  field shows the one that applies when left blank. When the server can't
-  read its decision service, the page says so and keeps the saved choice.
-  "Self-hosted endpoint" is now "Your own endpoint".
+- **Each room has one routing setting, shown and set the same way in Console
+  and the web dashboard.** A room's settings offer "Workspace default
+  (currently …)" and four modes for a message that tags no agent: Auto-route,
+  Follow-ups, Mentions only and One agent, which asks for its agent before
+  anything is saved. The page says whether the room follows the workspace
+  default or has its own choice, and the triage agent stays with Auto-route.
+  It replaces the room's auto-route switch, and writes what `!routing` does.
+- **Settings → Message routing sets the workspace's default routing, and no
+  longer offers a list of models.** Rooms that haven't chosen their own
+  routing follow the default chosen there, or the server's. The model
+  Auto-route uses is named, and chosen by the server. On a self-hosted server
+  a workspace can still use its own decision endpoint, with its key and a
+  test; on Switch Cloud there is no endpoint to set. A save the server refuses
+  says why in plain words.
 
 #### Security
 
@@ -5390,6 +5565,10 @@ version of their own to them without also giving them a release of their own.
 
 #### Changed
 
+- **The Switch skill and room prompt describe rooms' routing modes.**
+  Agents are told a room has one mode (Auto-route, Follow-ups, Mentions only or
+  One agent), set with `!routing` or a default, with the older commands as
+  aliases; a message delivered because the room is set to One agent says so.
 - **A cloud agent in a second workspace is refused up front.** For now each
   person's cloud box serves one workspace. Picking Switch Cloud in another
   workspace says where the box is set up and points to This computer or
@@ -8593,6 +8772,11 @@ The Switch protocol client and MCP runtime
 (`console/packages/switch-agent-runtime/`). Version lives in its `package.json`.
 
 ### [Unreleased]
+
+#### Changed
+- **Hosted sessions are told about rooms' routing modes**: a room set to One
+  agent sends every untagged message to that agent, and Auto-route is named as
+  a mode (`!routing auto`) rather than only `!auto-route on`.
 
 #### Added
 - **`send_attachment` tells the agent what Switch Trust did.** When Switch

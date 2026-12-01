@@ -48,6 +48,7 @@ from switch_core.db.stores.reference_store import ReferenceStore
 from switch_core.db.stores.room_role_store import RoomRoleStore
 from switch_core.db.stores.room_store import RoomStore
 from switch_core.db.tenant_lookup import all_tenant_ids
+from switch_core.decision.gate import DecisionGate
 from switch_core.delivery.conversation import ConversationRules, ConversationSettings
 from switch_core.delivery.fan_out import FanOutLimits
 from switch_core.delivery.recipient import RecipientServices
@@ -192,6 +193,7 @@ async def _router(
             room_role_store=room_role_store,
         ),
         decisions=None,
+        decision_gate=DecisionGate.from_config(config),
         decision_max_age_seconds=config.decision_pending_max_age_seconds,
         send_limits=SendLimits.from_config(config, clock=time.monotonic),
         fan_out=FanOutLimits.from_config(config),

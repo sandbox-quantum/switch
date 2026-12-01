@@ -58,6 +58,8 @@ from switch_core.db.stores.room_role_store import RoomRoleStore
 from switch_core.db.stores.room_store import RoomStore
 from switch_core.db.stores.usage_store import UsageStore
 from switch_core.decision.client import DynamicDecisionClient
+from switch_core.decision.gate import DecisionGate
+from switch_core.decision.routing import RoutingMode
 from switch_core.delivery.conversation import ConversationRules, ConversationSettings
 from switch_core.delivery.fan_out import FanOutLimits
 from switch_core.delivery.recipient import RecipientServices
@@ -207,13 +209,15 @@ def router_on(
     conversation: ConversationSettings | None = None,
     announcer: Announcer | None = None,
     decisions: DynamicDecisionClient | None = None,
+    decision_gate: DecisionGate | None = None,
     send_limits: SendLimits | None = None,
     fan_out: FanOutLimits | None = None,
 ) -> MessageRouter:
     """A router on the test database with real stores. A test that has no
     agent in its rooms can write through it with nothing else set up.
     Following the conversation is off unless `conversation` turns it on, and
-    routing by decision unless `decisions` is the decision service.
+    routing by decision unless `decisions` is the decision service, whose
+    gate always allows decisions unless `decision_gate` is another.
     With `announcer`, it announces its rows after their commits, as the
     server's does; without, the triggers announce them."""
     return MessageRouter(
@@ -245,13 +249,18 @@ def router_on(
         conversation=ConversationRules(
             settings=conversation
             if conversation is not None
-            else ConversationSettings(enabled=False, window_seconds=300),
+            else ConversationSettings(
+                enabled=False,
+                window_seconds=300,
+                default_routing=RoutingMode.FOLLOW_UPS,
+            ),
             message_store=MessageStore(),
             room_store=RoomStore(),
             agent_store=AgentStore(),
             room_role_store=RoomRoleStore(),
         ),
         decisions=decisions,
+        decision_gate=decision_gate if decision_gate is not None else open_gate(),
         decision_max_age_seconds=120,
         send_limits=send_limits if send_limits is not None else unlimited_sends(),
         fan_out=fan_out if fan_out is not None else default_fan_out(),
@@ -261,6 +270,14 @@ def router_on(
 def default_fan_out() -> FanOutLimits:
     """How far a message may reach, as the server sets it by default."""
     return FanOutLimits.from_config(SwitchConfig.model_construct())
+
+
+def open_gate() -> DecisionGate:
+    """A decision gate with the kill switch never turned off and the
+    server's breaker defaults: closed until a test fails decisions in a row."""
+    return DecisionGate(
+        breaker_failures=5, breaker_cooloff_seconds=300.0, clock=time.monotonic
+    )
 
 
 def unlimited_sends() -> SendLimits:
@@ -282,6 +299,7 @@ def process_on(
     conversation: ConversationSettings | None = None,
     announcer: Announcer | None = None,
     decisions: DynamicDecisionClient | None = None,
+    decision_gate: DecisionGate | None = None,
     fan_out: FanOutLimits | None = None,
 ) -> Process:
     """A process's routing on the test database: real stores, its own
@@ -303,6 +321,7 @@ def process_on(
         conversation=conversation,
         announcer=announcer,
         decisions=decisions,
+        decision_gate=decision_gate,
         fan_out=fan_out,
     )
     invites = InviteBus()

@@ -94,6 +94,10 @@ _SIXTEENTH_MERGE = "e4b9d1c7a2f5"
 # Ours after the sixteenth merge, in order; the last is the head.
 _AFTER_SIXTEENTH = (
     "a7d3e9f1c4b2",  # users.hosted_deleting_at
+    "3f7ef60b3c12",  # rooms.metadata routing, decision_settings.default_routing
+    "b3e7d1a9c4f2",  # server_settings
+    "7b4d2e9c1a30",  # pending_decisions: posts of files
+    "5f2c8e1a9d47",  # decision_settings: no model choice
     "b8e4d1c7a259",  # a room's run of agents naming agents
 )
 _HEAD = _AFTER_SIXTEENTH[-1]
