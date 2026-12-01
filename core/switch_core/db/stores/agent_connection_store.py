@@ -171,10 +171,11 @@ class AgentConnectionStore:
         """What a pass over the tenant (`SharedConnections.recheck_all`) acts
         on, in one row: the count and hash sum of its connection rows with
         whether each holder still holds its lease, of its claims and of its
-        placements; how many session commands wait for `process_id`; how many
-        agents with a connection row are suspended; and whether the tenant is
-        archived. Equal fingerprints mean a full read would find what the last
-        one did."""
+        placements; the count and hash sum of the session commands waiting
+        for `process_id`, by id, so one command taken and another arriving
+        does not read as no change; how many agents with a connection row are
+        suspended; and whether the tenant is archived. Equal fingerprints mean
+        a full read would find what the last one did."""
         connection_hash = row_hash(
             AgentConnectionRecord.id,
             AgentConnectionRecord.agent_id,
@@ -218,6 +219,10 @@ class AgentConnectionStore:
         connections_in = AgentConnectionRecord.tenant_id == tenant_id
         claims_in = AgentConnectionRoom.tenant_id == tenant_id
         placements_in = AgentSessionPlacement.tenant_id == tenant_id
+        relays_in = and_(
+            AgentSessionCommandRelay.tenant_id == tenant_id,
+            AgentSessionCommandRelay.process_id == process_id,
+        )
         row = (
             await session.execute(
                 select(
@@ -227,13 +232,8 @@ class AgentConnectionStore:
                     total(claim_hash, claims_in),
                     count(AgentSessionPlacement, placements_in),
                     total(placement_hash, placements_in),
-                    count(
-                        AgentSessionCommandRelay,
-                        and_(
-                            AgentSessionCommandRelay.tenant_id == tenant_id,
-                            AgentSessionCommandRelay.process_id == process_id,
-                        ),
-                    ),
+                    count(AgentSessionCommandRelay, relays_in),
+                    total(row_hash(AgentSessionCommandRelay.id), relays_in),
                     count(
                         Agent,
                         and_(
