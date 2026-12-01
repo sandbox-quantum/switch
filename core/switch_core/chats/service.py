@@ -167,6 +167,24 @@ class ChatError(Exception):
 
 
 @dataclass(frozen=True)
+class MemberRoom:
+    """A room the caller is in, and whether it is one of their chats."""
+
+    id: str
+    listed: bool
+
+
+def _is_chat() -> ColumnElement[bool]:
+    """Whether a room is a chat: holding an agent, started in Switch Console,
+    or on no messaging app."""
+    return or_(
+        exists().where(room_agents.c.room_id == Room.id),
+        Room.metadata_.has_key("chat_operation_id"),
+        Room.bridge_id.is_(None),
+    )
+
+
+@dataclass(frozen=True)
 class StagedUpload:
     upload_id: str
     uri: str
@@ -835,6 +853,33 @@ class ChatService:
             for room, is_chat in await self._member_rooms(session, user_id)
         ]
 
+    async def member_rooms(
+        self, session: AsyncSession, user_id: str
+    ) -> list[MemberRoom]:
+        """The caller's member rooms, archived ones included, oldest first,
+        each with whether it is one of `stream_rooms`: ids and one flag, in
+        one query, whatever their number."""
+        client = await self.member_client(session, user_id)
+        if client is None:
+            return []
+        listed = and_(Room.archived_at.is_(None), _is_chat())
+        result = await session.execute(
+            select(Room.id, listed)
+            .join(ClientRoom, ClientRoom.room_id == Room.id)
+            .where(ClientRoom.client_id == client.id)
+            .order_by(Room.created_at, Room.id)
+        )
+        return [MemberRoom(room_id, bool(is_listed)) for room_id, is_listed in result]
+
+    async def rooms_by_id(
+        self, session: AsyncSession, room_ids: set[str]
+    ) -> dict[str, Room]:
+        """The rooms named, in one query; none asked for, none read."""
+        if not room_ids:
+            return {}
+        result = await session.execute(select(Room).where(Room.id.in_(room_ids)))
+        return {room.id: room for room in result.scalars()}
+
     async def archived_chats(self, session: AsyncSession, user_id: str) -> list[Room]:
         """The caller's member rooms that would be in `stream_rooms` but for
         being archived."""
@@ -853,13 +898,8 @@ class ChatService:
         client = await self.member_client(session, user_id)
         if client is None:
             return []
-        is_chat = or_(
-            exists().where(room_agents.c.room_id == Room.id),
-            Room.metadata_.has_key("chat_operation_id"),
-            Room.bridge_id.is_(None),
-        )
         result = await session.execute(
-            select(Room, is_chat)
+            select(Room, _is_chat())
             .join(ClientRoom, ClientRoom.room_id == Room.id)
             .where(ClientRoom.client_id == client.id)
             .order_by(Room.created_at)
@@ -944,38 +984,69 @@ class ChatService:
             return "access"
         return "unlisted"
 
-    async def list_chats(self, session: AsyncSession, user_id: str) -> list[Room]:
-        """`stream_rooms` less the ones the caller hid with nothing said since."""
-        rooms = await self.stream_rooms(session, user_id)
-        hidden = {
-            row.room_id: row.hidden_through_seq
-            for row in (
-                await session.execute(
-                    select(ChatHidden).where(ChatHidden.user_id == user_id)
+    async def page_chats(
+        self,
+        session: AsyncSession,
+        user_id: str,
+        *,
+        after: tuple[datetime, str] | None,
+        limit: int,
+    ) -> list[Room]:
+        """`stream_rooms`, oldest first, past `after` (a room's creation and
+        id): `limit` rooms and one more, so the caller knows whether a page
+        follows. The ones the caller hid are still in it
+        (`hidden_with_nothing_since`)."""
+        client = await self.member_client(session, user_id)
+        if client is None:
+            return []
+        stmt = (
+            select(Room)
+            .join(ClientRoom, ClientRoom.room_id == Room.id)
+            .where(
+                ClientRoom.client_id == client.id,
+                Room.archived_at.is_(None),
+                _is_chat(),
+            )
+        )
+        if after is not None:
+            created, room_id = after
+            stmt = stmt.where(
+                or_(
+                    Room.created_at > created,
+                    and_(Room.created_at == created, Room.id > room_id),
                 )
-            ).scalars()
-        }
-        shown: list[Room] = []
-        for room in rooms:
-            through = hidden.get(room.id)
-            if (
-                through is not None
-                and await self._last_message_seq(session, room.id) <= through
-            ):
-                continue
-            shown.append(room)
-        return shown
+            )
+        result = await session.execute(
+            stmt.order_by(Room.created_at, Room.id).limit(limit + 1)
+        )
+        return list(result.scalars().all())
 
-    async def _last_message_seq(self, session: AsyncSession, room_id: str) -> int:
-        seq = await session.scalar(
+    async def hidden_with_nothing_since(
+        self, session: AsyncSession, user_id: str, room_ids: list[str]
+    ) -> set[str]:
+        """Of `room_ids`, the ones the caller hid with nothing said since, in
+        one query whatever their number."""
+        if not room_ids:
+            return set()
+        last_shown = (
             select(Message.seq)
             .where(
-                Message.room_id == room_id, Message.event_type.in_(SHOWN_EVENT_TYPES)
+                Message.room_id == ChatHidden.room_id,
+                Message.event_type.in_(SHOWN_EVENT_TYPES),
             )
             .order_by(Message.seq.desc())
             .limit(1)
+            .correlate(ChatHidden)
+            .scalar_subquery()
         )
-        return seq if seq is not None else 0
+        result = await session.execute(
+            select(ChatHidden.room_id).where(
+                ChatHidden.user_id == user_id,
+                ChatHidden.room_id.in_(room_ids),
+                func.coalesce(last_shown, 0) <= ChatHidden.hidden_through_seq,
+            )
+        )
+        return set(result.scalars().all())
 
     async def page(
         self, session: AsyncSession, room_id: str, before_seq: int | None, limit: int
