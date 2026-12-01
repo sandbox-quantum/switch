@@ -29,6 +29,7 @@ from switch_core.db.stores.user_store import OidcIdentityRaceError, UserStore
 from switch_core.gateway.auth import decode_jwt, hash_password
 from switch_core.gateway.auth_routes import auth_config
 from switch_core.gateway.dependencies import get_config
+from switch_core.gateway.sign_in_flow import challenge_of
 from switch_core.organization_directory import (
     LocalDirectory,
 )
@@ -1357,7 +1358,7 @@ class TestLoginOptionsAndHandoff:
                 config=_config(),
                 return_to=return_to,
                 state="s" * 32,
-                challenge=oidc_routes._challenge_of(_VERIFIER),
+                challenge=challenge_of(_VERIFIER),
             )
         assert exc.value.status_code == 400
 
@@ -1374,7 +1375,7 @@ class TestLoginOptionsAndHandoff:
             config=config,
             return_to="http://127.0.0.1:5000/switch-sign-in",
             state="s" * 32,
-            challenge=oidc_routes._challenge_of(_VERIFIER),
+            challenge=challenge_of(_VERIFIER),
         )
         token = _verified_token("hand@example.com", "okta|hand")
         monkeypatch.setattr(oidc_routes, "_client", lambda: _FakeClient(token))

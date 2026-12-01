@@ -35,6 +35,7 @@ from switch_core.db.models import (
 )
 from switch_core.db.stores.identity_session_store import IdentitySessionStore
 from switch_core.db.stores.user_store import UserStore
+from switch_core.gateway import authkit_sign_in
 from switch_core.gateway import dependencies as gw_deps
 from switch_core.gateway.auth import decode_jwt
 from switch_core.logging_context import structured_fields
@@ -814,12 +815,14 @@ class TestTheAddressASignInCameFrom:
         return SimpleNamespace(client=SimpleNamespace(host=client), headers={})
 
     def test_a_clients_own_address_is_sent(self) -> None:
-        assert oidc_routes._client_ip(self._request("198.51.100.7")) == "198.51.100.7"  # type: ignore[arg-type]
+        assert (
+            authkit_sign_in.client_ip(self._request("198.51.100.7")) == "198.51.100.7"
+        )  # type: ignore[arg-type]
 
     def test_an_ipv4_address_carried_in_ipv6_is_sent_as_ipv4(self) -> None:
         request = self._request("::ffff:198.51.100.7")
-        assert oidc_routes._client_ip(request) == "198.51.100.7"  # type: ignore[arg-type]
+        assert authkit_sign_in.client_ip(request) == "198.51.100.7"  # type: ignore[arg-type]
 
     @pytest.mark.parametrize("proxy", ["10.0.0.5", "127.0.0.1", "fd00::1", ""])
     def test_a_proxys_address_or_none_is_not_sent(self, proxy: str) -> None:
-        assert oidc_routes._client_ip(self._request(proxy)) is None  # type: ignore[arg-type]
+        assert authkit_sign_in.client_ip(self._request(proxy)) is None  # type: ignore[arg-type]

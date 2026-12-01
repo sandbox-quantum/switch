@@ -1,15 +1,11 @@
 from __future__ import annotations
 
-import base64
-import hashlib
 import hmac
 import json
 import logging
 import re
-import secrets
 import time
 from contextlib import AbstractContextManager, nullcontext
-from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Annotated, Any
 from urllib.parse import urlencode, urlsplit, urlunsplit
@@ -23,7 +19,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from starlette.responses import JSONResponse, RedirectResponse
 
 from switch_core.clients.client_lifecycle_service import ClientLifecycleService
-from switch_core.config import WORKOS_IDENTITY_ISSUER, SwitchConfig
+from switch_core.config import SwitchConfig
 from switch_core.db.models import TENANT_ZERO_ID, User
 from switch_core.db.stores.identity_session_store import (
     IdentitySessionConflict,
@@ -42,6 +38,11 @@ from switch_core.gateway.auth import (
     signed_in_now,
     signup_refused_by_edge,
 )
+from switch_core.gateway.authkit_sign_in import (
+    authkit_identity,
+    authkit_login,
+    forwarded_from,
+)
 from switch_core.gateway.browser_handoff import checked_next
 from switch_core.gateway.dependencies import (
     current_telemetry,
@@ -53,8 +54,13 @@ from switch_core.gateway.dependencies import (
     get_user_store,
 )
 from switch_core.gateway.hosted_machines import hosted_settings, warm_after_sign_in
-from switch_core.gateway.login_limits import client_address
 from switch_core.gateway.sign_in_events import record_sign_in, sign_in_failed
+from switch_core.gateway.sign_in_flow import (
+    Identity,
+    Pending,
+    SignInError,
+    challenge_of,
+)
 from switch_core.gateway.workspace_creation import ensure_default_workspace
 from switch_core.keys import Keyring
 from switch_core.observability.catalogue import WORKOS_WORKSPACE_SETUP_FAILED
@@ -71,12 +77,6 @@ from switch_core.organization_mirror import (
 from switch_core.providers.hosted import HostedControllerSettings
 from switch_core.telemetry import emit_safely
 from switch_core.tenant_context import tenant_scope
-from switch_core.workos_authkit import (
-    AuthKit,
-    AuthKitOrganization,
-    AuthKitRefused,
-    AuthKitUnavailable,
-)
 
 logger = logging.getLogger(__name__)
 
@@ -207,11 +207,6 @@ def _loopback_return_to(value: str) -> str:
     return value
 
 
-def _challenge_of(verifier: str) -> str:
-    digest = hashlib.sha256(verifier.encode()).digest()
-    return base64.urlsafe_b64encode(digest).rstrip(b"=").decode()
-
-
 async def _bring_in_organizations(
     session_factory: async_sessionmaker[AsyncSession],
     organization_directory: OrganizationDirectory,
@@ -293,19 +288,6 @@ async def _ensure_workspace(
 
 # ── Where a sign-in lands ────────────────────────────────────────────────────
 
-# What WorkOS adds when it sends the browser to the Initiate login URI for a
-# sign-in to continue (an invitation, an organization's own sign-in, a login
-# hint), forwarded to AuthKit's sign-in as they came.
-_FORWARDED = ("invitation_token", "organization_id", "login_hint")
-# WorkOS's ids and tokens are plain; a login hint is an address, which may hold
-# any printable character but a space (o'brien@…, a+b=c@…), and only goes back
-# to WorkOS, URL-encoded.
-_FORWARDED_VALUE = {
-    "invitation_token": re.compile(r"^[A-Za-z0-9_.@+-]{1,512}$"),
-    "organization_id": re.compile(r"^[A-Za-z0-9_.@+-]{1,512}$"),
-    "login_hint": re.compile(r"^[!-~]{1,320}$"),
-}
-
 
 def _dashboard_location(value: str | None) -> str | None:
     """`value` as a page of the dashboard to land on after signing in, query
@@ -346,17 +328,6 @@ _LOGGED_AS = {
 }
 
 
-class SignInError(Exception):
-    """A sign-in that did not finish, and why, as the dashboard's sign-in page
-    names it (`?sign_in_error=`): `cancelled`, `refused`, `expired`,
-    `email_unverified`, `account_conflict`, `signup_refused`,
-    `impersonation`, `unavailable` or `misconfigured`. Logged where raised."""
-
-    def __init__(self, code: str) -> None:
-        super().__init__(code)
-        self.code = code
-
-
 def _sign_in_failed(config: SwitchConfig, error: SignInError) -> RedirectResponse:
     """Back to the sign-in page, saying why, rather than a bare error. The page
     then waits to be asked rather than handing off again."""
@@ -364,40 +335,6 @@ def _sign_in_failed(config: SwitchConfig, error: SignInError) -> RedirectRespons
     return RedirectResponse(
         url=_on_dashboard(config, f"/login?{query}"), status_code=303
     )
-
-
-@dataclass(frozen=True)
-class _Pending:
-    """What a sign-in carries across the identity provider's round trip: a
-    hand-back to an app on this computer, and where to land."""
-
-    handoff: dict[str, str] | None
-    next: str | None
-
-
-@dataclass(frozen=True)
-class _ProviderSession:
-    """The WorkOS AuthKit session a sign-in stands on: its id, and the
-    refresh token that renews it (a credential, kept encrypted)."""
-
-    session_id: str
-    refresh_token: str = field(repr=False)
-
-
-@dataclass(frozen=True)
-class _Identity:
-    """Who the identity provider says signed in."""
-
-    iss: str
-    sub: str
-    email: str
-    email_verified: bool
-    name: str
-    # The generic client's identities from before issuers were tracked are
-    # matched on their subject alone; AuthKit's never are.
-    match_legacy: bool
-    # The provider session the sign-in stands on (WorkOS AuthKit only).
-    provider_session: _ProviderSession | None
 
 
 # ── Starting a sign-in ───────────────────────────────────────────────────────
@@ -469,20 +406,16 @@ async def oidc_login(
     if hop is not None:
         return RedirectResponse(url=hop, status_code=302)
     params = _login_option_params(config, provider)
-    pending = _Pending(
+    pending = Pending(
         _handoff_from(return_to, state, challenge), _dashboard_location(next)
     )
     if config.gateway_workos_sign_in:
-        forwarded: dict[str, str] = {}
-        for name in _FORWARDED:
-            value = request.query_params.get(name)
-            if value is None:
-                continue
-            if not _FORWARDED_VALUE[name].match(value):
-                raise HTTPException(status_code=400, detail=f"Malformed {name}")
-            forwarded[name] = value
-        return _authkit_login(
-            request, config, pending, forwarded, restarted=restart is not None
+        return authkit_login(
+            request,
+            _redirect_uri(request, config),
+            pending,
+            forwarded_from(request),
+            restarted=restart is not None,
         )
     client = _client()
     if pending.handoff is not None:
@@ -498,165 +431,12 @@ async def oidc_login(
     )
 
 
-# ── WorkOS AuthKit ───────────────────────────────────────────────────────────
-#
-# AuthKit's own sign-in, PKCE on the server. Each sign-in under way is kept in
-# the login cookie under its state, so two in one browser do not overwrite
-# each other; at most `_PENDING_LIMIT`, so the cookie stays small. A state
-# that comes back unknown (the cookie expired during a long password reset,
-# say) restarts the sign-in once; the restart's state is marked, so a cookie
-# that never comes back cannot loop with AuthKit's silent sign-in.
-
-_AUTHKIT_SESSION_KEY = "authkit_sign_ins"
-_PENDING_LIMIT = 2
-_PENDING_TTL_SECONDS = 600
-_RESTARTED = "r."
-
-
-def _authkit_of(request: Request) -> AuthKit:
-    found = getattr(request.app.state, "authkit", None)
-    if not isinstance(found, AuthKit):
-        raise RuntimeError(
-            "GATEWAY_SIGN_IN_PROVIDER=workos, but no AuthKit client is set up"
-        )
-    return found
-
-
-def _authkit_login(
-    request: Request,
-    config: SwitchConfig,
-    pending: _Pending,
-    forwarded: dict[str, str],
-    *,
-    restarted: bool,
-) -> RedirectResponse:
-    state = (_RESTARTED if restarted else "") + secrets.token_urlsafe(24)
-    verifier = secrets.token_urlsafe(48)
-    now = int(time.time())
-    sign_ins = {
-        key: value
-        for key, value in dict(request.session.get(_AUTHKIT_SESSION_KEY) or {}).items()
-        if isinstance(value, dict)
-        and int(value.get("at", 0)) > now - _PENDING_TTL_SECONDS
-    }
-    sign_ins[state] = {
-        "verifier": verifier,
-        "handoff": pending.handoff,
-        "next": pending.next,
-        "at": now,
-    }
-    newest = sorted(sign_ins.items(), key=lambda item: item[1]["at"])[-_PENDING_LIMIT:]
-    request.session[_AUTHKIT_SESSION_KEY] = dict(newest)
-    return RedirectResponse(
-        url=_authkit_of(request).authorize_url(
-            redirect_uri=_redirect_uri(request, config),
-            state=state,
-            challenge=_challenge_of(verifier),
-            extra=forwarded,
-        ),
-        status_code=302,
-    )
-
-
-def _client_ip(request: Request) -> str | None:
-    """The address a sign-in came from, for WorkOS's bot protection: the
-    client's own, as uvicorn resolved it behind the proxies it trusts
-    (`FORWARDED_ALLOW_IPS`), or None rather than a proxy's
-    (`login_limits.client_address`)."""
-    address = client_address(request)
-    return None if address is None else str(address)
-
-
-async def _organizations_in_order(
-    organizations: list[AuthKitOrganization],
-) -> list[str]:
-    # The organization a sign-in lands in changes nothing here: memberships
-    # are read from WorkOS on their own (`_bring_in_organizations`), and an
-    # organization's own token is renewed for it when an action needs one
-    # (`IdentitySessions.organization_token`). So any one listed that
-    # accepts the sign-in lets it finish, in the order WorkOS lists them.
-    return [organization.id for organization in organizations]
-
-
-async def _authkit_identity(
-    request: Request, config: SwitchConfig
-) -> tuple[_Identity, _Pending] | RedirectResponse:
-    state = request.query_params.get("state") or ""
-    sign_ins = dict(request.session.get(_AUTHKIT_SESSION_KEY) or {})
-    kept = sign_ins.pop(state, None)
-    request.session[_AUTHKIT_SESSION_KEY] = sign_ins
-    error = request.query_params.get("error")
-    if error is not None:
-        logger.info(
-            "AuthKit sign-in came back with %r: %r",
-            error,
-            request.query_params.get("error_description"),
-        )
-        raise SignInError("cancelled" if error == "access_denied" else "refused")
-    code = request.query_params.get("code")
-    if not code:
-        raise SignInError("refused")
-    if (
-        not isinstance(kept, dict)
-        or int(kept.get("at", 0)) <= int(time.time()) - _PENDING_TTL_SECONDS
-    ):
-        if state.startswith(_RESTARTED):
-            logger.warning(
-                "AuthKit sign-in came back twice with a state this browser did "
-                "not keep; is the login cookie being dropped (a proxy rewriting "
-                "the Host header, or a Secure cookie over http)?"
-            )
-            raise SignInError("expired")
-        return RedirectResponse(
-            url=f"{request.url_for('oidc_login').path}?restart=1", status_code=303
-        )
-    pending = _Pending(kept.get("handoff"), kept.get("next"))
-    try:
-        signed_in = await _authkit_of(request).authenticate(
-            code=code,
-            verifier=str(kept["verifier"]),
-            ip_address=_client_ip(request),
-            user_agent=request.headers.get("user-agent"),
-            choose_organization=_organizations_in_order,
-        )
-    except AuthKitRefused as refused:
-        logger.warning(
-            "AuthKit refused the sign-in (%s): %s", refused.code, refused.message
-        )
-        raise SignInError("refused") from refused
-    except AuthKitUnavailable as unavailable:
-        logger.error("AuthKit sign-in could not finish: %s", unavailable.message)
-        raise SignInError("unavailable") from unavailable
-    if signed_in.impersonated:
-        logger.warning(
-            "Refused a WorkOS impersonation of user %s: Switch does not accept "
-            "impersonated sign-ins",
-            signed_in.user_id,
-        )
-        raise SignInError("impersonation")
-    return (
-        _Identity(
-            iss=WORKOS_IDENTITY_ISSUER,
-            sub=signed_in.user_id,
-            email=signed_in.email,
-            email_verified=signed_in.email_verified,
-            name=signed_in.name or signed_in.email.split("@")[0],
-            match_legacy=False,
-            provider_session=_ProviderSession(
-                session_id=signed_in.session_id,
-                refresh_token=signed_in.refresh_token,
-            ),
-        ),
-        pending,
-    )
-
-
 # ── The generic OIDC client ──────────────────────────────────────────────────
 
 _NEXT_SESSION_KEY = "oidc_next"
 
 
-async def _oidc_identity(request: Request, config: SwitchConfig) -> _Identity:
+async def _oidc_identity(request: Request, config: SwitchConfig) -> Identity:
     client = _client()
     try:
         # Server-side code→token exchange + id_token signature/nonce/aud
@@ -711,7 +491,7 @@ async def _oidc_identity(request: Request, config: SwitchConfig) -> _Identity:
     if not iss:
         logger.error("OIDC sign-in refused: the token names no issuer")
         raise SignInError("misconfigured")
-    return _Identity(
+    return Identity(
         iss=iss,
         sub=sub,
         email=email,
@@ -722,9 +502,9 @@ async def _oidc_identity(request: Request, config: SwitchConfig) -> _Identity:
     )
 
 
-def _oidc_pending(request: Request) -> _Pending:
+def _oidc_pending(request: Request) -> Pending:
     handoff = request.session.pop(_HANDOFF_SESSION_KEY, None)
-    return _Pending(
+    return Pending(
         handoff if isinstance(handoff, dict) else None,
         _dashboard_location(request.session.pop(_NEXT_SESSION_KEY, None)),
     )
@@ -733,7 +513,7 @@ def _oidc_pending(request: Request) -> _Pending:
 # ── Finishing a sign-in, either way ──────────────────────────────────────────
 
 
-def _require_verified(config: SwitchConfig, identity: _Identity) -> None:
+def _require_verified(config: SwitchConfig, identity: Identity) -> None:
     # Provisioning trusts the email, so an unverified (attacker-set) one must
     # not be accepted — unless the deployment vouches for its IdP's addresses.
     if identity.email_verified:
@@ -763,7 +543,7 @@ async def _provision(
     config: SwitchConfig,
     session: AsyncSession,
     user_store: UserStore,
-    identity: _Identity,
+    identity: Identity,
 ) -> tuple[User, bool]:
     """The account `identity` signs in to, and whether this made it."""
     # A first sign-in provisions the account just in time. Where it lands is
@@ -817,7 +597,7 @@ async def _provision(
 
 
 async def _record_identity_session(
-    session: AsyncSession, keyring: Keyring, user: User, identity: _Identity
+    session: AsyncSession, keyring: Keyring, user: User, identity: Identity
 ) -> str | None:
     provider_session = identity.provider_session
     if provider_session is None:
@@ -869,7 +649,7 @@ async def oidc_callback(
     method = "authkit" if config.gateway_workos_sign_in else "oidc"
     try:
         if config.gateway_workos_sign_in:
-            outcome = await _authkit_identity(request, config)
+            outcome = await authkit_identity(request)
             if isinstance(outcome, RedirectResponse):
                 return outcome
             identity, pending = outcome
@@ -986,7 +766,7 @@ async def oidc_exchange(
     if not isinstance(payload, dict) or int(payload.get("exp", 0)) < int(time.time()):
         raise refuse("expired")
     if not hmac.compare_digest(
-        str(payload.get("challenge", "")), _challenge_of(req.verifier)
+        str(payload.get("challenge", "")), challenge_of(req.verifier)
     ):
         raise refuse("verifier_mismatch")
     user = await session.get(User, str(payload.get("user_id", "")))
