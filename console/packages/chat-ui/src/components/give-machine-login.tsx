@@ -320,6 +320,7 @@ export function GiveMachineLogin({
           state={signInState}
           sendCode={(code) => browser!.sendCode(signInId!, code)}
           failureText={failureText}
+          centered={false}
         />
       )}
       {kind === 'browser' && starting.error && (

@@ -20,6 +20,7 @@ export function BrowserSignInPanel({
   state,
   sendCode,
   failureText,
+  centered,
 }: {
   machineName: string;
   provider: string;
@@ -27,28 +28,31 @@ export function BrowserSignInPanel({
   state: BrowserSignInState;
   sendCode: (code: string) => Promise<void>;
   failureText: (error: unknown, fallback: string) => string;
+  /** Centred, for a card standing on its own rather than a form's field. */
+  centered: boolean;
 }) {
+  const row = centered ? 'justify-center' : '';
   const [code, setCode] = useState('');
   const [copied, setCopied] = useState(false);
   const sending = useMutation({ mutationFn: sendCode, onSuccess: () => setCode('') });
 
   if (state.state === 'starting')
     return (
-      <p className="flex items-center gap-2 text-xs text-foreground-muted" role="status">
+      <p className={`flex items-center gap-2 text-xs text-foreground-muted ${row}`} role="status">
         <Spinner className="size-3.5" />
         Starting sign-in on {machineName}…
       </p>
     );
   if (state.state === 'succeeded')
     return (
-      <p className="flex items-center gap-2 text-xs" role="status">
+      <p className={`flex items-center gap-2 text-xs ${row}`} role="status">
         <CircleCheck className="size-3.5 text-emerald-500" />
         Signed in: {providerName} signs in on {machineName}.
       </p>
     );
   if (state.state === 'failed')
     return (
-      <p className="flex items-start gap-2 text-xs whitespace-pre-line" role="alert">
+      <p className={`flex items-start gap-2 text-xs whitespace-pre-line ${row}`} role="alert">
         <CircleAlert className="mt-0.5 size-3.5 shrink-0 text-amber-500" />
         {state.message}
       </p>
@@ -56,7 +60,7 @@ export function BrowserSignInPanel({
 
   const waitingForCode = state.needsCode && !sending.isSuccess;
   return (
-    <div className="space-y-3">
+    <div className={centered ? 'flex flex-col items-center gap-3 text-center' : 'space-y-3'}>
       <a
         className={buttonVariants({ variant: 'outline', size: 'sm' })}
         href={state.url}
@@ -69,7 +73,7 @@ export function BrowserSignInPanel({
       {state.userCode && (
         <div className="space-y-1">
           <p className="text-xs text-foreground-muted">Enter this code on the page:</p>
-          <div className="flex items-center gap-2">
+          <div className={`flex items-center gap-2 ${row}`}>
             <code className="rounded bg-background-2 px-2 py-1 font-mono text-sm tracking-wider">
               {state.userCode}
             </code>
@@ -89,7 +93,7 @@ export function BrowserSignInPanel({
       )}
       {waitingForCode ? (
         <form
-          className="flex flex-wrap items-center gap-2"
+          className={`flex w-full flex-wrap items-center gap-2 ${row}`}
           onSubmit={(event) => {
             event.preventDefault();
             if (code.trim()) sending.mutate(code.trim());
@@ -112,7 +116,7 @@ export function BrowserSignInPanel({
           </Button>
         </form>
       ) : (
-        <p className="flex items-center gap-2 text-xs text-foreground-muted" role="status">
+        <p className={`flex items-center gap-2 text-xs text-foreground-muted ${row}`} role="status">
           <Spinner className="size-3.5" />
           {sending.isSuccess
             ? `Checking the code on ${machineName}…`
@@ -120,7 +124,7 @@ export function BrowserSignInPanel({
         </p>
       )}
       {sending.error && (
-        <p className="flex items-start gap-2 text-xs" role="alert">
+        <p className={`flex items-start gap-2 text-xs ${row}`} role="alert">
           <CircleAlert className="mt-0.5 size-3.5 shrink-0 text-amber-500" />
           {failureText(sending.error, 'The code could not be sent. Start the sign-in again.')}
         </p>

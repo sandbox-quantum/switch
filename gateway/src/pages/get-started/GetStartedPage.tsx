@@ -1319,7 +1319,7 @@ function SettingUpPage({
       />
       {signInId !== null && (
         <QueryClientProvider client={providersQueryClient}>
-          <div className="mx-auto w-full max-w-sm">
+          <div className="mx-auto w-full max-w-[540px] rounded-xl border border-border bg-background p-5">
             <BrowserSignInPanel
               machineName={deviceName}
               provider={provider}
@@ -1327,6 +1327,7 @@ function SettingUpPage({
               state={signInState}
               sendCode={(code) => sendSignInCode(signInId, code)}
               failureText={failureText}
+              centered
             />
           </div>
         </QueryClientProvider>
