@@ -1,0 +1,145 @@
+"""The box operator's update pass: moving asleep boxes to the target image.
+
+A box is only ever moved while it's asleep (its `box` StatefulSet at 0 replicas, read again just before the patch,
+so a wake in between is never raced), through `BoxImageKubeApi.update_image`, the one write the cluster lets the
+operator make to an existing box. Order: a box whose image has dropped off `allowed_images` first, then the canary
+boxes, then 10% of the rest, then everything. A batch only starts once every box moved in the batches before it has
+come ready after its next wake; a box that doesn't within `ready_within_s` stops the rollout (an alert) until the
+target changes. `paused` stops it at the next pass.
+"""
+
+from __future__ import annotations
+
+import logging
+import math
+from collections.abc import Iterable
+from dataclasses import dataclass, field
+from typing import Any, Protocol
+
+logger = logging.getLogger(__name__)
+
+DEFAULT_READY_WITHIN_S = 15 * 60.0
+STAGES = ("dropped", "canary", "tenth", "rest")
+
+
+class RolloutKube(Protocol):
+    def statefulset(
+        self, namespace: str
+    ) -> dict | None: ...  # the box's `box` StatefulSet, None if gone
+    def update_image(self, namespace: str, image: str) -> Any: ...
+
+
+@dataclass
+class RolloutSettings:
+    image: str
+    allowed: frozenset[str]
+    canary: frozenset[str] = frozenset()  # box namespaces to move first
+    paused: bool = False
+    ready_within_s: float = DEFAULT_READY_WITHIN_S
+
+
+@dataclass
+class Moved:
+    namespace: str
+    stage: str
+    at: float
+    ready: bool = False
+
+
+@dataclass
+class Rollout:
+    """What the operator remembers across passes, for one target image (reset when the target changes)."""
+
+    image: str = ""
+    moved: dict[str, Moved] = field(default_factory=dict)
+    stopped: str | None = None  # the box that failed to come ready, once stopped
+
+
+def _images(sts: dict) -> list[Any]:
+    spec = ((sts.get("spec") or {}).get("template") or {}).get("spec") or {}
+    return [
+        c.get("image") for group in ("initContainers", "containers") for c in spec.get(group) or []
+    ]
+
+
+def _asleep(sts: dict) -> bool:
+    return (sts.get("spec") or {}).get("replicas") == 0
+
+
+def _ready(sts: dict) -> bool:
+    status = sts.get("status") or {}
+    return (sts.get("spec") or {}).get("replicas", 0) >= 1 and status.get("readyReplicas", 0) >= 1
+
+
+def _stage_of(namespace: str, images: list[Any], settings: RolloutSettings) -> str:
+    if any(image != settings.image and image not in settings.allowed for image in images):
+        return "dropped"
+    if namespace in settings.canary:
+        return "canary"
+    return "later"
+
+
+def rollout_pass(
+    kube: RolloutKube,
+    boxes: Iterable[str],
+    settings: RolloutSettings,
+    state: Rollout,
+    now: float,
+) -> Rollout:
+    """One pass over the live boxes. Returns the state to keep."""
+    if state.image != settings.image:
+        state = Rollout(image=settings.image)
+    if settings.paused:
+        logger.info("Box image rollout paused.")
+        return state
+    if state.stopped is not None:
+        return state
+    namespaces = sorted(set(boxes))
+    current: dict[str, dict] = {}
+    for namespace in namespaces:
+        sts = kube.statefulset(namespace)
+        if sts is not None:
+            current[namespace] = sts
+    # How the boxes already moved are doing: ready after their wake, or too slow.
+    for moved in state.moved.values():
+        sts = current.get(moved.namespace)
+        if sts is None or moved.ready:
+            continue
+        if _ready(sts):
+            moved.ready = True
+        elif not _asleep(sts) and now - moved.at > settings.ready_within_s:
+            state.stopped = moved.namespace
+            logger.error(
+                "Box operator ALERT: a box didn't come ready on its new image; rollout stopped: namespace=%s",
+                moved.namespace,
+            )
+            return state
+    waiting = [m for m in state.moved.values() if not m.ready]
+    pending = {
+        ns: sts
+        for ns, sts in current.items()
+        if any(image != settings.image for image in _images(sts))
+    }
+    stages: dict[str, list[str]] = {s: [] for s in STAGES}
+    later: list[str] = []
+    for ns, sts in pending.items():
+        stage = _stage_of(ns, _images(sts), settings)
+        (later if stage == "later" else stages[stage]).append(ns)
+    # The 10% batch is taken once; after it, everything left is the last batch.
+    tenth_done = any(m.stage == "tenth" for m in state.moved.values())
+    tenth = 0 if tenth_done or not later else math.ceil(len(later) * 0.1)
+    stages["tenth"], stages["rest"] = later[:tenth], later[tenth:]
+    for stage in STAGES:
+        # Dropped images move at once; each later stage waits for every earlier move to come ready.
+        if stage != "dropped" and waiting:
+            break
+        for ns in stages[stage]:
+            sts = kube.statefulset(ns)  # again, just before the write
+            if sts is None or not _asleep(sts):
+                continue
+            kube.update_image(ns, settings.image)
+            state.moved[ns] = Moved(ns, stage, now)
+            logger.info("Box moved to the target image: namespace=%s stage=%s", ns, stage)
+        if stage != "dropped" and stages[stage]:
+            break  # one stage per pass, then wait for it
+    return state
