@@ -192,11 +192,26 @@ class TestPlacement:
         async with harness.client() as client:
             controller = await self._controller(harness, client, owner)
             await report_status(client, controller, 1, providers=[provider("claude")])
-            harness.clock.advance(seconds=181)
+            # Three of the intervals an attached controller is told to report within.
+            harness.clock.advance(seconds=3 * 600 + 1)
             response = await create_managed_agent(
                 client, owner, name="reviewer", controller_id=controller.controller_id
             )
         assert response.json()["error"]["code"] == "controller_offline"
+        assert "not reported status recently" in response.json()["error"]["message"]
+
+    async def test_an_attached_controller_is_current_without_a_report_a_minute(
+        self, harness: Harness
+    ) -> None:
+        owner = await add_member(harness.session_factory, "ada")
+        async with harness.client() as client:
+            controller = await self._controller(harness, client, owner)
+            await report_status(client, controller, 1, providers=[provider("claude")])
+            harness.clock.advance(seconds=181)
+            response = await create_managed_agent(
+                client, owner, name="reviewer", controller_id=controller.controller_id
+            )
+        assert response.status_code == 201, response.text
 
     async def test_a_revoked_controller_refuses(self, harness: Harness) -> None:
         owner = await add_member(harness.session_factory, "ada")
@@ -267,7 +282,7 @@ class TestPlacement:
             move = await client.patch(
                 path, json={"controller_id": second.controller_id}, cookies=cookies
             )
-            harness.clock.advance(seconds=181)
+            harness.clock.advance(seconds=3 * 600 + 1)
             stop = await client.patch(
                 path, json={"desired_state": "stopped"}, cookies=cookies
             )

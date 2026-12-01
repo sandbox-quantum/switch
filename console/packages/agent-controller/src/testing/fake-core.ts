@@ -89,6 +89,8 @@ export class FakeCore {
   enrollmentCode = 'enrollment-code-placeholder';
   tokenLifetimeMs = 60 * 60 * 1000;
   reportWithinS = 60;
+  /** What `connection_state` names as `attached_report_within_s`; left out while undefined. */
+  attachedReportWithinS: number | undefined = undefined;
   heartbeatIntervalS = 0.05;
   revoked = false;
   /**
@@ -230,6 +232,9 @@ export class FakeCore {
       controller_id: this.controllerId,
       assignment_revision: this.assignment.revision,
       report_within_s: this.reportWithinS,
+      ...(this.attachedReportWithinS === undefined
+        ? {}
+        : { attached_report_within_s: this.attachedReportWithinS }),
       connection_id: connection.id,
       generation: connection.generation,
       heartbeat_interval_s: this.heartbeatIntervalS,

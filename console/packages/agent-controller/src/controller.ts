@@ -367,7 +367,9 @@ class SerialQueue {
  * credential is kept, and the stream asks again every
  * `streamSuspendedRetryMs`; once Switch lets it in, the assignment it pulls
  * starts them again. A full resync runs every ten minutes regardless. Status
- * goes out when something changes, and at least every `report_within_s`.
+ * goes out when something changes, and at least every `report_within_s`; while
+ * the socket is attached, at least every `attached_report_within_s` once one
+ * report taken `report_within_s` after it attached went out.
  *
  * Before any of that, the cached assignment is reconciled, so agents come back
  * after a reboot even while the server is unreachable.
@@ -457,6 +459,8 @@ export async function runController(
   let assignment: Assignment | null = cached.kind === 'saved' ? cached.assignment : null;
   let etag: string | null = cached.kind === 'saved' ? cached.etag : null;
   let reportWithinS = timing.defaultReportWithinS;
+  /** What the attached socket said, until it goes; null while none is attached or it said none. */
+  let attached: { reportWithinS: number; at: number; settled: boolean } | null = null;
   let revocation: Promise<void> | null = null;
   let reporter: StatusReporter | null = null;
 
@@ -938,6 +942,14 @@ export async function runController(
     switch (frame.type) {
       case 'connection_state':
         reportWithinS = frame.data.report_within_s;
+        attached =
+          frame.data.attached_report_within_s === undefined
+            ? null
+            : {
+                reportWithinS: frame.data.attached_report_within_s,
+                at: deps.now(),
+                settled: false,
+              };
         if (assignment === null || frame.data.assignment_revision > assignment.revision)
           void sync('the stream says the assignment moved on');
         return;
@@ -1024,8 +1036,10 @@ export async function runController(
   }, timing.resyncMs);
   let lastPeriodic = deps.now();
   const poll = setInterval(() => {
-    if (deps.now() - lastPeriodic >= reportWithinS * 1000) {
+    const within = attached?.settled ? attached.reportWithinS : reportWithinS;
+    if (deps.now() - lastPeriodic >= within * 1000) {
       lastPeriodic = deps.now();
+      if (attached && lastPeriodic - attached.at >= reportWithinS * 1000) attached.settled = true;
       reporter?.request();
       return;
     }
@@ -1063,6 +1077,7 @@ export async function runController(
         void runOperations();
       },
       onDisconnected: () => {
+        attached = null;
         hub.setUpstream(false);
       },
       onFrame,

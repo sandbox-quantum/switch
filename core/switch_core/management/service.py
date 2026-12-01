@@ -104,6 +104,7 @@ from switch_core.management.device_identity import device_hash, is_device_id
 from switch_core.management.errors import ManagementError, not_found
 from switch_core.management.placement import (
     ControllerState,
+    attached_report_within_s,
     controller_state,
     is_revoked,
     require_placement,
@@ -878,6 +879,12 @@ class ManagementService:
         The owner's Console is told only when what the report says changed,
         not on every report: free disk and memory, and the times a report and
         its provider checks were taken, move on every one of them.
+
+        A report that changes nothing a person would see, from a controller
+        whose socket is attached, is not stored at all while the stored one is
+        recent (`_report_changes_nothing`): the socket says the controller is
+        alive, and a controller from before `attached_report_within_s` still
+        reports every status interval.
         """
         status = report.model_dump(mode="json", exclude_unset=True)
         seen_at = self.now()
@@ -905,11 +912,7 @@ class ManagementService:
                         principal.controller_id,
                         entry.get("agent_id"),
                     )
-            previous_seen_at, _ = await self.controllers.lock_previous_report(
-                session, principal.tenant_id, principal.controller_id
-            )
         controller = await self._principal_controller(session, principal)
-        before = _status_signature(controller.status)
         new_status = status
         # Kept as the device hash only, never in the status the device's
         # owner and the workspace's admins are shown.
@@ -922,6 +925,32 @@ class ManagementService:
                 principal.controller_id,
             )
             reported = None
+        new_device_hash = (
+            None
+            if reported is None or controller.kind == "ec2"
+            else device_hash(controller.owner_id, reported)
+        )
+        platform = report.machine.platform.model_dump(mode="json")
+        if self._report_changes_nothing(
+            controller,
+            seq=report.seq,
+            status=new_status,
+            version=report.controller.version,
+            platform=platform,
+            device_hash=new_device_hash,
+            seen_at=seen_at,
+        ):
+            return self._status_answer(controller, on_a_box=False)
+        if box_cluster_on():
+            (
+                previous_seen_at,
+                previous_status,
+            ) = await self.controllers.lock_previous_report(
+                session, principal.tenant_id, principal.controller_id
+            )
+        else:
+            previous_status = controller.status
+        before = _status_signature(previous_status)
         stored = await self.controllers.record_status(
             session,
             principal.tenant_id,
@@ -929,12 +958,8 @@ class ManagementService:
             seq=report.seq,
             status=new_status,
             version=report.controller.version,
-            platform=report.machine.platform.model_dump(mode="json"),
-            device_hash=(
-                None
-                if reported is None or controller.kind == "ec2"
-                else device_hash(controller.owner_id, reported)
-            ),
+            platform=platform,
+            device_hash=new_device_hash,
             seen_at=seen_at,
         )
         if not stored:
@@ -947,7 +972,6 @@ class ManagementService:
         # above, and the release the controller is told depends on the status
         # it just reported.
         await session.refresh(controller)
-        revision = controller.assignment_revision
         owner_id = controller.owner_id
         if stored and controller.kind == "ec2":
             await record_controller_status(
@@ -976,8 +1000,13 @@ class ManagementService:
             self.user_changes.publish(
                 principal.tenant_id, owner_id, MACHINE, principal.controller_id
             )
+        return self._status_answer(controller, on_a_box=on_a_box)
+
+    def _status_answer(
+        self, controller: AgentController, *, on_a_box: bool
+    ) -> dict[str, Any]:
         return {
-            "assignment_revision": revision,
+            "assignment_revision": controller.assignment_revision,
             "report_within_s": self.settings.status_interval_seconds,
             # The "waiting too long" limit, for a box only; absent for any
             # other controller.
@@ -990,6 +1019,56 @@ class ManagementService:
                 controller, self.settings.controller_release
             ),
         }
+
+    def _report_changes_nothing(
+        self,
+        controller: AgentController,
+        *,
+        seq: int,
+        status: dict[str, Any],
+        version: str,
+        platform: dict[str, Any],
+        device_hash: str | None,
+        seen_at: datetime,
+    ) -> bool:
+        """Whether storing this report can be skipped: it says what the stored
+        one says, bar the fields that move on every report, and the stored one
+        is recent enough to keep the controller current.
+
+        Only while the controller's socket is attached, since the socket is
+        what says it is alive, and only once a report received a full status
+        interval after the socket attached is stored: Console reads a
+        machine's provider list as complete from such a report. Never for a
+        Switch Cloud machine, whose awake time is counted per stored report.
+        """
+        if controller.kind == "ec2":
+            return False
+        if (
+            controller.status is None
+            or controller.status_seq is None
+            or controller.last_seen_at is None
+            or controller.connected_at is None
+            or controller.disconnected_at is not None
+        ):
+            return False
+        if seq <= controller.status_seq:
+            return False
+        interval = timedelta(seconds=self.settings.status_interval_seconds)
+        if controller.last_seen_at < controller.connected_at + interval:
+            return False
+        attached = timedelta(
+            seconds=attached_report_within_s(
+                controller, self.settings.status_interval_seconds
+            )
+        )
+        if seen_at - controller.last_seen_at >= attached / 2:
+            return False
+        return (
+            version == controller.version
+            and platform == controller.platform
+            and (device_hash is None or device_hash == controller.device_hash)
+            and _status_signature(status) == _status_signature(controller.status)
+        )
 
     async def record_opened(
         self,
@@ -1134,10 +1213,14 @@ class ManagementService:
     async def connection_state(
         self, session: AsyncSession, principal: ControllerPrincipal
     ) -> dict[str, Any]:
+        controller = await self._principal_controller(session, principal)
         return {
             "controller_id": principal.controller_id,
-            "assignment_revision": await self.assignment_revision(session, principal),
+            "assignment_revision": controller.assignment_revision,
             "report_within_s": self.settings.status_interval_seconds,
+            "attached_report_within_s": attached_report_within_s(
+                controller, self.settings.status_interval_seconds
+            ),
         }
 
     # ── Operations, controller side ───────────────────────────────────────────
@@ -2051,7 +2134,9 @@ class ManagementService:
                 provider,
                 leases=await self.leases(session),
                 now=self.now(),
-                interval_seconds=self.settings.status_interval_seconds,
+                interval_seconds=attached_report_within_s(
+                    controller, self.settings.status_interval_seconds
+                ),
                 waking=machine is not None
                 and machine.desired_state == "running"
                 and machine.state != "ready",
