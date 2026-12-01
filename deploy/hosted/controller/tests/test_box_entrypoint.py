@@ -21,7 +21,7 @@ CODE = "swce_SECRET-code-value-0123456789"
 CLI = """#!/bin/sh
 case "$1" in
   status) exit 0 ;;
-  enroll) echo enroll >> "$FAKE_LOG"; exit 0 ;;
+  enroll) echo enroll >> "$FAKE_LOG"; echo "$@" >> "$FAKE_DIR/enroll-args"; exit 0 ;;
 esac
 exit 9
 """
@@ -42,7 +42,7 @@ def _tool(path: Path, text: str) -> None:
 
 
 def _boot(
-    tmp_path: Path, first_rc: int, code: str | None
+    tmp_path: Path, first_rc: int, code: str | None, identity: str | None = None
 ) -> tuple[subprocess.CompletedProcess[str], list[str]]:
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
@@ -54,7 +54,16 @@ def _boot(
     script = tmp_path / "entrypoint.sh"
     text = ENTRYPOINT.read_text()
     assert text.count("code_file=/etc/switch/enrol/code") == 1
-    script.write_text(text.replace("code_file=/etc/switch/enrol/code", f"code_file={code_file}"))
+    identity_file = tmp_path / "box-identity"
+    if identity is not None:
+        identity_file.write_text(identity)
+    assert text.count("identity_file=/var/run/secrets/switch/box-identity/token") == 1
+    script.write_text(
+        text.replace("code_file=/etc/switch/enrol/code", f"code_file={code_file}").replace(
+            "identity_file=/var/run/secrets/switch/box-identity/token",
+            f"identity_file={identity_file}",
+        )
+    )
     base = tmp_path / "data" / "controller"
     (base / "state").mkdir(parents=True)
     (base / "state" / "identity").write_text("the revoked controller's state")
@@ -81,6 +90,21 @@ def test_a_revoked_run_with_a_code_keeps_the_old_state_and_enrols_again(tmp_path
     retired = list((tmp_path / "data" / "controller" / "state" / ".retired").iterdir())
     assert len(retired) == 1 and (retired[0] / "identity").exists()
     assert CODE not in done.stdout + done.stderr
+
+
+@pytest.mark.parametrize("identity", ["a.pod.token", None])
+def test_the_pods_identity_token_is_passed_as_a_file_when_the_pod_has_one(
+    tmp_path: Path, identity: str | None
+) -> None:
+    """Enrolling again too: the path, never the token on the command line. A box made before it has none."""
+    done, calls = _boot(tmp_path, first_rc=3, code=CODE, identity=identity)
+    assert done.returncode == 0, done.stderr
+    args = (tmp_path / "enroll-args").read_text().split()
+    if identity is None:
+        assert "--box-identity-file" not in args
+    else:
+        assert args[args.index("--box-identity-file") + 1] == str(tmp_path / "box-identity")
+        assert identity not in args
 
 
 def test_a_revoked_run_with_no_code_exits_without_looping(tmp_path: Path) -> None:

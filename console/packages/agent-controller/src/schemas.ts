@@ -97,7 +97,12 @@ export const deviceIdSchema = z.string().regex(/^[0-9a-f]{64}$/);
 // §1 Enrollment and authentication
 
 export const enrollRequestSchema = z.object({
-  proof: z.object({ kind: z.literal('enrollment_code'), code: z.string().min(1) }),
+  proof: z.object({
+    kind: z.literal('enrollment_code'),
+    code: z.string().min(1),
+    /** A box's pod identity token, which Switch checks before it enrolls a box. */
+    box_identity: z.string().min(1).optional(),
+  }),
   controller: z.object({
     kind: z.literal('daemon'),
     name: z.string().min(1),

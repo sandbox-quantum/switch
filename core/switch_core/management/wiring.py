@@ -53,6 +53,7 @@ from switch_core.gateway.cloud_controllers import (
 from switch_core.management.agent_operations import ManagementAgentOperations
 from switch_core.management.auth import ManagementAuthenticator
 from switch_core.management.bindings import load_bindings
+from switch_core.management.box_identity import BoxIdentity, jwks_client
 from switch_core.management.connection_ledger import ControllerConnectionLedger
 from switch_core.management.controller_routes import router as controller_router
 from switch_core.management.dependencies import (
@@ -162,6 +163,7 @@ def build_management(
     signal_bus: SignalBus,
     lease: ProcessLease,
     user_changes: UserChangePublisher,
+    box_identity: BoxIdentity,
     workspace_allowed: Callable[[str], bool] = lambda _tenant_id: True,
     workspace_restricted: bool = False,
     telemetry: TelemetryService | None,
@@ -218,6 +220,7 @@ def build_management(
         agents=AgentStore(),
         processes=processes,
         presence=presence,
+        box_identity=box_identity,
         clock=clock,
         telemetry=telemetry,
         session_factory=session_factory,
@@ -292,6 +295,29 @@ def _management_tenant_ids(path: str | None, boxes: bool) -> list[str] | None:
     return tenant_ids
 
 
+def _box_identity(path: str | None, boxes: bool) -> BoxIdentity:
+    """How a box proves its pod at enrollment, from the hosted config. With a
+    box cluster and no issuer, no box is verified: said at start."""
+    settings = load_hosted_settings(path)
+    identity = BoxIdentity(
+        issuer=None if settings is None else settings.box_identity_issuer,
+        required_after=None
+        if settings is None
+        else settings.box_identity_required_after,
+        keys_for=jwks_client,
+    )
+    if boxes and identity.issuer is None:
+        logger.error(
+            "box_identity_issuer is not set in the hosted controller config, so no "
+            "box's pod identity can be verified: a box sending a proof is refused, "
+            "and one without enrolls unverified, as before, %s.",
+            "with no cutoff (box_identity_required_after) set"
+            if identity.required_after is None
+            else f"until {identity.required_after.isoformat()}, then not at all",
+        )
+    return identity
+
+
 def create_management(
     config: SwitchConfig,
     session_factory: async_sessionmaker[AsyncSession],
@@ -332,6 +358,7 @@ def create_management(
         signal_bus=signal_bus,
         lease=lease,
         user_changes=user_changes,
+        box_identity=_box_identity(config.hosted_controller_config_path, box_cluster),
         workspace_allowed=partial(tenant_allowed, tenant_ids),
         workspace_restricted=tenant_ids is not None,
         telemetry=telemetry,

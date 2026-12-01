@@ -72,6 +72,7 @@ from switch_core.gateway.auth import create_jwt
 from switch_core.gateway.providers import router as providers_router
 from switch_core.keys import Keyring
 from switch_core.management import controller_routes, tokens
+from switch_core.management.box_identity import BoxIdentity
 from switch_core.management.dependencies import get_authenticator, get_management
 from switch_core.management.errors import ManagementError
 from switch_core.management.wiring import Management, build_management
@@ -90,6 +91,17 @@ STATUS_INTERVAL = 60
 SERVER_URL = "https://switch-api.example.test"
 
 FIXTURES = Path(__file__).resolve().parents[1] / "fixtures" / "agent_controllers"
+
+
+def _no_keys(issuer: str) -> Any:
+    raise AssertionError(f"no test reads {issuer}'s keys")
+
+
+# A server in the move-over to box identity proofs: a box with none still
+# enrolls, as every box did before them (`test_box_identity` covers the proof).
+PROOF_NOT_YET_REQUIRED = BoxIdentity(
+    issuer=None, required_after=datetime.max.replace(tzinfo=UTC), keys_for=_no_keys
+)
 
 
 def fixture(name: str) -> Any:
@@ -232,6 +244,7 @@ def build_harness(
     workspace_restricted: bool = False,
     deployment_kind: DeploymentKind = "self_hosted",
     telemetry: TelemetryService | None = None,
+    box_identity: BoxIdentity = PROOF_NOT_YET_REQUIRED,
 ) -> Harness:
     """The controller-token cache is on, as it is by default in production,
     so every management test runs through it."""
@@ -267,6 +280,7 @@ def build_harness(
             booting=False,
         ),
         user_changes=SignalUserChanges(local=user_changes, bus=signal_bus),
+        box_identity=box_identity,
         workspace_allowed=workspace_allowed,
         workspace_restricted=workspace_restricted,
         telemetry=telemetry,

@@ -137,6 +137,21 @@ describe('enroll', () => {
     expect(request.headers['idempotency-key']).toBeTruthy();
   });
 
+  it("sends a box's pod identity token in the proof", async () => {
+    await enroll(fetch, core.url, {
+      proof: { kind: 'enrollment_code', code: core.enrollmentCode, box_identity: 'a.pod.token' },
+      controller: {
+        kind: 'daemon',
+        name: 'box',
+        platform: { os: 'linux', arch: 'x64', os_version: '6.1' },
+        version: '0.1.0',
+      },
+    });
+    expect(core.requests.at(-1)!.body).toMatchObject({
+      proof: { kind: 'enrollment_code', code: core.enrollmentCode, box_identity: 'a.pod.token' },
+    });
+  });
+
   it('surfaces a refused code as a typed error from the envelope', async () => {
     const error = await enroll(fetch, core.url, {
       proof: { kind: 'enrollment_code', code: 'wrong' },

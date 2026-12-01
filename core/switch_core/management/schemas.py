@@ -38,6 +38,9 @@ from switch_core.db.models import (
 )
 from switch_core.db.models import AgentDefinition as AgentDefinitionRow
 from switch_core.management.advanced_config import validate_advanced_config
+from switch_core.management.box_identity import (
+    MAX_TOKEN_CHARS as MAX_BOX_IDENTITY_CHARS,
+)
 from switch_core.management.device_identity import DEVICE_ID_PATTERN
 from switch_core.management.sealed_logins import PublicKey, key_id
 from switch_core.process_lease import ProcessLeases
@@ -212,6 +215,9 @@ class DefinitionV1(_GatewayBody):
 class EnrollmentCodeProof(_ControllerBody):
     kind: Literal["enrollment_code"]
     code: str
+    # A box's projected service-account token (`management.box_identity`);
+    # absent from anything but a box, or a box older than this field.
+    box_identity: str | None = Field(default=None, max_length=MAX_BOX_IDENTITY_CHARS)
 
 
 def _controller_name(value: str) -> str:

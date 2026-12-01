@@ -100,6 +100,7 @@ from switch_core.gateway.cloud_controllers import (
 from switch_core.gateway.known_agents import KnownAgent, provider_known_agent
 from switch_core.management import reason_codes, tokens
 from switch_core.management.bindings import binding_of
+from switch_core.management.box_identity import BoxIdentity, BoxIdentityRefused
 from switch_core.management.device_identity import device_hash, is_device_id
 from switch_core.management.errors import ManagementError, not_found
 from switch_core.management.placement import (
@@ -126,6 +127,7 @@ from switch_core.management.schemas import (
 )
 from switch_core.management.sealed_logins import PublicKey, SealedLogin, key_id
 from switch_core.management.signals import ControllerSignals
+from switch_core.observability.hosted import record_machine_event
 from switch_core.process_lease import ProcessLeases, read_leases
 from switch_core.providers.registry import (
     ProviderNotOffered,
@@ -140,6 +142,12 @@ from switch_core.user_changes import MACHINE, MANAGED_AGENT, UserChangePublisher
 from switch_core.visibility.awake_usage import (
     record_awake_minutes,
 )
+from switch_core.visibility.box_provision import (
+    box_pod_may_enroll,
+    current_box_namespace,
+    record_box_enrolled,
+)
+from switch_core.visibility.dependencies import process_keyed_id_key
 from switch_core.visibility.stop_reason_sources import (
     ReasonSignals,
     agent_stop_reason,
@@ -294,6 +302,7 @@ class ManagementService:
         agents: AgentStore,
         processes: SwitchCoreProcessStore,
         presence: ControllerPresence,
+        box_identity: BoxIdentity,
         clock: Callable[[], datetime],
         telemetry: TelemetryService | None,
         session_factory: async_sessionmaker[AsyncSession],
@@ -303,6 +312,7 @@ class ManagementService:
         # For the milestones, which are claimed after the request's own
         # session has committed.
         self.session_factory = session_factory
+        self.box_identity = box_identity
         self.signals = signals
         self.notifier = signals.notifier
         self.user_changes = user_changes
@@ -626,14 +636,16 @@ class ManagementService:
         tenant_id: str,
         *,
         code: str,
+        box_identity: str | None,
         description: ControllerDescription,
         public_key: PublicKey | None,
     ) -> Enrolled:
         """Spend an enrollment code on a new controller, or on taking over the
         owner's device on the same machine, account and data folder
         (`_device_to_take_over`); a Switch Cloud machine's controller never
-        does, as its machine names its device. The session must be bound to
-        the tenant the code resolved to."""
+        does, as its machine names its device. A box's must also prove it is
+        the box's own pod (`box_identity`, `_check_box_identity`). The session
+        must be bound to the tenant the code resolved to."""
         invalid = ManagementError(
             401,
             reason_codes.ENROLLMENT_CODE_INVALID,
@@ -680,6 +692,8 @@ class ManagementService:
                 consumed.owner_id,
                 tenant_id,
             )
+        if machine is not None and machine.backend == "box":
+            await self._check_box_identity(session, machine, box_identity, invalid)
         same_device = (
             None
             if machine is not None or description.device_id is None
@@ -771,6 +785,61 @@ class ManagementService:
             consumed.owner_id,
         )
         return Enrolled(controller, credential, adopted=twin is not None)
+
+    async def _check_box_identity(
+        self,
+        session: AsyncSession,
+        machine: CloudMachine,
+        token: str | None,
+        invalid: ManagementError,
+    ) -> None:
+        """A box enrolling the machine's controller proves it is the box's own
+        pod: its token checked against the namespace Core holds for the
+        machine's box (`current_box_namespace`) and the pod it allows (`box_pod_may_enroll`). Refused
+        (`invalid`) for a proof that fails, always, and for none once one is
+        required. Before then a box with none enrolls as it always has, warned
+        and counted: the move-over gives no protection until its cutoff."""
+        machine_id = machine.id
+        if token is None:
+            if self.box_identity.required(self.now()):
+                if self.box_identity.issuer is None:
+                    logger.error(
+                        "Refused a box enrollment for cloud machine %s: "
+                        "box_identity_issuer is not set in the hosted controller config.",
+                        machine_id,
+                    )
+                else:
+                    logger.warning(
+                        "Refused a box enrollment for cloud machine %s: no box identity proof.",
+                        machine_id,
+                    )
+                raise invalid
+            logger.warning(
+                "Cloud machine %s enrolled a box controller with no box identity proof; "
+                "from %s it is refused.",
+                machine_id,
+                self.box_identity.required_after or "when box_identity_issuer is set",
+            )
+            record_machine_event(session, "enrollment", "identity_missing", "box")
+            return
+        key = process_keyed_id_key()
+        try:
+            if key is None:
+                raise BoxIdentityRefused("no keyed-id key is loaded to name its box")
+            namespace = await current_box_namespace(session, key, machine)
+            pod = await self.box_identity.verify(token, namespace)
+            if not await box_pod_may_enroll(
+                session, machine_id, pod.uid, pod.issued_at
+            ):
+                raise BoxIdentityRefused("not the pod the machine's box runs now")
+        except BoxIdentityRefused as refused:
+            logger.warning(
+                "Refused a box enrollment for cloud machine %s: %s.",
+                machine_id,
+                refused,
+            )
+            raise invalid from None
+        await record_box_enrolled(session, machine_id, pod.uid)
 
     async def exchange_token(
         self,

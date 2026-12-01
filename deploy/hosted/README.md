@@ -73,6 +73,22 @@ warns at start when a list is unset, and refuses `"*"` beside other entries.
 An empty list admits nobody either way. Core refuses unknown keys, the old
 `tenant_id` among them.
 
+**With hosted agents v2 on,** a box proves at enrollment that it is its
+machine's own pod: it sends the projected service account token the box
+operator mounts in its controller container (audience `switch-box-enroll`),
+and Core checks it against `box_identity_issuer`, the cluster's service
+account issuer URL (its OIDC discovery document names the signing keys), the
+namespace Core recorded for the box and the box's pod. A proof that fails is
+always refused. A box with no proof still enrolls exactly as before (taking
+over its machine's agents), warned and counted, until
+`box_identity_required_after` (a UTC time), and is refused from then on; with
+an issuer set and no cutoff, proof is required at once. **The protection
+starts only at the cutoff:** until then a one-time code alone still enrolls a
+box. Without an issuer Core says so loudly at start and refuses any box that
+sends a proof, since it cannot check one, so set the issuer before rolling out
+the box image. A box made before the operator mounted the token has none, so
+patch or replace those before the cutoff.
+
 The optional `management_tenant_ids` is separate: when set, only the listed
 workspaces may use agent management at all (`/v1/management`,
 `/v1/controllers` and the gateway's `/management` routes). Every other
@@ -109,10 +125,18 @@ data, a start after being retained, or `upgrade`), so it changes the cost and
 vCPU quota of the whole fleet. A machine that only stops and starts keeps its
 instance and its type. See "Operator commands" for moving a machine on purpose.
 It must be one of `allowed_instance_types` in both Terraform and the controller
-configuration; `c7i.2xlarge` is recommended. The token authorizes only the
-hosted controller routes, for every machine on the server: their lifecycle
-and the controllers they run, never a workspace's agents, rooms or logins. It
-is not a user or agent API key.
+configuration; `c7i.2xlarge` is recommended. The token, like the box
+workers' own `box_controller_token`, authorizes only the hosted controller
+routes, never a workspace's rooms or logins directly. But on those routes it
+covers every machine on the server: it lists them, reports what it observes
+of each (a box missing from the cluster among them, which revokes that box's
+controllers once its controller has stopped reporting), and is handed each
+machine's one-time enrollment code. A v1 machine's code alone enrolls a
+controller as that machine, which takes over the agents placed on it, so treat
+the token as able to run any v1 machine's agents. The same holds for a box
+until the box identity cutoff below has passed; from then on a box enrolls
+only with its pod's own identity token as well, so the code alone is not
+enough there. It is not a user or agent API key.
 
 Keep every value and key out of this public repository.
 

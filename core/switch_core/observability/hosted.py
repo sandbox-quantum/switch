@@ -191,6 +191,10 @@ MACHINE_EVENTS: dict[str, frozenset[str]] = {
     "woken": frozenset({"message", "agent_placed", "owner"}),
     # `admin`: an operator holds it stopped (`switch-cloud-machine stop`).
     "stopped": frozenset({"idle", "owner", "retained", "admin", "gave_up"}),
+    # A box enrolled with no identity proof while one isn't required yet
+    # (`management.box_identity`), and `prepare` minting a code that would
+    # replace a box's existing controller.
+    "enrollment": frozenset({"identity_missing", "replaces_controller"}),
 }
 
 # A report older than this counts as gone, so a silent machine's agents drop
@@ -1218,6 +1222,8 @@ ROUTE_REFUSALS = (
     "enrollment_unavailable",
     "stale_claim",
     "person_boxes_full",
+    # A box_missing report while the box's controller is still reporting.
+    "still_reporting",
     "other",
 )
 

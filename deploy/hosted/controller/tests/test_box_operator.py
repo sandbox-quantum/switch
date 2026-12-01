@@ -33,7 +33,11 @@ from switch_hosted_controller.box_operator import (
     with_box,
     zone_for,
 )
-from switch_hosted_controller.egress_lists import check_box_pod_spec
+from switch_hosted_controller.egress_lists import (
+    BOX_IDENTITY_MOUNT,
+    BOX_IDENTITY_VOLUME,
+    check_box_pod_spec,
+)
 
 USER = "k1-0123456789abcdef"
 NS = f"agents-user-{USER}"
@@ -836,6 +840,15 @@ def test_the_operator_builds_exactly_the_ticked_template():
         "cluster-autoscaler.kubernetes.io/safe-to-evict": "false"
     }
     assert [v for v in pod["volumes"] if v["name"] == "enrol"][0]["secret"]["defaultMode"] == 0o440
+    # And the box's identity token, mounted by the controller alone, where the reviewed render had none.
+    from switch_hosted_controller.box_operator import _before_identity
+
+    assert pod["volumes"][-1] == BOX_IDENTITY_VOLUME
+    assert [c["name"] for c in pod["containers"] if BOX_IDENTITY_MOUNT in c["volumeMounts"]] == [
+        "controller"
+    ]
+    sts["spec"] = _before_identity(sts["spec"])
+    pod = sts["spec"]["template"]["spec"]
     assert [v["name"] for v in pod["volumes"]][-1] == "login-check"
     # And template t3's: the controller's memory held whole (request = limit), where the reviewed render held 256Mi.
     ctl = next(c for c in pod["containers"] if c["name"] == "controller")
@@ -1884,6 +1897,97 @@ def test_the_code_and_the_login_check_are_mounted_exactly_where_agreed():
     ]
     assert volumes["login-check"]["secret"]["defaultMode"] == 0o440
     assert all(m.get("readOnly") is True for m in pod["initContainers"][0]["volumeMounts"])
+
+
+def test_the_identity_token_is_the_controllers_alone_short_lived_and_for_enrolment_only():
+    """The token the box enrols with: a projected service account token for its own audience (never the API
+    server's), 10 minutes, mounted read-only in the controller container and nowhere else. The pod still mounts no
+    API token."""
+    kube = FakeKube()
+    BoxOperator(FakeCore(), kube, cfg()).provision(action())
+    pod = _sts_pod(kube)
+    assert pod["automountServiceAccountToken"] is False
+    (volume,) = [v for v in pod["volumes"] if "projected" in v]
+    assert volume["projected"]["sources"] == [
+        {
+            "serviceAccountToken": {
+                "audience": "switch-box-enroll",
+                "expirationSeconds": 600,
+                "path": "token",
+            }
+        }
+    ]
+    everyone = pod["initContainers"] + pod["containers"]
+    mounts = {
+        c["name"]: [m for m in c["volumeMounts"] if m["name"] == volume["name"]] for c in everyone
+    }
+    assert mounts == {
+        "starter": [],
+        "controller": [
+            {
+                "name": "box-identity",
+                "mountPath": "/var/run/secrets/switch/box-identity",
+                "readOnly": True,
+            }
+        ],
+        "agents": [],
+    }
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        lambda pod: pod["containers"][1]["volumeMounts"].append(BOX_IDENTITY_MOUNT),
+        lambda pod: pod["initContainers"][0]["volumeMounts"].append(BOX_IDENTITY_MOUNT),
+        lambda pod: pod["containers"][0]["volumeMounts"][-1].update({"readOnly": False}),
+        lambda pod: pod["volumes"][-1]["projected"]["sources"][0]["serviceAccountToken"].pop(
+            "audience"
+        ),
+        lambda pod: pod["volumes"][-1]["projected"]["sources"][0]["serviceAccountToken"].update(
+            {"expirationSeconds": 86400}
+        ),
+        lambda pod: pod["volumes"].append(
+            {"name": "api", "projected": {"sources": [{"serviceAccountToken": {"path": "token"}}]}}
+        ),
+    ],
+    ids=["agents", "starter", "writable", "API audience", "long-lived", "a second token"],
+)
+def test_the_pod_check_refuses_the_token_anywhere_else(change):  # type: ignore[no-untyped-def]
+    (sts,) = [o for _, o in box_objects(action(), cfg()) if o["kind"] == "StatefulSet"]
+    pod = sts["spec"]["template"]["spec"]
+    assert check_box_pod_spec(pod, split=True) == []
+    change(pod)
+    assert check_box_pod_spec(pod, split=True) != []
+
+
+@pytest.mark.parametrize("make", [action, box_action])
+@pytest.mark.parametrize("starter", [True, False])
+def test_a_box_made_before_the_identity_token_is_still_reused(make, starter, caplog):  # type: ignore[no-untyped-def]
+    """A box made without the token (the operator never changes a StatefulSet), with or without the starter, is
+    still its own on re-claim: re-used, nothing written, and logged as an earlier shape. It passes the pod check."""
+    from switch_hosted_controller.box_operator import _before_identity, _before_starter
+
+    kube = FakeKube()
+    BoxOperator(FakeCore(), kube, cfg()).provision(make())
+    ns = make().namespace or NS
+    sts = kube.objects[("StatefulSet", ns, "box")]
+    sts["spec"] = _before_identity(sts["spec"] if starter else _before_starter(sts["spec"]))
+    assert check_box_pod_spec(sts["spec"]["template"]["spec"], split=True) == []
+    kube.created.clear()
+    core = FakeCore()
+    with caplog.at_level(logging.WARNING):
+        BoxOperator(core, kube, cfg()).provision(make())
+    assert result(core)[2] == "done"
+    assert not [k for k in kube.created if k[0] == "StatefulSet"]
+    assert any("before the box's identity token" in r.getMessage() for r in caplog.records)
+
+
+def test_a_stored_box_with_the_servers_default_token_mode_is_reused():
+    """The API server fills a projected volume's defaultMode (420); a box stored with it is still its own."""
+    kube = FakeKube()
+    BoxOperator(FakeCore(), kube, cfg()).provision(action())
+    _sts_pod(kube)["volumes"][-1]["projected"]["defaultMode"] = 420
+    assert _again(kube, cfg()) == ("done", NS, None)
 
 
 def test_the_starter_is_the_box_image_hardened_small_and_prints_no_content():

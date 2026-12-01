@@ -3,7 +3,7 @@
   "expect": "refuse",
   "from_good": "good/provisioner-a-base-box-box-keyed-post-statefulset-box.json",
   "group": "apps",
-  "message": "only the template's seven volumes",
+  "message": "only the template's volumes",
   "name": "box",
   "namespace": "agents-box-k1-0000000000000021",
   "object": {
@@ -208,6 +208,11 @@
                 {
                   "mountPath": "/etc/switch/enrol",
                   "name": "enrol",
+                  "readOnly": true
+                },
+                {
+                  "mountPath": "/var/run/secrets/switch/box-identity",
+                  "name": "box-identity",
                   "readOnly": true
                 }
               ]
@@ -453,6 +458,20 @@
               }
             },
             {
+              "name": "box-identity",
+              "projected": {
+                "sources": [
+                  {
+                    "serviceAccountToken": {
+                      "audience": "switch-box-enroll",
+                      "expirationSeconds": 600,
+                      "path": "token"
+                    }
+                  }
+                ]
+              }
+            },
+            {
               "emptyDir": {},
               "name": "extra"
             }
@@ -669,6 +688,11 @@
                   {
                     "mountPath": "/etc/switch/enrol",
                     "name": "enrol",
+                    "readOnly": true
+                  },
+                  {
+                    "mountPath": "/var/run/secrets/switch/box-identity",
+                    "name": "box-identity",
                     "readOnly": true
                   }
                 ]
@@ -911,6 +935,20 @@
                   ],
                   "optional": true,
                   "secretName": "switch-proxy-login"
+                }
+              },
+              {
+                "name": "box-identity",
+                "projected": {
+                  "sources": [
+                    {
+                      "serviceAccountToken": {
+                        "audience": "switch-box-enroll",
+                        "expirationSeconds": 600,
+                        "path": "token"
+                      }
+                    }
+                  ]
                 }
               },
               {

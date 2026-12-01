@@ -921,6 +921,30 @@ LOGIN_CHECK_VOLUME = {
 }
 
 
+# The box's pod identity, which Core checks when the box enrols: a projected service account token for an audience
+# of its own (never the API server's), short-lived, read by the controller container alone.
+BOX_IDENTITY_AUDIENCE = "switch-box-enroll"
+BOX_IDENTITY_VOLUME = {
+    "name": "box-identity",
+    "projected": {
+        "sources": [
+            {
+                "serviceAccountToken": {
+                    "audience": BOX_IDENTITY_AUDIENCE,
+                    "expirationSeconds": 600,
+                    "path": "token",
+                }
+            }
+        ]
+    },
+}
+BOX_IDENTITY_MOUNT = {
+    "name": "box-identity",
+    "mountPath": "/var/run/secrets/switch/box-identity",
+    "readOnly": True,
+}
+
+
 def check_box_pod_spec(pod_spec: dict, split: bool, controller: str = "controller") -> list[str]:
     """Problems with how a box's pod takes its proxy logins, for render-user to refuse before applying. The login
     Secret holds both logins on a split box, so each container must take only its own key, one value at a time:
@@ -929,8 +953,19 @@ def check_box_pod_spec(pod_spec: dict, split: bool, controller: str = "controlle
       read-only, to check it's there (warm pool);
     - a container other than the controller takes `https_proxy` only, never a `ctl_` key;
     - the controller takes `ctl_https_proxy` only on a split box.
+    And a service account token reaches it only as the box's identity (`BOX_IDENTITY_VOLUME`), mounted by the
+    controller alone, read-only (`BOX_IDENTITY_MOUNT`); a box made before it has none.
     """
     problems = []
+    token_volumes = set()
+    for volume in pod_spec.get("volumes") or []:
+        sources = (volume.get("projected") or {}).get("sources") or []
+        if any("serviceAccountToken" in src for src in sources):
+            token_volumes.add(volume.get("name"))
+            if volume != BOX_IDENTITY_VOLUME:
+                problems.append(
+                    f"volume {volume.get('name')!r} carries a token other than the box's identity"
+                )
     login_volumes = set()
     for volume in pod_spec.get("volumes") or []:
         sources = [volume.get("secret") or {}] + [
@@ -942,6 +977,14 @@ def check_box_pod_spec(pod_spec: dict, split: bool, controller: str = "controlle
                 problems.append(f"volume {volume.get('name')!r} mounts {LOGIN_SECRET}")
     containers = list(pod_spec.get("initContainers") or []) + list(pod_spec.get("containers") or [])
     starters = {c.get("name") for c in pod_spec.get("initContainers") or []}
+    for container in containers:
+        for mount in container.get("volumeMounts") or []:
+            if mount.get("name") in token_volumes and (
+                container.get("name") != controller or mount != BOX_IDENTITY_MOUNT
+            ):
+                problems.append(
+                    f"container {container.get('name')!r} mounts the box's identity token"
+                )
     for container in containers:
         for mount in container.get("volumeMounts") or []:
             if mount.get("name") not in login_volumes:

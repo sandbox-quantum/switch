@@ -229,6 +229,7 @@ async def enroll_controller(
             session,
             tenant_id,
             code=body.proof.code,
+            box_identity=body.proof.box_identity,
             description=body.controller,
             public_key=body.public_key,
         )

@@ -654,6 +654,64 @@ async def revived_at(session: AsyncSession, machine_id: str) -> datetime | None:
     return found
 
 
+async def box_pod_may_enroll(
+    session: AsyncSession, machine_id: str, pod_uid: str, issued_at: datetime
+) -> bool:
+    """Whether the box pod whose identity token this is may enroll the
+    machine's controller, by the machine's latest entry of three: its box's
+    controllers revoked for a missing box, its row revived, or a verified
+    enrollment. After either of the first two only a token issued since may:
+    the pods before are gone, and their tokens were all issued before. After
+    an enrollment, the pod that made it may, or a token issued since (a pod
+    that replaced it, which never enrolled); so a replaced pod's token never
+    may once its successor has enrolled."""
+    latest = (
+        await session.execute(
+            select(
+                ServerAuditEvent.action,
+                ServerAuditEvent.details["pod_uid"].astext,
+                ServerAuditEvent.occurred_at,
+            )
+            .where(
+                ServerAuditEvent.action.in_(
+                    [
+                        ServerAuditAction.HOSTED_BOX_CONTROLLERS_REVOKED.value,
+                        ServerAuditAction.HOSTED_BOX_REVIVED.value,
+                        ServerAuditAction.HOSTED_BOX_ENROLLED.value,
+                    ]
+                ),
+                ServerAuditEvent.details["machine_id"].astext == machine_id,
+            )
+            .order_by(ServerAuditEvent.occurred_at.desc(), ServerAuditEvent.id.desc())
+            .limit(1)
+        )
+    ).first()
+    if latest is None:
+        return True
+    action, enrolled_uid, at = latest
+    if (
+        action == ServerAuditAction.HOSTED_BOX_ENROLLED.value
+        and enrolled_uid == pod_uid
+    ):
+        return True
+    return bool(issued_at >= at)
+
+
+async def record_box_enrolled(
+    session: AsyncSession, machine_id: str, pod_uid: str
+) -> None:
+    """The verified pod a box's controller enrolled from (`box_pod_may_enroll`).
+    The caller commits, with the enrollment."""
+    await record_server_audit_event(
+        session,
+        actor_user_id=None,
+        action=ServerAuditAction.HOSTED_BOX_ENROLLED,
+        target_type="cloud_machine",
+        target_id=machine_id,
+        details={"machine_id": machine_id, "pod_uid": pod_uid},
+    )
+
+
 async def _box_state(
     session: AsyncSession,
     box_keyed: str,

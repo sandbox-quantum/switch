@@ -50,7 +50,12 @@ from .box_names import (
     name_label,
     user_namespace,
 )
-from .egress_lists import LOGIN_SECRET, check_box_pod_spec
+from .egress_lists import (
+    BOX_IDENTITY_MOUNT,
+    BOX_IDENTITY_VOLUME,
+    LOGIN_SECRET,
+    check_box_pod_spec,
+)
 from .registration_codes import REGISTERED_KEY
 
 logger = logging.getLogger(__name__)
@@ -910,6 +915,7 @@ def _box_pod_spec(
             {"name": "tmp-controller", "mountPath": "/tmp"},
             {"name": "ca", "mountPath": "/etc/switch/ca", "readOnly": True},
             {"name": "enrol", "mountPath": "/etc/switch/enrol", "readOnly": True},
+            copy.deepcopy(BOX_IDENTITY_MOUNT),
         ],
     }
     agents = {
@@ -1010,6 +1016,7 @@ def _box_pod_spec(
                     "items": [{"key": LOGIN_CHECK_KEY, "path": LOGIN_CHECK_KEY}],
                 },
             },
+            copy.deepcopy(BOX_IDENTITY_VOLUME),
         ],
     }
 
@@ -1137,6 +1144,7 @@ _SPEC_DEFAULTS: dict[tuple[str, ...], Any] = {
     ),
     ("template", "spec", "volumes", "*", "configMap", "defaultMode"): 420,
     ("template", "spec", "volumes", "*", "secret", "defaultMode"): 420,
+    ("template", "spec", "volumes", "*", "projected", "defaultMode"): 420,
 }
 
 
@@ -1333,6 +1341,10 @@ def _earlier_templates(spec: dict, daily_calls: dict | None) -> list[tuple[str |
                 container["resources"]["requests"]["memory"] = EARLIER_CONTROLLER_MEMORY_REQUEST
         label = "before the controller's memory was held"
         shapes.append((label if name is None else f"{name}, and {label}", part_held))
+    # Each of those, as made before the box's identity token.
+    for name, shape in list(shapes):
+        label = "before the box's identity token"
+        shapes.append((label if name is None else f"{name}, and {label}", _before_identity(shape)))
     return shapes
 
 
@@ -1412,6 +1424,17 @@ def egress_for_box(egress: dict, box: dict | None, config: OperatorConfig) -> di
         if made_before_core_through_proxy(box)
         else today
     )
+
+
+def _before_identity(spec: dict) -> dict:
+    out = copy.deepcopy(spec)
+    pod = out["template"]["spec"]
+    pod["volumes"] = [v for v in pod["volumes"] if v["name"] != BOX_IDENTITY_VOLUME["name"]]
+    for container in pod["containers"]:
+        container["volumeMounts"] = [
+            m for m in container["volumeMounts"] if m["name"] != BOX_IDENTITY_MOUNT["name"]
+        ]
+    return out
 
 
 def _stop(stop_after: Callable[[str], None] | None, step: str) -> None:

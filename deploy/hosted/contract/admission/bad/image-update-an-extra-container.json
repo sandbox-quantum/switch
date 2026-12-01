@@ -167,6 +167,11 @@
                     "mountPath": "/etc/switch/enrol",
                     "name": "enrol",
                     "readOnly": true
+                  },
+                  {
+                    "mountPath": "/var/run/secrets/switch/box-identity",
+                    "name": "box-identity",
+                    "readOnly": true
                   }
                 ]
               },
@@ -433,6 +438,11 @@
                   {
                     "mountPath": "/etc/switch/enrol",
                     "name": "enrol",
+                    "readOnly": true
+                  },
+                  {
+                    "mountPath": "/var/run/secrets/switch/box-identity",
+                    "name": "box-identity",
                     "readOnly": true
                   }
                 ]
@@ -1051,6 +1061,11 @@
                       "mountPath": "/etc/switch/enrol",
                       "name": "enrol",
                       "readOnly": true
+                    },
+                    {
+                      "mountPath": "/var/run/secrets/switch/box-identity",
+                      "name": "box-identity",
+                      "readOnly": true
                     }
                   ]
                 },
@@ -1292,6 +1307,20 @@
                     ],
                     "optional": true,
                     "secretName": "switch-proxy-login"
+                  }
+                },
+                {
+                  "name": "box-identity",
+                  "projected": {
+                    "sources": [
+                      {
+                        "serviceAccountToken": {
+                          "audience": "switch-box-enroll",
+                          "expirationSeconds": 600,
+                          "path": "token"
+                        }
+                      }
+                    ]
                   }
                 }
               ]

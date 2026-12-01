@@ -106,6 +106,7 @@ from tests.switch_core.gateway.conftest import (
 )
 from tests.switch_core.gateway.test_messaging_install_routes import _Service
 from tests.switch_core.management.harness import (
+    PROOF_NOT_YET_REQUIRED,
     SERVER_URL,
     STATUS_INTERVAL,
     TOKEN_SECRET,
@@ -330,6 +331,7 @@ def _management(
         ),
         user_changes=SignalUserChanges(local=LocalUserChanges(), bus=signal_bus),
         telemetry=None,
+        box_identity=PROOF_NOT_YET_REQUIRED,
     )
 
 
