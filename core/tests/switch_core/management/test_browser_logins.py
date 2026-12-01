@@ -205,7 +205,7 @@ class TestBrowserSignIn:
         assert codex.status_code == 200, codex.text
         assert second_seen["state"] == "pending"
 
-    async def test_a_cloud_device_signs_in_only_claude_and_codex_through_a_browser(
+    async def test_a_cloud_device_signs_in_each_of_its_five_providers_through_a_browser(
         self, harness: Harness
     ) -> None:
         async with harness.client() as client:
@@ -221,14 +221,20 @@ class TestBrowserSignIn:
                 await session.commit()
             answered = {
                 provider: await _start(client, controller, provider)
-                for provider in ("claude", "codex", "cursor", "antigravity", "opencode")
+                for provider in (
+                    "claude",
+                    "codex",
+                    "cursor",
+                    "antigravity",
+                    "opencode",
+                    "pi",
+                )
             }
 
-        # Only Claude's setup token and Codex's ChatGPT sign-in go through the provider gateway.
-        assert answered.pop("claude").status_code == 200
-        assert answered.pop("codex").status_code == 200
+        # Every provider the box image carries; any other still takes a key.
+        assert answered.pop("pi").status_code == 422
         for provider, response in answered.items():
-            assert response.status_code == 422, (provider, response.text)
+            assert response.status_code == 200, (provider, response.text)
 
     async def test_each_provider_with_a_browser_sign_in_starts_one(
         self, harness: Harness

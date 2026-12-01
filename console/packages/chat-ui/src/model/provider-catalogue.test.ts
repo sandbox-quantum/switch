@@ -39,8 +39,14 @@ describe('providerLoginKinds on a Switch Cloud box', () => {
       ]);
   });
 
+  it('offers Cursor and Antigravity only their browser sign-in, which the box keeps', () => {
+    for (const provider of ['cursor', 'antigravity'])
+      for (const thisComputer of [true, false])
+        expect(providerLoginKinds(provider, thisComputer, true)).toEqual([]);
+  });
+
   it("leaves every other provider's logins as they are", () => {
-    for (const provider of ['claude', 'cursor', 'opencode', 'antigravity', 'pi'])
+    for (const provider of ['claude', 'opencode', 'pi'])
       for (const thisComputer of [true, false])
         expect(providerLoginKinds(provider, thisComputer, true)).toEqual(
           providerLoginKinds(provider, thisComputer)
@@ -112,18 +118,16 @@ describe('providerReportSettled', () => {
 });
 
 describe('browserSignInKind', () => {
-  it('signs each provider in on a machine of your own, and only Claude Code and Codex on a cloud device', () => {
+  it('signs each of the five providers in, on a machine of your own and on a cloud device', () => {
     expect(browserSignInKind('claude', false)).toEqual({
       value: 'browser',
       label: 'Sign in with browser',
     });
     for (const provider of ['claude', 'codex', 'cursor', 'antigravity', 'opencode'])
-      expect(browserSignInKind(provider, false)?.value).toBe('browser');
-    for (const provider of ['claude', 'codex'])
-      expect(browserSignInKind(provider, true)?.value).toBe('browser');
-    for (const provider of ['cursor', 'antigravity', 'opencode', 'pi'])
-      expect(browserSignInKind(provider, true)).toBeNull();
+      for (const cloud of [false, true])
+        expect(browserSignInKind(provider, cloud)?.value).toBe('browser');
     expect(browserSignInKind('pi', false)).toBeNull();
+    expect(browserSignInKind('pi', true)).toBeNull();
   });
 
   it('says what each browser sign-in asks, and what to paste back', () => {

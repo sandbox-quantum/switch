@@ -32,12 +32,16 @@ const LOGIN_WAYS: Record<string, readonly LoginWay[]> = {
 };
 
 /**
- * Where a Switch Cloud box takes fewer logins than other machines: Codex's own
- * sign-in can't work in a box (its provider gateway fronts only an OpenAI API
- * key, `agent-controller`'s `gatewayPlanFor`), so a box is never offered it.
+ * Where a Switch Cloud box takes fewer logins than other machines: only those
+ * its provider gateway fronts (`agent-controller`'s `gatewayPlanFor`) beside
+ * the browser sign-in. Codex's ChatGPT sign-in is given through the browser,
+ * and Cursor and Antigravity take only theirs, which the box keeps where its
+ * agents read it: their API key, sign-in file and Vertex AI login are not fronted.
  */
 const CLOUD_LOGIN_WAYS: Record<string, readonly LoginWay[]> = {
   codex: ['api-key'],
+  cursor: [],
+  antigravity: [],
 };
 
 /** How to get each provider's sign-in file, for a browser that picks it. */
@@ -75,13 +79,13 @@ export function providerLoginKinds(
 /** The providers a machine's controller signs in through a browser. */
 const BROWSER_SIGN_IN = new Set(['claude', 'codex', 'cursor', 'antigravity', 'opencode']);
 /**
- * Those a Switch Cloud device signs in through a browser. Its agents' CLIs
- * never hold the real login: the provider gateway does, and of these sign-ins
- * it fronts Claude Code's setup token and Codex's ChatGPT sign-in, which it
- * renews itself. OpenCode keeps its ChatGPT sign-in in a file of its own the
- * gateway doesn't front, and Cursor and Antigravity keep theirs inside the CLI.
+ * Those a Switch Cloud device signs in through a browser: all five it carries.
+ * The provider gateway holds Claude Code's setup token and Codex's and
+ * OpenCode's ChatGPT sign-in, so its agents' CLIs never do. Cursor and
+ * Antigravity read a login only from their own files, so theirs is kept on
+ * the device, where its agents read it.
  */
-const CLOUD_BROWSER_SIGN_IN = new Set(['claude', 'codex']);
+const CLOUD_BROWSER_SIGN_IN = new Set(['claude', 'codex', 'cursor', 'antigravity', 'opencode']);
 
 /** What a browser sign-in asks of the person, by provider, once the machine shows its page. */
 const BROWSER_HINTS: Record<string, string> = {
@@ -92,9 +96,9 @@ const BROWSER_HINTS: Record<string, string> = {
   opencode:
     'Sign in with your ChatGPT account on a page that opens in a new tab, and type in the code shown here. OpenCode then uses your ChatGPT subscription.',
   cursor:
-    'Sign in with your Cursor account on a page that opens in a new tab; the machine notices by itself. The sign-in stays on the machine; sign out of Cursor there to remove it.',
+    'Sign in with your Cursor account on a page that opens in a new tab; the machine notices by itself. The sign-in stays on the machine, where its agents use it.',
   antigravity:
-    'Sign in with your Google account on a page that opens in a new tab, then paste back the code the page shows. The sign-in stays on the machine; sign out of Antigravity there to remove it.',
+    'Sign in with your Google account on a page that opens in a new tab, then paste back the code the page shows. The sign-in stays on the machine, where its agents use it.',
 };
 
 /** What to paste back into a browser sign-in waiting for the code its page shows. */

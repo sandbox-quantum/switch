@@ -197,7 +197,7 @@ describe("AIProvidersPage", () => {
     expect(calls.find((call) => call.path.endsWith("/sign-in-code"))?.body).toEqual({ code: "abc#def" });
   });
 
-  it("offers a browser sign-in on a Switch Cloud device for Claude Code and Codex only", async () => {
+  it("offers a browser sign-in on a Switch Cloud device for each provider it carries", async () => {
     answer({
       "GET /management/controllers": [
         200,
