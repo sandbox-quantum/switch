@@ -103,18 +103,21 @@ class AccountReset:
         caller to send, nothing when the purge deleted the account or the
         login is kept. Raises `AccountDeletionRefused`, before anything
         changes, for what can't be wiped now, and `ResetWaiting` while a
-        cloud machine is still being torn down: asking again finishes it."""
+        cloud machine is still being torn down or a box's disk is not yet
+        confirmed removed: asking again finishes it. A box whose removal was
+        claimed is never brought back, so the account's next box is new."""
         planned = await self._plan(user, workspaces, keep_login=keep_login)
         plans, alone = planned.plans, planned.alone
         remaining, deleted_by_purge = planned.remaining, planned.deleted_by_purge
-        if not deleted_by_purge:
-            try:
-                teardown = await self.purge.tear_down_machines_of(
-                    user.id, {w.id for w in workspaces}
-                )
-            except PurgeRefused as refused:
-                raise AccountDeletionRefused(str(refused)) from None
-            _finished(teardown, user.id)
+        # First in every case, a purge that deletes the account included:
+        # the account's machine rows must outlive their boxes' removal.
+        try:
+            teardown = await self.purge.tear_down_machines_of(
+                user.id, {w.id for w in workspaces}
+            )
+        except PurgeRefused as refused:
+            raise AccountDeletionRefused(str(refused)) from None
+        _finished(teardown, user.id)
 
         request = f"Test-account reset by user {user.id}"
         # shortcut: a sole organization purged before workspaces in a shared one
