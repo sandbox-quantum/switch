@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import random
 import time
 from collections.abc import AsyncGenerator
 from dataclasses import dataclass
@@ -41,6 +42,7 @@ from switch_core.bridges.agent.protocol.event_buffer import (
     BufferedEvent,
     CursorExpiredError,
     EventBuffer,
+    transient_failure,
 )
 from switch_core.bridges.agent.protocol.positions import (
     OWN_EVENTS,
@@ -64,6 +66,16 @@ KEEPALIVE_INTERVAL_SECONDS = 15.0
 # Cap on how many buffered events are written in one batch, so a large catch-up
 # cannot monopolise the loop.
 CATCH_UP_BATCH = 200
+
+# A pass whose database work fails because the connection or the pool did is
+# tried again after a wait that doubles from the first to the most, jittered,
+# rather than ending the stream, as a controller's stream does: ending it
+# closes the agent's socket, and the agents whose streams failed together all
+# open again together, just as the database comes back. A pass still failing
+# after the last is given up on, and the socket closes as a restart does.
+PASS_RETRY_FIRST_SECONDS = 0.5
+PASS_RETRY_MOST_SECONDS = 5.0
+PASS_RETRY_GIVE_UP_SECONDS = 60.0
 
 
 @dataclass(frozen=True)
@@ -129,6 +141,64 @@ def _connection_state(conn: AgentConnection) -> dict[str, Any]:
         # than one never sent, because both sides think it landed.
         "client": conn.declaration.as_dict(),
     }
+
+
+def _retry_wait(failures: int) -> float:
+    """Seconds to wait before trying a pass again after its `failures`-th
+    failure in a row. Jittered, so the streams that failed together do not
+    all try again together."""
+    most = min(
+        PASS_RETRY_FIRST_SECONDS * 2.0 ** (failures - 1), PASS_RETRY_MOST_SECONDS
+    )
+    return most * (0.5 + random.random() / 2)
+
+
+class _PassRetry:
+    """How one stream rides out passes that fail on the database: since when,
+    and how many times in a row, they have."""
+
+    def __init__(self, conn: AgentConnection) -> None:
+        self._conn = conn
+        self._failing_since: float | None = None
+        self._failures = 0
+
+    async def after(self, exc: Exception) -> bool:
+        """Wait to try the pass again after `exc`, and say so; or False when
+        `exc` should end the stream: it is not the connection or the pool
+        failing, or they have failed for `PASS_RETRY_GIVE_UP_SECONDS`."""
+        if not transient_failure(exc):
+            return False
+        now = time.monotonic()
+        if self._failing_since is None:
+            self._failing_since = now
+        self._failures += 1
+        if now - self._failing_since >= PASS_RETRY_GIVE_UP_SECONDS:
+            return False
+        # The first failure in a row with its traceback, then every tenth.
+        if self._failures == 1 or self._failures % 10 == 0:
+            logger.warning(
+                "[STREAM] agent=%s connection=%s: a delivery pass failed (%s, "
+                "%d in a row); trying it again rather than closing the socket",
+                self._conn.agent_id,
+                self._conn.id,
+                type(exc).__name__,
+                self._failures,
+                exc_info=self._failures == 1,
+            )
+        await asyncio.sleep(_retry_wait(self._failures))
+        return True
+
+    def succeeded(self) -> None:
+        self._failing_since = None
+        self._failures = 0
+
+
+async def _head(buffer: EventBuffer, tenant: str, agent_id: str, *, fresh: bool) -> int:
+    """The agent's head: as this process was told it (`EventBuffer.heads`),
+    which costs no read, or from the database when it was not told or
+    `fresh` is asked for."""
+    heads = await buffer.heads(tenant, {agent_id}, fresh=fresh)
+    return heads[agent_id]
 
 
 def _eviction(closure: Closure) -> dict[str, Any]:
@@ -215,6 +285,9 @@ async def _event_stream(
     # announcement (`EventBuffer.rooms`) to wake it.
     rooms = _ConversationBells(buffer)
     last_keepalive = time.monotonic()
+    retrying = _PassRetry(conn)
+    # Whether the last wait ran its whole interval with nothing to wake it.
+    idle = False
     try:
         if conn.reads_conversation:
             # The client learns its starting position from `connection_state`.
@@ -269,8 +342,14 @@ async def _event_stream(
                     )
 
             if resync[0] and approvals is not None:
+                try:
+                    undelivered = await approvals.undelivered(agent_id)
+                except Exception as exc:
+                    if not await retrying.after(exc):
+                        raise
+                    continue
                 resync[0] = False
-                for outcome in await approvals.undelivered(agent_id):
+                for outcome in undelivered:
                     outcomes[(outcome["session_id"], outcome["request_id"])] = outcome
             if outcomes:
                 owed = list(outcomes.values())
@@ -305,21 +384,52 @@ async def _event_stream(
                     yield KEEPALIVE
                 continue
 
+            if idle:
+                # The wait ran its whole interval and nothing rang. A stream of
+                # the agent's own events only looks at the agent's head before
+                # reading: one statement rather than a pass, and the one that
+                # finds an event whose notification was lost. A stream of its
+                # rooms' conversation reads, as a lost room announcement and a
+                # room the agent was added to are found no other way.
+                idle = False
+                if (
+                    not conn.reads_conversation
+                    and not conn.rooms - counted
+                    and not bell.is_set()
+                ):
+                    try:
+                        head = await _head(buffer, tenant, agent_id, fresh=True)
+                    except Exception as exc:
+                        if not await retrying.after(exc):
+                            raise
+                        continue
+                    retrying.succeeded()
+                    if head <= conn.position.get(OWN_EVENTS, 0):
+                        if not await _wait_for_work(bell, conn, rooms.moved):
+                            idle = True
+                            if (
+                                time.monotonic() - last_keepalive
+                                >= KEEPALIVE_INTERVAL_SECONDS
+                            ):
+                                last_keepalive = time.monotonic()
+                                yield KEEPALIVE
+                        continue
+
             # Give each room this connection covers an unread-count baseline at
             # the room's newest message if it has none yet. A room the
             # connection starts covering later gets its baseline when this loop
             # first sees it. This never takes the room's count from another
             # connection; that happens through `take_counting` when a connection
             # opens on a room or claims it, not on each pass here.
-            for room_id in conn.rooms - counted:
-                await buffer.ensure_counting(tenant, agent_id, conn.id, room_id)
-                counted.add(room_id)
-
+            #
             # The reads of a pass share one session, so they cost one pool
             # checkout and one transaction rather than one of each per read
             # (`EventBuffer.one_session`). Nothing is yielded inside it: a gap
             # goes out after the block has given its connection back.
             try:
+                for room_id in conn.rooms - counted:
+                    await buffer.ensure_counting(tenant, agent_id, conn.id, room_id)
+                    counted.add(room_id)
                 async with buffer.one_session(tenant):
                     conversation_rooms: set[str] = set()
                     if conn.reads_conversation:
@@ -386,6 +496,13 @@ async def _event_stream(
                     ),
                 )
                 continue
+            except Exception as exc:
+                # Nothing of the pass went out, and the position has not moved,
+                # so trying it again reads the same events.
+                if not await retrying.after(exc):
+                    raise
+                continue
+            retrying.succeeded()
 
             delivered = False
             index = -1
@@ -448,20 +565,28 @@ async def _event_stream(
             bell.clear()
             conn.wake.clear()
             # Re-check after clearing: an event appended between the read above
-            # and the clear would otherwise wait for the keepalive timeout.
+            # and the clear would otherwise wait for the keepalive timeout. Its
+            # head is the one this process was told, kept before its doorbell
+            # rang (`EventBuffer.ring`), so this costs no read.
+            try:
+                head = await _head(buffer, tenant, agent_id, fresh=False)
+            except Exception as exc:
+                if not await retrying.after(exc):
+                    raise
+                continue
             if (
                 conn.session_commands
                 or conn.released_rooms
                 or outcomes
                 or resync[0]
-                or await buffer.head(tenant, agent_id)
-                > conn.position.get(OWN_EVENTS, 0)
+                or head > conn.position.get(OWN_EVENTS, 0)
                 or conn.rooms != last_rooms
             ):
                 continue
 
             if await _wait_for_work(bell, conn, rooms.moved):
                 continue
+            idle = True
             if time.monotonic() - last_keepalive >= KEEPALIVE_INTERVAL_SECONDS:
                 last_keepalive = time.monotonic()
                 yield KEEPALIVE
