@@ -748,24 +748,6 @@ async def test_an_upload_and_a_download_are_security_events_of_the_person(
         assert event["security_details"] == {"media_uri": uri, "size": 5}
 
 
-@pytest.mark.parametrize(
-    ("name", "content_type", "data", "disposition"),
-    [
-        (
-            "report.html",
-            "text/html",
-            b"<html><script>alert(document.cookie)</script></html>",
-            "attachment",
-        ),
-        (
-            "logo.svg",
-            "image/svg+xml",
-            b'<svg xmlns="http://www.w3.org/2000/svg" onload="alert(1)"/>',
-            "attachment",
-        ),
-        ("shot.png", "image/png", b"\x89PNG\r\n\x1a\n", "inline"),
-    ],
-)
 async def test_a_send_of_more_files_than_a_post_takes_is_refused(
     chats: _Harness,
 ) -> None:
@@ -814,6 +796,24 @@ async def test_staging_a_file_past_the_workspace_quota_is_refused(
     assert "WORKSPACE_MEDIA_QUOTA_BYTES" in refused.text
 
 
+@pytest.mark.parametrize(
+    ("name", "content_type", "data", "disposition"),
+    [
+        (
+            "report.html",
+            "text/html",
+            b"<html><script>alert(document.cookie)</script></html>",
+            "attachment",
+        ),
+        (
+            "logo.svg",
+            "image/svg+xml",
+            b'<svg xmlns="http://www.w3.org/2000/svg" onload="alert(1)"/>',
+            "attachment",
+        ),
+        ("shot.png", "image/png", b"\x89PNG\r\n\x1a\n", "inline"),
+    ],
+)
 async def test_chat_files_are_served_so_they_cannot_run_as_switch_web(
     chats: _Harness, name: str, content_type: str, data: bytes, disposition: str
 ) -> None:
