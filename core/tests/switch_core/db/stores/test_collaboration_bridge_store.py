@@ -399,7 +399,9 @@ async def test_listing_bridges_with_no_tenant_bound_raises(
             with pytest.raises(TenantNotBoundError):
                 await store.set_channel_team(session, "any-id", "chan", "team")
             with pytest.raises(TenantNotBoundError):
-                await store.replace_team(session, "any-id", expected=None, team_id="team")
+                await store.replace_team(
+                    session, "any-id", expected=None, team_id="team"
+                )
             with pytest.raises(TenantNotBoundError):
                 await store.delete(session, "any-id")
 

@@ -27,6 +27,7 @@ from switch_core.db.stores.api_key_store import ApiKeyStore
 from switch_core.gateway import dependencies as gw_deps
 from tests.switch_core.gateway.agent_route_harness import add_agent
 from tests.switch_core.gateway.test_api_keys_hash_only import TEST_KEYRING, _app
+from tests.switch_core.hosted_machine_helpers import add_tenant
 from tests.switch_core.management.harness import add_member, cookies_for
 
 
@@ -217,6 +218,9 @@ async def test_an_admin_cannot_delete_another_tenants_key(
     victim = await add_member(session_factory, "victim")
     admin = await _admin(session_factory, "admin")
     other_tenant = "00000000-0000-0000-0000-000000000002"
+    async with session_factory() as session:
+        await add_tenant(session, other_tenant)
+        await session.commit()
     key = await _key(
         session_factory,
         victim,
@@ -237,6 +241,9 @@ async def test_a_user_cannot_reveal_another_tenants_key(
 ) -> None:
     user = await add_member(session_factory, "multi-tenant-user")
     other_tenant = "00000000-0000-0000-0000-000000000002"
+    async with session_factory() as session:
+        await add_tenant(session, other_tenant)
+        await session.commit()
     key = await _key(
         session_factory,
         user,

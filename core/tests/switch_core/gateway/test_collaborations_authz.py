@@ -433,7 +433,9 @@ async def test_update_cross_tenant_bridge_is_404(
         with pytest.raises(HTTPException) as exc:
             await update_bridge(
                 other_bridge,
-                BridgeUpdateRequest(connection_config={"webhook_url": "https://evil.com"}),
+                BridgeUpdateRequest(
+                    connection_config={"webhook_url": "https://evil.com"}
+                ),
                 session,
                 _BRIDGE_STORE,
                 _ROOM_STORE,

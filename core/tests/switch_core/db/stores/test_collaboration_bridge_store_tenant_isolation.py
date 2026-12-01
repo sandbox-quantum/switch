@@ -47,7 +47,9 @@ async def test_locked_for_config_update_binds_ambient_tenant_in_query() -> None:
 
 
 @pytest.mark.asyncio
-async def test_locked_for_config_update_raises_value_error_when_bridge_not_found_or_other_tenant() -> None:
+async def test_locked_for_config_update_raises_value_error_when_bridge_not_found_or_other_tenant() -> (
+    None
+):
     store = CollaborationBridgeStore()
     mock_session = AsyncMock()
     mock_result = MagicMock()

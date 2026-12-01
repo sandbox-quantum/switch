@@ -318,7 +318,10 @@ export function systemdUnit(input: {
       .replace(/%/g, '%%')}"`;
   return [
     '[Unit]',
-    `Description=${input.description.replace(/\\/g, '\\\\').replace(/[\r\n]+/g, ' ').replace(/%/g, '%%')}`,
+    `Description=${input.description
+      .replace(/\\/g, '\\\\')
+      .replace(/[\r\n]+/g, ' ')
+      .replace(/%/g, '%%')}`,
     'After=network-online.target',
     'Wants=network-online.target',
     '',

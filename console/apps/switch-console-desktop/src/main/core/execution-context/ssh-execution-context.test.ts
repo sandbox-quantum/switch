@@ -74,9 +74,7 @@ describe('buildSshCommand', () => {
   it('escapes standalone command with no args and no root', () => {
     const command = buildSshCommand(undefined, 'sleep 1; uname -a', []);
 
-    expect(command).toBe(
-      "'/bin/sh' -c ''\\''sleep 1; uname -a'\\'''"
-    );
+    expect(command).toBe("'/bin/sh' -c ''\\''sleep 1; uname -a'\\'''");
   });
 
   it('prepends the stdout marker after the cd when a marker is given', () => {

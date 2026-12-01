@@ -1,4 +1,5 @@
 import type * as fs from 'node:fs/promises';
+import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { beforeEach, expect, it, vi } from 'vitest';
 import {
@@ -263,7 +264,7 @@ it('refuses attachments with paths outside the workspace or path traversal', asy
 
 it('refuses attachments whose symlink target resolves outside the workspace', async () => {
   realpathMock = async (path: string) => {
-    if (path === '/work/symlink.txt') return '/etc/passwd';
+    if (path === resolve('/work/symlink.txt')) return resolve('/etc/passwd');
     return path;
   };
   const { adapter } = await start();
