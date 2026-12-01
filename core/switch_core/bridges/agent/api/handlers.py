@@ -803,6 +803,38 @@ async def poll_events(
     return EventResponse(events=events)
 
 
+async def _member_rooms_only(
+    protocol: AgentCore, agent: Agent, position: Position
+) -> Position:
+    """`position` without the rooms the agent is not a member of.
+
+    A client's position keeps every room it has read, including ones it has
+    since left or that were deleted, and sends them all again when it
+    reconnects, so such a room is left out rather than refused: refusing it
+    would refuse that client's every reconnect. Left out, it is neither stored
+    with the connection nor copied into the tickets minted from it.
+    """
+    named = {
+        room for source in position if (room := positions.room_of(source)) is not None
+    }
+    if not named:
+        return position
+    outside = named - await protocol.member_room_ids(agent.id)
+    if not outside:
+        return position
+    logger.warning(
+        "Agent %s opened its stream at a position naming %d room(s) it is not a "
+        "member of; they are left out of the position",
+        agent.id,
+        len(outside),
+    )
+    return {
+        source: seq
+        for source, seq in position.items()
+        if positions.room_of(source) not in outside
+    }
+
+
 async def _resolve_start_position(
     protocol: AgentCore,
     agent: Agent,
@@ -835,12 +867,15 @@ async def _resolve_start_position(
         if start_at == "head":
             return {OWN_EVENTS: await buffer.head(agent.tenant_id, agent.id)}, None
         try:
-            position = positions.parse(start_at)
+            position = positions.parse(
+                start_at, max_entries=protocol.config.agent_position_max_entries
+            )
         except ValueError as exc:
             raise HTTPException(
                 status_code=400,
                 detail=f"start_at must be 'head' or a position: {exc}",
             ) from exc
+        position = await _member_rooms_only(protocol, agent, position)
         if OWN_EVENTS not in position:
             position[OWN_EVENTS] = await buffer.head(agent.tenant_id, agent.id)
         return position, None

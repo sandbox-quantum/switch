@@ -67,7 +67,10 @@ from switch_core.db.models import (
     SwitchCoreProcess,
     Tenant,
 )
-from switch_core.db.stores.agent_connection_store import AgentConnectionStore
+from switch_core.db.stores.agent_connection_store import (
+    CLOSED_ROWS_READ,
+    AgentConnectionStore,
+)
 from switch_core.db.stores.switch_core_process_store import SwitchCoreProcessStore
 from switch_core.delivery.recipient import AgentRecipient
 from switch_core.process_identity import new_process_id
@@ -958,6 +961,53 @@ class TestOneProcess:
         assert row is not None
         assert row.closed_at is not None
         assert row.close_reason == "closed"
+
+    async def test_a_closed_row_is_read_with_the_slots_only_while_recent(
+        self,
+        processes: tuple[Process, Process],
+        session_factory: SessionFactory,
+    ) -> None:
+        """A move and the periodic re-check read a closed connection's row for
+        `CLOSED_ROWS_READ`, not the hour it is kept for."""
+        a, _ = processes
+        conn = await _open(a)
+        a.registry.close(
+            conn.id, Closure(code="closed", message="closed by the test", room_id=None)
+        )
+        await a.shared.flush()
+        store = AgentConnectionStore()
+
+        async def read() -> dict[str, Any]:
+            async with session_factory() as session:
+                rows = await store.read_agent(
+                    session, AGENT, process_id=a.lease.process_id, lease_ttl=LEASE_TTL
+                )
+                tenant = await store.read_tenant(
+                    session,
+                    TENANT_ZERO_ID,
+                    process_id=a.lease.process_id,
+                    lease_ttl=LEASE_TTL,
+                )
+            return {
+                "agent": rows.connections,
+                "tenant": tenant.get(AGENT, rows).connections,
+            }
+
+        recent = await read()
+        assert recent["agent"][CONN].closed
+        assert recent["tenant"][CONN].closed
+
+        async with session_factory() as session:
+            await session.execute(
+                update(AgentConnectionRecord)
+                .where(AgentConnectionRecord.id == CONN)
+                .values(closed_at=func.now() - CLOSED_ROWS_READ - timedelta(seconds=1))
+            )
+            await session.commit()
+
+        old = await read()
+        assert CONN not in old["agent"]
+        assert CONN not in old["tenant"]
 
     async def test_a_beat_writes_nothing(
         self,
