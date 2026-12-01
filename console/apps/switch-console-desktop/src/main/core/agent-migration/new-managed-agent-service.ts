@@ -68,6 +68,8 @@ export function managedCreateFailureOf(error: {
 export type ManagedCreateOutcome =
   | { kind: 'created'; switchAgentId: string }
   | { kind: 'name-conflict' }
+  /** The Switch Cloud box is starting or coming back (`machine_starting`): try again shortly. */
+  | { kind: 'starting' }
   /** Switch refused the agent or its placement, in its own words. */
   | { kind: 'refused'; message: string; reason: ManagedRefusal };
 
@@ -94,7 +96,18 @@ export type NewManagedAgentDeps = {
   /** A create that threw, as a reason: a missing sign-in, or else a fault. */
   thrownFailure(error: unknown): Extract<TelemetryAgentCreateFailure, 'unauthenticated' | 'error'>;
   log: MigrationLog;
+  /** Waits `ms` between tries while a cloud box gets ready; a test passes its own. */
+  sleep?(ms: number): Promise<void>;
+  /** The clock for that wait; a test passes its own. */
+  now?(): number;
 };
+
+/** How long creating an agent waits for a Switch Cloud box that's getting ready, and how often it tries. */
+export const BOX_READY_WAIT_MS = 2 * 60 * 1000;
+export const BOX_READY_RETRY_MS = 5 * 1000;
+/** The designer's words when the box didn't come back in time (10a, copy v1). */
+export const BOX_NOT_READY_MESSAGE =
+  "We couldn't get your cloud box ready. Try again, or contact us if it keeps happening.";
 
 function message(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -155,15 +168,32 @@ export class NewManagedAgentService {
       directory: input.dir,
     };
 
-    const created = await this.deps.create(workspaceId, {
+    const body = {
       name: input.name,
       description: input.description,
       display_name: input.displayName,
       icon_url: input.iconUrl,
       controller_id: input.machineId,
-      desired_state: 'running',
+      desired_state: 'running' as const,
       definition: { ...definition, isolation: input.isolation },
-    });
+    };
+    // A Switch Cloud box still starting or coming back can't take the agent
+    // yet: wait for it, trying again, rather than failing with "never connected".
+    const now = this.deps.now ?? Date.now;
+    const sleep = this.deps.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+    const giveUpAt = now() + BOX_READY_WAIT_MS;
+    let created = await this.deps.create(workspaceId, body);
+    while (created.kind === 'starting' && now() < giveUpAt) {
+      await sleep(BOX_READY_RETRY_MS);
+      created = await this.deps.create(workspaceId, body);
+    }
+    if (created.kind === 'starting') {
+      this.deps.log.warn('A cloud box was not ready in time for a new agent', {
+        controllerId: input.machineId,
+      });
+      this.deps.reportCreate(input, 'refused');
+      return { kind: 'error', message: BOX_NOT_READY_MESSAGE };
+    }
     if (created.kind === 'name-conflict') {
       this.deps.reportCreate(input, 'name_conflict');
       return { kind: 'name-conflict' };

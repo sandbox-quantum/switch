@@ -26,6 +26,7 @@ from functools import partial
 from fastapi import Depends, FastAPI
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from switch_core.box_cluster import require_box_cluster_here
 from switch_core.bridges.agent.controller_auth_cache import ControllerAuthCache
 from switch_core.bridges.agent.operations.agent_management import (
     enable_agent_management,
@@ -53,6 +54,7 @@ from switch_core.management.dependencies import (
     init_management_dependencies,
     require_management_workspace,
 )
+from switch_core.management.gateway_routes import box_router as gateway_box_router
 from switch_core.management.gateway_routes import router as gateway_router
 from switch_core.management.notifier import ControllerNotifier
 from switch_core.management.organization_devices import (
@@ -248,6 +250,15 @@ def mount_gateway_routes(gateway_app: FastAPI) -> None:
         gateway_router,
         prefix=GATEWAY_PREFIX,
         dependencies=[Depends(require_management_workspace)],
+    )
+    gateway_app.include_router(
+        gateway_box_router,
+        prefix=GATEWAY_PREFIX,
+        # The gate first: without a box cluster, absent before anything else.
+        dependencies=[
+            Depends(require_box_cluster_here),
+            Depends(require_management_workspace),
+        ],
     )
     gateway_app.include_router(organization_devices_router)
 

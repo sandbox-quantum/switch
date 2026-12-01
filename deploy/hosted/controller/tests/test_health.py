@@ -15,6 +15,20 @@ def test_chart_liveness_age_is_accepted(tmp_path: Path, monkeypatch):
     assert cli._health(900) == 0
 
 
+def test_touch_health_does_not_follow_symlink(tmp_path: Path, monkeypatch):
+    target = tmp_path / "sensitive.txt"
+    target.write_text("secret data")
+    health_link = tmp_path / "health"
+    health_link.symlink_to(target)
+    monkeypatch.setattr(cli, "_HEALTH_PATH", health_link)
+
+    cli._touch_health()
+
+    assert target.read_text() == "secret data"
+    assert not health_link.is_symlink()
+    assert cli._health(900) == 0
+
+
 @pytest.mark.parametrize("contents", [None, "invalid", "nan", "0", str(time() + 7200)])
 def test_probe_rejects_missing_invalid_or_stale_heartbeat(tmp_path, contents):
     path = tmp_path / "health"

@@ -160,7 +160,8 @@ export function repositoryOfPath(path: string | undefined): string | null {
   return REPOSITORY.test(repository) ? repository : null;
 }
 
-const REPOSITORY = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
+const REPOSITORY = /^(?!\.\.?\/)[A-Za-z0-9_.-]+\/(?!\.\.?$)[A-Za-z0-9_.-]+$/;
+export { REPOSITORY };
 
 /**
  * Git's credential helper (`git credential-<helper> get|store|erase`).
@@ -444,8 +445,13 @@ export async function githubRepositoryVisible(
   token: string,
   repository: string
 ): Promise<boolean | null> {
+  if (!REPOSITORY.test(repository)) return false;
   try {
-    const response = await fetch(`https://api.github.com/repos/${repository}`, {
+    const url = new URL(`https://api.github.com/repos/${repository}`);
+    if (url.origin !== 'https://api.github.com' || url.pathname !== `/repos/${repository}`) {
+      return false;
+    }
+    const response = await fetch(url, {
       headers: {
         Authorization: `Bearer ${token}`,
         Accept: 'application/vnd.github+json',

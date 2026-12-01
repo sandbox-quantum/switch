@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { Redactions } from './redaction';
 import { type ServiceEndpointServer, startServiceEndpoint } from './service-endpoint';
 import {
+  githubRepositoryVisible,
   githubSessionEnvironment,
   ghRepository,
   machineGitHubHelpers,
@@ -72,6 +73,10 @@ describe('Git credential requests', () => {
     expect(repositoryOfPath('org/repo.git/info/lfs')).toBe('org/repo');
     expect(repositoryOfPath(undefined)).toBeNull();
     expect(repositoryOfPath('org')).toBeNull();
+    expect(repositoryOfPath('../user.git')).toBeNull();
+    expect(repositoryOfPath('./user.git')).toBeNull();
+    expect(repositoryOfPath('org/..')).toBeNull();
+    expect(repositoryOfPath('org/.')).toBeNull();
   });
 
   it('asks only a loopback endpoint', async () => {
@@ -284,6 +289,9 @@ describe.skipIf(process.platform === 'win32')('a session with a GitHub grant', (
       'org/c'
     );
     expect(await ghRepository(['api', 'user'], { PATH: '/nowhere' })).toBeNull();
+    expect(await ghRepository(['pr', 'list', '-R', '../user'], {})).toBeNull();
+    expect(await ghRepository(['pr', 'list', '--repo=../user'], {})).toBeNull();
+    expect(await ghRepository(['pr', 'list', '--repo=org/..'], {})).toBeNull();
   });
 
   it("runs gh for a repository outside the grant with the machine's own login, said", async () => {
@@ -396,5 +404,18 @@ describe.skipIf(process.platform === 'win32')('a session with a GitHub grant', (
       { type: 'service-token', service: 'github', rejected: null },
       { type: 'service-token', service: 'github', rejected: 'synthetic-first' },
     ]);
+  });
+});
+
+describe('githubRepositoryVisible', () => {
+  it('refuses path traversal and malformed repository names without making requests', async () => {
+    expect(await githubRepositoryVisible('fake-token', '../user')).toBe(false);
+    expect(await githubRepositoryVisible('fake-token', 'org/..')).toBe(false);
+    expect(await githubRepositoryVisible('fake-token', './user')).toBe(false);
+    expect(await githubRepositoryVisible('fake-token', 'org/.')).toBe(false);
+    expect(await githubRepositoryVisible('fake-token', '../..')).toBe(false);
+    expect(await githubRepositoryVisible('fake-token', './.')).toBe(false);
+    expect(await githubRepositoryVisible('fake-token', 'invalid')).toBe(false);
+    expect(await githubRepositoryVisible('fake-token', 'org/repo/sub')).toBe(false);
   });
 });

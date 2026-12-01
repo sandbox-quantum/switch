@@ -38,6 +38,9 @@ OUT_OF_MEMORY = "out_of_memory"
 DISK_FULL = "disk_full"
 CAPACITY_EXCEEDED = "capacity_exceeded"
 CONTROLLER_OFFLINE = "controller_offline"
+# A placement on a Switch Cloud box that is still starting or coming back, whose
+# controller hasn't reported yet: retry shortly (Console waits up to 2 minutes).
+MACHINE_STARTING = "machine_starting"
 INTERNAL = "internal"
 
 FORBIDDEN = "forbidden"
@@ -69,6 +72,8 @@ HOSTED_V2_OFF = "hosted_v2_off"
 # it until the move is done, so none is sealed to a box before its files and
 # agents are there.
 HOSTED_MIGRATING = "migration_in_progress"
+# Too many asks of one kind in a while: wait, then ask again.
+RATE_LIMITED = "rate_limited"
 
 ALL_REASON_CODES = frozenset(
     {
@@ -100,6 +105,7 @@ ALL_REASON_CODES = frozenset(
         DISK_FULL,
         CAPACITY_EXCEEDED,
         CONTROLLER_OFFLINE,
+        MACHINE_STARTING,
         INTERNAL,
         FORBIDDEN,
         INVALID_CREDENTIAL,
@@ -115,5 +121,6 @@ ALL_REASON_CODES = frozenset(
         HOSTED_TURNED_OFF,
         HOSTED_V2_OFF,
         HOSTED_MIGRATING,
+        RATE_LIMITED,
     }
 )
