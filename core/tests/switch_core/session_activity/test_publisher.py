@@ -1428,6 +1428,13 @@ class WorkThreadPlatform(RecordingPlatform):
 
     # A redraw that carries on in a new message, as a stream Slack closed does.
     move_next_update: bool = False
+    # Raised for every redraw while set.
+    update_error: Exception | None = None
+
+    async def remove_replaced_streams(self, channel_id: str, refs: Any) -> None:
+        self.drawn.append(
+            Drawn("remove_replaced_streams", channel_id, "", None, list(refs))
+        )
 
     async def remove_status_message(
         self,
@@ -1452,6 +1459,8 @@ class WorkThreadPlatform(RecordingPlatform):
         content: Any,
         thread_root_id: str | None,
     ) -> str | None:
+        if self.update_error is not None:
+            raise self.update_error
         await super().update_rich(
             channel_id, agent_name, message_ref, content, thread_root_id
         )
@@ -1810,6 +1819,8 @@ async def test_a_turn_carried_on_in_a_new_stream_is_drawn_there_and_kept(
     await platform.wait_until(lambda: bool(platform.of("settle_work_message")))
     assert _turns(platform)[-1].ref == moved
     assert platform.of("remove_status_message") == []
+    [replaced] = platform.of("remove_replaced_streams")
+    assert replaced.content == [first.ref], "the closed stream, failed steps and all"
 
 
 async def test_a_restart_finishes_a_work_thread_whose_ending_had_not_run(
@@ -2405,3 +2416,55 @@ async def test_slacks_stop_on_a_thread_prefers_a_running_turn_to_a_queued_one(
     target = await publisher.stop_target(bridged.channel_id, ASKED_POST)
     assert target is not None
     assert target.turn_id == "turn-1"
+
+
+async def test_a_turn_whose_last_redraw_fails_still_settles_its_work_message(
+    service, work_publisher, work_platform, bridged
+):
+    """The work message is a message of its own: a turn whose activity could
+    not take its last redraw still gets its ending."""
+    platform = work_platform
+    await _worked(service, bridged.room_id)
+    await _tool_drawn(platform)
+    platform.update_error = RefusedForGood("refused", text="")
+    await _turn(service, bridged.room_id, "completed", 5)
+    await platform.wait_until(lambda: bool(platform.of("settle_work_message")))
+    [settled] = platform.of("settle_work_message")
+    assert settled.content.startswith("Worked for ")
+
+
+async def test_a_turn_dropped_before_its_row_is_stored_still_settles_its_work_message(
+    service, work_publisher, work_platform, bridged
+):
+    """The work message went up but the turn's activity was refused for good:
+    nothing records the work message, so it is settled as the turn is dropped
+    rather than left saying "Working on…"."""
+    platform = work_platform
+    platform.turn_post_errors["turn-1"] = RefusedForGood("refused", text="")
+    await _turn(service, bridged.room_id, "running", 1)
+    await platform.wait_until(lambda: bool(platform.of("open_work_message")))
+    await _turn(service, bridged.room_id, "completed", 3)
+    await platform.wait_until(lambda: bool(platform.of("settle_work_message")))
+    [opened] = platform.of("open_work_message")
+    [settled] = platform.of("settle_work_message")
+    assert settled.ref == opened.ref
+    assert platform.endings[-1] == publisher_module._ORPHAN_ENDING
+
+
+async def test_a_turn_no_longer_published_here_settles_its_work_message(
+    service, work_publisher, work_platform, bridged, session_factory
+):
+    """The room stopped being published here mid-turn (its channel was
+    unlinked): the turn is forgotten, and its work message is told the turn
+    is over."""
+    platform = work_platform
+    await _worked(service, bridged.room_id)
+    await _tool_drawn(platform)
+    async with session_factory() as db, db.begin():
+        room = await db.get(Room, bridged.room_id)
+        assert room is not None
+        room.external_channel_id = None
+    await _tool(service, bridged.room_id, "completed", 2)
+    await platform.wait_until(lambda: bool(platform.of("settle_work_message")))
+    assert platform.endings[-1] == publisher_module._ORPHAN_ENDING
+    assert (await _turn_post(session_factory)).work_finished_at is not None

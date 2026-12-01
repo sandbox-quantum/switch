@@ -1907,6 +1907,15 @@ class PlatformAdapter(ABC):
         """
         raise NotImplementedError
 
+    async def remove_replaced_streams(
+        self, channel_id: str, message_refs: Sequence[str]
+    ) -> None:
+        """Delete the messages a long turn's activity moved on from, which the
+        platform closed partway and left showing their steps as failed. The
+        turn is drawn whole in the message that replaced them. Best effort: a
+        refusal is the adapter's to log."""
+        raise NotImplementedError
+
     async def remove_status_message(
         self,
         channel_id: str,

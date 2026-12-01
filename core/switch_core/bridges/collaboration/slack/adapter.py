@@ -2345,6 +2345,38 @@ class SlackAdapter(PlatformAdapter):
             }
         )
 
+    async def remove_replaced_streams(
+        self, channel_id: str, message_refs: Sequence[str]
+    ) -> None:
+        """Delete the streams a work-thread turn moved on from.
+
+        Slack closes a stream ten minutes after it opens and marks the steps
+        still running as failed. The turn carried on in a new stream in the
+        same thread, drawn whole, so these say nothing it does not, and say
+        some of it wrongly. They are replies in a thread nobody follows, so
+        removing them notifies nobody. A message already gone counts as
+        removed; any other refusal is logged and the rest are still tried.
+        """
+        client = self._web_client
+        if client is None:
+            return
+        for ref in message_refs:
+            _, ts = self._parse_message_ref(ref)
+            if not ts:
+                continue
+            self._streams.pop(ref, None)
+            try:
+                await client.chat_delete(channel=channel_id, ts=ts)
+            except SlackApiError as error:
+                code = error.response.get("error")
+                if code != "message_not_found":
+                    logger.warning(
+                        "Slack would not delete the closed stream %s (%s); it "
+                        "stays in the work thread showing its steps as failed.",
+                        ref,
+                        code,
+                    )
+
     async def remove_status_message(
         self,
         channel_id: str,

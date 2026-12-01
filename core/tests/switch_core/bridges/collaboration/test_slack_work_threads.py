@@ -843,3 +843,23 @@ async def test_pressing_slacks_stop_alone_does_not_mark_the_turn_stopped() -> No
     assert f"{CHANNEL}:4.0" in adapter._sessions_stopped
     await adapter.close_session(CHANNEL, "Agent", f"{CHANNEL}:4.0", "done")
     assert f"{CHANNEL}:4.0" not in adapter._sessions_stopped, "the turn ended"
+
+
+async def test_the_streams_a_turn_moved_on_from_are_removed() -> None:
+    client = FakeWebClient()
+    refusals = iter(["message_not_found", "cant_delete_message", None])
+
+    async def chat_delete(**kwargs: Any) -> FakeResponse:
+        client.deleted.append(kwargs)
+        code = next(refusals)
+        if code:
+            raise SlackApiError("no", FakeResponse({"error": code}))
+        return FakeResponse({"ok": True})
+
+    client.chat_delete = chat_delete  # type: ignore[method-assign]
+    await _adapter(client).remove_replaced_streams(
+        CHANNEL, [f"{CHANNEL}:6.0", f"{CHANNEL}:7.0", f"{CHANNEL}:8.0"]
+    )
+    assert [d["ts"] for d in client.deleted] == ["6.0", "7.0", "8.0"], (
+        "a refusal does not stop the rest"
+    )

@@ -180,6 +180,17 @@ _CLOCK = 2
 
 
 @dataclass(frozen=True)
+class _WorkMessage:
+    """A turn's work message (`!work-threads`) as posted, with what its
+    ending needs should the turn be dropped before its row records it."""
+
+    ref: str
+    channel_id: str
+    agent_name: str
+    asked: AskedQuestion | None
+
+
+@dataclass(frozen=True)
 class _Target:
     channel_id: str
     thread_ref: str | None
@@ -306,7 +317,11 @@ class AgentSessionActivityPublisher:
         self._unposted: dict[_Key, TurnStatusPost] = {}
         # A turn's work message (`!work-threads`), from when it is posted until
         # the turn ends: the thread its activity is drawn in.
-        self._work_messages: dict[_Key, str] = {}
+        self._work_messages: dict[_Key, _WorkMessage] = {}
+        # Turns whose work message may be left saying "Working on…": the
+        # turn was dropped or stopped being published here before its ending
+        # ran. Settled after the publication that found them (`_handle`).
+        self._orphaned_work: dict[_Key, _WorkMessage | None] = {}
         # What each turn drawn away from its question (`!work-threads`)
         # answers, read once per turn so its redraws can point back. Bounded
         # rather than emptied when a turn ends, since an ended turn can still
@@ -422,6 +437,7 @@ class AgentSessionActivityPublisher:
             return "The next change to the turn tries again."
         reason = self._give_up_on(key, error)
         if reason is not None:
+            self._orphaned_work[key] = self._work_messages.pop(key, None)
             return f"The turn has ended and {reason}; dropping it."
         self._retry_later(key)
         return "The turn has ended; trying again after a wait."
@@ -476,6 +492,9 @@ class AgentSessionActivityPublisher:
                         error,
                         exc_info=error,
                     )
+                    if key[0] == "turn":
+                        self._orphaned_work[key] = self._work_messages.pop(key, None)
+                        await self._settle_orphaned_work()
                     continue
                 # The delivery loop: one key failing must not stop the rest.
                 delay = self._retries.next(key)
@@ -528,7 +547,10 @@ class AgentSessionActivityPublisher:
         elif kind == "approval":
             await self._publish_approval(key, key[1], key[2], key[3])
         elif kind == "turn":
-            await self._publish_turn(key, key[1], key[2], key[3])
+            try:
+                await self._publish_turn(key, key[1], key[2], key[3])
+            finally:
+                await self._settle_orphaned_work()
         else:
             raise ValueError(f"Unknown publication key {key!r}")
 
@@ -1389,9 +1411,12 @@ class AgentSessionActivityPublisher:
             self._live_turns.pop(key, None)
         if post is not None and drawn.final and not was_final:
             await self._stamp_drawn(post)
+        # On the turn ending, whether or not its activity message took its
+        # last redraw: the work message is a message of its own, and a turn
+        # whose activity is wedged or was given up on still has one to settle.
         if (
             post is not None
-            and drawn.final
+            and view.ended
             and post.work_message_ref is not None
             and post.work_finished_at is None
         ):
@@ -1516,14 +1541,16 @@ class AgentSessionActivityPublisher:
 
         The work message goes up as the turn starts, before the agent has said
         or done anything, so it comes before whatever the agent posts first.
-        Not while the turn is queued, when nothing is happening yet. A turn
-        that turns out to have nothing to show has it deleted when it ends.
+        Not while the turn is queued, when nothing is happening yet. It stays
+        when the turn ends, edited to say how it ended.
 
         The work message is remembered per turn in this process until the
-        turn's own message is stored, which records it. A refusal leaves the
-        turn drawn in the asker's thread, as without a work thread.
+        turn's own message is stored, which records it; a turn dropped before
+        then has it settled anyway (`_settle_orphaned_work`). A refusal leaves
+        the turn drawn in the asker's thread, as without a work thread.
         """
-        work_ref = self._work_messages.get(key)
+        known = self._work_messages.get(key)
+        work_ref = known.ref if known is not None else None
         if work_ref is None:
             if view.turn.status == "queued":
                 return None
@@ -1546,7 +1573,9 @@ class AgentSessionActivityPublisher:
                     error,
                 )
                 return target
-            self._work_messages[key] = work_ref
+            self._work_messages[key] = _WorkMessage(
+                work_ref, target.channel_id, target.agent_name, asked
+            )
         return replace(target, thread_ref=work_ref)
 
     async def _finish_work_thread(
@@ -1604,6 +1633,18 @@ class AgentSessionActivityPublisher:
                 )
             await self._work_finished(post, work_ref if removed else None)
             return
+        if post.earlier_post_ids:
+            # Streams the platform closed partway, showing steps as failed;
+            # the turn is drawn whole in the one that replaced them.
+            try:
+                await self._adapter.remove_replaced_streams(
+                    target.channel_id, post.earlier_post_ids
+                )
+            except Exception:
+                logger.exception(
+                    "Could not remove the closed streams of turn %s.",
+                    view.turn.turn_id,
+                )
         summary = turn_state(
             worked,
             view.turn,
@@ -1636,6 +1677,75 @@ class AgentSessionActivityPublisher:
             )
         await self._work_finished(post, None)
         self._work_messages.pop(key, None)
+
+    async def _settle_orphaned_work(self) -> None:
+        """Settle the work messages of turns dropped before their ending ran.
+
+        Each says the turn ended, its steps not shown, and its session is set
+        back to done, so neither goes on saying the agent is working. The work
+        message is the one remembered in this process, or the one the turn's
+        row records. A turn whose row says its ending ran is left alone.
+        Best effort: a failure is logged, and the turn is not tried again.
+        """
+        while self._orphaned_work:
+            key, known = self._orphaned_work.popitem()
+            if key[0] != "turn":
+                continue
+            _, agent_id, session_id, turn_id = key
+            try:
+                async with tenant_session(self._sessions, self._tenant_id) as db:
+                    row = await self._turn_posts.get(
+                        db,
+                        self._bridge_id,
+                        agent_id,
+                        session_id,
+                        turn_id,
+                        for_update=False,
+                    )
+                    agent = await db.get(Agent, agent_id)
+                    db.expunge_all()
+                if row is not None and (
+                    row.work_message_ref is None or row.work_finished_at is not None
+                ):
+                    continue
+                if row is not None and agent is not None and _inline(row):
+                    await self._adapter.close_session(
+                        row.external_channel_id,
+                        agent.name,
+                        _session_ref(row),
+                        _ORPHAN_ENDING.details,
+                    )
+                else:
+                    work = known or (
+                        _WorkMessage(
+                            row.work_message_ref,
+                            row.external_channel_id,
+                            agent.name,
+                            None,
+                        )
+                        if row is not None
+                        and row.work_message_ref is not None
+                        and agent is not None
+                        else None
+                    )
+                    if work is None:
+                        continue
+                    await self._adapter.settle_work_message(
+                        work.channel_id,
+                        work.agent_name,
+                        work.ref,
+                        _ORPHAN_ENDING.details,
+                        asked=work.asked,
+                        ending=_ORPHAN_ENDING,
+                    )
+                if row is not None:
+                    await self._work_finished(row, None)
+            except Exception:
+                logger.exception(
+                    "Could not settle the work message of %s, which was dropped "
+                    "before its ending ran; it may still say the agent is working.",
+                    key,
+                )
 
     async def _shares_session_with_a_running_turn(self, post: TurnStatusPost) -> bool:
         async with tenant_session(self._sessions, self._tenant_id) as db:
@@ -1670,7 +1780,9 @@ class AgentSessionActivityPublisher:
     def _forget_turn(self, key: _Key) -> None:
         """Stop watching a turn that is gone, or no longer published here."""
         self._live_turns.pop(key, None)
-        self._work_messages.pop(key, None)
+        # Its work message, if it has one, would otherwise say "Working on…"
+        # for good.
+        self._orphaned_work[key] = self._work_messages.pop(key, None)
         self._asked.pop(key, None)
         self._drop_unposted(key)
 
@@ -2452,6 +2564,10 @@ def _asked_at_root(turn_row: AgentSessionActivityItem | None) -> bool:
         return True
     return turn_row.thread_id in (None, turn_row.message_id)
 
+
+#: What a work message says for a turn dropped before its ending ran: how it
+#: went is not known here, so it says the turn is over and no more.
+_ORPHAN_ENDING = WorkEnding(lead="Ended", details="steps not shown", failed=True)
 
 #: How long before a bare mention its sender's question may have come.
 _NUDGE_WINDOW = timedelta(minutes=5)
