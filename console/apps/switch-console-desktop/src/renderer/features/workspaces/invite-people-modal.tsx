@@ -1,40 +1,57 @@
-import { AbsoluteTime } from '@switch-console/chat-ui/primitives/absolute-time';
-import { Alert, AlertDescription } from '@switch-console/chat-ui/primitives/alert';
-import { Badge } from '@switch-console/chat-ui/primitives/badge';
-import { Button } from '@switch-console/chat-ui/primitives/button';
+import { AbsoluteTime } from "@switch-console/chat-ui/primitives/absolute-time";
+import {
+  Alert,
+  AlertDescription,
+} from "@switch-console/chat-ui/primitives/alert";
+import { Badge } from "@switch-console/chat-ui/primitives/badge";
+import { Button } from "@switch-console/chat-ui/primitives/button";
 import {
   DialogContentArea,
   DialogFooter,
   DialogHeader,
   DialogTitle,
-} from '@switch-console/chat-ui/primitives/dialog';
+} from "@switch-console/chat-ui/primitives/dialog";
 import {
   Field,
   FieldDescription,
   FieldGroup,
   FieldLabel,
-} from '@switch-console/chat-ui/primitives/field';
-import { Input } from '@switch-console/chat-ui/primitives/input';
+} from "@switch-console/chat-ui/primitives/field";
+import { Input } from "@switch-console/chat-ui/primitives/input";
 import {
   Select,
   SelectContent,
   SelectItem,
   SelectTrigger,
   SelectValue,
-} from '@switch-console/chat-ui/primitives/select';
-import { Spinner } from '@switch-console/chat-ui/primitives/spinner';
-import { useQuery, useQueryClient, type UseQueryResult } from '@tanstack/react-query';
-import { Check, Copy, TriangleAlert } from 'lucide-react';
-import { observer } from 'mobx-react-lite';
-import { useEffect, useState } from 'react';
-import { switchServersStore } from '@renderer/features/switch-servers/switch-servers-store';
-import { JoinDomainsSection } from '@renderer/features/workspaces/join-domains-section';
-import { workspacesStore } from '@renderer/features/workspaces/workspaces-store';
-import { failureText } from '@renderer/lib/errors/describe-failure';
-import { rpc } from '@renderer/lib/ipc';
-import { useModalContext, type BaseModalProps } from '@renderer/lib/modal/modal-provider';
-import { ConfirmButton } from '@renderer/lib/ui/confirm-button';
-import { runsOnThisComputer } from '@shared/core/switch-servers/switch-servers';
+} from "@switch-console/chat-ui/primitives/select";
+import { Spinner } from "@switch-console/chat-ui/primitives/spinner";
+import {
+  useQuery,
+  useQueryClient,
+  type UseQueryResult,
+} from "@tanstack/react-query";
+import {
+  Check,
+  ChevronLeft,
+  Copy,
+  Link2,
+  TriangleAlert,
+  X,
+} from "lucide-react";
+import { observer } from "mobx-react-lite";
+import { useEffect, useRef, useState } from "react";
+import { switchServersStore } from "@renderer/features/switch-servers/switch-servers-store";
+import { JoinDomainsSection } from "@renderer/features/workspaces/join-domains-section";
+import { workspacesStore } from "@renderer/features/workspaces/workspaces-store";
+import { failureText } from "@renderer/lib/errors/describe-failure";
+import { rpc } from "@renderer/lib/ipc";
+import {
+  useModalContext,
+  type BaseModalProps,
+} from "@renderer/lib/modal/modal-provider";
+import { ConfirmButton } from "@renderer/lib/ui/confirm-button";
+import { runsOnThisComputer } from "@shared/core/switch-servers/switch-servers";
 import {
   invitationStatus,
   type CreatedInvitation,
@@ -42,8 +59,8 @@ import {
   type InvitationEmailDelivery,
   type InvitationStatus,
   type WorkspaceInvitations,
-} from '@shared/core/workspaces/invitations';
-import type { WorkspaceRole } from '@shared/core/workspaces/workspaces';
+} from "@shared/core/workspaces/invitations";
+import type { WorkspaceRole } from "@shared/core/workspaces/workspaces";
 
 type InvitePeopleModalArgs = {
   /** The workspace to invite to. Its admins are the only ones offered this. */
@@ -53,77 +70,93 @@ type InvitePeopleModalArgs = {
 type Props = BaseModalProps<void> & InvitePeopleModalArgs;
 
 const EXPIRY_CHOICES = [
-  { hours: 24, label: '1 day' },
-  { hours: 168, label: '7 days' },
-  { hours: 720, label: '30 days' },
+  { hours: 24, label: "1 day" },
+  { hours: 168, label: "7 days" },
+  { hours: 720, label: "30 days" },
+  { hours: 2160, label: "90 days" },
 ] as const;
 
+/** Mirrors `MAX_INVITATION_USES` in the server's invitation schema. */
+const MAX_INVITATION_USES = 100;
+const DEFAULT_LINK_USES = "10";
+
+/** An e-mail invite is for one person, once, for a week: nothing to choose. */
+const EMAIL_INVITE = { expiresInHours: 168, usesRemaining: 1 } as const;
+
+// Loose on purpose: the server has the last word on what an address is.
+const LOOKS_LIKE_EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
 const ROLE_LABEL: Record<WorkspaceRole, string> = {
-  member: 'Member',
-  admin: 'Admin',
+  member: "Member",
+  admin: "Admin",
 };
 
-const STATUS_LABEL: Record<InvitationStatus, string> = {
-  active: 'Active',
-  revoked: 'Revoked',
-  expired: 'Expired',
-  used: 'Used',
-};
+/** What to call a status: an e-mail invite that was used was accepted, a
+ * shareable link that was used ran out of uses. */
+function statusLabel(invitation: Invitation, status: InvitationStatus): string {
+  switch (status) {
+    case "active":
+      return "Active";
+    case "revoked":
+      return "Revoked";
+    case "expired":
+      return "Expired";
+    case "used":
+      return invitation.email === null ? "Used up" : "Accepted";
+  }
+}
+
+/** The addresses in what was typed or pasted: separated by commas,
+ * semicolons or white space. */
+export function splitEmails(text: string): string[] {
+  return text
+    .split(/[\s,;]+/)
+    .map((part) => part.trim())
+    .filter((part) => part !== "");
+}
+
+function addEmails(current: string[], added: string[]): string[] {
+  const seen = new Set(current.map((email) => email.toLowerCase()));
+  const next = [...current];
+  for (const email of added) {
+    if (seen.has(email.toLowerCase())) continue;
+    seen.add(email.toLowerCase());
+    next.push(email);
+  }
+  return next;
+}
+
+/** What became of one address: invited, or refused by the server. */
+type EmailOutcome =
+  | { email: string; created: CreatedInvitation }
+  | { email: string; error: string };
+
+type View =
+  | { kind: "email" }
+  | { kind: "link" }
+  | { kind: "emailsDone"; outcomes: EmailOutcome[] }
+  | { kind: "linkDone"; created: CreatedInvitation };
 
 /**
- * What happened to the e-mail, said beside the link it may have failed to carry.
- *
- * Every case ends on the link, because every case still has one: the
- * invitation stands whether or not the mail went out, and this is the only time
- * it can be shown.
+ * The shareable link's notice. Every case ends on the link, because this is
+ * the only time it can be shown.
  */
-function deliveryNotice(
-  delivery: InvitationEmailDelivery,
-  email: string | null
-): { tone: 'default' | 'warning' | 'destructive'; text: string } {
-  switch (delivery) {
-    case 'sent':
-      return {
-        tone: 'default',
-        text: `Invitation e-mailed to ${email}. The link below works too; it is shown only once.`,
-      };
-    case 'not_configured':
-      return {
-        tone: 'warning',
-        text: `No e-mail was sent — this server has no mail set up. Send this link to ${email} yourself; it is shown only once.`,
-      };
-    case 'failed':
-      return {
-        tone: 'destructive',
-        text: `Sending the e-mail to ${email} failed. The invitation was created: send this link yourself; it is shown only once.`,
-      };
-    case 'unsupported':
-      return email === null
-        ? {
-            tone: 'default',
-            text: 'Send this link to the person you are inviting. It is shown only once.',
-          }
-        : {
-            tone: 'warning',
-            text: `No e-mail was sent — this server does not e-mail invitations. Send this link to ${email} yourself; it is shown only once.`,
-          };
-    case 'not_requested':
-      return {
-        tone: 'default',
-        text: 'Send this link to the person you are inviting. It is shown only once.',
-      };
-  }
+function linkNotice(delivery: InvitationEmailDelivery): string {
+  return delivery === "not_requested" || delivery === "unsupported"
+    ? "Anyone with this link can join until it expires or runs out of uses. It is shown only once."
+    : "Share this link. It is shown only once.";
 }
 
 /**
  * Invite people to a workspace, and see who has been invited.
  *
  * The same invitations the server's dashboard makes, so one made here can be
- * revoked there and the other way round. Naming an address e-mails the link
- * when the server has mail set up and restricts who can accept it; leaving it
- * empty makes a link for anyone who holds it. Either way the link is shown
- * once, on creation — the server keeps only a hash of it, so nothing can show
- * it again afterwards.
+ * revoked there and the other way round. By default it invites by e-mail: one
+ * invite per address, each good once, for a week, and only for someone signed
+ * in with that address. A shareable link, for anyone who has it, is the other
+ * way in, with its own expiry and number of uses. A link is shown once, on
+ * creation — the server keeps only a hash of it — so any link the admin has to
+ * pass on is shown here and nowhere else.
  *
  * On a server running on this computer it says why there is nothing to offer
  * instead: nobody elsewhere can reach that server.
@@ -135,9 +168,11 @@ export const InvitePeopleModal = observer(function InvitePeopleModal({
   const { setCloseGuard } = useModalContext();
   const queryClient = useQueryClient();
   const workspace = workspacesStore.byId(workspaceId);
-  const server = workspace ? switchServersStore.serverById(workspace.serverId) : null;
+  const server = workspace
+    ? switchServersStore.serverById(workspace.serverId)
+    : null;
   const onThisComputer = server !== null && runsOnThisComputer(server);
-  const queryKey = ['workspace-invitations', workspaceId];
+  const queryKey = ["workspace-invitations", workspaceId];
 
   const query = useQuery({
     queryKey,
@@ -146,16 +181,17 @@ export const InvitePeopleModal = observer(function InvitePeopleModal({
   });
   const emailEnabled = query.data?.emailEnabled;
 
-  const [email, setEmail] = useState('');
-  const [role, setRole] = useState<WorkspaceRole>('member');
+  const [view, setView] = useState<View>({ kind: "email" });
+  const [emails, setEmails] = useState<string[]>([]);
+  const [typing, setTyping] = useState("");
+  const [role, setRole] = useState<WorkspaceRole>("member");
   const [expiresInHours, setExpiresInHours] = useState<number>(168);
-  const [uses, setUses] = useState('1');
+  const [uses, setUses] = useState(DEFAULT_LINK_USES);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [created, setCreated] = useState<CreatedInvitation | null>(null);
-  const [copied, setCopied] = useState(false);
   const [revoking, setRevoking] = useState<string | null>(null);
   const [revokeError, setRevokeError] = useState<string | null>(null);
+  const emailInput = useRef<HTMLInputElement>(null);
 
   // Re-read on a timer so an invitation that lapses while the modal is open
   // stops showing as active and stops offering Revoke.
@@ -193,9 +229,10 @@ export const InvitePeopleModal = observer(function InvitePeopleModal({
         </DialogHeader>
         <DialogContentArea className="pt-0">
           <p className="text-sm text-foreground-muted">
-            {workspace.name} is on a Switch server running on this computer. People elsewhere can’t
-            reach it, so an invitation would lead them nowhere. To work with others, use a Switch
-            server they can reach too.
+            {workspace.name} is on a Switch server running on this computer.
+            People elsewhere can’t reach it, so an invitation would lead them
+            nowhere. To work with others, use a Switch server they can reach
+            too.
           </p>
         </DialogContentArea>
         <DialogFooter>
@@ -205,62 +242,139 @@ export const InvitePeopleModal = observer(function InvitePeopleModal({
     );
   }
 
-  const roles: WorkspaceRole[] = ['member', 'admin'];
-  const trimmedEmail = email.trim();
+  const roles: WorkspaceRole[] = ["member", "admin"];
+  // Whatever is still in the box counts, so nobody has to press Enter first.
+  const allEmails = addEmails(emails, splitEmails(typing));
+  const invalid = allEmails.filter((email) => !LOOKS_LIKE_EMAIL.test(email));
   const usesNumber = Number(uses);
-  const usesValid = Number.isInteger(usesNumber) && usesNumber > 0;
-  const addressed = trimmedEmail !== '';
+  const usesValid =
+    Number.isInteger(usesNumber) &&
+    usesNumber > 0 &&
+    usesNumber <= MAX_INVITATION_USES;
+  const sends = emailEnabled === true;
 
-  const submit = async () => {
+  const takeTyped = (value: string) => {
+    // A separator typed, or a list pasted, turns into chips.
+    if (/[\s,;]/.test(value)) {
+      const parts = value.split(/[\s,;]+/);
+      const rest = /[\s,;]$/.test(value) ? "" : (parts.pop() ?? "");
+      setEmails((current) =>
+        addEmails(
+          current,
+          parts.filter((p) => p !== ""),
+        ),
+      );
+      setTyping(rest);
+    } else {
+      setTyping(value);
+    }
+  };
+
+  const sendInvites = async () => {
+    if (submitting || allEmails.length === 0 || invalid.length > 0) return;
+    setSubmitting(true);
+    setCloseGuard(true);
+    setError(null);
+    const outcomes: EmailOutcome[] = [];
+    // One at a time: the server counts each against the workspace's daily
+    // e-mail limit, and the order it answers in is the order shown.
+    for (const email of allEmails) {
+      try {
+        const created = await rpc.workspaces.createInvitation({
+          workspaceId,
+          role,
+          email,
+          ...EMAIL_INVITE,
+        });
+        outcomes.push({ email, created });
+      } catch (cause) {
+        outcomes.push({
+          email,
+          error: failureText(cause, "Could not create the invitation."),
+        });
+      }
+    }
+    if (outcomes.some((outcome) => "created" in outcome))
+      await queryClient.invalidateQueries({ queryKey });
+    setSubmitting(false);
+    setCloseGuard(false);
+    setView({ kind: "emailsDone", outcomes });
+  };
+
+  const createLink = async () => {
     if (submitting || !usesValid) return;
     setSubmitting(true);
     setCloseGuard(true);
     setError(null);
     try {
-      const result = await rpc.workspaces.createInvitation({
+      const created = await rpc.workspaces.createInvitation({
         workspaceId,
         role,
-        email: addressed ? trimmedEmail : null,
+        email: null,
         expiresInHours,
         usesRemaining: usesNumber,
       });
-      setCreated(result);
-      setCopied(false);
+      setView({ kind: "linkDone", created });
       await queryClient.invalidateQueries({ queryKey });
     } catch (cause) {
-      setError(failureText(cause, `${workspace.name} could not create the invitation.`));
+      setError(
+        failureText(cause, `${workspace.name} could not create the link.`),
+      );
     } finally {
       setSubmitting(false);
       setCloseGuard(false);
     }
   };
 
-  const copy = async () => {
-    if (created === null) return;
-    await navigator.clipboard.writeText(created.link);
-    setCopied(true);
+  const startAgain = () => {
+    setView({ kind: "email" });
+    setEmails([]);
+    setTyping("");
+    setError(null);
   };
 
-  const inviteAnother = () => {
-    setCreated(null);
-    setEmail('');
-    setCopied(false);
+  const switchTo = (kind: "email" | "link") => {
+    setError(null);
+    setView({ kind });
   };
 
   const revoke = async (invitation: Invitation) => {
     setRevoking(invitation.id);
     setRevokeError(null);
     try {
-      await rpc.workspaces.revokeInvitation({ workspaceId, invitationId: invitation.id });
+      await rpc.workspaces.revokeInvitation({
+        workspaceId,
+        invitationId: invitation.id,
+      });
       await queryClient.invalidateQueries({ queryKey });
     } catch (cause) {
-      setRevokeError(failureText(cause, 'Could not revoke the invitation.'));
+      setRevokeError(failureText(cause, "Could not revoke the invitation."));
     } finally {
       setRevoking(null);
     }
   };
 
-  const notice = created ? deliveryNotice(created.emailDelivery, created.invitation.email) : null;
+  const roleField = (
+    <Field>
+      <FieldLabel>Role</FieldLabel>
+      <Select
+        value={role}
+        onValueChange={(value) => value && setRole(value as WorkspaceRole)}
+        disabled={submitting}
+      >
+        <SelectTrigger aria-label="Role">
+          <SelectValue>{ROLE_LABEL[role]}</SelectValue>
+        </SelectTrigger>
+        <SelectContent>
+          {roles.map((r) => (
+            <SelectItem key={r} value={r}>
+              {ROLE_LABEL[r]}
+            </SelectItem>
+          ))}
+        </SelectContent>
+      </Select>
+    </Field>
+  );
 
   return (
     <>
@@ -268,89 +382,134 @@ export const InvitePeopleModal = observer(function InvitePeopleModal({
         <DialogTitle>Invite people to {workspace.name}</DialogTitle>
       </DialogHeader>
       <DialogContentArea className="flex flex-col gap-6 pt-0">
-        {created !== null && notice !== null ? (
-          <div className="flex flex-col gap-3">
-            <Alert variant={notice.tone}>
-              {notice.tone !== 'default' && <TriangleAlert />}
-              <AlertDescription>{notice.text}</AlertDescription>
-            </Alert>
+        {view.kind === "email" && (
+          <FieldGroup>
+            {emailEnabled === false && (
+              <Alert variant="warning">
+                <TriangleAlert />
+                <AlertDescription>
+                  This server has no e-mail set up, so nothing is sent: you’ll
+                  get a link for each person to send them yourself.
+                </AlertDescription>
+              </Alert>
+            )}
+            {emailEnabled === null && (
+              <Alert variant="warning">
+                <TriangleAlert />
+                <AlertDescription>
+                  This server does not e-mail invitations, so you’ll get a link
+                  for each person to send them yourself.
+                </AlertDescription>
+              </Alert>
+            )}
             <Field>
-              <FieldLabel htmlFor="invite-people-link">Invite link</FieldLabel>
-              <div className="flex gap-2">
-                <Input
-                  id="invite-people-link"
-                  value={created.link}
-                  readOnly
-                  onFocus={(e) => e.currentTarget.select()}
+              <FieldLabel htmlFor="invite-people-email">Emails</FieldLabel>
+              <div
+                className="flex min-h-9 flex-wrap items-center gap-1.5 rounded-md border border-input px-2 py-1.5 focus-within:ring-2 focus-within:ring-ring/50"
+                onClick={() => emailInput.current?.focus()}
+              >
+                {emails.map((email) => (
+                  <Badge
+                    key={email}
+                    variant={
+                      LOOKS_LIKE_EMAIL.test(email) ? "outline" : "destructive"
+                    }
+                    data-testid="invite-email-chip"
+                    className="gap-1"
+                  >
+                    {email}
+                    <button
+                      type="button"
+                      aria-label={`Remove ${email}`}
+                      onClick={() =>
+                        setEmails((current) =>
+                          current.filter((e) => e !== email),
+                        )
+                      }
+                      disabled={submitting}
+                    >
+                      <X className="size-3" />
+                    </button>
+                  </Badge>
+                ))}
+                <input
+                  ref={emailInput}
+                  id="invite-people-email"
+                  type="text"
+                  inputMode="email"
+                  className="min-w-40 flex-1 bg-transparent py-0.5 text-sm outline-none placeholder:text-foreground-muted"
+                  value={typing}
+                  onChange={(e) => takeTyped(e.target.value)}
+                  onBlur={() => {
+                    setEmails((current) =>
+                      addEmails(current, splitEmails(typing)),
+                    );
+                    setTyping("");
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") {
+                      e.preventDefault();
+                      if (typing.trim() !== "") takeTyped(`${typing} `);
+                      else void sendInvites();
+                    } else if (
+                      e.key === "Backspace" &&
+                      typing === "" &&
+                      emails.length > 0
+                    ) {
+                      setEmails((current) => current.slice(0, -1));
+                    }
+                  }}
+                  placeholder={
+                    emails.length === 0
+                      ? "name@example.com"
+                      : "Add another email…"
+                  }
+                  autoFocus
+                  disabled={submitting}
                 />
-                <Button variant="outline" onClick={() => void copy()}>
-                  {copied ? <Check className="size-4" /> : <Copy className="size-4" />}
-                  {copied ? 'Copied' : 'Copy'}
-                </Button>
               </div>
               <FieldDescription>
-                They open it in a browser, or paste it into Switch Console when it first starts.
+                {invalid.length > 0 ? (
+                  <span className="text-destructive">
+                    Not an e-mail address: {invalid.join(", ")}
+                  </span>
+                ) : (
+                  "Each person gets their own invite. It works once, for 7 days, and only for someone signed in with that address."
+                )}
               </FieldDescription>
             </Field>
-          </div>
-        ) : (
+            {roleField}
+            {error && (
+              <p role="alert" className="text-xs text-destructive">
+                {error}
+              </p>
+            )}
+          </FieldGroup>
+        )}
+
+        {view.kind === "link" && (
           <FieldGroup>
-            <Field>
-              <FieldLabel htmlFor="invite-people-email">E-mail (optional)</FieldLabel>
-              <Input
-                id="invite-people-email"
-                type="email"
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') void submit();
-                }}
-                placeholder="name@example.com"
-                autoFocus
-                disabled={submitting}
-              />
-              <FieldDescription>
-                {emailEnabled === false
-                  ? 'This server has no e-mail set up, so you’ll get a link to send yourself. '
-                  : emailEnabled === null
-                    ? 'This server does not e-mail invitations, so you’ll get a link to send yourself. '
-                    : emailEnabled === true
-                      ? 'We’ll e-mail them the link. '
-                      : ''}
-                Only someone signed in with this address can accept. Leave it empty for a link
-                anyone can use.
-              </FieldDescription>
-            </Field>
-            <div className="grid grid-cols-3 gap-3">
+            <p className="text-sm text-foreground-muted">
+              Anyone with the link can join until it expires or runs out of
+              uses.
+            </p>
+            {roleField}
+            <div className="grid grid-cols-2 gap-3">
               <Field>
-                <FieldLabel>Role</FieldLabel>
-                <Select
-                  value={role}
-                  onValueChange={(value) => value && setRole(value as WorkspaceRole)}
-                  disabled={submitting}
-                >
-                  <SelectTrigger aria-label="Role">
-                    <SelectValue>{ROLE_LABEL[role]}</SelectValue>
-                  </SelectTrigger>
-                  <SelectContent>
-                    {roles.map((r) => (
-                      <SelectItem key={r} value={r}>
-                        {ROLE_LABEL[r]}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </Field>
-              <Field>
-                <FieldLabel>Expires in</FieldLabel>
+                <FieldLabel>Link expires after</FieldLabel>
                 <Select
                   value={String(expiresInHours)}
-                  onValueChange={(value) => value && setExpiresInHours(Number(value))}
+                  onValueChange={(value) =>
+                    value && setExpiresInHours(Number(value))
+                  }
                   disabled={submitting}
                 >
-                  <SelectTrigger aria-label="Expires in">
+                  <SelectTrigger aria-label="Link expires after">
                     <SelectValue>
-                      {EXPIRY_CHOICES.find((c) => c.hours === expiresInHours)?.label}
+                      {
+                        EXPIRY_CHOICES.find((c) => c.hours === expiresInHours)
+                          ?.label
+                      }
                     </SelectValue>
                   </SelectTrigger>
                   <SelectContent>
@@ -363,19 +522,28 @@ export const InvitePeopleModal = observer(function InvitePeopleModal({
                 </Select>
               </Field>
               <Field>
-                <FieldLabel htmlFor="invite-people-uses">Uses</FieldLabel>
-                <Input
-                  id="invite-people-uses"
-                  type="number"
-                  min={1}
-                  value={uses}
-                  onChange={(e) => setUses(e.target.value)}
-                  disabled={submitting}
-                />
+                <FieldLabel htmlFor="invite-people-uses">Or after</FieldLabel>
+                <div className="relative">
+                  <Input
+                    id="invite-people-uses"
+                    type="number"
+                    min={1}
+                    max={MAX_INVITATION_USES}
+                    value={uses}
+                    onChange={(e) => setUses(e.target.value)}
+                    disabled={submitting}
+                    className="pr-12"
+                  />
+                  <span className="pointer-events-none absolute top-1/2 right-3 -translate-y-1/2 text-sm text-foreground-muted">
+                    uses
+                  </span>
+                </div>
               </Field>
             </div>
             {!usesValid && (
-              <p className="text-xs text-destructive">Uses must be a whole number, 1 or more.</p>
+              <p className="text-xs text-destructive">
+                Uses must be a whole number from 1 to {MAX_INVITATION_USES}.
+              </p>
             )}
             {error && (
               <p role="alert" className="text-xs text-destructive">
@@ -383,6 +551,25 @@ export const InvitePeopleModal = observer(function InvitePeopleModal({
               </p>
             )}
           </FieldGroup>
+        )}
+
+        {view.kind === "linkDone" && (
+          <div className="flex flex-col gap-3">
+            <Alert variant="default">
+              <AlertDescription>
+                {linkNotice(view.created.emailDelivery)}
+              </AlertDescription>
+            </Alert>
+            <CopyableLink
+              id="invite-people-link"
+              label="Invite link"
+              link={view.created.link}
+            />
+          </div>
+        )}
+
+        {view.kind === "emailsDone" && (
+          <EmailOutcomes outcomes={view.outcomes} />
         )}
 
         <section className="flex flex-col gap-2">
@@ -403,28 +590,167 @@ export const InvitePeopleModal = observer(function InvitePeopleModal({
         <JoinDomainsSection workspaceId={workspaceId} />
       </DialogContentArea>
       <DialogFooter>
-        {created !== null ? (
+        {view.kind === "email" || view.kind === "link" ? (
           <>
-            <Button variant="outline" onClick={inviteAnother}>
-              Invite someone else
+            <Button
+              variant="ghost"
+              className="mr-auto"
+              onClick={() => switchTo(view.kind === "email" ? "link" : "email")}
+              disabled={submitting}
+            >
+              {view.kind === "email" ? (
+                <>
+                  <Link2 className="size-4" />
+                  Get a shareable link
+                </>
+              ) : (
+                <>
+                  <ChevronLeft className="size-4" />
+                  Invite by email
+                </>
+              )}
             </Button>
-            <Button onClick={onClose}>Done</Button>
-          </>
-        ) : (
-          <>
             <Button variant="outline" onClick={onClose} disabled={submitting}>
               Close
             </Button>
-            <ConfirmButton onClick={() => void submit()} disabled={submitting || !usesValid}>
-              {submitting && <Spinner className="size-3.5" />}
-              {addressed && emailEnabled === true ? 'Send invitation' : 'Create link'}
-            </ConfirmButton>
+            {view.kind === "email" ? (
+              <ConfirmButton
+                onClick={() => void sendInvites()}
+                disabled={
+                  submitting || allEmails.length === 0 || invalid.length > 0
+                }
+              >
+                {submitting && <Spinner className="size-3.5" />}
+                {sends
+                  ? allEmails.length > 1
+                    ? "Send invites"
+                    : "Send invite"
+                  : allEmails.length > 1
+                    ? "Create invites"
+                    : "Create invite"}
+              </ConfirmButton>
+            ) : (
+              <ConfirmButton
+                onClick={() => void createLink()}
+                disabled={submitting || !usesValid}
+              >
+                {submitting && <Spinner className="size-3.5" />}
+                Create link
+              </ConfirmButton>
+            )}
+          </>
+        ) : (
+          <>
+            <Button variant="outline" onClick={startAgain}>
+              Invite more people
+            </Button>
+            <Button onClick={onClose}>Done</Button>
           </>
         )}
       </DialogFooter>
     </>
   );
 });
+
+function CopyableLink({
+  id,
+  label,
+  link,
+}: {
+  id: string;
+  label: string;
+  link: string;
+}) {
+  const [copied, setCopied] = useState(false);
+  return (
+    <Field>
+      <FieldLabel htmlFor={id}>{label}</FieldLabel>
+      <div className="flex gap-2">
+        <Input
+          id={id}
+          value={link}
+          readOnly
+          onFocus={(e) => e.currentTarget.select()}
+        />
+        <Button
+          variant="outline"
+          onClick={async () => {
+            await navigator.clipboard.writeText(link);
+            setCopied(true);
+          }}
+        >
+          {copied ? <Check className="size-4" /> : <Copy className="size-4" />}
+          {copied ? "Copied" : "Copy"}
+        </Button>
+      </div>
+    </Field>
+  );
+}
+
+/** After sending: who was e-mailed, whose link the admin has to pass on (no
+ * mail here, or the e-mail failed), and what the server refused. */
+function EmailOutcomes({ outcomes }: { outcomes: EmailOutcome[] }) {
+  type Made = Extract<EmailOutcome, { created: CreatedInvitation }>;
+  const made = outcomes.filter((o): o is Made => "created" in o);
+  const sent = made.filter((o) => o.created.emailDelivery === "sent");
+  const toPassOn = made.filter((o) => o.created.emailDelivery !== "sent");
+  const refused = outcomes.filter(
+    (o): o is Extract<EmailOutcome, { error: string }> => "error" in o,
+  );
+  const failedToSend = toPassOn.some(
+    (o) => o.created.emailDelivery === "failed",
+  );
+  return (
+    <div className="flex flex-col gap-3">
+      {sent.length > 0 && (
+        <Alert variant="default">
+          <AlertDescription>
+            {sent.length === 1
+              ? `Invite e-mailed to ${sent[0]!.email}.`
+              : `Invites e-mailed to ${sent.length} people: ${sent.map((o) => o.email).join(", ")}.`}
+          </AlertDescription>
+        </Alert>
+      )}
+      {toPassOn.length > 0 && (
+        <>
+          <Alert variant={failedToSend ? "destructive" : "warning"}>
+            <TriangleAlert />
+            <AlertDescription>
+              {failedToSend
+                ? "Some e-mails could not be sent. Those invites were made: send each person their link yourself. Each link is shown only once."
+                : "No e-mail was sent. Send each person their link yourself; each one opens it in a browser. Each link is shown only once."}
+            </AlertDescription>
+          </Alert>
+          {toPassOn.map((o, index) => (
+            <CopyableLink
+              key={o.email}
+              id={`invite-people-link-${index}`}
+              label={o.email}
+              link={o.created.link}
+            />
+          ))}
+        </>
+      )}
+      {refused.length > 0 && (
+        <div
+          role="alert"
+          className="flex flex-col gap-1 text-xs text-destructive"
+        >
+          <span>
+            {refused.length === 1
+              ? "This invite wasn’t made:"
+              : "These invites weren’t made:"}
+          </span>
+          {refused.map((o) => (
+            <span key={o.email}>
+              {o.email}: {o.error}
+            </span>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
 
 function InvitationList({
   query,
@@ -448,8 +774,12 @@ function InvitationList({
   if (query.isError) {
     return (
       <p role="alert" className="text-xs text-destructive">
-        {failureText(query.error, 'Could not load the invitations.')}{' '}
-        <button type="button" className="underline" onClick={() => void query.refetch()}>
+        {failureText(query.error, "Could not load the invitations.")}{" "}
+        <button
+          type="button"
+          className="underline"
+          onClick={() => void query.refetch()}
+        >
           Try again
         </button>
       </p>
@@ -457,7 +787,11 @@ function InvitationList({
   }
   const invitations = query.data.invitations;
   if (invitations.length === 0) {
-    return <p className="text-xs text-foreground-muted">Nobody has been invited yet.</p>;
+    return (
+      <p className="text-xs text-foreground-muted">
+        Nobody has been invited yet.
+      </p>
+    );
   }
   return (
     <ul className="flex max-h-56 flex-col divide-y divide-border overflow-auto rounded-lg border border-border">
@@ -470,21 +804,23 @@ function InvitationList({
             className="flex items-center gap-3 px-3 py-2 text-xs"
           >
             <span className="min-w-0 flex-1 truncate text-foreground">
-              {invitation.email ?? 'Anyone with the link'}
+              {invitation.email ?? "Shareable link"}
             </span>
-            <span className="text-foreground-muted">{ROLE_LABEL[invitation.role]}</span>
-            <Badge variant={status === 'active' ? 'outline' : 'secondary'}>
-              {STATUS_LABEL[status]}
+            <span className="text-foreground-muted">
+              {ROLE_LABEL[invitation.role]}
+            </span>
+            <Badge variant={status === "active" ? "outline" : "secondary"}>
+              {statusLabel(invitation, status)}
             </Badge>
             <span className="w-24 text-foreground-muted">
-              {status === 'active' ? (
+              {status === "active" ? (
                 <>
                   until <AbsoluteTime value={invitation.expiresAt} />
                 </>
               ) : null}
             </span>
             <span className="w-16 text-right">
-              {status === 'active' && (
+              {status === "active" && (
                 <Button
                   variant="ghost"
                   size="sm"
@@ -492,7 +828,7 @@ function InvitationList({
                   disabled={revoking !== null}
                   onClick={() => onRevoke(invitation)}
                 >
-                  {revoking === invitation.id ? 'Revoking…' : 'Revoke'}
+                  {revoking === invitation.id ? "Revoking…" : "Revoke"}
                 </Button>
               )}
             </span>
