@@ -1760,11 +1760,13 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
             # Owned work, as upstream's sweeps: one process runs it.
             if management is not None and box_cluster:
                 own_restart_sweep(ownership, session_factory, router.post_as_agent)
-            # Core's own run of the hosted sweep, so a box request that runs
-            # out is marked even when no controller service polls. Only with a
-            # box cluster: any other server starts no loop and takes no lease.
+            # Core's own run of the hosted sweep, the only one: a controller's
+            # poll reads and sweeps nothing. Only on a server with cloud
+            # machines: any other starts no loop and takes no lease.
             start_hosted_sweep(
-                box_cluster,
+                box_cluster
+                or getattr(gateway_app.state, "hosted_controller_settings", None)
+                is not None,
                 ownership,
                 session_factory,
                 config,
