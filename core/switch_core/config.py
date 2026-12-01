@@ -45,6 +45,9 @@ _DB_ROLE_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,62}$")
 _TEAMS_APP_SHORT_NAME_LIMIT = 30
 # A Microsoft partner ID: digits, and a Teams manifest takes at most 10.
 _TEAMS_APP_PARTNER_ID_RE = re.compile(r"[0-9]{1,10}")
+# Room in an upload's body for its caption (64 Ki characters at most, four
+# bytes each), its other form fields and each part's headers and boundary.
+UPLOAD_FORM_OVERHEAD_BYTES = 1024 * 1024
 
 
 def _require_rsa_private_key(name: str, pem: str) -> rsa.RSAPrivateKey:
@@ -967,6 +970,26 @@ class SwitchConfig(BaseSettings):
     # a collaboration bridge will relay out). Uploads over this raise instead
     # of being truncated or silently dropped.
     agent_media_max_bytes: int = 20 * 1024 * 1024
+
+    # The most files an agent may post at once. A post over it is refused
+    # before any file is read.
+    agent_media_max_files: int = Field(default=10, ge=1)
+
+    # The largest request body any route but the two uploads takes: JSON,
+    # webhooks and controller routes. Checked before anything reads the body
+    # (`body_limit.py`), so it bounds what a caller can make the process hold
+    # before authentication. The largest documents an agent may send (a room
+    # document or a template, 1 MiB each) fit with room for JSON escaping.
+    request_max_bytes: int = Field(default=4 * 1024 * 1024, ge=1024)
+
+    @property
+    def upload_max_bytes(self) -> int:
+        """The body cap of the two upload routes: a full post of the largest
+        files, and room for the caption, the form fields and the part headers."""
+        return (
+            self.agent_media_max_files * self.agent_media_max_bytes
+            + UPLOAD_FORM_OVERHEAD_BYTES
+        )
 
     # The longest message, in characters, a sender may write to a room. Every
     # room row is copied to each agent in the room, so one message costs this
