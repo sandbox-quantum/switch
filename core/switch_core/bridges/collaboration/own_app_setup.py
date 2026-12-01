@@ -46,6 +46,12 @@ SLACK_BOT_EVENTS = (
     "agent_session_stopped",
 )
 
+#: Commands typed with `!` only, never registered as slash commands: the
+#: create-app link carries the whole manifest and has a length budget
+#: (`slack_create_url`). `!work-threads` is an experiment a room admin turns on
+#: by typing it.
+_NOT_SLASH = frozenset({"work-threads"})
+
 #: Slack refuses a slash command description longer than this.
 _SLACK_DESCRIPTION_MAX = 100
 
@@ -74,7 +80,6 @@ _SLACK_DESCRIPTIONS: dict[str, str] = {
     "agent-change": "Confirm or drop a change an agent asked for",
     "assign-agent": "Set routing to One agent",
     "unassign-agent": "Return routing to the workspace default",
-    "work-threads": "Put agent steps in a thread of their own",
     "add-room-admin": "Make someone a room admin",
     "remove-room-admin": "Remove a room admin",
     "list-room-admins": "Show the room's owner and admins",
@@ -111,7 +116,12 @@ def slack_manifest(flags: Mapping[str, bool]) -> dict[str, Any]:
     for command in commands_for(flags):
         # Only a command that does something is registered with Slack, and a
         # hidden one or one with no description is kept out of the listing.
-        if command.handler is None or command.hidden or not command.description.strip():
+        if (
+            command.handler is None
+            or command.hidden
+            or command.name in _NOT_SLASH
+            or not command.description.strip()
+        ):
             continue
         entry: dict[str, Any] = {
             "command": f"/{command.name}",
