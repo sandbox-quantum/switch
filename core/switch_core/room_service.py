@@ -1038,10 +1038,6 @@ class RoomService:
 
     async def create_room(self, config: RoomCreateConfig) -> RoomCreateResult:
         await self._validate_attachments(config)
-        # Before anything is provisioned, as the checks below: a room refused
-        # once its channel exists would leave the channel behind.
-        async with self._session_factory() as session:
-            await require_room_room(session, self._quotas, config.created_by, utc_now())
         # Before anything is provisioned: a name refused after the channel and
         # the room exist would leave both behind. Alias collisions need the
         # resolved agents and are checked with them, below.
@@ -1049,6 +1045,8 @@ class RoomService:
             validate_role_name(spec.name)
         for alias in (config.aliases or {}).values():
             validate_alias_format(alias)
+        async with self._session_factory() as session:
+            await require_room_room(session, self._quotas, config.created_by, utc_now())
         # Validate the group up front so a bad id fails before we provision a
         # room / external channel. Filing a room in a group needs a workspace
         # admin; checked first, so a refusal does not reveal which groups exist.

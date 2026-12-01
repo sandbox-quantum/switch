@@ -130,6 +130,14 @@ class _Config:
     agent_requests_per_caller = 4
     agent_unknown_token_lookups = 4
     agent_open_caller_share = 0.5
+    quota_agents_per_user = 100
+    quota_agents_per_workspace = 500
+    quota_subagents_per_agent = 100
+    quota_rooms_per_workspace = 5000
+    quota_rooms_per_user_per_hour = 100
+    quota_api_keys_per_user = 50
+    quota_controllers_per_user = 20
+    quota_enrollment_codes_per_user = 10
 
 
 def _bridge_app() -> FastAPI:
