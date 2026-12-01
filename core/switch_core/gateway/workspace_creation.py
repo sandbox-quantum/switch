@@ -48,10 +48,9 @@ from switch_core.db.tenant_lookup import tenants_of_organization
 from switch_core.gateway.auth import (
     AuthenticatedCaller,
     SignedIn,
+    creation_refusal,
     every_workspace_of,
-    second_organization_refusal,
     set_session_cookie,
-    workspace_creation_refusal,
 )
 from switch_core.gateway.dependencies import current_telemetry
 from switch_core.gateway.directory_errors import (
@@ -195,7 +194,7 @@ async def lock_workspace_allowance(
 ) -> User:
     """Lock the caller's row and raise 403 unless they may create one more
     workspace, or 409 for a `new_organization` when they have created one
-    already (`second_organization_refusal`). Returns the locked row, for the
+    already (`creation_refusal`). Returns the locked row, for the
     caller to count the creation on.
 
     Creating a workspace is not just a row: `all_tenant_ids()` drives a fan-out
@@ -204,7 +203,7 @@ async def lock_workspace_allowance(
     (`docs/old/multi-tenancy-phase2-tenants.md`, §5). A limit of 0 closes
     creation entirely, which is how a deployment that is not ready to offer
     self-service says so; `invite_only` sign-up closes creating organizations.
-    What is refused, and why, is `workspace_creation_refusal`'s, so
+    What is refused, and why, is `creation_refusal`'s, so
     `GET /auth/session` reports the same answer this enforces.
 
     The bound is on workspaces created (`users.workspaces_created`), not on
@@ -239,22 +238,11 @@ async def lock_workspace_allowance(
         ) from exc
     if user is None:
         raise HTTPException(status_code=401, detail="Unknown user")
-    if new_organization and (
-        second := second_organization_refusal(
-            config,
-            is_operator=False,
-            organizations_created=user.organizations_created,
-        )
-    ):
-        raise HTTPException(status_code=409, detail=second)
-    refusal = workspace_creation_refusal(
-        config,
-        is_operator=False,
-        workspaces_created=user.workspaces_created,
-        new_organization=new_organization,
+    refusal = creation_refusal(
+        config, user, is_operator=False, new_organization=new_organization
     )
     if refusal is not None:
-        raise HTTPException(status_code=403, detail=refusal)
+        raise refusal
     return user
 
 
@@ -310,21 +298,11 @@ async def create_organization_for(
     if user is None:
         raise HTTPException(status_code=401, detail="User not found")
     if not caller.is_operator:
-        refusal = workspace_creation_refusal(
-            config,
-            is_operator=False,
-            workspaces_created=user.workspaces_created,
-            new_organization=True,
+        refusal = creation_refusal(
+            config, user, is_operator=False, new_organization=True
         )
         if refusal is not None:
-            raise HTTPException(status_code=403, detail=refusal)
-        second = second_organization_refusal(
-            config,
-            is_operator=False,
-            organizations_created=user.organizations_created,
-        )
-        if second is not None:
-            raise HTTPException(status_code=409, detail=second)
+            raise refusal
         # Where the organization is made in the shared account, nothing is
         # sent there until its creator has accepted the current license; the
         # dashboard's onboarding asks for it first. Elsewhere the web sign-up

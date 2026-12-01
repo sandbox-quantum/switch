@@ -1491,6 +1491,33 @@ def second_organization_refusal(
     return SECOND_ORGANIZATION_REFUSAL if organizations_created > 0 else None
 
 
+def creation_refusal(
+    config: SwitchConfig, user: User, *, is_operator: bool, new_organization: bool
+) -> HTTPException | None:
+    """Why `user` may not create a workspace, or with `new_organization` an
+    organization and its first workspace, as the answer to raise, or None if
+    they may: 403 for `workspace_creation_refusal`, then 409 for
+    `second_organization_refusal`. One answer for `POST /organizations`, the
+    allowance it locks (`lock_workspace_allowance`) and `GET /auth/session`."""
+    refusal = workspace_creation_refusal(
+        config,
+        is_operator=is_operator,
+        workspaces_created=user.workspaces_created,
+        new_organization=new_organization,
+    )
+    if refusal is not None:
+        return HTTPException(status_code=403, detail=refusal)
+    if new_organization:
+        second = second_organization_refusal(
+            config,
+            is_operator=is_operator,
+            organizations_created=user.organizations_created,
+        )
+        if second is not None:
+            return HTTPException(status_code=409, detail=second)
+    return None
+
+
 def second_workspace_refusal(config: SwitchConfig, *, is_operator: bool) -> str | None:
     """Why this caller may not add a workspace to the organization their
     session is in, or None if they may. Their session is bound to one of its
@@ -1610,14 +1637,6 @@ def describe_session_state(
 
     is_operator = user.role == "admin"
 
-    def refusal(new_organization: bool) -> str | None:
-        return workspace_creation_refusal(
-            config,
-            is_operator=is_operator,
-            workspaces_created=user.workspaces_created,
-            new_organization=new_organization,
-        )
-
     return SessionStateResponse(
         user=SessionStateUser(
             id=user.id,
@@ -1632,11 +1651,8 @@ def describe_session_state(
         # A deployment that is not isolating tenants keeps to the one it has,
         # for operators too: creating would refuse any name.
         can_create_workspace=tenants_isolated
-        and refusal(True) is None
-        and second_organization_refusal(
-            config,
-            is_operator=is_operator,
-            organizations_created=user.organizations_created,
+        and creation_refusal(
+            config, user, is_operator=is_operator, new_organization=True
         )
         is None
         and not (
@@ -1648,7 +1664,10 @@ def describe_session_state(
         and tenant is not None
         and not linked_organization
         and tenant.organization_role == ORGANIZATION_ADMIN_ROLE
-        and refusal(False) is None
+        and creation_refusal(
+            config, user, is_operator=is_operator, new_organization=False
+        )
+        is None
         and second_workspace_refusal(config, is_operator=is_operator) is None,
         one_workspace_per_organization=linked_organization
         or second_workspace_refusal(config, is_operator=is_operator) is not None,
