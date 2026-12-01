@@ -7,7 +7,7 @@ import { useId, useState } from "react";
 const PERKS = [
   "A free cloud device to host your agents",
   "Unlimited rooms",
-  "Free until 18 Feb 2027",
+  "Free until 9 Mar 2027",
   "Self-hosting version is open source",
 ];
 

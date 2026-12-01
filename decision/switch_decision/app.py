@@ -4,6 +4,7 @@ an untagged message, GET /health reports the backend and its model server.
 The HTTP contract is fixed in the decision-routing-setup change (contracts.md,
 section 1); see decision/README.md."""
 
+import asyncio
 import hmac
 import logging
 import time
@@ -34,7 +35,8 @@ from switch_decision.config import (
     load_settings,
     nameable_backends,
 )
-from switch_decision.fallback import BothFailed, Raced, race
+from switch_decision.fallback import BothFailed, Call, Raced, race
+from switch_decision.keepwarm import KEEPWARM_REQUEST, LastCall, keep_warm
 from switch_decision.logging_setup import (
     RequestIdMiddleware,
     adopt_uvicorn_loggers,
@@ -45,9 +47,30 @@ from switch_decision.logging_setup import (
 )
 from switch_decision.models import DecideRequest, DecideResponse
 from switch_decision.otlp_logs import load_otlp_settings, start_log_shipping
-from switch_decision.prompt import NONE, conversation_state
+from switch_decision.otlp_metrics import (
+    EXPORT_INTERVAL_SECONDS,
+    METRICS,
+    start_metric_shipping,
+)
+from switch_decision.prompt import NONE, HistoryLimits, conversation_state, people_state
 
 logger = logging.getLogger("switch_decision")
+
+
+def _context_kind(req: DecideRequest, limits: HistoryLimits) -> str:
+    """Which conversation facts the prompt carried, for the decide log line:
+    exchange (mid-exchange with an agent), people (inside an exchange between
+    people), both joined by +, or none."""
+    kinds = [
+        name
+        for name, facts in (
+            ("exchange", conversation_state(req, limits)),
+            ("people", people_state(req, limits)),
+        )
+        if facts
+    ]
+    return "+".join(kinds) or "none"
+
 
 log_settings = load_log_settings()
 process_id = new_process_id(log_settings.pod_name)
@@ -62,6 +85,31 @@ MODEL_HEADER = "X-Decision-Model"
 
 settings = load_settings()
 client: httpx.AsyncClient | None = None
+# The default backend's last call, which keep-warm waits on.
+last_default_call = LastCall()
+
+
+async def _keepwarm_call() -> None:
+    await ask(_client(), default_settings(settings), KEEPWARM_REQUEST, None)
+
+
+def start_keepwarm(s: Settings) -> asyncio.Task[None] | None:
+    if s.keepwarm_s is None:
+        return None
+    used = default_settings(s)
+    last_default_call.touch()
+    logger.info(
+        "Keep-warm on: a minimal call to %s (%s) after %gs without a call to it",
+        used.backend,
+        used.model,
+        s.keepwarm_s,
+    )
+    return asyncio.create_task(
+        keep_warm(
+            _keepwarm_call, s.keepwarm_s, s.deadline_s, last_default_call, METRICS
+        ),
+        name="keep-warm",
+    )
 
 
 @asynccontextmanager
@@ -75,11 +123,29 @@ async def lifespan(_: FastAPI):
         environment=log_settings.environment,
         instance_id=process_id,
     )
+    metric_shipping = start_metric_shipping(
+        otlp_settings,
+        service_name=log_settings.service_name,
+        service_version=version,
+        environment=log_settings.environment,
+        instance_id=process_id,
+        pod_name=log_settings.pod_name,
+        interval_seconds=EXPORT_INTERVAL_SECONDS,
+    )
     client = httpx.AsyncClient()
+    warm = start_keepwarm(settings)
     try:
         yield
     finally:
+        if warm is not None:
+            warm.cancel()
+            try:
+                await warm
+            except asyncio.CancelledError:
+                pass
         await client.aclose()
+        if metric_shipping is not None:
+            await metric_shipping.aclose()
         if shipping is not None:
             await shipping.aclose()
 
@@ -106,17 +172,19 @@ async def _backend_unavailable(_: Request, exc: BackendUnavailable) -> JSONRespo
 
 
 class DecideFailed(Exception):
-    def __init__(self, detail: str, kind: ErrorKind):
+    def __init__(self, detail: str, kind: ErrorKind, deadline_exceeded: bool):
         super().__init__(detail)
         self.detail = detail
         self.kind = kind
+        self.deadline_exceeded = deadline_exceeded
 
 
 @app.exception_handler(DecideFailed)
 async def _decide_failed(_: Request, exc: DecideFailed) -> JSONResponse:
-    return JSONResponse(
-        status_code=502, content={"detail": exc.detail, "error_kind": exc.kind}
-    )
+    content: dict = {"detail": exc.detail, "error_kind": exc.kind}
+    if exc.deadline_exceeded:
+        content["deadline_exceeded"] = True
+    return JSONResponse(status_code=502, content=content)
 
 
 @app.middleware("http")
@@ -262,7 +330,59 @@ async def health() -> dict:
         if fallback
         else None,
         "backends": {name: backend_entry(settings, name) for name in names},
+        "history_limit": settings.history_limit,
+        "thread_history_limit": settings.thread_history_limit,
+        "deadline_s": settings.deadline_s,
+        "keepwarm_s": settings.keepwarm_s,
     }
+
+
+def metered(used: Settings, call: Call) -> Call:
+    """`call`, counted in the metrics: its outcome, a failure's kind, Bedrock's
+    retries and an answer's tokens. A call to the default backend also resets
+    keep-warm's idle timer."""
+    labels = {"backend": used.backend, "model": used.model}
+    default = default_settings(settings)
+    to_default = (used.backend, used.model) == (default.backend, default.model)
+
+    def counted(outcome: str, retries: int) -> None:
+        METRICS.add("decision.calls", 1, outcome=outcome, **labels)
+        if retries:
+            METRICS.add("decision.retries", retries, **labels)
+
+    async def run() -> ModelAnswer:
+        if to_default:
+            last_default_call.touch()
+        try:
+            answer = await call()
+        except InvalidChoiceError as exc:
+            counted("invalid_choice", exc.retries)
+            raise
+        except ModelServerError as exc:
+            counted(exc.kind, exc.retries)
+            METRICS.add("decision.backend_errors", 1, kind=exc.kind, **labels)
+            raise
+        except asyncio.CancelledError:
+            counted("cancelled", 0)
+            raise
+        except Exception:
+            counted("error", 0)
+            raise
+        finally:
+            if to_default:
+                last_default_call.touch()
+        counted("answered", answer.retries)
+        for direction, tokens in (
+            ("input", answer.prompt_tokens),
+            ("output", answer.output_tokens),
+        ):
+            if tokens:
+                METRICS.add(
+                    "decision.tokens", tokens, direction=direction, model=used.model
+                )
+        return answer
+
+    return run
 
 
 @app.post("/decide")
@@ -276,11 +396,44 @@ async def decide(req: DecideRequest, request: Request) -> DecideResponse:
     candidates = len(req.agents)
     started = time.monotonic()
     try:
-        raced = await race(
-            partial(ask, _client(), used, req, api_key),
-            None if fallback is None else partial(ask, _client(), fallback, req, None),
-            settings.fallback_after_s,
+        raced = await asyncio.wait_for(
+            race(
+                metered(used, partial(ask, _client(), used, req, api_key)),
+                None
+                if fallback is None
+                else metered(fallback, partial(ask, _client(), fallback, req, None)),
+                settings.fallback_after_s,
+            ),
+            settings.deadline_s,
         )
+    except TimeoutError:
+        elapsed_ms = int((time.monotonic() - started) * 1000)
+        METRICS.add("decision.deadline_exceeded", 1)
+        fields, args = "", []
+        if fallback is not None:
+            METRICS.add("decision.fallback", 1, outcome="deadline")
+            fields = " fallback=deadline fallback_backend=%s fallback_model=%s"
+            args = [fallback.backend, fallback.model]
+        logger.warning(
+            "decide failed backend=%s model=%s candidates=%d latency_ms=%d "
+            "error_kind=model_server_timeout error=deadline deadline_exceeded=true "
+            "deadline_s=%g elapsed_ms=%d" + fields,
+            used.backend,
+            used.model,
+            candidates,
+            elapsed_ms,
+            settings.deadline_s,
+            elapsed_ms,
+            *args,
+        )
+        asked = f"{used.backend} ({used.model})" + (
+            "" if fallback is None else f" or {fallback.backend} ({fallback.model})"
+        )
+        raise DecideFailed(
+            f"no answer from {asked} within the {settings.deadline_s:g}s deadline",
+            "model_server_timeout",
+            deadline_exceeded=True,
+        ) from None
     except BothFailed as exc:
         assert fallback is not None
         primary = exc.primary_error
@@ -301,7 +454,8 @@ async def decide(req: DecideRequest, request: Request) -> DecideResponse:
             exc.fallback_error.log_text,
             int((time.monotonic() - started) * 1000),
         )
-        raise DecideFailed(str(primary), primary.kind) from primary
+        METRICS.add("decision.fallback", 1, outcome="failed")
+        raise DecideFailed(str(primary), primary.kind, False) from primary
     except ModelServerError as exc:
         latency_ms = int((time.monotonic() - started) * 1000)
         logger.warning(
@@ -313,8 +467,10 @@ async def decide(req: DecideRequest, request: Request) -> DecideResponse:
             exc.kind,
             exc.log_text,
         )
-        raise DecideFailed(str(exc), exc.kind) from exc
+        raise DecideFailed(str(exc), exc.kind, False) from exc
     total_ms = int((time.monotonic() - started) * 1000)
+    if raced.outcome is not None:
+        METRICS.add("decision.fallback", 1, outcome=raced.outcome)
     answered = fallback if raced.by_fallback and fallback is not None else used
     # A request's own threshold (a workspace's) holds for either backend.
     threshold = (
@@ -348,6 +504,10 @@ async def decide(req: DecideRequest, request: Request) -> DecideResponse:
             model=answered.model,
             backend=answered.backend,
             latency_ms=latency_ms,
+            fallback=raced.outcome,
+            answered_by=answered.backend,
+            prompt_tokens=None,
+            output_tokens=None,
         )
     min_lead = None if req.confidence_threshold is not None else answered.min_lead
     picked, rule, lead = pick(answer, threshold, min_lead)
@@ -366,7 +526,7 @@ async def decide(req: DecideRequest, request: Request) -> DecideResponse:
         latency_ms,
         rule,
         "-" if lead is None else f"{lead:.2f}",
-        "exchange" if conversation_state(req, answered.history_limit) else "none",
+        _context_kind(req, answered.history_limits),
         *race_args,
     )
     return DecideResponse(
@@ -381,6 +541,10 @@ async def decide(req: DecideRequest, request: Request) -> DecideResponse:
         model=answered.model,
         backend=answered.backend,
         latency_ms=latency_ms,
+        fallback=raced.outcome,
+        answered_by=answered.backend,
+        prompt_tokens=answer.prompt_tokens,
+        output_tokens=answer.output_tokens,
     )
 
 

@@ -56,20 +56,55 @@ export type RoomRole = {
 export type RoomRoleInput = { name: string; instructions: string; exclusive: boolean };
 
 /**
- * A room's auto-route setting (`!auto-route`) and whether it can take effect:
- * `available` is false when the feature is off or the workspace has no
- * decision backend, and `reason` then says what is missing.
+ * How a message that tags no agent reaches one in a room: Auto-route (the
+ * decision model picks an agent, or nobody), Follow-ups (the agent a person
+ * was just talking with), Mentions only (nobody) or One agent (a named agent).
  */
-export type RoomAutoRoute = {
-  on: boolean;
-  available: boolean;
-  reason: string | null;
-  fallbackAgent: string | null;
-  fallbackAgentName: string | null;
-  /** The room's assigned agent (`!assign-agent`), which gets every message first. */
-  assignedAgent: string | null;
-  assignedAgentName: string | null;
+export type RoutingMode = 'auto_route' | 'follow_ups' | 'mentions_only' | 'one_agent';
+
+/** The modes a workspace may make its default: every mode but One agent, which names a room's own agent. */
+export type DefaultRoutingMode = Exclude<RoutingMode, 'one_agent'>;
+
+/**
+ * Where a room's mode comes from: its own choice, the workspace's default,
+ * or the server's default when the workspace has not chosen one.
+ */
+export type RoutingSource = 'own' | 'workspace_default' | 'server_default';
+
+/** An agent a routing setting names. */
+export type RoutingAgent = { id: string; name: string };
+
+/**
+ * A room's routing (the gateway's room `routing`): the mode that applies,
+ * where it comes from, the agent One agent names, and the triage agent that
+ * gets the messages Auto-route can't decide while it is failing.
+ * `autoRouteAvailable` and `autoRouteReason` say whether Auto-route can act
+ * here (a workspace with no decision service can't), in the server's words.
+ */
+export type RoomRouting = {
+  mode: RoutingMode;
+  agent: RoutingAgent | null;
+  source: RoutingSource;
+  fallbackAgent: RoutingAgent | null;
+  autoRouteAvailable: boolean;
+  autoRouteReason: string | null;
 };
+
+/** What a routing write answers with: the room's routing less whether Auto-route can act, which a mode does not change. */
+export type RoomRoutingState = Pick<RoomRouting, 'mode' | 'agent' | 'source' | 'fallbackAgent'>;
+
+/** What naming the triage agent answers with: the agent, and whether Auto-route can act. */
+export type RoomTriageState = Pick<
+  RoomRouting,
+  'fallbackAgent' | 'autoRouteAvailable' | 'autoRouteReason'
+>;
+
+/**
+ * A change to a room's routing (`PUT /rooms/{id}/routing`): a mode, or
+ * `default` to follow the workspace's default again. One agent names its
+ * agent by name.
+ */
+export type RoomRoutingChange = { mode: RoutingMode | 'default'; agent: string | null };
 
 /** One room as its settings show it (the gateway's `RoomDetail`). */
 export type RoomSettingsRoom = {
@@ -95,8 +130,8 @@ export type RoomSettingsRoom = {
   /** Undefined from a server that predates the field. */
   channelOnDelete?: ChannelRetirement | null;
   roles: RoomRole[];
-  /** Undefined from a server that predates decision routing. */
-  autoRoute?: RoomAutoRoute;
+  /** Undefined from a server that predates one routing mode per room. */
+  routing?: RoomRouting;
 };
 
 /** A room as the gateway answers for it, with what the signed-in person may do there. */
@@ -194,7 +229,9 @@ export type RoomSettingsHost = {
   syncRoomName: () => Promise<RoomSettingsRoom>;
   setGroup: (groupId: string | null) => Promise<RoomSettingsRoom>;
   setArchived: (archived: boolean) => Promise<RoomSettingsRoom>;
-  setAutoRoute: (changes: { on?: boolean; fallbackAgent?: string | null }) => Promise<void>;
+  setRouting: (change: RoomRoutingChange) => Promise<void>;
+  /** Names the room's triage agent for Auto-route, or nobody. */
+  setTriageAgent: (agentId: string | null) => Promise<void>;
   createRole: (role: RoomRoleInput) => Promise<void>;
   updateRole: (
     name: string,
