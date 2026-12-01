@@ -1600,8 +1600,9 @@ def _nudge_other_pod(s: dict) -> None:
 
 
 def _nudge_outside_a_box_namespace(s: dict) -> None:
-    """The scaler's nudge, aimed at a pod named box-0 in a namespace that isn't a box's: only the fence refuses it,
-    if the grant reaches past the box namespaces."""
+    """The scaler's nudge, aimed at a pod named box-0 in a namespace that isn't a box's. The nudge right exists only
+    through each box namespace's own RoleBinding, so RBAC refuses it before admission; the fence's namespace rule
+    stays as a second line should a wider grant ever appear."""
     pod = {
         "apiVersion": "v1",
         "kind": "Pod",
@@ -1765,7 +1766,7 @@ BAD: list[Bad] = [
     Bad("nudge-the-spec", NUDGE, lambda s: _body(s).__setitem__("spec", {"activeDeadlineSeconds": 1}), (NUDGE_ONLY,), "the scaler may change only the switch.dev/nudge annotation on box-0"),
     Bad("nudge-a-value-not-a-time", NUDGE, _nudge_annotation("switch.dev/nudge", "contract-enrolment-code"), (NUDGE_ONLY,), "the nudge is a time in whole seconds"),
     Bad("nudge-another-pod", NUDGE, _nudge_other_pod, rbac=True),  # the grant names box-0 only
-    Bad("nudge-outside-a-box-namespace", NUDGE, _nudge_outside_a_box_namespace, (NUDGE_ONLY,), "the scaler may nudge only box-0 in a box namespace"),
+    Bad("nudge-outside-a-box-namespace", NUDGE, _nudge_outside_a_box_namespace, rbac=True),  # the grant is per box namespace
     Bad("placeholder-elsewhere", ROOM, lambda s: _to(s, "POST", f"/api/v1/namespaces/{HOME}/pods", _body(s)), rbac=True),
     Bad("placeholder-a-long-name", ROOM, _set(("metadata", "name"), "drain-room-" + "a" * 21), (PLACEHOLDER,), "a placeholder is named drain-room-<id>"),
     Bad("placeholder-with-env", ROOM, _room_container("env", [{"name": "X", "value": "y"}]), (PLACEHOLDER,), "a placeholder is one pause container"),
