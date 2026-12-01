@@ -939,7 +939,10 @@ def test_an_open_split_box_reaches_any_host_but_the_ai_providers_and_its_control
     assert "http_access allow b_ada" in conf
     deny = conf.index("http_access deny b_ada ai_ada")
     assert deny < conf.index("http_access allow b_ada")  # the AI providers are refused first
-    assert "acl ai_ada dstdomain -n aiplatform.googleapis.com oauth2.googleapis.com" in conf
+    assert (
+        "acl ai_ada dstdomain -n aiplatform.googleapis.com api.anthropic.com api.openai.com oauth2.googleapis.com"
+        in conf
+    )
     assert "ada.list" not in files  # no list limits the agents
     assert files["ada.ctl.list"].split() == box.ctl_hosts()  # the controller's login is unchanged
     assert "http_access allow CONNECT c_ada lc_ada" in conf
@@ -1370,3 +1373,18 @@ def test_a_pass_writes_the_host_rules_beside_the_box_files() -> None:
     assert HOST_RULES_CONF in kube.files and "_rules-1.list" in kube.files
     reconcile_once(kube, boxes, PROXY)
     assert HOST_RULES_CONF not in kube.files and "_rules-1.list" not in kube.files
+
+
+def test_the_controller_reaches_every_provider_its_gateway_forwards_and_the_agents_none_of_them():
+    """Anthropic, OpenAI and Vertex: the gateway's providers are on the controller's list, and refused to a split
+    box's agents even with the open web, so their calls go through the gateway and its daily cap."""
+    box = BoxEgress("agents-user-ada", (), split=True, open_web=True)
+    files, conf = _conf(box)
+    for host in ("api.anthropic.com", "api.openai.com", "aiplatform.googleapis.com"):
+        assert host in files["ada.ctl.list"].split()
+        [deny] = [line for line in conf if line.startswith("acl ai_ada dstdomain -n ")]
+        assert host in deny.split()
+    closed = BoxEgress("agents-user-bea", (), split=True)
+    closed_files, _ = _conf(closed)
+    assert "api.anthropic.com" not in closed_files["bea.list"].split()
+    assert "api.anthropic.com" in closed_files["bea.ctl.list"].split()
