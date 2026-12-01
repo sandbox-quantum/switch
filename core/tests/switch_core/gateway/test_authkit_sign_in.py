@@ -815,9 +815,8 @@ class TestTheAddressASignInCameFrom:
         return SimpleNamespace(client=SimpleNamespace(host=client), headers={})
 
     def test_a_clients_own_address_is_sent(self) -> None:
-        assert (
-            authkit_sign_in.client_ip(self._request("198.51.100.7")) == "198.51.100.7"
-        )  # type: ignore[arg-type]
+        request = self._request("198.51.100.7")
+        assert authkit_sign_in.client_ip(request) == "198.51.100.7"  # type: ignore[arg-type]
 
     def test_an_ipv4_address_carried_in_ipv6_is_sent_as_ipv4(self) -> None:
         request = self._request("::ffff:198.51.100.7")
