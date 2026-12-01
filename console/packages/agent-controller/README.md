@@ -365,6 +365,15 @@ when the provider does not sign in with the login, and `provider_login_missing`
 when there is none. From then on the provider is reported ready with
 `auth_source: "sealed"`.
 
+On a box, a login can also be checked before it is given: Switch queues a
+`provider.check_login` operation carrying the sealed login, and the controller
+opens it, keeps nothing of it, and answers with the verdict alone (it succeeds,
+or fails with `login_rejected` or `login_not_checked`). A Codex API key is
+checked by listing OpenAI's models with it through the box's proxy, a Vertex
+AI login by asking Google for a token; neither passes on anything the provider
+said. Switch Cloud's web page checks an OpenAI key this way before giving it,
+so a key OpenAI turns down never replaces one that works.
+
 - The machine's own login comes first. A given login is used only for a
   provider the machine has none for, on `PATH` or in the `--env-file`.
 - An agent using a given login gets it with its relay credentials. Its token

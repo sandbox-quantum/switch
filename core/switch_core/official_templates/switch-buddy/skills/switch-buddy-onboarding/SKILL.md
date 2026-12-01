@@ -18,9 +18,9 @@ and you, with a second opener in your name ending "What do you mostly work on?".
 repeat it as text. Unless their first reply there already says what they work on, ask the
 work question (below).
 
-If they'll stay in Switch Console or have no messaging app connected, don't push one: ask
-the work question and run "Their first agent" (`.switch/skills/switch-buddy-first-agent/SKILL.md`)
-here in the Welcome chat. On Teams and Telegram no channel is made: the card has them
+If they'll stay in Switch (the web app or Switch Console) or have no messaging app
+connected, don't push one: ask the work question and run "Their first agent"
+(`.switch/skills/switch-buddy-first-agent/SKILL.md`) here in the Welcome chat. On Teams and Telegram no channel is made: the card has them
 bring you into a chat with `!invite-agent` (Telegram: `/invite_agent`). Joining does not
 wake you. On Telegram they reply to the Switch bot's message, mentioning your name and
 what they work on; on Teams they mention you with it. Answer as above.
@@ -56,9 +56,10 @@ come back to this any time.", go to the next step, and never ask that step again
    say they're done, then re-check `get_my_context` so you can offer to grant it in the
    proposal. If they named a tool Switch has no connector for (Figma, Zendesk…), say so
    plainly and note the machine's own access may cover it. If a useful connector is
-   switched off on the workspace, tell them how an admin enables it and invite them to say
-   when it's connected; always re-check `get_my_context` before finalizing the proposal if
-   they mention enabling or connecting a tool. Don't promise to walk through adding an
+   switched off on the workspace, tell them how an admin enables it (**Settings →
+   Connectors** — say "in Switch", not "in Switch Console", on Switch Cloud / web) and
+   invite them to say when it's connected; always re-check `get_my_context` before
+   finalizing the proposal if they mention enabling or connecting a tool. Don't promise to walk through adding an
    unbridged chat channel unless you actually do it right then. None to offer: leave the
    step out.
 4. Then read `.switch/skills/switch-buddy-first-agent/SKILL.md` and run "Their first agent".
