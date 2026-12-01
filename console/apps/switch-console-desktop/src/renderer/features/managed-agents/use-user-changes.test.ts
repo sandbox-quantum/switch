@@ -6,7 +6,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { UserChangesEvent } from '@shared/events/userChangesEvents';
 
 const listeners = new Set<(event: UserChangesEvent) => void>();
-const watch = vi.fn(async () => false);
+const watch = vi.fn(async (): Promise<string[] | null> => null);
 const unwatch = vi.fn(async () => {});
 
 vi.mock('@renderer/lib/ipc', () => ({
@@ -22,7 +22,7 @@ vi.mock('@renderer/features/workspaces/workspaces-store', () => ({
   workspacesStore: { idOnServerInScope: () => 'w1' },
 }));
 
-const { useUserChangesLive } = await import('./use-user-changes');
+const { pushesChanges, useUserChangesLive } = await import('./use-user-changes');
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -55,10 +55,13 @@ describe('useUserChangesLive', () => {
     expect(watch).toHaveBeenCalledTimes(1);
     expect(listeners.size).toBe(1);
 
+    expect(pushesChanges('s1', 'w1', 'machine')).toBe(false);
     await act(async () => {
       emit({ serverId: 's1', workspaceId: 'w1', type: 'live', kinds: ['machine'] });
     });
     expect(seen.every(Boolean)).toBe(true);
+    expect(pushesChanges('s1', 'w1', 'machine')).toBe(true);
+    expect(pushesChanges('s1', 'w1', 'room')).toBe(false);
     invalidate.mockClear();
 
     await act(async () => {
@@ -71,8 +74,31 @@ describe('useUserChangesLive', () => {
     });
     expect(invalidate).toHaveBeenCalledTimes(1);
 
+    await act(async () => {
+      emit({ serverId: 's1', workspaceId: 'w1', type: 'down' });
+    });
+    expect(pushesChanges('s1', 'w1', 'machine')).toBe(false);
+
     await act(async () => root.unmount());
     expect(unwatch).toHaveBeenCalledTimes(1);
     expect(listeners.size).toBe(0);
+  });
+
+  it('takes the kinds from a socket that was already live when it was watched', async () => {
+    watch.mockResolvedValueOnce(['managed_agent', 'room']);
+    const queryClient = new QueryClient();
+    vi.spyOn(queryClient, 'invalidateQueries').mockResolvedValue();
+    function Row() {
+      useUserChangesLive('s2');
+      return null;
+    }
+    const root = createRoot(document.createElement('div'));
+    await act(async () => {
+      root.render(createElement(QueryClientProvider, { client: queryClient }, createElement(Row)));
+    });
+    expect(pushesChanges('s2', 'w1', 'room')).toBe(true);
+
+    await act(async () => root.unmount());
+    expect(pushesChanges('s2', 'w1', 'room')).toBe(false);
   });
 });

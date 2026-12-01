@@ -494,7 +494,6 @@ async def list_rooms(
     room_store: Annotated[RoomStore, Depends(get_room_store)],
     room_group_store: Annotated[RoomGroupStore, Depends(get_room_group_store)],
     bridge_store: Annotated[CollaborationBridgeStore, Depends(get_bridge_store)],
-    external_user_store: Annotated[ExternalUserStore, Depends(get_external_user_store)],
     user_store: Annotated[UserStore, Depends(get_user_store)],
     user: Annotated[User, Depends(get_current_user)],
     is_admin: Annotated[bool, Depends(get_tenant_is_admin)],
@@ -512,10 +511,6 @@ async def list_rooms(
 
     bridge_ids = {r.bridge_id for r in rooms if r.bridge_id}
     bridges = {b.id: b for b in await bridge_store.get_many(session, bridge_ids)}
-    ext_client_to_name = {
-        eu.client_id: eu.external_username
-        for eu in await external_user_store.get_by_bridges(session, bridge_ids)
-    }
 
     if search:
         term = search.lower()
@@ -528,7 +523,9 @@ async def list_rooms(
     )
     room_ids = [room.id for room in rooms]
     agent_ids_by_room = await room_store.agent_ids_by_room(session, room_ids)
-    client_ids_by_room = await room_store.client_ids_by_room(session, room_ids)
+    external_names_by_room = await room_store.external_user_names_by_room(
+        session, room_ids, bridge_ids
+    )
     involved = await room_store.involved_room_ids(session, user.id, room_ids)
     administered = await room_store.admin_room_ids(session, user.id, list(involved))
     chat_members = await room_store.member_users_by_room(
@@ -545,11 +542,7 @@ async def list_rooms(
             # A Console chat's people are its members, not accounts on an app.
             connected_names = [name for _, name in chat_members.get(room.id, [])]
         else:
-            connected_names = sorted(
-                ext_client_to_name[cid]
-                for cid in client_ids_by_room.get(room.id, [])
-                if cid in ext_client_to_name
-            )
+            connected_names = external_names_by_room.get(room.id, [])
         bridge = bridges.get(room.bridge_id) if room.bridge_id else None
         bridge_display_name = bridge.display_name if bridge else None
         name = room.name
