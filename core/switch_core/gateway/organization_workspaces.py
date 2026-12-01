@@ -687,16 +687,25 @@ async def restore_organization_workspace(
     meanwhile skipped in the same commit. As archiving, done again when
     repeated."""
     acting = await acting_org_admin(session, user_store, organization_store, user)
-    if organization_directory.keeps_members_of(acting.organization) and any(
-        tenant_id != workspace_id
-        for tenant_id in await open_workspaces_of(
-            session_factory, acting.access.organization_id
+    if organization_directory.keeps_members_of(acting.organization):
+        # Locked to the commit, as deleting one is, so two of its workspaces
+        # restored at once can't each see none open and leave it two.
+        await session.scalar(
+            select(Organization)
+            .where(Organization.id == acting.access.organization_id)
+            .with_for_update(key_share=True)
         )
-    ):
-        raise HTTPException(status_code=409, detail=ALREADY_OPEN)
+        if any(
+            tenant_id != workspace_id
+            for tenant_id in await open_workspaces_of(
+                session_factory, acting.access.organization_id
+            )
+        ):
+            raise HTTPException(status_code=409, detail=ALREADY_OPEN)
     response = await _set_archived(
         session_factory, acting, workspace_id, archived=False
     )
+    await session.commit()
     await request.app.state.workspace_archive.reopened(workspace_id)
     logger.info("User %s restored workspace %s", user.id, workspace_id)
     return response

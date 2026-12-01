@@ -9,6 +9,7 @@ organization with no link keeps every route.
 
 from __future__ import annotations
 
+import asyncio
 import secrets
 from datetime import UTC, datetime
 
@@ -27,7 +28,11 @@ from switch_core.db.models import (
 from switch_core.db.session_scope import tenant_session
 from switch_core.db.stores.join_domain_store import JoinDomainStore
 from switch_core.gateway import dependencies as gw_deps
-from switch_core.gateway.auth import LINKED_ORGANIZATION_REFUSAL, create_jwt
+from switch_core.gateway.auth import (
+    LINKED_ORGANIZATION_REFUSAL,
+    create_jwt,
+    open_workspaces_of,
+)
 from switch_core.gateway.organization_workspaces import ALREADY_OPEN
 from switch_core.gateway.tenants import LAST_OPEN_WORKSPACE
 from switch_core.organization_directory import LocalDirectory
@@ -350,6 +355,33 @@ class TestRestore:
         assert second["can_restore"] is False
         assert restored.status_code == 409, restored.text
         assert restored.json()["detail"] == ALREADY_OPEN
+
+    async def test_two_restored_at_once_leave_one_open(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        """With none open, each restore sees the other's once it commits."""
+        app = _linked_app(session_factory)
+        org = await _organization(session_factory, app)
+        await _archive(session_factory, app, org)
+        async with tenant_session(session_factory, org.first) as session:
+            first = await session.get(Tenant, org.first)
+            assert first is not None
+            first.archived_at = datetime.now(UTC)
+            await session.commit()
+        await _link(session_factory, org)
+
+        async with (
+            _client(app, org.ada, org.first) as one,
+            _client(app, org.ada, org.first) as other,
+        ):
+            answers = await asyncio.gather(
+                one.post(f"{WORKSPACES}/{org.first}/restore"),
+                other.post(f"{WORKSPACES}/{org.second}/restore"),
+            )
+
+        assert sorted(answer.status_code for answer in answers) == [200, 409]
+        organization_id = await _organization_of(session_factory, org.second)
+        assert len(await open_workspaces_of(session_factory, organization_id)) == 1
 
     async def test_restoring_the_open_workspace_again_is_not_refused(
         self, session_factory: async_sessionmaker[AsyncSession]
