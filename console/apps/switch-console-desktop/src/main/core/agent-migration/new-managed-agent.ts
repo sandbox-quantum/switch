@@ -35,6 +35,7 @@ export const newManagedAgentService = new NewManagedAgentService({
         return { kind: 'created', switchAgentId: await createManagedAgent(server, body) };
       } catch (error) {
         if (!(error instanceof GatewayError)) throw error;
+        if (managementErrorCode(error) === 'machine_starting') return { kind: 'starting' };
         const failure = managedCreateFailureOf({
           kind: error.kind,
           status: error.status,

@@ -194,7 +194,6 @@ def _box_missing_events(registry: MetricsRegistry) -> float:
 # ── box_expected ──
 
 
-@pytest.mark.usefixtures("hosted_v2_on")
 async def test_a_box_is_expected_only_once_its_provision_is_done(
     harness: Harness,
 ) -> None:
@@ -225,7 +224,6 @@ async def test_a_box_is_expected_only_once_its_provision_is_done(
         assert (await _listed(hosted, box.machine_id))["box_expected"] is True
 
 
-@pytest.mark.usefixtures("hosted_v2_on")
 async def test_a_failed_provision_and_a_v1_machine_are_never_expected(
     harness: Harness,
 ) -> None:
@@ -254,7 +252,6 @@ async def test_a_failed_provision_and_a_v1_machine_are_never_expected(
 # ── a missing report ──
 
 
-@pytest.mark.usefixtures("hosted_v2_on")
 async def test_a_missing_box_is_asked_for_again_once(
     harness: Harness,
     hosted_metrics: MetricsRegistry,  # noqa: F811
@@ -315,7 +312,6 @@ async def test_a_missing_box_is_asked_for_again_once(
     assert _box_missing_events(hosted_metrics) == 0
 
 
-@pytest.mark.usefixtures("hosted_v2_on")
 async def test_a_box_lost_again_at_the_same_revision_goes_to_error(
     harness: Harness,
     hosted_metrics: MetricsRegistry,  # noqa: F811
@@ -344,7 +340,6 @@ async def test_a_box_lost_again_at_the_same_revision_goes_to_error(
     assert _box_missing_events(hosted_metrics) == 1
 
 
-@pytest.mark.usefixtures("hosted_v2_on")
 async def test_no_re_ask_for_a_box_whose_disk_is_named_for_removal(
     harness: Harness,
     hosted_metrics: MetricsRegistry,  # noqa: F811
@@ -371,7 +366,6 @@ async def test_no_re_ask_for_a_box_whose_disk_is_named_for_removal(
     assert _box_missing_events(hosted_metrics) == 1
 
 
-@pytest.mark.usefixtures("hosted_v2_on")
 async def test_a_cancelled_removal_doesnt_hold_the_re_ask(harness: Harness) -> None:
     owner = await add_member(harness.session_factory, "ada")
     async with _app(harness, owner) as hosted, harness.client() as client:
@@ -396,7 +390,6 @@ async def test_a_cancelled_removal_doesnt_hold_the_re_ask(harness: Harness) -> N
     assert len(await _entries(harness, box.machine_id, phase="requested")) == 2
 
 
-@pytest.mark.usefixtures("hosted_v2_on")
 async def test_no_re_ask_for_a_box_whose_controller_was_revoked(
     harness: Harness,
     hosted_metrics: MetricsRegistry,  # noqa: F811
@@ -427,7 +420,6 @@ def _set_users(hosted: httpx.AsyncClient, users: list[str] | None) -> None:
     )
 
 
-@pytest.mark.usefixtures("hosted_v2_on")
 async def test_no_re_ask_for_an_owner_off_the_lists_and_a_retry_starts_afresh(
     harness: Harness,
     hosted_metrics: MetricsRegistry,  # noqa: F811
@@ -464,7 +456,6 @@ async def test_no_re_ask_for_an_owner_off_the_lists_and_a_retry_starts_afresh(
         assert (await _state(harness, box)).state in ("queued", "provisioning")
 
 
-@pytest.mark.usefixtures("hosted_v2_on")
 async def test_a_report_for_a_box_not_yet_made_or_at_an_old_revision_is_ignored(
     harness: Harness,
 ) -> None:
@@ -493,7 +484,6 @@ async def test_a_report_for_a_box_not_yet_made_or_at_an_old_revision_is_ignored(
     assert not await _entries(harness, made.machine_id, result="missing")
 
 
-@pytest.mark.usefixtures("hosted_v2_on")
 async def test_a_box_not_wanted_running_is_never_counted_missing(
     harness: Harness,
 ) -> None:
@@ -515,7 +505,6 @@ async def test_a_box_not_wanted_running_is_never_counted_missing(
 # ── failures between the steps ──
 
 
-@pytest.mark.usefixtures("hosted_v2_on")
 async def test_a_revoke_is_recorded_even_when_it_fails(
     harness: Harness, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -539,7 +528,6 @@ async def test_a_revoke_is_recorded_even_when_it_fails(
     assert record["reason"] == "box_missing"
 
 
-@pytest.mark.usefixtures("hosted_v2_on")
 async def test_a_crash_after_the_commit_is_re_asked_by_the_sweep(
     harness: Harness, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -568,7 +556,6 @@ async def test_a_crash_after_the_commit_is_re_asked_by_the_sweep(
         assert entry["enrollment_code"]
 
 
-@pytest.mark.usefixtures("hosted_v2_on")
 async def test_a_crash_between_the_revoke_and_the_commit_still_converges(
     harness: Harness,
     monkeypatch: pytest.MonkeyPatch,

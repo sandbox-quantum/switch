@@ -17,11 +17,12 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from switch_core.box_cluster import box_cluster_on
 from switch_core.config import SwitchConfig
 from switch_core.ownership import Fence, OwnedKind, Ownership
 from switch_core.providers.hosted import HostedControllerSettings
@@ -35,14 +36,20 @@ HOSTED_SWEEP_KEY = "all"
 # and for a refill or a box a cap held back to be asked for promptly.
 HOSTED_SWEEP_EVERY_SECONDS = 15.0
 
+# More work for each pass, handed in by the wiring (agent management's sweep
+# of login checks): run in a transaction of its own, after the machines'.
+AlsoSweep = Callable[[AsyncSession, datetime], Awaitable[None]]
+
 
 async def sweep_once(
     session_factory: async_sessionmaker[AsyncSession],
     config: SwitchConfig,
     settings: Callable[[], HostedControllerSettings | None],
     now: Callable[[], datetime] = lambda: datetime.now(UTC),
+    also: AlsoSweep | None = None,
 ) -> bool:
-    """One pass, on a session with no tenant bound. Nothing without a hosted
+    """One pass, on a session with no tenant bound, then `also` in a
+    transaction of its own, with a box cluster only. Nothing without a hosted
     controller config. True when it ran."""
     from switch_core.gateway.hosted_controller import sweep_hosted_machines
 
@@ -55,6 +62,11 @@ async def sweep_once(
                 session, session_factory, config, current, now()
             )
             await session.commit()
+        if also is not None and box_cluster_on():
+            # Its own transaction: a failure here leaves the machines' pass done.
+            async with session_factory() as session:
+                await also(session, now())
+                await session.commit()
     return True
 
 
@@ -63,12 +75,13 @@ async def hosted_sweep_loop(
     config: SwitchConfig,
     settings: Callable[[], HostedControllerSettings | None],
     every_seconds: float = HOSTED_SWEEP_EVERY_SECONDS,
+    also: AlsoSweep | None = None,
 ) -> None:
     """The sweep about once a minute, for as long as this process holds it."""
     while True:
         await asyncio.sleep(every_seconds)
         try:
-            await sweep_once(session_factory, config, settings)
+            await sweep_once(session_factory, config, settings, also=also)
         except Exception as exc:
             # A fixed line: no request, machine or error text.
             logger.error("Hosted sweep pass failed (%s)", type(exc).__name__)
@@ -79,6 +92,7 @@ def own_hosted_sweep(
     session_factory: async_sessionmaker[AsyncSession],
     config: SwitchConfig,
     settings: Callable[[], HostedControllerSettings | None],
+    also: AlsoSweep | None = None,
 ) -> OwnedKind:
     """Register the sweep as owned work, wanted by this process; it runs here
     only while it holds it. Call only on a server with cloud machines."""
@@ -86,7 +100,7 @@ def own_hosted_sweep(
 
     def launch(key: str) -> None:
         task = asyncio.create_task(
-            hosted_sweep_loop(session_factory, config, settings),
+            hosted_sweep_loop(session_factory, config, settings, also=also),
             name="hosted-sweep",
         )
         running[key] = task
@@ -120,10 +134,11 @@ def start_hosted_sweep(
     session_factory: async_sessionmaker[AsyncSession],
     config: SwitchConfig,
     settings: Callable[[], HostedControllerSettings | None],
+    also: AlsoSweep | None = None,
 ) -> OwnedKind | None:
     """What boot calls: the sweep registered on a server with cloud machines (a
     hosted controller config, or a box cluster), and nothing at all (no loop,
     no kind, no lease) on any other."""
     if not hosted:
         return None
-    return own_hosted_sweep(ownership, session_factory, config, settings)
+    return own_hosted_sweep(ownership, session_factory, config, settings, also=also)

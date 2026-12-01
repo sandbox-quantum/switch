@@ -97,7 +97,6 @@ async def _give_it_the_device(
         await session.commit()
 
 
-@pytest.mark.usefixtures("hosted_v2_on")
 async def test_a_box_enrolling_with_a_device_id_takes_over_no_device(
     harness: Harness,
 ) -> None:
@@ -127,7 +126,6 @@ async def test_a_box_enrolling_with_a_device_id_takes_over_no_device(
 
 
 @pytest.mark.parametrize("revoked", [True, False])
-@pytest.mark.usefixtures("hosted_v2_on")
 async def test_no_box_controller_is_ever_adopted(
     harness: Harness, revoked: bool
 ) -> None:
