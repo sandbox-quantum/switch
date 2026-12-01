@@ -354,6 +354,9 @@ sets otherwise; a longer one is refused, not cut, and the refusal says the
 limit: send it in parts, or as a file with `send_attachment`. Messages sent
 faster than the server accepts from one sender (30 at once, then 2 a second,
 by default) are refused with how long to wait; wait that long, then send again.
+Switch also runs at most 4 of one agent's tool calls at once by default; past
+that, a call waits a few seconds and is then refused as busy. Wait a moment and
+make it again, one at a time.
 
 **Paging everyone in the room.** `target_names=["everyone"]` is a room-wide
 mention: it notifies every *person* in the room on its chat platform —

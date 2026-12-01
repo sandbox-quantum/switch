@@ -159,6 +159,7 @@ async def test_asking_for_the_old_stream_is_refused_with_a_remedy(
             agent_id=AGENT_ID,
             agent=_agent(),
             protocol=protocol,  # type: ignore[arg-type]
+            timeout=10,
             accept="text/event-stream",
         )
 
