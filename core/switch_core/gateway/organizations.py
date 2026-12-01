@@ -1185,7 +1185,12 @@ async def _remove_from_workspaces(
     actor_id: str,
 ) -> str | None:
     """Remove `user_id` from each of `workspaces` with their keys and
-    connections there, each in its own session. Returns any warning."""
+    connections there, each in its own session. Returns any warning.
+
+    Owning agents was refused before the directory was asked
+    (`_check_can_leave_workspaces`). One registered since, which their
+    membership lock now holds off, keeps the keys it signs in with, as the
+    mirror does, and the warning says so."""
     warnings: list[str] = []
     for tenant in workspaces:
         async with tenant_session(session_factory, tenant.id) as bound:
@@ -1194,16 +1199,24 @@ async def _remove_from_workspaces(
             )
             if membership is None:
                 continue
+            owns_agents = bool(
+                await revocation.agent_store.get_by_owner(bound, user_id)
+            )
             removal = await remove_membership(
                 bound,
                 revocation,
                 membership,
                 actor_id=actor_id,
                 details={"reason": "removed_from_organization"},
-                keep_agent_keys=False,
+                keep_agent_keys=owns_agents,
             )
             await bound.commit()
             warning = await revocation.finish(bound, user_id, removal.revoked)
+        if owns_agents:
+            warnings.append(
+                f"{tenant.name}: they own agents here, which keep the keys they "
+                "use; transfer or delete them."
+            )
         if warning:
             warnings.append(f"{tenant.name}: {warning}")
     return " ".join(warnings) or None

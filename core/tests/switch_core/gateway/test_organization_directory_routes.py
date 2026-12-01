@@ -21,6 +21,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from switch_core.authz import ORGANIZATION_ADMIN_ROLE
 from switch_core.connections.broker import INTERNAL, ServiceError
 from switch_core.db.models import (
+    ApiKey,
     Invitation,
     OidcIdentity,
     Organization,
@@ -712,6 +713,45 @@ class TestRemoving:
         )
         organization_id = await _organization_of(session_factory, tenant_id)
         assert directory.asked == [("remove", organization_id, bob)]
+
+    async def test_an_agent_made_during_the_removal_keeps_its_key(
+        self, session_factory
+    ) -> None:
+        """Owning agents is refused before the directory is asked; one made
+        while it answers keeps the key it signs in with, and is warned of."""
+        ada, bob = _name("ada"), _name("bob")
+        tenant_id = await _workspace(
+            session_factory, {ada: ("admin", "org_admin"), bob: ("member", "member")}
+        )
+        personal = await _personal_key(session_factory, tenant_id, bob)
+        made: list[str] = []
+
+        class _AgentMeanwhile(_Directory):
+            async def remove(
+                self, organization: Organization, user_id: str, change: MemberChange
+            ) -> None:
+                made.append(await _agent(session_factory, tenant_id, user_id))
+                await super().remove(organization, user_id, change)
+
+        async with _client(
+            _with(session_factory, _AgentMeanwhile(None)), ada, tenant_id
+        ) as client:
+            response = await client.delete(f"/organizations/current/members/{bob}")
+
+        assert response.status_code == 200, response.text
+        assert "they own agents here" in response.json()["warning"]
+        async with tenant_session(session_factory, tenant_id) as session:
+            assert await session.get(TenantMember, (tenant_id, bob)) is None
+        assert not await _key_exists(session_factory, personal)
+        async with session_factory() as session:
+            agent_keys = (
+                await session.scalars(
+                    select(ApiKey.key_hash).where(
+                        ApiKey.user_id == bob, ApiKey.type == "agent"
+                    )
+                )
+            ).all()
+        assert len(agent_keys) == 1
 
     async def test_a_sign_in_during_the_removal_gives_no_workspace_back(
         self, session_factory
