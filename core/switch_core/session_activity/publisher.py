@@ -125,6 +125,7 @@ from switch_core.session_activity.listener import AgentSessionActivityListener, 
 from switch_core.sessions.contract import DecidedBy, decided
 from switch_core.sessions.presentation import (
     activity_error_summary,
+    asker_account,
     notification_recipient,
     request_card_recipient,
 )
@@ -1297,13 +1298,18 @@ class AgentSessionActivityPublisher:
             )
             # Who the turn answers, for a live message addressed to someone and
             # a work thread's agent session. Only a first publication opens
-            # either, so only that asks. Asked as if at the channel root: in a
-            # thread, `notification_recipient` answers nobody on Slack, since a
-            # mention there is not needed, and here it is the person who is.
+            # either, so only that asks. The asker alone, never the agent's
+            # owner in their place: a stream or a session for someone who did
+            # not ask is addressed to the wrong person.
             # A work thread's turn asks on every draw: its stream can be
             # replaced by a new one, which needs someone to address it to.
             answering = (
-                await self._recipient(db, room_id, target.agent, view.row, None)
+                await asker_account(
+                    db,
+                    bridge_id=self._bridge_id,
+                    room_id=room_id,
+                    actor_id=await self._asker(db, view.row),
+                )
                 if post is None or (post.work_message_ref and not _inline(post))
                 else None
             )

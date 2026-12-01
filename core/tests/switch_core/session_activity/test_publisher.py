@@ -1680,11 +1680,11 @@ async def test_a_root_asked_card_goes_to_the_channel_root_with_work_threads(
 async def test_the_asker_is_handed_to_the_stream_and_the_work_session(
     service, work_publisher, work_platform, bridged, monkeypatch
 ):
-    """Who the turn answers is asked for as at the channel root: in a thread,
-    the mention rule answers nobody on Slack, which left the agent session
-    opened for the bot and the stream with nobody to address."""
+    """Who the turn answers, whatever thread it is drawn in: the mention rule
+    answers nobody in a thread on Slack, which left the agent session opened
+    for the bot and the stream with nobody to address."""
     asked = AsyncMock(return_value="UASKER")
-    monkeypatch.setattr(publisher_module, "notification_recipient", asked)
+    monkeypatch.setattr(publisher_module, "asker_account", asked)
     initiators: list[str | None] = []
     opened = work_platform.open_work_message
 
@@ -1698,7 +1698,6 @@ async def test_the_asker_is_handed_to_the_stream_and_the_work_session(
     await work_platform.wait_until(lambda: len(_turns(work_platform)) >= 1)
     assert initiators == ["UASKER"]
     assert _turns(work_platform)[0].content.recipient_external_id == "UASKER"
-    assert all(call.kwargs["thread_id"] is None for call in asked.call_args_list)
 
 
 async def _answer(
@@ -1896,7 +1895,7 @@ async def inline_publisher(
     session_factory, bridged, listener, inline_platform, online, monkeypatch
 ) -> AsyncIterator[AgentSessionActivityPublisher]:
     monkeypatch.setattr(
-        publisher_module, "notification_recipient", AsyncMock(return_value="UASKER")
+        publisher_module, "asker_account", AsyncMock(return_value="UASKER")
     )
     publisher = _publisher(session_factory, bridged, listener, inline_platform, online)
     publisher.start()
@@ -2468,3 +2467,16 @@ async def test_a_turn_no_longer_published_here_settles_its_work_message(
     await platform.wait_until(lambda: bool(platform.of("settle_work_message")))
     assert platform.endings[-1] == publisher_module._ORPHAN_ENDING
     assert (await _turn_post(session_factory)).work_finished_at is not None
+
+
+async def test_a_stream_is_never_addressed_to_the_owner_in_the_askers_place(
+    service, publisher, platform, bridged, monkeypatch
+):
+    """With nobody known to have asked, the stream has no addressee rather
+    than the agent's owner: a live stream for someone who did not ask is
+    addressed to the wrong person."""
+    owner = AsyncMock(return_value="UOWNER")
+    monkeypatch.setattr(publisher_module, "notification_recipient", owner)
+    await _turn(service, bridged.room_id, "running", 1)
+    [first] = await platform.wait_for(1)
+    assert first.content.recipient_external_id is None
