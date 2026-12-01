@@ -33,7 +33,6 @@ def test_the_valve_host_counts_are_accepted_and_kept() -> None:
     assert machine["valve_hosts_joined"] == 4
 
 
-@pytest.mark.usefixtures("hosted_v2_on")
 @pytest.mark.parametrize("value", [-1, MAX_VALVE_HOSTS + 1, 1.5, "5", True])
 @pytest.mark.parametrize("field", ["valve_hosts", "valve_hosts_joined"])
 def test_a_host_count_that_cannot_be_one_is_refused(field: str, value: object) -> None:

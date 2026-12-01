@@ -90,6 +90,20 @@ export type CloudMachine = {
   memory: { total_bytes: number; available_bytes: number } | null;
   agents: string[];
   controller_id: string | null;
+  /** `box` for a Switch Cloud box; absent from servers without a box cluster. */
+  backend?: 'vm' | 'box';
+  /**
+   * A box still starting: `kind` is `first` until it has ever been ready, then
+   * `wake`; `since` when the request that needed it came in; `from_pool` true
+   * when a waiting box was handed out, false when one is being built (absent
+   * from servers that don't say). Null otherwise; absent without a box cluster.
+   */
+  start?: {
+    kind: 'first' | 'wake';
+    since: string | null;
+    waiting_for_room: boolean;
+    from_pool?: boolean;
+  } | null;
 };
 
 export type RemoteBridge = {
