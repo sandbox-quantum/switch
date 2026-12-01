@@ -211,9 +211,9 @@ async def test_people_together_are_held_to_the_rooms_ceiling(
         )
     )
 
-    assert (await chats.send(chats.alice, room_id, "c1", "one")).status_code == 200
-    assert (await chats.send(chats.alice, room_id, "c2", "two")).status_code == 200
-    refused = await chats.send(chats.alice, room_id, "c3", "three")
+    assert (await chats.send(chats.alice, room_id, "s1", "one")).status_code == 200
+    assert (await chats.send(chats.alice, room_id, "s2", "two")).status_code == 200
+    refused = await chats.send(chats.alice, room_id, "s3", "three")
 
     assert refused.status_code == 429
     detail = refused.json()["detail"]
