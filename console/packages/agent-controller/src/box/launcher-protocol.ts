@@ -14,8 +14,17 @@ import { z } from 'zod';
  * token or the marker key.
  */
 
-/** The longest line either side reads; a launch, with its template, is the largest. */
+/** The longest report line the controller reads from the launcher. */
 export const LAUNCHER_LINE_MAX = 256 * 1024;
+/** The most skills a launch carries, and the largest each may be: Core's own limits. */
+export const LAUNCH_SKILLS_MAX = 16;
+export const LAUNCH_SKILL_BYTES = 64 * 1024;
+/**
+ * The longest order line the launcher reads: a launch, with its template and
+ * its skills at their limits, is the largest. Orders come from the controller,
+ * the trusted side; the launcher's reports keep the smaller cap.
+ */
+export const LAUNCHER_ORDER_LINE_MAX = 2 * 1024 * 1024;
 
 const agentId = z.string().regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
 const requestId = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
@@ -50,6 +59,24 @@ export const launcherOrderSchema = z.discriminatedUnion('kind', [
         .strict(),
       /** The working directory to make before starting, when it is inside the workspaces folder. */
       directory: z.string().min(1).max(4096).optional(),
+      /**
+       * The definition's skills, written by the launcher into the agent's own
+       * folder (`<directory>/.switch/skills/<name>/SKILL.md`), where the agent
+       * reads them: the controller can't reach the agents' volume.
+       */
+      skills: z
+        .array(
+          z
+            .object({
+              name: z.string().regex(/^[a-z0-9][a-z0-9_-]{0,63}$/),
+              content: z
+                .string()
+                .refine((value) => Buffer.byteLength(value, 'utf8') <= LAUNCH_SKILL_BYTES),
+            })
+            .strict()
+        )
+        .max(LAUNCH_SKILLS_MAX)
+        .optional(),
       restart: z.boolean(),
       replaceIdentity: z.boolean(),
       clearTakenOver: z.boolean(),

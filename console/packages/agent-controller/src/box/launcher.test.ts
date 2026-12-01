@@ -5,7 +5,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AgentRunner, LaunchOptions } from '../runtime';
 import { buildWatcherTemplate } from '../template';
 import { Launcher, type LauncherDeps, type PushOutcome, type SpawnRecorder } from './launcher';
-import { encodeLine, type LauncherReport } from './launcher-protocol';
+import {
+  encodeLine,
+  LAUNCH_SKILL_BYTES,
+  LAUNCH_SKILLS_MAX,
+  type LauncherReport,
+} from './launcher-protocol';
 import type { ProcessEntry } from './owner-marker';
 
 const X = '0fa651dd-faa3-4dda-80b8-f784b1750c95';
@@ -242,6 +247,66 @@ describe('Launcher', () => {
     expect(existsSync(outside)).toBe(false);
     expect(launched).toHaveLength(2);
     expect(sent).toContainEqual({ kind: 'reply', id: 3, ok: false, code: 'bad_directory' });
+  });
+
+  it('writes a launch’s skills into the agent’s own folder, where the agent reads them, and prunes dropped ones', async () => {
+    const l = launcher();
+    const folder = join(dir, 'workspaces', 'buddy');
+    const skills = [
+      { name: 'switch-buddy', content: '# Router\n' },
+      { name: 'switch-buddy-onboarding', content: '# Onboarding\n' },
+    ];
+    l.feed(Buffer.from(encodeLine({ ...launchOrder(X, MX, 1), directory: folder, skills })));
+    await answered(1);
+    expect(sent).toContainEqual({ kind: 'reply', id: 1, ok: true });
+    expect(
+      readFileSync(join(folder, '.switch', 'skills', 'switch-buddy-onboarding', 'SKILL.md'), 'utf8')
+    ).toBe('# Onboarding\n');
+    expect(readFileSync(join(folder, '.switch', '.gitignore'), 'utf8')).toBe('*\n');
+    l.feed(
+      Buffer.from(
+        encodeLine({ ...launchOrder(X, MX, 2), directory: folder, skills: skills.slice(0, 1) })
+      )
+    );
+    await answered(2);
+    expect(existsSync(join(folder, '.switch', 'skills', 'switch-buddy-onboarding'))).toBe(false);
+    expect(existsSync(join(folder, '.switch', 'skills', 'switch-buddy', 'SKILL.md'))).toBe(true);
+  });
+
+  it('refuses a launch whose skills are past Core’s limits, before anything starts', async () => {
+    const l = launcher();
+    const folder = join(dir, 'workspaces', 'big');
+    const tooMany = Array.from({ length: LAUNCH_SKILLS_MAX + 1 }, (_, n) => ({
+      name: `s${n}`,
+      content: 'x',
+    }));
+    const tooBig = [{ name: 'big', content: 'x'.repeat(LAUNCH_SKILL_BYTES + 1) }];
+    const badName = [{ name: '../escape', content: 'x' }];
+    for (const [id, skills] of [
+      [1, tooMany],
+      [2, tooBig],
+      [3, badName],
+    ] as const)
+      l.feed(Buffer.from(encodeLine({ ...launchOrder(X, MX, id), directory: folder, skills })));
+    await eventually(() =>
+      expect(logged.filter(([what]) => what === 'refused_order')).toHaveLength(3)
+    );
+    expect(launched).toEqual([]);
+    expect(existsSync(join(folder, '.switch'))).toBe(false);
+  });
+
+  it('reads a launch at its largest: every skill at Core’s limit', async () => {
+    const l = launcher();
+    const folder = join(dir, 'workspaces', 'full');
+    const skills = Array.from({ length: LAUNCH_SKILLS_MAX }, (_, n) => ({
+      name: `s${n}`,
+      content: 'x'.repeat(LAUNCH_SKILL_BYTES),
+    }));
+    l.feed(Buffer.from(encodeLine({ ...launchOrder(X, MX, 1), directory: folder, skills })));
+    await answered(1);
+    expect(
+      existsSync(join(folder, '.switch', 'skills', `s${LAUNCH_SKILLS_MAX - 1}`, 'SKILL.md'))
+    ).toBe(true);
   });
 
   it('warms a room through the host, only for an agent it launched', async () => {
