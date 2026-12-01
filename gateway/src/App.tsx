@@ -1,8 +1,20 @@
 import { Alert, Box, Button, CircularProgress } from "@mui/material";
 import { useState } from "react";
-import { Navigate, Route, RouterProvider, Routes, createBrowserRouter } from "react-router";
+import {
+  Navigate,
+  Route,
+  RouterProvider,
+  Routes,
+  createBrowserRouter,
+  useLocation,
+} from "react-router";
 import { AuthProvider, useAuth } from "./data/AuthContext";
-import { appView, readPendingInvite } from "./data/sessionState";
+import {
+  appView,
+  dashboardLocation,
+  nextAfterSignIn,
+  readPendingInvite,
+} from "./data/sessionState";
 import { DevRoleCorner } from "./layout/DevRoleSlot";
 import PageShell from "./layout/PageShell";
 import { renderRoutes } from "./routes/renderRoutes";
@@ -29,6 +41,21 @@ function FullScreen({ children }: { children: React.ReactNode }) {
       {children}
     </Box>
   );
+}
+
+/** Signed out anywhere but sign-in: to sign-in, saying where to come back to. */
+function ToSignIn() {
+  const { pathname, search } = useLocation();
+  const next = nextAfterSignIn(pathname, search);
+  return (
+    <Navigate to={next === null ? "/login" : `/login?${new URLSearchParams({ next })}`} replace />
+  );
+}
+
+/** Signed in on sign-in: on to where it was asked to come back to. */
+function FromSignIn() {
+  const { search } = useLocation();
+  return <Navigate to={dashboardLocation(new URLSearchParams(search).get("next")) ?? "/"} replace />;
 }
 
 export function AppRoutes() {
@@ -68,7 +95,7 @@ export function AppRoutes() {
       <Routes>
         <Route path="/login" element={<LoginPage />} />
         <Route path="/invite" element={<InviteCapture />} />
-        <Route path="*" element={<Navigate to="/login" replace />} />
+        <Route path="*" element={<ToSignIn />} />
       </Routes>
     );
   }
@@ -102,7 +129,7 @@ export function AppRoutes() {
           <Route path="*" element={<NotFoundPage />} />
         </Route>
         <Route path="/invite" element={<InviteCapture />} />
-        <Route path="/login" element={<Navigate to="/" replace />} />
+        <Route path="/login" element={<FromSignIn />} />
       </Routes>
     </SetupGate>
   );

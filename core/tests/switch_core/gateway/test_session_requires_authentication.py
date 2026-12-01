@@ -60,6 +60,11 @@ _ROUTES_WITH_NO_TENANT_BOUND = {
     # traded for the session cookie, before there is a session to bind from.
     ("POST", "/auth/oidc/exchange"),
     ("GET", "/auth/session"),
+    # The license, read and accepted by someone in no workspace yet: where
+    # organizations are created in the shared account, it comes before the
+    # first one. Only the person's own global `users` row.
+    ("GET", "/auth/me/license"),
+    ("PUT", "/auth/me/license"),
     ("POST", "/tenants"),
     ("POST", "/tenants/{tenant_id}/switch"),
     # Locks the caller's `users` row, which has no tenant, while it creates a
@@ -143,6 +148,11 @@ _ROUTES_THAT_NEVER_BIND_A_TENANT = {
     # What a signed-in caller's session resolves to — including that it
     # resolves to no workspace, which is the answer a caller with none needs.
     ("GET", "/auth/session"),
+    # The license, read and accepted by someone in no workspace yet: where
+    # organizations are created in the shared account, it comes before the
+    # first one. Only the person's own global `users` row.
+    ("GET", "/auth/me/license"),
+    ("PUT", "/auth/me/license"),
     # A caller with several memberships and no selection cannot reach
     # `get_current_user` by construction, and these are the routes such a
     # caller needs: list the workspaces, make one, pick one.

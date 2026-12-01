@@ -19,7 +19,13 @@ from switch_core.telemetry.service import (
 )
 
 JoinedVia = Literal[
-    "invitation", "invite_link", "domain", "admin_added", "created", "default_workspace"
+    "invitation",
+    "invite_link",
+    "domain",
+    "admin_added",
+    "created",
+    "default_workspace",
+    "organization",
 ]
 
 

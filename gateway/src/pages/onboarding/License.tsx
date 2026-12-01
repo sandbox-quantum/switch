@@ -36,12 +36,15 @@ export function LicensePanel({ text }: { text: string }) {
   );
 }
 
-/** Asks the signed-in person to accept the license, once per version of it. */
+/** Asks the signed-in person to accept the license, once per version of it.
+ * `showSteps` marks it as the last of sign-up's steps, where it comes last. */
 export function LicenseStep({
   signingUp,
+  showSteps,
   onAccepted,
 }: {
   signingUp: boolean;
+  showSteps: boolean;
   onAccepted: (acceptance: LicenseAcceptance) => void;
 }) {
   const { license, error } = useLicenseText();
@@ -74,7 +77,7 @@ export function LicenseStep({
       }
       width="xl"
     >
-      {signingUp && <SignUpSteps active={3} />}
+      {showSteps && <SignUpSteps active={3} />}
       <div className="flex flex-col gap-5">
         {(error ?? acceptError) && <Alert variant="destructive">{error ?? acceptError}</Alert>}
         {license ? <LicensePanel text={license.text} /> : !error && <Spinner className="mx-auto size-5" />}

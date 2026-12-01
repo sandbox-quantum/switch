@@ -1,4 +1,5 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { MemoryRouter } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ApiError } from "../../data/api";
 import { report } from "../../telemetry/report";
@@ -47,6 +48,15 @@ function captureNavigation(): { href: string } {
   return location;
 }
 
+/** The page, at /login, as the app's router has it. */
+function renderPage() {
+  return render(
+    <MemoryRouter initialEntries={["/login"]}>
+      <LoginPage />
+    </MemoryRouter>,
+  );
+}
+
 function type(label: string | RegExp, value: string) {
   fireEvent.change(screen.getByLabelText(label), { target: { value } });
 }
@@ -66,7 +76,7 @@ describe("LoginPage", () => {
   it("signs in with the email first, then the password on the same card", async () => {
     api.fetchAuthConfig.mockResolvedValue(config(false));
     auth.login.mockResolvedValue(undefined);
-    render(<LoginPage />);
+    renderPage();
     expect(screen.getByRole("heading", { name: "Sign in to Switch" })).toBeTruthy();
     type("Email", "ada@example.com");
     expect(screen.queryByLabelText("Password")).toBeNull();
@@ -80,7 +90,7 @@ describe("LoginPage", () => {
 
   it("goes back to the email from the password step", async () => {
     api.fetchAuthConfig.mockResolvedValue(config(false));
-    render(<LoginPage />);
+    renderPage();
     type("Email", "ada@example.com");
     fireEvent.click(screen.getByRole("button", { name: "Continue with email" }));
     fireEvent.click(await screen.findByRole("button", { name: "Change" }));
@@ -90,7 +100,7 @@ describe("LoginPage", () => {
   it("shows the server's refusal on the card", async () => {
     api.fetchAuthConfig.mockResolvedValue(config(false));
     auth.login.mockRejectedValue(new Error("Invalid email or password"));
-    render(<LoginPage />);
+    renderPage();
     type("Email", "ada@example.com");
     fireEvent.click(screen.getByRole("button", { name: "Continue with email" }));
     await screen.findByLabelText("Password");
@@ -102,7 +112,7 @@ describe("LoginPage", () => {
   it("creates an account where the server offers sign-up on the web", async () => {
     api.fetchAuthConfig.mockResolvedValue(config(true));
     auth.signUp.mockResolvedValue(undefined);
-    render(<LoginPage />);
+    renderPage();
     await startSignUp();
     type("Password", "a long password");
     fireEvent.click(screen.getByRole("button", { name: "Create account" }));
@@ -119,7 +129,7 @@ describe("LoginPage", () => {
   it("sends no name when none was given", async () => {
     api.fetchAuthConfig.mockResolvedValue(config(true));
     auth.signUp.mockResolvedValue(undefined);
-    render(<LoginPage />);
+    renderPage();
     fireEvent.click(await screen.findByRole("button", { name: "Sign up" }));
     type("Email", "ada@example.com");
     fireEvent.click(screen.getByRole("button", { name: "Continue" }));
@@ -137,7 +147,7 @@ describe("LoginPage", () => {
 
   it("only signs in where it does not", async () => {
     api.fetchAuthConfig.mockResolvedValue(config(false));
-    render(<LoginPage />);
+    renderPage();
     await waitFor(() => expect(api.fetchAuthConfig).toHaveBeenCalled());
     await screen.findByRole("button", { name: "Continue with email" });
     expect(screen.queryByRole("button", { name: "Sign up" })).toBeNull();
@@ -146,7 +156,7 @@ describe("LoginPage", () => {
 
   it("goes back from sign-up to sign-in", async () => {
     api.fetchAuthConfig.mockResolvedValue(config(true));
-    render(<LoginPage />);
+    renderPage();
     fireEvent.click(await screen.findByRole("button", { name: "Sign up" }));
     expect(screen.getByText(/Already have an account\?/)).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
@@ -166,7 +176,7 @@ describe("LoginPage", () => {
       }),
     );
     const location = captureNavigation();
-    render(<LoginPage />);
+    renderPage();
     const github = await screen.findByRole("button", { name: "Continue with GitHub" });
     fireEvent.click(github);
     expect(location.href).toBe("/gateway/auth/oidc/login?provider=github");
@@ -185,7 +195,7 @@ describe("LoginPage", () => {
       config(false, { oidc_enabled: true, oidc_provider_label: "Okta" }),
     );
     const location = captureNavigation();
-    render(<LoginPage />);
+    renderPage();
     const okta = await screen.findByRole("button", { name: "Continue with Okta" });
     fireEvent.click(okta);
     expect(location.href).toBe("/gateway/auth/oidc/login");
@@ -202,7 +212,7 @@ describe("LoginPage", () => {
         signup_mode: "open",
       }),
     );
-    render(<LoginPage />);
+    renderPage();
     expect(await screen.findByText(/^New to Switch\? Signing in creates your account/)).toBeTruthy();
     expect(screen.queryByLabelText("Email")).toBeNull();
     expect(screen.queryByText("or")).toBeNull();
@@ -212,7 +222,7 @@ describe("LoginPage", () => {
   it("says on sign-up that creating an account agrees to the license, and shows it", async () => {
     api.fetchAuthConfig.mockResolvedValue(config(true));
     api.fetchLicense.mockResolvedValue({ version: "v1", text: "Software: Agent Switch\nThe terms." });
-    render(<LoginPage />);
+    renderPage();
     expect(screen.queryByText(/you agree to the/)).toBeNull();
     fireEvent.click(await screen.findByRole("button", { name: "Sign up" }));
     const footer = screen.getByText(/By creating an account, you agree to the/);
@@ -225,7 +235,7 @@ describe("LoginPage", () => {
   describe("under open sign-up, where each new account makes its own workspace", () => {
     async function fillAccount() {
       api.fetchAuthConfig.mockResolvedValue(config(true, { signup_mode: "open" }));
-      render(<LoginPage />);
+      renderPage();
       await startSignUp();
       type("Password", "a long password");
       fireEvent.click(screen.getByRole("button", { name: "Continue" }));
@@ -294,7 +304,7 @@ describe("what the sign-in page reports", () => {
   const reported = () => vi.mocked(report).mock.calls.map(([name, properties]) => ({ name, ...properties }));
 
   async function signIn(password: string) {
-    render(<LoginPage />);
+    renderPage();
     type("Email", "ada@example.com");
     fireEvent.click(screen.getByRole("button", { name: "Continue with email" }));
     await screen.findByLabelText("Password");
@@ -338,7 +348,7 @@ describe("what the sign-in page reports", () => {
   it("a sign-up for an email already registered, as that", async () => {
     api.fetchAuthConfig.mockResolvedValue(config(true));
     auth.signUp.mockRejectedValue(new ApiError(409, "Email already registered", "Email already registered"));
-    render(<LoginPage />);
+    renderPage();
     await startSignUp();
     type("Password", "a long password");
     fireEvent.click(screen.getByRole("button", { name: "Create account" }));

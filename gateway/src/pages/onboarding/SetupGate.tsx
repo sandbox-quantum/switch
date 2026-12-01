@@ -68,6 +68,7 @@ function FirstRunSteps({ children }: { children: ReactNode }) {
     return (
       <LicenseStep
         signingUp={steps.firstTime}
+        showSteps={steps.firstTime}
         onAccepted={(license) => setSteps({ ...steps, license })}
       />
     );

@@ -441,8 +441,10 @@ age growing instead of freezing it. No other process reports them, so their
 absence means nobody runs the mirror; read them with max, which also covers
 the moment the hold changes hands. It also counts
 `switch.workos.organization_deleted`, a WorkOS organization deleted while a
-Switch organization follows it. What each means is in
-`docs/old/workos-directory.md`.
+Switch organization follows it. `switch.workos.workspace_setup_failed`
+counts linked organizations whose workspace setup failed, by `stage`:
+`sign_in` from any process that signs people in, `daily_check` from the
+mirror's full check. What each means is in `docs/old/workos-directory.md`.
 
 ## Health: two routes, on purpose
 

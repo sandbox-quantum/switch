@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
+import { oidcLoginUrl } from "../data/api";
 import { captureReferral, referralOf, signUpReferral } from "./referral";
 
 afterEach(() => sessionStorage.clear());
@@ -22,6 +23,14 @@ describe("where a sign-up link came from", () => {
   it("keeps nothing for a link without a source", () => {
     captureReferral("?ref=abc");
     expect(signUpReferral()).toBeNull();
+  });
+
+  it("goes with a sign-in started on the identity provider's page, which may make the account", () => {
+    expect(oidcLoginUrl(null, "/")).not.toContain("referral");
+    captureReferral("?utm_source=github");
+    expect(new URL(oidcLoginUrl(null, "/"), "https://switch.example").searchParams.get("referral")).toBe(
+      "github",
+    );
   });
 
   it("refuses anything kept that is not a category", () => {

@@ -589,7 +589,7 @@ CATALOGUE: Mapping[str, Mapping[str, PropertyType]] = {
     # Switch Cloud's funnel, though any server that has them sends them:
     # `deployment_kind`, on every event, says which kind of server it was.
     "account_created": {
-        "method": one_of("signup", "oidc", "admin"),
+        "method": one_of("signup", "oidc", "authkit", "admin"),
         "email_kind": EMAIL_KIND,
         # The person had an invitation waiting for their address when the
         # account was made: a sign-up an existing member drove.
@@ -608,7 +608,7 @@ CATALOGUE: Mapping[str, Mapping[str, PropertyType]] = {
     # browser, or Switch Console's window), or by a link Switch Console made
     # to open the dashboard signed in. Who, by their pseudonym; the count of
     # these per person is how often they come back.
-    "signed_in": {"method": one_of("password", "oidc", "console_link")},
+    "signed_in": {"method": one_of("password", "oidc", "authkit", "console_link")},
     # The "Tell us about your team" answers, each time a person gives them, as
     # slugs of the survey's closed choices (`gateway/team_survey.py`).
     "team_survey_answered": {
@@ -640,6 +640,7 @@ CATALOGUE: Mapping[str, Mapping[str, PropertyType]] = {
             "admin_added",
             "created",
             "default_workspace",
+            "organization",
         ),
         "role": WORKSPACE_ROLE,
     },

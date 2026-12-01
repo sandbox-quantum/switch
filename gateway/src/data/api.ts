@@ -1686,6 +1686,23 @@ export async function login(email: string, password: string): Promise<UserInfo> 
   return jsonRequest<UserInfo>("/auth/login", "POST", { email, password });
 }
 
+/** What signing out answers. `endSessionUrl` is set when the session stood on
+ * a WorkOS AuthKit session: the browser goes there for WorkOS to end that too,
+ * and comes back to sign-in. `notice` says what could not be ended. */
+export interface SignedOut {
+  endSessionUrl: string | null;
+  notice: string | null;
+}
+
+interface SignOutAnswer {
+  end_session_url?: string | null;
+  detail?: unknown;
+}
+
+function signedOut(answer: SignOutAnswer, notice: string | null): SignedOut {
+  return { endSessionUrl: answer.end_session_url ?? null, notice };
+}
+
 /** Creates an account and signs it in, where the server offers sign-up. */
 export async function signUp(input: {
   email: string;
@@ -1709,14 +1726,22 @@ export async function signUp(input: {
 
 // Throws when the cookie wasn't cleared, so a failed sign-out never looks
 // like a signed-out browser that a reload would sign straight back in.
-export async function logout(): Promise<void> {
-  await jsonRequest("/auth/logout", "POST");
+export async function logout(): Promise<SignedOut> {
+  return signedOut(await jsonRequest<SignOutAnswer>("/auth/logout", "POST"), null);
 }
 
 // Ends every session the account holds, this one included: a copied cookie or
-// a browser left signed in elsewhere stops working at once.
-export async function signOutEverywhere(): Promise<void> {
-  await jsonRequest("/auth/sessions/revoke", "POST");
+// a browser left signed in elsewhere stops working at once. A 502 means some
+// sign-ins elsewhere could not be ended at WorkOS; this one is signed out all
+// the same, so it is answered, not thrown.
+export async function signOutEverywhere(): Promise<SignedOut> {
+  const res = await gatewayFetch(`${BASE}/auth/sessions/revoke`, { method: "POST" });
+  if (res.status === 502) {
+    const answer = ((await res.json().catch(() => null)) ?? {}) as SignOutAnswer;
+    return signedOut(answer, errorText(answer.detail ?? null, "Some sign-ins could not be ended."));
+  }
+  if (!res.ok) throw await failure(res);
+  return signedOut((await res.json()) as SignOutAnswer, null);
 }
 
 /** The signed-in account, as Your account shows it. */
@@ -1828,19 +1853,35 @@ export async function deleteMyAccount(email: string): Promise<StartOverProgress>
     LONG_REQUEST_TIMEOUT_MS,
   );
   if (!res.ok) throw await failure(res);
-  const body = (await res.json().catch(() => ({}))) as Partial<StartOverProgress>;
-  if (body.finished === false) {
-    return { finished: false, waiting: typeof body.waiting === "string" ? body.waiting : null };
-  }
-  return { finished: true, waiting: null };
+  return startOverProgress((await res.json().catch(() => ({}))) as StartOverAnswer);
 }
 
 /** Where wiping a test account (or what it owns, keeping its login) has got
  * to: `finished` once it is done and the browser signed out; otherwise
- * `waiting` says what it waits on, and asking again carries on. */
+ * `waiting` says what it waits on, and asking again carries on.
+ * `endSessionUrl`, once finished, is where the browser goes for WorkOS to end
+ * the AuthKit session it stood on, as signing out does. */
 export interface StartOverProgress {
   finished: boolean;
   waiting: string | null;
+  endSessionUrl: string | null;
+}
+
+interface StartOverAnswer {
+  finished?: boolean;
+  waiting?: unknown;
+  end_session_url?: string | null;
+}
+
+function startOverProgress(body: StartOverAnswer): StartOverProgress {
+  if (body.finished === false) {
+    return {
+      finished: false,
+      waiting: typeof body.waiting === "string" ? body.waiting : null,
+      endSessionUrl: null,
+    };
+  }
+  return { finished: true, waiting: null, endSessionUrl: body.end_session_url ?? null };
 }
 
 /** Wipes a test account and everything it owns, on a test server that allows it, confirmed by its email.
@@ -1857,11 +1898,7 @@ export async function resetTestAccount(email: string): Promise<StartOverProgress
     LONG_REQUEST_TIMEOUT_MS,
   );
   if (!res.ok) throw await failure(res);
-  const body = (await res.json().catch(() => ({}))) as Partial<StartOverProgress>;
-  if (body.finished === false) {
-    return { finished: false, waiting: typeof body.waiting === "string" ? body.waiting : null };
-  }
-  return { finished: true, waiting: null };
+  return startOverProgress((await res.json().catch(() => ({}))) as StartOverAnswer);
 }
 
 export async function startOverTestAccount(email: string): Promise<StartOverProgress> {
@@ -1875,7 +1912,7 @@ export async function startOverTestAccount(email: string): Promise<StartOverProg
     LONG_REQUEST_TIMEOUT_MS,
   );
   if (!res.ok) throw await failure(res);
-  return (await res.json()) as StartOverProgress;
+  return startOverProgress((await res.json()) as StartOverAnswer);
 }
 
 /** A sign-in link Switch Console handed this browser, as its page asks about
@@ -1903,6 +1940,13 @@ export async function redeemBrowserHandoff(code: string): Promise<{ next: string
 
 export type SignupMode = "default_tenant" | "invite_only" | "open";
 
+/** One of the sign-in buttons configured for the identity provider: `id`
+ * goes back to `/auth/oidc/login` to start that way of signing in. */
+export interface OidcLoginOption {
+  id: string;
+  label: string;
+}
+
 export interface AuthConfig {
   password_login_enabled: boolean;
   /** Whether this page offers sign-up; absent from older servers. */
@@ -1913,7 +1957,7 @@ export interface AuthConfig {
   oidc_provider_label: string | null;
   /** One sign-in button each (Google, GitHub…); empty for one labelled
    * `oidc_provider_label`. Absent from older servers. */
-  oidc_login_options?: { id: string; label: string }[];
+  oidc_login_options?: OidcLoginOption[];
   signup_mode: SignupMode;
   /** Whether this server reports usage, so the dashboard sends it none when
    * it does not; absent from older servers, which take none. */
@@ -1969,6 +2013,18 @@ export interface Session {
   // operator sets them up with the switch-connector-apps command. Absent
   // from a server from before it said.
   connector_apps_in_dashboard?: boolean;
+  // Whether a new organization is created in the account every Switch
+  // product shares, with one workspace, under its naming rules. Absent from a
+  // server from before it said.
+  organizations_in_directory?: boolean;
+  // Whether the caller's organizations in that account couldn't be read just
+  // now, so creating one isn't offered until they can. Absent from a server
+  // from before it said.
+  organizations_unreadable?: boolean;
+  // Whether the caller, in no workspace yet, is already in an organization in
+  // that account that Switch doesn't follow yet. Absent from a server from
+  // before it said.
+  in_unfollowed_organization?: boolean;
 }
 
 /** The signed-in session, or null when nobody is signed in. Any other
@@ -1982,14 +2038,28 @@ export async function fetchSession(): Promise<Session | null> {
   }
 }
 
+/** The most characters an organization's name may have where organizations
+ * are kept in the account every Switch product shares, as it counts them. */
+export const DIRECTORY_ORGANIZATION_NAME_MAX = 64;
+
 /** Create an organization with a first workspace of the same name, and switch
  * the session into the workspace. */
 export async function createTenant(name: string): Promise<TenantMembership> {
-  const created = await jsonRequest<{ workspace: TenantMembership }>(
-    "/organizations",
-    "POST",
-    { name },
+  // Creating it in the account every Switch product shares can take the
+  // server up to 90 seconds, past the usual request timeout: giving up sooner
+  // shows a failure for an organization that is still being made, and trying
+  // again finds it made.
+  const res = await gatewayFetch(
+    `${BASE}/organizations`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name }),
+    },
+    LONG_REQUEST_TIMEOUT_MS,
   );
+  if (!res.ok) throw await failure(res);
+  const created = (await res.json()) as { workspace: TenantMembership };
   return created.workspace;
 }
 
@@ -2819,37 +2889,51 @@ export async function previewInvitation(token: string): Promise<InvitationPrevie
 }
 
 // Unauthenticated: tells the login page which methods to offer.
-export async function fetchAuthConfig(): Promise<AuthConfig | null> {
-  const config = await fetchJson<AuthConfig>("/auth/config");
+export async function fetchAuthConfig(): Promise<AuthConfig> {
+  const config = await jsonRequest<AuthConfig>("/auth/config", "GET");
   // Usage reporting needs the same answer, and need not ask for it again.
-  learnTelemetryEnabled(config?.telemetry_enabled ?? false);
+  learnTelemetryEnabled(config.telemetry_enabled ?? false);
   return config;
 }
 
 // Full-page navigation (not fetch): the IdP redirect round-trip must happen
-// at the top level so cookies and the callback redirect work.
-/** `provider`: one of the sign-in options, or null for the one SSO button. */
-export function oidcLoginUrl(provider: string | null): string {
-  const url = `${BASE}/auth/oidc/login`;
-  return provider === null ? url : `${url}?provider=${encodeURIComponent(provider)}`;
+// at the top level so cookies and the callback redirect work. `provider` is
+// one of the configured login options, or null for the provider's own choice;
+// `next` is where on the dashboard to land.
+export function oidcLoginUrl(provider: string | null, next: string | null): string {
+  const query = new URLSearchParams();
+  if (provider !== null) query.set("provider", provider);
+  if (next !== null) query.set("next", next);
+  // Where the link that brought this tab came from, for a sign-in that makes an account.
+  const referral = signUpReferral();
+  if (referral !== null) query.set("referral", referral);
+  const search = query.toString();
+  return `${BASE}/auth/oidc/login${search === "" ? "" : `?${search}`}`;
 }
 
-/** Where an admin signs in to their organization's WorkOS account, for the
- * token a change to its members needs, and comes back to `returnTo`. */
-// A dashboard path, and nothing that could leave it: no `//`, which a browser
-// reads as another host. The server checks the same.
-const DASHBOARD_PATH = /^\/(?!\/)[A-Za-z0-9/_.-]*$/;
-
-export function organizationSignInUrl(returnTo: string): string {
-  const path = DASHBOARD_PATH.test(returnTo) ? returnTo : "/organization";
-  return `${BASE}/auth/workos/organization?return_to=${encodeURIComponent(path)}`;
+/** Where an admin signs in again when a change to their organization's
+ * members needs it, and comes back to `next` (the server lands anywhere off
+ * the dashboard on its home instead). With the WorkOS organization the server
+ * named, the sign-in is to it, so its own way of signing in applies. */
+export function organizationSignInUrl(next: string, organizationId: string | null): string {
+  const query = new URLSearchParams({ next });
+  if (organizationId !== null) query.set("organization_id", organizationId);
+  return `${BASE}/auth/oidc/login?${query.toString()}`;
 }
 
 /** The server's answer when a change to a linked organization's members
- * waits on the admin signing in to its WorkOS account. */
+ * waits on the admin signing in again. */
 export function needsOrganizationSignIn(err: unknown): boolean {
   if (!(err instanceof ApiError) || !err.detail || typeof err.detail !== "object") return false;
   return (err.detail as Record<string, unknown>).error === "directory_sign_in_required";
+}
+
+/** The WorkOS organization a sign-in asked for by `needsOrganizationSignIn`
+ * is to, when the server named one. */
+export function organizationToSignInTo(err: unknown): string | null {
+  if (!needsOrganizationSignIn(err)) return null;
+  const named = (err as ApiError & { detail: Record<string, unknown> }).detail.organization_id;
+  return typeof named === "string" ? named : null;
 }
 
 /** Whether the change that asked for a sign-in had already taken away the
@@ -3741,6 +3825,9 @@ export interface CurrentTenant {
   // Whether they may set a retention window and erase people's data: their
   // own admin membership, as for deleting it.
   can_manage_data_protection: boolean;
+  // Whether its organization's members come from a directory. Then its
+  // workspace and its members are not changed here.
+  members_from_directory: boolean;
 }
 
 export type UsageMetric =
