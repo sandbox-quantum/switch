@@ -131,6 +131,47 @@ class OperatorKubeApi:
                 raise Refused(error.code) from None
             raise
 
+    def replace(self, obj: dict, resource_version: str) -> dict:
+        """PUT a box's `agent-egress` at `resource_version`: the operator's one update, to bring an existing box's
+        rule out up to date. Refused on 403 or 422; a 409 (it changed meanwhile) is raised for the next pass."""
+        if obj.get("kind") != "NetworkPolicy" or obj["metadata"].get("name") != "agent-egress":
+            raise ValueError("only a box's agent-egress is ever replaced")
+        ns = obj["metadata"].get("namespace", "")
+        if (
+            not NAMESPACE_RE.fullmatch(ns)
+            or obj["metadata"].get("resourceVersion") != resource_version
+        ):
+            raise ValueError("not a box namespace")
+        path = _PATHS["NetworkPolicy"].format(ns=quote(ns)) + "/agent-egress"
+        try:
+            return self._call("PUT", path, obj)
+        except HTTPError as error:
+            if error.code in (403, 422):
+                raise Refused(error.code) from None
+            raise
+
+    def get_policy(self, namespace: str, name: str) -> dict | None:
+        if not NAMESPACE_RE.fullmatch(namespace) or name not in ("agent-egress", "default-deny"):
+            raise ValueError("not a box's network policy")
+        path = _PATHS["NetworkPolicy"].format(ns=quote(namespace)) + "/" + quote(name)
+        try:
+            return self._call("GET", path)
+        except HTTPError as error:
+            if error.code == 404:
+                return None
+            raise
+
+    def get_box(self, namespace: str) -> dict | None:
+        if not NAMESPACE_RE.fullmatch(namespace):
+            raise ValueError("not a box namespace")
+        path = _PATHS["StatefulSet"].format(ns=quote(namespace)) + "/box"
+        try:
+            return self._call("GET", path)
+        except HTTPError as error:
+            if error.code == 404:
+                return None
+            raise
+
     def admits(self, obj: dict) -> bool | None:
         """A server-side dry run of creating `obj` (a namespace): the admission policies run and nothing is made.
         True when admitted, False when refused (403 or 422), None for anything else (the caller keeps its last

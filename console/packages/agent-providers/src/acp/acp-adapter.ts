@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { readFile, realpath } from 'node:fs/promises';
-import { basename } from 'node:path';
+import { basename, isAbsolute, relative, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import type { ModelChoice } from '@switch-console/shared/session-v1';
 import type {
@@ -138,6 +138,7 @@ interface PendingQuestion {
 }
 interface State {
   id: string;
+  cwd: string;
   nativeId: string;
   client: StdioJsonRpcClient;
   turn: string | null;
@@ -241,6 +242,18 @@ function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+function fold(path: string): string {
+  const resolved = resolve(path);
+  return process.platform === 'darwin' || process.platform === 'win32'
+    ? resolved.toLowerCase()
+    : resolved;
+}
+
+function withinDirectory(root: string, path: string): boolean {
+  const rest = relative(fold(root), fold(path));
+  return rest === '' || (rest !== '..' && !rest.startsWith(`..${sep}`) && !isAbsolute(rest));
+}
+
 type Emittable<T = ProviderRuntimeEvent> = T extends ProviderRuntimeEvent
   ? Omit<T, 'eventId' | 'provider' | 'sessionId' | 'createdAt'>
   : never;
@@ -310,6 +323,7 @@ export class AcpAdapter implements ProviderAdapter {
     });
     const state: State = {
       id: input.sessionId,
+      cwd,
       nativeId: '',
       client,
       turn: null,
@@ -477,6 +491,9 @@ export class AcpAdapter implements ProviderAdapter {
    */
   async sendTurn(input: ProviderSendTurnInput): Promise<ProviderTurnStartResult> {
     const state = this.require(input.sessionId);
+    for (const attachment of input.attachments ?? []) {
+      await this.resolveAttachmentPath(state, attachment.path);
+    }
     const { steerMethod } = this.hooks;
     if (steerMethod) {
       const running = state.turn && !state.interrupted ? state.turn : null;
@@ -750,6 +767,41 @@ export class AcpAdapter implements ProviderAdapter {
     return [{ model, ...counts }];
   }
 
+  private async resolveAttachmentPath(state: State, attachmentPath: string): Promise<string> {
+    if (!attachmentPath || typeof attachmentPath !== 'string' || attachmentPath.includes('\0')) {
+      throw new ProviderSessionError(
+        this.provider,
+        state.id,
+        `Invalid attachment path: ${String(attachmentPath)}`
+      );
+    }
+    const target = resolve(state.cwd, attachmentPath);
+    if (!withinDirectory(state.cwd, target)) {
+      throw new ProviderSessionError(
+        this.provider,
+        state.id,
+        `Attachment path '${attachmentPath}' is outside the session workspace.`
+      );
+    }
+    let real: string;
+    try {
+      real = await realpath(target);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+        return target;
+      }
+      throw error;
+    }
+    if (!withinDirectory(state.cwd, real)) {
+      throw new ProviderSessionError(
+        this.provider,
+        state.id,
+        `Attachment path '${attachmentPath}' is outside the session workspace.`
+      );
+    }
+    return real;
+  }
+
   /**
    * The ACP prompt content for a message: its text, with `context` first, and
    * its attachments. The caller clears the pending context once a request has
@@ -764,7 +816,8 @@ export class AcpAdapter implements ProviderAdapter {
       { type: 'text', text: context ? `${context}\n\n${input.text}` : input.text },
     ];
     for (const attachment of input.attachments ?? []) {
-      const { mimeType, path } = attachment;
+      const { mimeType } = attachment;
+      const path = await this.resolveAttachmentPath(state, attachment.path);
       const media = mimeType.startsWith('image/')
         ? state.prompt.image && 'image'
         : mimeType.startsWith('audio/')

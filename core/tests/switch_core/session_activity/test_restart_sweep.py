@@ -255,7 +255,6 @@ async def test_two_sweepers_at_once_close_the_turn_and_post_once(
     assert len(posts.calls) == 1
 
 
-@pytest.mark.usefixtures("hosted_v2_on")
 async def test_the_box_coming_back_late_cannot_reopen_the_turn(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
@@ -331,7 +330,7 @@ async def test_each_line_core_posts_is_on_the_tenants_record(
 async def test_only_a_v2_boxs_turns_are_swept(
     session_factory: async_sessionmaker[AsyncSession], backend: str | None
 ) -> None:
-    """The v1/v2 switch (sweep row 4): a person's own computer that sleeps
+    """The box-cluster switch (sweep row 4): a person's own computer that sleeps
     mid-turn, or a v1 machine, is never told it was restarted, as upstream."""
     agent_id, _ = await _box_with_a_running_turn(session_factory, backend=backend)
     posts = Posts()

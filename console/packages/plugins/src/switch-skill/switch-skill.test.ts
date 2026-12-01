@@ -36,10 +36,21 @@ describe('switch skill', () => {
     );
   });
 
-  it('says who may turn auto-route on or off, and who may name the triage agent', () => {
+  it('describes the four routing modes and the commands that set them', () => {
+    const text = SWITCH_SKILL_CONTEXT.replace(/\s+/g, ' ');
+    for (const mode of ['**Follow-ups**', '**Auto-route**', '**Mentions only**', '**One agent**']) {
+      expect(text).toContain(mode);
+    }
+    expect(text).toContain('`!routing auto|follow-ups|mentions|one-agent @agent|default`');
+    expect(text).toContain("A room that has not chosen a mode follows its workspace's default");
+    expect(text).toContain('`!follow-ups off` Mentions only');
+    expect(text).toContain('`!assign-agent @name` sets One agent');
+  });
+
+  it('says who may change the routing mode, and who may name the triage agent', () => {
     const text = SWITCH_SKILL_CONTEXT.replace(/\s+/g, ' ');
     expect(text).toContain(
-      "The room's owner, a room admin or a workspace admin may turn it on or off"
+      "Changing it is for the room's owner, a room admin or a workspace admin"
     );
     expect(text).toContain(
       "The room's owner, a room admin or a workspace admin can name a triage agent for those messages"
@@ -50,6 +61,6 @@ describe('switch skill', () => {
     const text = SWITCH_SKILL_CONTEXT.replace(/\s+/g, ' ');
     expect(text).toContain('Automatic routing is a feature only some Switch servers have.');
     expect(text).toContain('`!auto-route` answers "Unknown command"');
-    expect(text).toMatch(/don't suggest either, and offer what the server does have instead/);
+    expect(text).toMatch(/don't suggest it, and offer what the server does have instead/);
   });
 });

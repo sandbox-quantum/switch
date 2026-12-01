@@ -26,6 +26,8 @@ from functools import partial
 from fastapi import Depends, FastAPI
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from switch_core.agent_replies import set_reply_observer
+from switch_core.box_cluster import require_box_cluster_here
 from switch_core.bridges.agent.controller_auth_cache import ControllerAuthCache
 from switch_core.bridges.agent.operations.agent_management import (
     enable_agent_management,
@@ -43,7 +45,11 @@ from switch_core.db.stores.agent_store import AgentStore
 from switch_core.db.stores.api_key_store import ApiKeyStore
 from switch_core.db.stores.room_store import RoomStore
 from switch_core.db.stores.switch_core_process_store import SwitchCoreProcessStore
-from switch_core.gateway.cloud_controllers import set_cloud_enrollment
+from switch_core.gateway.cloud_controllers import (
+    PendingFirstReplies,
+    set_cloud_enrollment,
+    set_pending_replies,
+)
 from switch_core.management.agent_operations import ManagementAgentOperations
 from switch_core.management.auth import ManagementAuthenticator
 from switch_core.management.bindings import load_bindings
@@ -53,6 +59,7 @@ from switch_core.management.dependencies import (
     init_management_dependencies,
     require_management_workspace,
 )
+from switch_core.management.gateway_routes import box_router as gateway_box_router
 from switch_core.management.gateway_routes import router as gateway_router
 from switch_core.management.notifier import ControllerNotifier
 from switch_core.management.organization_devices import (
@@ -217,6 +224,10 @@ def build_management(
     )
     # Switch Cloud machines that run the controller enroll with codes it mints.
     set_cloud_enrollment(service)
+    # A box start's first reply is timed from an agent's next message.
+    pending_replies = PendingFirstReplies(session_factory)
+    set_pending_replies(pending_replies)
+    set_reply_observer(pending_replies.observe)
     authenticator = ManagementAuthenticator(
         session_factory=session_factory,
         controllers=controllers,
@@ -252,6 +263,15 @@ def mount_gateway_routes(gateway_app: FastAPI) -> None:
         gateway_router,
         prefix=GATEWAY_PREFIX,
         dependencies=[Depends(require_management_workspace)],
+    )
+    gateway_app.include_router(
+        gateway_box_router,
+        prefix=GATEWAY_PREFIX,
+        # The gate first: without a box cluster, absent before anything else.
+        dependencies=[
+            Depends(require_box_cluster_here),
+            Depends(require_management_workspace),
+        ],
     )
     gateway_app.include_router(organization_devices_router)
 

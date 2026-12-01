@@ -1,7 +1,7 @@
 """deployment_identity.pseudonym_key: the key telemetry pseudonyms are made with
 
 Revision ID: b6d2e9f4a1c7
-Revises: 8e3f1a6c2d94
+Revises: 5f2c8e1a9d47
 
 Product telemetry reports the person behind an event under an id derived from
 their account with this key (`telemetry/pseudonyms.py`), so Amplitude can count
@@ -18,7 +18,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision: str = "b6d2e9f4a1c7"
-down_revision: str | Sequence[str] | None = "8e3f1a6c2d94"
+down_revision: str | Sequence[str] | None = "5f2c8e1a9d47"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 expand_only: bool = True

@@ -1,3 +1,23 @@
+import {
+  type DecisionSettingsJson,
+  type DecisionTestJson,
+  type DefaultRoutingJson,
+  decisionRefusalFromBody,
+  decisionSettingsBody,
+  decisionSettingsFromJson,
+  decisionTestOutcomeFromJson,
+  defaultRoutingFromJson,
+} from "@switch-console/chat-ui/client/decision-routing-wire";
+import type { RoomAutoRouteJson, RoomRoutingJson } from "@switch-console/chat-ui/client/room-settings-client";
+import type {
+  DecisionSaveResult,
+  DecisionSettings,
+  DecisionSettingsInput,
+  DecisionTestInput,
+  DecisionTestOutcome,
+  DefaultRouting,
+} from "@switch-console/chat-ui/contracts/decision-routing";
+import type { DefaultRoutingMode } from "@switch-console/chat-ui/contracts/room-settings";
 import { type FeatureFlagState, type FeatureFlags, featureFlagsFrom } from "./featureFlags";
 import { LONG_REQUEST_TIMEOUT_MS, gatewayFetch } from "./gatewayFetch";
 import { BULK_ROOMS_MAX, ROOM_USERS_MAX, inChunks } from "./inBatches";
@@ -367,8 +387,11 @@ export interface RoomDetail extends RoomSummary {
   // bridge declares it; null when the room has no channel.
   channel_on_delete: ChannelRetirement | null;
   /** Absent on servers that predate decision routing, and null on a server
-   * with it switched off. */
-  auto_route?: RoomAutoRoute | null;
+   * with it switched off. Read beside `routing` for whether Auto-route can act. */
+  auto_route?: RoomAutoRouteJson | null;
+  /** What happens to a message that tags no agent, and where that comes
+   * from. Absent on servers that predate one routing mode per room. */
+  routing?: RoomRoutingJson | null;
   /** The room's room admins, longest-standing first. Absent on servers that
    * predate room admins. */
   room_admins?: RoomAdminEntry[];
@@ -389,34 +412,6 @@ export type ChannelRetirement = "archived" | "deleted" | "left" | "kept";
 export interface RetireOutcome {
   outcome: ChannelRetirement | "failed";
   reason: string | null;
-}
-
-/**
- * Whether untagged messages in the room are routed by the workspace's decision
- * service (`!auto-route`), and whether they can be: `available` is false when
- * the server has the feature off or the workspace has no decision backend, and
- * `reason` then says what is missing and who can fix it.
- */
-export interface RoomAutoRoute {
-  on: boolean;
-  available: boolean;
-  reason: string | null;
-  /** The id of the agent that gets undecided messages while the decision service is failing. */
-  fallback_agent: string | null;
-  /** That agent's name, for display. Absent on servers that predate it. */
-  fallback_agent_name?: string | null;
-  /**
-   * The room's assigned agent (`!assign-agent`), which gets every message
-   * first: auto-route can't be turned on while it is set. Absent on servers
-   * that predate it.
-   */
-  assigned_agent?: string | null;
-  assigned_agent_name?: string | null;
-}
-
-export interface SetRoomAutoRouteInput {
-  on?: boolean;
-  fallback_agent?: string | null;
 }
 
 export interface CreateRoomInput {
@@ -715,13 +710,6 @@ export async function setRoomAgentJoinEvents(
   return jsonRequest<RoomDetail>(`/rooms/${roomId}/agents/${agentId}`, "PATCH", {
     receives_join_events: receivesJoinEvents,
   });
-}
-
-export async function setRoomAutoRoute(
-  roomId: string,
-  input: SetRoomAutoRouteInput,
-): Promise<RoomAutoRoute> {
-  return jsonRequest<RoomAutoRoute>(`/rooms/${roomId}/auto-route`, "PUT", input);
 }
 
 // One request per `ROOM_USERS_MAX` people, one after another; the room as
@@ -1798,15 +1786,53 @@ export async function changeMyName(name: string): Promise<Me> {
  * account) would be refused with now, saying what to do first, or null when
  * it would go ahead. A reset tears down the cloud machine itself, so that
  * blocks only a deletion. */
-export async function accountDeletionRefusal(mode: "delete" | "reset"): Promise<string | null> {
-  const path = mode === "reset" ? "/auth/me/deletion?mode=reset" : "/auth/me/deletion";
-  const check = await jsonRequest<{ refusal: string | null }>(path, "GET");
-  return check.refusal;
+/** What deleting (or resetting) the account would do now: the refusal it
+ * would answer, or null; the Switch Cloud it removes with it (`box`, a v1
+ * `cloud_machine`, or null for none); and whether a copy kept from before a
+ * move to a box still exists, which goes too. */
+export type CloudKind = "box" | "cloud_machine" | null;
+
+export interface AccountDeletionCheck {
+  refusal: string | null;
+  /** The Switch Cloud the deletion removes with the account. */
+  cloud: CloudKind;
+  movedRecently: boolean;
 }
 
-/** Deletes the account everywhere, confirmed by its email typed out. */
-export async function deleteMyAccount(email: string): Promise<void> {
-  await jsonRequest("/auth/me", "DELETE", { email });
+export async function accountDeletionCheck(mode: "delete" | "reset"): Promise<AccountDeletionCheck> {
+  const path = mode === "reset" ? "/auth/me/deletion?mode=reset" : "/auth/me/deletion";
+  const check = await jsonRequest<{
+    refusal: string | null;
+    machine?: string | null;
+    moved_recently?: boolean;
+  }>(path, "GET");
+  return {
+    refusal: check.refusal,
+    cloud: check.machine === "box" || check.machine === "cloud_machine" ? check.machine : null,
+    movedRecently: check.moved_recently === true,
+  };
+}
+
+/** Deletes the account everywhere, confirmed by its email typed out. While
+ * the account's Switch Cloud is still being removed it answers `finished:
+ * false` with what it waits on, having deleted nothing yet: asking again
+ * carries on, and the account goes only once its cloud machine has. */
+export async function deleteMyAccount(email: string): Promise<StartOverProgress> {
+  const res = await gatewayFetch(
+    `${BASE}/auth/me?progress=1`,
+    {
+      method: "DELETE",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ email }),
+    },
+    LONG_REQUEST_TIMEOUT_MS,
+  );
+  if (!res.ok) throw await failure(res);
+  const body = (await res.json().catch(() => ({}))) as Partial<StartOverProgress>;
+  if (body.finished === false) {
+    return { finished: false, waiting: typeof body.waiting === "string" ? body.waiting : null };
+  }
+  return { finished: true, waiting: null };
 }
 
 /** Where wiping a test account (or what it owns, keeping its login) has got
@@ -4133,66 +4159,59 @@ export const OWNER_ONLY_POLICY: AddressingPolicy = {
 
 // ── Decision routing ──────────────────────────────────────────────────────
 
-type DecisionBackendName = "none" | "endpoint" | "haiku_anthropic" | "haiku_bedrock";
-
-interface DecisionSettingsResponse {
-  source: "workspace" | "server_default";
-  effective: {
-    backend: DecisionBackendName;
-    endpoint: string | null;
-    threshold: number | null;
-    available: boolean;
-    reason: string | null;
-  };
-  workspace: {
-    backend: DecisionBackendName;
-    endpoint: string | null;
-    threshold: number | null;
-    has_api_key: boolean;
-    api_key_last4: string | null;
-    api_key_unreadable: boolean;
-    updated_at: string;
-  } | null;
-  server_default: { configured: boolean; endpoint: string | null; has_api_key: boolean };
-  options: { haiku_anthropic: boolean; haiku_bedrock: boolean };
+/** A read whose route a server may not have: null for its 404. */
+async function jsonOrAbsent<T>(path: string): Promise<T | null> {
+  try {
+    return await fetchJson<T>(path);
+  } catch (err) {
+    if (err instanceof ApiError && err.status === 404) return null;
+    throw err;
+  }
 }
 
-interface DecisionSettingsUpdateInput {
-  backend: DecisionBackendName;
-  endpoint?: string | null;
-  api_key?: string;
-  clear_api_key?: boolean;
-  threshold?: number | null;
+/** Where the workspace's Auto-route decisions come from, its admins only. Null
+ * on a server without Auto-route, which has no such route. */
+export async function fetchDecisionSettings(): Promise<DecisionSettings | null> {
+  const json = await jsonOrAbsent<DecisionSettingsJson>("/decision-settings");
+  return json === null ? null : decisionSettingsFromJson(json);
 }
 
-type DecisionTestRequestInput =
-  | DecisionSettingsUpdateInput
-  | { backend: "default"; endpoint?: never; api_key?: never; clear_api_key?: never; threshold?: number | null };
-
-interface DecisionTestResponse {
-  ok: boolean;
-  agent: string | null;
-  model_choice: string | null;
-  confidence: number | null;
-  latency_ms: number | null;
-  backend: string | null;
-  error: { code: string; message: string } | null;
+/** Save the workspace's decision settings. A refusal of the values (an own
+ * endpoint where the server takes none, a model named, a bad URL) answers
+ * `refused` with the server's reason and code; anything else throws. */
+export async function updateDecisionSettings(input: DecisionSettingsInput): Promise<DecisionSaveResult> {
+  const res = await gatewayFetch(`${BASE}/decision-settings`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(decisionSettingsBody(input)),
+  });
+  const payload = await res.json().catch(() => null);
+  if (res.ok) return { kind: "saved", settings: decisionSettingsFromJson(payload as DecisionSettingsJson) };
+  const refusal = res.status === 400 || res.status === 422 ? decisionRefusalFromBody(payload) : null;
+  if (refusal !== null) return { kind: "refused", refusal };
+  const detail = payload?.detail ?? null;
+  throw new ApiError(res.status, detail, errorText(detail, `${res.status} ${res.statusText}`));
 }
 
-export async function fetchDecisionSettings(): Promise<DecisionSettingsResponse> {
-  return jsonRequest<DecisionSettingsResponse>("/decision-settings", "GET");
+/** Run one sample decision against the endpoint as entered, or the server's model. */
+export async function testDecisionSettings(input: DecisionTestInput): Promise<DecisionTestOutcome> {
+  return decisionTestOutcomeFromJson(
+    await jsonRequest<DecisionTestJson>("/decision-settings/test", "POST", decisionSettingsBody(input)),
+  );
 }
 
-export async function updateDecisionSettings(input: DecisionSettingsUpdateInput): Promise<DecisionSettingsResponse> {
-  return jsonRequest<DecisionSettingsResponse>("/decision-settings", "PUT", input);
+/** The routing every room of the workspace follows until it chooses its own,
+ * its admins only. Null on a server that predates a workspace default. */
+export async function fetchDefaultRouting(): Promise<DefaultRouting | null> {
+  const json = await jsonOrAbsent<DefaultRoutingJson>("/decision-settings/default-routing");
+  return json === null ? null : defaultRoutingFromJson(json);
 }
 
-export async function clearDecisionSettings(): Promise<void> {
-  return noContentRequest("/decision-settings", "DELETE");
-}
-
-export async function testDecisionSettings(input: DecisionTestRequestInput): Promise<DecisionTestResponse> {
-  return jsonRequest<DecisionTestResponse>("/decision-settings/test", "POST", input);
+/** Set the workspace's default routing, or null to follow the server's. */
+export async function updateDefaultRouting(mode: DefaultRoutingMode | null): Promise<DefaultRouting> {
+  return defaultRoutingFromJson(
+    await jsonRequest<DefaultRoutingJson>("/decision-settings/default-routing", "PUT", { mode }),
+  );
 }
 
 // ── Connector app credentials (the server's operator only) ───────────────

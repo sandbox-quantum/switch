@@ -57,6 +57,7 @@ from switch_core.gateway.feature_flags import router as feature_flags_router
 from switch_core.gateway.github_connections import router as github_connections_router
 from switch_core.gateway.hosted_controller import router as hosted_controller_router
 from switch_core.gateway.hosted_machines import router as hosted_machines_router
+from switch_core.gateway.hosted_network import router as hosted_network_router
 from switch_core.gateway.hosted_provisioner import router as hosted_provisioner_router
 from switch_core.gateway.invite_mail import InviteMailer
 from switch_core.gateway.license_acceptance import router as license_router
@@ -93,6 +94,7 @@ from switch_core.gateway.room_links import router as room_links_router
 from switch_core.gateway.room_schedules import router as room_schedules_router
 from switch_core.gateway.rooms import auto_route_router as room_auto_route_router
 from switch_core.gateway.rooms import router as rooms_router
+from switch_core.gateway.routing import router as routing_router
 from switch_core.gateway.service_connections import (
     router as service_connections_router,
 )
@@ -257,6 +259,9 @@ def create_gateway_app(
     app.include_router(
         hosted_provisioner_router, tags=["hosted-provisioner"], dependencies=box_only
     )
+    app.include_router(
+        hosted_network_router, tags=["hosted-network"], dependencies=box_only
+    )
     # The operator's overview and "Show name". They answer 503 until a
     # keyed-id key is set.
     app.include_router(
@@ -353,6 +358,8 @@ def create_gateway_app(
     app.include_router(rooms_router, prefix="/rooms", tags=["rooms"])
     if config.decision_routing_enabled:
         app.include_router(room_auto_route_router, prefix="/rooms", tags=["rooms"])
+    if config.follow_the_conversation_enabled:
+        app.include_router(routing_router, tags=["routing"])
     app.include_router(moderation_router, tags=["moderation"])
     app.include_router(changes_router, tags=["changes"])
     app.include_router(chats_router, prefix="/chats", tags=["chats"])

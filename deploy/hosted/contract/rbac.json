@@ -486,6 +486,14 @@
         "verb": "get"
       },
       {
+        "group": "metrics.k8s.io",
+        "name": "box-0",
+        "namespace": "(box)",
+        "resource": "pods",
+        "subresource": "",
+        "verb": "get"
+      },
+      {
         "group": "",
         "name": "",
         "namespace": "(box)",
@@ -500,6 +508,14 @@
         "resource": "nodes",
         "subresource": "",
         "verb": "list"
+      },
+      {
+        "group": "",
+        "name": "box-0",
+        "namespace": "(box)",
+        "resource": "pods",
+        "subresource": "",
+        "verb": "patch"
       },
       {
         "group": "",
@@ -764,6 +780,14 @@
         "name": "pool-map",
         "namespace": "switch-hosted",
         "resource": "secrets",
+        "subresource": "",
+        "verb": "update"
+      },
+      {
+        "group": "networking.k8s.io",
+        "name": "agent-egress",
+        "namespace": "(box)",
+        "resource": "networkpolicies",
         "subresource": "",
         "verb": "update"
       }

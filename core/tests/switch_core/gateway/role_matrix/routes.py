@@ -715,11 +715,29 @@ ROUTES: dict[str, Case] = {
     ),
     "GET /gateway/decision-settings": get(f"{G}/decision-settings", admins()),
     "PUT /gateway/decision-settings": put(
-        f"{G}/decision-settings", admins(), json={"backend": "none"}
+        f"{G}/decision-settings", admins(), json={"backend": "server_default"}
     ),
     "DELETE /gateway/decision-settings": delete(f"{G}/decision-settings", admins()),
     "POST /gateway/decision-settings/test": post(
-        f"{G}/decision-settings/test", admins(), json={"backend": "none"}
+        f"{G}/decision-settings/test", admins(), json={"backend": "default"}
+    ),
+    "GET /gateway/rooms/{room_id}/routing": get(
+        f"{G}/rooms/{{room}}/routing", owner_or_admins(refused=404)
+    ),
+    "PUT /gateway/rooms/{room_id}/routing": put(
+        f"{G}/rooms/{{room}}/routing",
+        owner_or_admins(),
+        json={"mode": "follow_ups"},
+        why="A room setting: the room's owner and admins (`room_policy`), as "
+        "auto-route.",
+    ),
+    "GET /gateway/decision-settings/default-routing": get(
+        f"{G}/decision-settings/default-routing", admins()
+    ),
+    "PUT /gateway/decision-settings/default-routing": put(
+        f"{G}/decision-settings/default-routing",
+        admins(),
+        json={"mode": "follow_ups"},
     ),
     "PUT /gateway/rooms/{room_id}/auto-route": put(
         f"{G}/rooms/{{room}}/auto-route",
@@ -1472,17 +1490,16 @@ ROUTES.update(
     }
 )
 
-# Hosted agents v2's routes. v2 is on only where HOSTED_BOX_PROVISIONING is
-# true, and the matrix's server is a v1 one, so here each answers as if absent:
-# 404 to everyone (`hosted_v2.require_hosted_v2`, mounted on each v2 router
-# in `gateway/app.py`). Who may use each with v2 on is
-# `HOSTED_V2_ROUTES`, which `test_role_matrix_hosted_v2.py` asks of this same
-# gateway with v2 switched on and one persona, the organization admin, on the
-# server's operator list: not a deployment admin, since only the list makes a
-# Switch operator.
+# The box routes. They're served only with a box cluster, and the matrix's
+# server has none, so here each answers as if absent: 404 to everyone
+# (`require_box_cluster`, mounted on each box router in `gateway/app.py`). Who
+# may use each with a box cluster is `BOX_ROUTES`, which
+# `test_role_matrix_box_routes.py` asks of this same gateway with a box cluster
+# and one persona, the organization admin, on the server's operator list: not a
+# deployment admin, since only the list makes a Switch operator.
 K = "k1-0123456789abcdef"
 REASON = {"reason": "role matrix"}
-V2_OFF = "Hosted agents v2 is off on this server, so the route is as if absent."
+NO_BOX_CLUSTER = "This server has no box cluster, so the route is as if absent."
 LISTED_OPERATOR = Persona.ORG_ADMIN
 
 
@@ -1492,7 +1509,15 @@ def listed_operator(ok: Expected = OK) -> dict[Persona, Expected]:
     return {persona: ok if persona is LISTED_OPERATOR else 403 for persona in Persona}
 
 
-HOSTED_V2_ROUTES: dict[str, Case] = {
+BOX_ROUTES: dict[str, Case] = {
+    # Gate: the owner's own session (`get_current_user`, then the sealing
+    # target's owner check), as for giving the machine a login.
+    "POST /gateway/management/controllers/{controller_id}/provider-logins/{provider}/check": post(
+        f"{G}/management/controllers/{{controller}}/provider-logins/codex/check",
+        owner(ok=409),
+        json={"sealed": "{sealed_login}"},
+        why="Its owner's; refused then, the machine having no key to seal to.",
+    ),
     # Gate: `visibility/guards.py: require_workspace_admin`, an owner or admin
     # of the bound workspace by their own membership; the organization's admin
     # and the deployment admin are not. Another workspace's path is refused
@@ -1554,7 +1579,10 @@ HOSTED_V2_ROUTES: dict[str, Case] = {
 }
 
 ROUTES.update(
-    {key: Case(case.ask, anyone(404), V2_OFF) for key, case in HOSTED_V2_ROUTES.items()}
+    {
+        key: Case(case.ask, anyone(404), NO_BOX_CLUSTER)
+        for key, case in BOX_ROUTES.items()
+    }
 )
 
 # Routes whose answers stream, asked by `test_streams_answer_whom_they_should`.
@@ -1612,7 +1640,7 @@ UNAUTHENTICATED: dict[str, str] = {
     "POST /gateway/hosted-controller/machines/{machine_id}/prepare": (
         "The hosted controller's, with its operator token; no session reaches it."
     ),
-    # Hosted agents v2's machine-to-machine routes, each with its own token.
+    # The box cluster's machine-to-machine routes, each with its own token.
     "GET /gateway/hosted-controller/actions": (
         "The hosted controller's, with its operator token; no session reaches it."
     ),
@@ -1639,6 +1667,9 @@ UNAUTHENTICATED: dict[str, str] = {
     ),
     "POST /gateway/hosted-provisioner/pool/{pool_box_id}/gone": (
         "The warm pool reaper's, with its own token; no session reaches it."
+    ),
+    "POST /gateway/hosted-network/report": (
+        "The box cluster's egress reporter's, with its own token; no session reaches it."
     ),
     "GET /gateway/hosted-controller/pool": (
         "The hosted controller's, with its own token; no session reaches it."

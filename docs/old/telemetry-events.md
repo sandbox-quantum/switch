@@ -1285,6 +1285,7 @@ failures by reason and latency percentiles can be read per backend.
 | `outcome` | `agent` \| `none` |
 | `confidence` | `none` \| `lt_0.5` \| `0.5_0.6` \| `0.6_0.7` \| `0.7_0.8` \| `0.8_0.9` \| `0.9_1.0` — the service's confidence in its choice, in tenths above one half; `none` when it gave none |
 | `latency_ms` | number — measured by Switch around the whole request |
+| `fallback` | `not_needed` \| `won` \| `lost` \| `primary_failed` \| `none` \| `unknown` \| `other` — whether the server's decision service needed its fallback model: the default answered before the fallback started (`not_needed`), the fallback answered first (`won`), the default answered after the fallback started (`lost`), or the fallback answered once the default failed (`primary_failed`); `none` when no fallback is configured, `unknown` for a workspace's own endpoint or a service that does not say, `other` for an outcome this release does not know |
 
 **`decision_failed`** — the service gave no usable answer, so the message went
 to nobody or to the room's triage agent.
@@ -1703,8 +1704,9 @@ and `management/`
 - `turn_ended` — any turn an agent's session finishes. Make the agent end
   without posting for `no_reply`, stop it for `interrupted`, and give it an
   expired provider login for `error` with `auth`.
-- `session_control` — `!reset`, `!compact` or `!interrupt` in a room, or the
-  same from a Switch Console chat.
+- `session_control` — `!reset`, `!compact` or `!interrupt` in a room, the
+  same from a Switch Console chat, or Stop on an agent's activity message in
+  a bridged room.
 - `approval_requested` / `approval_answered` — an agent without bypass asking
   to run a command; answer from the room's card, or let it time out for
   `expired`.

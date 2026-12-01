@@ -12,6 +12,8 @@ from datetime import UTC, datetime, timedelta
 
 import httpx
 import pytest
+from fastapi import APIRouter, FastAPI
+from pydantic import BaseModel, ConfigDict
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -35,7 +37,14 @@ from switch_core.management.bindings import (
     reconcile_bindings,
 )
 from switch_core.management.controller_routes import ASSIGNMENT_FORMAT
-from switch_core.management.errors import ManagementError
+from switch_core.management.errors import (
+    INVALID_LOG_KEYS,
+    INVALID_LOG_WINDOW_S,
+    ManagementError,
+    ManagementRoute,
+    _InvalidRequestLog,
+    invalid_request_log,
+)
 from switch_core.management.schemas import (
     ControllerDescription,
     CreateManagedAgentRequest,
@@ -322,6 +331,143 @@ class TestEnrollmentByCode:
             )
         assert response.status_code == 422
         assert response.json()["error"]["code"] == "validation_error"
+
+    async def test_a_malformed_body_is_logged_by_shape_never_by_value(
+        self, harness: Harness, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """A refused enrolment says which field failed and how, so a client
+        retrying a bad body can be told from a real refusal; the code it sent
+        never reaches the log."""
+        body = _enroll_body("swce_secret_value_never_logged")
+        body["controller"]["platform"] = "plan9"
+        invalid_request_log.reset()
+        caplog.set_level("WARNING", logger="switch_core.management.errors")
+        async with harness.client() as client:
+            response = await client.post("/v1/management/controllers/enroll", json=body)
+        assert response.status_code == 422
+        (record,) = [
+            r for r in caplog.records if r.name == "switch_core.management.errors"
+        ]
+        message = record.getMessage()
+        assert message.startswith(
+            "Management request refused as invalid (422): "
+            "POST /v1/management/controllers/enroll: body.controller.platform: "
+        )
+        assert "swce_secret_value_never_logged" not in message
+        assert "plan9" not in message
+
+
+class _Inner(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    count: int
+
+
+class _Probe(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    cursors: dict[str, int] = {}
+    items: list[_Inner] = []
+    name: str = "x"
+
+
+def _probe_app() -> FastAPI:
+    router = APIRouter(route_class=ManagementRoute)
+
+    @router.post("/v1/management/probe/{probe_id}")
+    async def probe(probe_id: int, body: _Probe) -> dict:
+        return {}
+
+    app = FastAPI()
+    app.include_router(router)
+    return app
+
+
+@pytest.mark.parametrize(
+    ("body", "logged"),
+    [
+        ({"forged\nline": 1}, "body.<extra>: extra_forbidden"),
+        (
+            {"cursors": {"client key\r\nINFO forged": "x"}},
+            "body.cursors.<extra>: int_parsing",
+        ),
+        (
+            {"items": [{"count": 1}, {"count": "x"}]},
+            "body.items.<index>.count: int_parsing",
+        ),
+        (
+            {"items": [{"count": 1, "junk key": 2}]},
+            "body.items.<index>.<extra>: extra_forbidden",
+        ),
+        ({"name": 5}, "body.name: string_type"),
+    ],
+)
+async def test_an_invalid_request_logs_no_key_the_client_chose(
+    caplog: pytest.LogCaptureFixture, body: dict, logged: str
+) -> None:
+    """Only a field the route declares, at that place, is logged by name: a
+    key the client chose (an unknown field, a map's key) is `<extra>`, a list
+    position `<index>`, and no control character gets through."""
+    invalid_request_log.reset()
+    caplog.set_level("WARNING", logger="switch_core.management.errors")
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=_probe_app()), base_url="http://t"
+    ) as client:
+        response = await client.post("/v1/management/probe/1", json=body)
+    assert response.status_code == 422
+    (record,) = [r for r in caplog.records if r.name == "switch_core.management.errors"]
+    message = record.getMessage()
+    assert message == (
+        "Management request refused as invalid (422): "
+        f"POST /v1/management/probe/{{probe_id}}: {logged}"
+    )
+    for chosen in ("forged", "client key", "junk key", "\n", "\r"):
+        assert chosen not in message
+
+
+async def test_a_bad_path_parameter_is_logged_by_its_name(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    invalid_request_log.reset()
+    caplog.set_level("WARNING", logger="switch_core.management.errors")
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=_probe_app()), base_url="http://t"
+    ) as client:
+        response = await client.post("/v1/management/probe/not-a-number", json={})
+    assert response.status_code == 422
+    (record,) = [r for r in caplog.records if r.name == "switch_core.management.errors"]
+    assert record.getMessage().endswith(
+        "POST /v1/management/probe/{probe_id}: path.probe_id: int_parsing"
+    )
+    assert "not-a-number" not in record.getMessage()
+
+
+def test_the_cap_remembers_a_bounded_number_of_shapes() -> None:
+    log = _InvalidRequestLog()
+    for n in range(INVALID_LOG_KEYS + 50):
+        log.note("POST", "/r", f"shape {n}", 0.0)
+    assert len(log._last) == INVALID_LOG_KEYS
+    assert ("POST", "/r", "shape 0") not in log._last
+    assert ("POST", "/r", f"shape {INVALID_LOG_KEYS + 49}") in log._last
+
+
+def test_a_repeated_invalid_request_is_logged_once_a_window(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A client repeating the same bad body gets one line per window, the next
+    carrying how many went unlogged; another shape is its own line."""
+    log = _InvalidRequestLog()
+    caplog.set_level("WARNING", logger="switch_core.management.errors")
+    route = "/v1/management/controllers/enroll"
+    for second in range(5):
+        log.note("POST", route, "body.proof: missing", float(second))
+    log.note("POST", route, "body.controller: missing", 5.0)
+    log.note("POST", route, "body.proof: missing", INVALID_LOG_WINDOW_S + 1)
+    lines = [r.getMessage() for r in caplog.records]
+    assert lines == [
+        f"Management request refused as invalid (422): POST {route}: body.proof: missing",
+        f"Management request refused as invalid (422): POST {route}: body.controller: missing",
+        f"Management request refused as invalid (422): POST {route}: body.proof: missing"
+        " (and 4 more since the last line)",
+    ]
 
 
 class TestTokenExchange:
@@ -1263,7 +1409,6 @@ class TestAnArchivedWorkspace:
         assert live.running is True
 
 
-@pytest.mark.usefixtures("hosted_v2_on")
 class TestTheRestartNotice:
     """The box's controller tells a room, as its agent, that a
     restart cut a turn off. Core posts its own text under `restart:<turn>`, so
@@ -1447,7 +1592,6 @@ class TestTheRestartNotice:
         assert response.json()["error"]["code"] == "forbidden"
 
 
-@pytest.mark.usefixtures("hosted_v2_on")
 class TestNoticeKeysArePlain:
     """What goes into a sender's key and the audit record is
     plain characters only, for the restart notice's `turn_id` and the reset
@@ -1524,7 +1668,6 @@ class TestNoticeKeysArePlain:
         ]
 
 
-@pytest.mark.usefixtures("hosted_v2_on")
 class TestRestNotice:
     """The controller has Switch tell a room that background processes the
     agent left running were stopped when it went to rest.
@@ -1651,7 +1794,6 @@ class TestRestNotice:
         assert {item["client_txn_id"] for item in sent} == {"rest:wake-1"}
 
 
-@pytest.mark.usefixtures("hosted_v2_on")
 class TestTheResetRefusedLine:
     """A `!reset` Switch relayed to a controller without announcing it,
     which the box had no session to take, is answered with Core's own

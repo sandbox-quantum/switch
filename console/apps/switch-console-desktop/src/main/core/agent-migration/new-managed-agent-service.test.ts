@@ -3,6 +3,9 @@ import type { TelemetryAgentCreateFailure } from '@main/core/telemetry/events';
 import type { TargetLookup } from './agent-migration-service';
 import {
   type AddManagedAgentParams,
+  BOX_NOT_READY_MESSAGE,
+  BOX_READY_RETRY_MS,
+  BOX_READY_WAIT_MS,
   type ManagedCreateOutcome,
   managedCreateFailureOf,
   type NewManagedAgentDeps,
@@ -182,6 +185,61 @@ describe('NewManagedAgentService.add', () => {
     });
     expect(result.kind).toBe('error');
     expect(h.created).toEqual([]);
+  });
+});
+
+describe('NewManagedAgentService.add on a cloud box getting ready', () => {
+  /** A fake clock: each wait moves it on by the time waited. */
+  function waiting(h: Harness, outcomes: ManagedCreateOutcome[]) {
+    let clock = 0;
+    const waits: number[] = [];
+    let call = 0;
+    h.deps.create = async (_workspaceId, body) => {
+      h.created.push(body);
+      return outcomes[Math.min(call++, outcomes.length - 1)];
+    };
+    h.deps.now = () => clock;
+    h.deps.sleep = async (ms) => {
+      waits.push(ms);
+      clock += ms;
+    };
+    return { waits };
+  }
+
+  it('waits for a box that is starting, trying again, then creates the agent', async () => {
+    const h = harness();
+    const { waits } = waiting(h, [
+      { kind: 'starting' },
+      { kind: 'starting' },
+      { kind: 'created', switchAgentId: 'switch-9' },
+    ]);
+    const result = await new NewManagedAgentService(h.deps).add(PARAMS);
+    expect(result).toMatchObject({ kind: 'created', switchAgentId: 'switch-9' });
+    expect(h.created).toHaveLength(3);
+    expect(waits).toEqual([BOX_READY_RETRY_MS, BOX_READY_RETRY_MS]);
+    expect(h.reported).toEqual(['none']);
+  });
+
+  it('gives up after two minutes with the plain words, never "never connected"', async () => {
+    const h = harness();
+    const { waits } = waiting(h, [{ kind: 'starting' }]);
+    const result = await new NewManagedAgentService(h.deps).add(PARAMS);
+    expect(result).toEqual({ kind: 'error', message: BOX_NOT_READY_MESSAGE });
+    expect(waits.reduce((a, b) => a + b, 0)).toBe(BOX_READY_WAIT_MS);
+    expect(h.created).toHaveLength(BOX_READY_WAIT_MS / BOX_READY_RETRY_MS + 1);
+    expect(h.reported).toEqual(['refused']);
+  });
+
+  it('stops waiting at a real refusal and shows it', async () => {
+    const h = harness();
+    waiting(h, [
+      { kind: 'starting' },
+      { kind: 'refused', message: 'Claude Code is not logged in on this box.', reason: 'refused' },
+    ]);
+    expect(await new NewManagedAgentService(h.deps).add(PARAMS)).toEqual({
+      kind: 'error',
+      message: 'Claude Code is not logged in on this box.',
+    });
   });
 });
 

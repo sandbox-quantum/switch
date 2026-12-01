@@ -76,7 +76,6 @@ jobs:
       chart: ${{ steps.filter.outputs.chart }}
       deploy_hardening: ${{ steps.filter.outputs.deploy_hardening }}
       decision: ${{ steps.filter.outputs.decision }}
-      observability: ${{ steps.filter.outputs.observability }}
       hosted_controller: ${{ steps.filter.outputs.hosted_controller }}
       e2e: ${{ steps.filter.outputs.e2e }}
       e2e_browser: ${{ steps.filter.outputs.e2e_browser }}
@@ -124,11 +123,6 @@ jobs:
             hosted_controller:
               - *shared
               - 'deploy/hosted/**'
-            # The morning report, tested with its own dependencies, not core's,
-            # and the monitors' checks, which apply.sh relies on.
-            observability:
-              - *shared
-              - 'deploy/observability/**'
             console:
               - *shared
               - 'console/**'
@@ -388,35 +382,6 @@ jobs:
         working-directory: deploy/hosted/controller
         run: uv run --frozen pytest -q
 
-  observability:
-    name: Morning report
-    needs: changes
-    if: ${{ needs.changes.outputs.observability == 'true' || github.event_name == 'push' || github.event_name == 'workflow_dispatch' }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - name: Checkout
-        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
-
-      - name: Set up uv
-        uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5
-        with:
-          python-version: '3.12'
-          enable-cache: true
-
-      # Needs no secrets: priorities, tags, security routing and placeholders.
-      # A deployment's own tooling applies the same file with apply.sh.
-      - name: Check monitors.json
-        working-directory: deploy/observability
-        run: python3 check_monitors.py monitors.json
-
-      # The script's own dependencies, read from its header, plus pytest. This
-      # also runs test_monitors.py, which drives apply.sh in DRY_RUN to check
-      # its routing and that it refuses missing handles and placeholders.
-      - name: pytest
-        working-directory: deploy/observability
-        run: uv run --no-project --with-requirements daily_report.py --with pytest pytest -q
-
   console:
     name: Switch Console
     needs: changes
@@ -624,10 +589,10 @@ jobs:
         # only switch-core; an endpoint elsewhere is wired without it.
         run: python3 scripts/check_chart_decision.py
 
-      - name: Hosted agents v2 renders only with what it needs
-        # Off sets no v2; on, with the example values, runs v2 with the
-        # keyed-id key; on without a value v2 needs, the chart refuses.
-        run: python3 scripts/check_chart_hosted_v2.py
+      - name: Hosted agents render only with what they need
+        # Off sets no hosted setting; the example values give switch-core the
+        # keyed-id key and the pool; the pool needs the controller config.
+        run: python3 scripts/check_chart_hosted.py
 
   deploy-hardening:
     name: Deployment hardening
