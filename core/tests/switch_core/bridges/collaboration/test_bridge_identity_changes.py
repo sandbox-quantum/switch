@@ -20,6 +20,8 @@ from typing import Any
 
 from switch_core.bridges.collaboration.adapter import AgentIdentity
 from switch_core.bridges.collaboration.collaboration_core import CollaborationCore
+from switch_core.bridges.collaboration.mattermost.adapter import MattermostAdapter
+from switch_core.bridges.collaboration.slack.adapter import SlackAdapter
 
 _TENANT = "tenant-a"
 
@@ -59,6 +61,8 @@ class _Store:
 class _Adapter:
     """What the platform was asked to do."""
 
+    provisions_identities_when_quiet = True
+
     def __init__(self) -> None:
         self.calls: list[tuple[str, Any]] = []
         self.provisioned: list[list[str]] = []
@@ -84,10 +88,13 @@ async def _session() -> AsyncIterator[object]:
     yield object()
 
 
-def _core(store: _Store) -> tuple[CollaborationCore, _Adapter]:
+def _core(
+    store: _Store, *, active: bool = True, adapter: _Adapter | None = None
+) -> tuple[CollaborationCore, _Adapter]:
     """A CollaborationCore with only what identity provisioning touches."""
     core = object.__new__(CollaborationCore)
-    adapter = _Adapter()
+    adapter = adapter or _Adapter()
+    core._active = active  # type: ignore[attr-defined]
     core._bridge_type = "slack"  # type: ignore[attr-defined]
     core._bridge_tenant_id = _TENANT  # type: ignore[attr-defined]
     core._session_factory = _session  # type: ignore[attr-defined]
@@ -258,3 +265,43 @@ async def test_a_taken_handle_is_a_warning_once_per_bridge(caplog: Any) -> None:
         r.levelno for r in caplog.records if "Failed to provision" in r.getMessage()
     ]
     assert levels == [logging.WARNING, logging.WARNING, logging.DEBUG]
+
+
+class _SlackAdapter(_Adapter):
+    provisions_identities_when_quiet = SlackAdapter.provisions_identities_when_quiet
+
+
+class _MattermostAdapter(_Adapter):
+    provisions_identities_when_quiet = (
+        MattermostAdapter.provisions_identities_when_quiet
+    )
+
+
+async def test_a_new_slack_agent_reaches_the_platform_from_the_holder_only() -> None:
+    """Every process is told; only the one holding the bridge calls Slack, so
+    a new agent costs one set of user group calls however many pods run."""
+    store = _Store(_agent("scout"))
+    holder, holder_platform = _core(store, active=True, adapter=_SlackAdapter())
+    quiet, quiet_platform = _core(store, active=False, adapter=_SlackAdapter())
+    for core in (holder, quiet):
+        core._provision_identities_on_attach()
+        await _settled(core)
+    store.rows["client-tracker"] = _agent("tracker")
+
+    for core in (holder, quiet):
+        core.agents_changed({"client-tracker"})
+        await _settled(core)
+
+    assert holder_platform.provisioned == [["scout"], ["scout", "tracker"]]
+    assert quiet_platform.provisioned == []
+    assert quiet_platform.calls == []
+
+
+async def test_a_quiet_mattermost_copy_still_learns_its_agents_bots() -> None:
+    store = _Store(_agent("scout"))
+    quiet, platform = _core(store, active=False, adapter=_MattermostAdapter())
+
+    quiet._provision_identities_on_attach()
+    await _settled(quiet)
+
+    assert platform.provisioned == [["scout"]]

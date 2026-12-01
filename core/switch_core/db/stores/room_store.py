@@ -1168,6 +1168,21 @@ class RoomStore:
         )
         return list(result.scalars().all())
 
+    async def bridge_rooms_without_client(
+        self, session: AsyncSession, bridge_id: str, client_id: str
+    ) -> list[str]:
+        """The ids of the bridge's rooms `client_id` is not recorded in, in one
+        query: only those come back, however many rooms the bridge carries."""
+        result = await session.execute(
+            select(Room.id).where(
+                Room.bridge_id == bridge_id,
+                ~exists().where(
+                    ClientRoom.room_id == Room.id, ClientRoom.client_id == client_id
+                ),
+            )
+        )
+        return list(result.scalars().all())
+
     async def client_ids_by_room(
         self, session: AsyncSession, room_ids: Collection[str]
     ) -> dict[str, list[str]]:
