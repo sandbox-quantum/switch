@@ -26,6 +26,16 @@ export type OperationDeps = {
     provider: Provider
   ) => Promise<{ status: ProviderStatus; problem: { code: string; message: string } | null }>;
   /**
+   * Checks a login sent only to be checked (`provider.check_login`), keeping
+   * nothing of it: the verdict, or why it could not be checked.
+   */
+  checkLogin?: (
+    provider: Provider,
+    sealed: unknown
+  ) => Promise<
+    { verdict: 'ok' | 'rejected' | 'unreachable' } | { problem: { code: string; message: string } }
+  >;
+  /**
    * Arranges for this controller to end, once the running operations are
    * reported, for whatever runs it to start it again; resolves with why it
    * cannot (nothing would start it again), or null.
@@ -40,8 +50,8 @@ function failed(code: string, message: string): OperationResult {
 
 /**
  * Runs one claimed operation: `agent.restart`, `controller.restart`,
- * `provider.recheck`, and `provider.login` with `method: "sealed"`; anything
- * else is refused.
+ * `provider.recheck`, `provider.login` with `method: "sealed"`, and
+ * `provider.check_login`; anything else is refused.
  */
 export async function executeOperation(
   operation: Operation,
@@ -99,6 +109,29 @@ export async function executeOperation(
       return failed(
         problem?.code ?? status.reason ?? 'provider_login_missing',
         problem?.message ?? `The ${provider} login given to this machine is not used.`
+      );
+    }
+    case 'provider.check_login': {
+      const { provider, sealed } = operation.params;
+      if (typeof provider !== 'string' || !isProvider(provider))
+        return failed(
+          'validation_error',
+          `provider.check_login needs params.provider set to a provider this controller runs; got ${JSON.stringify(provider)}.`
+        );
+      if (!deps.checkLogin || sealed === undefined)
+        return failed(
+          'operation_unsupported',
+          'This controller checks logins only once they are given to it.'
+        );
+      const checked = await deps.checkLogin(provider, sealed);
+      if ('problem' in checked) return failed(checked.problem.code, checked.problem.message);
+      // Fixed words only: nothing the provider said, and nothing of the key.
+      if (checked.verdict === 'ok') return { outcome: 'succeeded', output: { verdict: 'ok' } };
+      if (checked.verdict === 'rejected')
+        return failed('login_rejected', `The provider didn't accept this ${provider} login.`);
+      return failed(
+        'login_not_checked',
+        `Couldn't reach the provider to check this ${provider} login.`
       );
     }
     default:

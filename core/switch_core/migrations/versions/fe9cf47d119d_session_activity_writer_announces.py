@@ -18,14 +18,14 @@ for it the trigger announces as it did, and its listeners hear this release's
 announcements on the same channel with the same payloads.
 
 Revision ID: fe9cf47d119d
-Revises: 8e3f1a6c2d94
+Revises: e4b9d1c7a2f5
 Create Date: 2026-11-30 00:00:00.000000
 """
 
 from alembic import op
 
 revision: str = "fe9cf47d119d"
-down_revision: str | None = "8e3f1a6c2d94"
+down_revision: str | None = "e4b9d1c7a2f5"
 branch_labels = None
 depends_on = None
 expand_only: bool = True

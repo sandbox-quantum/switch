@@ -418,7 +418,7 @@ export const claudeRepoAgentsBehavior: IRepoAgentsBehavior = {
 
   launchArgs(workingDir, agentName): string[] {
     // `path.posix`: workingDir is the agent's dir on whatever host it runs on,
-    // which for a remote agent is a POSIX path on the VM. Plain `path.join` on a
+    // which for a remote agent is a POSIX path on that host. Plain `path.join` on a
     // Windows Switch Console would emit backslash separators into a flag that a
     // Linux shell then has to parse.
     return [

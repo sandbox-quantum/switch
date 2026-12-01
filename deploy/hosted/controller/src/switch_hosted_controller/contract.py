@@ -564,6 +564,14 @@ def run_services() -> Cluster:
     # The same box asked for again (Core's retry): each object exists, so the operator reads it back and checks it.
     _provision(cluster, core, op, 1, "base", True)
 
+    # A box made under an older Switch server range (its `agent-egress` laid in as an administrator, as it was then):
+    # the operator's egress check replaces it with today's rule. Every other box's rule is current, and untouched.
+    _stale_egress(cluster, boxes["base"])
+    with cluster.acting(
+        ACCOUNT["provisioner"], "provisioner: a box's out-of-date agent-egress brought up to date"
+    ):
+        op.refresh_egress()
+
     # A warm pool box made, then bound to its person.
     pool_ns = box_namespace(_keyed(5 + 32))
     pool = {
@@ -760,6 +768,10 @@ def run_services() -> Cluster:
         report.deployment(HOME, "switch-hosted-controller")
         report.deployment("egress-proxy", "squid")
 
+    # The scaler: a running box's starter waiting, its pod nudged so the kubelet shows it the code at once.
+    with cluster.acting(ACCOUNT["controller"], "scaler: a waiting box nudged"):
+        scaler.nudge_box(base, 1_800_000_000)
+
     # The restart worker: a box's pod deleted, so its StatefulSet makes it again.
     restart = _client(restart_actions.RestartKubeApi, cluster, ("_token", ""))
     with cluster.acting(ACCOUNT["controller"], "restart worker: a box's pod restarted"):
@@ -778,6 +790,17 @@ def _edit_list(cluster: Cluster, name: str, add: dict[str, str]) -> None:
     data = cluster.objects[path].setdefault("data", {})
     for key, value in add.items():
         data[key] = base64.b64encode(value.encode()).decode()
+
+
+def _stale_egress(cluster: Cluster, namespace: str) -> None:
+    """`namespace`'s `agent-egress` as an older configuration made it: Core at another private range."""
+    path = _path_of(box_operator.egress_policy(namespace, operator_config()))
+    old = copy.deepcopy(cluster.objects[path])
+    for rule in old["spec"]["egress"]:
+        for peer in rule["to"]:
+            if "ipBlock" in peer:
+                peer["ipBlock"]["cidr"] = "198.51.100.0/28"
+    cluster.put(path, old)
 
 
 def _retry_takes_over_box_map(cluster: Cluster, core: _Core, op: box_operator.BoxOperator) -> None:
@@ -1083,6 +1106,7 @@ def _migration_copy(cluster: Cluster, n: int, box_keyed: bool) -> None:
                 "v1_data_volume_id": MIGRATION_V1_DISK,
                 "snapshot_id": MIGRATION_SNAPSHOT,
                 "done_at": None,
+                "attempt": 0,
             }
         )
     )
@@ -1267,11 +1291,16 @@ REMOVE = G + "remover-a-listed-box-s-namespace-deleted-delete-namespace-box-name
 ENROL_CODE = G + "scaler-a-box-s-enrolment-code-set-patch-secret-switch-enrol.json"
 SCALE = G + "scaler-a-box-started-patch-statefulset-scale-box.json"
 RESTART = G + "restart-worker-a-box-s-pod-restarted-delete-pod-box-0.json"
+NUDGE = G + "scaler-a-waiting-box-nudged-patch-pod-box-0.json"
 LOGIN = G + "egress-lists-a-box-s-proxy-login-written-patch-secret-switch-proxy-login.json"
 CORDON = G + "drain-worker-an-agents-node-cordoned-patch-node-contract-agents-node-1.json"
 EVICT = G + "drain-worker-a-box-evicted-post-pod-eviction-box-0.json"
 ROOM = G + "drain-worker-a-placeholder-made-post-pod-drain-room-contract1.json"
 RETRY_MAP = G + "provisioner-a-migration-retry-s-box-takes-over-its-machine-put-secret-box-map.json"
+EGRESS_PUT = (
+    G
+    + "provisioner-a-box-s-out-of-date-agent-egress-brought-up-to-date-put-networkpolicy-agent-egress.json"
+)
 
 P1, P2, P3C, P3N = (
     "switch-v0-p1-namespaces",
@@ -1318,6 +1347,8 @@ M7 = "switch-migration-m7-no-scale-in-window"
 M8 = "switch-migration-m8-runner-stays-in-box-namespaces"
 GVISOR, CORDON_ONLY = "switch-gvisor-class-scope", "switch-operator-cordon-only"
 EVICT_ONLY, PLACEHOLDER = "switch-operator-evict-boxes-only", "switch-operator-placeholder-shape"
+# The scaler's nudge (`starter_nudge.py`): on box-0, in a box namespace, one annotation set to a time, nothing else.
+NUDGE_ONLY = "switch-scaler-nudge-only"
 
 
 def _window(value: str) -> Callable[[dict], None]:
@@ -1542,6 +1573,34 @@ def _evict_outside_a_box_namespace(s: dict) -> None:
     _to(s, "POST", "/api/v1/namespaces/contract-plain/pods/box-0/eviction", body)
 
 
+def _nudge_annotation(key: str, value: str) -> Callable[[dict], None]:
+    return lambda s: _body(s)["metadata"]["annotations"].__setitem__(key, value)
+
+
+def _nudge_other_pod(s: dict) -> None:
+    ns = parse_path(s["request"]["path"]).namespace
+    pod = copy.deepcopy(_setup(s, f"/namespaces/{ns}/pods/box-0"))
+    pod["metadata"]["name"] = "box-1"
+    s["setup"].append({"path": f"/api/v1/namespaces/{ns}/pods/box-1", "object": pod})
+    s["request"]["path"] = s["request"]["path"].replace("/pods/box-0", "/pods/box-1")
+
+
+def _nudge_outside_a_box_namespace(s: dict) -> None:
+    """The scaler's nudge, aimed at a pod named box-0 in a namespace that isn't a box's: only the fence refuses it,
+    if the grant reaches past the box namespaces."""
+    pod = {
+        "apiVersion": "v1",
+        "kind": "Pod",
+        "metadata": {"name": "box-0", "namespace": "contract-plain"},
+        "spec": {"containers": [{"name": "c", "image": IMAGE["pause"]}]},
+    }
+    s["setup"] = [
+        {"path": "/api/v1/namespaces/contract-plain", "object": _ns_obj("contract-plain")},
+        {"path": "/api/v1/namespaces/contract-plain/pods/box-0", "object": pod},
+    ]
+    s["request"]["path"] = "/api/v1/namespaces/contract-plain/pods/box-0"
+
+
 def _scale_elsewhere(s: dict) -> None:
     """The scaler's start, aimed at a StatefulSet named box in a namespace that isn't a box's."""
     ns = parse_path(s["request"]["path"]).namespace
@@ -1592,6 +1651,11 @@ BAD: list[Bad] = [
     Bad("p3-networkpolicy-deny-lets-egress-out", DENY, _set(("spec", "policyTypes"), ["Ingress"]), (P3N,), "default-deny must deny everything, in and out"),
     Bad("p3-networkpolicy-egress-to-another-port", EGRESS, _egress_port, (P3N,), "agent-egress must be exactly the template's"),
     Bad("p3-networkpolicy-core-another-range", EGRESS, _core_range("198.51.100.0/28"), (P3N,), "agent-egress must be exactly the template's"),
+    # Bringing an existing box's agent-egress up to date is held to the same shape as making it, and never runs
+    # inside a migration's copy window (the runner's rule then).
+    Bad("p3-networkpolicy-update-to-another-range", EGRESS_PUT, _core_range("198.51.100.0/28"), (P3N,), "agent-egress must be exactly the template's, updated too"),
+    Bad("p3-networkpolicy-update-to-another-port", EGRESS_PUT, _egress_port, (P3N,), "agent-egress must be exactly the template's, updated too"),
+    Bad("m2b-egress-updated-inside-the-window", EGRESS_PUT, _window("baseline"), (M2B,), "inside the copy window, only the migration runner may touch agent-egress"),
     Bad("p3-networkpolicy-core-a-wider-range", EGRESS, _core_range("192.0.2.0/24"), (P3N,), "agent-egress must be exactly the template's"),
     Bad("p3-quota-pods-allowed", QUOTA, _set(("spec", "hard"), {"pods": "1"}), (P3Q,), "the quota is the template's"),
     Bad("p3-disk-another-class", PVC, _set(("spec", "storageClassName"), "gp2"), (P3Q,), "a disk is gp3, ReadWriteOnce"),
@@ -1674,6 +1738,13 @@ BAD: list[Bad] = [
     Bad("cordon-and-label", CORDON, _set(("metadata", "labels"), {"example.com/x": "y"}), (CORDON_ONLY,), "the operator may not change a node's labels"),
     Bad("evict-another-pod", EVICT, _evict_other_pod, rbac=True),  # the eviction grant names box-0 only
     Bad("evict-outside-a-box-namespace", EVICT, _evict_outside_a_box_namespace, (EVICT_ONLY,), "the operator may only evict box-0 in a box namespace"),
+    # The scaler's nudge: one annotation on box-0, set to a time, and nothing else.
+    Bad("nudge-another-annotation", NUDGE, _nudge_annotation("example.com/extra", "x"), (NUDGE_ONLY,), "the scaler may change only the switch.dev/nudge annotation on box-0"),
+    Bad("nudge-a-label", NUDGE, lambda s: _body(s)["metadata"].__setitem__("labels", {"app": "other"}), (NUDGE_ONLY,), "the scaler may change only the switch.dev/nudge annotation on box-0"),
+    Bad("nudge-the-spec", NUDGE, lambda s: _body(s).__setitem__("spec", {"activeDeadlineSeconds": 1}), (NUDGE_ONLY,), "the scaler may change only the switch.dev/nudge annotation on box-0"),
+    Bad("nudge-a-value-not-a-time", NUDGE, _nudge_annotation("switch.dev/nudge", "contract-enrolment-code"), (NUDGE_ONLY,), "the nudge is a time in whole seconds"),
+    Bad("nudge-another-pod", NUDGE, _nudge_other_pod, rbac=True),  # the grant names box-0 only
+    Bad("nudge-outside-a-box-namespace", NUDGE, _nudge_outside_a_box_namespace, (NUDGE_ONLY,), "the scaler may nudge only box-0 in a box namespace"),
     Bad("placeholder-elsewhere", ROOM, lambda s: _to(s, "POST", f"/api/v1/namespaces/{HOME}/pods", _body(s)), rbac=True),
     Bad("placeholder-a-long-name", ROOM, _set(("metadata", "name"), "drain-room-" + "a" * 21), (PLACEHOLDER,), "a placeholder is named drain-room-<id>"),
     Bad("placeholder-with-env", ROOM, _room_container("env", [{"name": "X", "value": "y"}]), (PLACEHOLDER,), "a placeholder is one pause container"),
