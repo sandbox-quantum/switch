@@ -462,8 +462,8 @@
   {
     "name": "[Switch REPLACE-WITH-ENV] decisions are slow",
     "type": "query alert",
-    "query": "avg(last_30m):p95:switch.decision.duration{service:REPLACE-WITH-SERVICE} > 120000",
-    "message": "{{#is_warning}}The slowest 5% of auto-route decisions took over 1.5 seconds, for 30 minutes. People wait longer for an answer to start; nothing is lost. A warning only: decisions have a target of under a second, so this tells you without paging.\n\n**Check:** decision duration beside model time, by model. If model time is slow too, the model or its host is; if only duration is, the network or the backend's queue.\n\nDashboard: the decision routing section of \"Switch — core service health\".{{/is_warning}}{{#is_recovery}}Recovered: decisions are slow.{{/is_recovery}}\n\n@REPLACE-WITH-NOTIFICATION-HANDLE",
+    "query": "avg(last_30m):p95:switch.decision.duration{service:REPLACE-WITH-SERVICE} > 3000",
+    "message": "{{#is_warning}}The slowest 5% of auto-route decisions took over 1.5 seconds, for 30 minutes. People wait longer for an answer to start; nothing is lost yet. Decisions have a target of under a second.\n\n**Check:** decision duration beside model time, by model, and decisions by fallback outcome: a slow default model shows as more decisions the fallback won. If model time is slow too, the model or its host is; if only duration is, the network or the backend's queue.\n\nDashboard: the decision routing section of \"Switch — core service health\".{{/is_warning}}{{#is_alert}}The slowest 5% of auto-route decisions took over 3 seconds, for 30 minutes. That is half of the decision service's 6-second deadline: a little slower and decisions start ending at the deadline, and their messages reach nobody, or the triage agent, with an \"auto-route is unavailable\" notice in the room.\n\n**Check:** decision duration beside model time, by model; decisions by fallback outcome and who answered; and backend errors by kind (`throttled` is the model provider limiting the service). If the default model is slow and has no fallback, configure one, or turn auto-route off with `switch-auto-route off` while it recovers.\n\nDashboard: the decision routing section of \"Switch — core service health\".{{/is_alert}}{{#is_recovery}}Recovered: decisions are slow.{{/is_recovery}}\n\n@REPLACE-WITH-NOTIFICATION-HANDLE",
     "tags": [
       "service:REPLACE-WITH-SERVICE",
       "env:REPLACE-WITH-ENV",
@@ -478,11 +478,59 @@
       "require_full_window": true,
       "include_tags": true,
       "thresholds": {
-        "critical": 120000,
+        "critical": 3000,
         "warning": 1500
       }
     },
     "priority": 3
+  },
+  {
+    "name": "[Switch REPLACE-WITH-ENV] the auto-route breaker is open",
+    "type": "query alert",
+    "query": "max(last_10m):max:switch.decision.breaker_open{service:REPLACE-WITH-SERVICE} >= 1",
+    "message": "{{#is_alert}}For 10 minutes at least one switch-core replica has had its decision breaker open: five decisions in a row got no usable answer from the server's decision service, so that replica stopped asking for five minutes at a time. Auto-route rooms follow the follow-up rules meanwhile, with no notice: untagged messages that no rule takes reach nobody. The breaker tries one decision after each cool-off and closes when it is answered, so staying open means the service is still failing.\n\n**Check:** whether \"the default decision service is unhealthy\" or \"decisions are failing\" fired too, then decision failures by reason and backend errors by kind. The log line `Decision breaker opened` names the failures that tripped it. The decision service's pod and its model provider are the usual cause.\n\nDashboard: the decision routing section of \"Switch — core service health\".{{/is_alert}}{{#is_recovery}}Recovered: the auto-route breaker is open.{{/is_recovery}}\n\n@REPLACE-WITH-NOTIFICATION-HANDLE",
+    "tags": [
+      "service:REPLACE-WITH-SERVICE",
+      "env:REPLACE-WITH-ENV",
+      "team:switch",
+      "tier:now",
+      "category:ops"
+    ],
+    "options": {
+      "notify_no_data": false,
+      "renotify_interval": 60,
+      "notify_audit": false,
+      "require_full_window": true,
+      "include_tags": true,
+      "thresholds": {
+        "critical": 1
+      }
+    },
+    "priority": 3
+  },
+  {
+    "name": "[Switch REPLACE-WITH-ENV] auto-route is turned off by the operator",
+    "type": "query alert",
+    "query": "max(last_5m):max:switch.decision.killswitch_off{service:REPLACE-WITH-SERVICE} >= 1",
+    "message": "{{#is_alert}}Auto-route is turned off for the whole server (`switch-auto-route off`). Rooms that use it follow the follow-up rules, and no decision service is asked. This is a reminder rather than a fault: someone turned it off on purpose, usually during an incident, and it stays off until someone turns it back on.\n\n**Check:** `switch-auto-route status` where switch-core runs shows who turned it off and why (the reason given), and the server's audit log has the `auto_route.turned_off` entry. Turn it back on with `switch-auto-route on` once the cause is fixed.{{/is_alert}}{{#is_recovery}}Recovered: auto-route is on again.{{/is_recovery}}\n\n@REPLACE-WITH-NOTIFICATION-HANDLE",
+    "tags": [
+      "service:REPLACE-WITH-SERVICE",
+      "env:REPLACE-WITH-ENV",
+      "team:switch",
+      "tier:now",
+      "category:ops"
+    ],
+    "options": {
+      "notify_no_data": false,
+      "renotify_interval": 720,
+      "notify_audit": false,
+      "require_full_window": false,
+      "include_tags": true,
+      "thresholds": {
+        "critical": 1
+      }
+    },
+    "priority": 4
   },
   {
     "name": "[Switch REPLACE-WITH-ENV] WorkOS membership changes are not reaching Switch",

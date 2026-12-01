@@ -8,7 +8,7 @@ whole directory. This adds one.
 Expand only: a process from before this revision does not need it.
 
 Revision ID: 6bd198b5da88
-Revises: a7d3e9f1c4b2
+Revises: 5f2c8e1a9d47
 Create Date: 2026-12-01 00:00:00.000000
 
 """
@@ -18,7 +18,7 @@ from collections.abc import Sequence
 from alembic import op
 
 revision: str = "6bd198b5da88"
-down_revision: str | Sequence[str] | None = "a7d3e9f1c4b2"
+down_revision: str | Sequence[str] | None = "5f2c8e1a9d47"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 expand_only: bool = True
