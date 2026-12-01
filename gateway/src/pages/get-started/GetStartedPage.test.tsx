@@ -525,6 +525,38 @@ describe("GetStartedPage", () => {
     );
   });
 
+  it("gives up waiting for the box to confirm a key after 30 seconds, however often it reports", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      codexKey.connectOpenAiKey.mockResolvedValue("ok");
+      device.snapshot = snapshot({ controller: reporting(["claude", "codex"]) });
+      renderPage();
+      fireEvent.click(await screen.findByRole("button", { name: "Set up AI provider" }));
+      fireEvent.click(screen.getByRole("button", { name: "Add API key for Codex" }));
+      fireEvent.change(screen.getByLabelText("OpenAI API key"), {
+        target: { value: "sk-test-key-0001" },
+      });
+      fireEvent.click(screen.getByRole("button", { name: "Connect Codex" }));
+      expect(await screen.findByText("Connected. Setting up switch-buddy…")).toBeTruthy();
+
+      // A report every three seconds, each a fresh copy that still has no key working.
+      for (let second = 0; second < 30; second += 3) {
+        setDevice(snapshot({ controller: reporting(["claude", "codex"]) }));
+        await act(async () => {
+          vi.advanceTimersByTime(3_000);
+        });
+      }
+
+      expect(
+        await screen.findByText("We couldn’t check the key just now. Try again in a moment."),
+      ).toBeTruthy();
+      expect(screen.queryByText("Connected. Setting up switch-buddy…")).toBeNull();
+      expect(onboarding.createBuddy).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("replaces a connected key only through the same check, and removes one once confirmed", async () => {
     codexKey.connectOpenAiKey.mockResolvedValue("ok");
     codexKey.removeOpenAiKey.mockResolvedValue(undefined);

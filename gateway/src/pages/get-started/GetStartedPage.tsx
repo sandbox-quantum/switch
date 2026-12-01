@@ -760,13 +760,19 @@ function ProviderPage({
 
   // A key the device accepted: setting up goes on once its report says so, as after any sign-in.
   useEffect(() => {
-    if (startOnceReady === null) return;
-    if (signedIn(controller, startOnceReady)) {
+    if (startOnceReady !== null && signedIn(controller, startOnceReady)) {
       setStartOnceReady(null);
       onStart(startOnceReady, null);
-      return;
     }
-    const poll = setInterval(refresh, 1500);
+  }, [startOnceReady, controller, onStart]);
+  // Until then the device is read more often, for 30 seconds from the key being accepted. Kept
+  // apart from the check above, whose inputs change with every report: the timer would start over
+  // with each one and never run out.
+  const refreshNow = useRef(refresh);
+  refreshNow.current = refresh;
+  useEffect(() => {
+    if (startOnceReady === null) return;
+    const poll = setInterval(() => refreshNow.current(), 1500);
     const giveUp = setTimeout(() => {
       setStartOnceReady(null);
       setNotShown("We couldn’t check the key just now. Try again in a moment.");
@@ -775,7 +781,7 @@ function ProviderPage({
       clearInterval(poll);
       clearTimeout(giveUp);
     };
-  }, [startOnceReady, controller, onStart, refresh]);
+  }, [startOnceReady]);
   return (
     <OnboardingSurface
       exit={exit}
