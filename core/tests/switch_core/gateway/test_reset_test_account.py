@@ -17,6 +17,8 @@ from fastapi import FastAPI
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from switch_core.accounts.account_reset import PURGE_WAITING
+from switch_core.accounts.deletion import MACHINES_WAITING
 from switch_core.connections.broker import get_service_broker
 from switch_core.db.audit import (
     OrganizationAuditAction,
@@ -429,7 +431,7 @@ async def test_a_purge_that_must_wait_says_so_with_nothing_deleted(
     # it. Nobody is signed out meanwhile.
     assert response.status_code == 200, response.text
     assert response.json()["finished"] is False
-    assert "service token(s) not yet revoked" in response.json()["waiting"]
+    assert response.json()["waiting"] == PURGE_WAITING
     assert "set-cookie" not in response.headers
     async with session_factory() as session:
         assert await session.get(User, user_id) is not None
@@ -610,7 +612,7 @@ async def test_in_a_shared_organization_a_cloud_machine_is_torn_down_first(
         # signing nobody out.
         assert waiting.status_code == 200, waiting.text
         assert waiting.json()["finished"] is False
-        assert "being torn down" in waiting.json()["waiting"]
+        assert waiting.json()["waiting"] == MACHINES_WAITING
         assert "set-cookie" not in waiting.headers
         async with session_factory() as session:
             assert await session.get(Tenant, mine) is not None
@@ -727,7 +729,7 @@ async def test_starting_over_waits_for_the_cloud_machine_signing_nobody_out(
         waiting = await client.post("/auth/me/start-over", json={"email": email})
         assert waiting.status_code == 200, waiting.text
         assert waiting.json()["finished"] is False
-        assert "being torn down" in waiting.json()["waiting"]
+        assert waiting.json()["waiting"] == MACHINES_WAITING
         assert "set-cookie" not in waiting.headers
         async with session_factory() as session:
             assert await session.get(Tenant, solo) is not None
@@ -778,7 +780,8 @@ async def test_the_reset_check_lets_a_cloud_machine_and_a_slack_install_through(
         for_deletion = await client.get("/auth/me/deletion")
 
     assert for_reset.status_code == 200, for_reset.text
-    assert for_reset.json() == {"refusal": None}
+    assert for_reset.json()["refusal"] is None
+    assert for_reset.json()["machine"] == "cloud_machine"
     assert for_deletion.json()["refusal"] is not None
     async with session_factory() as session:
         assert await session.get(User, user_id) is not None
@@ -851,7 +854,7 @@ async def test_starting_over_waits_for_the_box_disk_and_never_revives_it(
         await _scaler_stops(session_factory, machine_id)
         removing = await client.post("/auth/me/start-over", json={"email": email})
         assert removing.json()["finished"] is False
-        assert "its disk is being removed" in removing.json()["waiting"]
+        assert removing.json()["waiting"] == MACHINES_WAITING
         assert "set-cookie" not in removing.headers
         async with session_factory() as session:
             assert await session.get(Tenant, solo) is not None
@@ -882,7 +885,7 @@ async def test_resetting_keeps_the_box_row_until_its_disk_is_removed(
         removing = await client.post(
             "/auth/me/reset-test-account", json={"email": email}
         )
-        assert "its disk is being removed" in removing.text
+        assert MACHINES_WAITING in removing.text
         async with session_factory() as session:
             assert await session.get(User, user_id) is not None
             assert await session.get(CloudMachine, machine_id) is not None
@@ -911,7 +914,7 @@ async def test_a_sole_organization_reset_also_waits_for_the_box_disk(
         removing = await client.post(
             "/auth/me/reset-test-account", json={"email": email}
         )
-        assert "its disk is being removed" in removing.text
+        assert MACHINES_WAITING in removing.text
         async with session_factory() as session:
             assert await session.get(CloudMachine, machine_id) is not None
         await _removal_runs(session_factory, machine_id)

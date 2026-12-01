@@ -1,0 +1,135 @@
+"""Tests for switch_core.transport.content formatting and sanitization."""
+
+from __future__ import annotations
+
+from switch_core.transport.content import (
+    _rendered,
+    edited_content,
+    media_content,
+    message_content,
+    thread_relation,
+)
+
+
+def test_thread_relation() -> None:
+    assert thread_relation("$event123") == {
+        "rel_type": "m.thread",
+        "event_id": "$event123",
+    }
+
+
+def test_message_content_plain_text() -> None:
+    msg = message_content("hello world", sender_name="alice")
+    assert msg == {
+        "msgtype": "m.text",
+        "body": "hello world",
+        "sender_name": "alice",
+    }
+    assert "format" not in msg
+    assert "formatted_body" not in msg
+
+
+def test_message_content_markdown() -> None:
+    msg = message_content(
+        "hello **world**",
+        sender_name="alice",
+        format="markdown",
+    )
+    assert msg["msgtype"] == "m.text"
+    assert msg["body"] == "hello **world**"
+    assert msg["format"] == "org.matrix.custom.html"
+    assert msg["formatted_body"] == "<p>hello <strong>world</strong></p>"
+
+
+def test_message_content_with_mentions() -> None:
+    msg = message_content(
+        "Hello @alice and @bob",
+        sender_name="charlie",
+        format="markdown",
+        mentions=["@alice:example.org", "@bob:example.org"],
+    )
+    assert msg["format"] == "org.matrix.custom.html"
+    assert msg["formatted_body"] == (
+        '<p>Hello <a href="https://matrix.to/#/@alice:example.org">alice</a> and '
+        '<a href="https://matrix.to/#/@bob:example.org">bob</a></p>'
+    )
+
+
+def test_rendered_escapes_raw_html() -> None:
+    """Raw HTML in markdown messages must be escaped to prevent stored XSS."""
+    body = "<img src=x onerror=alert(document.cookie)>"
+    html = _rendered(body, None)
+    assert "<img" not in html
+    assert html == "<p>&lt;img src=x onerror=alert(document.cookie)&gt;</p>"
+
+
+def test_rendered_escapes_raw_script_tags() -> None:
+    body = "<script>alert(1)</script>"
+    html = _rendered(body, None)
+    assert "<script>" not in html
+    assert html == "<p>&lt;script&gt;alert(1)&lt;/script&gt;</p>"
+
+
+def test_rendered_escapes_mention_injection() -> None:
+    """Mention IDs containing injection payloads must be safely escaped."""
+    mentions = ['@attacker"><script>alert(1)</script>:server.com']
+    body = '@attacker"><script>alert(1)</script>'
+    html = _rendered(body, mentions)
+    assert "<script>" not in html
+    assert '"><script>' not in html
+    assert html == (
+        '<p><a href="https://matrix.to/#/@attacker&quot;&gt;&lt;script&gt;alert(1)&lt;/script&gt;:server.com">'
+        'attacker"&gt;&lt;script&gt;alert(1)&lt;/script&gt;</a></p>'
+    )
+
+
+def test_rendered_escapes_mention_attribute_breakout() -> None:
+    mentions = ['@alice:evil.com" onmouseover="alert(1)']
+    body = "hello @alice"
+    html = _rendered(body, mentions)
+    assert 'onmouseover="alert(1)' not in html
+    assert (
+        '<a href="https://matrix.to/#/@alice:evil.com&quot; onmouseover=&quot;alert(1)">'
+        in html
+    )
+
+
+def test_rendered_with_empty_or_none_mentions() -> None:
+    assert _rendered("hello", None) == "<p>hello</p>"
+    assert _rendered("hello", []) == "<p>hello</p>"
+    assert _rendered("hello @", ["@"]) == "<p>hello @</p>"
+    assert _rendered("hello", [""]) == "<p>hello</p>"
+
+
+def test_edited_content_re_renders_markdown_safely() -> None:
+    initial = message_content(
+        "hello",
+        sender_name="alice",
+        format="markdown",
+    )
+    assert initial["formatted_body"] == "<p>hello</p>"
+
+    edited = edited_content(
+        initial,
+        "<img src=x onerror=alert(1)>",
+        edited_at_ms=12345,
+    )
+    assert edited["body"] == "<img src=x onerror=alert(1)>"
+    assert edited["formatted_body"] == "<p>&lt;img src=x onerror=alert(1)&gt;</p>"
+    assert edited["com.switch.edited_at"] == 12345
+
+
+def test_media_content() -> None:
+    media = media_content(
+        "mxc://example.org/123",
+        "file.png",
+        "image/png",
+        1024,
+        sender_name="alice",
+        msgtype="m.image",
+        caption="A test caption",
+    )
+    assert media["msgtype"] == "m.image"
+    assert media["url"] == "mxc://example.org/123"
+    assert media["body"] == "A test caption"
+    assert media["filename"] == "file.png"
