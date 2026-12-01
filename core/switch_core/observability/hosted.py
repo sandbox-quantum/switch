@@ -366,8 +366,8 @@ def record_evictions(evictions: int | None) -> None:
 
 # A box start's cases (the requirement's A and B; a new agent
 # or a resumed session on an awake box isn't a box start) and its stages, in
-# the order they happen: the one place these words are defined, which the
-# dashboard and the monitor read (`test_datadog_artifacts`).
+# the order they happen: the one place these words are defined, so the
+# dashboards and monitors that filter on them must use exactly these.
 START_CASES = ("first_start", "wake")
 START_STAGES = (
     "box_requested",  # the click to the box request (0 when asked for earlier)
