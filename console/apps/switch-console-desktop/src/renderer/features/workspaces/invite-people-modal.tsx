@@ -2,6 +2,7 @@ import { AbsoluteTime } from '@switch-console/chat-ui/primitives/absolute-time';
 import { Alert, AlertDescription } from '@switch-console/chat-ui/primitives/alert';
 import { Badge } from '@switch-console/chat-ui/primitives/badge';
 import { Button } from '@switch-console/chat-ui/primitives/button';
+import { CopyButton } from '@switch-console/chat-ui/primitives/copy-button';
 import {
   DialogContentArea,
   DialogFooter,
@@ -24,7 +25,7 @@ import {
 } from '@switch-console/chat-ui/primitives/select';
 import { Spinner } from '@switch-console/chat-ui/primitives/spinner';
 import { useQuery, useQueryClient, type UseQueryResult } from '@tanstack/react-query';
-import { Check, ChevronLeft, Copy, Link2, TriangleAlert, X } from 'lucide-react';
+import { ChevronLeft, Link2, TriangleAlert, X } from 'lucide-react';
 import { observer } from 'mobx-react-lite';
 import { useEffect, useRef, useState } from 'react';
 import { switchServersStore } from '@renderer/features/switch-servers/switch-servers-store';
@@ -586,22 +587,12 @@ export const InvitePeopleModal = observer(function InvitePeopleModal({
 });
 
 function CopyableLink({ id, label, link }: { id: string; label: string; link: string }) {
-  const [copied, setCopied] = useState(false);
   return (
     <Field>
       <FieldLabel htmlFor={id}>{label}</FieldLabel>
-      <div className="flex gap-2">
+      <div className="flex items-center gap-1">
         <Input id={id} value={link} readOnly onFocus={(e) => e.currentTarget.select()} />
-        <Button
-          variant="outline"
-          onClick={async () => {
-            await navigator.clipboard.writeText(link);
-            setCopied(true);
-          }}
-        >
-          {copied ? <Check className="size-4" /> : <Copy className="size-4" />}
-          {copied ? 'Copied' : 'Copy'}
-        </Button>
+        <CopyButton value={link} />
       </div>
     </Field>
   );
