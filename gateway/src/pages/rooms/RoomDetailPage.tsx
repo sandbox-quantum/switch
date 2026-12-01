@@ -63,11 +63,11 @@ import {
   sentenceCase,
 } from "../../theme/format";
 import RoomAdminsSection from "./RoomAdminsSection";
-import RoomAutoRouteSection from "./RoomAutoRouteSection";
 import RoomGroupSection from "./RoomGroupSection";
 import RoomGraphView from "./RoomGraphView";
 import RoomLinkedRoomsSection from "./RoomLinkedRoomsSection";
 import RoomResourcesSection from "./RoomResourcesSection";
+import RoomRoutingPanel from "./RoomRoutingPanel";
 import ExportRoomYamlDialog from "./ExportRoomYamlDialog";
 import { RoomAccessChip } from "./RoomAccessChip";
 import { useRoomsListPath } from "./roomsListPath";
@@ -195,9 +195,10 @@ export default function RoomDetailPage() {
         <Divider />
         <RolesSection room={room} canWrite={canWrite} onChanged={refetch} />
         <Divider />
-        {room.auto_route && (
+        {/* Absent from a server that predates one routing mode per room. */}
+        {room.routing && (
           <>
-            <RoomAutoRouteSection room={room} autoRoute={room.auto_route} canWrite={canWrite} />
+            <RoomRoutingPanel room={{ ...room, routing: room.routing }} canWrite={canWrite} onChanged={refetch} />
             <Divider />
           </>
         )}

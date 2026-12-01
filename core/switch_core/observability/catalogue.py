@@ -737,6 +737,18 @@ RUNTIME_GC_PAUSE = _spec(
 # `other`
 # (`decision.client.MAX_MODEL_LABELS`). `backend` says who was asked, `model`
 # what answered: the server default is one backend whichever model it runs.
+#
+# `fallback` and `answered_by` come from the server's decision service's
+# answer. `fallback` is its fallback outcome: `not_needed` (the default model
+# answered before the fallback started), `won` (the fallback answered first),
+# `lost` (the fallback started but the default answered first),
+# `primary_failed` (the default failed and the fallback answered), `none` (no
+# fallback is configured for the default), or `unknown` (no answer, a
+# workspace's own endpoint, or a service that does not say). `answered_by` is
+# the service's backend that answered (`bedrock_openai`, `bedrock`,
+# `systemone`, ...; `other` for a name Switch does not know, `unknown` when
+# there is no answer or the service does not say, `workspace_endpoint` for a
+# workspace's own endpoint).
 DECISION_LATENCY_BOUNDS_MS: tuple[float, ...] = (
     25.0,
     50.0,
@@ -760,10 +772,14 @@ DECISION_REQUESTS = _spec(
     "{decision}",
     "Decisions asked of a backend, by backend and outcome: `agent` (it picked "
     "one), `none` (it picked nobody, or its pick fell below the threshold) or "
-    "`failed` (no usable answer). `model` is the model that answered.",
+    "`failed` (no usable answer). `model` is the model that answered, "
+    "`answered_by` the decision service's backend that answered it, and "
+    "`fallback` whether its fallback was needed and who won.",
     "backend",
     "model",
     "outcome",
+    "fallback",
+    "answered_by",
 )
 DECISION_FAILURES = _spec(
     "switch.decision.failures",
@@ -785,7 +801,8 @@ DECISION_BACKEND_ERRORS = _spec(
     "{error}",
     "Failed answers by what the backend said went wrong behind it: the model "
     "server unreachable, timing out or erroring, the model not loaded, "
-    "credentials missing, the upstream refusing, or `unknown`. No answer came "
+    "credentials missing, the upstream refusing, the model provider throttling "
+    "the service (`throttled`), or `unknown`. No answer came "
     "back, so `model` is `unknown` (or `workspace_endpoint`).",
     "backend",
     "model",
@@ -866,6 +883,59 @@ DECISION_NOTICES = _spec(
     "{notice}",
     '"Auto-route is unavailable" notices posted to rooms (at most one an hour '
     "per room).",
+)
+# What happened to a person's message that tagged nobody, once per message,
+# wherever the router settled it (`decision/untagged.py`): sent for a decision
+# (`decided`), delivered by a rule (`follow_up`, `one_to_one`, `one_agent`),
+# or not routed, with why: small talk, no text, a file with no caption, a
+# room in Mentions only, or an auto-route room whose decisions the kill switch
+# or the breaker held back (`gate_closed`).
+DECISION_UNTAGGED = _spec(
+    "switch.decision.untagged",
+    "sum",
+    "{message}",
+    "People's untagged messages by what happened to them: `decided`, "
+    "`follow_up`, `one_to_one`, `one_agent`, `skipped_small_talk`, "
+    "`skipped_empty`, `skipped_file_without_text`, `mentions_only` or "
+    "`gate_closed` (auto-route held back by the kill switch or the breaker).",
+    "outcome",
+)
+# Per process: each replica has its own breaker (`decision/gate.py`), so read
+# with max to see whether any replica's is open.
+DECISION_BREAKER_OPEN = _spec(
+    "switch.decision.breaker_open",
+    "gauge",
+    "1",
+    "1 while this process's decision breaker is open or half-open after "
+    "repeated failures: auto-route rooms follow the follow-up rules and no "
+    "decision is requested. 0 when closed.",
+)
+# Read from the database by every replica, so every replica reports the same
+# value once it has re-read it (within about ten seconds): read with max.
+DECISION_KILLSWITCH_OFF = _spec(
+    "switch.decision.killswitch_off",
+    "gauge",
+    "1",
+    "1 while the operator has turned auto-route off server-wide "
+    "(`switch-auto-route off`), 0 otherwise.",
+)
+
+# ── Rooms ────────────────────────────────────────────────────────────────────
+# Sampled from the database every minute by each replica that routes by
+# decision (`decision/routing_gauge.py`), so every replica reports the same
+# server-wide value: read with max, not sum. `mode` is the room's routing
+# (`auto_route`, `follow_ups`, `mentions_only`, `one_agent`); `source` says
+# whether the room chose it (`own`) or follows its workspace's default
+# (`workspace_default`) or the server's (`server_default`). Archived rooms are
+# not counted.
+ROOMS_ROUTING = _spec(
+    "switch.rooms.routing",
+    "gauge",
+    "{room}",
+    "Rooms by routing mode, and whether each chose it or follows a default. "
+    "Every replica reports the same value: read with max, not sum.",
+    "mode",
+    "source",
 )
 
 # ── WorkOS directory mirror ──────────────────────────────────────────────────
@@ -1458,6 +1528,10 @@ CATALOGUE: dict[str, MetricSpec] = {
         DECISION_PENDING,
         DECISION_PENDING_OLDEST_AGE,
         DECISION_NOTICES,
+        DECISION_UNTAGGED,
+        DECISION_BREAKER_OPEN,
+        DECISION_KILLSWITCH_OFF,
+        ROOMS_ROUTING,
         WORKOS_CURSOR_AGE,
         WORKOS_RECHECK_OLDEST_AGE,
         WORKOS_FULL_CHECK_AGE,
