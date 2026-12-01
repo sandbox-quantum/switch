@@ -48,6 +48,7 @@ class Moved:
     stage: str
     at: float
     ready: bool = False
+    woke_at: float | None = None  # first seen awake after the move
 
 
 @dataclass
@@ -57,6 +58,8 @@ class Rollout:
     image: str = ""
     moved: dict[str, Moved] = field(default_factory=dict)
     stopped: str | None = None  # the box that failed to come ready, once stopped
+    stalled_alerted: bool = False
+    blocked_since: float | None = None  # a stage with boxes left, none of which could be moved
 
 
 def _images(sts: dict) -> list[Any]:
@@ -107,11 +110,27 @@ def rollout_pass(
     # How the boxes already moved are doing: ready after their wake, or too slow.
     for moved in state.moved.values():
         sts = current.get(moved.namespace)
-        if sts is None or moved.ready:
+        if moved.ready:
+            continue
+        if sts is None:
+            moved.ready = True  # gone (removed): nothing to wait for
             continue
         if _ready(sts):
             moved.ready = True
-        elif not _asleep(sts) and now - moved.at > settings.ready_within_s:
+            continue
+        if _asleep(sts):
+            # Still asleep: if the patch applied (its template has the target image) and it has slept past the
+            # wait, it counts as done, so a box nobody wakes never holds the rollout up. It's checked on its
+            # next wake like any box.
+            if now - moved.at > settings.ready_within_s and all(
+                image == settings.image for image in _images(sts)
+            ):
+                moved.ready = True
+            moved.woke_at = None
+            continue
+        if moved.woke_at is None:
+            moved.woke_at = now
+        if now - moved.woke_at > settings.ready_within_s:
             state.stopped = moved.namespace
             logger.error(
                 "Box operator ALERT: a box didn't come ready on its new image; rollout stopped: namespace=%s",
@@ -119,6 +138,7 @@ def rollout_pass(
             )
             return state
     waiting = [m for m in state.moved.values() if not m.ready]
+
     pending = {
         ns: sts
         for ns, sts in current.items()
@@ -137,6 +157,7 @@ def rollout_pass(
         # Dropped images move at once; each later stage waits for every earlier move to come ready.
         if stage != "dropped" and waiting:
             break
+        moved_now = 0
         for ns in stages[stage]:
             sts = kube.statefulset(ns)  # again, just before the write
             if sts is None or not _asleep(sts):
@@ -149,7 +170,24 @@ def rollout_pass(
                 logger.info("Box changed before its image update; next pass: namespace=%s", ns)
                 continue
             state.moved[ns] = Moved(ns, stage, now)
+            moved_now += 1
             logger.info("Box moved to the target image: namespace=%s stage=%s", ns, stage)
         if stage != "dropped" and stages[stage]:
-            break  # one stage per pass, then wait for it
+            # One stage per pass, then wait for it. A stage whose boxes are all awake (a canary that never
+            # sleeps) can't move: say so once it has held the rollout up for a while.
+            if moved_now:
+                state.blocked_since = None
+            elif state.blocked_since is None:
+                state.blocked_since = now
+            elif (
+                not state.stalled_alerted
+                and now - state.blocked_since > 2 * settings.ready_within_s
+            ):
+                state.stalled_alerted = True
+                logger.error(
+                    "Box operator ALERT: the box image rollout stage is stalled: stage=%s boxes=%d, none asleep",
+                    stage,
+                    len(stages[stage]),
+                )
+            break
     return state

@@ -79,16 +79,57 @@ def test_a_box_on_a_dropped_digest_moves_first_whatever_the_stage():
     assert kube.updated[0] == ns(2)
 
 
-def test_a_box_that_doesn_t_come_ready_stops_the_rollout(caplog):  # type: ignore[no-untyped-def]
+def test_a_box_that_doesn_t_come_ready_after_its_wake_stops_the_rollout(caplog):  # type: ignore[no-untyped-def]
     kube = Kube({ns(i): OLD for i in range(1, 5)})
-    state = rollout_pass(kube, kube.sts, settings(ready_within_s=60), Rollout(), 0)
+    s = settings(ready_within_s=60)
+    state = rollout_pass(kube, kube.sts, s, Rollout(), 0)
     kube.wake(ns(1), ready=False)
     caplog.set_level("ERROR")
-    state = rollout_pass(kube, kube.sts, settings(ready_within_s=60), state, 120)
+    state = rollout_pass(kube, kube.sts, s, state, 30)  # first seen awake: its clock starts
+    assert state.stopped is None
+    state = rollout_pass(kube, kube.sts, s, state, 100)
     assert state.stopped == ns(1)
-    assert any("ALERT" in r.message for r in caplog.records)
-    rollout_pass(kube, kube.sts, settings(ready_within_s=60), state, 200)
+    assert any("didn't come ready" in r.message for r in caplog.records)
+    rollout_pass(kube, kube.sts, s, state, 200)
     assert kube.updated == [ns(1)]
+
+
+def test_a_late_wake_gets_its_full_wait_from_the_wake():
+    """Asleep for hours after the move, then woken: timed from the wake, not the move."""
+    kube = Kube({ns(i): OLD for i in range(1, 5)})
+    s = settings(ready_within_s=60)
+    state = rollout_pass(kube, kube.sts, s, Rollout(), 0)
+    kube.wake(ns(1), ready=False)
+    state = rollout_pass(kube, kube.sts, s, state, 10)
+    kube.sts[ns(1)]["spec"]["replicas"] = 0  # back asleep before it was due
+    state.moved[ns(1)].ready = False
+    state = rollout_pass(kube, kube.sts, s, state, 5000)
+    assert state.stopped is None
+
+
+def test_a_moved_box_still_asleep_past_the_wait_counts_as_done():
+    """Nobody woke the canary: once its patch has applied and it has slept past the wait, the next stage goes."""
+    kube = Kube({ns(i): OLD for i in range(1, 12)})
+    s = settings(ready_within_s=60)
+    state = rollout_pass(kube, kube.sts, s, Rollout(), 0)
+    assert kube.updated == [ns(1)]
+    state = rollout_pass(kube, kube.sts, s, state, 30)
+    assert kube.updated == [ns(1)]
+    state = rollout_pass(kube, kube.sts, s, state, 61)
+    assert state.moved[ns(1)].ready
+    assert len(kube.updated) == 2  # the 10% of the other 10
+
+
+def test_a_stage_whose_boxes_never_sleep_raises_one_stall_alert(caplog):  # type: ignore[no-untyped-def]
+    """The canary never sleeps, so it can never be moved, and the rollout waits on it: one alert says so."""
+    kube = Kube({ns(1): OLD, ns(2): OLD}, awake={ns(1)})
+    s = settings(ready_within_s=60)
+    caplog.set_level("ERROR")
+    state = Rollout()
+    for now in (0, 60, 121, 200, 300):
+        state = rollout_pass(kube, kube.sts, s, state, now)
+    assert kube.updated == []
+    assert len([r for r in caplog.records if "stalled" in r.message]) == 1
 
 
 def test_paused_moves_nothing():
