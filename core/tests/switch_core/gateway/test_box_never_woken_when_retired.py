@@ -34,7 +34,6 @@ def harness(session_factory: async_sessionmaker[AsyncSession]) -> Harness:
     return build_harness(session_factory)
 
 
-@pytest.mark.usefixtures("hosted_v2_on")
 @pytest.mark.parametrize(
     ("state", "desired_state"),
     [("retained", "retained"), ("stopped", "deleted"), ("error", "deleted")],

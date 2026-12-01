@@ -2,7 +2,7 @@ import { generateKeyPairSync } from 'node:crypto';
 import { vertexCredentialFixture } from '@switch-console/agent-providers/testing';
 import { describe, expect, it } from 'vitest';
 import type { GivenLogin } from '../sealed-logins';
-import { givenLoginCheck, verdictFor } from './login-check';
+import { givenLoginCheck, type OpenAiModels, proxiedOpenAiModels, verdictFor } from './login-check';
 import { type TokenPost, TokenRefused, TokenUnreachable, VertexTokens } from './vertex-tokens';
 
 const { privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
@@ -108,5 +108,90 @@ describe('the given-login check', () => {
     const tokens = new VertexTokens(SIGNING_KEY as never, { post });
     await expect(tokens.token()).rejects.toThrow(TokenUnreachable);
     await expect(tokens.token()).rejects.not.toThrow(MARKER);
+  });
+});
+
+describe('the given-login check of a Codex API key', () => {
+  const codexKey = (credential = 'sk-test-key-0001'): GivenLogin => ({
+    status: 'connected',
+    provider: 'codex',
+    revision: '1',
+    kind: 'api-key',
+    credential,
+  });
+
+  function withOpenAi(answer: number | 'network') {
+    const keys: string[] = [];
+    const models: OpenAiModels = async (key) => {
+      keys.push(key);
+      if (answer === 'network') throw new Error(`connect ECONNREFUSED ${key}`);
+      return answer;
+    };
+    return { keys, check: givenLoginCheck(undefined, models) };
+  }
+
+  it('passes a key OpenAI lists its models for, asking once with that key', async () => {
+    const { keys, check } = withOpenAi(200);
+    expect(await check(codexKey())).toBe('ok');
+    expect(keys).toEqual(['sk-test-key-0001']);
+  });
+
+  it.each([401, 403])('rejects a key OpenAI refuses (HTTP %i)', async (status) => {
+    expect(await withOpenAi(status).check(codexKey())).toBe('rejected');
+  });
+
+  it.each([408, 429, 500, 503, 404])(
+    'knows nothing of the key when OpenAI answers HTTP %i',
+    async (status) => {
+      expect(await withOpenAi(status).check(codexKey())).toBe('unreachable');
+    }
+  );
+
+  it('knows nothing of the key when OpenAI cannot be reached', async () => {
+    expect(await withOpenAi('network').check(codexKey())).toBe('unreachable');
+  });
+
+  it("doesn't ask OpenAI about Claude's logins, or Codex's other kinds", async () => {
+    const { keys, check } = withOpenAi(401);
+    expect(await check({ ...codexKey(), provider: 'claude' })).toBe('ok');
+    expect(await check({ ...codexKey(), kind: 'auth-json', credential: '{}' })).toBe('ok');
+    expect(keys).toEqual([]);
+  });
+
+  it("lists the models on OpenAI's own host, sending the key only as the bearer and reading only the status", async () => {
+    const sent: { url: string; method: string; headers: Record<string, unknown> }[] = [];
+    let drained = false;
+    let ended = false;
+    const models = proxiedOpenAiModels(async (url, options) => {
+      sent.push({
+        url: url.toString(),
+        method: options.method,
+        headers: options.headers as Record<string, unknown>,
+      });
+      return {
+        request: {
+          end: () => {
+            ended = true;
+          },
+          destroy: () => {},
+        } as never,
+        response: Promise.resolve({
+          statusCode: 401,
+          resume: () => {
+            drained = true;
+          },
+        } as never),
+      };
+    });
+    expect(await models('sk-test-key-0001')).toBe(401);
+    expect(sent).toEqual([
+      {
+        url: 'https://api.openai.com/v1/models',
+        method: 'GET',
+        headers: { authorization: 'Bearer sk-test-key-0001', accept: 'application/json' },
+      },
+    ]);
+    expect(ended).toBe(true);
+    expect(drained).toBe(true);
   });
 });

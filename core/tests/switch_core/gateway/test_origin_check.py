@@ -501,6 +501,7 @@ HOSTED_WEB_CHANGES = [
     ("POST", "/gateway/hosted-machines/ensure"),
     ("POST", "/gateway/hosted-machines/m-1/lifecycle"),
     ("PUT", "/gateway/management/controllers/c-1/provider-logins/claude"),
+    ("POST", "/gateway/management/controllers/c-1/provider-logins/codex/check"),
     ("DELETE", "/gateway/management/controllers/c-1/provider-logins/claude"),
     # Deleting a cloud agent from Switch web (slice 5): the same route as every agent.
     ("DELETE", "/gateway/agents/a-1"),

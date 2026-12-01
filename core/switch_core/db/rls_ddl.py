@@ -202,7 +202,7 @@ ORGANIZATION_POLICY_NAME = "organization_isolation"
 # workspace a row names is only the claim the new session selects, re-checked
 # against a membership on every request.
 #
-# `hosted_pool_boxes` is the hosted agents v2 warm pool: boxes made before
+# `hosted_pool_boxes` is the warm pool: boxes made before
 # anyone asked, which belong to no person and no workspace until a claim
 # turns one into a person's `cloud_machines` row. A row holds only the box's
 # id, state, times and the operator's template revision.

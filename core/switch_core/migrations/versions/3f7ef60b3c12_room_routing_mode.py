@@ -30,7 +30,7 @@ describe, deletes the rows that hold only a default routing mode and drops
 the column.
 
 Revision ID: 3f7ef60b3c12
-Revises: 8e3f1a6c2d94
+Revises: a7d3e9f1c4b2
 Create Date: 2026-11-30 12:00:00.000000
 
 """
@@ -41,7 +41,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision: str = "3f7ef60b3c12"
-down_revision: str | None = "8e3f1a6c2d94"
+down_revision: str | None = "a7d3e9f1c4b2"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 expand_only: bool = False

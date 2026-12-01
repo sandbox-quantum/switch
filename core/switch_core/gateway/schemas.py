@@ -1423,6 +1423,18 @@ class DeleteAccountRequest(BaseModel):
     email: str
 
 
+class DeleteAccountProgress(BaseModel):
+    """`DELETE /auth/me`: `finished` (and `ok`, which older clients read) once
+    the account is deleted and signed out. With `progress=1`, a deletion still
+    removing the account's cloud machine answers `finished: false`, `waiting`
+    saying what it waits on, having deleted nothing yet; asking again carries
+    on."""
+
+    ok: bool
+    finished: bool
+    waiting: str | None
+
+
 class StartOverResponse(BaseModel):
     """`POST /auth/me/start-over` and `POST /auth/me/reset-test-account`:
     `finished` once the account is wiped and signed out; otherwise `waiting`
@@ -1434,9 +1446,16 @@ class StartOverResponse(BaseModel):
 
 class AccountDeletionCheck(BaseModel):
     """Whether `DELETE /auth/me` would go ahead now. `refusal` is the sentence
-    it would refuse with, saying what to do first, or None."""
+    it would refuse with, saying what to do first, or None. `machine` is the
+    cloud machine the deletion removes with the account, for the dialog to
+    name it: `box` (a Switch Cloud box), `cloud_machine` (a v1 machine), or
+    None when there is none. `moved_recently`: the person moved from a v1
+    machine to a box and the copy kept from before the move still exists; it
+    is deleted too."""
 
     refusal: str | None
+    machine: Literal["box", "cloud_machine"] | None = None
+    moved_recently: bool = False
 
 
 class SignupRequest(BaseModel):

@@ -257,18 +257,18 @@ switchCore:
   hostedLaunchCapacity: 0
   hostedDiskRetentionDays: 7
   hostedIdleStopMinutes: 30
-  # No longer used by switch-core, which runs hosted agents (a box per person
-  # on a shared cluster) only when the hosted controller config carries the
-  # box operator's provisioner_token. Kept so values that set it still render:
-  # true only still passes hostedPoolSize, as before.
+  # No longer read: switch-core runs hosted agents (a box per person on a
+  # shared cluster) only when the hosted controller config carries the box
+  # operator's provisioner_token. Kept so values that set it still render.
   hostedBoxProvisioning: false
   # How many boxes switch-core asks for per minute (1-60), and how
   # many may exist at once (1-10000). Empty uses switch-core's defaults (5
   # and 50).
   hostedProvisionsPerMinute: ""
   hostedBoxCeiling: ""
-  # Passed only with hostedBoxProvisioning true. The warm pool: how
+  # Passed only with hostedControllerSecret set. The warm pool: how
   # many boxes wait, made ahead, for the next person's first start (0-50).
+  # 0 by default, so a server sets its pool on purpose.
   # Spare boxes count towards hostedLaunchCapacity and hostedBoxCeiling (empty:
   # switch-core's 50), so the chart refuses to render unless each is at
   # least the pool plus 2. 0 or empty makes none. Each spare is a running box,
@@ -276,7 +276,7 @@ switchCore:
   # And the most live machines serving one workspace (0-100, 0 for no limit;
   # spares count against no workspace until they're bound to a person).
   # Empty uses switch-core's default (0).
-  hostedPoolSize: 10
+  hostedPoolSize: 0
   hostedLaunchCapacityPerWorkspace: ""
   # The Hosted area for Switch operators. Each is an existing Secret,
   # mounted as a single file (subPath, mode 0400), because switch-core

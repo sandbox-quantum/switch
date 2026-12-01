@@ -1770,15 +1770,53 @@ export async function changeMyName(name: string): Promise<Me> {
  * account) would be refused with now, saying what to do first, or null when
  * it would go ahead. A reset tears down the cloud machine itself, so that
  * blocks only a deletion. */
-export async function accountDeletionRefusal(mode: "delete" | "reset"): Promise<string | null> {
-  const path = mode === "reset" ? "/auth/me/deletion?mode=reset" : "/auth/me/deletion";
-  const check = await jsonRequest<{ refusal: string | null }>(path, "GET");
-  return check.refusal;
+/** What deleting (or resetting) the account would do now: the refusal it
+ * would answer, or null; the Switch Cloud it removes with it (`box`, a v1
+ * `cloud_machine`, or null for none); and whether a copy kept from before a
+ * move to a box still exists, which goes too. */
+export type CloudKind = "box" | "cloud_machine" | null;
+
+export interface AccountDeletionCheck {
+  refusal: string | null;
+  /** The Switch Cloud the deletion removes with the account. */
+  cloud: CloudKind;
+  movedRecently: boolean;
 }
 
-/** Deletes the account everywhere, confirmed by its email typed out. */
-export async function deleteMyAccount(email: string): Promise<void> {
-  await jsonRequest("/auth/me", "DELETE", { email });
+export async function accountDeletionCheck(mode: "delete" | "reset"): Promise<AccountDeletionCheck> {
+  const path = mode === "reset" ? "/auth/me/deletion?mode=reset" : "/auth/me/deletion";
+  const check = await jsonRequest<{
+    refusal: string | null;
+    machine?: string | null;
+    moved_recently?: boolean;
+  }>(path, "GET");
+  return {
+    refusal: check.refusal,
+    cloud: check.machine === "box" || check.machine === "cloud_machine" ? check.machine : null,
+    movedRecently: check.moved_recently === true,
+  };
+}
+
+/** Deletes the account everywhere, confirmed by its email typed out. While
+ * the account's Switch Cloud is still being removed it answers `finished:
+ * false` with what it waits on, having deleted nothing yet: asking again
+ * carries on, and the account goes only once its cloud machine has. */
+export async function deleteMyAccount(email: string): Promise<StartOverProgress> {
+  const res = await gatewayFetch(
+    `${BASE}/auth/me?progress=1`,
+    {
+      method: "DELETE",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ email }),
+    },
+    LONG_REQUEST_TIMEOUT_MS,
+  );
+  if (!res.ok) throw await failure(res);
+  const body = (await res.json().catch(() => ({}))) as Partial<StartOverProgress>;
+  if (body.finished === false) {
+    return { finished: false, waiting: typeof body.waiting === "string" ? body.waiting : null };
+  }
+  return { finished: true, waiting: null };
 }
 
 /** Where wiping a test account (or what it owns, keeping its login) has got

@@ -49,6 +49,27 @@ describe('systemdUnit', () => {
       .find((line) => line.startsWith('RestartPreventExitStatus='))!;
     expect(prevented.split('=')[1]!.split(' ')).not.toContain(String(EXIT_RESTARTING));
   });
+
+  it('escapes specifiers, quotes, and newlines so arbitrary directives cannot be injected', () => {
+    const maliciousSpec: ServiceSpec = {
+      node: '/usr/bin/node',
+      cli: '/srv/cli.mjs',
+      dataDir: '/srv/dir%u\nExecStartPre=/bin/evil\r\n',
+      envFile: '/etc/env%h\nExecStartPost=/bin/evil',
+      sharedHostBundle: '/srv/bundle%n',
+      releasesDir: '/srv/releases%i',
+      path: '/usr/bin\nExecStartPre=/bin/sh -c "touch /tmp/pwned"\nEnvironment="DUMMY=1',
+    };
+    const unit = systemdUnit(maliciousSpec);
+    expect(unit).not.toMatch(/\nExecStartPre=/);
+    expect(unit).not.toMatch(/\nExecStartPost=/);
+    expect(unit).toContain(
+      'PATH=/usr/bin\\nExecStartPre=/bin/sh -c \\"touch /tmp/pwned\\"\\nEnvironment=\\"DUMMY=1'
+    );
+    expect(unit).toContain('dir%%u\\nExecStartPre=/bin/evil\\r\\n');
+    expect(unit).toContain('bundle%%n');
+    expect(unit).toContain('releases%%i');
+  });
 });
 
 describe('launchdPlist', () => {

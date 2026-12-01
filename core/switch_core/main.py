@@ -224,6 +224,7 @@ from switch_core.gateway.invite_mail import SmtpInviteMailer
 from switch_core.gateway.ui import GatewayUi
 from switch_core.keys import Keyring
 from switch_core.logging_config import configure_logging
+from switch_core.management.service import sweep_login_checks
 from switch_core.management.signals import REVOKED_SIGNAL
 from switch_core.management.template_updates import TemplateUpdates
 from switch_core.management.wiring import Management, create_management
@@ -1824,6 +1825,9 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
                 session_factory,
                 config,
                 lambda: getattr(gateway_app.state, "hosted_controller_settings", None),
+                # Login checks left on a box that never polls again lose their
+                # sealed copy within 15 minutes all the same.
+                also=sweep_login_checks if management is not None else None,
             )
             # A pause or resume Core stopped part-way through is recorded
             # failed at the step it reached. Once, at start.

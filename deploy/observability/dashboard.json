@@ -3796,7 +3796,7 @@
         "show_legend": true,
         "requests": [
           {
-            "q": "p50:switch.hosted.start_seconds{$service,$flint_env,$version,!version:0.27.0,stage IN (box_requested,box_claimed,box_provisioned,box_running,controller_reported,ready)} by {case,stage}",
+            "q": "p50:switch.hosted.start_seconds{$service,$flint_env,$version,!version:0.27.0,stage IN (box_requested,box_claimed,box_provisioned,box_running,controller_enrolled,controller_reported,ready)} by {case,stage}",
             "display_type": "bars"
           }
         ]
@@ -3992,6 +3992,128 @@
         "x": 0,
         "y": 260,
         "width": 12,
+        "height": 4
+      }
+    },
+    {
+      "definition": {
+        "type": "timeseries",
+        "title": "Hosted boxes by state (in use, awake idle, asleep, retained, starting, error)",
+        "show_legend": true,
+        "requests": [
+          {
+            "q": "max:switch.hosted.boxes{$service,$flint_env,$version,!version:0.27.0} by {state}",
+            "display_type": "bars"
+          }
+        ]
+      },
+      "layout": {
+        "x": 0,
+        "y": 256,
+        "width": 6,
+        "height": 4
+      }
+    },
+    {
+      "definition": {
+        "type": "timeseries",
+        "title": "Hosted boxes by agents on them, and the most agents on one box",
+        "show_legend": true,
+        "requests": [
+          {
+            "q": "max:switch.hosted.boxes_by_agents{$service,$flint_env,$version,!version:0.27.0} by {agents}",
+            "display_type": "bars"
+          },
+          {
+            "q": "max:switch.hosted.agents_per_box_max{$service,$flint_env,$version,!version:0.27.0}",
+            "display_type": "line"
+          }
+        ]
+      },
+      "layout": {
+        "x": 6,
+        "y": 256,
+        "width": 6,
+        "height": 4
+      }
+    },
+    {
+      "definition": {
+        "type": "timeseries",
+        "title": "Hosted box CPU used (% of the processors it sees), p95 / max. Needs distribution mapping, see README",
+        "show_legend": true,
+        "requests": [
+          {
+            "q": "p95:switch.hosted.box_cpu_used{$service,$flint_env,$version,!version:0.27.0}",
+            "display_type": "line"
+          },
+          {
+            "q": "max:switch.hosted.box_cpu_used{$service,$flint_env,$version,!version:0.27.0}",
+            "display_type": "line"
+          }
+        ]
+      },
+      "layout": {
+        "x": 0,
+        "y": 260,
+        "width": 6,
+        "height": 4
+      }
+    },
+    {
+      "definition": {
+        "type": "timeseries",
+        "title": "Hosted box start, the cluster's own steps: p50 seconds each, by case and step (inside box_running). Needs distribution mapping, see README",
+        "show_legend": true,
+        "requests": [
+          {
+            "q": "p50:switch.hosted.box_start_step_seconds{$service,$flint_env,$version,!version:0.27.0} by {case,step}",
+            "display_type": "bars"
+          }
+        ]
+      },
+      "layout": {
+        "x": 6,
+        "y": 260,
+        "width": 6,
+        "height": 4
+      }
+    },
+    {
+      "definition": {
+        "type": "timeseries",
+        "title": "Hosted box routes refused, by route and reason",
+        "show_legend": true,
+        "requests": [
+          {
+            "q": "sum:switch.hosted.route_refusals{$service,$flint_env,$version,!version:0.27.0} by {route,reason}.as_count()",
+            "display_type": "bars"
+          }
+        ]
+      },
+      "layout": {
+        "x": 0,
+        "y": 264,
+        "width": 6,
+        "height": 4
+      }
+    },
+    {
+      "definition": {
+        "type": "timeseries",
+        "title": "Warm pool: new boxes that got no pool box, by reason",
+        "show_legend": true,
+        "requests": [
+          {
+            "q": "sum:switch.hosted.pool.fallbacks{$service,$flint_env,$version,!version:0.27.0} by {reason}.as_count()",
+            "display_type": "bars"
+          }
+        ]
+      },
+      "layout": {
+        "x": 6,
+        "y": 264,
+        "width": 6,
         "height": 4
       }
     }
