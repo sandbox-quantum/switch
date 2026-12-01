@@ -26,6 +26,7 @@ from switch_decision.models import Agent, DecideRequest, Incoming, Message, Room
 from switch_decision.prompt import (
     NONE,
     SPEAKER_QUESTION,
+    HistoryLimits,
     letter_messages,
     lettered_options,
     systemone_request,
@@ -36,6 +37,7 @@ AGENTS = [
     Agent(name="billing-bot", description="invoices", role="finance"),
 ]
 OPTIONS = ["deploy-bot", "billing-bot", NONE]
+L30 = HistoryLimits(recent=30, thread=30)
 
 
 def _req(**kw) -> DecideRequest:
@@ -77,7 +79,7 @@ def _answer(choice, probs):
 
 
 def test_request_builder_has_one_choice_question_with_none():
-    body = systemone_request(_req(), "clef-flash", 30)
+    body = systemone_request(_req(), "clef-flash", L30)
     assert body["model"] == "clef-flash"
     q = body["questions"][SPEAKER_QUESTION]
     assert q["type"] == "choice"
@@ -100,7 +102,7 @@ def test_history_limit_caps_rows():
         Message(sender="p", sender_kind="person", text=f"msg{i}", addressed=[])
         for i in range(10)
     ]
-    state = systemone_request(_req(recent=recent), "m", 3)["state"]
+    state = systemone_request(_req(recent=recent), "m", HistoryLimits(3, 3))["state"]
     assert "msg9" in state and "msg7" in state and "msg6" not in state
 
 
@@ -505,7 +507,7 @@ def _top(pairs):
 
 
 def test_letter_messages_list_agents_and_none():
-    messages, options = letter_messages(_req(), 30)
+    messages, options = letter_messages(_req(), L30)
     assert options == {"A": "deploy-bot", "B": "billing-bot", "N": NONE}
     user = messages[1]["content"]
     assert (
@@ -688,13 +690,13 @@ def test_gemini_request_is_one_choice_question_over_the_agents_and_nobody():
         speaker_instructions,
     )
 
-    body = gemini_decision_request(_req(), "gemini-decision-1", 30, "nobody")
+    body = gemini_decision_request(_req(), "gemini-decision-1", L30, "nobody")
     assert set(body) == {"model", "input", "questions"}
     assert body["model"] == "gemini-decision-1"
     q = body["questions"][SPEAKER_QUESTION]
     assert q["type"] == "choice"
     # The same routing rules SystemOne gets, as the whole question.
-    assert q["instructions"] == speaker_instructions(_req(), 30)
+    assert q["instructions"] == speaker_instructions(_req(), L30)
     assert q["criteria"] == {
         "deploy-bot": "deploy-bot: CI and deploys",
         "billing-bot": "billing-bot: invoices (role: finance)",
@@ -728,7 +730,7 @@ def test_gemini_request_carries_the_conversation_rule_mid_exchange():
             ),
         ],
     )
-    body = gemini_decision_request(req, "gemini-decision-1", 30, "nobody")
+    body = gemini_decision_request(req, "gemini-decision-1", L30, "nobody")
     assert SYSTEM_CONVERSATION_RULE in body["input"]
     assert CONVERSATION_RULE in body["questions"][SPEAKER_QUESTION]["instructions"]
 
