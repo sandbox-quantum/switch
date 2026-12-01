@@ -147,6 +147,7 @@ function WorkspaceCrumbs({
         color="inherit"
         aria-haspopup="menu"
         aria-expanded={anchor !== null}
+        data-testid="workspace-switcher"
         onClick={(e: MouseEvent<HTMLElement>) => setAnchor(e.currentTarget)}
         endIcon={<ExpandMoreOutlined sx={{ fontSize: 18 }} />}
         sx={{ ...CRUMB_TEXT, px: 1, textTransform: "none", minWidth: 0 }}

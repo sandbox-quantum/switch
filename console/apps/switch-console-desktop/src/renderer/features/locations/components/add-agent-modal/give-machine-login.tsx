@@ -155,7 +155,7 @@ export function GiveMachineLogin({
       machineName={machine.name}
       provider={provider}
       providerName={providerDisplayName(provider) ?? provider}
-      kinds={providerLoginKinds(provider, true)}
+      kinds={providerLoginKinds(provider, true, machine.cloud)}
       thisComputer
       queryKey={[MANAGED_AGENTS_KEY, serverId]}
       give={async (login) => {
