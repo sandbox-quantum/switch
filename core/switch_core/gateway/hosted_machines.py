@@ -33,6 +33,7 @@ from switch_core.db.stores.hosted_machine_store import (
     lock_claims,
     managed_agent_ids,
     owner_stopped,
+    refuse_if_deleting,
     workspace_on,
     workspaces_on,
 )
@@ -337,6 +338,7 @@ async def ensure_machine(
     on_v1 = _on_v1(await machines.live_for_owner(session, owner_id))
     await _may_have(session, config, settings, owner_id, on_v1=on_v1)
     await lock_claims(session)
+    await refuse_if_deleting(session, owner_id)
     existing = await machines.live_for_owner(session, owner_id)
     workspace = None
     if on_v1 and not _on_v1(existing):
