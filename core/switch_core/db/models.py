@@ -685,9 +685,11 @@ class HostedOperatorReport(Base):
 class CloudMachine(Base):
     """One user's Switch Cloud VM, whichever workspaces it serves.
 
-    Global, as the person who owns it is: one VM and one disk per user, with
-    one lifecycle. What it runs in each workspace is that workspace's
-    `MachineWorkspace` row, which is scoped. Nothing here names a workspace.
+    Global, as the person who owns it is. A v1 machine is one VM and one disk
+    per user, whatever workspaces it serves. A box serves one workspace
+    (`tenant_id`), and a person has a box in each workspace they use it in.
+    What it runs in each workspace is that workspace's `MachineWorkspace` row,
+    which is scoped.
     """
 
     __tablename__ = "cloud_machines"
@@ -708,16 +710,31 @@ class CloudMachine(Base):
             "backend IN ('vm', 'box')",
             name="ck_cloud_machine_backend",
         ),
+        # A person's v1 machine is their one machine, whatever workspaces it
+        # serves; a box serves one workspace, and a person has at most one live
+        # box in each.
         Index(
-            "uq_cloud_machine_owner",
+            "uq_cloud_machine_owner_vm",
             "owner_id",
             unique=True,
-            postgresql_where=text("state <> 'deleted'"),
+            postgresql_where=text("state <> 'deleted' AND backend = 'vm'"),
+        ),
+        Index("ix_cloud_machines_tenant_id", "tenant_id"),
+        Index(
+            "uq_cloud_machine_owner_box",
+            "tenant_id",
+            "owner_id",
+            unique=True,
+            postgresql_where=text("state <> 'deleted' AND backend = 'box'"),
         ),
     )
 
     id: Mapped[str] = mapped_column(Text, primary_key=True)
     owner_id: Mapped[str] = mapped_column(Text, ForeignKey("users.id"), nullable=False)
+    # The one workspace a box serves, or None for a v1 machine (which serves
+    # each of its `MachineWorkspace` rows). No foreign key: the table is
+    # global, and a workspace's purge tears its boxes down before its row goes.
+    tenant_id: Mapped[str | None] = mapped_column(Text)
     state: Mapped[str] = mapped_column(Text, nullable=False)
     desired_state: Mapped[str] = mapped_column(
         Text, nullable=False, server_default="running"

@@ -18,6 +18,7 @@ from switch_core.db.models import (
     Tenant,
 )
 from switch_core.db.stores.hosted_machine_store import workspace_on
+from switch_core.tenant_context import current_tenant_id
 
 
 async def add_tenant(session: AsyncSession, tenant_id: str) -> None:
@@ -40,6 +41,8 @@ async def seed_machine(
     machine = CloudMachine(
         id=str(uuid4()),
         owner_id=owner_id,
+        # A box serves the bound workspace; a v1 machine names none.
+        tenant_id=current_tenant_id() if backend == "box" else None,
         backend=backend,
         state=state,
         desired_state=desired_state,

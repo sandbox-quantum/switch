@@ -666,18 +666,53 @@ class CloudMachineStore:
             ),
         )
 
-    async def live_for_owner(
-        self, session: AsyncSession, owner_id: str
+    async def live_for(
+        self, session: AsyncSession, owner_id: str, tenant_id: str
     ) -> CloudMachine | None:
-        return cast(
-            CloudMachine | None,
-            await session.scalar(
+        """The owner's live machine for this workspace: their box in it, or
+        their v1 machine, which serves every workspace it's in. A person has
+        at most one of each (`uq_cloud_machine_owner_box`,
+        `uq_cloud_machine_owner_vm`); a v1 machine and a box in the same
+        workspace never both exist, and a v1 machine wins if they ever do."""
+        rows = list(
+            await session.scalars(
                 select(CloudMachine).where(
                     CloudMachine.owner_id == owner_id,
                     CloudMachine.state != "deleted",
+                    (CloudMachine.backend == "vm")
+                    | (CloudMachine.tenant_id == tenant_id),
                 )
-            ),
+            )
         )
+        return next(
+            (m for m in rows if m.backend == "vm"),
+            rows[0] if rows else None,
+        )
+
+    async def live_of_owner(
+        self, session: AsyncSession, owner_id: str
+    ) -> list[CloudMachine]:
+        """Every live machine the owner has: their v1 machine, or a box in
+        each workspace they use, oldest first."""
+        return list(
+            await session.scalars(
+                select(CloudMachine)
+                .where(
+                    CloudMachine.owner_id == owner_id,
+                    CloudMachine.state != "deleted",
+                )
+                .order_by(CloudMachine.created_at, CloudMachine.id)
+            )
+        )
+
+    async def live_for_owner(
+        self, session: AsyncSession, owner_id: str
+    ) -> CloudMachine | None:
+        """The owner's oldest live machine. Kept while callers move to
+        `live_for` (one workspace) or `live_of_owner` (all of them): with a
+        box per workspace it no longer names the one machine a person has."""
+        machines = await self.live_of_owner(session, owner_id)
+        return machines[0] if machines else None
 
     async def claim(
         self,
