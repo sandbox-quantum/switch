@@ -208,8 +208,14 @@ ORGANIZATION_POLICY_NAME = "organization_isolation"
 # id, state, times and the operator's template revision.
 # `hosted_operator_reports` is the box operator's last word about itself (its
 # template revision and what it can do), one row for the whole deployment.
+#
+# `server_settings` holds what the operator turns on or off for the whole
+# server while it runs, such as auto-route (`switch-auto-route`): one row per
+# setting, naming no workspace. A setting a workspace chose would be a new
+# scoped table.
 GLOBAL_TABLES = frozenset(
     {
+        "server_settings",
         "cloud_machines",
         "hosted_migrations",
         "hosted_operator_reports",

@@ -530,6 +530,7 @@ async def test_a_grouped_post_addressed_to_the_agent_is_reported_once(
             "from_platform": False,
             "from_app": False,
             "agent_metadata": None,
+            "agent_client_id": scene.agent.client_id,
             "agent_live": True,
             "has_attachment": True,
         }

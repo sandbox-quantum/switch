@@ -1,4 +1,4 @@
-"""A workspace's decision backend row, on real Postgres: one per workspace,
+"""A workspace's decision settings row, on real Postgres: one per workspace,
 replaced in place, cleared back to the server default, and invisible to
 every other workspace under row-level security."""
 
@@ -7,7 +7,7 @@ from __future__ import annotations
 import uuid
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import insert, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -44,10 +44,10 @@ async def test_two_workspaces_rows_stay_separate(
         await STORE.save(
             session,
             TENANT_B,
-            backend="none",
+            backend=None,
             endpoint=None,
             api_key_encrypted=None,
-            threshold=None,
+            threshold=0.7,
         )
         await session.commit()
 
@@ -61,12 +61,33 @@ async def test_two_workspaces_rows_stay_separate(
             "enc-a",
             0.6,
         )
-        assert (b.backend, b.endpoint, b.api_key_encrypted) == ("none", None, None)
+        assert (b.backend, b.endpoint, b.threshold) == (None, None, 0.7)
 
-        await STORE.clear(session, TENANT_B)
+        await STORE.clear(session, TENANT_ZERO_ID)
         await session.commit()
-        assert await STORE.get(session, TENANT_B) is None
-        assert await STORE.get(session, TENANT_ZERO_ID) is not None
+        cleared = await STORE.get(session, TENANT_ZERO_ID)
+        assert cleared is not None
+        assert (
+            cleared.backend,
+            cleared.endpoint,
+            cleared.api_key_encrypted,
+            cleared.threshold,
+        ) == (None, None, None, None)
+        b = await STORE.get(session, TENANT_B)
+        assert b is not None and b.threshold == 0.7
+
+
+async def test_a_row_written_without_a_backend_uses_the_server_default(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    # Another of the workspace's settings may create the row on its own.
+    async with session_factory() as session:
+        await session.execute(
+            insert(DecisionSettings).values(tenant_id=TENANT_ZERO_ID, threshold=0.5)
+        )
+        await session.commit()
+        row = await STORE.get(session, TENANT_ZERO_ID)
+    assert row is not None and row.backend is None
 
 
 async def test_a_save_replaces_the_row_in_place(
@@ -76,8 +97,8 @@ async def test_a_save_replaces_the_row_in_place(
         first = await STORE.save(
             session,
             TENANT_ZERO_ID,
-            backend="haiku_anthropic",
-            endpoint=None,
+            backend="endpoint",
+            endpoint="http://a.test/decide",
             api_key_encrypted="enc-1",
             threshold=None,
         )
@@ -100,11 +121,20 @@ async def test_a_save_replaces_the_row_in_place(
 
 
 @pytest.mark.parametrize(
-    ("backend", "threshold"), [("somewhere", None), ("none", 1.5), ("none", -0.1)]
+    ("backend", "threshold"),
+    [
+        ("somewhere", None),
+        ("none", None),
+        ("haiku_anthropic", None),
+        ("gemini", None),
+        ("server_default", None),
+        (None, 1.5),
+        (None, -0.1),
+    ],
 )
 async def test_the_database_refuses_what_the_routes_refuse(
     session_factory: async_sessionmaker[AsyncSession],
-    backend: str,
+    backend: str | None,
     threshold: float | None,
 ) -> None:
     async with session_factory() as session:
@@ -129,8 +159,8 @@ async def test_a_workspace_cannot_read_anothers_row_under_row_level_security(
         await STORE.save(
             session,
             tenant_a,
-            backend="haiku_anthropic",
-            endpoint=None,
+            backend="endpoint",
+            endpoint="http://a.test/decide",
             api_key_encrypted="enc-a",
             threshold=None,
         )

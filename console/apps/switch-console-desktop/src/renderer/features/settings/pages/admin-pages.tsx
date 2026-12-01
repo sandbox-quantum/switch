@@ -136,7 +136,7 @@ function WorkspaceConnectors({
   );
 }
 
-/** Which decision service a workspace's auto-route rooms ask, for its admins. */
+/** How a workspace's rooms route untagged messages by default, and where Auto-route's picks come from, for its admins. */
 export function DecisionRoutingSettingsPage() {
   return (
     <OnSignedInServer>
@@ -147,11 +147,11 @@ export function DecisionRoutingSettingsPage() {
               <PageHeader
                 sticky
                 title="Message routing"
-                description="Controls which routing service determines the responding agent when a message is posted without tagging one directly."
+                description="What happens to a message posted without tagging an agent."
               >
                 <AdminNotice>
-                  {asRole(server, workspace)}, you are able to choose the decision service for every
-                  auto-route room in {workspace.name}.
+                  {asRole(server, workspace)}, you can set the default routing for every room in{' '}
+                  {workspace.name}.
                 </AdminNotice>
               </PageHeader>
               {/* Keyed so a workspace switch reads that workspace's own setting. */}

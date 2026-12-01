@@ -84,7 +84,8 @@ import {
   connectServiceWithPaste,
   disconnectGitHub,
   disconnectService,
-  setRoomAutoRoute,
+  setRoomRouting,
+  setRoomTriageAgent,
   setServiceGrant,
   setWorkspaceService,
   removeServiceGrant,
@@ -215,8 +216,8 @@ import type {
   RemoteBridgeType,
   RemoteExternalUser,
   RemoteRoomDetail,
-  RoomAutoRoute,
-  SetRoomAutoRouteParams,
+  SetRoomRoutingParams,
+  SetRoomTriageAgentParams,
   RemoteRoomGroup,
   RemoteRoomRole,
   RemoteRoomSchedule,
@@ -1451,17 +1452,18 @@ export const workspacesController = createRPCController({
     ),
 
   /**
-   * Turn auto-route on or off in a room, or name its triage agent, through the
-   * same store `!auto-route` writes. Answers with the setting as it now stands;
-   * a refusal propagates, so the toggle never shows a state the server didn't take.
+   * Set a room's routing mode, or return it to the workspace default, through
+   * the same store `!routing` writes. Answers with the routing as it now
+   * stands; a refusal propagates, so the control never shows a mode the
+   * server didn't take.
    */
-  setRoomAutoRoute: ({
-    workspaceId,
-    roomId,
-    ...changes
-  }: SetRoomAutoRouteParams): Promise<RoomAutoRoute> =>
+  setRoomRouting: ({ workspaceId, roomId, change }: SetRoomRoutingParams) =>
+    withReachableWorkspaceSession(workspaceId, (server) => setRoomRouting(server, roomId, change)),
+
+  /** Name a room's triage agent for Auto-route, or nobody. */
+  setRoomTriageAgent: ({ workspaceId, roomId, agentId }: SetRoomTriageAgentParams) =>
     withReachableWorkspaceSession(workspaceId, (server) =>
-      setRoomAutoRoute(server, roomId, changes)
+      setRoomTriageAgent(server, roomId, agentId)
     ),
 
   /**
