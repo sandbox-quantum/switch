@@ -47,7 +47,7 @@
         "title": "Hosted alerts: status",
         "title_align": "left",
         "summary_type": "monitors",
-        "query": "tag:\"service:REPLACE-WITH-SERVICE\" (\"Hosted machines expected but not reporting\" OR \"Hosted controller service silent\" OR \"Hosted machine launches failing\" OR \"Cloud calls failing for hosted machines\" OR \"Cloud capacity short for hosted machines\" OR \"Hosted controller service hitting errors\" OR \"Controller credential refusals rising\" OR \"Controller token exchanges and enrolments refused\" OR \"Controller credential lockouts starting\" OR \"Cloud machines slow to start\" OR \"Cloud machine memory nearly full\" OR \"Cloud machine disk nearly full\" OR \"Hosted metrics sampler failing\" OR \"Hosted boxes pushed off their nodes\" OR \"Hosted box first starts slow\" OR \"Hosted warm pool empty\" OR \"Hosted warm pool reap refused\")",
+        "query": "tag:\"service:REPLACE-WITH-SERVICE\" (\"Hosted machines expected but not reporting\" OR \"Hosted controller service silent\" OR \"Hosted machine launches failing\" OR \"Cloud calls failing for hosted machines\" OR \"Cloud capacity short for hosted machines\" OR \"Hosted controller service hitting errors\" OR \"Controller credential refusals rising\" OR \"Controller token exchanges and enrolments refused\" OR \"Controller credential lockouts starting\" OR \"Cloud machines slow to start\" OR \"Cloud machine memory nearly full\" OR \"Cloud machine disk nearly full\" OR \"Hosted metrics sampler failing\" OR \"Hosted boxes pushed off their nodes\" OR \"Hosted box first starts slow\" OR \"Hosted box first reply slow\" OR \"Hosted warm pool empty\" OR \"Hosted warm pool reap refused\")",
         "sort": "status,asc",
         "display_format": "countsAndList",
         "color_preference": "text",
@@ -540,7 +540,7 @@
         "show_legend": true,
         "requests": [
           {
-            "q": "p50:switch.hosted.start_seconds{$service,$flint_env,$version,!version:0.27.0,stage IN (box_requested,box_claimed,box_provisioned,box_running,controller_enrolled,controller_reported,ready)} by {case,stage}",
+            "q": "p50:switch.hosted.start_seconds{$service,$flint_env,$version,!version:0.27.0,stage IN (box_requested,box_claimed,box_provisioned,code_issued,box_running,controller_enrolled,controller_reported,ready)} by {case,stage}",
             "display_type": "bars"
           }
         ]

@@ -6,7 +6,7 @@ the panel reading it land in the same review.
 
 Nothing here contains an account, an API key, a team handle or a URL. The
 monitors carry `@REPLACE-WITH-NOTIFICATION-HANDLE` where a destination belongs;
-`apply.sh` fills it in from `NOTIFY`, `NOTIFY_SECURITY` and
+`apply.sh` fills it in from `NOTIFY`, `NOTIFY_PAGE`, `NOTIFY_SECURITY` and
 `NOTIFY_SECURITY_PAGE` when importing (see [Routing](#routing)). They also carry
 `REPLACE-WITH-SERVICE` in their scope and `REPLACE-WITH-ENV` in their name and
 tags, which `apply.sh` fills in from `SERVICE` and `ENV`: every monitor
@@ -61,8 +61,9 @@ Every monitor in `monitors.json` is something a user would notice and someone
 should act on now: no data, the database unreachable or refusing connections,
 the pool full for 10 minutes, messages not delivered, failing or late, a
 messaging app bridge down, server errors, a slow API, a stalled server,
-agents dropping off together, or auto-route decisions failing, backing up or
-expiring (see [Decision routing](#decision-routing)). Each says what users see and what to check, posts
+agents dropping off together, or auto-route decisions failing, slow, backing
+up or expiring, its breaker staying open, or the operator having turned it off
+(see [Decision routing](#decision-routing)). Each says what users see and what to check, posts
 when it fires, again every hour while it stays firing (`renotify_interval: 60`),
 and once more when it recovers. The gateway's admission control (`gateway/admission.py`) has two: requests answered 503 because a pod ran out of its share of the pool, which people see as errors, and, at low urgency, one caller answered 429 again and again, which usually means a client that should batch its requests. A crashed bridge also gets an alert that names
 it (`switch.bridges.crashed`), and "the morning report didn't post" fires when
@@ -118,13 +119,14 @@ Every monitor has a `category:` tag, and the tag decides who hears about it:
 
 | Monitor | Notifies |
 | --- | --- |
-| `category:ops`, any priority | `NOTIFY` (the ops channel) |
+| `category:ops`, P2 to P5 | `NOTIFY` (the ops channel) |
+| `category:ops`, P1 | `NOTIFY` and `NOTIFY_PAGE` (the ops pager) |
 | `category:security`, P3 to P5 | `NOTIFY_SECURITY` (the security channel) |
 | `category:security`, P1 or P2 | `NOTIFY_SECURITY` and `NOTIFY_SECURITY_PAGE` (the security pager) |
 
 Each variable holds one or more Datadog handles separated by spaces, each
 starting with `@` (`@slack-<workspace>-<channel>`, `@pagerduty-<service>`,
-`@opsgenie-<team>`, …). All three are required on every run, even while no
+`@opsgenie-<team>`, …). All four are required on every run, even while no
 security monitor is at P1 or P2, so the pager is in place before the first one
 arrives. Setting `NOTIFY_SECURITY` to the same value as `NOTIFY` works, with a
 warning, for a deployment that has no separate security channel.
@@ -135,6 +137,13 @@ sign-in failures (see [Hosted agents](#hosted-agents)), and the
 `switch.event: security.*` log lines. The bearer-route credential refusals
 alert and "an agent is reading many rooms" are P2 and page; the rest are P3
 or P4 and reach the security channel only.
+
+Only P1 pages for `category:ops`: Switch is down or messages are being lost
+(see the priorities under [Alerts](#alerts)). That is the no-data canary, the
+database being unreachable, and room messages not being delivered or failing
+to send. Everything below P1 can wait for someone to read the channel. A
+deployment with no pager yet sets `NOTIFY_PAGE` to its channel, and the
+duplicate is sent once.
 
 **Name the security on-call owner.** Whoever `NOTIFY_SECURITY_PAGE` reaches
 is the security on-call: `<security on-call owner: to be named>`. Until a
@@ -247,6 +256,7 @@ for any other deployment leaves it alone.
 ```bash
 DD_API_KEY=... DD_APP_KEY=... \
   NOTIFY=@slack-<workspace>-<ops-channel> \
+  NOTIFY_PAGE=@pagerduty-<ops-service> \
   NOTIFY_SECURITY=@slack-<workspace>-<security-channel> \
   NOTIFY_SECURITY_PAGE=@pagerduty-<security-service> \
   SERVICE=<service> ENV=<env> ./apply.sh
@@ -263,7 +273,7 @@ object per line on stdout, and a `route:` line per monitor on stderr saying
 where it goes:
 
 ```text
-route: [Switch prod] the database is unreachable [ops P1] -> @slack-example-ops
+route: [Switch prod] the database is unreachable [ops P1] -> @slack-example-ops @pagerduty-example-ops
 route: [Switch prod] Controller credential refusals rising [security P2] -> @slack-example-security @pagerduty-example-security
 ```
 
@@ -430,6 +440,18 @@ from both ends:
 - **The default decision service's health check** (`check:decision`). It exists
   only when the server has a default decision endpoint, and it never takes
   switch-core out of service: a down decision pod must not take core with it.
+- **Untagged messages by what happened to them** (`untagged`, by `outcome`):
+  decided, taken by a follow-up, one-to-one or the assigned agent, or skipped
+  and why. A rise in `gate_closed` is auto-route held back.
+- **Decisions by fallback outcome and who answered** (`requests`, by
+  `fallback` and `answered_by`): how often the default model needed its
+  fallback, and which backend answered.
+- **What holds auto-route back:** the operator's switch
+  (`killswitch_off`) and each pod's breaker (`breaker_open`), 1 while either
+  holds it back.
+- **Rooms by routing mode** (`switch.rooms.routing`, by `mode` and `source`):
+  Auto-route, Follow-ups, Mentions only and One agent, each split by whether
+  the room chose it or follows a default.
 
 `backend` is the kind of backend that was asked, never which endpoint,
 workspace or machine. Those are per tenant, and live in the decision record
@@ -471,10 +493,71 @@ and is read with `sum`, since each pod counts only the machines connected to it.
   dropped.
 - *Decisions are expiring:* any message dropped at the limit in 15 minutes.
   Each is a question nobody answered.
-- *Decisions are slow:* p95 duration over 1.5 s for 30 minutes, as a
-  **warning only**. Datadog requires a critical threshold, and the number in the
-  query is it; it is set to 120 s, far past the decision timeout (5 s by
-  default), so the monitor never goes critical and the 1.5 s warning is the one that notifies.
+- *Decisions are slow:* p95 duration over 1.5 s for 30 minutes warns, and over
+  3 s goes critical. Switch waits 7 s for a decision by default and the
+  decision service gives up at its own 6 s deadline, so at 3 s half the
+  deadline is gone: a little slower and decisions start ending at the
+  deadline, reaching nobody. (It used to be set to 120 s, past any timeout, so
+  it could never go critical.)
+- *The auto-route breaker is open:* a pod's breaker open or half-open for 10
+  minutes (`max:switch.decision.breaker_open`). It opens after five failures
+  in a row and tries again every five minutes, so staying open for 10 means
+  the decision service is still failing; meanwhile auto-route rooms follow
+  the follow-up rules with no notice. P3.
+- *Auto-route is turned off by the operator:* `switch.decision.killswitch_off`
+  at 1, a reminder (P4, every 12 hours) that someone ran `switch-auto-route
+  off` and it is still off.
+
+### Every decision signal, and what it answers
+
+switch-core's metrics are in the catalogue (`switch_core/observability/catalogue.py`)
+and reach Datadog as `switch.*`; the decision service's go to the same OTLP
+collector as its logs, under `service:switch-decision`, as `decision.*`. No
+signal carries a room, agent, workspace or message; the decision record
+switch-core logs for each message does (`docs/old/decision-routing.md`).
+
+| Signal | Labels | What it answers |
+| --- | --- | --- |
+| `switch.decision.requests` | `backend`, `model`, `outcome` (`agent`, `none`, `failed`), `fallback` (`not_needed`, `won`, `lost`, `primary_failed`, `none`, `unknown`, `other`), `answered_by` | How many decisions, how many picked an agent, and how often the default model needed its fallback and which backend answered. |
+| `switch.decision.failures` | `backend`, `model`, `reason` (`timeout`, `unreachable`, `error_status`, `bad_answer`, `key_unreadable`, `endpoint_refused`) | Why decisions got no usable answer, as switch-core saw it. |
+| `switch.decision.backend_errors` | `backend`, `model`, `kind` (`model_server_unreachable`, `model_server_timeout`, `model_server_error`, `throttled`, ...) | What the decision service said went wrong behind it: a deadline hit is `model_server_timeout`, the model provider limiting the service is `throttled`. |
+| `switch.decision.duration`, `switch.decision.model_time` | `backend`, `model` | How long a decision took for the person, beside how long the model took; the gap is the network and queues. |
+| `switch.decision.confidence` | `backend`, `model` | Where answers fall against the threshold. |
+| `switch.decision.settled`, `switch.decision.wait` | `outcome` | How each undecided message ended, and how long the person waited. |
+| `switch.decision.pending`, `switch.decision.pending.oldest_age` | none (max) | Whether decisions are backing up. |
+| `switch.decision.notices` | none | "Auto-route is unavailable" notices posted. |
+| `switch.decision.untagged` | `outcome` (`decided`, `follow_up`, `one_to_one`, `one_agent`, `skipped_small_talk`, `skipped_empty`, `skipped_file_without_text`, `mentions_only`, `gate_closed`) | What happened to every person's untagged message: how much auto-route decides, how much the rules take, and what is skipped and why (posts with files and no caption included). |
+| `switch.decision.breaker_open` | none (max; per pod) | Whether a pod's breaker holds auto-route back after repeated failures. |
+| `switch.decision.killswitch_off` | none (max) | Whether the operator has turned auto-route off server-wide. |
+| `switch.rooms.routing` | `mode` (`auto_route`, `follow_ups`, `mentions_only`, `one_agent`), `source` (`own`, `workspace_default`, `server_default`) (max) | How many rooms use each routing mode, by their own choice or a default. |
+| `switch.health.check{check:decision}` | none | Whether the default decision service answers its health check. |
+| `decision.calls` | `backend`, `model`, `outcome` | Calls the decision service made to each model, keep-warm excluded. |
+| `decision.fallback` | `outcome` | The service's fallback outcomes, as it saw them. |
+| `decision.deadline_exceeded` | none | Decisions the service ended at its deadline (6 s by default), told apart from switch-core's own timeout. |
+| `decision.backend_errors` | `kind` (`throttled` apart from credential errors) | Model errors by kind, behind the service. |
+| `decision.retries` | none | Retries the service's model clients made. |
+| `decision.tokens` | `direction` (prompt, output), `model` | Tokens by model, for cost per decision and prompt size. |
+| `decision.keepwarm` | `outcome` | The service's own keep-warm calls, counted apart from decisions. |
+
+**Suggested panels and alerts** beyond the ones above, for the boards agreed
+with the team running auto-route:
+
+- *Fallback rate:* `sum:switch.decision.requests{fallback:won} +
+  sum:switch.decision.requests{fallback:primary_failed}` over all answered
+  decisions. A rising share means the default model is slow or failing;
+  alert at, say, 20% over an hour.
+- *Deadline hits:* `decision.deadline_exceeded` per minute, and
+  `switch.decision.backend_errors{kind:model_server_timeout}`. Any sustained
+  rate means both models are slower than the deadline.
+- *Throttling:* `switch.decision.backend_errors{kind:throttled}` and
+  `decision.backend_errors{kind:throttled}` beside `decision.retries`. Throttling
+  is a quota to raise, not an outage; alert on a sustained rate.
+- *Breaker open:* the monitor above; on a board, `max:switch.decision.breaker_open
+  by {host}` shows which pods have tripped.
+- *Skipped posts:* `switch.decision.untagged{outcome:skipped_file_without_text}`
+  against `decided`: how many posts of files with no caption auto-route could
+  not decide.
+- *Cost:* `decision.tokens` by model and direction, summed per day.
 
 **Why there is no no-data monitor for decisions.** A quiet night, or a server
 where nobody has turned auto-route on, makes no decisions at all, so silence is
@@ -484,8 +567,9 @@ reporting".
 **Why decisions are alerted on latency.** The rule below is not to alert on
 latency short of what users feel. Decisions have an explicit target of under a
 second, and a person sees nothing at all until the decision is made, so a slow
-decision is felt directly. The long window and warning severity keep it a
-notice rather than a page.
+decision is felt directly. The long window keeps it from firing on a burst,
+and it goes critical only at 3 s, past which decisions start to be lost at the
+decision service's deadline; at P3 it never pages.
 
 ## The WorkOS directory
 
@@ -630,9 +714,21 @@ machine: `vm` for a v1 machine, `box` for a hosted agents v2 box.
   inside a box start's `box_running` stage, as the box scaler read them from
   the pod's status: `scaled_to_pod_created`, `pod_created_to_scheduled`,
   `scheduled_to_initialized`, `initialized_to_started` (the image pull and the
-  container start) and `started_to_ready`. `switch.hosted.start_seconds` has
-  a `controller_enrolled` stage between `box_running` and
-  `controller_reported` on a first start.
+  container start) and `started_to_ready`.
+- `switch.hosted.start_seconds` carries `from_pool` (`yes`, `no`, or `none`
+  for a wake). `code_issued` is Core giving the box its enrolment code, and
+  the `box_running` after it is the pod seeing that code (the kubelet's
+  Secret refresh) and its starter finishing, since a box's pod is ready only
+  then: the wait a warm pool box spends there is what the scaler's nudge
+  removes. `first_reply` (from the
+  person's request) and `reply_after_ready` (from ready) time the agent's
+  first message, and aren't part of `total`. The same figures go out as one
+  log line per start, `switch.event: hosted.box_start` (and
+  `hosted.box_first_reply`), with the case, `from_pool` and each stage's
+  seconds and nothing about the person, workspace or box, for a log-based
+  metric where the metric export doesn't reach. "Hosted box first starts slow"
+  pages at p90 above 20 seconds, and "Hosted box first reply slow" at
+  `reply_after_ready` p90 above 30.
 - `switch.hosted.route_refusals` counts the box routes' 4xx and 503 refusals
   by `route` and `reason`, both fixed words. Their 5xx and overall rate are in
   `switch.http.requests` by route template.

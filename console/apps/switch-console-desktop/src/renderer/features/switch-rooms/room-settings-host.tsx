@@ -74,10 +74,16 @@ export function useRoomSettingsHost(workspaceId: string, roomId: string): RoomSe
       void queryClient.invalidateQueries({ queryKey: ['archived-rooms', workspaceId] });
       return updated;
     },
-    setAutoRoute: async (changes) => {
-      const updated = await rpc.workspaces.setRoomAutoRoute({ workspaceId, roomId, ...changes });
+    setRouting: async (change) => {
+      const updated = await rpc.workspaces.setRoomRouting({ workspaceId, roomId, change });
       queryClient.setQueryData<RemoteRoomDetail>(key, (current) =>
-        current ? { ...current, autoRoute: updated } : current
+        current?.routing ? { ...current, routing: { ...current.routing, ...updated } } : current
+      );
+    },
+    setTriageAgent: async (agentId) => {
+      const updated = await rpc.workspaces.setRoomTriageAgent({ workspaceId, roomId, agentId });
+      queryClient.setQueryData<RemoteRoomDetail>(key, (current) =>
+        current?.routing ? { ...current, routing: { ...current.routing, ...updated } } : current
       );
     },
     createRole: async (role) => {

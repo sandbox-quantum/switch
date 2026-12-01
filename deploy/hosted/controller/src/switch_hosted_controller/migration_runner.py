@@ -575,7 +575,8 @@ PROBES_FILE = "network-probes.json"
 def network_probes(egress: dict, squid: dict | None) -> dict:
     """What the copier probes to prove it has no network (`network-probes.json` beside its manifest): every Core
     range the box's egress rule allows, on 443, and the egress proxy's Service address. Literal addresses only,
-    since the copy pod has no DNS. Refused unless both are there, exact and small: each range IPv4 and /27 or
+    since the copy pod has no DNS. A box that reaches Core through the proxy (its egress rule allows only squid)
+    has no Core range to probe. Refused unless what's there is exact and small: each range IPv4 and /27 or
     narrower, 32 addresses at most in all, and the proxy a Service address on 3128, never headless."""
     blocks = [
         to["ipBlock"]
@@ -583,8 +584,6 @@ def network_probes(egress: dict, squid: dict | None) -> dict:
         for to in rule.get("to") or []
         if isinstance(to, dict) and "ipBlock" in to
     ]
-    if not blocks:
-        raise Refused("bad_probes", "The box's egress rule names no Core range.")
     cidrs: list[str] = []
     addresses = 0
     for block in blocks:

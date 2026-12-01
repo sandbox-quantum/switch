@@ -93,7 +93,9 @@ CLUSTER_SERVICE_CIDR = "203.0.113.0/24"
 KUBERNETES_SERVICE_IP = "203.0.113.1"
 PROXY_SERVICE_IP = "203.0.113.10"
 ZONE = "xx-example-1a"
-PROXY_HOST = "squid.egress-proxy.svc"
+# squid's Service address, inside the service range: boxes have no DNS, so they reach squid by address.
+SQUID_IP = "203.0.113.53"
+PROXY_HOST = SQUID_IP
 PROXY_PORT = 3128
 STORAGE_CLASS = "gp3"
 MANAGED_SETTINGS = '{"permissions": {}}'
@@ -180,6 +182,7 @@ def fills() -> dict[str, Any]:
         "__PREVIOUS_BOX_IMAGE_3__": IMAGE["box_previous_3"],
         "__SERVER_HOST__": SERVER_HOST,
         "__SERVER_CIDR__": SERVER_CIDRS[0],
+        "__SQUID_IP__": SQUID_IP,
         "__ZONE__": ZONE,
         "kubernetes_service_ip": KUBERNETES_SERVICE_IP,
     }
@@ -650,6 +653,8 @@ def run_services() -> Cluster:
     with cluster.acting(ACCOUNT["controller"], "scaler: a box looked at"):
         scaler.scale(base)
         scaler.box_pods(base)
+        # No metrics yet (they can't be set up as an object), but it's still the call RBAC must grant.
+        scaler.box_metrics(base)
         scaler.events(base)
     with cluster.acting(ACCOUNT["controller"], "scaler: a box held without its proxy login"):
         scaler.write_egress_held({base})
@@ -793,9 +798,13 @@ def _edit_list(cluster: Cluster, name: str, add: dict[str, str]) -> None:
 
 
 def _stale_egress(cluster: Cluster, namespace: str) -> None:
-    """`namespace`'s `agent-egress` as an older configuration made it: Core at another private range."""
-    path = _path_of(box_operator.egress_policy(namespace, operator_config()))
-    old = copy.deepcopy(cluster.objects[path])
+    """`namespace`'s `agent-egress` as an older configuration made it: DNS, a direct route to Core at another private
+    range, and the proxy, on a box whose controller now reaches Core through the proxy."""
+    config = operator_config()
+    path = _path_of(box_operator.egress_policy(namespace, config))
+    old = box_operator._before_core_through_proxy_egress(
+        copy.deepcopy(cluster.objects[path]), config
+    )
     for rule in old["spec"]["egress"]:
         for peer in rule["to"]:
             if "ipBlock" in peer:
@@ -1506,13 +1515,22 @@ def _controller_mounts_agents_disk(s: dict) -> None:
 
 
 def _egress_port(s: dict) -> None:
-    _body(s)["spec"]["egress"][2]["ports"][0]["port"] = 3129
+    _body(s)["spec"]["egress"][0]["ports"][0]["port"] = 3129
+
+
+def _before_proxy(s: dict) -> list[dict]:
+    """The sample's agent-egress in its other template, from before Core went through the proxy (DNS, Core's
+    ranges on 443, the proxy), set in place; its rules."""
+    _body(s)["spec"] = box_operator._before_core_through_proxy_egress(_body(s), operator_config())[
+        "spec"
+    ]
+    return _body(s)["spec"]["egress"]
 
 
 def _egress_mixed(s: dict) -> None:
-    """Neither of agent-egress's two shapes: today's rule (DNS, Core, squid) with DNS dropped, which isn't the
-    squid-only template either, since it still reaches Core directly."""
-    rules = _body(s)["spec"]["egress"]
+    """Neither of agent-egress's two shapes: the older template (DNS, Core, squid) with DNS dropped, which isn't
+    today's squid-only template either, since it still reaches Core directly."""
+    rules = _before_proxy(s)
     _body(s)["spec"]["egress"] = [rules[1], rules[2]]
 
 
@@ -1524,10 +1542,11 @@ def _egress_extra_rule(s: dict) -> None:
 
 
 def _core_range(cidr: str) -> Callable[[dict], None]:
-    """The box's direct route to Core (egress rule 1) to `cidr` in place of the configured range."""
+    """The older template, with its direct route to Core (egress rule 1) to `cidr` in place of the configured
+    range."""
 
     def apply(s: dict) -> None:
-        _body(s)["spec"]["egress"][1]["to"] = [{"ipBlock": {"cidr": cidr}}]
+        _before_proxy(s)[1]["to"] = [{"ipBlock": {"cidr": cidr}}]
 
     return apply
 

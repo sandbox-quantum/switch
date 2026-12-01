@@ -3047,6 +3047,86 @@
     },
     {
       "definition": {
+        "type": "timeseries",
+        "title": "Untagged messages per second, by what happened to them (decided, a rule's delivery, or skipped and why)",
+        "show_legend": true,
+        "requests": [
+          {
+            "q": "sum:switch.decision.untagged{$service,$flint_env,$version,!version:0.27.0} by {outcome}.as_rate()",
+            "display_type": "bars"
+          }
+        ]
+      },
+      "layout": {
+        "x": 0,
+        "y": 176,
+        "width": 6,
+        "height": 4
+      }
+    },
+    {
+      "definition": {
+        "type": "timeseries",
+        "title": "Decisions per second by fallback outcome and the backend that answered (won = the fallback answered first)",
+        "show_legend": true,
+        "requests": [
+          {
+            "q": "sum:switch.decision.requests{$service,$flint_env,$version,!version:0.27.0} by {fallback,answered_by}.as_rate()",
+            "display_type": "bars"
+          }
+        ]
+      },
+      "layout": {
+        "x": 6,
+        "y": 176,
+        "width": 6,
+        "height": 4
+      }
+    },
+    {
+      "definition": {
+        "type": "timeseries",
+        "title": "Auto-route held back: kill switch off and breaker open (1 = yes), read with max",
+        "show_legend": true,
+        "requests": [
+          {
+            "q": "max:switch.decision.killswitch_off{$service,$flint_env,$version,!version:0.27.0}",
+            "display_type": "line"
+          },
+          {
+            "q": "max:switch.decision.breaker_open{$service,$flint_env,$version,!version:0.27.0} by {host}",
+            "display_type": "line"
+          }
+        ]
+      },
+      "layout": {
+        "x": 0,
+        "y": 180,
+        "width": 6,
+        "height": 4
+      }
+    },
+    {
+      "definition": {
+        "type": "timeseries",
+        "title": "Rooms by routing mode and where it comes from (own choice or a default), read with max",
+        "show_legend": true,
+        "requests": [
+          {
+            "q": "max:switch.rooms.routing{$service,$flint_env,$version,!version:0.27.0} by {mode,source}",
+            "display_type": "bars"
+          }
+        ]
+      },
+      "layout": {
+        "x": 6,
+        "y": 180,
+        "width": 6,
+        "height": 4
+      }
+    },
+    {
+      "definition": {
         "type": "note",
         "content": "**Hosted agents (cloud machines).** Read from the machines' status reports and the hosted controller service's calls: no ids, only counts and fixed words. Gauges come from one Core process (the hosted metrics lock holder) and leave out reports older than 3 minutes. A machine gone silent shows as reporting below expected; a machine stopped by its owner or for idleness isn't expected. `backend` is the kind of machine: `vm` for a v1 machine, `box` for a hosted agents v2 box. The box panels at the end fill only with hosted agents v2 on. Filter by `$service`, and by `$flint_env` for the deployment's environment.",
         "background_color": "gray",
@@ -3060,7 +3140,7 @@
       },
       "layout": {
         "x": 0,
-        "y": 176,
+        "y": 184,
         "width": 12,
         "height": 2
       }
@@ -3079,7 +3159,7 @@
       },
       "layout": {
         "x": 0,
-        "y": 178,
+        "y": 186,
         "width": 6,
         "height": 4
       }
@@ -3098,7 +3178,7 @@
       },
       "layout": {
         "x": 6,
-        "y": 178,
+        "y": 186,
         "width": 6,
         "height": 4
       }
@@ -3117,7 +3197,7 @@
       },
       "layout": {
         "x": 0,
-        "y": 182,
+        "y": 190,
         "width": 6,
         "height": 4
       }
@@ -3140,7 +3220,7 @@
       },
       "layout": {
         "x": 6,
-        "y": 182,
+        "y": 190,
         "width": 6,
         "height": 4
       }
@@ -3163,7 +3243,7 @@
       },
       "layout": {
         "x": 6,
-        "y": 186,
+        "y": 194,
         "width": 6,
         "height": 4
       }
@@ -3182,7 +3262,7 @@
       },
       "layout": {
         "x": 0,
-        "y": 186,
+        "y": 194,
         "width": 6,
         "height": 4
       }
@@ -3201,7 +3281,7 @@
       },
       "layout": {
         "x": 0,
-        "y": 190,
+        "y": 198,
         "width": 6,
         "height": 4
       }
@@ -3220,7 +3300,7 @@
       },
       "layout": {
         "x": 6,
-        "y": 190,
+        "y": 198,
         "width": 6,
         "height": 4
       }
@@ -3239,7 +3319,7 @@
       },
       "layout": {
         "x": 0,
-        "y": 194,
+        "y": 202,
         "width": 6,
         "height": 4
       }
@@ -3262,7 +3342,7 @@
       },
       "layout": {
         "x": 6,
-        "y": 194,
+        "y": 202,
         "width": 6,
         "height": 4
       }
@@ -3285,7 +3365,7 @@
       },
       "layout": {
         "x": 0,
-        "y": 198,
+        "y": 206,
         "width": 6,
         "height": 4
       }
@@ -3304,7 +3384,7 @@
       },
       "layout": {
         "x": 6,
-        "y": 198,
+        "y": 206,
         "width": 6,
         "height": 4
       }
@@ -3323,7 +3403,7 @@
       },
       "layout": {
         "x": 0,
-        "y": 202,
+        "y": 210,
         "width": 6,
         "height": 4
       }
@@ -3342,7 +3422,7 @@
       },
       "layout": {
         "x": 6,
-        "y": 202,
+        "y": 210,
         "width": 6,
         "height": 4
       }
@@ -3361,7 +3441,7 @@
       },
       "layout": {
         "x": 0,
-        "y": 206,
+        "y": 214,
         "width": 6,
         "height": 4
       }
@@ -3380,7 +3460,7 @@
       },
       "layout": {
         "x": 6,
-        "y": 206,
+        "y": 214,
         "width": 6,
         "height": 4
       }
@@ -3399,7 +3479,7 @@
       },
       "layout": {
         "x": 0,
-        "y": 210,
+        "y": 218,
         "width": 6,
         "height": 4
       }
@@ -3418,7 +3498,7 @@
       },
       "layout": {
         "x": 0,
-        "y": 214,
+        "y": 222,
         "width": 12,
         "height": 4
       }
@@ -3555,7 +3635,7 @@
       },
       "layout": {
         "x": 0,
-        "y": 214,
+        "y": 222,
         "width": 12,
         "height": 2
       }
@@ -3574,7 +3654,7 @@
       },
       "layout": {
         "x": 0,
-        "y": 216,
+        "y": 224,
         "width": 6,
         "height": 4
       }
@@ -3593,7 +3673,7 @@
       },
       "layout": {
         "x": 6,
-        "y": 216,
+        "y": 224,
         "width": 6,
         "height": 4
       }
@@ -3616,7 +3696,7 @@
       },
       "layout": {
         "x": 0,
-        "y": 220,
+        "y": 228,
         "width": 6,
         "height": 4
       }
@@ -3635,7 +3715,7 @@
       },
       "layout": {
         "x": 6,
-        "y": 220,
+        "y": 228,
         "width": 6,
         "height": 4
       }
@@ -3658,7 +3738,7 @@
       },
       "layout": {
         "x": 0,
-        "y": 224,
+        "y": 232,
         "width": 6,
         "height": 4
       }
@@ -3681,7 +3761,7 @@
       },
       "layout": {
         "x": 6,
-        "y": 224,
+        "y": 232,
         "width": 6,
         "height": 4
       }
@@ -3704,7 +3784,7 @@
       },
       "layout": {
         "x": 0,
-        "y": 228,
+        "y": 236,
         "width": 6,
         "height": 4
       }
@@ -3716,14 +3796,14 @@
         "show_legend": true,
         "requests": [
           {
-            "q": "p50:switch.hosted.start_seconds{$service,$flint_env,$version,!version:0.27.0,stage IN (box_requested,box_claimed,box_provisioned,box_running,controller_enrolled,controller_reported,ready)} by {case,stage}",
+            "q": "p50:switch.hosted.start_seconds{$service,$flint_env,$version,!version:0.27.0,stage IN (box_requested,box_claimed,box_provisioned,code_issued,box_running,controller_enrolled,controller_reported,ready)} by {case,stage}",
             "display_type": "bars"
           }
         ]
       },
       "layout": {
         "x": 6,
-        "y": 228,
+        "y": 236,
         "width": 6,
         "height": 4
       }
@@ -3742,7 +3822,7 @@
       },
       "layout": {
         "x": 0,
-        "y": 232,
+        "y": 240,
         "width": 6,
         "height": 4
       }
@@ -3765,7 +3845,7 @@
       },
       "layout": {
         "x": 0,
-        "y": 236,
+        "y": 244,
         "width": 6,
         "height": 4
       }
@@ -3784,7 +3864,7 @@
       },
       "layout": {
         "x": 6,
-        "y": 236,
+        "y": 244,
         "width": 6,
         "height": 4
       }
@@ -3807,7 +3887,7 @@
       },
       "layout": {
         "x": 0,
-        "y": 240,
+        "y": 248,
         "width": 6,
         "height": 4
       }
@@ -3830,7 +3910,7 @@
       },
       "layout": {
         "x": 6,
-        "y": 240,
+        "y": 248,
         "width": 6,
         "height": 4
       }
@@ -3849,7 +3929,7 @@
       },
       "layout": {
         "x": 0,
-        "y": 244,
+        "y": 252,
         "width": 6,
         "height": 4
       }
@@ -3872,7 +3952,7 @@
       },
       "layout": {
         "x": 6,
-        "y": 244,
+        "y": 252,
         "width": 6,
         "height": 4
       }
@@ -3891,7 +3971,7 @@
       },
       "layout": {
         "x": 0,
-        "y": 248,
+        "y": 256,
         "width": 12,
         "height": 4
       }
@@ -3910,7 +3990,7 @@
       },
       "layout": {
         "x": 0,
-        "y": 252,
+        "y": 260,
         "width": 12,
         "height": 4
       }
@@ -4033,6 +4113,33 @@
       "layout": {
         "x": 6,
         "y": 264,
+        "width": 6,
+        "height": 4
+      }
+    },
+    {
+      "definition": {
+        "type": "timeseries",
+        "title": "Hosted box starts: seconds to the agent's first reply, from the request and from ready, p50 / p90, by case and pool. Needs distribution mapping, see README",
+        "show_legend": true,
+        "requests": [
+          {
+            "q": "p50:switch.hosted.start_seconds{$service,$flint_env,$version,!version:0.27.0,stage:first_reply} by {case,from_pool}",
+            "display_type": "line"
+          },
+          {
+            "q": "p90:switch.hosted.start_seconds{$service,$flint_env,$version,!version:0.27.0,stage:first_reply} by {case,from_pool}",
+            "display_type": "line"
+          },
+          {
+            "q": "p90:switch.hosted.start_seconds{$service,$flint_env,$version,!version:0.27.0,stage:reply_after_ready} by {case}",
+            "display_type": "line"
+          }
+        ]
+      },
+      "layout": {
+        "x": 0,
+        "y": 268,
         "width": 6,
         "height": 4
       }

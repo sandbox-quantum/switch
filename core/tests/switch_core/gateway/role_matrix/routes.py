@@ -715,11 +715,29 @@ ROUTES: dict[str, Case] = {
     ),
     "GET /gateway/decision-settings": get(f"{G}/decision-settings", admins()),
     "PUT /gateway/decision-settings": put(
-        f"{G}/decision-settings", admins(), json={"backend": "none"}
+        f"{G}/decision-settings", admins(), json={"backend": "server_default"}
     ),
     "DELETE /gateway/decision-settings": delete(f"{G}/decision-settings", admins()),
     "POST /gateway/decision-settings/test": post(
-        f"{G}/decision-settings/test", admins(), json={"backend": "none"}
+        f"{G}/decision-settings/test", admins(), json={"backend": "default"}
+    ),
+    "GET /gateway/rooms/{room_id}/routing": get(
+        f"{G}/rooms/{{room}}/routing", owner_or_admins(refused=404)
+    ),
+    "PUT /gateway/rooms/{room_id}/routing": put(
+        f"{G}/rooms/{{room}}/routing",
+        owner_or_admins(),
+        json={"mode": "follow_ups"},
+        why="A room setting: the room's owner and admins (`room_policy`), as "
+        "auto-route.",
+    ),
+    "GET /gateway/decision-settings/default-routing": get(
+        f"{G}/decision-settings/default-routing", admins()
+    ),
+    "PUT /gateway/decision-settings/default-routing": put(
+        f"{G}/decision-settings/default-routing",
+        admins(),
+        json={"mode": "follow_ups"},
     ),
     "PUT /gateway/rooms/{room_id}/auto-route": put(
         f"{G}/rooms/{{room}}/auto-route",
@@ -1646,6 +1664,9 @@ UNAUTHENTICATED: dict[str, str] = {
     ),
     "POST /gateway/hosted-provisioner/pool/{pool_box_id}/gone": (
         "The warm pool reaper's, with its own token; no session reaches it."
+    ),
+    "POST /gateway/hosted-network/report": (
+        "The box cluster's egress reporter's, with its own token; no session reaches it."
     ),
     "GET /gateway/hosted-controller/pool": (
         "The hosted controller's, with its own token; no session reaches it."
