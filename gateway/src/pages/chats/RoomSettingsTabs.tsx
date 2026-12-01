@@ -7,6 +7,7 @@ import {
 } from "@switch-console/chat-ui/components/room-configuration-panel";
 import { RoomResources } from "@switch-console/chat-ui/components/room-resources-panel";
 import type {
+  RoomRouting,
   RoomSettingsDetail,
   RoomSettingsHost,
   RoomSettingsRoom,
@@ -80,6 +81,10 @@ function useWebRoomSettingsHost(
     queryClient.setQueryData<RoomSettingsDetail>(roomSettingsKey(roomId), (current) =>
       current ? { ...current, ...changes } : current,
     );
+  const patchRouting = (changes: Partial<RoomRouting>) =>
+    queryClient.setQueryData<RoomSettingsDetail>(roomSettingsKey(roomId), (current) =>
+      current?.routing ? { ...current, routing: { ...current.routing, ...changes } } : current,
+    );
   return {
     scope: session?.tenant?.id ?? "",
     describe,
@@ -88,8 +93,11 @@ function useWebRoomSettingsHost(
     syncRoomName: async () => store(await client.syncRoomName(roomId), true),
     setGroup: async (groupId) => store(await client.setGroup(roomId, groupId), false),
     setArchived: async (archived) => store(await client.setArchived(roomId, archived), true),
-    setAutoRoute: async (changes) => {
-      patch({ autoRoute: await client.setAutoRoute(roomId, changes) });
+    setRouting: async (change) => {
+      patchRouting(await client.setRouting(roomId, change));
+    },
+    setTriageAgent: async (agentId) => {
+      patchRouting(await client.setTriageAgent(roomId, agentId));
     },
     createRole: async (role) => {
       patch({ roles: await client.createRole(roomId, role) });
