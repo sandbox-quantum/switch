@@ -1,3 +1,4 @@
+import { Check } from 'lucide-react';
 import { motion, useReducedMotion } from 'motion/react';
 import type { ReactNode } from 'react';
 import { cn } from '../model/cn';
@@ -19,6 +20,8 @@ export function ProviderChoiceCard({
   disabled,
   onSelect,
   signIn,
+  signInLabel = 'Sign in',
+  menu = null,
 }: {
   icon: ReactNode;
   name: string;
@@ -30,6 +33,10 @@ export function ProviderChoiceCard({
   onSelect: () => void;
   /** Opens the provider's login; null for one that needs none or cannot be given one. */
   signIn: (() => void) | null;
+  /** What the login button says: `Add API key` for Codex on Switch Cloud. */
+  signInLabel?: string;
+  /** In the login button's place, for one already connected: its own actions (Replace key, Remove key). */
+  menu?: ReactNode;
 }) {
   return (
     <li className="relative list-none">
@@ -53,19 +60,23 @@ export function ProviderChoiceCard({
             )}
           >
             {tone === 'checking' && <Spinner className="size-3" />}
+            {tone === 'ready' && <Check className="size-3" aria-hidden />}
             {tag}
           </span>
         </span>
       </button>
-      {signIn && (
+      {menu && <div className="absolute top-3 right-3">{menu}</div>}
+      {signIn && !menu && (
         <Button
           variant="outline"
           size="xs"
           className="absolute top-3 right-3"
-          aria-label={`Sign in to ${name}`}
+          aria-label={
+            signInLabel === 'Sign in' ? `Sign in to ${name}` : `${signInLabel} for ${name}`
+          }
           onClick={signIn}
         >
-          Sign in
+          {signInLabel}
         </Button>
       )}
     </li>

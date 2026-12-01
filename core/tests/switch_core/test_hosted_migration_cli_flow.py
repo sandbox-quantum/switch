@@ -45,8 +45,6 @@ from tests.switch_core.visibility.test_hosted_migration import (
     World,
 )
 
-pytestmark = pytest.mark.usefixtures("hosted_v2_on")
-
 #: The volume the runner restores from the snapshot: never the v1 disk.
 RESTORED = "vol-0fedcba9876543210"
 #: Exactly the keys the job reads (the `manifest` command's JSON).

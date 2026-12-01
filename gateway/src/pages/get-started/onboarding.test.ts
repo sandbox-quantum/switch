@@ -50,6 +50,7 @@ describe("loginOutcome", () => {
     expect(await loginOutcome("c1", "op1")).toEqual({
       state: "failed",
       message: "That token was refused.",
+      code: "bad",
     });
   });
 });
@@ -81,6 +82,39 @@ describe("createBuddy", () => {
       { agent_name: "switch-buddy-ada-lovelace", provider: "claude", machine: "c1" },
       { agent_name: "switch-buddy-ada-lovelace-2", provider: "claude", machine: "c1" },
     ]);
+  });
+
+  it("waits for a cloud box that is getting ready, then makes switch-buddy on it", async () => {
+    vi.useFakeTimers();
+    try {
+      const calls = answerFetch({
+        "GET /management/agents": [200, []],
+        "GET /templates/official%3Aswitch-buddy": [200, template],
+        "POST /rooms/from-template-document": [
+          [
+            409,
+            {
+              code: "agents_not_created",
+              detail: "not ready",
+              problems: [{ code: "machine_starting", message: "Getting ready." }],
+            },
+          ],
+          [200, { created_agents: [{ agent_id: "a2", name: "switch-buddy-ada-lovelace" }] }],
+        ],
+        "POST /templates/official%3Aswitch-buddy/runs": [204, {}],
+      });
+      const made = createBuddy({ controllerId: "c1", provider: "claude", person });
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(await made).toEqual({ agentId: "a2", name: "switch-buddy-ada-lovelace" });
+      const runs = calls.filter((call) => call.path === "/rooms/from-template-document");
+      // The same name both times: a box getting ready isn't a taken name.
+      expect(runs.map((run) => (run.body as { inputs: { agent_name: string } }).inputs.agent_name)).toEqual([
+        "switch-buddy-ada-lovelace",
+        "switch-buddy-ada-lovelace",
+      ]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("answers the buddy the person already has", async () => {
