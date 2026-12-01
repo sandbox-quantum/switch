@@ -1626,6 +1626,13 @@ class AgentCore:
         async with self._bound_session() as session:
             return await self._room_member_in(session, agent_id, room_id)
 
+    async def member_room_ids(self, agent_id: str) -> set[str]:
+        """The ids of every room the agent is a member of, archived ones too."""
+        async with self._bound_session() as session:
+            return (await self.room_store.room_ids_by_agent(session, [agent_id]))[
+                agent_id
+            ]
+
     def _bound_session(self) -> AbstractAsyncContextManager[AsyncSession]:
         """A session for the bound tenant: the one a `shared_tenant_session`
         block lends this task, if it is inside one, so a caller can put
