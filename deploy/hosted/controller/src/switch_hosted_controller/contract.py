@@ -802,7 +802,9 @@ def _stale_egress(cluster: Cluster, namespace: str) -> None:
     range, and the proxy, on a box whose controller now reaches Core through the proxy."""
     config = operator_config()
     path = _path_of(box_operator.egress_policy(namespace, config))
-    old = box_operator._before_core_through_proxy_egress(copy.deepcopy(cluster.objects[path]), config)
+    old = box_operator._before_core_through_proxy_egress(
+        copy.deepcopy(cluster.objects[path]), config
+    )
     for rule in old["spec"]["egress"]:
         for peer in rule["to"]:
             if "ipBlock" in peer:
