@@ -830,6 +830,38 @@ class HostedMigration(Base):
     )
 
 
+class BoxUpdateRecord(Base):
+    """What Core has done about one box's pending image update: when the
+    owner was told (a `critical` update only) and when the box was stopped
+    for it, with the update's severity and the time the stop was set for.
+
+    Global, as `cloud_machines` is: a box's update is about its machine row,
+    and the sweep that writes this reads every box at once, naming no
+    workspace. One row per box and target image (`image`, the digest), so
+    the owner is told once per update however many Core processes run the
+    sweep: the first insert wins. It goes with its machine.
+    """
+
+    __tablename__ = "box_update_records"
+    __table_args__ = (
+        CheckConstraint(
+            "severity IN ('critical', 'high', 'medium', 'low')",
+            name="ck_box_update_record_severity",
+        ),
+    )
+
+    machine_id: Mapped[str] = mapped_column(
+        Text, ForeignKey("cloud_machines.id", ondelete="CASCADE"), primary_key=True
+    )
+    image: Mapped[str] = mapped_column(Text, primary_key=True)
+    severity: Mapped[str] = mapped_column(Text, nullable=False)
+    notified_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False
+    )
+    stop_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    stopped_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
 class MachineWorkspace(TenantScoped, Base):
     """A workspace on its owner's cloud machine: the agent controller the
     machine runs for this workspace, enrolled with a one-time code minted here.
