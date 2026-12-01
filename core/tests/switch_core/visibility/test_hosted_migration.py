@@ -1135,18 +1135,16 @@ async def test_a_workspace_the_person_left_does_not_move(
         assert member is not None
         await session.delete(member)
         await session.commit()
-    [workspace] = (await world.migrations.plan(ada.id)).workspaces
+    plan = await world.migrations.plan(ada.id)
+    [workspace] = plan.workspaces
     assert not workspace.still_member
-    await world.to_flipped(ada, machine_id, op)
-    async with session_factory() as session:
-        assert (
-            await session.scalar(
-                select(MachineWorkspace).where(
-                    MachineWorkspace.machine_id == machine_id
-                )
-            )
-            is None
-        )
+    # A box serves one workspace the person is in: with none left, there's
+    # nothing to move them into, so nothing is frozen.
+    assert "no_workspace" in plan.refusals
+    with pytest.raises(MigrationRefused) as refused:
+        await world.migrations.run(ada.id, operator_id=op, execute=True)
+    assert refused.value.code == "no_workspace"
+    assert (await world.machine(machine_id)).stop_reason is None
 
 
 async def _serves_another_workspace(
@@ -1209,6 +1207,9 @@ async def test_a_second_workspace_the_person_left_doesn_t_stop_the_move(
     plan = await world.migrations.plan(ada.id)
     assert "several_workspaces" not in plan.refusals
     assert await world.step(ada, op) == "freezing"
+    # And it gets through the flip: the box is the one workspace they're in.
+    await world.to_flipped(ada, machine_id, op)
+    assert (await world.machine(machine_id)).tenant_id == TENANT_ZERO_ID
 
 
 async def test_the_box_takes_no_agents_until_the_release(

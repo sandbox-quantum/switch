@@ -1220,7 +1220,13 @@ class CloudMachineStore:
             raise CloudMachineConflict("The machine isn't frozen for the move.")
         # The move refuses a v1 machine serving more than one workspace
         # (`hosted_migration`), so the box is that one workspace's own.
-        serving = await tenants_of_cloud_machine(factory, machine.id)
+        # Only workspaces the person is still in: a row in one they've left is
+        # dropped by `_forget_controllers` below and never moves.
+        serving = []
+        for tenant_id in await tenants_of_cloud_machine(factory, machine.id):
+            async with tenant_session(factory, tenant_id) as scoped:
+                if await scoped.get(TenantMember, (tenant_id, owner_id)) is not None:
+                    serving.append(tenant_id)
         if len(serving) != 1:
             raise CloudMachineConflict(
                 "The machine must serve exactly one workspace to move."

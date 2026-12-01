@@ -850,6 +850,10 @@ class HostedMigrations:
                 refusals.append("admin_stopped")
             if machine.data_volume_id is None:
                 refusals.append("no_v1_disk")
+            if not any(served.still_member for served in plan.workspaces):
+                # A box serves one workspace the person is in: with none left,
+                # there's nothing to move them into.
+                refusals.append("no_workspace")
             if sum(1 for served in plan.workspaces if served.still_member) > 1:
                 # A v1 machine serving several workspaces the person is still
                 # in has a seat (folders, agents, logins) for each, and a box
