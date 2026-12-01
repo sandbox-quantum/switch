@@ -109,6 +109,9 @@ spec:
             {{- end }}
           env:
             {{- if .Values.switchCore.hostedControllerSecret }}
+            {{- if gt (int .Values.switchCore.hostedLaunchCapacity) 250 }}
+            {{- fail (printf "switchCore.hostedLaunchCapacity %d is above switch-core's most, 250: switch-core would refuse to start." (int .Values.switchCore.hostedLaunchCapacity)) }}
+            {{- end }}
             - name: HOSTED_CONTROLLER_CONFIG_PATH
               value: /etc/switch-hosted/controller.json
             - name: HOSTED_LAUNCH_CAPACITY
@@ -125,6 +128,9 @@ spec:
             {{- if .Values.switchCore.hostedControllerSecret }}
             {{- with .Values.switchCore.hostedPoolSize }}
             {{- $pool := int . }}
+            {{- if gt $pool 200 }}
+            {{- fail (printf "switchCore.hostedPoolSize %d is above switch-core's most, 200: switch-core would refuse to start." $pool) }}
+            {{- end }}
             {{- $ceiling := int (default 50 $.Values.switchCore.hostedBoxCeiling) }}
             {{- if gt (add $pool 2) (int $.Values.switchCore.hostedLaunchCapacity) }}
             {{- fail (printf "switchCore.hostedPoolSize %d needs switchCore.hostedLaunchCapacity of at least %d: the pool's spare boxes count towards it, and at least 2 must stay free for people." $pool (add $pool 2)) }}

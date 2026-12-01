@@ -909,9 +909,13 @@ async def test_pool_boxes_count_towards_the_box_ceiling(
         (10, 12, 12, False),
         (10, 11, 50, True),
         (10, 12, 11, True),
-        # The most a pool may be.
+        # A launch-sized pool still leaves two for people.
         (50, 52, 52, False),
         (50, 51, 52, True),
+        # The most a pool may be.
+        (200, 202, 202, False),
+        (200, 201, 202, True),
+        (200, 202, 201, True),
     ],
 )
 def test_core_refuses_a_pool_that_leaves_fewer_than_two_for_people(
@@ -929,9 +933,27 @@ def test_core_refuses_a_pool_that_leaves_fewer_than_two_for_people(
         assert _config(**overrides).hosted_pool_size == size
 
 
-def test_core_refuses_a_pool_above_50() -> None:
-    with pytest.raises(ValueError, match="less than or equal to 50"):
-        _config(hosted_pool_size=51, hosted_launch_capacity=100, hosted_box_ceiling=100)
+def test_core_refuses_a_pool_above_200() -> None:
+    with pytest.raises(ValueError, match="less than or equal to 200"):
+        _config(
+            hosted_pool_size=201, hosted_launch_capacity=250, hosted_box_ceiling=250
+        )
+
+
+def test_a_launch_sized_pool_of_200_is_accepted() -> None:
+    config = _config(
+        hosted_pool_size=200, hosted_launch_capacity=250, hosted_box_ceiling=250
+    )
+    assert (config.hosted_pool_size, config.hosted_launch_capacity) == (200, 250)
+
+
+@pytest.mark.parametrize(
+    "field", ["hosted_launch_capacity", "hosted_launch_capacity_per_workspace"]
+)
+def test_core_refuses_a_launch_capacity_above_250(field: str) -> None:
+    assert getattr(_config(**{field: 250}), field) == 250
+    with pytest.raises(ValueError, match="less than or equal to 250"):
+        _config(**{field: 251})
 
 
 async def test_waiting_and_retired_spares_count_against_no_workspace(
