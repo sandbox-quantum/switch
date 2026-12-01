@@ -600,13 +600,18 @@ class TelegramAppInstaller(MessagingAppInstaller):
                     DIRECT_MESSAGE_REPLY_WINDOW_S,
                 )
                 return
-            await self._client.bot.send_message(
-                chat_id=int(workspace_id), text=DIRECT_MESSAGE_REPLY
-            )
+            try:
+                await self._client.bot.send_message(
+                    chat_id=int(workspace_id), text=DIRECT_MESSAGE_REPLY
+                )
+            except BaseException:
+                self._direct_replies.pop(workspace_id, None)
+                raise
 
     def _take_direct_reply(self, chat_id: str) -> bool:
         """Whether `chat_id` may be answered now, noting it as answered when
-        it may."""
+        it may. Noted before the reply goes, so two messages arriving together
+        are answered once, and forgotten again if the reply does not go."""
         now = self._clock()
         last = self._direct_replies.get(chat_id)
         if last is not None and now - last < DIRECT_MESSAGE_REPLY_WINDOW_S:

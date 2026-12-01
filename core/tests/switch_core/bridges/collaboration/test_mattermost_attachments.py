@@ -14,6 +14,7 @@ from switch_core.bridges.collaboration.mattermost import http_client
 from switch_core.bridges.collaboration.mattermost.adapter import (
     MattermostAdapter,
     MattermostConnectionConfig,
+    _pending_files,
 )
 from switch_core.bridges.collaboration.mattermost.http_client import NoRedirectClient
 from switch_core.bridges.collaboration.models import PendingFile
@@ -297,3 +298,30 @@ def test_send_attachment_upload_failure_falls_back_to_disclosed_text() -> None:
     assert "couldn't be relayed" in message
     assert "cat.png" in message
     assert "file_ids" not in posts.posts[0]
+
+
+def test_a_posts_files_are_named_as_its_metadata_names_them() -> None:
+    post = {
+        "file_ids": ["fid-1", "fid-2"],
+        "metadata": {
+            "files": [
+                {
+                    "id": "fid-1",
+                    "name": "report.pdf",
+                    "mime_type": "application/pdf",
+                    "size": 2048,
+                }
+            ]
+        },
+    }
+
+    described, undescribed = _pending_files(post)
+
+    assert described == PendingFile(
+        filename="report.pdf", mimetype="application/pdf", size=2048, source="fid-1"
+    )
+    # A file the metadata leaves out is named by its id, and typed and sized
+    # by its own metadata when it is downloaded.
+    assert undescribed == PendingFile(
+        filename="fid-2", mimetype="application/octet-stream", size=None, source="fid-2"
+    )

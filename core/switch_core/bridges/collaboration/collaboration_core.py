@@ -540,6 +540,12 @@ class CollaborationCore:
         self._human_user_ids: set[str] = set()
         self._not_human_user_ids: set[str] = set()
         self._channel_locks: dict[str, asyncio.Lock] = {}
+        # Held while a channel's post is handled, so its posts reach the room
+        # in the order they arrived (`_handle_post`).
+        self._channel_order: dict[str, asyncio.Lock] = {}
+        # Authors told their edit was refused for pace, until one of their
+        # edits is admitted again (`_tell_edit_refused`).
+        self._edit_refusal_told: set[str] = set()
         self._human_actor_locks: dict[str, asyncio.Lock] = {}
         # Channels Switch is itself provisioning right now (outbound room
         # creation / bridge change). The bot auto-joins a channel the instant
@@ -1843,9 +1849,11 @@ class CollaborationCore:
             agent = await self._agent_store.get(session, agent_id)
         return agent.name if agent is not None else None
 
-    async def _remember_lobby_sender(self, sender_id: str, sender_name: str) -> None:
+    async def _remember_lobby_sender(
+        self, sender_id: str, sender_name: str
+    ) -> BridgeLimitReached | None:
         """Know someone who wrote to the app directly, on a platform with no
-        directory.
+        directory, or return the limit that stops it (`BRIDGE_PEOPLE_MAX`).
 
         There, the only people Switch can offer to link are the ones it has
         seen, and a direct message to the bot (pressing Start on Telegram) is
@@ -1854,10 +1862,19 @@ class CollaborationCore:
         a link code sent in that same chat find their account.
         """
         if self._adapter.supports_directory_search:
-            return
-        await self.ensure_external_user(
-            external_user_id=sender_id, external_username=sender_name
-        )
+            return None
+        try:
+            await self.ensure_external_user(
+                external_user_id=sender_id, external_username=sender_name
+            )
+        except BridgeLimitReached as reached:
+            logger.warning(
+                "[BRIDGE-IN] %s wrote to the app directly and was not recorded: %s",
+                sender_name,
+                reached,
+            )
+            return reached
+        return None
 
     async def _reply_target(
         self, room_id: str, thread_root_id: str | None, content: str
@@ -1928,7 +1945,16 @@ class CollaborationCore:
         Switch Trust check and its notice, or an upload does not run twice. A
         copy of a post whose handling failed or is still under way is handled
         again, as before, and its rows are written once (`_post_source`).
+
+        A channel's posts are handled one at a time, in the order they
+        arrived: a post's files are downloaded as it is handled, and a post
+        sent after it must not reach the room first.
         """
+        order = self._channel_order.setdefault(msg.channel_id, asyncio.Lock())
+        async with order:
+            return await self._handle_post_in_order(msg)
+
+    async def _handle_post_in_order(self, msg: InboundMessage) -> str | None:
         receipt_id = await self._take_post(msg)
         if receipt_id is None:
             logger.info(
@@ -2001,7 +2027,12 @@ class CollaborationCore:
             # The app's direct messages ("lobby") are not a place to talk to
             # agents: point the user at the docs instead of auto-creating a room
             # and routing the message.
-            await self._remember_lobby_sender(msg.sender_id, msg.sender_name)
+            reached = await self._remember_lobby_sender(msg.sender_id, msg.sender_name)
+            if reached is not None:
+                await self._adapter.admin_message(
+                    msg.channel_id, f"🚫 {reached}", msg.root_id or msg.message_ref
+                )
+                return None
             await self._handle_lobby_message(msg)
             return None
         if box_cluster_on() and await self._already_handed_in(msg):
@@ -2497,6 +2528,22 @@ class CollaborationCore:
             AdminMessageType.MESSAGE_REFUSED,
         )
 
+    async def _tell_command_limit_reached(
+        self, cmd: InboundCommand, reached: BridgeLimitReached
+    ) -> None:
+        """Tell the sender their command was not run because the bridge is at
+        a limit its operator set, as a message is told (`_tell_limit_reached`)."""
+        logger.warning(
+            "[BRIDGE-IN] command %s from %s in channel %s not run: %s",
+            cmd.command,
+            cmd.sender_name,
+            cmd.channel_id,
+            reached,
+        )
+        await self._adapter.answer_command(
+            cmd, f"🚫 Your `{cmd.command}` command was not run. {reached}"
+        )
+
     async def _tell_command_refused(
         self, cmd: InboundCommand, refused: MessageRefused, transport_room_id: str
     ) -> None:
@@ -2722,7 +2769,10 @@ class CollaborationCore:
 
     async def _handle_inbound_command(self, cmd: InboundCommand) -> None:
         if cmd.channel_type == "lobby":
-            await self._remember_lobby_sender(cmd.sender_id, cmd.sender_name)
+            reached = await self._remember_lobby_sender(cmd.sender_id, cmd.sender_name)
+            if reached is not None:
+                await self._tell_command_limit_reached(cmd, reached)
+                return
         if cmd.command in ACCOUNT_COMMANDS:
             await self._handle_account_command(cmd)
             return
@@ -2746,24 +2796,32 @@ class CollaborationCore:
             async with lock:
                 room_ids = self._channel_to_room.get(cmd.channel_id)
                 if room_ids is None:
-                    room_ids = await self._create_room_for_channel(
-                        channel_id=cmd.channel_id,
-                        channel_type=cmd.channel_type,
-                        agent_name=cmd.agent_name,
-                        sender_name=cmd.sender_name,
-                        channel_name=cmd.channel_name,
-                        inviting_an_agent=cmd.command == "invite-agent",
-                    )
+                    try:
+                        room_ids = await self._create_room_for_channel(
+                            channel_id=cmd.channel_id,
+                            channel_type=cmd.channel_type,
+                            agent_name=cmd.agent_name,
+                            sender_name=cmd.sender_name,
+                            channel_name=cmd.channel_name,
+                            inviting_an_agent=cmd.command == "invite-agent",
+                        )
+                    except BridgeLimitReached as reached:
+                        await self._tell_command_limit_reached(cmd, reached)
+                        return
             if room_ids is None:
                 return
         room_id, transport_room_id = room_ids
 
-        human_actor = await self._ensure_human_in_room(
-            external_user_id=cmd.sender_id,
-            external_username=cmd.sender_name,
-            room_id=room_id,
-            transport_room_id=transport_room_id,
-        )
+        try:
+            human_actor = await self._ensure_human_in_room(
+                external_user_id=cmd.sender_id,
+                external_username=cmd.sender_name,
+                room_id=room_id,
+                transport_room_id=transport_room_id,
+            )
+        except BridgeLimitReached as reached:
+            await self._tell_command_limit_reached(cmd, reached)
+            return
         if human_actor is None:
             return
 
@@ -3122,6 +3180,7 @@ class CollaborationCore:
         except MessageRefused as edit_refused:
             await self._tell_edit_refused(event, room, author, edit_refused)
             return
+        self._edit_refusal_told.discard(author.client_id)
         check = await check_message(
             self._trust_client,
             self._session_factory,
@@ -3203,9 +3262,14 @@ class CollaborationCore:
         author: ExternalUser,
         refused: MessageRefused,
     ) -> None:
-        """Tell the author why their edit was not applied, as a refused
-        message is told (`_tell_message_refused`): once for a run of edits
-        refused for pace, and for each one refused for its length."""
+        """Tell the author why their edit was not applied: once for a run of
+        edits refused for pace, until one of their edits is admitted again,
+        and for each one refused for its length.
+
+        Edits keep their own record of who was told, rather than the
+        allowance's `SendRateLimited.first`, which messages and edits share:
+        an author told a message was refused would otherwise never hear that
+        an edit in the same run was."""
         logger.warning(
             "[BRIDGE-IN] edit of %s by %s not applied in room %s: %s",
             event.message_ref,
@@ -3213,8 +3277,10 @@ class CollaborationCore:
             room.id,
             refused.reason,
         )
-        if isinstance(refused, SendRateLimited) and not refused.first:
-            return
+        if isinstance(refused, SendRateLimited):
+            if author.client_id in self._edit_refusal_told:
+                return
+            self._edit_refusal_told.add(author.client_id)
         notice_for = InboundMessage(
             channel_id=event.channel_id,
             channel_type=cast(ChannelType, room.channel_type or "channel_public"),

@@ -4201,15 +4201,7 @@ class MattermostAdapter(PlatformAdapter):
             root_id=root_id,
             agent_name=agent_name,
             channel_name=channel_name,
-            pending_files=[
-                PendingFile(
-                    filename=str(file_id),
-                    mimetype="application/octet-stream",
-                    size=None,
-                    source=str(file_id),
-                )
-                for file_id in post.get("file_ids", []) or []
-            ],
+            pending_files=_pending_files(post),
             sender_is_app=sender_is_app,
         )
         return self._on_message(inbound)  # type: ignore[return-value]
@@ -4677,3 +4669,37 @@ class MattermostAdapter(PlatformAdapter):
         except Exception:
             pass
         return None
+
+
+def _pending_files(post: dict[str, Any]) -> list[PendingFile]:
+    """The files a post names, by the name, type and size its `metadata.files`
+    gives each, so a file that is not relayed is named as its sender knows
+    it. A file the metadata does not describe is named by its id, and its
+    type and size come from its own metadata when it is downloaded."""
+    metadata = post.get("metadata")
+    described: dict[str, dict[str, Any]] = {}
+    if isinstance(metadata, dict) and isinstance(metadata.get("files"), list):
+        described = {
+            str(info["id"]): info
+            for info in metadata["files"]
+            if isinstance(info, dict) and info.get("id")
+        }
+    pending: list[PendingFile] = []
+    for file_id in post.get("file_ids", []) or []:
+        info = described.get(str(file_id), {})
+        name = info.get("name")
+        mimetype = info.get("mime_type")
+        size = info.get("size")
+        pending.append(
+            PendingFile(
+                filename=str(name) if isinstance(name, str) and name else str(file_id),
+                mimetype=str(mimetype)
+                if isinstance(mimetype, str) and mimetype
+                else "application/octet-stream",
+                size=size
+                if isinstance(size, int) and not isinstance(size, bool)
+                else None,
+                source=str(file_id),
+            )
+        )
+    return pending

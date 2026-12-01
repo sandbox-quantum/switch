@@ -386,6 +386,29 @@ class TestUnclaimedChats:
             {"chat_id": 42, "text": DIRECT_MESSAGE_REPLY},
         ]
 
+    async def test_a_reply_that_did_not_go_is_not_counted(self) -> None:
+        installer, bot = await _installer()
+        direct = {
+            "update_id": 1,
+            "message": {
+                "message_id": 1,
+                "chat": {"id": 42, "type": "private"},
+                "text": "hi",
+            },
+        }
+        sent = bot.send_message
+
+        async def fails(**kwargs: Any) -> None:
+            raise RuntimeError("Telegram is unreachable")
+
+        bot.send_message = fails  # type: ignore[method-assign]
+        with pytest.raises(RuntimeError, match="unreachable"):
+            await _answer(installer, direct, owned=False)
+        bot.send_message = sent  # type: ignore[method-assign]
+        await _answer(installer, direct, owned=False)
+
+        assert bot.sent == [{"chat_id": 42, "text": DIRECT_MESSAGE_REPLY}]
+
     async def test_chatter_in_an_unclaimed_group_gets_no_answer(self) -> None:
         installer, bot = await _installer()
         await _answer(installer, _message(-1001, text="hello"), owned=False)

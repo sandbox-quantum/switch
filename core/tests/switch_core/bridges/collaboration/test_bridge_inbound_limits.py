@@ -5,6 +5,7 @@ unless set. Against real Postgres, so what is counted is what is there."""
 from __future__ import annotations
 
 import uuid
+from functools import partial
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -17,11 +18,16 @@ from switch_core.bridges.collaboration.inbound_limits import (
     BridgeLimitReached,
     InboundLimits,
 )
-from switch_core.bridges.collaboration.models import InboundMessage
+from switch_core.bridges.collaboration.models import (
+    InboundCommand,
+    InboundMessage,
+    InboundMessageEdited,
+)
 from switch_core.config import SwitchConfig
 from switch_core.db.models import Client, CollaborationBridge, ExternalUser, Room
 from switch_core.db.stores.external_user_store import ExternalUserStore
 from switch_core.db.stores.room_store import RoomStore
+from switch_core.delivery.send_limits import SendRateLimited
 
 
 def _limits(*, people_max: int | None, auto_rooms_max: int | None) -> InboundLimits:
@@ -150,3 +156,153 @@ async def test_a_message_the_limit_stops_is_told_to_its_sender() -> None:
 
     assert await CollaborationCore._handle_inbound_message(bridge, msg) is None
     bridge._tell_limit_reached.assert_awaited_once_with(msg, reached)
+
+
+def _command(channel_type: str = "channel_public") -> InboundCommand:
+    return InboundCommand(
+        channel_id="C2",
+        channel_type=channel_type,  # type: ignore[arg-type]
+        sender_id="U9",
+        sender_name="newcomer",
+        command="list-agents",
+        args="",
+        message_ref="post-9",
+    )
+
+
+async def test_a_command_in_a_new_channel_past_the_room_limit_is_answered() -> None:
+    reached = BridgeLimitReached("at the room limit")
+    adapter = SimpleNamespace(answer_command=AsyncMock())
+    bridge = SimpleNamespace(
+        _adapter=adapter,
+        _channel_to_room={},
+        _channel_locks={},
+        _create_room_for_channel=AsyncMock(side_effect=reached),
+    )
+    bridge._tell_command_limit_reached = partial(
+        CollaborationCore._tell_command_limit_reached, bridge
+    )
+    cmd = _command()
+
+    await CollaborationCore._handle_inbound_command(bridge, cmd)
+
+    adapter.answer_command.assert_awaited_once_with(
+        cmd, "🚫 Your `list-agents` command was not run. at the room limit"
+    )
+
+
+async def test_a_command_from_a_new_person_past_the_people_limit_is_answered() -> None:
+    reached = BridgeLimitReached("at the people limit")
+    adapter = SimpleNamespace(answer_command=AsyncMock())
+    bridge = SimpleNamespace(
+        _adapter=adapter,
+        _channel_to_room={"C2": ("room-2", "!room-2:s")},
+        _ensure_human_in_room=AsyncMock(side_effect=reached),
+    )
+    bridge._tell_command_limit_reached = partial(
+        CollaborationCore._tell_command_limit_reached, bridge
+    )
+    cmd = _command()
+
+    await CollaborationCore._handle_inbound_command(bridge, cmd)
+
+    adapter.answer_command.assert_awaited_once_with(
+        cmd, "🚫 Your `list-agents` command was not run. at the people limit"
+    )
+
+
+def _lobby_bridge(reached: BridgeLimitReached) -> SimpleNamespace:
+    async def no(*_args: object, **_kwargs: object) -> bool:
+        return False
+
+    adapter = SimpleNamespace(
+        supports_directory_search=False,
+        admin_message=AsyncMock(),
+        answer_command=AsyncMock(),
+    )
+    bridge = SimpleNamespace(
+        _adapter=adapter,
+        _is_registered_agent=no,
+        ensure_external_user=AsyncMock(side_effect=reached),
+        _handle_lobby_message=AsyncMock(),
+    )
+    bridge._remember_lobby_sender = partial(
+        CollaborationCore._remember_lobby_sender, bridge
+    )
+    bridge._tell_command_limit_reached = partial(
+        CollaborationCore._tell_command_limit_reached, bridge
+    )
+    return bridge
+
+
+async def test_a_new_persons_direct_message_past_the_people_limit_is_answered() -> None:
+    reached = BridgeLimitReached("at the people limit")
+    bridge = _lobby_bridge(reached)
+    msg = InboundMessage(
+        channel_id="D1",
+        channel_type="lobby",
+        sender_id="U9",
+        sender_name="newcomer",
+        content="hello",
+        message_ref="post-9",
+    )
+
+    assert await CollaborationCore._handle_inbound_message(bridge, msg) is None
+
+    bridge._adapter.admin_message.assert_awaited_once_with(
+        "D1", "🚫 at the people limit", "post-9"
+    )
+    bridge._handle_lobby_message.assert_not_awaited()
+
+
+async def test_a_new_persons_direct_command_past_the_people_limit_is_answered() -> None:
+    reached = BridgeLimitReached("at the people limit")
+    bridge = _lobby_bridge(reached)
+    cmd = _command(channel_type="lobby")
+
+    await CollaborationCore._handle_inbound_command(bridge, cmd)
+
+    bridge._adapter.answer_command.assert_awaited_once_with(
+        cmd, "🚫 Your `list-agents` command was not run. at the people limit"
+    )
+
+
+def _edit_bridge() -> SimpleNamespace:
+    return SimpleNamespace(_edit_refusal_told=set(), _post_sender_notice=AsyncMock())
+
+
+def _edit() -> InboundMessageEdited:
+    return InboundMessageEdited(
+        channel_id="C1", message_ref="post-1", content="changed"
+    )
+
+
+def _paced(*, first: bool) -> SendRateLimited:
+    return SendRateLimited(retry_after=1.0, burst=30, per_second=2.0, first=first)
+
+
+async def test_an_edit_refused_for_pace_is_told_even_after_a_refused_message() -> None:
+    bridge = _edit_bridge()
+    room = SimpleNamespace(id="room-1", channel_type="channel_public")
+    author = SimpleNamespace(
+        client_id="client-1", external_user_id="U1", external_username="alice"
+    )
+
+    # The allowance already told this run's first refusal, to a message.
+    await CollaborationCore._tell_edit_refused(
+        bridge, _edit(), room, author, _paced(first=False)
+    )
+    await CollaborationCore._tell_edit_refused(
+        bridge, _edit(), room, author, _paced(first=False)
+    )
+
+    assert bridge._post_sender_notice.await_count == 1
+    [notice] = bridge._post_sender_notice.await_args_list
+    assert "Your edit was not applied" in notice.args[1]
+
+    # An edit admitted since starts a new run, which is told again.
+    bridge._edit_refusal_told.discard("client-1")
+    await CollaborationCore._tell_edit_refused(
+        bridge, _edit(), room, author, _paced(first=False)
+    )
+    assert bridge._post_sender_notice.await_count == 2

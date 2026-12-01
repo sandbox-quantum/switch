@@ -573,3 +573,45 @@ async def test_a_bridge_runs_at_most_its_downloads_at_once(
 
     assert bridge._adapter.most_at_once == 1
     assert sorted(bridge._adapter.fetched) == ["a.png", "b.png"]
+
+
+def _post(channel_id: str, ref: str) -> InboundMessage:
+    return InboundMessage(
+        channel_id=channel_id,
+        channel_type="channel_public",
+        sender_id="U1",
+        sender_name="alice",
+        content=ref,
+        message_ref=ref,
+    )
+
+
+async def test_a_post_sent_after_one_still_downloading_reaches_the_room_after_it() -> (
+    None
+):
+    downloading = asyncio.Event()
+    written: list[str] = []
+
+    async def handle(msg: InboundMessage) -> None:
+        if msg.message_ref == "file-post":
+            await downloading.wait()
+        written.append(msg.message_ref)
+
+    bridge = SimpleNamespace(_channel_order={}, _handle_post_in_order=handle)
+    file_post = asyncio.create_task(
+        CollaborationCore._handle_post(bridge, _post("chan-1", "file-post"))
+    )
+    text_post = asyncio.create_task(
+        CollaborationCore._handle_post(bridge, _post("chan-1", "text-post"))
+    )
+    elsewhere = asyncio.create_task(
+        CollaborationCore._handle_post(bridge, _post("chan-2", "elsewhere"))
+    )
+    await elsewhere
+    await asyncio.sleep(0.01)
+
+    # Another channel is not held up; this one waits for the download.
+    assert written == ["elsewhere"]
+    downloading.set()
+    await asyncio.gather(file_post, text_post)
+    assert written == ["elsewhere", "file-post", "text-post"]
