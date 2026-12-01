@@ -64,9 +64,8 @@ function roomJson(overrides: Record<string, unknown> = {}) {
       reason: null,
       fallback_agent: null,
       fallback_agent_name: null,
-      assigned_agent: null,
-      assigned_agent_name: null,
     },
+    routing: { mode: "auto_route", agent: null, source: "server_default", fallback_agent: null },
     ...OWNER,
     ...overrides,
   };
@@ -143,7 +142,7 @@ describe("the room's Configuration tab", () => {
     expect(screen.getByDisplayValue("Be brief.")).toBeTruthy();
     expect(screen.getByLabelText("Access")).toBeTruthy();
     expect(screen.getByText("Group")).toBeTruthy();
-    expect(screen.getByRole("region", { name: "Auto-route" })).toBeTruthy();
+    expect(screen.getByRole("region", { name: "Routing" })).toBeTruthy();
     expect(screen.getByRole("heading", { name: "Roles" })).toBeTruthy();
     expect(screen.getByRole("button", { name: /Add role/ })).toBeTruthy();
     expect(screen.getByRole("heading", { name: "Schedules" })).toBeTruthy();
@@ -177,6 +176,24 @@ describe("the room's Configuration tab", () => {
       },
     ]);
     expect(name.value).toBe("Triage");
+  });
+
+  it("sets the room's routing through the routing route and shows what the server answered", async () => {
+    const calls = answerFetch({
+      ...QUIET,
+      "GET /rooms/r1": [200, roomJson()],
+      "PUT /rooms/r1/routing": [
+        200,
+        { mode: "mentions_only", agent: null, source: "own", fallback_agent: null },
+      ],
+    });
+    renderTab("configuration");
+    fireEvent.click(await screen.findByRole("radio", { name: "Mentions only" }));
+
+    expect(await screen.findByText("Mentions only. This room’s own choice.")).toBeTruthy();
+    expect(calls.filter((call) => call.method === "PUT")).toEqual([
+      { method: "PUT", path: "/rooms/r1/routing", body: { mode: "mentions_only", agent: null } },
+    ]);
   });
 
   it("shows a room the viewer may not change, without offering changes", async () => {
@@ -260,7 +277,7 @@ describe("the room's Configuration tab", () => {
     expect(screen.getByRole("button", { name: "Leave room…" })).toBeTruthy();
     expect(screen.queryByLabelText("Access")).toBeNull();
     expect(screen.queryByText("Group")).toBeNull();
-    expect(screen.queryByRole("region", { name: "Auto-route" })).toBeNull();
+    expect(screen.queryByRole("region", { name: "Routing" })).toBeNull();
     expect(screen.queryByRole("heading", { name: "Schedules" })).toBeNull();
     expect(screen.queryByRole("button", { name: /^Archive$/ })).toBeNull();
     expect(screen.queryByRole("button", { name: "Delete room…" })).toBeNull();

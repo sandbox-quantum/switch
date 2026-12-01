@@ -151,6 +151,17 @@ describe.skipIf(process.platform === 'win32')('separate users', () => {
     expect(exec).toContain('"--env-file" "/etc/switch/agents.env"');
   });
 
+  it('escapes newlines and specifiers in controllerSystemUnit', () => {
+    const unit = controllerSystemUnit(config, {
+      cli: '/usr/lib/node_modules/cli.mjs',
+      envFile: '/etc/switch/agents.env\nExecStartPre=/bin/evil',
+      path: '/usr/bin\nExecStartPre=/bin/evil%u\r\n',
+    });
+    expect(unit).not.toMatch(/\nExecStartPre=/);
+    expect(unit).toContain('agents.env\\nExecStartPre=/bin/evil');
+    expect(unit).toContain('PATH=/usr/bin\\nExecStartPre=/bin/evil%%u\\r\\n');
+  });
+
   it('keeps the controller from the cloud instance metadata and new privileges, as its agents are', () => {
     const unit = lines(
       controllerSystemUnit(config, {
