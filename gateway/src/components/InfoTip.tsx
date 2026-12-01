@@ -1,4 +1,4 @@
-import HelpOutlineOutlined from "@mui/icons-material/HelpOutlineOutlined";
+import { CircleHelp } from "lucide-react";
 import { IconButton, Tooltip } from "@mui/material";
 import type { ReactNode } from "react";
 
@@ -44,7 +44,7 @@ export default function InfoTip({ children, label = "More information" }: { chil
           "&:hover": { color: "text.primary", backgroundColor: "transparent" },
         }}
       >
-        <HelpOutlineOutlined sx={{ fontSize: 16 }} />
+        <CircleHelp size={16} />
       </IconButton>
     </Tooltip>
   );

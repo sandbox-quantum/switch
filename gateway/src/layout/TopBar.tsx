@@ -1,7 +1,4 @@
-import ChevronLeftOutlined from "@mui/icons-material/ChevronLeftOutlined";
-import ExpandMoreOutlined from "@mui/icons-material/ExpandMoreOutlined";
-import HelpOutlineOutlined from "@mui/icons-material/HelpOutlineOutlined";
-import MenuBookOutlined from "@mui/icons-material/MenuBookOutlined";
+import { BookOpen, ChevronDown, ChevronLeft, CircleHelp } from "lucide-react";
 import { Alert, Box, Button, IconButton, Snackbar, Stack, Tooltip } from "@mui/material";
 import { useCallback, useEffect, useState } from "react";
 import type { MouseEvent, ReactNode } from "react";
@@ -108,7 +105,7 @@ function WorkspaceCrumbs({
           void navigate(wayBack.delta);
         }}
         color="inherit"
-        startIcon={<ChevronLeftOutlined sx={{ fontSize: 18 }} />}
+        startIcon={<ChevronLeft size={18} />}
         sx={{ ...CRUMB_TEXT, px: 1 }}
       >
         Back to workspace
@@ -122,7 +119,7 @@ function WorkspaceCrumbs({
         aria-expanded={anchor !== null}
         data-testid="workspace-switcher"
         onClick={(e: MouseEvent<HTMLElement>) => setAnchor(e.currentTarget)}
-        endIcon={<ExpandMoreOutlined sx={{ fontSize: 18 }} />}
+        endIcon={<ChevronDown size={18} />}
         sx={{ ...CRUMB_TEXT, px: 1, textTransform: "none", minWidth: 0 }}
       >
         {organization !== null && !alone && (
@@ -214,10 +211,10 @@ export default function TopBar() {
       <Stack direction="row" sx={{ alignItems: "center", gap: 1 }}>
         <DevRoleSlot />
         <FreeBetaButton />
-        <LinkButton href={HELP_URL} icon={<HelpOutlineOutlined sx={{ fontSize: 20 }} />} label="Help" />
+        <LinkButton href={HELP_URL} icon={<CircleHelp size={20} />} label="Help" />
         <LinkButton
           href={DOCS_URL}
-          icon={<MenuBookOutlined sx={{ fontSize: 20 }} />}
+          icon={<BookOpen size={20} />}
           label="Documentation"
         />
       </Stack>

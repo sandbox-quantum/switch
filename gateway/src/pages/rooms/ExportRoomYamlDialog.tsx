@@ -1,5 +1,4 @@
-import ContentCopy from "@mui/icons-material/ContentCopy";
-import Download from "@mui/icons-material/Download";
+import { Copy, Download } from "lucide-react";
 import {
   Alert,
   Box,
@@ -133,7 +132,7 @@ export default function ExportRoomYamlDialog({
       <DialogActions>
         <Button onClick={onClose}>Close</Button>
         <Button
-          startIcon={loading ? <CircularProgress size={16} /> : <ContentCopy />}
+          startIcon={loading ? <CircularProgress size={16} /> : <Copy size="1em" />}
           onClick={handleCopy}
           disabled={loading || !yamlText}
         >
@@ -141,7 +140,7 @@ export default function ExportRoomYamlDialog({
         </Button>
         <Button
           variant="contained"
-          startIcon={<Download />}
+          startIcon={<Download size="1em" />}
           onClick={handleDownload}
           disabled={loading || !yamlText}
         >
