@@ -61,8 +61,10 @@ version of their own to them without also giving them a release of their own.
   organization is added to its workspaces at sign-in, when the WorkOS mirror
   adds them, and at the daily check. Removing someone from a linked
   organization in Switch now removes them from its workspaces in the same
-  step. A sign-in that cannot set up the workspace still goes ahead and counts
-  `switch.workos.link_failed`.
+  step, asking WorkOS first so a refusal there changes nothing. A sign-in that
+  cannot set up the workspace still goes ahead; failures at sign-in and in the
+  daily check are counted in `switch.workos.workspace_setup_failed`, by
+  `stage`.
 - **The operator can turn auto-route off for the whole server, without a
   restart.** `switch-auto-route off [--reason TEXT]`, `on` and `status`, run
   where switch-core runs. Every replica follows at once over the signal bus,
@@ -716,10 +718,11 @@ version of their own to them without also giving them a release of their own.
   workspace.** With `MEMBERS_SERVICE_URL` set, creating an organization goes
   through the members service with the creator's own token, and Switch links
   the WorkOS organization it makes at once, so the account exists in every
-  product sharing the environment. The service makes one per person: asked
-  again it answers with the first, which Switch refuses with 409 when it
-  already follows it. A linked organization has exactly one workspace,
-  `Default`, which can't be deleted; adding another is refused.
+  product sharing the environment. Someone already in an organization in
+  WorkOS is refused, and the session doesn't offer it to them or to the
+  operator. The creator joins with the role WorkOS gives them, and the
+  workspace, `Default`, has no admin rows: the organization's Org Admins
+  administer it. It can't be deleted, and adding another is refused.
   Organizations linked earlier keep the workspaces they have.
 - **Org Admins invite people to a linked organization through WorkOS.**
   `/organizations/current/invitations` creates, lists, resends and revokes
@@ -731,8 +734,9 @@ version of their own to them without also giving them a release of their own.
   the license, then what the organization is called, under Trust's name
   rules; nothing is created in WorkOS until the license is accepted, and
   creating one there (from Console too) is refused until it is, saying where
-  to accept it. Someone who may not create one is told they aren't in an
-  organization yet and offered to sign in again. With several, the picker
+  to accept it. Someone who may not create one is told why (in no
+  organization yet, in one Switch doesn't follow yet, or WorkOS couldn't be
+  read) and offered to sign in again or try again. With several, the picker
   chooses an organization.
 - **A message in a busy chat no longer costs every member's Console stream a
   database pass of its own at the same instant.** Chat stream passes hold at

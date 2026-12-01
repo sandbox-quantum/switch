@@ -332,23 +332,34 @@ With `MEMBERS_SERVICE_URL` set, an organization someone creates in Switch
 service first, with the creator's own token renewed from their sign-in as
 above, on no organization yet: `POST /v1/auth/tenants` with `{"name": ...}`
 creates the customer's account, a WorkOS organization with the creator its
-`org_admin`, and answers its id. Switch reads that organization back with its
-API key and links it at once: the customer id from its `tenant_id` metadata,
-the WorkOS organization's own name, and the id of the one workspace the
-service records in its `workspaces` metadata. The service creates one account
-per person and answers a second request with the first, whatever its name, so
-Switch uses the name WorkOS has, and refuses with 409, naming it, when it
-already follows that organization. Creating an account can take a minute
+`org_admin`, and answers its id. The service limits only what each person
+created, so before asking it Switch reads the person's WorkOS memberships and
+refuses with 409 if they're already in an organization, other than the one
+the service answered for them before (`users.created_directory_organization_id`).
+`GET /auth/session` runs the same check for someone in no workspace, so
+creating is offered only when it would be allowed, and never to the
+operator.
+
+Switch reads the organization back with its API key and links it at once:
+the customer id from its `tenant_id` metadata and the WorkOS organization's
+own name. It then reads the creator's role there, a few times if WorkOS
+hasn't listed the new membership yet: an `org_admin` goes ahead, a member
+joins as a member, and someone no longer in it is refused with 409. The
+service creates one account per person and answers a second request with
+the first, whatever its name, so Switch uses the name WorkOS has, and opens
+it when Switch already follows it. Creating an account can take a minute
 while the service sets up the customer's resources; Switch waits up to 90
-seconds. If Switch then can't create its own rows, nothing is taken back from
-WorkOS (the service deletes no account): creating it again links the same
-one.
+seconds. If the read-back fails, Switch says the organization was created
+and that trying again connects it. Nothing is ever taken back from WorkOS
+(the service deletes no account): creating it again links the same one.
 
 A linked organization has exactly one workspace, as the other products
-sharing the environment have it. It is created with the organization, named
-`Default` whatever was asked. Adding a workspace to a linked organization is
-refused, and so is deleting its only workspace. An organization linked
-earlier with several workspaces keeps them.
+sharing the environment have it. It is made with the organization, named
+`Default` whatever was asked, through the same locked path a sign-in uses
+(see "First workspace"), so the two can't make two. Its creator is a Member
+of it, administering it through the organization's role. Adding a workspace
+to a linked organization is refused, and so is deleting its last open one.
+An organization linked earlier with several workspaces keeps them.
 
 ### Onboarding
 
@@ -361,9 +372,12 @@ person has accepted the current one (`users.license_accepted_version`), and
 `POST /organizations` is refused with 409 until then, from Switch Console
 too, with a message saying to accept it in the dashboard. Where
 organizations are kept in Switch, the web sign-up asks for the license once
-the workspace is made, as before. Someone who may not create one is told they aren't in an organization yet, to ask an
-admin, and offered to sign in again, which picks up an invitation or a
-membership made meanwhile. With several organizations, the picker says
+the workspace is made, as before. Someone who may not create one is told
+why: they aren't in an organization yet, so to ask an admin; they're in one
+Switch doesn't follow yet (`in_unfollowed_organization`), so to get it
+connected; or WorkOS couldn't be read (`organizations_unreadable`), with a
+"Try again". They're offered to sign in again, which picks up an invitation
+or a membership made meanwhile. With several organizations, the picker says
 "Choose an organization", since each has its one workspace.
 
 ## When a customer leaves
