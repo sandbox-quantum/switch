@@ -763,7 +763,7 @@ describe("the layout", () => {
       expect(within(panel).getAllByRole("listitem").map((row) => row.textContent)).toEqual([
         "A free cloud device to host your agents",
         "Unlimited rooms",
-        "Free until 18 Feb 2027",
+        "Free until 9 Mar 2027",
         "Self-hosting version is open source",
       ]);
     });
@@ -910,7 +910,7 @@ describe("the layout", () => {
       renderAt("/rooms");
       fireEvent.click(await screen.findByRole("button", { name: "Free Beta" }));
       const dialog = await screen.findByRole("dialog", { name: "Build your human-agent hybrid team now." });
-      expect(within(dialog).getByText("Free until 18 Feb 2027")).toBeTruthy();
+      expect(within(dialog).getByText("Free until 9 Mar 2027")).toBeTruthy();
       fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
       await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     });
