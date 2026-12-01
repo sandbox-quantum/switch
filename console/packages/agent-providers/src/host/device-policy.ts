@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { open, readFile, rm } from 'node:fs/promises';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { z } from 'zod';
+import { isSafeId } from '../safe-id';
 import { OwnershipContendedError, withOwnershipLock } from './ownership-lock';
 import { replaceFile } from './replace-file';
 
@@ -27,6 +28,36 @@ export const DEVICE_POLICY_FILE = 'device-policy.json';
 /** The agent id in a device policy that stands for every agent. */
 export const EVERY_AGENT = '*';
 
+const DANGEROUS_KEYS = new Set([
+  '__proto__',
+  'constructor',
+  'prototype',
+  'toString',
+  'valueOf',
+  'hasOwnProperty',
+  'isPrototypeOf',
+  'propertyIsEnumerable',
+  'toLocaleString',
+  '__defineGetter__',
+  '__defineSetter__',
+  '__lookupGetter__',
+  '__lookupSetter__',
+]);
+
+/**
+ * Whether `value` is an agent id that may be granted permissions or named in a device policy.
+ * Refuses special keys (`__proto__`, `constructor`, `prototype`, etc.) that could cause
+ * prototype pollution or collision with Object prototype properties.
+ */
+export function isSafeAgentId(value: string): boolean {
+  return (
+    typeof value === 'string' &&
+    (value === EVERY_AGENT || isSafeId(value)) &&
+    !DANGEROUS_KEYS.has(value) &&
+    !Object.prototype.hasOwnProperty(value)
+  );
+}
+
 const grantSchema = z.strictObject({
   bypass: z.literal(true).optional(),
   directories: z.array(z.string().min(1)).optional(),
@@ -34,7 +65,15 @@ const grantSchema = z.strictObject({
 
 export const devicePolicySchema = z.strictObject({
   version: z.literal(1),
-  agents: z.record(z.string().min(1), grantSchema),
+  agents: z
+    .custom<Record<string, z.infer<typeof grantSchema>>>(
+      (val) =>
+        typeof val === 'object' &&
+        val !== null &&
+        !Array.isArray(val) &&
+        Object.getOwnPropertyNames(val).every(isSafeAgentId)
+    )
+    .pipe(z.record(z.string().min(1).refine(isSafeAgentId), grantSchema)),
 });
 
 export type DevicePolicy = z.infer<typeof devicePolicySchema>;
@@ -130,11 +169,22 @@ export function withinDirectory(root: string, path: string): boolean {
 }
 
 function grantsOf(policy: DevicePolicy, agentId: string) {
-  return [policy.agents[agentId], policy.agents[EVERY_AGENT]].filter((grant) => !!grant);
+  const agentGrant =
+    isSafeAgentId(agentId) && Object.hasOwn(policy.agents, agentId)
+      ? policy.agents[agentId]
+      : undefined;
+  const everyGrant = Object.hasOwn(policy.agents, EVERY_AGENT)
+    ? policy.agents[EVERY_AGENT]
+    : undefined;
+  return (agentId === EVERY_AGENT ? [everyGrant] : [agentGrant, everyGrant]).filter(
+    (grant): grant is NonNullable<typeof grant> => !!grant
+  );
 }
 
 export function policyAllowsBypass(policy: DevicePolicy, agentId: string): boolean {
-  return grantsOf(policy, agentId).some((grant) => grant.bypass === true);
+  return grantsOf(policy, agentId).some(
+    (grant) => Object.hasOwn(grant, 'bypass') && grant.bypass === true
+  );
 }
 
 /** Whether `directory` (absolute) is one the device allows the agent, or inside one. */
@@ -148,7 +198,9 @@ export function policyAllowsDirectory(
 
 /** Every directory the device allowed the agent to work in, its own grants and every agent's. */
 export function allowedDirectories(policy: DevicePolicy, agentId: string): string[] {
-  return grantsOf(policy, agentId).flatMap((grant) => grant.directories ?? []);
+  return grantsOf(policy, agentId).flatMap((grant) =>
+    Object.hasOwn(grant, 'directories') && Array.isArray(grant.directories) ? grant.directories : []
+  );
 }
 
 /** `policy` with `grant` added for the agent. A directory must be absolute. */
@@ -157,14 +209,18 @@ export function allowInPolicy(
   agentId: string,
   grant: DeviceGrant
 ): DevicePolicy {
+  if (!isSafeAgentId(agentId)) throw new Error(`'${agentId}' is not an agent id.`);
   if (grant.directory !== null && !isAbsolute(grant.directory))
     throw new Error(`The directory '${grant.directory}' is not an absolute path.`);
   const next = structuredClone(policy);
-  const current = next.agents[agentId] ?? {};
+  const current = (Object.hasOwn(next.agents, agentId) ? next.agents[agentId] : undefined) ?? {};
   if (grant.bypass) current.bypass = true;
   if (grant.directory !== null) {
     const directory = resolve(grant.directory);
-    const directories = current.directories ?? [];
+    const directories =
+      Object.hasOwn(current, 'directories') && Array.isArray(current.directories)
+        ? current.directories
+        : [];
     if (!directories.includes(directory)) current.directories = [...directories, directory];
   }
   next.agents[agentId] = current;
@@ -177,8 +233,9 @@ export function disallowInPolicy(
   agentId: string,
   grant: DeviceGrant | 'all'
 ): DevicePolicy {
+  if (!isSafeAgentId(agentId)) return structuredClone(policy);
   const next = structuredClone(policy);
-  const current = next.agents[agentId];
+  const current = Object.hasOwn(next.agents, agentId) ? next.agents[agentId] : undefined;
   if (!current) return next;
   if (grant === 'all') {
     delete next.agents[agentId];
@@ -187,7 +244,11 @@ export function disallowInPolicy(
   if (grant.bypass) delete current.bypass;
   if (grant.directory !== null) {
     const directory = resolve(grant.directory);
-    const directories = (current.directories ?? []).filter((allowed) => allowed !== directory);
+    const currentDirectories =
+      Object.hasOwn(current, 'directories') && Array.isArray(current.directories)
+        ? current.directories
+        : [];
+    const directories = currentDirectories.filter((allowed) => allowed !== directory);
     if (directories.length) current.directories = directories;
     else delete current.directories;
   }
@@ -230,7 +291,7 @@ const consentNeededSchema = z.object({
   kind: z.literal(DEVICE_CONSENT_NEEDED_KIND),
   needs: z.array(
     z.object({
-      agentId: z.string().min(1),
+      agentId: z.string().min(1).refine(isSafeAgentId),
       name: z.string(),
       displayName: z.string().nullable(),
       bypass: z.boolean(),

@@ -398,12 +398,12 @@ class SlackConnectionConfig(BridgeConnectionConfig):
         return self
 
 
-# A turn whose end never arrives — the agent died, the session was dropped —
-# leaves its stream open with nothing to close it. Far more than this many at
-# once is a bridge holding turns nobody is waiting on, so the oldest goes.
 # Where Slack serves private files from, commercial and GovSlack.
 _SLACK_FILE_DOMAINS = ("slack.com", "slack-gov.com")
 
+# A turn whose end never arrives — the agent died, the session was dropped —
+# leaves its stream open with nothing to close it. Far more than this many at
+# once is a bridge holding turns nobody is waiting on, so the oldest goes.
 _MAX_OPEN_STREAMS = 100
 
 # Slack's own cap on a stream: it closes ten minutes after `chat.startStream`,
@@ -2366,7 +2366,8 @@ class SlackAdapter(PlatformAdapter):
         checked to be Slack's before anything is posted to it.
         """
         parts = urlsplit(url)
-        if parts.scheme != "https" or parts.hostname not in _RESPONSE_URL_HOSTS:
+        host = (parts.hostname or "").lower().rstrip(".")
+        if parts.scheme != "https" or host not in _RESPONSE_URL_HOSTS:
             logger.error(
                 "A Slack slash command carried a response_url that is not "
                 "Slack's (%s), so it was not answered there.",
@@ -5062,9 +5063,9 @@ class SlackAdapter(PlatformAdapter):
         """
         url = file.source
         parts = urlsplit(url)
-        host = (parts.hostname or "").lower()
+        host = (parts.hostname or "").lower().rstrip(".")
         if parts.scheme != "https" or not any(
-            host == domain or host.endswith(f".{domain}")
+            host == domain.lstrip(".") or host.endswith(f".{domain.lstrip('.')}")
             for domain in _SLACK_FILE_DOMAINS
         ):
             raise ValueError(f"{url!r} is not a Slack file URL")

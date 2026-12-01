@@ -218,6 +218,23 @@ async def _recorded_namespace(
     return found if isinstance(found, str) else None
 
 
+async def current_box_namespace(
+    session: AsyncSession, key: KeyedIdKey, machine: CloudMachine
+) -> str:
+    """The namespace the machine's current box lives under: the one its
+    provisions recorded; for a box with nothing recorded, a retried move's
+    box-keyed one (generation 1 or later), else the person-keyed one a first
+    box made before names were recorded had. The one rule the migration's
+    rollback and the box removal both read."""
+    box = box_keyed_id(key, machine)
+    recorded = await _recorded_namespace(session, machine.id, box)
+    if recorded is not None:
+        return recorded
+    if machine.box_generation > 0:
+        return box_namespace_for(box)
+    return namespace_for(key.keyed_id(KeyedIdKind.USER, machine.owner_id))
+
+
 async def _had_a_box_before(
     session: AsyncSession, machine_id: str, request_id: str
 ) -> bool:

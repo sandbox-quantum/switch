@@ -9,7 +9,7 @@ import threading
 from collections.abc import AsyncIterator, Iterator
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 import pytest_asyncio
@@ -33,6 +33,10 @@ from switch_core.bridges.collaboration.models import BridgeStartRefused, Pending
 from switch_core.bridges.collaboration.slack.adapter import (
     SlackAdapter,
     SlackConnectionConfig,
+)
+from switch_core.bridges.collaboration.teams.adapter import (
+    TeamsAdapter,
+    TeamsConnectionConfig,
 )
 from switch_core.db.stores.client_store import ClientStore
 from switch_core.db.stores.collaboration_bridge_store import CollaborationBridgeStore
@@ -75,6 +79,7 @@ def _bridge_lifecycle(policy: OutboundPolicy) -> CollaborationBridgeLifecycleSer
     service.register_adapter(
         "mattermost", MattermostAdapter, MattermostConnectionConfig
     )
+    service.register_adapter("teams", TeamsAdapter, TeamsConnectionConfig)
     return service
 
 
@@ -99,6 +104,46 @@ class TestBridgeConfigs:
                 bridge_type="mattermost",
                 connection_config=_mattermost_config("http://10.1.2.3:8065"),
             )
+
+    async def test_teams_bridge_with_private_service_url_is_refused_at_start(
+        self,
+    ) -> None:
+        service = _bridge_lifecycle(OutboundPolicy.parse(""))
+        with pytest.raises(BridgeStartRefused, match="10.1.2.3"):
+            await service.check_start_guards(
+                bridge_id="bridge-1",
+                tenant_id="tenant-1",
+                bridge_type="teams",
+                connection_config={
+                    "event_delivery": "shared",
+                    "tenant_id": "org-1",
+                    "service_url": "http://10.1.2.3:8065/",
+                },
+            )
+
+    async def test_persisting_a_private_service_url_is_refused(self) -> None:
+        service = _bridge_lifecycle(OutboundPolicy.parse(""))
+        with pytest.raises(OutboundURLRefused):
+            await service._persist_service_url(
+                bridge_id="bridge-1",
+                tenant_id="tenant-1",
+                service_url="http://169.254.169.254/latest/meta-data/",
+            )
+
+    async def test_persisting_an_allowed_private_service_url_is_saved(self) -> None:
+        service = _bridge_lifecycle(OutboundPolicy.parse("127.0.0.1/32"))
+        service._bridge_store = MagicMock()
+        service._bridge_store.set_service_url = AsyncMock()
+        await service._persist_service_url(
+            bridge_id="bridge-1",
+            tenant_id="tenant-1",
+            service_url="http://127.0.0.1:8080/v3",
+        )
+        service._bridge_store.set_service_url.assert_awaited_once_with(
+            service._session_factory.return_value.__aenter__.return_value,
+            "bridge-1",
+            "http://127.0.0.1:8080/v3",
+        )
 
     async def test_an_allowed_private_host_passes(self) -> None:
         service = _bridge_lifecycle(OutboundPolicy.parse("localhost"))
@@ -259,6 +304,10 @@ class TestSlackFileDownloads:
             "https://files.slack.com.evil.example/x",
             "http://files.slack.com/files-pri/T1/x",
             "https://notslack.com/x",
+            "https://attacker-slack.com/steal-token",
+            "https://evil-slack-gov.com/file.png",
+            "https://attacker-slack.com/file.png",
+            "https://slack.com.evil.com/x",
         ],
     )
     async def test_only_slack_is_sent_the_bot_token(self, url: str) -> None:

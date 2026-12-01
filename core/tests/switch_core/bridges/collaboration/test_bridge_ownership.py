@@ -17,7 +17,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Collection
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any, ClassVar
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from sqlalchemy import func, select, update
@@ -383,6 +383,7 @@ def _config() -> Any:
     config.bridge_people_max = None
     config.bridge_auto_rooms_max = None
     config.id_server_name = "test"
+    config.outbound_policy.check_url = AsyncMock(return_value=None)
     return config
 
 

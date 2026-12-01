@@ -46,11 +46,13 @@ from switch_core.accounts.deletion import (
     AccountDeletion,
     AccountDeletionIncomplete,
     AccountDeletionRefused,
+    AccountDeletionWaiting,
     Held,
     Named,
     Workspace,
     WorkspacePreview,
 )
+from switch_core.accounts.organization_purge import OrganizationPurge
 from switch_core.bridges.agent.registration_bootstrap import is_bootstrap_owner
 from switch_core.bridges.resource.service import ResourceService
 from switch_core.clients.client_signals import CLIENT_CHANGED_SIGNAL
@@ -81,7 +83,11 @@ from switch_core.db.stores.user_store import UserStore, email_taken
 from switch_core.gateway.auth import hash_password_off_loop, list_held_memberships
 from switch_core.gateway.login_limits import clear_login_failures
 from switch_core.gateway.schemas import Email, Password
-from switch_core.main import build_connector_apps, build_service_broker
+from switch_core.main import (
+    build_connector_apps,
+    build_service_broker,
+    controller_removal_publisher,
+)
 from switch_core.names import hidden_character_refusal
 from switch_core.operator_commands import (
     CommandRefused,
@@ -94,6 +100,7 @@ from switch_core.operator_commands import (
     signals,
 )
 from switch_core.outbound import guarded_async_client
+from switch_core.purge_organization import messaging_installers
 from switch_core.signals import SignalBus
 from switch_core.tenant_context import no_tenant
 
@@ -643,6 +650,15 @@ async def delete_account(
                 changes = await deletion.delete(
                     session, user, plan.workspaces, actor_id=None
                 )
+            except AccountDeletionWaiting as waiting:
+                await session.rollback()
+                print("\nIts cloud machines are being removed first. Still left:")
+                for line in waiting.waiting:
+                    print(f"  - {line}")
+                raise CommandRefused(
+                    "The account still exists, with nothing else deleted yet. "
+                    "Run it again in a few minutes to finish."
+                ) from None
             except AccountDeletionRefused as refused:
                 await session.rollback()
                 await _record_refusal(session_factory, user_id, str(refused))
@@ -745,18 +761,19 @@ async def deletion_services(
             if config.organization_connector_apps_enabled
             else None
         )
+        broker = build_service_broker(
+            config,
+            connector_apps,
+            organization_apps,
+            session_factory=session_factory,
+            http=http,
+            registration=registration,
+        )
         yield AccountDeletion(
             session_factory=session_factory,
             protocol=_NoAgentBridge(),
             management=None,
-            broker=build_service_broker(
-                config,
-                connector_apps,
-                organization_apps,
-                session_factory=session_factory,
-                http=http,
-                registration=registration,
-            ),
+            broker=broker,
             resources=ResourceService(
                 reference_store=ReferenceStore(),
                 reference_type_store=ReferenceTypeStore(),
@@ -775,6 +792,19 @@ async def deletion_services(
             clients=_ServerClients(bus),
             admin_email=config.gateway_admin_email,
             admin_notices=admin_notices(config, session_factory),
+            # The purge's per-account teardown, as the server's deletion has
+            # it. No agent management here, so a box's controllers aren't
+            # revoked by it: they go with the workspaces the account leaves.
+            machines=OrganizationPurge(
+                session_factory=session_factory,
+                broker=broker,
+                installers=await messaging_installers(config),
+                keyring=config.keyring,
+                signals=bus,
+                controller_removed=controller_removal_publisher(bus),
+                admin_email=config.gateway_admin_email,
+                sign_in_issuer=config.gateway_oidc_issuer_url,
+            ),
         )
 
 
