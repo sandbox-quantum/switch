@@ -76,7 +76,7 @@ from switch_core.chat_account_links import (
     confirm_with_code,
     unlink_account,
 )
-from switch_core.clients.actor import Actor, ClientConfig
+from switch_core.clients.actor import Actor, ClientConfig, HumanActor
 from switch_core.clients.admin_messages import (
     ADMIN_MARKER,
     PLATFORM_MARKER,
@@ -543,9 +543,6 @@ class CollaborationCore:
         # Held while a channel's post is handled, so its posts reach the room
         # in the order they arrived (`_handle_post`).
         self._channel_order: dict[str, asyncio.Lock] = {}
-        # Authors told their edit was refused for pace, until one of their
-        # edits is admitted again (`_tell_edit_refused`).
-        self._edit_refusal_told: set[str] = set()
         self._human_actor_locks: dict[str, asyncio.Lock] = {}
         # Channels Switch is itself provisioning right now (outbound room
         # creation / bridge change). The bot auto-joins a channel the instant
@@ -2111,6 +2108,7 @@ class CollaborationCore:
         except MessageRefused as refused:
             await self._tell_message_refused(msg, refused, transport_room_id)
             return None
+        cast(HumanActor, human_actor).edit_refusal_told = False
         if msg.pending_files:
             msg = await self._with_downloads(msg)
 
@@ -3134,7 +3132,7 @@ class CollaborationCore:
         instead of the old, in place, and nobody is handed it again. An edit
         does not address anyone afresh.
 
-        The edit is admitted first, as a new message is (`_admit_edit`): one
+        The edit is admitted first, as a new message is (`_author_actor`): one
         refused leaves the message as it was, and its author is told.
 
         The new words pass Switch Trust as a new message would. Words it
@@ -3175,12 +3173,13 @@ class CollaborationCore:
                 f"{event.message_ref} edited in channel {event.channel_id}: its "
                 f"room {room_id} or its author {written_there.sender_id} is gone"
             )
+        actor = self._author_actor(author)
         try:
-            self._admit_edit(author, content)
+            actor.admit_message(content)
         except MessageRefused as edit_refused:
-            await self._tell_edit_refused(event, room, author, edit_refused)
+            await self._tell_edit_refused(event, room, author, actor, edit_refused)
             return
-        self._edit_refusal_told.discard(author.client_id)
+        actor.edit_refusal_told = False
         check = await check_message(
             self._trust_client,
             self._session_factory,
@@ -3241,11 +3240,11 @@ class CollaborationCore:
             room_id,
         )
 
-    def _admit_edit(self, author: ExternalUser, content: str) -> None:
-        """Let `author` change a message to `content`, or raise why not, as a
-        new message is admitted: held to the length limit, and drawn from the
-        same allowance, since an edit costs a Switch Trust check and a rewrite
-        of every agent's copy as a message does."""
+    def _author_actor(self, author: ExternalUser) -> HumanActor:
+        """The running actor of an edit's author. An edit is admitted as a new
+        message is: held to the length limit, and drawn from the same
+        allowance, since an edit costs a Switch Trust check and a rewrite of
+        every agent's copy as a message does."""
         actor = self._client_lifecycle.get(author.client_id)
         if actor is None:
             raise RuntimeError(
@@ -3253,23 +3252,25 @@ class CollaborationCore:
                 f"on bridge {self._bridge_id} is not running here, so its edit "
                 "cannot be held to its allowance"
             )
-        actor.admit_message(content)
+        return cast(HumanActor, actor)
 
     async def _tell_edit_refused(
         self,
         event: InboundMessageEdited,
         room: Room,
         author: ExternalUser,
+        actor: HumanActor,
         refused: MessageRefused,
     ) -> None:
         """Tell the author why their edit was not applied: once for a run of
-        edits refused for pace, until one of their edits is admitted again,
-        and for each one refused for its length.
+        edits refused for pace, until a message or edit of theirs is admitted
+        again, and for each one refused for its length.
 
-        Edits keep their own record of who was told, rather than the
-        allowance's `SendRateLimited.first`, which messages and edits share:
-        an author told a message was refused would otherwise never hear that
-        an edit in the same run was."""
+        Edits keep their own record of whether the author was told
+        (`HumanActor.edit_refusal_told`), rather than the allowance's
+        `SendRateLimited.first`, which messages and edits share: an author
+        told a message was refused would otherwise never hear that an edit in
+        the same run was."""
         logger.warning(
             "[BRIDGE-IN] edit of %s by %s not applied in room %s: %s",
             event.message_ref,
@@ -3278,9 +3279,9 @@ class CollaborationCore:
             refused.reason,
         )
         if isinstance(refused, SendRateLimited):
-            if author.client_id in self._edit_refusal_told:
+            if actor.edit_refusal_told:
                 return
-            self._edit_refusal_told.add(author.client_id)
+            actor.edit_refusal_told = True
         notice_for = InboundMessage(
             channel_id=event.channel_id,
             channel_type=cast(ChannelType, room.channel_type or "channel_public"),

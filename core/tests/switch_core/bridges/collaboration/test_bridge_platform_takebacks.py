@@ -62,6 +62,7 @@ class _Person:
     def __init__(self, client_id: str, limits: SendLimits) -> None:
         self._client_id = client_id
         self._limits = limits
+        self.edit_refusal_told = False
 
     def admit_message(self, authored: str | None) -> None:
         self._limits.admit(self._client_id, authored, actor="human")
@@ -72,9 +73,12 @@ class _People:
 
     def __init__(self, limits: SendLimits) -> None:
         self.limits = limits
+        self._running: dict[str, _Person] = {}
 
     def get(self, client_id: str) -> _Person:
-        return _Person(client_id, self.limits)
+        if client_id not in self._running:
+            self._running[client_id] = _Person(client_id, self.limits)
+        return self._running[client_id]
 
 
 def _limits(*, burst: int = 30, max_chars: int = 1000) -> SendLimits:

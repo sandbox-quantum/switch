@@ -268,7 +268,7 @@ async def test_a_new_persons_direct_command_past_the_people_limit_is_answered() 
 
 
 def _edit_bridge() -> SimpleNamespace:
-    return SimpleNamespace(_edit_refusal_told=set(), _post_sender_notice=AsyncMock())
+    return SimpleNamespace(_post_sender_notice=AsyncMock())
 
 
 def _edit() -> InboundMessageEdited:
@@ -281,28 +281,67 @@ def _paced(*, first: bool) -> SendRateLimited:
     return SendRateLimited(retry_after=1.0, burst=30, per_second=2.0, first=first)
 
 
+_ROOM = SimpleNamespace(id="room-1", channel_type="channel_public")
+_AUTHOR = SimpleNamespace(
+    client_id="client-1", external_user_id="U1", external_username="alice"
+)
+
+
 async def test_an_edit_refused_for_pace_is_told_even_after_a_refused_message() -> None:
     bridge = _edit_bridge()
-    room = SimpleNamespace(id="room-1", channel_type="channel_public")
-    author = SimpleNamespace(
-        client_id="client-1", external_user_id="U1", external_username="alice"
-    )
+    actor = SimpleNamespace(edit_refusal_told=False)
 
     # The allowance already told this run's first refusal, to a message.
-    await CollaborationCore._tell_edit_refused(
-        bridge, _edit(), room, author, _paced(first=False)
-    )
-    await CollaborationCore._tell_edit_refused(
-        bridge, _edit(), room, author, _paced(first=False)
-    )
+    for _ in range(2):
+        await CollaborationCore._tell_edit_refused(
+            bridge, _edit(), _ROOM, _AUTHOR, actor, _paced(first=False)
+        )
 
     assert bridge._post_sender_notice.await_count == 1
     [notice] = bridge._post_sender_notice.await_args_list
     assert "Your edit was not applied" in notice.args[1]
 
-    # An edit admitted since starts a new run, which is told again.
-    bridge._edit_refusal_told.discard("client-1")
+
+async def test_an_edit_refused_after_a_message_got_through_is_told_again() -> None:
+    bridge = _edit_bridge()
+    actor = SimpleNamespace(
+        edit_refusal_told=False,
+        admit_message=lambda _authored: None,
+        transport_user_id="@alice:s",
+    )
     await CollaborationCore._tell_edit_refused(
-        bridge, _edit(), room, author, _paced(first=False)
+        bridge, _edit(), _ROOM, _AUTHOR, actor, _paced(first=False)
+    )
+
+    # A message of theirs is admitted: the allowance had room again.
+    message_bridge = SimpleNamespace(
+        _is_registered_agent=AsyncMock(return_value=False),
+        _already_handed_in=AsyncMock(return_value=False),
+        _handle_text_answer=AsyncMock(return_value=None),
+        _channel_to_room={"C1": ("room-1", "!room-1:s")},
+        _repair_placeholder_username=AsyncMock(),
+        _ensure_human_in_room=AsyncMock(return_value=actor),
+        _adapter=SimpleNamespace(translate_inbound=lambda content: content),
+        _room_tenant=AsyncMock(side_effect=_Stop),
+    )
+    message = InboundMessage(
+        channel_id="C1",
+        channel_type="channel_public",
+        sender_id="U1",
+        sender_name="alice",
+        content="hello",
+        message_ref="post-2",
+    )
+    with pytest.raises(_Stop):
+        await CollaborationCore._handle_inbound_message(message_bridge, message)
+    assert actor.edit_refusal_told is False
+
+    await CollaborationCore._tell_edit_refused(
+        bridge, _edit(), _ROOM, _AUTHOR, actor, _paced(first=False)
     )
     assert bridge._post_sender_notice.await_count == 2
+
+
+class _Stop(Exception):
+    """Ends a message's handling once it is past its admission, which is all
+    the test above is about."""
