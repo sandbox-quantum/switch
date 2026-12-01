@@ -1836,7 +1836,9 @@ LOG_LINES: list[dict[str, Any]] = [
 
 
 def _pages(line: dict[str, Any], found: str) -> bool:
-    return not line.get("only_with_any_of") or any(word in found for word in line["only_with_any_of"])
+    return not line.get("only_with_any_of") or any(
+        word in found for word in line["only_with_any_of"]
+    )
 
 
 def log_lines_problems(src: Path) -> list[str]:
