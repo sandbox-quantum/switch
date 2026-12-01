@@ -21,8 +21,12 @@ OTLP_LOGS_ENABLED=true                                # optional
 In Helm the same settings are `switchCore.observability.*`, with one
 exception: `OTLP_HEADERS` is `secrets.otlpHeaders`, because the documented use
 for it is a collector's API key and every other credential in that chart comes
-from the Secret rather than the pod spec. Dashboards and alerts are checked in
-under [`deploy/observability/`](../../deploy/observability/).
+from the Secret rather than the pod spec.
+
+Monitors and dashboards are not kept in this repository. They are maintained
+with the deployment's infrastructure, outside it. A new metric is added to the
+catalogue here (see "The three things it emits"), and its monitors and panels
+there.
 
 ## Checking it actually works
 
@@ -170,6 +174,11 @@ which is the reference for what exists. Nothing not declared there can be
 recorded — the registry rejects an unknown name and an attribute the spec does
 not list.
 
+Nothing in this repository checks the monitors and dashboards against the
+catalogue any more: they live with the deployment's infrastructure. Renaming
+or removing a metric here leaves a panel that draws nothing and a monitor that
+never fires, so change the queries that read it there at the same time.
+
 **Traces** are not implemented. See "What is missing" below.
 
 **The agent event streams are counted but not timed.** A long poll is held
@@ -258,7 +267,7 @@ each:
   the send fails rather than going ahead unrecorded.
 
 And a few more record access, so that one actor's volume can be alerted on
-(the security detection rules in `deploy/observability/README.md`). They carry
+(by detection rules kept with the deployment's infrastructure). They carry
 ids and counts only, never message text, file names or tokens, and write
 nothing to the database:
 
