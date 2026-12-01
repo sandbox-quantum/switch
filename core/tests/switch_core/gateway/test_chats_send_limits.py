@@ -8,6 +8,7 @@ import pytest
 from sqlalchemy import select
 
 from switch_core.db.models import Message
+from switch_core.delivery.send_ceilings import SendCeilings
 from switch_core.delivery.send_limits import SendLimits
 from switch_core.events import COMMAND_EVENT_TYPE
 from tests.switch_core.gateway.conftest import _Harness
@@ -190,3 +191,33 @@ async def test_a_console_control_retried_is_not_charged_again(
 
     assert first.status_code == again.status_code == 202, again.text
     assert len(await _commands(chats, room_id)) == 1
+
+
+async def test_people_together_are_held_to_the_rooms_ceiling(
+    chats: _Harness,
+) -> None:
+    """Each person within their own allowance, the room past its ceiling:
+    the next message is refused 429, whoever sends it, and not posted."""
+    room_id, trust = await _chat(chats)
+    _limits(chats, max_message_chars=1000, burst=100)
+    chats.service._router.use_ceilings(
+        SendCeilings(
+            room_burst=2,
+            room_per_minute=0.06,
+            workspace_burst=100,
+            workspace_per_minute=60.0,
+            processes=1,
+            clock=lambda: 0.0,
+        )
+    )
+
+    assert (await chats.send(chats.alice, room_id, "c1", "one")).status_code == 200
+    assert (await chats.send(chats.alice, room_id, "c2", "two")).status_code == 200
+    refused = await chats.send(chats.alice, room_id, "c3", "three")
+
+    assert refused.status_code == 429
+    detail = refused.json()["detail"]
+    assert detail["code"] == "RATE_LIMITED"
+    assert "This room is taking messages faster" in detail["message"]
+    assert [content for _, content in trust.checked] == ["one", "two"]
+    assert [row.body for row in await chats.message_rows(room_id)] == ["one", "two"]

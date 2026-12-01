@@ -64,7 +64,7 @@ class _Person:
         self._limits = limits
         self.edit_refusal_told = False
 
-    def admit_message(self, authored: str | None) -> None:
+    def admit_message(self, authored: str | None, room_id: str) -> None:
         self._limits.admit(self._client_id, authored, actor="human")
 
 

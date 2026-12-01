@@ -46,7 +46,7 @@ class _FakeHumanActor:
         if self.media_refusal is not None:
             raise self.media_refusal
 
-    def admit_message(self, authored: str | None) -> None:
+    def admit_message(self, authored: str | None, room_id: str) -> None:
         if self.refusal is not None:
             raise self.refusal
         self.admitted += 1

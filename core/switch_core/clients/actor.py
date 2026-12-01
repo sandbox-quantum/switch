@@ -221,12 +221,12 @@ class Actor[ConfigT: ClientConfig]:
 
     # ── Writing ────────────────────────────────────────────────────────────────
 
-    def admit_message(self, authored: str | None) -> None:
-        """Let this participant send one message, of which they wrote
-        `authored`, or raise `MessageRefused` saying why not
+    def admit_message(self, authored: str | None, room_id: str) -> None:
+        """Let this participant send one message into `room_id`, of which
+        they wrote `authored`, or raise `MessageRefused` saying why not
         (`MessageTransport.admit_message`). Called before Switch Trust reads
         it or a file of it is stored, and before the metered send."""
-        self._transport.admit_message(authored)
+        self._transport.admit_message(authored, room_id)
 
     async def admit_media(self, sizes: Sequence[int]) -> None:
         """Let this participant store one post's files, of `sizes` bytes, or

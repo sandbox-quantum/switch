@@ -306,7 +306,7 @@ async def test_an_edit_refused_after_a_message_got_through_is_told_again() -> No
     bridge = _edit_bridge()
     actor = SimpleNamespace(
         edit_refusal_told=False,
-        admit_message=lambda _authored: None,
+        admit_message=lambda _authored, _room_id: None,
         transport_user_id="@alice:s",
     )
     await CollaborationCore._tell_edit_refused(

@@ -40,6 +40,7 @@ from switch_core.db.stores.media_store import MediaStore
 from switch_core.db.stores.message_store import MessageStore
 from switch_core.db.stores.room_store import RoomStore
 from switch_core.db.stores.usage_store import UsageStore
+from switch_core.delivery.send_ceilings import CeilingReached, SendCeilings
 from switch_core.delivery.send_limits import (
     SWITCH_ADDITIONS_MAX_CHARS,
     MessageTooLong,
@@ -424,19 +425,19 @@ class TestSendLimits:
         )
         other._router = flooder._router
         for n in range(3):
-            flooder.admit_message(f"m{n}")
+            flooder.admit_message(f"m{n}", transport_room_id)
             await flooder.send_message(
                 transport_room_id, f"m{n}", sender_name="a", metered=True
             )
 
         with pytest.raises(SendRateLimited, match="3 at once") as refused:
-            flooder.admit_message("m3")
+            flooder.admit_message("m3", transport_room_id)
         assert refused.value.first
         with pytest.raises(SendRateLimited) as again:
-            flooder.admit_message("m4")
+            flooder.admit_message("m4", transport_room_id)
         assert not again.value.first
 
-        other.admit_message("theirs")
+        other.admit_message("theirs", transport_room_id)
         await other.send_message(
             transport_room_id, "theirs", sender_name="b", metered=True
         )
@@ -468,13 +469,13 @@ class TestSendLimits:
                 max_message_chars=100, burst=1, per_second=2.0, clock=lambda: now[0]
             ),
         )
-        transport.admit_message("one")
+        transport.admit_message("one", transport_room_id)
         with pytest.raises(SendRateLimited) as refused:
-            transport.admit_message("two")
+            transport.admit_message("two", transport_room_id)
         assert refused.value.retry_after == pytest.approx(0.5)
 
         now[0] = 0.5
-        transport.admit_message("two")
+        transport.admit_message("two", transport_room_id)
 
     async def test_an_admitted_message_takes_no_second_turn_as_it_is_written(
         self, session_factory: async_sessionmaker[AsyncSession]
@@ -491,12 +492,12 @@ class TestSendLimits:
             send_limits=_limits(max_message_chars=100, burst=1),
         )
 
-        transport.admit_message("one")
+        transport.admit_message("one", transport_room_id)
         await transport.send_message(
             transport_room_id, "one", sender_name="a", metered=True
         )
         with pytest.raises(SendRateLimited):
-            transport.admit_message("two")
+            transport.admit_message("two", transport_room_id)
 
         assert await self._bodies(session_factory, room_id) == ["one"]
 
@@ -522,7 +523,7 @@ class TestSendLimits:
         await transport.send_event(
             transport_room_id, COMMAND_EVENT_TYPE, command("invite-agent")
         )
-        transport.admit_message("hello")
+        transport.admit_message("hello", transport_room_id)
         await transport.send_message(
             transport_room_id, "hello", sender_name="a", metered=True
         )
@@ -557,7 +558,7 @@ class TestSendLimits:
             user_id=user_id,
             send_limits=_limits(max_message_chars=100, burst=1),
         )
-        transport.admit_message(None)
+        transport.admit_message(None, transport_room_id)
         for index in range(3):
             await transport.send_media(
                 transport_room_id,
@@ -571,8 +572,51 @@ class TestSendLimits:
                 group={"id": "post-1", "index": index, "total": 3},
             )
         with pytest.raises(SendRateLimited):
-            transport.admit_message("next")
+            transport.admit_message("next", transport_room_id)
 
+        assert len(await self._bodies(session_factory, room_id)) == 3
+
+    async def test_the_files_of_one_post_take_one_place_under_the_rooms_ceiling(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        """Admitted once, where the post enters, so a room with room for one
+        more takes every file of it, then refuses the next post whole."""
+        async with session_factory() as session:
+            room_id, transport_room_id, client_id, user_id = await _make_room(session)
+            await session.commit()
+        transport = _transport(
+            session_factory,
+            client_id=client_id,
+            user_id=user_id,
+            send_limits=_limits(max_message_chars=100, burst=100),
+        )
+        transport._router.use_ceilings(
+            SendCeilings(
+                room_burst=1,
+                room_per_minute=0.06,
+                workspace_burst=100,
+                workspace_per_minute=60.0,
+                processes=1,
+                clock=lambda: 0.0,
+            )
+        )
+        transport.admit_message(None, transport_room_id)
+        for index in range(3):
+            await transport.send_media(
+                transport_room_id,
+                f"mxc://test/{index}",
+                f"f{index}.txt",
+                "text/plain",
+                1,
+                sender_name="a",
+                metered=True,
+                msgtype="m.file",
+                group={"id": "post-1", "index": index, "total": 3},
+            )
+        with pytest.raises(CeilingReached) as refused:
+            transport.admit_message("next", transport_room_id)
+
+        assert refused.value.scope == "room"
         assert len(await self._bodies(session_factory, room_id)) == 3
 
     async def test_each_refusal_is_counted_by_reason_and_sender(
@@ -594,9 +638,9 @@ class TestSendLimits:
                 await transport.send_message(
                     transport_room_id, "too long", sender_name="a", metered=True
                 )
-            transport.admit_message("ok")
+            transport.admit_message("ok", transport_room_id)
             with pytest.raises(SendRateLimited):
-                transport.admit_message("ok")
+                transport.admit_message("ok", transport_room_id)
             counted = sorted(
                 (dict(point.attributes)["reason"], dict(point.attributes)["actor"])
                 for payload in registry.collect()

@@ -27,7 +27,7 @@ class _Client:
         self.transport = object()
         self.rows: list[tuple[str, str, dict[str, Any]]] = []
 
-    def admit_message(self, authored: str | None) -> None:
+    def admit_message(self, authored: str | None, room_id: str) -> None:
         self.limits.admit(AGENT_ID, authored, actor="agent")
 
     async def send_event(

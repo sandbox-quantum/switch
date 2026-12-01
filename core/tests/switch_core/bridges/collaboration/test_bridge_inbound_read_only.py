@@ -39,8 +39,8 @@ class _HumanActor:
     async def admit_media(self, sizes: list[int]) -> None:
         return None
 
-    def admit_message(self, authored: str | None) -> None:
-        self._transport.admit_message(authored)
+    def admit_message(self, authored: str | None, room_id: str) -> None:
+        self._transport.admit_message(authored, room_id)
 
     async def send_message(self, room_id: str, content: str, **kw: object) -> str:
         result = await self._transport.send_message(

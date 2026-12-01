@@ -206,6 +206,7 @@ from switch_core.delivery.router import (
     MessageRouter,
     sweep_pending_decisions,
 )
+from switch_core.delivery.send_ceilings import SendCeilings
 from switch_core.delivery.send_limits import SendLimits
 from switch_core.feature_flags import SWITCH_BUDDY
 from switch_core.gateway.app import create_gateway_app
@@ -1156,6 +1157,7 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
         )
 
     router.use_notices(post_decision_notice)
+    router.use_ceilings(SendCeilings.from_config(config, clock=time.monotonic))
 
     # ── Collaboration bridge lifecycle ───────────────────────────────────────
     collab_lifecycle = CollaborationBridgeLifecycleService(

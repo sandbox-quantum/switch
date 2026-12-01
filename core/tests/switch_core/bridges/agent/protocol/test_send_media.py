@@ -36,7 +36,7 @@ class _FakeClient:
         if self.media_refusal is not None:
             raise self.media_refusal
 
-    def admit_message(self, authored: str | None) -> None:
+    def admit_message(self, authored: str | None, room_id: str) -> None:
         return None
 
     async def upload_media(self, data: bytes, content_type: str, filename: str) -> str:

@@ -62,7 +62,7 @@ class _FakeHumanActor:
     async def admit_media(self, sizes: list[int]) -> None:
         return None
 
-    def admit_message(self, authored: str | None) -> None:
+    def admit_message(self, authored: str | None, room_id: str) -> None:
         return None
 
     async def upload_media(self, data: bytes, mimetype: str, filename: str) -> str:
