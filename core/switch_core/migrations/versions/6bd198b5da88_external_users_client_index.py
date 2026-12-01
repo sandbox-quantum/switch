@@ -5,6 +5,9 @@
 `external_users` had no index on `client_id`, so that join scanned a bridge's
 whole directory. This adds one.
 
+Built with `create_index_concurrently`: `external_users` holds whole bridge
+directories and keeps taking writes, which go on while the index builds.
+
 Expand only: a process from before this revision does not need it.
 
 Revision ID: 6bd198b5da88
@@ -15,7 +18,10 @@ Create Date: 2026-12-01 00:00:00.000000
 
 from collections.abc import Sequence
 
-from alembic import op
+from switch_core.db.concurrent_index import (
+    create_index_concurrently,
+    drop_index_concurrently,
+)
 
 revision: str = "6bd198b5da88"
 down_revision: str | Sequence[str] | None = "6ad4b2e3b0ea"
@@ -25,10 +31,10 @@ expand_only: bool = True
 
 
 def upgrade() -> None:
-    op.create_index(
-        "ix_external_users_client_id", "external_users", ["client_id", "tenant_id"]
+    create_index_concurrently(
+        "ix_external_users_client_id", "external_users", "client_id, tenant_id"
     )
 
 
 def downgrade() -> None:
-    op.drop_index("ix_external_users_client_id", table_name="external_users")
+    drop_index_concurrently("ix_external_users_client_id")
