@@ -77,7 +77,7 @@ async def test_only_a_report_that_adds_a_row_is_charged(service, session_factory
     with pytest.raises(SessionError) as refused:
         await _report(allowance, service, session_factory, "tool-2")
     assert refused.value.code == "RATE_LIMITED"
-    assert "Try again in 2 s" in str(refused.value)
+    assert "Report this step again in 2 s" in str(refused.value)
 
     clock.now += 2
     await _report(allowance, service, session_factory, "tool-2")

@@ -16,9 +16,10 @@ it and Switch keeps no record of a host's sessions before their first report,
 so the caps bound what made-up ids can cost instead.
 
 The rate is counted in each process, like the send rate
-(`delivery/send_limits.py`). The row counts are read from the database, kept
-for `RECOUNT_AFTER` and counted exactly again once a count is near its cap, so
-every process refuses at the cap give or take the rows added at that moment.
+(`delivery/send_limits.py`). The row counts are read from the database and
+kept for `RECOUNT_AFTER`, or for `RECOUNT_NEAR_CAP` once near a cap, with this
+process's own additions on top, so every process refuses at the cap give or
+take what the processes added within that second.
 """
 
 from __future__ import annotations
@@ -41,8 +42,11 @@ if TYPE_CHECKING:
 #: How long a row count read from the database is trusted, with this
 #: process's own additions on top.
 RECOUNT_AFTER = 60.0
-#: Past this share of a cap, the count is read again before each new row.
+#: Past this share of a cap, a count is trusted for `RECOUNT_NEAR_CAP` only,
+#: so a read that costs up to the cap in index entries runs at most once a
+#: second per agent or session near it.
 NEAR_CAP = 0.9
+RECOUNT_NEAR_CAP = 1.0
 #: Agents and sessions tracked at once; past it, the oldest are forgotten.
 MAX_TRACKED = 10_000
 
@@ -107,15 +111,19 @@ class ActivityAllowance:
                 self._max_per_agent,
                 lambda limit: self._store.count_rows(db, agent_id, None, limit),
                 f"This agent already holds {self._max_per_agent} session activity "
-                "rows, the most Switch keeps for one agent. Older ones are deleted "
-                "as they age out; report new steps once they have.",
+                "rows, the most Switch keeps for one agent. Rows are deleted as "
+                "they reach their retention: report new steps again later, or ask "
+                "the operator to raise SESSION_ACTIVITY_MAX_ROWS_PER_AGENT.",
             )
             await self._require_under(
                 (tenant_id, agent_id, session_id),
                 self._max_per_session,
                 lambda limit: self._store.count_rows(db, agent_id, session_id, limit),
                 f"Session {session_id} already holds {self._max_per_session} activity "
-                "rows, the most Switch keeps for one session.",
+                "rows, the most Switch keeps for one session. Rows are deleted as "
+                "they reach their retention: report new steps again later, start a "
+                "new session for the room, or ask the operator to raise "
+                "SESSION_ACTIVITY_MAX_ROWS_PER_SESSION.",
             )
         for key in ((tenant_id, agent_id), (tenant_id, agent_id, session_id)):
             held = self._counts.get(key)
@@ -139,7 +147,8 @@ class ActivityAllowance:
             raise SessionError(
                 "RATE_LIMITED",
                 f"This agent is adding session activity rows faster than "
-                f"{self._per_second:g} a second. Try again in {wait} s.",
+                f"{self._per_second:g} a second. Report this step again in "
+                f"{wait} s.",
             )
         bucket.tokens -= 1
 
@@ -152,11 +161,12 @@ class ActivityAllowance:
     ) -> None:
         now = self._clock()
         held = self._counts.get(key)
-        if (
-            held is None
-            or now - held.read_at >= RECOUNT_AFTER
-            or held.rows >= cap * NEAR_CAP
-        ):
+        trusted_for = (
+            RECOUNT_NEAR_CAP
+            if held is not None and held.rows >= cap * NEAR_CAP
+            else RECOUNT_AFTER
+        )
+        if held is None or now - held.read_at >= trusted_for:
             rows = await count(cap)
             if held is None and len(self._counts) >= MAX_TRACKED:
                 self._forget(self._counts)

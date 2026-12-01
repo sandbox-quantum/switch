@@ -1109,12 +1109,23 @@ class SwitchConfig(BaseSettings):
     # `session_activity_new_rows_per_second`, counted in each process. A
     # report that updates a row already stored is never counted. And the most
     # rows one agent, and one of its sessions, may hold within the activity
-    # retention. Past any of these a new row is refused with 429
+    # retention (7 days). Past any of these a new row is refused with 429
     # (`session_activity/allowance.py`).
+    #
+    # There are no figures from real hosts behind these, so they are set where
+    # a busy agent stays clear of them. The rate: a turn reports a few dozen
+    # steps over tens of seconds, so 5 new rows a second sustained (one turn
+    # every ~10 s around the clock) and a burst of 500 (several turns' worth
+    # at once) leave ordinary work alone and still bound a flood. The cap:
+    # assuming about 50 steps a turn, 250,000 rows is about 5,000 turns a
+    # week, 700 a day, more than a box agent serving a busy team makes, while
+    # bounding what made-up ids can store. A session's cap is the agent's, so
+    # a room's long-lived session is never stopped before its agent would be;
+    # it only matters when an operator lowers it.
     session_activity_new_rows_burst: int = Field(default=500, ge=1)
     session_activity_new_rows_per_second: float = Field(default=5.0, gt=0)
-    session_activity_max_rows_per_agent: int = Field(default=50_000, ge=1)
-    session_activity_max_rows_per_session: int = Field(default=5_000, ge=1)
+    session_activity_max_rows_per_agent: int = Field(default=250_000, ge=1)
+    session_activity_max_rows_per_session: int = Field(default=250_000, ge=1)
     # The most entries a client's stream position may hold: its own events
     # and one per room. A longer one is refused when the stream opens.
     agent_position_max_entries: int = Field(default=1_000, ge=1)
