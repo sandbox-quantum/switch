@@ -247,23 +247,15 @@ def _verdict(
 
 
 async def removal_namespace(session: AsyncSession, machine: CloudMachine) -> str | None:
-    """The namespace the machine's box lives under: the one its provisions
-    recorded, or for a box made before names were recorded, the person-keyed
-    one. None with no keyed-id key (no name can be derived)."""
-    from switch_core.visibility.box_provision import (
-        _recorded_namespace,
-        namespace_for,
-    )
+    """The namespace the machine's current box lives under
+    (`box_provision.current_box_namespace`). None with no keyed-id key (no
+    name can be derived)."""
+    from switch_core.visibility.box_provision import current_box_namespace
 
     key = process_keyed_id_key()
     if key is None:
         return None
-    recorded = await _recorded_namespace(
-        session, machine.id, box_keyed_id(key, machine)
-    )
-    if recorded is not None:
-        return recorded
-    return namespace_for(key.keyed_id(KeyedIdKind.USER, machine.owner_id))
+    return await current_box_namespace(session, key, machine)
 
 
 async def removal_state(session: AsyncSession, machine_id: str) -> RemovalState:

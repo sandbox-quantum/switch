@@ -4,6 +4,7 @@ import { z } from 'zod';
 import type { Redactions } from './redaction';
 import { serviceTokenAnswerSchema } from './service-access';
 import { redactServiceToken } from './service-credential';
+import { REPOSITORY } from './service-github';
 import {
   serviceFallbackNotice,
   type ServiceNotices,
@@ -194,11 +195,7 @@ export async function startServiceEndpoint(input: {
         .object({
           rejected: z.string().nullable(),
           // `gh api` and the like name none; nor does the cloud's Git.
-          repository: z
-            .string()
-            .regex(/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/)
-            .nullable()
-            .default(null),
+          repository: z.string().regex(REPOSITORY).nullable().default(null),
         })
         .safeParse(body);
       if (!parsed.success) {

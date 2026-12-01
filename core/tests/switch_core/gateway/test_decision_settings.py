@@ -1,8 +1,10 @@
-"""A workspace's decision backend, through its routes on real Postgres.
+"""A workspace's decision service, through its routes on real Postgres.
 
 Signed in with real session cookies bound to a workspace: only that
 workspace's admins get in, each sees and changes only its own row, the key
-never comes back, and the Test button asks a stub decision service.
+never comes back, a model can't be picked, the workspace's own endpoint is
+offered only on a self-hosted server, and the Test button asks a stub
+decision service.
 """
 
 from __future__ import annotations
@@ -30,6 +32,7 @@ from switch_core.db.models import (
 from switch_core.db.stores.decision_settings_store import DecisionSettingsStore
 from switch_core.db.stores.user_store import UserStore
 from switch_core.decision.client import DynamicDecisionClient
+from switch_core.decision.routing import RoutingMode
 from switch_core.decision.settings import DecisionAvailability, ServerDefault
 from switch_core.gateway import dependencies as gw_deps
 from switch_core.gateway.auth import create_jwt
@@ -41,13 +44,12 @@ from switch_core.outbound import OutboundPolicy
 KEYRING = Keyring.parse("test:" + "d" * 40, legacy_secret=None)
 TENANT_B = "decision-settings-tenant-b"
 SERVER_URL = "http://decision.test/decide"
+ENDPOINT_A = "http://10.9.0.5/decide"
+ENDPOINT_B = "http://10.9.0.6/decide"
 
-
-# A decision service's /health that lists its backends, as the service from
-# this release on answers it: the server default on a hosted open model, its
-# own self-hosted model, Gemini falling back to Haiku on Bedrock after 1.5 s,
-# Haiku on Bedrock and Haiku with a workspace's Anthropic key.
-LISTED_HEALTH: dict[str, Any] = {
+# The decision service's /health: the server default on a hosted open model,
+# with Haiku as its fallback, and the backends an operator may name.
+HEALTH: dict[str, Any] = {
     "ok": True,
     "backend": "bedrock_openai",
     "model": "open-model-235b",
@@ -57,29 +59,8 @@ LISTED_HEALTH: dict[str, Any] = {
             "model": "open-model-235b",
             "label": "Open Model 235B (Bedrock)",
             "threshold": 0.89,
-            "fallback": None,
+            "fallback": {"backend": "bedrock", "model": "haiku-model", "after_s": 2.0},
             "is_default": True,
-        },
-        "bedrock_openai": {
-            "backend": "bedrock_openai",
-            "model": "open-model-235b",
-            "label": "Open Model 235B (Bedrock)",
-            "threshold": 0.89,
-            "fallback": None,
-        },
-        "systemone": {
-            "backend": "systemone",
-            "model": "small-router",
-            "label": "Small Router (self-hosted)",
-            "threshold": 0.56,
-            "fallback": None,
-        },
-        "gemini_decision": {
-            "backend": "gemini_decision",
-            "model": "gemini-decision-1",
-            "label": "Gemini (gemini-decision-1)",
-            "threshold": 0.8,
-            "fallback": {"backend": "bedrock", "model": "haiku-model", "after_s": 1.5},
         },
         "bedrock": {
             "backend": "bedrock",
@@ -88,17 +69,9 @@ LISTED_HEALTH: dict[str, Any] = {
             "threshold": 0.65,
             "fallback": None,
         },
-        "anthropic": {
-            "backend": "anthropic",
-            "model": "haiku-model",
-            "label": "Claude Haiku (Anthropic)",
-            "threshold": 0.65,
-            "fallback": None,
-        },
     },
 }
-# The /health of a decision service older than this release: no `backends`.
-UNLISTED_HEALTH: dict[str, Any] = {"ok": True, "backend": "llamacpp", "model": "m"}
+SERVER_DEFAULT = {"label": "Open Model 235B (Bedrock)", "model": "open-model-235b"}
 
 
 class _Service:
@@ -109,7 +82,7 @@ class _Service:
     def __init__(self) -> None:
         self.calls: list[tuple[str, dict[str, str], dict[str, Any]]] = []
         self.status = 200
-        self.health: dict[str, Any] = UNLISTED_HEALTH
+        self.health: dict[str, Any] = HEALTH
         self.health_status = 200
         self.health_calls: list[str] = []
 
@@ -138,7 +111,7 @@ def _app(
     service: _Service,
     *,
     server_url: str | None = SERVER_URL,
-    bedrock: bool = False,
+    cloud: bool = False,
     allowed: str = "10.9.0.0/16",
 ) -> FastAPI:
     async def _session() -> AsyncIterator[AsyncSession]:
@@ -152,10 +125,10 @@ def _app(
             server=ServerDefault(
                 endpoint_url=server_url,
                 api_key="server-key" if server_url else None,
-                bedrock_enabled=bedrock,
+                endpoint_allowed=not cloud,
             ),
             store=DecisionSettingsStore(),
-            rooms_on_by_default=False,
+            default_routing=RoutingMode.FOLLOW_UPS,
         ),
         keyring=KEYRING,
         client=httpx.AsyncClient(transport=httpx.MockTransport(service.handle)),
@@ -239,7 +212,7 @@ async def test_a_member_who_is_not_an_admin_is_refused_every_route(
     async with _as(_app(session_factory, service), member) as client:
         responses = [
             await client.get("/decision-settings"),
-            await client.put("/decision-settings", json={"backend": "none"}),
+            await client.put("/decision-settings", json={"backend": "server_default"}),
             await client.delete("/decision-settings"),
             await client.post("/decision-settings/test", json={"backend": "default"}),
         ]
@@ -249,7 +222,7 @@ async def test_a_member_who_is_not_an_admin_is_refused_every_route(
     assert service.calls == []
 
 
-async def test_with_no_row_the_server_default_applies(
+async def test_with_no_row_the_server_default_applies_and_is_named(
     session_factory: async_sessionmaker[AsyncSession], service: _Service
 ) -> None:
     admin = await _person(session_factory, "ada", role="admin")
@@ -257,134 +230,200 @@ async def test_with_no_row_the_server_default_applies(
         body = (await client.get("/decision-settings")).json()
 
     assert body == {
-        "source": "server_default",
-        "effective": {
-            "backend": "endpoint",
-            "endpoint": SERVER_URL,
-            "threshold": None,
-            "available": True,
-            "reason": None,
-        },
-        "workspace": None,
-        "server_default": {
-            "configured": True,
-            "endpoint": SERVER_URL,
-            "has_api_key": True,
-            "info": None,
-        },
-        "options": {
-            "haiku_anthropic": True,
-            "haiku_bedrock": False,
-            "self_hosted": False,
-            "gemini": False,
-            "details": {},
-            "source": "configuration",
-            "note": None,
-        },
+        "backend": "server_default",
+        "endpoint": None,
+        "has_key": False,
+        "threshold": None,
+        "endpoint_allowed": True,
+        "server_default": SERVER_DEFAULT,
+        "available": True,
+        "reason": None,
     }
 
 
-async def test_no_server_default_offers_no_haiku_and_says_why(
+async def test_no_server_default_is_unavailable_and_says_why(
     session_factory: async_sessionmaker[AsyncSession], service: _Service
 ) -> None:
     admin = await _person(session_factory, "ada", role="admin")
     async with _as(_app(session_factory, service, server_url=None), admin) as client:
         body = (await client.get("/decision-settings")).json()
-        haiku = await client.put(
-            "/decision-settings",
-            json={
-                "backend": "haiku_anthropic",
-                "api_key": "fake-key",
-            },
-        )
 
-    assert body["effective"]["available"] is False
-    assert "Message routing" in body["effective"]["reason"]
-    assert body["server_default"]["configured"] is False
-    assert body["options"] == {
-        "haiku_anthropic": False,
-        "haiku_bedrock": False,
-        "self_hosted": False,
-        "gemini": False,
-        "details": {},
-        "source": "none",
-        "note": None,
-    }
-    assert haiku.status_code == 422
+    assert body["backend"] == "server_default"
+    assert body["server_default"] == {"label": None, "model": None}
+    assert body["available"] is False
+    assert "Message routing" in body["reason"]
+    assert service.health_calls == []
 
 
-async def test_a_haiku_key_round_trips_as_its_last_four(
+async def test_a_threshold_is_saved_with_the_server_default(
     session_factory: async_sessionmaker[AsyncSession], service: _Service
 ) -> None:
     admin = await _person(session_factory, "ada", role="admin")
     async with _as(_app(session_factory, service), admin) as client:
         saved = await client.put(
-            "/decision-settings",
-            json={
-                "backend": "haiku_anthropic",
-                "api_key": "fake-key-AwcA",
-                "threshold": 0.7,
-            },
+            "/decision-settings", json={"backend": "server_default", "threshold": 0.8}
         )
-        again = await client.get("/decision-settings")
 
     assert saved.status_code == 200, saved.text
-    body = saved.json()
-    assert body["source"] == "workspace"
-    assert body["effective"]["backend"] == "haiku_anthropic"
-    workspace = body["workspace"]
-    assert workspace["has_api_key"] is True
-    assert workspace["api_key_last4"] == "AwcA"
-    assert workspace["api_key_unreadable"] is False
-    assert workspace["threshold"] == 0.7
-    assert "fake-key" not in saved.text
-    assert again.json() == body
+    assert saved.json()["backend"] == "server_default"
+    assert saved.json()["threshold"] == 0.8
     row = await _row(session_factory, TENANT_ZERO_ID)
-    assert row is not None and row.api_key_encrypted is not None
-    assert "AwcA" not in row.api_key_encrypted
+    assert row is not None and (row.backend, row.threshold) == (None, 0.8)
 
 
-async def test_haiku_needs_a_key_new_or_kept_for_the_same_backend(
-    session_factory: async_sessionmaker[AsyncSession], service: _Service
+@pytest.mark.parametrize(
+    "backend",
+    ["haiku_anthropic", "haiku_bedrock", "self_hosted", "gemini", "none", "default"],
+)
+async def test_a_model_choice_is_refused_as_the_servers(
+    session_factory: async_sessionmaker[AsyncSession],
+    service: _Service,
+    backend: str,
 ) -> None:
     admin = await _person(session_factory, "ada", role="admin")
     async with _as(_app(session_factory, service), admin) as client:
-        missing = await client.put(
-            "/decision-settings", json={"backend": "haiku_anthropic"}
+        await client.put("/decision-settings", json={"backend": "server_default"})
+        refused = await client.put(
+            "/decision-settings", json={"backend": backend, "api_key": "fake-key"}
         )
-        await client.put(
+        tested = await client.post(
+            "/decision-settings/test", json={"backend": backend, "api_key": "k"}
+        )
+
+    assert refused.status_code == 422
+    assert refused.json()["detail"]["code"] == "backend_not_offered"
+    assert "chosen by whoever runs Switch" in refused.json()["detail"]["message"]
+    if backend != "default":
+        assert tested.status_code == 422
+        assert tested.json()["detail"]["code"] == "backend_not_offered"
+    row = await _row(session_factory, TENANT_ZERO_ID)
+    assert row is not None and row.backend is None
+    assert service.calls == [] or backend == "default"
+
+
+async def test_an_endpoint_is_saved_on_a_self_hosted_server(
+    session_factory: async_sessionmaker[AsyncSession], service: _Service
+) -> None:
+    admin = await _person(session_factory, "ada", role="admin")
+    app = _app(session_factory, service)
+    async with _as(app, admin) as client:
+        saved = await client.put(
             "/decision-settings",
             json={
                 "backend": "endpoint",
-                "endpoint": "http://10.9.0.5/decide",
-                "api_key": "endpoint-token",
+                "endpoint": ENDPOINT_A,
+                "api_key": "fake-key-EndA",
+                "threshold": 0.7,
             },
         )
-        not_carried = await client.put(
-            "/decision-settings", json={"backend": "haiku_anthropic"}
-        )
-        await client.put(
-            "/decision-settings",
-            json={"backend": "haiku_anthropic", "api_key": "fake-1234"},
-        )
-        kept = await client.put(
-            "/decision-settings",
-            json={"backend": "haiku_anthropic", "threshold": 0.5},
-        )
-        cleared = await client.put(
-            "/decision-settings",
-            json={"backend": "haiku_anthropic", "clear_api_key": True},
-        )
+        loaded = await client.get("/decision-settings")
 
-    assert missing.status_code == 422
-    assert not_carried.status_code == 422
-    assert kept.status_code == 200
-    assert kept.json()["workspace"]["api_key_last4"] == "1234"
-    assert cleared.status_code == 422
+    assert saved.status_code == 200, saved.text
+    assert loaded.json() == {
+        "backend": "endpoint",
+        "endpoint": ENDPOINT_A,
+        "has_key": True,
+        "threshold": 0.7,
+        "endpoint_allowed": True,
+        "server_default": SERVER_DEFAULT,
+        "available": True,
+        "reason": None,
+    }
+    assert "EndA" not in loaded.text
+    row = await _row(session_factory, TENANT_ZERO_ID)
+    assert row is not None
+    assert KEYRING.decrypt(row.api_key_encrypted or "") == "fake-key-EndA"
 
 
-ENDPOINT_A = "http://10.9.0.5/decide"
-ENDPOINT_B = "http://10.9.0.6/decide"
+async def test_switch_cloud_neither_offers_nor_accepts_an_endpoint(
+    session_factory: async_sessionmaker[AsyncSession], service: _Service
+) -> None:
+    admin = await _person(session_factory, "ada", role="admin")
+    async with _as(_app(session_factory, service, cloud=True), admin) as client:
+        loaded = await client.get("/decision-settings")
+        refused = await client.put(
+            "/decision-settings", json={"backend": "endpoint", "endpoint": ENDPOINT_A}
+        )
+        tested = await client.post(
+            "/decision-settings/test",
+            json={"backend": "endpoint", "endpoint": ENDPOINT_A},
+        )
+        threshold = await client.put(
+            "/decision-settings", json={"backend": "server_default", "threshold": 0.9}
+        )
+        default = await client.post(
+            "/decision-settings/test", json={"backend": "default"}
+        )
+
+    assert loaded.json()["endpoint_allowed"] is False
+    assert loaded.json()["backend"] == "server_default"
+    for response in (refused, tested):
+        assert response.status_code == 422
+        assert response.json()["detail"]["code"] == "endpoint_not_allowed"
+    assert threshold.status_code == 200
+    assert default.json()["ok"] is True
+    [(url, _, _)] = service.calls
+    assert url == SERVER_URL
+
+
+async def test_an_endpoint_saved_before_switch_cloud_reads_as_the_server_default(
+    session_factory: async_sessionmaker[AsyncSession], service: _Service
+) -> None:
+    admin = await _person(session_factory, "ada", role="admin")
+    async with session_factory() as session:
+        await DecisionSettingsStore().save(
+            session,
+            TENANT_ZERO_ID,
+            backend="endpoint",
+            endpoint=ENDPOINT_A,
+            api_key_encrypted=KEYRING.encrypt("fake-key-EndA"),
+            threshold=0.6,
+        )
+        await session.commit()
+
+    async with _as(_app(session_factory, service, cloud=True), admin) as client:
+        body = (await client.get("/decision-settings")).json()
+
+    assert body["backend"] == "server_default"
+    assert body["endpoint"] is None and body["has_key"] is False
+    assert body["threshold"] == 0.6
+    assert body["available"] is True
+
+
+@pytest.mark.parametrize(
+    "backend", ["haiku_anthropic", "haiku_bedrock", "self_hosted", "gemini"]
+)
+async def test_a_saved_model_choice_loads_as_the_server_default(
+    session_factory: async_sessionmaker[AsyncSession],
+    service: _Service,
+    monkeypatch: pytest.MonkeyPatch,
+    backend: str,
+) -> None:
+    # Saved by an older release, before the migration rewrote it. The CHECK
+    # keeps such a value out of this schema, so the store hands it over as
+    # the older schema would.
+    admin = await _person(session_factory, "ada", role="admin")
+
+    async def older_row(
+        store: DecisionSettingsStore, session: AsyncSession, tenant_id: str
+    ) -> DecisionSettings:
+        return DecisionSettings(
+            tenant_id=tenant_id,
+            backend=backend,
+            endpoint=None,
+            api_key_encrypted=None,
+            threshold=0.65,
+            updated_at=datetime.now(UTC),
+        )
+
+    monkeypatch.setattr(DecisionSettingsStore, "get", older_row)
+    async with _as(_app(session_factory, service), admin) as client:
+        loaded = await client.get("/decision-settings")
+
+    assert loaded.status_code == 200, loaded.text
+    assert loaded.json()["backend"] == "server_default"
+    assert loaded.json()["threshold"] == 0.65
+    assert loaded.json()["available"] is True
 
 
 async def test_an_endpoint_key_is_kept_only_for_the_same_url(
@@ -420,31 +459,41 @@ async def test_an_endpoint_key_is_kept_only_for_the_same_url(
                 "api_key": "fake-key-NewA",
             },
         )
+        to_default = await client.put(
+            "/decision-settings", json={"backend": "server_default"}
+        )
 
     assert same_url.status_code == 200
-    assert same_url.json()["workspace"]["api_key_last4"] == "EndA"
+    assert same_url.json()["has_key"] is True
     assert moved.status_code == 422
     assert "endpoint changed" in moved.json()["detail"]
     assert after_moved is not None
     assert after_moved.endpoint == ENDPOINT_A
     assert KEYRING.decrypt(after_moved.api_key_encrypted or "") == "fake-key-EndA"
     assert moved_keyless.status_code == 200
-    assert moved_keyless.json()["workspace"]["endpoint"] == ENDPOINT_B
-    assert moved_keyless.json()["workspace"]["has_api_key"] is False
+    assert moved_keyless.json()["endpoint"] == ENDPOINT_B
+    assert moved_keyless.json()["has_key"] is False
     assert moved_with_key.status_code == 200
-    assert moved_with_key.json()["workspace"]["api_key_last4"] == "NewA"
+    assert moved_with_key.json()["has_key"] is True
+    assert to_default.json()["has_key"] is False
+    row = await _row(session_factory, TENANT_ZERO_ID)
+    assert row is not None
+    assert (row.backend, row.endpoint, row.api_key_encrypted) == (
+        None,
+        None,
+        None,
+    )
     assert service.calls == []
 
 
 @pytest.mark.parametrize(
     "body",
     [
-        {"backend": "none", "threshold": 1.5},
-        {"backend": "none", "threshold": -0.1},
+        {"backend": "server_default", "threshold": 1.5},
+        {"backend": "server_default", "threshold": -0.1},
         {"backend": "endpoint", "endpoint": "ftp://10.9.0.5/decide"},
         {"backend": "endpoint"},
         {"backend": "endpoint", "endpoint": "http://10.9.0.5", "api_key": " "},
-        {"backend": "default"},
         {"backend": "somewhere"},
     ],
 )
@@ -455,33 +504,13 @@ async def test_bad_values_are_refused_and_the_setting_stays(
 ) -> None:
     admin = await _person(session_factory, "ada", role="admin")
     async with _as(_app(session_factory, service), admin) as client:
-        await client.put("/decision-settings", json={"backend": "none"})
+        await client.put("/decision-settings", json={"backend": "server_default"})
         refused = await client.put("/decision-settings", json=body)
 
     assert refused.status_code == 422
     row = await _row(session_factory, TENANT_ZERO_ID)
-    assert row is not None and row.backend == "none" and row.threshold is None
-
-
-async def test_bedrock_is_refused_unless_the_server_allows_it(
-    session_factory: async_sessionmaker[AsyncSession], service: _Service
-) -> None:
-    admin = await _person(session_factory, "ada", role="admin")
-    async with _as(_app(session_factory, service), admin) as client:
-        refused = await client.put(
-            "/decision-settings", json={"backend": "haiku_bedrock"}
-        )
-    async with _as(_app(session_factory, service, bedrock=True), admin) as client:
-        allowed = await client.put(
-            "/decision-settings",
-            json={"backend": "haiku_bedrock", "api_key": "not-stored"},
-        )
-
-    assert refused.status_code == 422
-    assert "DECISION_BEDROCK_ENABLED" in refused.json()["detail"]
-    assert allowed.status_code == 200
-    assert allowed.json()["options"]["haiku_bedrock"] is True
-    assert allowed.json()["workspace"]["has_api_key"] is False
+    assert row is not None and row.backend is None
+    assert row.threshold is None
 
 
 async def test_a_key_the_server_cannot_decrypt_still_loads(
@@ -512,11 +541,12 @@ async def test_a_key_the_server_cannot_decrypt_still_loads(
         )
 
     assert loaded.status_code == 200
-    workspace = loaded.json()["workspace"]
-    assert workspace["has_api_key"] is True
-    assert workspace["api_key_unreadable"] is True
-    assert workspace["api_key_last4"] is None
-    assert replaced.json()["workspace"]["api_key_last4"] == "oken"
+    assert loaded.json()["has_key"] is True
+    assert replaced.status_code == 200
+    row = await _row(session_factory, TENANT_ZERO_ID)
+    assert (
+        row is not None and KEYRING.decrypt(row.api_key_encrypted or "") == "new-token"
+    )
 
 
 async def test_delete_returns_the_workspace_to_the_server_default(
@@ -525,18 +555,27 @@ async def test_delete_returns_the_workspace_to_the_server_default(
     admin = await _person(session_factory, "ada", role="admin")
     app = _app(session_factory, service)
     async with _as(app, admin) as client:
-        await client.put("/decision-settings", json={"backend": "none"})
-        async with session_factory() as session:
-            assert not await app.state.client.available(session, TENANT_ZERO_ID)
+        await client.put(
+            "/decision-settings",
+            json={
+                "backend": "endpoint",
+                "endpoint": ENDPOINT_A,
+                "api_key": "fake-key-EndA",
+                "threshold": 0.4,
+            },
+        )
         deleted = await client.delete("/decision-settings")
         body = (await client.get("/decision-settings")).json()
 
     assert deleted.status_code == 204
-    assert body["source"] == "server_default" and body["workspace"] is None
-    assert await _row(session_factory, TENANT_ZERO_ID) is None
+    assert body["backend"] == "server_default"
+    assert body["threshold"] is None and body["has_key"] is False
+    row = await _row(session_factory, TENANT_ZERO_ID)
+    assert row is not None and row.backend is None
     # The save dropped the process's cached setting, so it applies at once.
     async with session_factory() as session:
-        assert await app.state.client.available(session, TENANT_ZERO_ID)
+        settings = await app.state.client.settings(session, TENANT_ZERO_ID)
+    assert settings.source == "server_default"
 
 
 async def test_another_workspaces_admin_neither_reads_nor_changes_it(
@@ -548,27 +587,30 @@ async def test_another_workspaces_admin_neither_reads_nor_changes_it(
     async with _as(app, admin_a) as client:
         await client.put(
             "/decision-settings",
-            json={"backend": "haiku_anthropic", "api_key": "fake-key-AAAA"},
+            json={
+                "backend": "endpoint",
+                "endpoint": ENDPOINT_A,
+                "api_key": "fake-key-AAAA",
+            },
         )
 
     async with _as(app, admin_b, TENANT_B) as client:
         own = (await client.get("/decision-settings")).json()
-        await client.put("/decision-settings", json={"backend": "none"})
+        await client.put("/decision-settings", json={"backend": "server_default"})
         await client.delete("/decision-settings")
     async with _as(app, admin_b, TENANT_ZERO_ID) as client:
         forged = [
             await client.get("/decision-settings"),
-            await client.put("/decision-settings", json={"backend": "none"}),
+            await client.put("/decision-settings", json={"backend": "server_default"}),
             await client.delete("/decision-settings"),
         ]
 
-    assert own["workspace"] is None and own["source"] == "server_default"
+    assert own["backend"] == "server_default" and own["endpoint"] is None
     assert "AAAA" not in json.dumps(own)
     assert [r.status_code for r in forged] == [403, 403, 403]
     assert all("AAAA" not in r.text for r in forged)
     row = await _row(session_factory, TENANT_ZERO_ID)
-    assert row is not None and row.backend == "haiku_anthropic"
-    assert await _row(session_factory, TENANT_B) is None
+    assert row is not None and row.backend == "endpoint"
 
 
 class TestTheTestButton:
@@ -597,24 +639,6 @@ class TestTheTestButton:
         assert url == "http://10.9.0.5/decide"
         assert headers["authorization"] == "Bearer own-token"
         assert await _row(session_factory, TENANT_ZERO_ID) is None
-
-    async def test_an_omitted_key_is_the_stored_one(
-        self, session_factory: async_sessionmaker[AsyncSession], service: _Service
-    ) -> None:
-        admin = await _person(session_factory, "ada", role="admin")
-        async with _as(_app(session_factory, service), admin) as client:
-            await client.put(
-                "/decision-settings",
-                json={"backend": "haiku_anthropic", "api_key": "fake-key-SAVD"},
-            )
-            await client.post(
-                "/decision-settings/test", json={"backend": "haiku_anthropic"}
-            )
-
-        [(url, headers, _)] = service.calls
-        assert url == SERVER_URL
-        assert headers["x-decision-backend"] == "anthropic"
-        assert headers["x-decision-anthropic-key"] == "fake-key-SAVD"
 
     async def test_the_stored_endpoint_key_is_used_for_its_own_url(
         self, session_factory: async_sessionmaker[AsyncSession], service: _Service
@@ -676,8 +700,12 @@ class TestTheTestButton:
         assert "authorization" not in headers
         assert "fake-key-EndA" not in json.dumps(headers)
 
+    @pytest.mark.parametrize("backend", ["default", "server_default"])
     async def test_default_uses_the_servers_key_never_the_workspaces(
-        self, session_factory: async_sessionmaker[AsyncSession], service: _Service
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        service: _Service,
+        backend: str,
     ) -> None:
         admin = await _person(session_factory, "ada", role="admin")
         async with _as(_app(session_factory, service), admin) as client:
@@ -691,13 +719,14 @@ class TestTheTestButton:
             )
             tried = await client.post(
                 "/decision-settings/test",
-                json={"backend": "default", "api_key": "workspace-token"},
+                json={"backend": backend, "api_key": "workspace-token"},
             )
 
         assert tried.json()["ok"] is True
         [(url, headers, _)] = service.calls
         assert url == SERVER_URL
         assert headers["authorization"] == "Bearer server-key"
+        assert "x-decision-backend" not in headers
         assert "workspace-token" not in json.dumps(headers)
 
     async def test_a_refused_key_is_classified(
@@ -726,12 +755,8 @@ class TestTheTestButton:
             default = await client.post(
                 "/decision-settings/test", json={"backend": "default"}
             )
-            none = await client.post(
-                "/decision-settings/test", json={"backend": "none"}
-            )
 
         assert default.json()["error"]["code"] == "not_configured"
-        assert none.json()["error"]["code"] == "not_configured"
         assert service.calls == []
 
 
@@ -771,7 +796,7 @@ class TestTheOutboundPolicy:
         assert refused.status_code == 422
         assert "OUTBOUND_ALLOWED_PRIVATE_HOSTS" in refused.json()["detail"]
         assert allowed.status_code == 200
-        assert allowed.json()["workspace"]["endpoint"] == "http://10.0.0.5:8230"
+        assert allowed.json()["endpoint"] == "http://10.0.0.5:8230"
 
     async def test_testing_a_refused_address_is_refused_and_not_sent(
         self, session_factory: async_sessionmaker[AsyncSession], service: _Service
@@ -809,242 +834,46 @@ class TestTheOutboundPolicy:
         assert url == "http://10.1.2.3:8230/decide"
 
 
-class TestOffersFromTheDecisionService:
-    """What a workspace may choose, and how it is named, come from the
-    service's /health `backends`."""
-
-    async def test_the_server_default_and_each_choice_are_described(
+class TestTheServerDefaultsName:
+    async def test_an_older_service_names_its_model_only(
         self, session_factory: async_sessionmaker[AsyncSession], service: _Service
     ) -> None:
         admin = await _person(session_factory, "ada", role="admin")
-        service.health = LISTED_HEALTH
+        service.health = {"ok": True, "backend": "llamacpp", "model": "m"}
         async with _as(_app(session_factory, service), admin) as client:
             body = (await client.get("/decision-settings")).json()
 
-        assert body["server_default"]["info"] == {
-            "label": "Open Model 235B (Bedrock)",
-            "model": "open-model-235b",
-            "threshold": 0.89,
-            "fallback": None,
-        }
-        options = body["options"]
-        assert options["source"] == "service" and options["note"] is None
-        assert [
-            options[choice]
-            for choice in ("haiku_anthropic", "haiku_bedrock", "self_hosted", "gemini")
-        ] == [True, True, True, True]
-        assert options["details"]["self_hosted"] == {
-            "label": "Small Router (self-hosted)",
-            "model": "small-router",
-            "threshold": 0.56,
-            "fallback": None,
-        }
-        assert options["details"]["gemini"]["fallback"] == {
-            "backend": "bedrock",
-            "model": "haiku-model",
-            "label": "Claude Haiku (Bedrock)",
-            "after_s": 1.5,
-        }
-        assert options["details"]["haiku_bedrock"]["threshold"] == 0.65
-        assert service.health_calls == ["http://decision.test/health"]
+        assert body["server_default"] == {"label": None, "model": "m"}
 
-    async def test_a_fallback_the_service_does_not_list_is_named_by_its_model(
-        self, session_factory: async_sessionmaker[AsyncSession], service: _Service
-    ) -> None:
-        admin = await _person(session_factory, "ada", role="admin")
-        backends = dict(LISTED_HEALTH["backends"])
-        del backends["bedrock"]
-        service.health = {**LISTED_HEALTH, "backends": backends}
-        async with _as(_app(session_factory, service), admin) as client:
-            body = (await client.get("/decision-settings")).json()
-
-        assert body["options"]["haiku_bedrock"] is False
-        assert (
-            body["options"]["details"]["gemini"]["fallback"]["label"] == "haiku-model"
-        )
-
-    async def test_the_list_decides_not_decision_bedrock_enabled(
-        self, session_factory: async_sessionmaker[AsyncSession], service: _Service
-    ) -> None:
-        admin = await _person(session_factory, "ada", role="admin")
-        service.health = LISTED_HEALTH
-        async with _as(_app(session_factory, service, bedrock=False), admin) as client:
-            listed = await client.put(
-                "/decision-settings", json={"backend": "haiku_bedrock"}
-            )
-        backends = dict(LISTED_HEALTH["backends"])
-        del backends["bedrock"]
-        service.health = {**LISTED_HEALTH, "backends": backends}
-        async with _as(_app(session_factory, service, bedrock=True), admin) as client:
-            unlisted = await client.put(
-                "/decision-settings", json={"backend": "haiku_bedrock"}
-            )
-
-        assert listed.status_code == 200, listed.text
-        assert listed.json()["effective"]["backend"] == "haiku_bedrock"
-        assert unlisted.status_code == 422
-        assert "doesn't run it" in unlisted.json()["detail"]
-
-    @pytest.mark.parametrize(
-        ("backend", "header"),
-        [("self_hosted", "systemone"), ("gemini", "gemini_decision")],
-    )
-    async def test_a_new_choice_saves_without_a_key_and_tests_with_its_backend(
+    @pytest.mark.parametrize("status", [503, 200])
+    async def test_an_unreadable_service_names_nothing_and_still_loads(
         self,
         session_factory: async_sessionmaker[AsyncSession],
         service: _Service,
-        backend: str,
-        header: str,
+        status: int,
     ) -> None:
         admin = await _person(session_factory, "ada", role="admin")
-        service.health = LISTED_HEALTH
+        service.health_status = status
+        if status == 200:
+            service.health = ["not", "health"]  # type: ignore[assignment]
         async with _as(_app(session_factory, service), admin) as client:
+            loaded = await client.get("/decision-settings")
             saved = await client.put(
-                "/decision-settings",
-                json={"backend": backend, "api_key": "not-stored", "threshold": 0.7},
-            )
-            tried = await client.post(
-                "/decision-settings/test", json={"backend": backend}
+                "/decision-settings", json={"backend": "server_default"}
             )
 
-        assert saved.status_code == 200, saved.text
-        body = saved.json()
-        assert body["source"] == "workspace"
-        assert body["effective"] == {
-            "backend": backend,
-            "endpoint": None,
-            "threshold": 0.7,
-            "available": True,
-            "reason": None,
-        }
-        assert body["workspace"]["has_api_key"] is False
-        assert body["workspace"]["unrecognized_backend"] is None
-        assert tried.json()["ok"] is True
-        [(url, headers, sent)] = service.calls
-        assert url == SERVER_URL
-        assert headers["x-decision-backend"] == header
-        assert headers["authorization"] == "Bearer server-key"
-        assert "x-decision-anthropic-key" not in headers
-        assert "not-stored" not in json.dumps(headers)
-        row = await _row(session_factory, TENANT_ZERO_ID)
-        assert row is not None and row.backend == backend
-        assert row.api_key_encrypted is None
-
-    @pytest.mark.parametrize("backend", ["self_hosted", "gemini"])
-    async def test_a_choice_the_service_does_not_run_is_neither_saved_nor_tested(
-        self,
-        session_factory: async_sessionmaker[AsyncSession],
-        service: _Service,
-        backend: str,
-    ) -> None:
-        admin = await _person(session_factory, "ada", role="admin")
-        service.health = {
-            **LISTED_HEALTH,
-            "backends": {
-                name: entry
-                for name, entry in LISTED_HEALTH["backends"].items()
-                if name not in ("systemone", "gemini_decision")
-            },
-        }
-        async with _as(_app(session_factory, service), admin) as client:
-            body = (await client.get("/decision-settings")).json()
-            refused = await client.put("/decision-settings", json={"backend": backend})
-            tried = await client.post(
-                "/decision-settings/test", json={"backend": backend}
-            )
-
-        assert body["options"][backend] is False
-        assert backend not in body["options"]["details"]
-        assert refused.status_code == 422
-        assert tried.json()["error"]["code"] == "backend_unavailable"
-        assert service.calls == []
-        assert await _row(session_factory, TENANT_ZERO_ID) is None
-
-    async def test_an_older_service_offers_neither_new_choice(
-        self, session_factory: async_sessionmaker[AsyncSession], service: _Service
-    ) -> None:
-        admin = await _person(session_factory, "ada", role="admin")
-        async with _as(_app(session_factory, service, bedrock=True), admin) as client:
-            body = (await client.get("/decision-settings")).json()
-            refused = await client.put("/decision-settings", json={"backend": "gemini"})
-
-        assert body["options"]["source"] == "configuration"
-        assert body["options"]["haiku_bedrock"] is True
-        assert body["options"]["self_hosted"] is False
-        assert body["options"]["gemini"] is False
-        assert refused.status_code == 422
-        assert "older" in refused.json()["detail"]
-
-    async def test_an_unreadable_service_offers_only_what_is_saved_and_says_why(
-        self, session_factory: async_sessionmaker[AsyncSession], service: _Service
-    ) -> None:
-        admin = await _person(session_factory, "ada", role="admin")
-        service.health = LISTED_HEALTH
-        async with _as(_app(session_factory, service), admin) as client:
-            await client.put("/decision-settings", json={"backend": "gemini"})
-        service.health_status = 503
-        async with _as(_app(session_factory, service), admin) as client:
-            body = (await client.get("/decision-settings")).json()
-            kept = await client.put(
-                "/decision-settings", json={"backend": "gemini", "threshold": 0.75}
-            )
-            refused = await client.put(
-                "/decision-settings", json={"backend": "self_hosted"}
-            )
-            tried = await client.post(
-                "/decision-settings/test", json={"backend": "self_hosted"}
-            )
-
-        options = body["options"]
-        assert options["source"] == "unavailable"
-        assert "status 503" in options["note"]
-        assert not any(
-            options[choice]
-            for choice in ("haiku_anthropic", "haiku_bedrock", "self_hosted", "gemini")
-        )
-        assert body["server_default"]["info"] is None
-        assert body["workspace"]["backend"] == "gemini"
-        assert body["effective"]["available"] is True
-        assert kept.status_code == 200
-        assert kept.json()["workspace"]["threshold"] == 0.75
-        assert refused.status_code == 422
-        assert "status 503" in refused.json()["detail"]
-        # A test still runs: it shows for itself whether the backend answers.
-        assert tried.json()["ok"] is True
-        [(_, headers, _)] = service.calls
-        assert headers["x-decision-backend"] == "systemone"
-
-    async def test_an_unreachable_or_garbled_service_is_unavailable(
-        self, session_factory: async_sessionmaker[AsyncSession]
-    ) -> None:
-        admin = await _person(session_factory, "ada", role="admin")
-        garbled = _Service()
-        garbled.health = {"backends": {"default": {"label": 3}}}
-        async with _as(_app(session_factory, garbled), admin) as client:
-            unreadable = (await client.get("/decision-settings")).json()
-        unreachable = _app(
-            session_factory, garbled, server_url="http://127.0.0.1:9/decide"
-        )
-        unreachable.dependency_overrides[get_decision_client] = lambda: _offline_client(
-            session_factory
-        )
-        async with _as(unreachable, admin) as client:
-            offline = (await client.get("/decision-settings")).json()
-
-        assert unreadable["options"]["source"] == "unavailable"
-        assert "something else" in unreadable["options"]["note"]
-        assert offline["options"]["source"] == "unavailable"
-        assert "could not be reached" in offline["options"]["note"]
+        assert loaded.status_code == 200
+        assert loaded.json()["server_default"] == {"label": None, "model": None}
+        assert saved.status_code == 200
 
     async def test_the_reading_is_cached_briefly(
         self, session_factory: async_sessionmaker[AsyncSession], service: _Service
     ) -> None:
         admin = await _person(session_factory, "ada", role="admin")
-        service.health = LISTED_HEALTH
         async with _as(_app(session_factory, service), admin) as client:
             await client.get("/decision-settings")
             await client.get("/decision-settings")
-            await client.put("/decision-settings", json={"backend": "self_hosted"})
+            await client.put("/decision-settings", json={"backend": "server_default"})
 
         assert len(service.health_calls) == 1
 
@@ -1077,36 +906,6 @@ async def test_a_saved_choice_this_release_does_not_know_loads_as_off(
 
     assert loaded.status_code == 200, loaded.text
     body = loaded.json()
-    assert body["workspace"]["backend"] == "none"
-    assert body["workspace"]["unrecognized_backend"] == "from_the_future"
-    assert body["effective"]["backend"] == "none"
-    assert body["effective"]["available"] is False
-    assert "doesn't know" in body["effective"]["reason"]
-
-
-def _offline_client(
-    session_factory: async_sessionmaker[AsyncSession],
-) -> DynamicDecisionClient:
-    """A client whose server decision service refuses every connection."""
-
-    def refuse(request: httpx.Request) -> httpx.Response:
-        raise httpx.ConnectError("connection refused", request=request)
-
-    return DynamicDecisionClient(
-        session_factory=session_factory,
-        availability=DecisionAvailability(
-            enabled=True,
-            server=ServerDefault(
-                endpoint_url=SERVER_URL, api_key="server-key", bedrock_enabled=False
-            ),
-            store=DecisionSettingsStore(),
-            rooms_on_by_default=False,
-        ),
-        keyring=KEYRING,
-        client=httpx.AsyncClient(transport=httpx.MockTransport(refuse)),
-        guarded_client=httpx.AsyncClient(transport=httpx.MockTransport(refuse)),
-        outbound_policy=OutboundPolicy.parse(""),
-        timeout_seconds=1.0,
-        telemetry=None,
-        cache_seconds=60,
-    )
+    assert body["backend"] == "server_default"
+    assert body["available"] is False
+    assert "doesn't know" in body["reason"]

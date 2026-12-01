@@ -242,6 +242,9 @@ def test_no_monitor_names_one_deployment() -> None:
 # would add the copies together; only `max:` gives the real reading.
 _READ_WITH_MAX = (
     "switch.decision.pending",
+    # Every replica reads the kill switch and counts every workspace's rooms.
+    "switch.decision.killswitch_off",
+    "switch.rooms.routing",
     "switch.hosted.boxes_expected",
     "switch.hosted.boxes_reporting",
     "switch.hosted.agents",
