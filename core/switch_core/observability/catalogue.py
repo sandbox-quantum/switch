@@ -86,16 +86,20 @@ HTTP_REQUEST_DURATION = _spec(
     "route",
     "method",
 )
-# A gateway request answered at once, without being served, because its caller
-# (`caller`, 429) or the process (`process`, 503) had as many requests running
-# as it may for longer than the request could wait (`gateway/admission.py`).
+# A gateway request answered without being served, because its caller
+# (`caller`, 429), the budget of requests without a session (`anonymous`, 503)
+# or the process (`process`, 503) had as many requests running as it may for
+# longer than the request could wait, or because its body had not arrived in
+# time once it had its turn (`slow_body`, 408) (`gateway/admission.py`).
 GATEWAY_TURNED_AWAY = _spec(
     "switch.http.gateway_turned_away",
     "sum",
     "{request}",
-    "Gateway requests answered at once without being served, because their "
-    "caller (`caller`) or the process (`process`) had as many running as it "
-    "may for longer than they could wait.",
+    "Gateway requests answered without being served, because their caller "
+    "(`caller`), the budget of requests without a session (`anonymous`) or "
+    "the process (`process`) had as many running as it may for longer than "
+    "they could wait, or because their body did not arrive in time "
+    "(`slow_body`).",
     "reason",
 )
 
