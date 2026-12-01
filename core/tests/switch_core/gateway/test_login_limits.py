@@ -12,6 +12,7 @@ import logging
 from collections.abc import AsyncIterator, Iterator
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
+from typing import cast
 
 import bcrypt
 import httpx
@@ -22,6 +23,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 import switch_core.gateway.oidc_routes as oidc_routes
 from switch_core.accounts_admin import unlock
+from switch_core.clients.client_lifecycle_service import ClientLifecycleService
 from switch_core.db.audit import PLATFORM_OPERATOR_COMMAND
 from switch_core.db.models import TENANT_ZERO_ID, AuthAttempt, ServerAuditEvent, User
 from switch_core.db.stores.user_store import UserStore
@@ -167,6 +169,7 @@ async def world(session_factory, monkeypatch) -> AsyncIterator[World]:
     config = SimpleNamespace(
         gateway_password_login_enabled=True,
         gateway_oidc_enabled=False,
+        gateway_sso_enabled=False,
         gateway_tenant_choice_enabled=False,
         gateway_login_max_failures=10,
         gateway_login_max_failures_per_address=50,
@@ -431,7 +434,7 @@ class TestTheLockIsSaidPlainly:
     async def test_single_sign_on_is_named_where_the_server_offers_it(
         self, world: World
     ) -> None:
-        world.config.gateway_oidc_enabled = True
+        world.config.gateway_sso_enabled = True
         answers = []
         for email in (ADA, NOBODY):
             await _fail_until_locked(world, email)
@@ -462,7 +465,7 @@ class TestTheLockIsSaidPlainly:
     ) -> None:
         """The operator's route lifts an email's lock, not an address's."""
         world.config.gateway_login_max_failures_per_address = 2
-        world.config.gateway_oidc_enabled = True
+        world.config.gateway_sso_enabled = True
         for n in range(2):
             await world.sign_in(f"p{n}@example.com", "a guess")
         refused = await world.sign_in(ADA, PASSWORD)
@@ -569,6 +572,7 @@ class TestTheLockLeavesOtherWaysIn:
                     user_store=UserStore(),
                     organization_directory=LocalDirectory(),
                     hosted=None,
+                    client_lifecycle=cast(ClientLifecycleService, None),
                 )
 
         assert response.status_code == 303

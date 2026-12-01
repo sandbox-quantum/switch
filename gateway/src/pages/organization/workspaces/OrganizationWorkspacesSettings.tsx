@@ -66,6 +66,7 @@ export default function OrganizationWorkspacesSettings() {
       ) : (
         <WorkspacesTable
           administers={organization.data!.administers}
+          membersFromDirectory={organization.data!.members_from_directory}
           organizationName={organization.data!.name}
           currentId={session.tenant?.id ?? null}
           workspaces={workspaces.data!}

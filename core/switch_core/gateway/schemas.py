@@ -398,6 +398,15 @@ class BulkDeleteRequest(BaseModel):
     retire_channel: bool = False
 
 
+class SignOutResponse(BaseModel):
+    """A sign-out's answer. `end_session_url` is where the browser goes next
+    when the session stood on a WorkOS AuthKit session, to end that too, as
+    other applications sharing it do; None for any other sign-in."""
+
+    ok: bool
+    end_session_url: str | None
+
+
 class RoomDeleteResponse(BaseModel):
     ok: bool
     # What became of the room's platform channel; null when the room had none
@@ -1428,20 +1437,26 @@ class DeleteAccountProgress(BaseModel):
     the account is deleted and signed out. With `progress=1`, a deletion still
     removing the account's cloud machine answers `finished: false`, `waiting`
     saying what it waits on, having deleted nothing yet; asking again carries
-    on."""
+    on. `end_session_url`, once finished, is where the browser goes next when
+    the session stood on a WorkOS AuthKit session, to end it there too
+    (`SignOutResponse`)."""
 
     ok: bool
     finished: bool
     waiting: str | None
+    end_session_url: str | None
 
 
 class StartOverResponse(BaseModel):
     """`POST /auth/me/start-over` and `POST /auth/me/reset-test-account`:
     `finished` once the account is wiped and signed out; otherwise `waiting`
-    says what it waits on, to ask again."""
+    says what it waits on, to ask again. `end_session_url`, once finished,
+    is where the browser goes next when the session stood on a WorkOS
+    AuthKit session, to end it there too (`SignOutResponse`)."""
 
     finished: bool
     waiting: str | None
+    end_session_url: str | None
 
 
 class AccountDeletionCheck(BaseModel):
@@ -1566,11 +1581,15 @@ class CurrentTenantResponse(TenantMembershipResponse):
     `can_manage_data_protection` is whether they may set its messages to be
     deleted, list the people seen in it and erase them: by their own admin
     membership too (`authz.admin_by_own_membership`); reading and clearing
-    its retention window takes `administers` only."""
+    its retention window takes `administers` only. `members_from_directory`
+    says whether its organization's members come from a directory
+    (`OrganizationDirectory.keeps_members_of`). Then its workspaces and their
+    members are not changed here."""
 
     administers: bool
     can_delete: bool
     can_manage_data_protection: bool
+    members_from_directory: bool
 
 
 class TenantCreateRequest(BaseModel):
@@ -1725,7 +1744,8 @@ class SessionStateResponse(BaseModel):
     can_create_workspace: bool
     # Whether the caller may add a workspace to the bound workspace's
     # organization (`POST /organizations/current/workspaces`): its
-    # `org_admin`, within their allowance. False with no workspace bound.
+    # `org_admin`, within their allowance. False with no workspace bound, in a
+    # linked organization, or under `one_organization_one_workspace`.
     can_add_workspace: bool
     # Whether no organization may get another workspace from the caller
     # (`GATEWAY_ONE_ORGANIZATION_ONE_WORKSPACE`), whichever organization they
@@ -1744,9 +1764,41 @@ class SessionStateResponse(BaseModel):
     # (`auth.connector_apps_in_dashboard`). Says, to someone who may not,
     # whom to ask.
     connector_apps_in_dashboard: bool
+    # Whether a new organization is created in the account every product
+    # sharing the WorkOS environment has (`members_service.py`), with one
+    # workspace, under that account's naming rules.
+    organizations_in_directory: bool
+    # Whether the caller's organizations in that account couldn't be read, so
+    # creating one isn't offered until they can (`can_create_workspace`).
+    organizations_unreadable: bool
+    # Whether the caller, in no workspace yet, is already in an organization
+    # in that account that Switch doesn't follow yet: creating one is
+    # refused, and onboarding says why.
+    in_unfollowed_organization: bool
 
 
 MAX_INVITATION_USES = 100
+
+
+class OrganizationInvitationCreateRequest(BaseModel):
+    """Someone to invite to an organization kept in a directory, which sends
+    the invitation: they join it, and its one workspace, by accepting."""
+
+    email: Email
+    role: Literal["member", "org_admin"] = "member"
+
+
+class OrganizationInvitationResponse(BaseModel):
+    """An invitation to the organization, as the directory has it: `role` in
+    Switch's terms, `state` the directory's (pending, accepted, revoked,
+    expired)."""
+
+    id: str
+    email: str
+    role: Literal["member", "org_admin"]
+    state: str
+    created_at: datetime
+    expires_at: datetime
 
 
 class InvitationCreateRequest(BaseModel):

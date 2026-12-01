@@ -37,6 +37,7 @@ export function signedInAs(role: "admin" | "member", features: FeatureFlags = AL
         administers: role === "admin",
         can_delete: false,
         can_manage_data_protection: false,
+        members_from_directory: false,
       } as never,
       features,
     ),
