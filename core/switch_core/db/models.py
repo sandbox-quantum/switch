@@ -446,6 +446,13 @@ class User(Base):
     organizations_created: Mapped[int] = mapped_column(
         Integer, server_default=text("0"), nullable=False
     )
+    # The organization in the account every Switch product shares that the
+    # members service answered this person with when they created theirs:
+    # the one they created there, the same however often they ask
+    # (`gateway/workspace_creation.py`). None until they have.
+    created_directory_organization_id: Mapped[str | None] = mapped_column(
+        Text, nullable=True
+    )
     # Every session cookie carries the value it was minted with, and one that
     # no longer matches is refused, so incrementing it signs the person out
     # everywhere. `db/session_version_ddl.py` increments it on a password or

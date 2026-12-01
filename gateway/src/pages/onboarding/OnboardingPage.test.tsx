@@ -296,3 +296,31 @@ describe("OnboardingPage where organizations are kept in the shared account", ()
     expect(screen.queryByLabelText(/What's your organization called/)).toBeNull();
   });
 });
+
+describe("OnboardingPage when the shared account's organizations can't be read", () => {
+  it("offers to try again rather than creating one", async () => {
+    answer({ "GET /organizations/without-workspace": NONE_LEFT, ...NO_OFFERS });
+    const refresh = vi.fn();
+    vi.mocked(useAuth).mockReturnValue({
+      session: {
+        user: { id: "u1", name: "Ada", email: "ada@example.com", is_operator: false },
+        tenant: null,
+        tenants: [],
+        state: "needs_workspace",
+        can_create_workspace: false,
+        organizations_in_directory: true,
+        organizations_unreadable: true,
+      },
+      refresh,
+      capabilities: { features: {} },
+    } as unknown as ReturnType<typeof useAuth>);
+    render(<OnboardingPage />);
+
+    expect(
+      await screen.findByRole("heading", { name: "Couldn't check your organizations" }),
+    ).toBeTruthy();
+    expect(screen.queryByLabelText(/What's your organization called/)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(refresh).toHaveBeenCalled();
+  });
+});

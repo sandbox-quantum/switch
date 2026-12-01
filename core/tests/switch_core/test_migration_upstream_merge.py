@@ -99,6 +99,7 @@ _AFTER_SIXTEENTH = (
     "7b4d2e9c1a30",  # pending_decisions: posts of files
     "5f2c8e1a9d47",  # decision_settings: no model choice
     "c4e1a7d93b52",  # identity sessions
+    "a1d7c3e9f402",  # users.created_directory_organization_id
 )
 _HEAD = _AFTER_SIXTEENTH[-1]
 _EIGHTH_MAIN_MERGE = "97c1c62e3ca3"

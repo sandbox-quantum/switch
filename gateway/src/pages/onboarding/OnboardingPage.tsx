@@ -105,9 +105,21 @@ function LicenseFirst({ children }: { children: React.ReactNode }) {
  * one up, with one workspace. Someone who may not create one is told they
  * aren't in one yet, and how to get into one. */
 function DirectoryOnboarding({ landing }: { landing: string }) {
-  const { session } = useAuth();
+  const { session, refresh } = useAuth();
   const canCreate = session?.can_create_workspace ?? false;
 
+  if (!canCreate && session?.organizations_unreadable) {
+    return (
+      <CenteredCard
+        title="Couldn't check your organizations"
+        subtitle="Switch couldn't reach your organization's account to see which organizations you're in. Try again in a moment."
+      >
+        <Button className={PRIMARY_BUTTON} onClick={() => void refresh()}>
+          Try again
+        </Button>
+      </CenteredCard>
+    );
+  }
   if (!canCreate) {
     return (
       <CenteredCard

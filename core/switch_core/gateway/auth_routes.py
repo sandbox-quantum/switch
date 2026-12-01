@@ -57,6 +57,7 @@ from switch_core.gateway.auth import (
     SIGNUP_REFUSED_DETAIL,
     AuthenticatedCaller,
     AuthenticatedSession,
+    DirectoryOrganizations,
     connector_apps_in_dashboard,
     deployment_manager,
     describe_session_state,
@@ -138,6 +139,7 @@ from switch_core.gateway.schemas import (
     UpdateMeRequest,
 )
 from switch_core.gateway.sign_in_events import record_sign_in, sign_in_failed
+from switch_core.gateway.workspace_creation import in_a_directory_organization
 from switch_core.observability.catalogue import AUTH_SIGN_IN_FAILURES
 from switch_core.observability.metrics import metrics
 from switch_core.organization_admin_notices import OrganizationAdminNotices
@@ -673,6 +675,18 @@ async def session_state(
         session_factory, user, auth.tenant_claim, tenants
     )
     tenant = session_tenant(auth.tenant_claim, tenants, entered)
+    directory_organizations: DirectoryOrganizations = "not_asked"
+    if (
+        config.organizations_created_in_directory
+        and not tenants
+        and user.role != "admin"
+    ):
+        found = await in_a_directory_organization(
+            session, user_store, organization_directory, user
+        )
+        directory_organizations = (
+            "unreadable" if found is None else "member" if found else "none"
+        )
     linked = False
     if tenant is not None and tenant.organization_id is not None:
         async with organization_session(
@@ -691,6 +705,7 @@ async def session_state(
         is not None,
         connector_apps_in_dashboard=await connector_apps_in_dashboard(session_factory),
         linked_organization=linked,
+        directory_organizations=directory_organizations,
         # Read from the operator list only, never from `users.role`. A hint for
         # the web's navigation, so nothing is written to the operator log here:
         # `require_operator` records list changes before any operator route

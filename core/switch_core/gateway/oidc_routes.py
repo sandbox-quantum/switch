@@ -270,6 +270,8 @@ async def _ensure_workspace(
             user_store,
             organization_id,
             source=SIGN_IN,
+            wait_for_lock=False,
+            actor_id=None,
         )
         if made is None:
             await ensure_workspace_memberships(

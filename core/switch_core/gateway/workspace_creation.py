@@ -35,7 +35,7 @@ from switch_core.db.audit import (
     record_audit_event,
     record_organization_audit_event,
 )
-from switch_core.db.models import Organization, Tenant, User
+from switch_core.db.models import Organization, OrganizationMember, Tenant, User
 from switch_core.db.session_scope import organization_session, tenant_session
 from switch_core.db.stores.organization_store import (
     OrganizationFollowedAlready,
@@ -63,12 +63,18 @@ from switch_core.gateway.schemas import (
 from switch_core.organization_directory import (
     CreatorToken,
     DirectoryError,
+    DirectoryMembership,
     DirectoryOrganization,
     DirectoryRefusal,
     DirectorySignInRequired,
+    DirectoryUnavailable,
+    OrganizationCreatedNotRead,
     OrganizationDirectory,
 )
-from switch_core.organization_mirror import ensure_workspace_memberships
+from switch_core.organization_mirror import (
+    bring_in_memberships,
+    ensure_workspace_memberships,
+)
 from switch_core.telemetry import emit_safely
 from switch_core.tenant_context import no_tenant
 
@@ -94,6 +100,27 @@ OPERATOR_CANNOT_CREATE = (
     "one per person, by the person who owns it when they first sign in. An "
     "operator can't create one for them."
 )
+
+
+# Why someone who already belongs to an organization in the shared account
+# can't create one: the members service would make them a second, which can't
+# be deleted, and each person has one organization in every product sharing it.
+IN_AN_ORGANIZATION_ALREADY = (
+    "You're already in an organization in your organization's account. Switch "
+    "Rooms opens it for you once it's connected here: ask its admin, or sign "
+    "in again if you've just been added."
+)
+# The members service answered with an organization the creator made before
+# and is no longer in.
+NOT_IN_IT_ANY_MORE = (
+    "You're no longer a member of the organization you created in your "
+    "organization's account. Ask its admin to add you back."
+)
+# `directory_failed`'s outcome once the members service has answered: the
+# organization is there, and creating it again connects the same one.
+CONNECT_IT_AGAIN = "Try again to connect it: trying again connects the same one."
+# What a workspace creating an organization joins records as its source.
+ORGANIZATION_CREATED_SOURCE = "organization_created"
 
 
 def license_first(config: SwitchConfig) -> str:
@@ -180,7 +207,7 @@ def directory_failed(error: DirectoryError, outcome: str) -> HTTPException:
     )
     return HTTPException(
         status_code=409 if isinstance(error, DirectoryRefusal) else 503,
-        detail=f"{error.message} {outcome}",
+        detail=" ".join(part for part in (error.message, outcome) if part),
     )
 
 
@@ -305,6 +332,18 @@ async def lock_workspace_allowance(
     return user
 
 
+@dataclass(frozen=True)
+class PlannedOrganization:
+    """An organization the directory has recorded, as Switch is to create it:
+    the names it takes (`record_organization`) and their slugs."""
+
+    recorded: DirectoryOrganization
+    name: str
+    organization_slugs: list[str]
+    workspace_name: str
+    workspace_slugs: list[str]
+
+
 async def create_organization_for(
     response: Response,
     caller: AuthenticatedCaller,
@@ -370,8 +409,15 @@ async def create_organization_for(
             and user.license_accepted_version != current_license().version
         ):
             raise HTTPException(status_code=409, detail=license_first(config))
+    subject = (
+        await _creator_subject(session, user_store, organization_directory, user)
+        if config.organizations_created_in_directory
+        else None
+    )
     # Nothing is held while the directory is asked.
     await session.commit()
+    if subject is not None:
+        await _refuse_a_member_elsewhere(organization_directory, subject, user)
     try:
         planned = await record_organization(
             organization_directory,
@@ -387,8 +433,32 @@ async def create_organization_for(
             outcome=NOTHING_CHANGED,
             access_ended=False,
         ) from None
+    except OrganizationCreatedNotRead as error:
+        # Kept, so creating it again is not refused for the membership the
+        # organization made there gives them (`_refuse_a_member_elsewhere`).
+        await user_store.record_created_directory_organization(
+            session, user.id, error.workos_organization_id
+        )
+        await session.commit()
+        raise directory_failed(error, "") from None
     except DirectoryError as error:
         raise directory_failed(error, NOTHING_CHANGED) from None
+    role = ORGANIZATION_ADMIN_ROLE
+    if planned.recorded.workos_organization_id is not None:
+        # Only a server whose organizations are created in the directory is
+        # answered with one, and that knows the creator there.
+        assert subject is not None
+        await user_store.record_created_directory_organization(
+            session, user.id, planned.recorded.workos_organization_id
+        )
+        await session.commit()
+        try:
+            found = await organization_directory.creator_role(planned.recorded, subject)
+        except DirectoryError as error:
+            raise directory_failed(error, CONNECT_IT_AGAIN) from None
+        if found is None:
+            raise HTTPException(status_code=409, detail=NOT_IN_IT_ANY_MORE)
+        role = found
     if not caller.is_operator:
         try:
             user = allowance = await lock_workspace_allowance(
@@ -397,22 +467,20 @@ async def create_organization_for(
         except BaseException:
             await _discard(organization_directory, planned)
             raise
-    try:
-        organization, tenant = await create_recorded_organization(
-            session_factory,
-            user_store,
-            organization_store,
-            organization_directory,
-            client_lifecycle,
-            user,
-            planned,
-        )
-    except DirectoryError as error:
-        raise directory_failed(error, NOTHING_CHANGED) from None
-    if allowance is not None:
+    organization, tenant, made = await create_recorded_organization(
+        session_factory,
+        user_store,
+        organization_store,
+        organization_directory,
+        client_lifecycle,
+        user,
+        planned,
+        role,
+    )
+    if allowance is not None and made:
         allowance.workspaces_created += 1
         allowance.organizations_created += 1
-        await session.commit()
+    await session.commit()
 
     await user_store.record_last_tenant(session, user, tenant.id)
     await session.commit()
@@ -429,30 +497,100 @@ async def create_organization_for(
             id=organization.id,
             slug=organization.slug,
             name=organization.name,
-            role=ORGANIZATION_ADMIN_ROLE,
+            role=role,
         ),
         workspace=TenantMembershipResponse(
             id=tenant.id,
             slug=tenant.slug,
             name=tenant.name,
-            role="admin",
-            organization_role=ORGANIZATION_ADMIN_ROLE,
+            # The directory's organizations are administered through the
+            # organization's role alone: their workspaces hold no admin rows.
+            role="admin"
+            if planned.recorded.workos_organization_id is None
+            else "member",
+            organization_role=role,
             organization_id=organization.id,
             archived_at=None,
         ),
     )
 
 
-@dataclass(frozen=True)
-class PlannedOrganization:
-    """An organization the directory has recorded, as Switch is to create it:
-    the names it takes (`record_organization`) and their slugs."""
+async def _creator_subject(
+    session: AsyncSession,
+    user_store: UserStore,
+    organization_directory: OrganizationDirectory,
+    user: User,
+) -> str:
+    """The directory's id for `user`, who signs in through it: what its
+    memberships and the organization's are read by."""
+    issuer = organization_directory.identity_issuer
+    subject = (
+        None
+        if issuer is None
+        else await user_store.oidc_subject(session, user.id, issuer)
+    )
+    if subject is None:
+        raise HTTPException(
+            status_code=409,
+            detail="Sign in through your organization's account before creating "
+            "an organization.",
+        )
+    return subject
 
-    recorded: DirectoryOrganization
-    name: str
-    organization_slugs: list[str]
-    workspace_name: str
-    workspace_slugs: list[str]
+
+async def in_a_directory_organization(
+    session: AsyncSession,
+    user_store: UserStore,
+    organization_directory: OrganizationDirectory,
+    user: User,
+) -> bool | None:
+    """Whether `user` belongs to an organization in the shared account, other
+    than the one they created, which creating one would refuse
+    (`_refuse_a_member_elsewhere`); None if that can't be read now. For the
+    session to offer creating one only to someone who may. Someone not known
+    there belongs to none: creating tells them to sign in through it. Commits
+    `session` before the directory is asked."""
+    issuer = organization_directory.identity_issuer
+    subject = (
+        None
+        if issuer is None
+        else await user_store.oidc_subject(session, user.id, issuer)
+    )
+    await session.commit()
+    if subject is None:
+        return False
+    try:
+        memberships = await organization_directory.memberships_at_sign_in(subject)
+    except DirectoryError as error:
+        logger.warning(
+            "Could not read user %s's organizations for the session: %s",
+            user.id,
+            error.message,
+        )
+        return None
+    return any(
+        membership.workos_organization_id != user.created_directory_organization_id
+        for membership in memberships or []
+    )
+
+
+async def _refuse_a_member_elsewhere(
+    organization_directory: OrganizationDirectory, subject: str, user: User
+) -> None:
+    """409 if the person already belongs to an organization in the shared
+    account, other than the one they created (`User.created_directory_organization_id`):
+    the members service would make them a second, as it limits only what a
+    person created. Read live, so an invitation accepted since signing in
+    counts."""
+    try:
+        memberships = await organization_directory.memberships_at_sign_in(subject)
+    except DirectoryError as error:
+        raise directory_failed(error, NOTHING_CHANGED) from None
+    if any(
+        membership.workos_organization_id != user.created_directory_organization_id
+        for membership in memberships or []
+    ):
+        raise HTTPException(status_code=409, detail=IN_AN_ORGANIZATION_ALREADY)
 
 
 async def record_organization(
@@ -498,40 +636,177 @@ async def create_recorded_organization(
     client_lifecycle: ClientLifecycleService,
     creator: User,
     planned: PlannedOrganization,
-) -> tuple[Organization, Tenant]:
-    """Create the organization `record_organization` planned and its first
-    workspace. `creator` becomes the organization's `org_admin` and the
-    workspace's `admin`, a member there in their own right; the workspace of
-    one the directory keeps keeps the directory's id for it.
+    role: str,
+) -> tuple[Organization, Tenant, bool]:
+    """Create the organization `record_organization` planned and the
+    workspace to open, with `creator` its `role` (`org_admin` unless the
+    directory says otherwise). Answers the organization, the workspace, and
+    whether the organization was made now.
 
-    One an organization here already follows is refused, `DirectoryRefusal`,
-    as the directory allows each person one. If the rows cannot be created
-    for any other reason, the directory is asked to discard what it
-    recorded.
+    Switch's own organization gets its first workspace with the creator its
+    `admin`. One the directory keeps gets its one workspace through
+    `ensure_default_workspace`, the path sign-in takes too, and its members,
+    the creator included, join it as members: its `org_admin`s administer it
+    through the organization. One an organization here already follows (the
+    directory answered with the one the creator made before) is opened for
+    them instead. If the rows cannot be created for any other reason, the
+    directory is asked to discard what it recorded.
     """
+    if planned.recorded.workos_organization_id is None:
+        try:
+            organization, tenant = await _create_organization_rows(
+                session_factory,
+                user_store,
+                organization_store,
+                client_lifecycle,
+                creator,
+                planned.recorded,
+                planned.name,
+                planned.organization_slugs,
+                planned.workspace_name,
+                planned.workspace_slugs,
+            )
+        except BaseException:
+            await _discard(organization_directory, planned)
+            raise
+        return organization, tenant, True
     try:
-        return await _create_organization_rows(
-            session_factory,
-            user_store,
-            organization_store,
-            client_lifecycle,
-            creator,
-            planned.recorded,
-            planned.name,
-            planned.organization_slugs,
-            planned.workspace_name,
-            planned.workspace_slugs,
+        organization = await _create_directory_organization_row(
+            session_factory, organization_store, creator, planned, role
         )
     except OrganizationFollowedAlready:
-        # The directory answered with the one the creator made before, which
-        # an organization here follows already: nothing was made to discard.
-        raise DirectoryRefusal(
-            f"You've already created an organization, {planned.name}, and each "
-            "person creates one."
-        ) from None
+        return await _open_followed_organization(
+            session_factory, user_store, client_lifecycle, creator, planned, role
+        )
     except BaseException:
         await _discard(organization_directory, planned)
         raise
+    tenant = await _directory_workspace(
+        session_factory, user_store, client_lifecycle, organization.id, creator.id
+    )
+    emit_safely(current_telemetry(), "workspace_created", {"new_organization": True})
+    return organization, tenant, True
+
+
+async def _create_directory_organization_row(
+    session_factory: async_sessionmaker[AsyncSession],
+    organization_store: OrganizationStore,
+    creator: User,
+    planned: PlannedOrganization,
+    role: str,
+) -> Organization:
+    """The row of an organization the directory keeps, with its creator a
+    `role` member, committed together: the workspace comes after
+    (`_directory_workspace`). Raises `OrganizationFollowedAlready` when an
+    organization here follows the same one already."""
+    for slug in planned.organization_slugs:
+        organization = Organization(
+            id=str(uuid.uuid4()),
+            name=planned.name,
+            slug=slug,
+            workos_organization_id=planned.recorded.workos_organization_id,
+            customer_id=planned.recorded.customer_id,
+        )
+        try:
+            async with organization_session(
+                session_factory, organization.id
+            ) as session:
+                await organization_store.create(session, organization)
+                session.add(
+                    OrganizationMember(
+                        organization_id=organization.id,
+                        user_id=creator.id,
+                        role=role,
+                    )
+                )
+                await record_organization_audit_event(
+                    session,
+                    organization_id=organization.id,
+                    actor_user_id=creator.id,
+                    action=OrganizationAuditAction.ORGANIZATION_CREATED,
+                    target_type="organization",
+                    target_id=organization.id,
+                    details={"name": organization.name, "slug": organization.slug},
+                )
+                await session.commit()
+        except OrganizationSlugTaken:
+            continue
+        return organization
+    raise _no_free_slug("organization", planned.name)
+
+
+async def _open_followed_organization(
+    session_factory: async_sessionmaker[AsyncSession],
+    user_store: UserStore,
+    client_lifecycle: ClientLifecycleService,
+    creator: User,
+    planned: PlannedOrganization,
+    role: str,
+) -> tuple[Organization, Tenant, bool]:
+    """The directory answered with an organization here already follows:
+    bring the creator into it as the directory has them, as signing in
+    does, and open its workspace. Nothing is made."""
+    workos_organization_id = planned.recorded.workos_organization_id
+    assert workos_organization_id is not None
+    listed = await bring_in_memberships(
+        session_factory,
+        creator.id,
+        [DirectoryMembership(workos_organization_id, role)],
+    )
+    if not listed:
+        raise DirectoryUnavailable(
+            "The organization your organization's account answered with can't "
+            "be found here."
+        )
+    tenant = await _directory_workspace(
+        session_factory, user_store, client_lifecycle, listed[0], creator.id
+    )
+    async with organization_session(session_factory, listed[0]) as session:
+        organization = await session.get(Organization, listed[0])
+    if organization is None:
+        raise RuntimeError(f"Organization {listed[0]} vanished while opening it")
+    return organization, tenant, False
+
+
+async def _directory_workspace(
+    session_factory: async_sessionmaker[AsyncSession],
+    user_store: UserStore,
+    client_lifecycle: ClientLifecycleService,
+    organization_id: str,
+    creator_id: str,
+) -> Tenant:
+    """The workspace an organization the directory keeps opens on, with the
+    creator in it: its Default, made now if it has none
+    (`ensure_default_workspace`, waiting for a sign-in making it at the same
+    moment rather than making a second), else its first open one."""
+    made = await ensure_default_workspace(
+        session_factory,
+        client_lifecycle,
+        user_store,
+        organization_id,
+        source=ORGANIZATION_CREATED_SOURCE,
+        wait_for_lock=True,
+        actor_id=creator_id,
+    )
+    if made is not None:
+        return made
+    await ensure_workspace_memberships(
+        session_factory,
+        user_store,
+        organization_id,
+        user_ids=[creator_id],
+        source=ORGANIZATION_CREATED_SOURCE,
+    )
+    for tenant_id in await tenants_of_organization(session_factory, organization_id):
+        async with tenant_session(session_factory, tenant_id) as session:
+            tenant = await session.get(Tenant, tenant_id)
+        if tenant is not None and tenant.archived_at is None:
+            return tenant
+    raise HTTPException(
+        status_code=409,
+        detail="Every workspace of this organization is archived. Ask its admin "
+        "to restore one.",
+    )
 
 
 async def _discard(
@@ -654,15 +929,21 @@ async def ensure_default_workspace(
     organization_id: str,
     *,
     source: str,
+    wait_for_lock: bool,
+    actor_id: str | None,
 ) -> Tenant | None:
     """Make the "Default" workspace for a linked organization that has none,
     with every member in it. Returns it, or None if nothing was made.
+    `actor_id` is who it is recorded as made by: the organization's creator,
+    or None for Switch at a sign-in.
 
     Nothing is made for an unlinked organization, one with any workspace
-    (archived counts), or while another sign-in holds the lock. It has no
-    admin row because the Org Admins administer it. `SKIP LOCKED` stops
-    waiting sign-ins from holding pooled connections. `NO KEY UPDATE` lets
-    the new workspace's foreign key take its key share on the row.
+    (archived counts), or while another holds the lock and `wait_for_lock`
+    is off. It has no admin row because the Org Admins administer it. A
+    sign-in skips the lock (`SKIP LOCKED`) so waiting sign-ins don't hold
+    pooled connections; creating the organization waits for it, so it never
+    makes a second. `NO KEY UPDATE` lets the new workspace's foreign key take
+    its key share on the row.
     """
     if await tenants_of_organization(session_factory, organization_id):
         return None
@@ -670,7 +951,7 @@ async def ensure_default_workspace(
         organization = await session.scalar(
             select(Organization)
             .where(Organization.id == organization_id)
-            .with_for_update(key_share=True, skip_locked=True)
+            .with_for_update(key_share=True, skip_locked=not wait_for_lock)
         )
         if organization is None or organization.workos_organization_id is None:
             return None
@@ -685,7 +966,7 @@ async def ensure_default_workspace(
                 _slug_candidates(f"{organization.slug}-default"),
             )
             await _record_default_workspace(
-                session_factory, tenant, organization_id, source
+                session_factory, tenant, organization_id, source, actor_id
             )
             await ensure_workspace_memberships(
                 session_factory,
@@ -706,13 +987,14 @@ async def _record_default_workspace(
     tenant: Tenant,
     organization_id: str,
     source: str,
+    actor_id: str | None,
 ) -> None:
     details = {"name": tenant.name, "slug": tenant.slug, "source": source}
     async with tenant_session(session_factory, tenant.id) as session:
         await record_audit_event(
             session,
             tenant_id=tenant.id,
-            actor_user_id=None,
+            actor_user_id=actor_id,
             action=AuditAction.TENANT_CREATED,
             target_type="tenant",
             target_id=tenant.id,
@@ -721,7 +1003,7 @@ async def _record_default_workspace(
         await record_organization_audit_event(
             session,
             organization_id=organization_id,
-            actor_user_id=None,
+            actor_user_id=actor_id,
             action=OrganizationAuditAction.WORKSPACE_CREATED,
             target_type="workspace",
             target_id=tenant.id,

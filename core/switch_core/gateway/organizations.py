@@ -495,7 +495,10 @@ async def create_organization(
 ) -> OrganizationCreateResponse:
     """Create an organization with its first workspace. The caller becomes the
     organization's `org_admin` and the workspace's `admin`, and their session
-    switches into the workspace.
+    switches into the workspace. Where the organization is created in the
+    account every Switch product shares, the caller takes the role it gives
+    them, and the workspace has no admin rows (`create_recorded_organization`);
+    someone already in an organization there is refused with 409.
 
     Anyone signed in may, as `workspace_creation_refusal` decides: sign-up
     mode, and a per-person cap on workspaces created, with the platform

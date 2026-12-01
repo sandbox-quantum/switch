@@ -1233,6 +1233,7 @@ class TestTheRuleFollowsTheDeployment:
             False,
             False,
             linked_organization=False,
+            directory_organizations="not_asked",
         )
 
         assert state.can_create_workspace is not refused

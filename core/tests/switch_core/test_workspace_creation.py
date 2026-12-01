@@ -167,6 +167,8 @@ class TestTheDefaultWorkspace:
             UserStore(),
             organization.id,
             source="sign_in",
+            wait_for_lock=False,
+            actor_id=None,
         )
 
         assert made is not None
@@ -194,6 +196,8 @@ class TestTheDefaultWorkspace:
             UserStore(),
             organization.id,
             source="sign_in",
+            wait_for_lock=False,
+            actor_id=None,
         )
 
         assert made is not None
@@ -228,6 +232,8 @@ class TestTheDefaultWorkspace:
             UserStore(),
             organization.id,
             source="sign_in",
+            wait_for_lock=False,
+            actor_id=None,
         )
 
         assert made is None
@@ -247,6 +253,8 @@ class TestTheDefaultWorkspace:
             UserStore(),
             organization.id,
             source="sign_in",
+            wait_for_lock=False,
+            actor_id=None,
         )
 
         assert made is None
@@ -273,6 +281,8 @@ class TestTheDefaultWorkspace:
             UserStore(),
             organization.id,
             source="sign_in",
+            wait_for_lock=False,
+            actor_id=None,
         )
 
         assert made is not None
@@ -292,6 +302,8 @@ class TestTheDefaultWorkspace:
                 UserStore(),
                 organization.id,
                 source="sign_in",
+                wait_for_lock=False,
+                actor_id=None,
             ),
             ensure_default_workspace(
                 restricted,
@@ -299,6 +311,8 @@ class TestTheDefaultWorkspace:
                 UserStore(),
                 organization.id,
                 source="sign_in",
+                wait_for_lock=False,
+                actor_id=None,
             ),
         )
 
@@ -330,11 +344,49 @@ class TestTheDefaultWorkspace:
                 UserStore(),
                 organization.id,
                 source="sign_in",
+                wait_for_lock=False,
+                actor_id=None,
             )
             await making.rollback()
 
         assert made is None
         assert await _workspaces(owner, organization.id) == []
+
+    async def test_creating_the_organization_waits_and_makes_no_second(
+        self, rls_harness: RLSHarness
+    ) -> None:
+        """Creating the organization waits for a sign-in making its Default,
+        then finds it and makes none."""
+        owner, restricted = rls_harness.owner, rls_harness.restricted
+        organization = await _organization(owner)
+        await _person(owner, organization.id)
+
+        async with owner() as signing_in:
+            await signing_in.execute(
+                select(Organization)
+                .where(Organization.id == organization.id)
+                .with_for_update(key_share=True)
+            )
+            creating = asyncio.create_task(
+                ensure_default_workspace(
+                    restricted,
+                    _lifecycle(restricted),
+                    UserStore(),
+                    organization.id,
+                    source="organization_created",
+                    wait_for_lock=True,
+                    actor_id=None,
+                )
+            )
+            await asyncio.sleep(0.2)
+            waited = not creating.done()
+            await _workspace(owner, organization.id)
+            await signing_in.commit()
+        made = await creating
+
+        assert waited
+        assert made is None
+        assert len(await _workspaces(owner, organization.id)) == 1
 
 
 class TestWorkspaceMemberships:

@@ -1996,6 +1996,10 @@ export interface Session {
   // product shares, with one workspace, under its naming rules. Absent from a
   // server from before it said.
   organizations_in_directory?: boolean;
+  // Whether the caller's organizations in that account couldn't be read just
+  // now, so creating one isn't offered until they can. Absent from a server
+  // from before it said.
+  organizations_unreadable?: boolean;
 }
 
 /** The signed-in session, or null when nobody is signed in. Any other

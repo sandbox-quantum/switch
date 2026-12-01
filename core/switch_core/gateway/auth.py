@@ -1571,6 +1571,13 @@ def session_tenant(
     return None
 
 
+#: What the session found of the caller in the shared account's
+#: organizations, which decides whether it offers creating one there: in one
+#: already (`member`), in none, couldn't be read (`unreadable`), or not asked,
+#: because organizations aren't created there or the caller has a workspace.
+DirectoryOrganizations = Literal["member", "none", "unreadable", "not_asked"]
+
+
 def describe_session_state(
     config: SwitchConfig,
     user: User,
@@ -1581,6 +1588,7 @@ def describe_session_state(
     connector_apps_in_dashboard: bool,
     *,
     linked_organization: bool,
+    directory_organizations: DirectoryOrganizations,
     hosted_operator: bool | None = None,
 ) -> SessionStateResponse:
     """What `_resolve_tenant_id` would make of this session, as data, given
@@ -1589,7 +1597,10 @@ def describe_session_state(
     which of `/tenants/{id}/switch`, `POST /organizations` or
     `/invitations/accept` gets it unstuck. `linked_organization` says whether
     `tenant`'s organization takes its members from a directory. If so,
-    `can_add_workspace` is false."""
+    `can_add_workspace` is false. Where organizations are created in the
+    shared account, `directory_organizations` says what was found of the
+    caller there (`DirectoryOrganizations`): only someone in none may create
+    one, and the platform operator never may (`OPERATOR_CANNOT_CREATE`)."""
     if tenant is not None:
         state: Literal["ready", "needs_selection", "needs_workspace"] = "ready"
     elif tenants:
@@ -1627,7 +1638,12 @@ def describe_session_state(
             is_operator=is_operator,
             organizations_created=user.organizations_created,
         )
-        is None,
+        is None
+        and not (
+            config.organizations_created_in_directory
+            and (is_operator or directory_organizations != "none")
+        ),
+        organizations_unreadable=directory_organizations == "unreadable",
         can_add_workspace=tenants_isolated
         and tenant is not None
         and not linked_organization

@@ -30,12 +30,14 @@ under the local directory, and that is what a new organization is until then.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import re
 from collections.abc import Mapping
 from datetime import UTC, datetime
 from typing import Any
+from urllib.parse import quote
 
 import httpx
 
@@ -55,6 +57,7 @@ from switch_core.organization_directory import (
     DirectorySignInRequired,
     DirectoryUnavailable,
     MemberChange,
+    OrganizationCreatedNotRead,
 )
 from switch_core.outbound import OutboundHostUnresolved, OutboundURLRefused
 
@@ -80,6 +83,10 @@ SIGN_IN_FIRST = "Sign in through your organization's account to change its membe
 # The WorkOS role of a member Switch makes a Member: the least a member of a
 # shared organization can be.
 MEMBER_ROLE_IN_WORKOS = "viewer"
+
+# Seconds between reads of a creator's membership of the organization the
+# members service answered with, before it counts as theirs no more.
+_CREATOR_ROLE_WAITS = (0.5, 1.0)
 
 # The WorkOS roles Switch expects; any other is logged.
 _KNOWN_WORKOS_ROLES = frozenset(
@@ -349,7 +356,9 @@ class WorkOSDirectory:
     async def organization(self, workos_organization_id: str) -> dict[str, Any]:
         """The WorkOS organization `workos_organization_id`, for an operator
         linking a Switch organization to it."""
-        return await self._get(f"/organizations/{workos_organization_id}", {})
+        return await self._get(
+            f"/organizations/{quote(workos_organization_id, safe='')}", {}
+        )
 
     async def users_with_email(self, email: str) -> list[dict[str, Any]]:
         """The WorkOS users whose address is `email`, for an operator linking
@@ -361,7 +370,9 @@ class WorkOSDirectory:
         none (or it is not a WorkOS user id at all), for an operator copying
         identities across issuers. Raises `DirectoryUnavailable` otherwise."""
         try:
-            return await self._get(f"/user_management/users/{user_id}", {})
+            return await self._get(
+                f"/user_management/users/{quote(user_id, safe='')}", {}
+            )
         except WorkOSRefused as refused:
             if refused.status_code in (400, 404, 422):
                 return None
@@ -438,7 +449,16 @@ class WorkOSDirectory:
         workos_organization_id = await self._members.create_tenant(
             await creator_token(), name
         )
-        organization = await self.organization(workos_organization_id)
+        try:
+            organization = await self.organization(workos_organization_id)
+        except DirectoryUnavailable as error:
+            raise OrganizationCreatedNotRead(
+                workos_organization_id,
+                "Your organization was created in your organization's account, "
+                "but Switch couldn't read it back to connect it "
+                f"({error.message}). Try again in a moment: trying again "
+                "connects the same one.",
+            ) from error
         listed_name = organization.get("name")
         return DirectoryOrganization(
             workos_organization_id=workos_organization_id,
@@ -456,6 +476,23 @@ class WorkOSDirectory:
                 "organization again links it",
                 organization.workos_organization_id,
             )
+
+    async def creator_role(
+        self, organization: DirectoryOrganization, subject: str
+    ) -> str | None:
+        """Read a few times before answering None: the membership of an
+        organization the members service has just created can take a moment
+        to be listed (`_CREATOR_ROLE_WAITS`)."""
+        if organization.workos_organization_id is None:
+            return ORGANIZATION_ADMIN_ROLE
+        for wait in (*_CREATOR_ROLE_WAITS, None):
+            role = await self.membership_role(
+                subject, organization.workos_organization_id
+            )
+            if role is not None or wait is None:
+                return role
+            await asyncio.sleep(wait)
+        return None
 
     async def join(self, organization: Organization, user_id: str, role: str) -> None:
         if organization.workos_organization_id is None:

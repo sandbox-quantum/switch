@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 
 import pytest
 from fastapi import FastAPI
@@ -17,8 +18,10 @@ from sqlalchemy import select
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from switch_core.authz import ORGANIZATION_ADMIN_ROLE
 from switch_core.db.models import (
     Invitation,
+    OidcIdentity,
     Organization,
     OrganizationMember,
     Tenant,
@@ -28,19 +31,23 @@ from switch_core.db.models import (
 from switch_core.db.session_scope import tenant_session
 from switch_core.db.stores.invitation_store import InvitationStore
 from switch_core.db.stores.join_domain_store import JoinDomainStore
+from switch_core.db.stores.user_store import UserStore
 from switch_core.gateway import dependencies as gw_deps
 from switch_core.gateway.auth import LINKED_ORGANIZATION_REFUSAL
+from switch_core.gateway.license_acceptance import current_license
 from switch_core.organization_directory import (
     NO_DIRECTORY_CHANGE,
     AdminToken,
     CreatorToken,
     DirectoryError,
+    DirectoryMembership,
     DirectoryOrganization,
     DirectoryRefusal,
     DirectoryUnavailable,
     MemberChange,
 )
 from tests.switch_core.gateway.test_organization_routes import (
+    _KEYRING,
     _agent,
     _app,
     _client,
@@ -54,6 +61,7 @@ from tests.switch_core.gateway.test_organization_routes import (
 )
 from tests.switch_core.test_workspace_creation import _add_is_blocked_by_lock
 
+ISSUER = "https://sign-in.example.test"
 UNREACHABLE = "The organization directory could not be reached."
 NOT_ALLOWED = "The organization's plan allows no more members."
 NOTHING_CHANGED = "Nothing was changed."
@@ -104,6 +112,16 @@ class _Directory:
 
     async def discard_organization(self, organization: DirectoryOrganization) -> None:
         self._answer("discard", organization.workos_organization_id)
+
+    async def memberships_at_sign_in(
+        self, subject: str
+    ) -> list[DirectoryMembership] | None:
+        return []
+
+    async def creator_role(
+        self, organization: DirectoryOrganization, subject: str
+    ) -> str | None:
+        return ORGANIZATION_ADMIN_ROLE
 
     async def join(self, organization: Organization, user_id: str, role: str) -> None:
         self._answer("join", organization.id, user_id, role)
@@ -202,6 +220,41 @@ def _with(
     return app
 
 
+def _creating_with(
+    session_factory: async_sessionmaker[AsyncSession], directory: _Directory
+) -> FastAPI:
+    """`_with`, on a server whose organizations are created in the
+    directory, as one answering with a WorkOS organization is."""
+    app = _with(session_factory, directory)
+    directory.identity_issuer = ISSUER
+    app.dependency_overrides[gw_deps.get_config] = lambda: SimpleNamespace(
+        keyring=_KEYRING,
+        gateway_cookie_secure=False,
+        gateway_tenant_choice_enabled=False,
+        gateway_signup_mode="open",
+        gateway_max_workspaces_per_user=3,
+        organizations_created_in_directory=True,
+        one_organization_one_workspace=True,
+        dashboard_base_url="https://rooms.example.test",
+    )
+    return app
+
+
+async def _creator(session_factory: async_sessionmaker[AsyncSession]) -> str:
+    """Someone signed in through the directory who has accepted the license:
+    who may create an organization there."""
+    user_id = await _user(session_factory, "user")
+    async with session_factory() as session:
+        user = await session.get(User, user_id)
+        assert user is not None
+        await UserStore().record_license_acceptance(
+            session, user, current_license().version
+        )
+        session.add(OidcIdentity(user_id=user_id, iss=ISSUER, sub=f"user_{user_id}"))
+        await session.commit()
+    return user_id
+
+
 def _unavailable(response, outcome: str = NOTHING_CHANGED) -> None:
     assert response.status_code == 503, response.text
     assert response.json()["detail"] == f"{UNREACHABLE} {outcome}"
@@ -240,9 +293,11 @@ class TestCreating:
     async def test_the_directory_records_it_first_and_its_ids_are_kept(
         self, session_factory, directory: _Directory
     ) -> None:
-        ada = await _user(session_factory, "user")
+        ada = await _creator(session_factory)
 
-        async with _client(_with(session_factory, directory), ada, None) as client:
+        async with _client(
+            _creating_with(session_factory, directory), ada, None
+        ) as client:
             response = await client.post("/organizations", json={"name": "Acme"})
 
         assert response.status_code == 201, response.text
@@ -258,10 +313,12 @@ class TestCreating:
     async def test_an_unreachable_directory_creates_nothing_and_counts_nothing(
         self, session_factory, unavailable: _Directory
     ) -> None:
-        ada = await _user(session_factory, "user")
+        ada = await _creator(session_factory)
         name = _name("Refused")
 
-        async with _client(_with(session_factory, unavailable), ada, None) as client:
+        async with _client(
+            _creating_with(session_factory, unavailable), ada, None
+        ) as client:
             response = await client.post("/organizations", json={"name": name})
 
         _unavailable(response)
@@ -277,17 +334,64 @@ class TestCreating:
     async def test_a_refusal_by_its_own_rules_is_409(
         self, session_factory, refusing: _Directory
     ) -> None:
-        ada = await _user(session_factory, "user")
+        ada = await _creator(session_factory)
 
-        async with _client(_with(session_factory, refusing), ada, None) as client:
+        async with _client(
+            _creating_with(session_factory, refusing), ada, None
+        ) as client:
             response = await client.post("/organizations", json={"name": "Acme"})
 
         assert response.status_code == 409, response.text
         assert response.json()["detail"] == f"{NOT_ALLOWED} {NOTHING_CHANGED}"
 
-    async def test_the_directory_discards_it_when_switch_cannot_create_it(
+    async def test_one_whose_workspace_cannot_be_made_opens_next_time(
         self, session_factory, directory: _Directory
     ) -> None:
+        """The directory keeps what it made either way, so the organization
+        linked to it is kept too, with its creator, and nothing is
+        discarded: creating it again opens it with its workspace."""
+        ada = await _creator(session_factory)
+        failing = _creating_with(session_factory, directory)
+        failing.dependency_overrides[gw_deps.get_client_lifecycle] = lambda: (
+            _FailingLifecycle()
+        )
+
+        async with _client(failing, ada, None) as client:
+            with pytest.raises(RuntimeError, match="provisioning failed"):
+                await client.post("/organizations", json={"name": "Acme"})
+        async with _client(
+            _creating_with(session_factory, directory), ada, None
+        ) as client:
+            again = await client.post("/organizations", json={"name": "Acme"})
+
+        assert again.status_code == 201, again.text
+        assert directory.asked == [("create", ada, "Acme"), ("create", ada, "Acme")]
+        async with session_factory() as session:
+            organizations = (
+                await session.scalars(
+                    select(Organization.id).where(
+                        Organization.workos_organization_id == "org_EXAMPLE"
+                    )
+                )
+            ).all()
+        assert organizations == [again.json()["organization"]["id"]]
+        assert again.json()["workspace"]["name"] == "Default"
+
+    async def test_switch_s_own_organization_is_discarded_when_it_cannot_be_made(
+        self, session_factory
+    ) -> None:
+        """One the directory keeps nothing for is taken back from it whole."""
+
+        class _Unlinked(_Directory):
+            async def create_organization(
+                self, creator: User, name: str, creator_token: CreatorToken
+            ) -> DirectoryOrganization:
+                self._answer("create", creator.id, name)
+                return DirectoryOrganization(
+                    workos_organization_id=None, customer_id=None, name=None
+                )
+
+        directory = _Unlinked(None)
         ada = await _user(session_factory, "user")
         app = _with(session_factory, directory)
         app.dependency_overrides[gw_deps.get_client_lifecycle] = lambda: (
@@ -298,7 +402,7 @@ class TestCreating:
             with pytest.raises(RuntimeError, match="provisioning failed"):
                 await client.post("/organizations", json={"name": "Acme"})
 
-        assert directory.asked == [("create", ada, "Acme"), ("discard", "org_EXAMPLE")]
+        assert directory.asked == [("create", ada, "Acme"), ("discard", None)]
 
     async def test_nothing_is_locked_while_the_directory_is_asked(
         self, session_factory
@@ -306,7 +410,7 @@ class TestCreating:
         """The directory can take a minute: the caller's row is locked only
         once it has answered, so another request of theirs is not refused
         meanwhile, and no connection waits idle on it."""
-        ada = await _user(session_factory, "user")
+        ada = await _creator(session_factory)
         locked_meanwhile: list[bool] = []
 
         class _Slow(_Directory):
@@ -327,7 +431,9 @@ class TestCreating:
                     await other.rollback()
                 return await super().create_organization(creator, name, creator_token)
 
-        async with _client(_with(session_factory, _Slow(None)), ada, None) as client:
+        async with _client(
+            _creating_with(session_factory, _Slow(None)), ada, None
+        ) as client:
             response = await client.post("/organizations", json={"name": "Acme"})
 
         assert response.status_code == 201, response.text
@@ -337,9 +443,11 @@ class TestCreating:
     async def test_an_unusable_name_is_refused_before_the_directory_is_asked(
         self, session_factory, directory: _Directory
     ) -> None:
-        ada = await _user(session_factory, "user")
+        ada = await _creator(session_factory)
 
-        async with _client(_with(session_factory, directory), ada, None) as client:
+        async with _client(
+            _creating_with(session_factory, directory), ada, None
+        ) as client:
             response = await client.post("/organizations", json={"name": "!!!"})
 
         assert response.status_code == 400

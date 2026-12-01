@@ -25,6 +25,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Protocol
 
+from switch_core.authz import ORGANIZATION_ADMIN_ROLE
 from switch_core.db.models import Organization, User
 
 
@@ -85,6 +86,16 @@ class DirectoryUnavailable(DirectoryError):
 
 class DirectoryRefusal(DirectoryError):
     """The directory refused the change by its own rules: trying again won't."""
+
+
+class OrganizationCreatedNotRead(DirectoryUnavailable):
+    """The directory created the organization but could not be read back for
+    what Switch keeps of it, so nothing is linked yet. Creating it again
+    finds the same one there and links it then."""
+
+    def __init__(self, workos_organization_id: str, message: str) -> None:
+        super().__init__(message)
+        self.workos_organization_id = workos_organization_id
 
 
 class DirectorySignInRequired(DirectoryError):
@@ -188,6 +199,15 @@ class OrganizationDirectory(Protocol):
         that follow it."""
         ...
 
+    async def creator_role(
+        self, organization: DirectoryOrganization, subject: str
+    ) -> str | None:
+        """The role the person signed in as `subject` holds, by the
+        directory, in the organization `create_organization` answered with,
+        or None if they hold none there: it may be one they created before
+        and have since left or been moved out of."""
+        ...
+
     async def join(self, organization: Organization, user_id: str, role: str) -> None:
         """Make `user_id` a `role` member of `organization`. Only asked for
         someone who is not a member yet."""
@@ -282,6 +302,12 @@ class LocalDirectory:
 
     async def discard_organization(self, organization: DirectoryOrganization) -> None:
         return None
+
+    async def creator_role(
+        self, organization: DirectoryOrganization, subject: str
+    ) -> str | None:
+        # Switch's own: its creator is its `org_admin`.
+        return ORGANIZATION_ADMIN_ROLE
 
     async def join(self, organization: Organization, user_id: str, role: str) -> None:
         return None

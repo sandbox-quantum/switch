@@ -576,6 +576,17 @@ class UserStore:
         user.team_survey_answered_at = datetime.now(UTC)
         await session.flush()
 
+    async def record_created_directory_organization(
+        self, session: AsyncSession, user_id: str, workos_organization_id: str
+    ) -> None:
+        """Keep `workos_organization_id` as the directory organization
+        `user_id` created (`User.created_directory_organization_id`)."""
+        await session.execute(
+            update(User)
+            .where(User.id == user_id)
+            .values(created_directory_organization_id=workos_organization_id)
+        )
+
     async def record_license_acceptance(
         self, session: AsyncSession, user: User, version: str
     ) -> None:

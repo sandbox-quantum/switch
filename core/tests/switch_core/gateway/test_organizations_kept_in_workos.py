@@ -14,10 +14,21 @@ from types import SimpleNamespace
 
 import httpx
 import jwt
+import pytest
+from fastapi import FastAPI
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from switch_core.db.models import Organization, OrganizationAuditEvent, User
+from switch_core import workos_directory
+from switch_core.db.models import (
+    OidcIdentity,
+    Organization,
+    OrganizationAuditEvent,
+    OrganizationMember,
+    Tenant,
+    TenantMember,
+    User,
+)
 from switch_core.db.session_scope import tenant_session
 from switch_core.db.stores.user_store import UserStore
 from switch_core.gateway import dependencies as gw_deps
@@ -27,19 +38,27 @@ from switch_core.gateway.license_acceptance import current_license
 from switch_core.gateway.license_acceptance import router as license_router
 from switch_core.gateway.tenants import LAST_OPEN_WORKSPACE
 from switch_core.gateway.workspace_creation import (
+    IN_AN_ORGANIZATION_ALREADY,
+    NOT_IN_IT_ANY_MORE,
     OPERATOR_CANNOT_CREATE,
+    ensure_default_workspace,
 )
 from tests.switch_core.gateway.test_member_changes_with_workos import (
+    ISSUER,
     WORKOS_ORGANIZATION,
     _client_on,
     _signed_in_through_workos,
     _with,
     _WorkOS,
 )
+from tests.switch_core.gateway.test_organization_directory_routes import (
+    _FailingLifecycle,
+)
 from tests.switch_core.gateway.test_organization_routes import (
     _KEYRING,
     _app,
     _client,
+    _FakeClientLifecycle,
     _operator,
     _user,
     _workspaces_created,
@@ -49,7 +68,9 @@ from tests.switch_core.gateway.test_tenant_resolution import _session_app
 
 class _Accounts(_WorkOS):
     """`_WorkOS`, with the members service creating accounts: each person
-    gets one, named as they first asked, and is answered with it after."""
+    gets one, named as they first asked, and is answered with it after.
+    Whoever asks is listed in it as `creator_role` from then on (None: not
+    at all), and as a member of `elsewhere` throughout."""
 
     def __init__(self) -> None:
         super().__init__({})
@@ -57,9 +78,15 @@ class _Accounts(_WorkOS):
         self.names: dict[str, str] = {}
         self.invitations: list[dict[str, str]] = []
         self.invitation_calls: list[tuple[str, str, str]] = []
+        self.creator_role: str | None = "org_admin"
+        self.read_back_fails = False
+        self.elsewhere: str | None = None
+        self.memberships_fail = False
 
     def api(self, request: httpx.Request) -> httpx.Response:
         if request.url.path == f"/organizations/{WORKOS_ORGANIZATION}":
+            if self.read_back_fails:
+                return httpx.Response(503, json={"message": "Unavailable."})
             return httpx.Response(
                 200,
                 json={
@@ -68,7 +95,35 @@ class _Accounts(_WorkOS):
                     "metadata": {"tenant_id": "ten_EXAMPLE"},
                 },
             )
+        if request.url.path == "/user_management/organization_memberships":
+            return self._memberships(request)
         return super().api(request)
+
+    def _memberships(self, request: httpx.Request) -> httpx.Response:
+        if self.memberships_fail:
+            return httpx.Response(503, json={"message": "Unavailable."})
+        listed = []
+        if self.elsewhere is not None:
+            listed.append((self.elsewhere, "om_elsewhere", "member"))
+        if self.created and self.creator_role is not None:
+            listed.append((WORKOS_ORGANIZATION, "om_creator", self.creator_role))
+        asked = request.url.params.get("organization_id")
+        return httpx.Response(
+            200,
+            json={
+                "data": [
+                    {
+                        "id": membership_id,
+                        "user_id": request.url.params["user_id"],
+                        "organization_id": organization,
+                        "role": {"slug": role},
+                    }
+                    for organization, membership_id, role in listed
+                    if asked in (None, organization)
+                ],
+                "list_metadata": {"after": None},
+            },
+        )
 
     def members_service(self, request: httpx.Request) -> httpx.Response:
         if request.url.path.startswith("/v1/auth/tenants/invitations"):
@@ -134,7 +189,29 @@ async def _signed_in_newcomer(
     ada = await _user(session_factory, "user")
     if license_accepted:
         await _accept_the_license(session_factory, ada)
+    async with session_factory() as session:
+        session.add(OidcIdentity(user_id=ada, iss=ISSUER, sub=f"user_{ada}"))
+        await session.commit()
     return ada, await _signed_in_through_workos(session_factory, ada)
+
+
+def _capped(app: FastAPI) -> FastAPI:
+    """`app`, on a server where each person creates one organization, with
+    one workspace (`GATEWAY_ONE_ORGANIZATION_ONE_WORKSPACE`)."""
+    config = app.dependency_overrides[gw_deps.get_config]()
+    app.dependency_overrides[gw_deps.get_config] = lambda: SimpleNamespace(
+        **{**vars(config), "one_organization_one_workspace": True}
+    )
+    return app
+
+
+async def _organizations_created(
+    session_factory: async_sessionmaker[AsyncSession], user_id: str
+) -> int:
+    async with session_factory() as session:
+        user = await session.get(User, user_id)
+    assert user is not None
+    return user.organizations_created
 
 
 class TestCreating:
@@ -201,24 +278,254 @@ class TestCreating:
         assert body["workspace"]["name"] == "Default"
         assert await _workspaces_created(session_factory, ada) == 1
 
-    async def test_one_already_linked_here_is_refused_naming_it(
+    async def test_one_already_linked_here_opens_for_its_creator(
         self, session_factory
     ) -> None:
-        """WorkOS answers a second creation with the creator's first account,
-        which Switch already follows: nothing new is made."""
+        """The first attempt's workspace couldn't be made, so nothing was
+        counted. With one organization per person, WorkOS answers the next
+        with the same account, which Switch already follows: it opens with
+        its workspace, and nothing new is made."""
         ada, isid = await _signed_in_newcomer(session_factory)
         workos = _Accounts()
+        failing = _capped(_with(session_factory, workos))
+        failing.dependency_overrides[gw_deps.get_client_lifecycle] = lambda: (
+            _FailingLifecycle()
+        )
+
+        async with _client_on(failing, ada, None, isid) as client:
+            with pytest.raises(RuntimeError, match="provisioning failed"):
+                await client.post("/organizations", json={"name": "Acme"})
+        assert await _organizations_created(session_factory, ada) == 0
+        async with _client_on(
+            _capped(_with(session_factory, workos)), ada, None, isid
+        ) as client:
+            again = await client.post("/organizations", json={"name": "Second"})
+
+        assert again.status_code == 201, again.text
+        assert again.json()["organization"]["name"] == "Acme"
+        assert again.json()["workspace"]["name"] == "Default"
+        assert len(workos.created) == 2
+        async with session_factory() as session:
+            linked = (
+                await session.scalars(
+                    select(Organization.id).where(
+                        Organization.workos_organization_id == WORKOS_ORGANIZATION
+                    )
+                )
+            ).all()
+        assert linked == [again.json()["organization"]["id"]]
+        assert await _organizations_created(session_factory, ada) == 0
+
+    async def test_with_one_organization_per_person_it_is_counted(
+        self, session_factory
+    ) -> None:
+        ada, isid = await _signed_in_newcomer(session_factory)
+
+        async with _client_on(
+            _capped(_with(session_factory, _Accounts())), ada, None, isid
+        ) as client:
+            created = await client.post("/organizations", json={"name": "Acme"})
+            again = await client.post("/organizations", json={"name": "Second"})
+
+        assert created.status_code == 201, created.text
+        assert await _organizations_created(session_factory, ada) == 1
+        assert again.status_code == 409, again.text
+
+    async def test_someone_already_in_an_organization_there_is_refused(
+        self, session_factory
+    ) -> None:
+        """auth-gateway would make them a second: it limits only what each
+        person created."""
+        ada, isid = await _signed_in_newcomer(session_factory)
+        workos = _Accounts()
+        workos.elsewhere = "org_SOMEONE_ELSES"
 
         async with _client_on(
             _with(session_factory, workos), ada, None, isid
         ) as client:
-            first = await client.post("/organizations", json={"name": "Acme"})
-            again = await client.post("/organizations", json={"name": "Second"})
+            response = await client.post("/organizations", json={"name": "Acme"})
 
-        assert first.status_code == 201, first.text
-        assert again.status_code == 409
-        assert "already created an organization, Acme" in again.json()["detail"]
-        assert await _workspaces_created(session_factory, ada) == 1
+        assert response.status_code == 409, response.text
+        assert response.json()["detail"] == IN_AN_ORGANIZATION_ALREADY
+        assert workos.created == []
+        assert await _workspaces_created(session_factory, ada) == 0
+
+    async def test_one_created_but_not_read_back_is_connected_by_trying_again(
+        self, session_factory
+    ) -> None:
+        """Trying again isn't refused for the membership the first attempt
+        gave them there."""
+        ada, isid = await _signed_in_newcomer(session_factory)
+        workos = _Accounts()
+        workos.read_back_fails = True
+
+        async with _client_on(
+            _with(session_factory, workos), ada, None, isid
+        ) as client:
+            failed = await client.post("/organizations", json={"name": "Acme"})
+            workos.read_back_fails = False
+            again = await client.post("/organizations", json={"name": "Acme"})
+
+        assert failed.status_code == 503, failed.text
+        assert failed.json()["detail"].startswith(
+            "Your organization was created in your organization's account, but "
+            "Switch couldn't read it back to connect it"
+        )
+        assert failed.json()["detail"].endswith(
+            "Try again in a moment: trying again connects the same one."
+        )
+        assert again.status_code == 201, again.text
+        async with session_factory() as session:
+            user = await session.get(User, ada)
+        assert user is not None
+        assert user.created_directory_organization_id == WORKOS_ORGANIZATION
+
+    async def test_a_creator_listed_as_a_member_joins_as_one(
+        self, session_factory
+    ) -> None:
+        ada, isid = await _signed_in_newcomer(session_factory)
+        workos = _Accounts()
+        workos.creator_role = "member"
+
+        async with _client_on(
+            _with(session_factory, workos), ada, None, isid
+        ) as client:
+            response = await client.post("/organizations", json={"name": "Acme"})
+
+        assert response.status_code == 201, response.text
+        body = response.json()
+        assert body["organization"]["role"] == "member"
+        assert body["workspace"]["organization_role"] == "member"
+        async with session_factory() as session:
+            member = await session.get(
+                OrganizationMember, (body["organization"]["id"], ada)
+            )
+        assert member is not None and member.role == "member"
+
+    async def test_a_creator_no_longer_in_it_is_refused(
+        self, session_factory, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """WorkOS still answers with the account they made before, which
+        they have since left or been removed from."""
+        monkeypatch.setattr(workos_directory, "_CREATOR_ROLE_WAITS", (0.0, 0.0))
+        ada, isid = await _signed_in_newcomer(session_factory)
+        workos = _Accounts()
+        workos.creator_role = None
+
+        async with _client_on(
+            _with(session_factory, workos), ada, None, isid
+        ) as client:
+            response = await client.post("/organizations", json={"name": "Acme"})
+
+        assert response.status_code == 409, response.text
+        assert response.json()["detail"] == NOT_IN_IT_ANY_MORE
+        async with session_factory() as session:
+            assert (
+                await session.scalar(
+                    select(Organization.id).where(
+                        Organization.workos_organization_id == WORKOS_ORGANIZATION
+                    )
+                )
+                is None
+            )
+        assert await _workspaces_created(session_factory, ada) == 0
+
+    async def test_the_creator_has_no_admin_row_in_its_workspace(
+        self, session_factory
+    ) -> None:
+        """Its Org Admins administer it through the organization."""
+        ada, isid = await _signed_in_newcomer(session_factory)
+
+        async with _client_on(
+            _with(session_factory, _Accounts()), ada, None, isid
+        ) as client:
+            response = await client.post("/organizations", json={"name": "Acme"})
+
+        assert response.status_code == 201, response.text
+        workspace = response.json()["workspace"]
+        assert (workspace["role"], workspace["organization_role"]) == (
+            "member",
+            "org_admin",
+        )
+        async with tenant_session(session_factory, workspace["id"]) as session:
+            member = await session.get(TenantMember, (workspace["id"], ada))
+        assert member is not None and member.role == "member"
+
+    async def test_the_cap_reached_meanwhile_counts_nothing_and_makes_nothing(
+        self, session_factory
+    ) -> None:
+        """Another creation of theirs used the last allowance while
+        auth-gateway answered this one."""
+        ada, isid = await _signed_in_newcomer(session_factory)
+
+        class _Meanwhile(_Accounts):
+            async def members_service(self, request: httpx.Request) -> httpx.Response:
+                if request.url.path == "/v1/auth/tenants":
+                    async with session_factory() as session:
+                        user = await session.get(User, ada)
+                        assert user is not None
+                        user.workspaces_created = 3
+                        await session.commit()
+                return super().members_service(request)
+
+        async with _client_on(
+            _with(session_factory, _Meanwhile()), ada, None, isid
+        ) as client:
+            response = await client.post("/organizations", json={"name": "Acme"})
+
+        assert response.status_code == 403, response.text
+        async with session_factory() as session:
+            assert (
+                await session.scalar(
+                    select(Organization.id).where(
+                        Organization.workos_organization_id == WORKOS_ORGANIZATION
+                    )
+                )
+                is None
+            )
+        assert await _workspaces_created(session_factory, ada) == 3
+        assert await _organizations_created(session_factory, ada) == 0
+
+    async def test_a_sign_in_at_the_same_moment_makes_no_second_workspace(
+        self, session_factory
+    ) -> None:
+        """A sign-in reaching the new organization while its Default is
+        being made skips it, rather than making another."""
+        ada, isid = await _signed_in_newcomer(session_factory)
+        signed_in: list[object] = []
+
+        class _SignInMeanwhile(_FakeClientLifecycle):
+            async def create_tenant(self, name, slug, organization_id):
+                signed_in.append(
+                    await ensure_default_workspace(
+                        session_factory,
+                        _FakeClientLifecycle(session_factory),
+                        UserStore(),
+                        organization_id,
+                        source="sign_in",
+                        wait_for_lock=False,
+                        actor_id=None,
+                    )
+                )
+                return await super().create_tenant(name, slug, organization_id)
+
+        app = _with(session_factory, _Accounts())
+        app.dependency_overrides[gw_deps.get_client_lifecycle] = lambda: (
+            _SignInMeanwhile(session_factory)
+        )
+        async with _client_on(app, ada, None, isid) as client:
+            response = await client.post("/organizations", json={"name": "Acme"})
+
+        assert response.status_code == 201, response.text
+        assert signed_in == [None]
+        organization_id = response.json()["organization"]["id"]
+        async with session_factory() as session:
+            workspaces = (
+                await session.scalars(
+                    select(Tenant.id).where(Tenant.organization_id == organization_id)
+                )
+            ).all()
+        assert workspaces == [response.json()["workspace"]["id"]]
 
     async def test_a_sign_in_that_has_ended_signs_in_again(
         self, session_factory
@@ -288,20 +595,10 @@ class TestItsOneWorkspace:
         self, session_factory
     ) -> None:
         ada, _, workspace_id = await self._created(session_factory)
-        app = _session_app(session_factory, signup_mode="open")
-        app.dependency_overrides[gw_deps.get_organization_directory] = _with(
-            session_factory, _Accounts()
-        ).dependency_overrides[gw_deps.get_organization_directory]
-        app.dependency_overrides[gw_deps.get_config] = lambda: SimpleNamespace(
-            keyring=_KEYRING,
-            gateway_signup_mode="open",
-            gateway_max_workspaces_per_user=3,
-            organizations_created_in_directory=True,
-            one_organization_one_workspace=False,
-            invite_email_enabled=False,
-        )
 
-        async with _client(app, ada, workspace_id) as client:
+        async with _client(
+            _session_with(session_factory, _Accounts()), ada, workspace_id
+        ) as client:
             response = await client.get("/auth/session")
 
         assert response.status_code == 200, response.text
@@ -309,6 +606,87 @@ class TestItsOneWorkspace:
         assert body["tenant"]["organization_role"] == "org_admin"
         assert body["can_add_workspace"] is False
         assert body["organizations_in_directory"] is True
+
+
+def _session_with(
+    session_factory: async_sessionmaker[AsyncSession], workos: _Accounts
+) -> FastAPI:
+    """`/auth/session`, on a server whose organizations are created in
+    WorkOS."""
+    app = _session_app(session_factory, signup_mode="open")
+    app.dependency_overrides[gw_deps.get_organization_directory] = _with(
+        session_factory, workos
+    ).dependency_overrides[gw_deps.get_organization_directory]
+    app.dependency_overrides[gw_deps.get_config] = lambda: SimpleNamespace(
+        keyring=_KEYRING,
+        gateway_signup_mode="open",
+        gateway_max_workspaces_per_user=3,
+        organizations_created_in_directory=True,
+        one_organization_one_workspace=False,
+        invite_email_enabled=False,
+    )
+    return app
+
+
+class TestTheSessionOffersCreating:
+    """To someone in no workspace yet, creating is offered only when
+    creating would be allowed."""
+
+    async def _session(
+        self, session_factory, user_id: str, workos: _Accounts
+    ) -> dict[str, object]:
+        async with _client(
+            _session_with(session_factory, workos), user_id, None
+        ) as client:
+            response = await client.get("/auth/session")
+        assert response.status_code == 200, response.text
+        return response.json()
+
+    async def test_to_someone_in_no_organization_there(self, session_factory) -> None:
+        ada, _ = await _signed_in_newcomer(session_factory)
+
+        body = await self._session(session_factory, ada, _Accounts())
+
+        assert (body["can_create_workspace"], body["organizations_unreadable"]) == (
+            True,
+            False,
+        )
+
+    async def test_not_to_someone_already_in_one_there(self, session_factory) -> None:
+        ada, _ = await _signed_in_newcomer(session_factory)
+        workos = _Accounts()
+        workos.elsewhere = "org_SOMEONE_ELSES"
+
+        body = await self._session(session_factory, ada, workos)
+
+        assert (body["can_create_workspace"], body["organizations_unreadable"]) == (
+            False,
+            False,
+        )
+
+    async def test_not_while_their_organizations_cannot_be_read(
+        self, session_factory
+    ) -> None:
+        """Onboarding offers trying again instead of telling them they're in
+        no organization."""
+        ada, _ = await _signed_in_newcomer(session_factory)
+        workos = _Accounts()
+        workos.memberships_fail = True
+
+        body = await self._session(session_factory, ada, workos)
+
+        assert (body["can_create_workspace"], body["organizations_unreadable"]) == (
+            False,
+            True,
+        )
+
+    async def test_not_to_the_operator(self, session_factory) -> None:
+        """Creating would refuse them (`OPERATOR_CANNOT_CREATE`)."""
+        operator_id = await _operator(session_factory)
+
+        body = await self._session(session_factory, operator_id, _Accounts())
+
+        assert body["can_create_workspace"] is False
 
 
 class TestInvitingThroughTheDirectory:

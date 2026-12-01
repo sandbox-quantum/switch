@@ -100,7 +100,9 @@ class _WorkOS:
                     {
                         "id": listed[0],
                         "user_id": subject,
-                        "organization_id": request.url.params["organization_id"],
+                        "organization_id": request.url.params.get(
+                            "organization_id", WORKOS_ORGANIZATION
+                        ),
                         "role": {"slug": listed[1]},
                     }
                 ],
