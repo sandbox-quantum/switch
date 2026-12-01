@@ -129,6 +129,12 @@ from switch_core.delivery.decision import (
     DECISION_NOTICE_EVERY_SECONDS,
     decision_request,
 )
+from switch_core.delivery.fan_out import (
+    AgentTurnsHeld,
+    FanOutLimits,
+    TooManyAddressed,
+    agent_turns_reached,
+)
 from switch_core.delivery.recipient import (
     NOTHING,
     AgentRecipient,
@@ -389,6 +395,7 @@ class RoomReads:
         group_id: str | None,
         members: list[RoomMember],
         read_only: ReadOnlyState | None,
+        agent_turns: int,
     ) -> None:
         self.tenant_id = tenant_id
         self.room_id = room_id
@@ -398,6 +405,8 @@ class RoomReads:
         self.members = members
         # Whether the room is frozen or archived (`room_read_only.py`).
         self.read_only = read_only
+        # Messages in a row in which an agent named an agent (`Room.agent_turns`).
+        self.agent_turns = agent_turns
         self._services = services
         self._client_store = client_store
         self._budget_store = budget_store
@@ -522,6 +531,7 @@ class RoomReads:
             group_id=room.group_id,
             members=sorted(members, key=lambda member: member.agent.id),
             read_only=read_only_state(room),
+            agent_turns=room.agent_turns,
         )
 
     def member(self, client_id: str | None) -> RoomMember | None:
@@ -741,6 +751,9 @@ class _Plan:
     # once it has committed (`delivery/decision.py`): recorded in
     # `pending_decisions` with the message.
     undecided: bool = False
+    # What the room is told once the row has committed, when it is told
+    # anything: that agents have reached `FanOutLimits.agent_turns`.
+    notice: str | None = None
     # The post, when what is undecided is a post of files.
     post: _UndecidedPost | None = None
 
@@ -883,6 +896,14 @@ class Routed:
         warning = router.mention_warning(reads, row)
         if warning is not None:
             work.append(("A mention heads-up from Switch", warning))
+        if plan.notice is not None:
+            notice = plan.notice
+            work.append(
+                (
+                    "The notice that agents have named one another long enough",
+                    lambda: router.tell_room(reads, notice),
+                )
+            )
         if plan.undecided:
             router.wake_decisions(reads.tenant_id)
         if work:
@@ -1076,6 +1097,7 @@ class MessageRouter:
         decision_gate: DecisionGate,
         decision_max_age_seconds: float,
         send_limits: SendLimits,
+        fan_out: FanOutLimits,
     ) -> None:
         """`decisions` is the decision client, None when this server does
         not route by decision (the `decision_routing` flag is off), and
@@ -1087,6 +1109,7 @@ class MessageRouter:
         sends by admit their messages through it first."""
         self.services = services
         self.send_limits = send_limits
+        self._fan_out = fan_out
         self._messages = message_store
         self._conversation = conversation
         self._decisions = decisions
@@ -1207,6 +1230,7 @@ class MessageRouter:
             plan = await self._decide(
                 session, reads, unwritten, sender_client_id=message.sender_client_id
             )
+            self._admit_reach(reads, message, plan)
         # With an announcer, the row and its own events are announced once the
         # caller has committed (`Routed.committed`), in a batch, rather than by
         # the triggers from inside this transaction (`announcer.py`).
@@ -1246,6 +1270,7 @@ class MessageRouter:
                     unwritten,
                     sender_client_id=message.sender_client_id,
                 )
+                self._admit_reach(reads, message, plan)
         row = to_inbound(message, attachments, transport_room_id=transport_room_id)
         deadline_in: float | None = None
         stored: list[tuple[str, int]] = []
@@ -1271,6 +1296,7 @@ class MessageRouter:
                         )
                     ),
                 )
+            await self._count_agent_turns(session, reads, message, plan)
             stored = await self._store_own_events(session, reads, plan.deliveries, row)
         return Routed(
             self,
@@ -1293,6 +1319,68 @@ class MessageRouter:
                 else None
             ),
         )
+
+    def _admit_reach(self, reads: RoomReads, message: Message, plan: _Plan) -> None:
+        """Raise `TooManyAddressed` for a message naming more agents than one
+        may, and `AgentTurnsHeld` for an agent's message naming an agent once
+        agents have named one another as long as they may with no person
+        writing. Before the row is written, so a refused one writes nothing."""
+        named = sum(1 for _, delivery in plan.deliveries if delivery.named)
+        if named > self._fan_out.max_addressed:
+            logger.warning(
+                "Refused a message naming %d agents in room %s (at most %d)",
+                named,
+                reads.room_id,
+                self._fan_out.max_addressed,
+            )
+            raise TooManyAddressed(named, self._fan_out.max_addressed)
+        most = self._fan_out.agent_turns
+        if (
+            most
+            and named
+            and reads.agent_turns >= most
+            and reads.member(message.sender_client_id) is not None
+        ):
+            logger.warning(
+                "Refused an agent's message naming an agent in room %s: agents "
+                "have named one another in %d messages in a row with no person",
+                reads.room_id,
+                reads.agent_turns,
+            )
+            raise AgentTurnsHeld(most)
+
+    async def _count_agent_turns(
+        self, session: AsyncSession, reads: RoomReads, message: Message, plan: _Plan
+    ) -> None:
+        """Count an agent's message that names an agent towards
+        `FanOutLimits.agent_turns`, telling the room once the count reaches
+        it, and start the count again when a person writes."""
+        most = self._fan_out.agent_turns
+        if not most or message.sender_client_id is None:
+            return
+        if reads.member(message.sender_client_id) is not None:
+            if any(delivery.named for _, delivery in plan.deliveries):
+                turns = await self.services.room_store.count_agent_turn(
+                    session, reads.room_id
+                )
+                if turns == most:
+                    plan.notice = agent_turns_reached(most)
+        elif reads.agent_turns:
+            await self.services.room_store.reset_agent_turns(
+                session, reads.room_id, message.sender_client_id
+            )
+
+    async def tell_room(self, reads: RoomReads, body: str) -> None:
+        """Post `body` in the room as Switch's notice."""
+        if self._notices is None:
+            logger.warning(
+                "Room %s could not be told %r: no admin client posts notices in "
+                "this process",
+                reads.room_id,
+                body,
+            )
+            return
+        await self._notices(reads.tenant_id, reads.transport_room_id, body)
 
     @staticmethod
     async def _require_writable(

@@ -3403,8 +3403,10 @@ class AgentCore:
             LinkedRoomSpec,
             RoleSpec,
             RoomCreateConfig,
+            require_room_agents_fit,
         )
 
+        require_room_agents_fit(0, len(set(agent_names)))
         async with self.session_factory() as session:
             agent, _owner_id, owner_is_admin = await self._resolve_acting_identity(
                 session, agent_id

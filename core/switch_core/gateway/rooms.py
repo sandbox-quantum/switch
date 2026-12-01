@@ -130,10 +130,12 @@ from switch_core.room_policy import (
 from switch_core.room_service import (
     MembershipFixed,
     RoleSpec,
+    RoomAgentsFull,
     RoomCreateConfig,
     RoomService,
     names_the_owner,
     require_membership_changeable_from_outside,
+    require_room_agents_fit,
 )
 from switch_core.rooms_yaml import (
     GroupProvisionResult,
@@ -1519,6 +1521,10 @@ async def post_room_agents(
     # the one invite rule every path shares (`room_invites`).
     target_room = await authorize_room(session, room_store, room_id, principal, "read")
     _refuse_fixed_membership(target_room)
+    try:
+        require_room_agents_fit(0, len(set(req.agent_ids)))
+    except RoomAgentsFull as full:
+        raise HTTPException(status_code=400, detail=str(full)) from full
     try:
         await require_user_may_invite(
             session,

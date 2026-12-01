@@ -108,7 +108,7 @@ from tests.integration.conftest import (
     _truncate_all,
 )
 from tests.ownership import process_lease_on
-from tests.routing import unlimited_sends
+from tests.routing import default_fan_out, unlimited_sends
 
 # Agents driven by a host process, which is what the benchmark spawns. The
 # profile has to say so: `session_passive` would suppress the addressed
@@ -548,6 +548,7 @@ async def _serve(
         decision_gate=DecisionGate.from_config(config),
         decision_max_age_seconds=120,
         send_limits=unlimited_sends(),
+        fan_out=default_fan_out(),
     )
 
     provisioning: Provisioning = PostgresProvisioning(
