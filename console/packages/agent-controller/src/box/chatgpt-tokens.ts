@@ -5,10 +5,13 @@ import { proxiedTokenPost } from './proxy-transport';
 import type { TokenPost } from './vertex-tokens';
 
 /**
- * A Codex ChatGPT sign-in (`codex login`'s `auth.json`) held for the provider
- * gateway (`provider-gateway.ts`). The gateway adds its access token and
- * account id to each call to the ChatGPT backend; the agents' Codex gets only
- * the gateway's base URL and its own opaque token, never these.
+ * A ChatGPT sign-in held for the provider gateway (`provider-gateway.ts`):
+ * Codex's (`codex login`'s `auth.json`) or OpenCode's (the `openai` entry of
+ * its `auth.json`, written by its ChatGPT sign-in, which uses Codex's client
+ * id and backend). The gateway adds its access token and account id to each
+ * call to the ChatGPT backend; the agents' CLI gets only the gateway's base
+ * URL and its own opaque token, never these. A renewed sign-in is kept in the
+ * shape it was given in.
  *
  * The access token is renewed shortly before it expires, and once more when
  * the backend refuses it. OpenAI's refresh tokens rotate and a used one is
@@ -18,8 +21,9 @@ import type { TokenPost } from './vertex-tokens';
  * the refresh token, the access token and the endpoint's answer are never
  * logged.
  *
- * The refresh is Codex's own (openai/codex `codex-rs/login`): a
- * `refresh_token` grant to OpenAI's token endpoint with Codex's client id.
+ * The refresh is Codex's own (openai/codex `codex-rs/login`), which
+ * OpenCode's codex plugin repeats: a `refresh_token` grant to OpenAI's token
+ * endpoint with Codex's client id.
  */
 
 /** OpenAI's token endpoint: the only place a refresh token is ever sent. */
@@ -89,16 +93,33 @@ function text(value: unknown): string | null {
   return typeof value === 'string' && value.trim() !== '' ? value : null;
 }
 
-/** The ChatGPT account an id token names (`https://api.openai.com/auth`.`chatgpt_account_id`). */
-function accountOf(idToken: unknown): string | null {
-  const id = text(idToken);
+/** The ChatGPT account a token names (`https://api.openai.com/auth`.`chatgpt_account_id`). */
+function accountOf(token: unknown): string | null {
+  const id = text(token);
   const auth = id ? claims(id)?.['https://api.openai.com/auth'] : null;
   return auth && typeof auth === 'object'
     ? text((auth as Record<string, unknown>).chatgpt_account_id)
     : null;
 }
 
+/** OpenCode's ChatGPT sign-in: the `openai` entry of its `auth.json`, of type `oauth`. */
+function openCodeEntry(auth: Record<string, unknown>): Record<string, unknown> | null {
+  const entry = auth.openai;
+  if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return null;
+  return (entry as Record<string, unknown>).type === 'oauth'
+    ? (entry as Record<string, unknown>)
+    : null;
+}
+
 function tokensOf(auth: Record<string, unknown>): Tokens | null {
+  const opencode = openCodeEntry(auth);
+  if (opencode) {
+    const access = text(opencode.access);
+    const refresh = text(opencode.refresh);
+    const accountId = text(opencode.accountId) ?? accountOf(access);
+    if (!access || !refresh || !accountId) return null;
+    return { access, refresh, accountId, clientId: CODEX_CLIENT_ID };
+  }
   const tokens = auth.tokens;
   if (!tokens || typeof tokens !== 'object' || Array.isArray(tokens)) return null;
   const t = tokens as Record<string, unknown>;
@@ -175,7 +196,7 @@ export class ChatgptTokens {
     private readonly deps: ChatgptTokensDeps
   ) {
     const auth = parseChatgptSignIn(login.credential);
-    if (!auth) throw new Error('This Codex sign-in file holds no ChatGPT sign-in.');
+    if (!auth) throw new Error('This sign-in file holds no ChatGPT sign-in.');
     this.auth = auth;
     this.tokens = tokensOf(auth)!;
     this.revision = login.revision;
@@ -263,7 +284,7 @@ export class ChatgptTokens {
     const access = text(body.access_token);
     if (answer.status !== 200 || !access) {
       // Never the body: it can echo what was sent.
-      this.deps.log.warn('OpenAI did not renew a Codex ChatGPT sign-in', {
+      this.deps.log.warn('OpenAI did not renew a ChatGPT sign-in', {
         provider: this.login.provider,
         status: answer.status,
       });
@@ -272,24 +293,43 @@ export class ChatgptTokens {
       throw new ChatgptRefreshRefused(answer.status);
     }
     if (generation !== this.generation) return;
-    const previous = (this.auth.tokens ?? {}) as Record<string, unknown>;
-    const idToken = text(body.id_token) ?? previous.id_token;
     const refresh = text(body.refresh_token) ?? this.tokens.refresh;
-    const accountId = text(previous.account_id) ?? accountOf(idToken) ?? this.tokens.accountId;
-    this.auth = {
-      ...this.auth,
-      tokens: {
-        ...previous,
-        id_token: idToken,
-        access_token: access,
-        refresh_token: refresh,
-        account_id: accountId,
-      },
-      last_refresh: new Date(this.now()).toISOString(),
-    };
+    const opencode = openCodeEntry(this.auth);
+    let accountId: string;
+    if (opencode) {
+      accountId = text(opencode.accountId) ?? accountOf(access) ?? this.tokens.accountId;
+      // OpenCode's own reckoning of `expires`: the answer's lifetime, else the token's.
+      const lifetime = typeof body.expires_in === 'number' ? body.expires_in * 1000 : null;
+      const exp = claims(access)?.exp;
+      const expires =
+        lifetime !== null
+          ? this.now() + lifetime
+          : typeof exp === 'number'
+            ? exp * 1000
+            : this.now() + 3_600_000;
+      this.auth = {
+        ...this.auth,
+        openai: { ...opencode, type: 'oauth', access, refresh, expires, accountId },
+      };
+    } else {
+      const previous = (this.auth.tokens ?? {}) as Record<string, unknown>;
+      const idToken = text(body.id_token) ?? previous.id_token;
+      accountId = text(previous.account_id) ?? accountOf(idToken) ?? this.tokens.accountId;
+      this.auth = {
+        ...this.auth,
+        tokens: {
+          ...previous,
+          id_token: idToken,
+          access_token: access,
+          refresh_token: refresh,
+          account_id: accountId,
+        },
+        last_refresh: new Date(this.now()).toISOString(),
+      };
+    }
     this.tokens = { ...this.tokens, access, refresh, accountId };
     this.lineage.add(digest(refresh));
-    this.deps.log.info('Renewed a Codex ChatGPT sign-in', { provider: this.login.provider });
+    this.deps.log.info('Renewed a ChatGPT sign-in', { provider: this.login.provider });
     this.keep();
   }
 
@@ -305,7 +345,7 @@ export class ChatgptTokens {
     if (!save) {
       this.unsaved = false;
       this.deps.log.warn(
-        'A renewed Codex ChatGPT sign-in is kept in memory only: this controller keeps no sealing key, so it is lost when the controller restarts',
+        'A renewed ChatGPT sign-in is kept in memory only: this controller keeps no sealing key, so it is lost when the controller restarts',
         { provider: this.login.provider }
       );
       return;
@@ -320,16 +360,13 @@ export class ChatgptTokens {
       if (error instanceof LoginReplaced) {
         this.replaced = true;
         this.unsaved = false;
-        this.deps.log.info(
-          'A Codex ChatGPT sign-in was replaced in Switch; its renewals are not kept',
-          {
-            provider: this.login.provider,
-          }
-        );
+        this.deps.log.info('A ChatGPT sign-in was replaced in Switch; its renewals are not kept', {
+          provider: this.login.provider,
+        });
         return;
       }
       this.deps.log.warn(
-        'Could not keep a renewed Codex ChatGPT sign-in with Switch; offering it again shortly',
+        'Could not keep a renewed ChatGPT sign-in with Switch; offering it again shortly',
         { provider: this.login.provider, error: error instanceof Error ? error.name : 'unknown' }
       );
     }

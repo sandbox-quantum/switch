@@ -1,10 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import type { GivenLogin } from '../sealed-logins';
-import { fakeChatgptSignIn } from '../testing/chatgpt-sign-in';
+import { fakeChatgptSignIn, fakeOpenCodeSignIn } from '../testing/chatgpt-sign-in';
 import { ChatgptTokenCache, ChatgptTokens } from './chatgpt-tokens';
 import {
   BOX_BROWSER_SIGN_IN,
   gatewayPlanFor,
+  isOpenCodeGatewayAuth,
   type LoginCaches,
   VertexTokenCache,
   vertexUpstream,
@@ -47,6 +48,7 @@ function quietChatgpt(): ChatgptTokenCache {
 }
 
 const CODEX_SIGN_IN = fakeChatgptSignIn({ expMs: Date.now() + 3_600_000, refresh: 'rt-REAL' });
+const OPENCODE_SIGN_IN = fakeOpenCodeSignIn({ expMs: Date.now() + 3_600_000, refresh: 'rt-REAL' });
 
 function quietVertex(): VertexTokenCache {
   return new VertexTokenCache(
@@ -73,6 +75,10 @@ describe('the CLI never gets the login', () => {
       'a Codex ChatGPT sign-in',
       login({ provider: 'codex', kind: 'auth-json', credential: CODEX_SIGN_IN }),
     ],
+    [
+      'an OpenCode ChatGPT sign-in',
+      login({ provider: 'opencode', kind: 'auth-json', credential: OPENCODE_SIGN_IN }),
+    ],
   ] as const) {
     it(`${name}: the environment holds the gateway and its token only`, () => {
       const plan = gatewayPlanFor(given, quietCache())!;
@@ -91,8 +97,8 @@ describe('the CLI never gets the login', () => {
 });
 
 describe('a browser sign-in on a box', () => {
-  it('is offered only for a provider whose sign-in ends in a login the gateway fronts', () => {
-    expect(BOX_BROWSER_SIGN_IN).toEqual(['claude', 'codex']);
+  it('is offered for every provider the box carries; the gateway fronts the logins three of them end with', () => {
+    expect(BOX_BROWSER_SIGN_IN).toEqual(['claude', 'codex', 'opencode', 'cursor', 'antigravity']);
     // What `claude setup-token` and `codex login --device-auth` end with.
     expect(
       gatewayPlanFor(login({ kind: 'setup-token', credential: 'sk-ant-oat01-x' }), quietCache())
@@ -103,13 +109,13 @@ describe('a browser sign-in on a box', () => {
         quietCache()
       )
     ).not.toBeNull();
-    // OpenCode's ChatGPT sign-in is in its own file, which the gateway doesn't front.
+    // What `opencode auth login` with ChatGPT's device code ends with.
     expect(
       gatewayPlanFor(
-        login({ provider: 'opencode', kind: 'auth-json', credential: CODEX_SIGN_IN }),
+        login({ provider: 'opencode', kind: 'auth-json', credential: OPENCODE_SIGN_IN }),
         quietCache()
       )
-    ).toBeNull();
+    ).not.toBeNull();
   });
 });
 
@@ -205,6 +211,32 @@ describe('each login', () => {
     expect(plan.codexConfig!(ENDPOINT)).toContain(`base_url = "${ENDPOINT}/backend-api/codex"`);
   });
 
+  it('an OpenCode ChatGPT sign-in: the ChatGPT backend, and OpenCode signed in to ChatGPT with the agent’s token at the gateway', async () => {
+    const plan = gatewayPlanFor(
+      login({ provider: 'opencode', kind: 'auth-json', credential: OPENCODE_SIGN_IN }),
+      quietCache()
+    )!;
+    expect(plan.route.provider).toBe('chatgpt');
+    expect(plan.route.upstream).toBe('https://chatgpt.com');
+    expect(plan.route.rejected).toBeTypeOf('function');
+    const credential = await plan.route.credential();
+    expect(credential.value).toBe(`Bearer ${JSON.parse(OPENCODE_SIGN_IN).openai.access}`);
+    expect(credential.extra).toEqual({ 'chatgpt-account-id': 'acct-fake-0001' });
+    expect(plan.codexConfig).toBeUndefined();
+    const env = plan.env(ENDPOINT, TOKEN);
+    expect(JSON.parse(env.OPENCODE_CONFIG_CONTENT!)).toEqual({
+      provider: { openai: { options: { baseURL: `${ENDPOINT}/backend-api/codex` } } },
+      disabled_providers: ['opencode'],
+    });
+    const auth = JSON.parse(env.OPENCODE_AUTH_CONTENT!).openai;
+    expect(auth).toMatchObject({ type: 'oauth', access: TOKEN, refresh: 'switch-gateway' });
+    // Never renewed by OpenCode itself: it would call OpenAI with a placeholder.
+    expect(auth.expires).toBeGreaterThan(Date.parse('2099-01-01'));
+    const isToken = (value: string) => value.startsWith('swpg_');
+    expect(isOpenCodeGatewayAuth(env.OPENCODE_AUTH_CONTENT!, isToken)).toBe(true);
+    expect(isOpenCodeGatewayAuth(OPENCODE_SIGN_IN, isToken)).toBe(false);
+  });
+
   it('a login the gateway can’t front is not gateway-backed', () => {
     expect(
       gatewayPlanFor(login({ provider: 'cursor', kind: 'api-key', credential: 'k' }), quietCache())
@@ -227,6 +259,14 @@ describe('each login', () => {
         quietCache()
       )
     ).toBeNull();
+    // An OpenCode sign-in file with an API key in it, or a console login, isn't a ChatGPT sign-in.
+    for (const credential of [
+      JSON.stringify({ openai: { type: 'api', key: 'sk-proj-x' } }),
+      JSON.stringify({ format: 'switch-opencode-console-v1' }),
+    ])
+      expect(
+        gatewayPlanFor(login({ provider: 'opencode', kind: 'auth-json', credential }), quietCache())
+      ).toBeNull();
   });
 });
 

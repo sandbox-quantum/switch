@@ -44,3 +44,20 @@ export function fakeChatgptSignIn(options: {
     last_refresh: '2026-01-01T00:00:00Z',
   });
 }
+
+/** `auth.json` as OpenCode's ChatGPT sign-in writes it: the `openai` entry, of type `oauth`. */
+export function fakeOpenCodeSignIn(options: {
+  expMs: number;
+  refresh?: string;
+  marker?: string;
+}): string {
+  return JSON.stringify({
+    openai: {
+      type: 'oauth',
+      refresh: options.refresh ?? 'rt-fake-1',
+      access: fakeAccessToken(options.expMs, options.marker),
+      expires: options.expMs,
+      accountId: FAKE_ACCOUNT,
+    },
+  });
+}

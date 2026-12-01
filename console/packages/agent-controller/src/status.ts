@@ -287,6 +287,8 @@ type ProviderEntry = {
 export function unusableLoginMessage(login: Pick<GivenLogin, 'provider' | 'kind'>): string {
   if (login.provider === 'codex' && login.kind === 'auth-json')
     return 'Switch Cloud uses a Codex sign-in file only when it holds a ChatGPT sign-in (from `codex login`). Sign Codex in with the browser, or add an OpenAI API key.';
+  if (login.provider === 'opencode' && login.kind === 'auth-json')
+    return 'Switch Cloud uses an OpenCode sign-in file only when it holds a ChatGPT sign-in. Sign OpenCode in with the browser.';
   if (login.provider === 'claude' && login.kind === 'vertex')
     return "Switch Cloud can't use Vertex AI in this login's region. Give it a Claude setup token or API key, or a Vertex AI login in a region with its own endpoint.";
   return `Switch Cloud can't use this ${login.provider} login. Give it an API key instead.`;

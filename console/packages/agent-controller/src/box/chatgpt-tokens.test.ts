@@ -1,7 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import type { Logger } from '../log';
 import type { GivenLogin } from '../sealed-logins';
-import { FAKE_ACCOUNT, fakeAccessToken, fakeChatgptSignIn } from '../testing/chatgpt-sign-in';
+import {
+  FAKE_ACCOUNT,
+  fakeAccessToken,
+  fakeChatgptSignIn,
+  fakeOpenCodeSignIn,
+} from '../testing/chatgpt-sign-in';
 import {
   CHATGPT_TOKEN_URL,
   ChatgptRefreshRefused,
@@ -187,6 +192,40 @@ describe('renewing it', () => {
     expect(kept.last_refresh).toBe(new Date(now).toISOString());
     // What Switch kept parses back as the same sign-in, at its newest rotation.
     expect(parseChatgptSignIn(saved[1]!.credential)).not.toBeNull();
+  });
+
+  it('renews an OpenCode sign-in the same way, and keeps it in OpenCode’s own shape', async () => {
+    const endpoint = rotatingEndpoint();
+    const saved: { replaces: string; credential: string }[] = [];
+    const original = JSON.parse(fakeOpenCodeSignIn({ expMs: NOW - 1, refresh: 'rt-1' }));
+    original.anthropic = { type: 'api', key: 'kept-as-is' };
+    const tokens = new ChatgptTokens(
+      { ...given(JSON.stringify(original), '4'), provider: 'opencode' },
+      { save: savesInto(saved), log: recordingLog(), post: endpoint.post, now: () => NOW }
+    );
+    expect((await tokens.credential()).value).toBe(
+      `Bearer ${fakeAccessToken(NOW + 3_600_000, 'fresh-2')}`
+    );
+    expect(endpoint.posts[0]!.form).toEqual({
+      grant_type: 'refresh_token',
+      client_id: CODEX_CLIENT_ID,
+      refresh_token: 'rt-1',
+    });
+    await tokens.settled();
+    expect(saved.map((save) => save.replaces)).toEqual(['4']);
+    const kept = JSON.parse(saved[0]!.credential);
+    expect(kept).toEqual({
+      openai: {
+        type: 'oauth',
+        refresh: 'rt-2',
+        access: fakeAccessToken(NOW + 3_600_000, 'fresh-2'),
+        // No lifetime in the answer: the access token's own expiry, as OpenCode reads it.
+        expires: Math.floor((NOW + 3_600_000) / 1000) * 1000,
+        accountId: FAKE_ACCOUNT,
+      },
+      anthropic: { type: 'api', key: 'kept-as-is' },
+    });
+    expect(parseChatgptSignIn(saved[0]!.credential)).not.toBeNull();
   });
 
   it('offers a rotation Switch did not take again, and stops once Switch holds a newer login', async () => {

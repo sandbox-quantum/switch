@@ -700,6 +700,9 @@ describe('ProviderStatuses with logins given to the machine', () => {
       expect(unusableLoginMessage({ provider: 'codex', kind: 'auth-json' })).toMatch(
         /add an OpenAI API key/
       );
+      expect(unusableLoginMessage({ provider: 'opencode', kind: 'auth-json' })).toMatch(
+        /holds a ChatGPT sign-in\. Sign OpenCode in with the browser/
+      );
       // On v2 the product is Switch Cloud: "cloud machine" means a v1 machine.
       for (const kind of ['auth-json', 'vertex', 'setup-token'] as const)
         for (const provider of ['codex', 'claude', 'cursor'] as const)

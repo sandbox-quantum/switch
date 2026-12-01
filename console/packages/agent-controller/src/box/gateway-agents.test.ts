@@ -5,7 +5,7 @@ import { ensureRelayCredentials } from '../controller';
 import { silentLogger } from '../log';
 import type { LocalRelay } from '../relay';
 import type { GivenLogin } from '../sealed-logins';
-import { fakeAccessToken, fakeChatgptSignIn } from '../testing/chatgpt-sign-in';
+import { fakeAccessToken, fakeChatgptSignIn, fakeOpenCodeSignIn } from '../testing/chatgpt-sign-in';
 import { FakeRuntime } from '../testing/fake-runtime';
 import { ChatgptTokenCache, ChatgptTokens } from './chatgpt-tokens';
 import {
@@ -378,6 +378,18 @@ describe('a probe of a login', () => {
   it('is null for a login the gateway can’t front', async () => {
     const cursor = given('1', { provider: 'cursor', kind: 'api-key', credential: 'cursor-key' });
     expect(await gatewayProbe('probe-2', cursor, deps)).toBeNull();
+    expect(deps.gateway.probes()).toBe(0);
+  });
+
+  it('answers for an OpenCode ChatGPT sign-in itself, as for Codex', async () => {
+    const live = given('1', {
+      provider: 'opencode',
+      kind: 'auth-json',
+      credential: fakeOpenCodeSignIn({ expMs: Date.now() + 3_600_000 }),
+    });
+    expect(await gatewayProbe('probe-oc', live, deps)).toEqual({
+      readiness: expect.objectContaining({ status: 'authenticated' }),
+    });
     expect(deps.gateway.probes()).toBe(0);
   });
 

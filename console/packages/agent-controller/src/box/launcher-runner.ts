@@ -2,6 +2,7 @@ import { type SharedHostConfig, watcherHealthFileSchema } from '@switch-console/
 import { z } from 'zod';
 import type { HostTickets } from '../host-tickets';
 import type { AgentObservation, AgentRunner, LaunchOptions, RelayCredentials } from '../runtime';
+import { isOpenCodeGatewayAuth } from './gateway-logins';
 import type { LauncherLink } from './launcher-link';
 import type { HostFailure, ReplyCode } from './launcher-protocol';
 import type { OwnerMarkers } from './owner-marker';
@@ -15,8 +16,10 @@ import type { OwnerMarkers } from './owner-marker';
  * gateway token and the marker key never cross.
  */
 /**
- * Variables that can carry a credential. On a split box a login must never
- * reach the agents container: logins come through the provider gateway. So
+ * Variables that can carry a credential. On a split box a given login must
+ * never reach the agents container: logins come through the provider gateway
+ * (Cursor's and Antigravity's browser sign-ins, kept in the agents' home, are
+ * the exception, and never travel in a launch's environment). So
  * for each of these, a launch allows only an empty value (how a login is
  * cleared) or one of the gateway's own per-agent tokens (`swpg_…`), and
  * refuses anything else before anything is ordered.
@@ -43,14 +46,22 @@ const CREDENTIAL_NAME =
   /^AWS_|(^|_)(API_KEY|AUTH_TOKEN|OAUTH_TOKEN|ACCESS_TOKEN|SECRET|SECRET_KEY|PASSWORD|CREDENTIALS|PRIVATE_KEY|SESSION_TOKEN)$/;
 const GATEWAY_TOKEN = /^swpg_[A-Za-z0-9_-]{16,256}$/;
 
-/** The credential-carrying variables in `env` whose value is neither empty nor a gateway token. */
+const isGatewayToken = (value: string) => GATEWAY_TOKEN.test(value);
+
+/**
+ * The credential-carrying variables in `env` whose value is neither empty nor
+ * a gateway token. OpenCode's inline sign-in (`OPENCODE_AUTH_CONTENT`) is held
+ * to the same rule: only the one `openCodeGatewayEnv` gives, around a gateway token.
+ */
 export function credentialsCrossing(env: Record<string, string>): string[] {
   return Object.entries(env)
-    .filter(
-      ([name, value]) =>
-        ((CREDENTIAL_ENV_KEYS as readonly string[]).includes(name) || CREDENTIAL_NAME.test(name)) &&
-        value !== '' &&
-        !GATEWAY_TOKEN.test(value)
+    .filter(([name, value]) =>
+      name === 'OPENCODE_AUTH_CONTENT'
+        ? value !== '' && !isOpenCodeGatewayAuth(value, isGatewayToken)
+        : ((CREDENTIAL_ENV_KEYS as readonly string[]).includes(name) ||
+            CREDENTIAL_NAME.test(name)) &&
+          value !== '' &&
+          !isGatewayToken(value)
     )
     .map(([name]) => name)
     .sort();

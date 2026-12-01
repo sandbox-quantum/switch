@@ -27,14 +27,21 @@ export type GatewayPlan = {
 export type LoginCaches = { vertex: VertexTokenCache; chatgpt: ChatgptTokenCache };
 
 /**
- * The providers a box signs in through a browser: those whose sign-in ends in
- * a login `gatewayPlanFor` fronts. Claude Code's ends in a setup token and
- * Codex's in a ChatGPT sign-in, which the gateway renews itself. OpenCode's
- * ChatGPT sign-in is in OpenCode's own file, which the gateway doesn't front,
- * and Cursor and Antigravity keep theirs inside the CLI, so the agents would
- * hold the login.
+ * The providers a box signs in through a browser. Claude Code's sign-in ends
+ * in a setup token, and Codex's and OpenCode's in a ChatGPT sign-in, which
+ * `gatewayPlanFor` fronts (the gateway renews a ChatGPT sign-in itself).
+ * Cursor and Antigravity read their login only from their own files, so
+ * theirs is kept on the box where the agents' CLI reads it (`kept-logins.ts`):
+ * for those two the agents hold the real login, a risk accepted because a box
+ * is one person's.
  */
-export const BOX_BROWSER_SIGN_IN: readonly string[] = ['claude', 'codex'];
+export const BOX_BROWSER_SIGN_IN: readonly string[] = [
+  'claude',
+  'codex',
+  'opencode',
+  'cursor',
+  'antigravity',
+];
 
 /** One `VertexTokens` per login revision, shared by every agent using it. */
 export class VertexTokenCache {
@@ -93,6 +100,60 @@ export function codexGatewayConfig(baseUrl: string): string {
     `model_providers.${CODEX_GATEWAY_PROVIDER} = { name = "Switch provider gateway", ` +
     `base_url = ${JSON.stringify(baseUrl)}, env_key = "OPENAI_API_KEY", wire_api = "responses" }\n`
   );
+}
+
+/** The refresh token and account OpenCode is given: placeholders, as the gateway holds the real ones. */
+const OPENCODE_PLACEHOLDER = 'switch-gateway';
+/** Far enough ahead (2100) that OpenCode never tries to renew the sign-in itself. */
+const OPENCODE_NEVER_EXPIRES = 4_102_444_800_000;
+
+/**
+ * OpenCode's environment for a gateway-backed ChatGPT sign-in: a ChatGPT
+ * sign-in (`OPENCODE_AUTH_CONTENT`, which OpenCode reads in place of its
+ * `auth.json`) whose access token is the agent's opaque token and which never
+ * expires, and its `openai` provider's base URL on the gateway
+ * (`OPENCODE_CONFIG_CONTENT`, over its other configuration), with OpenCode's
+ * own free backend (OpenCode Zen) off, as the box image has it, so a session
+ * never picks a model there. In ChatGPT mode
+ * OpenCode shapes its calls for the ChatGPT backend and sends them to
+ * `<baseURL>/responses`; it sends them to chatgpt.com instead only for a base
+ * URL with `/v1/responses` in it, which this never has.
+ */
+export function openCodeGatewayEnv(baseUrl: string, token: string): Record<string, string> {
+  return {
+    OPENCODE_AUTH_CONTENT: openCodeGatewayAuth(token),
+    OPENCODE_CONFIG_CONTENT: JSON.stringify({
+      provider: { openai: { options: { baseURL: baseUrl } } },
+      disabled_providers: ['opencode'],
+    }),
+  };
+}
+
+function openCodeGatewayAuth(token: string): string {
+  return JSON.stringify({
+    openai: {
+      type: 'oauth',
+      access: token,
+      refresh: OPENCODE_PLACEHOLDER,
+      expires: OPENCODE_NEVER_EXPIRES,
+      accountId: OPENCODE_PLACEHOLDER,
+    },
+  });
+}
+
+/** Whether `value` is exactly the OpenCode sign-in `openCodeGatewayEnv` gives for some gateway token. */
+export function isOpenCodeGatewayAuth(
+  value: string,
+  isGatewayToken: (token: string) => boolean
+): boolean {
+  try {
+    const access = (JSON.parse(value) as { openai?: { access?: unknown } }).openai?.access;
+    return (
+      typeof access === 'string' && isGatewayToken(access) && value === openCodeGatewayAuth(access)
+    );
+  } catch {
+    return false;
+  }
 }
 
 /** What a Codex session signs in with: only the gateway's token. */
@@ -188,6 +249,23 @@ export function gatewayPlanFor(login: GivenLogin, caches: LoginCaches): GatewayP
       },
       env: (_endpoint, token) => codexEnv(token),
       codexConfig: (endpoint) => codexGatewayConfig(`${endpoint}/backend-api/codex`),
+    };
+  }
+  // OpenCode's ChatGPT sign-in: the same tokens, backend and renewal as Codex's.
+  if (
+    login.provider === 'opencode' &&
+    login.kind === 'auth-json' &&
+    parseChatgptSignIn(login.credential)
+  ) {
+    const tokens = caches.chatgpt.for(login);
+    return {
+      route: {
+        provider: 'chatgpt',
+        upstream: upstreamFor('chatgpt'),
+        credential: () => tokens.credential(),
+        rejected: (value) => tokens.rejected(value),
+      },
+      env: (endpoint, token) => openCodeGatewayEnv(`${endpoint}/backend-api/codex`, token),
     };
   }
   return null;

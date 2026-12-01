@@ -115,9 +115,10 @@ export function gatewayEnvironment(
  *
  * Codex is the exception: it reaches the gateway only through configuration,
  * which a probe can't carry, so its CLI would only say it isn't signed in.
- * The gateway answers for it instead (`readiness`): a ChatGPT sign-in is
- * signed in when the gateway holds a live access token for it, renewing it
- * if it must, exactly as an agent's first call would.
+ * The gateway answers for it instead (`readiness`), and for every ChatGPT
+ * sign-in (OpenCode's too, whose CLI check reads only its own files): a
+ * ChatGPT sign-in is signed in when the gateway holds a live access token for
+ * it, renewing it if it must, exactly as an agent's first call would.
  */
 export async function gatewayProbe(
   probeId: string,
@@ -128,7 +129,8 @@ export async function gatewayProbe(
 > {
   const plan = gatewayPlanFor(login, deps);
   if (!plan) return null;
-  if (plan.codexConfig) return { readiness: await gatewayReadiness(plan.route.credential) };
+  if (plan.codexConfig || plan.route.provider === 'chatgpt')
+    return { readiness: await gatewayReadiness(plan.route.credential) };
   const token = deps.gateway.mintProbe(probeId, plan.route);
   let ended = false;
   return {
