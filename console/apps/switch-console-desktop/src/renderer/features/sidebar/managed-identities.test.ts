@@ -12,6 +12,7 @@ const local = vi.hoisted(() => ({
   listeners: [] as ((event: unknown) => void)[],
   roomsPushed: false,
   failedWorkspaces: [] as { id: string; name: string }[],
+  membershipFailed: false,
 }));
 
 vi.mock('@renderer/lib/ipc', () => ({
@@ -41,7 +42,9 @@ vi.mock('@renderer/features/switch-servers/switch-rooms-store', () => ({
     get workspacesThatFailedToLoad() {
       return local.failedWorkspaces;
     },
-    errors: new Map(),
+    get membershipFailedInScope() {
+      return local.membershipFailed;
+    },
   },
 }));
 vi.mock('@renderer/features/managed-agents/use-user-changes', () => ({
@@ -207,6 +210,7 @@ describe('roomStateReconcileDue', () => {
     local.agents = [];
     local.roomsPushed = false;
     local.failedWorkspaces = [];
+    local.membershipFailed = false;
   });
 
   it('reads on every tick while rooms are not pushed', async () => {
@@ -226,6 +230,13 @@ describe('roomStateReconcileDue', () => {
   it('keeps the short rate while rooms are pushed if the last read failed', async () => {
     local.roomsPushed = true;
     local.failedWorkspaces = [{ id: 'ws-a', name: 'A' }];
+    await refreshSidebarRoomState(true);
+    expect(roomStateReconcileDue(Date.now())).toBe(true);
+  });
+
+  it('keeps the short rate while rooms are pushed if an agent’s rooms failed to load here', async () => {
+    local.roomsPushed = true;
+    local.membershipFailed = true;
     await refreshSidebarRoomState(true);
     expect(roomStateReconcileDue(Date.now())).toBe(true);
   });

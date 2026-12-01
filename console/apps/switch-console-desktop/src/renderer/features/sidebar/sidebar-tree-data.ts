@@ -217,7 +217,8 @@ function roomChangesPushed(): boolean {
  */
 export function roomStateReconcileDue(now: number): boolean {
   const failed =
-    switchRoomsStore.workspacesThatFailedToLoad.length > 0 || switchRoomsStore.errors.size > 0;
+    switchRoomsStore.workspacesThatFailedToLoad.length > 0 ||
+    switchRoomsStore.membershipFailedInScope;
   if (failed || !roomChangesPushed()) return true;
   return now - roomStateReadAt >= ROOM_STATE_PUSHED_RECONCILE_MS;
 }
