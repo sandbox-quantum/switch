@@ -29,6 +29,10 @@
       "sha256": "70dccadc71dd57573d61bc6a93206f211a1f789cacaaae0cafed6acb0982b476"
     },
     {
+      "path": "admission/bad/ephemeral-container-on-a-box.json",
+      "sha256": "b349a3ff94ffd6bf1d80beb39483a4cdae8137844a71ac4f21bd10a498a7abd4"
+    },
+    {
       "path": "admission/bad/evict-another-pod.json",
       "sha256": "70e1f859d9bc427f9d3af7d7fbb2b28b01b2e527e4f89aad2e6bb488731cc75e"
     },
