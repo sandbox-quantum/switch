@@ -2401,7 +2401,7 @@ class ChatService:
             args = f"@{agent.name}" + (
                 f" {message_id}" if message_id is not None else ""
             )
-            self._admit_message(user.id, args, command)
+            self._admit_into_room(tenant_id, room, user.id, args, command)
 
             if not await self._claim(
                 session,
@@ -2547,6 +2547,34 @@ class ChatService:
         )
         return sorted(rows, key=lambda m: m.seq)
 
+    def _admit_into_room(
+        self,
+        tenant_id: str,
+        room: Room,
+        user_id: str,
+        body: str,
+        command: str | None,
+    ) -> None:
+        """Admit a message, or the room command `command`: the sender's own
+        limits (`_admit_message`) together with the room's and the
+        workspace's ceilings (`send_ceilings.py`), all asked before any is
+        drawn on, each refusal as a ChatError."""
+        ceilings = self._router.send_ceilings
+        if ceilings is None:
+            self._admit_message(user_id, body, command)
+            return
+        try:
+            ceilings.admit(
+                tenant_id,
+                room.transport_room_id,
+                user_id,
+                command=command,
+                actor="human",
+                own=lambda: self._admit_message(user_id, body, command),
+            )
+        except SendRateLimited as error:
+            raise ChatError(429, "RATE_LIMITED", str(error)) from error
+
     async def _admitted_and_checked(
         self,
         tenant_id: str,
@@ -2572,7 +2600,7 @@ class ChatService:
             room, _ = await self.require_member(session, tenant_id, user, room_id)
             if await self._operation(session, user.id, request_id) is not None:
                 return body
-            self._admit_message(user.id, body, command)
+            self._admit_into_room(tenant_id, room, user.id, body, command)
             if not active:
                 return body
             files: list[tuple[bytes, str, str]] = []

@@ -639,6 +639,19 @@ class SwitchConfig(BaseSettings):
     # to send traffic to, so it does not.
     core_replicas: int = Field(default=1, ge=1)
 
+    # The most messages one room, and one workspace, take whoever sends them
+    # (`delivery/send_ceilings.py`): `burst` at once, then `per_minute`, kept
+    # by each process as its `core_replicas`-th share. Above any one sender's
+    # allowance (`message_rate_burst`, `message_rate_per_second`), and set so
+    # that a busy room of people and agents talking, or a busy workspace, does
+    # not reach them. A bridged room's people all reach the process holding
+    # its bridge, so they get that process's share: with 2 replicas, 30 at
+    # once and 60 a minute.
+    room_message_burst: int = Field(default=60, ge=1)
+    room_messages_per_minute: float = Field(default=120.0, gt=0)
+    workspace_message_burst: int = Field(default=600, ge=1)
+    workspace_messages_per_minute: float = Field(default=1200.0, gt=0)
+
     # The placeholder a log line carries when no tenant is bound at all —
     # deliberately not a tenant id, and it must not be set to one. An
     # authenticated request binds the caller's tenant (`gateway/auth.py`,

@@ -135,6 +135,7 @@ from switch_core.delivery.recipient import (
     file_index,
     post_anchor,
 )
+from switch_core.delivery.send_ceilings import SendCeilings
 from switch_core.delivery.send_limits import SendLimits
 from switch_core.logging_context import STRUCTURED_FIELDS, StructuredValue, log_context
 from switch_core.observability.catalogue import (
@@ -1016,6 +1017,10 @@ class _AfterCommit:
 class MessageRouter:
     """Decides every room row as it is written. One per process."""
 
+    # The room and workspace ceilings this process holds its share of
+    # (`use_ceilings`); None where nothing set them, which holds none.
+    send_ceilings: SendCeilings | None = None
+
     def __init__(
         self,
         *,
@@ -1067,6 +1072,11 @@ class MessageRouter:
         # deadlines came while theirs ran (`flush_groups_after`).
         self._flush_runs: dict[str, asyncio.Task[None]] = {}
         self._flush_again: set[str] = set()
+
+    def use_ceilings(self, ceilings: SendCeilings) -> None:
+        """The room and workspace ceilings every person's and agent's message
+        and room command is held to, as it is sent (`send_ceilings.py`)."""
+        self.send_ceilings = ceilings
 
     def use_notices(self, post: Callable[[str, str, str], Awaitable[None]]) -> None:
         """How a room is told auto-route is unavailable: `post(tenant_id,

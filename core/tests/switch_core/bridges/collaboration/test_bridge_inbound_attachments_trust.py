@@ -59,7 +59,7 @@ class _FakeHumanActor:
         self.uploads: list[str] = []
         self.media: list[dict[str, Any]] = []
 
-    def admit_message(self, authored: str | None) -> None:
+    def admit_message(self, authored: str | None, room_id: str) -> None:
         return None
 
     async def upload_media(self, data: bytes, mimetype: str, filename: str) -> str:

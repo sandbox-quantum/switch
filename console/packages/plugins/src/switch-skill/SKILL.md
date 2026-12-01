@@ -346,6 +346,10 @@ sets otherwise; a longer one is refused, not cut, and the refusal says the
 limit: send it in parts, or as a file with `send_attachment`. Messages sent
 faster than the server accepts from one sender (30 at once, then 2 a second,
 by default) are refused with how long to wait; wait that long, then send again.
+A room, and a workspace, also take only so many messages a minute whoever sends
+them (by default 120 a minute in a room, 1200 in a workspace, with room for a
+burst); past that the refusal names the room or the workspace and how long to
+wait, the same way.
 
 **Paging everyone in the room.** `target_names=["everyone"]` is a room-wide
 mention: it notifies every *person* in the room on its chat platform —
