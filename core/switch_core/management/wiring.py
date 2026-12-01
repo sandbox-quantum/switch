@@ -45,7 +45,11 @@ from switch_core.db.stores.agent_store import AgentStore
 from switch_core.db.stores.api_key_store import ApiKeyStore
 from switch_core.db.stores.room_store import RoomStore
 from switch_core.db.stores.switch_core_process_store import SwitchCoreProcessStore
-from switch_core.gateway.cloud_controllers import note_first_reply, set_cloud_enrollment
+from switch_core.gateway.cloud_controllers import (
+    PendingFirstReplies,
+    set_cloud_enrollment,
+    set_pending_replies,
+)
 from switch_core.management.agent_operations import ManagementAgentOperations
 from switch_core.management.auth import ManagementAuthenticator
 from switch_core.management.bindings import load_bindings
@@ -217,7 +221,9 @@ def build_management(
     # Switch Cloud machines that run the controller enroll with codes it mints.
     set_cloud_enrollment(service)
     # A box start's first reply is timed from an agent's next message.
-    set_reply_observer(partial(note_first_reply, session_factory))
+    pending_replies = PendingFirstReplies(session_factory)
+    set_pending_replies(pending_replies)
+    set_reply_observer(pending_replies.observe)
     authenticator = ManagementAuthenticator(
         session_factory=session_factory,
         controllers=controllers,

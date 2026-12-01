@@ -15,7 +15,10 @@ not import (`management/wiring.py` installs it here with
 
 from __future__ import annotations
 
+import asyncio
 import logging
+import time
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal, Protocol
 
@@ -55,7 +58,7 @@ from switch_core.observability.hosted import (
     reports_memory,
 )
 from switch_core.telemetry import emit_after_commit
-from switch_core.tenant_context import current_tenant_id
+from switch_core.tenant_context import current_tenant_id, no_tenant
 from switch_core.visibility.box_provision import (
     provision_times,
     record_controllers_revoked,
@@ -754,6 +757,8 @@ async def _record_start_timings(
         START_KEY: {**started, "ready_at": now.isoformat(), "pool": pool},
     }
     _log_start("hosted.box_start", case, pool, {**dict(segments), "total": total})
+    if _pending_replies is not None:
+        _pending_replies.starts_ready()
 
 
 def _log_start(event: str, case: str, pool: str, seconds: dict[str, float]) -> None:
@@ -787,8 +792,8 @@ async def note_first_reply(
     this revision and hasn't replied since, that's the start's first reply,
     timed from the person's request (`first_reply`) and from ready
     (`reply_after_ready`), and kept so it's counted once. Called for every
-    agent message (`agent_replies`), so the common case, nothing to time, is
-    one read. Ours to call only in the agent's own workspace."""
+    agent with a start pending (`PendingFirstReplies`). Ours to call only in
+    the agent's own workspace."""
     tenant_id = current_tenant_id()
     if tenant_id is None:
         return
@@ -838,6 +843,115 @@ async def note_first_reply(
     for stage, value in seconds.items():
         record_start_stage(case, stage, value, pool)
     _log_start("hosted.box_first_reply", case, pool, seconds)
+
+
+class PendingFirstReplies:
+    """Which agents have a box start waiting for its first reply, held in
+    memory so an agent's message costs nothing unless it's one of them: the
+    hook (`observe`) checks the set, and only reads the database for an agent
+    in it. The set is refreshed in the background, at most every
+    `REFRESH_SECONDS`, from the boxes whose start is ready and unreplied within
+    `WINDOW` (a reply later than that isn't a first reply worth timing), and
+    soon after this process marks a start ready (`starts_ready`). A reply that
+    comes before a refresh has seen its start isn't timed: a missed reading,
+    never a wrong one."""
+
+    REFRESH_SECONDS = 10.0
+    WINDOW = timedelta(hours=1)
+
+    def __init__(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self._factory = session_factory
+        self._clock = clock
+        self.agents: frozenset[str] = frozenset()
+        self._refreshed = float("-inf")
+        self._refreshing: asyncio.Task[None] | None = None
+
+    def starts_ready(self) -> None:
+        """A start just became ready here: refresh at the next message."""
+        self._refreshed = float("-inf")
+
+    async def observe(self, agent_id: str, at: datetime) -> None:
+        self._refresh_soon()
+        if agent_id not in self.agents:
+            return
+        self.agents = self.agents - {agent_id}
+        await note_first_reply(self._factory, agent_id, at)
+
+    def _refresh_soon(self) -> None:
+        if self._clock() - self._refreshed < self.REFRESH_SECONDS:
+            return
+        if self._refreshing is not None and not self._refreshing.done():
+            return
+        self._refreshed = self._clock()
+        self._refreshing = asyncio.create_task(self._refresh_logged())
+
+    async def _refresh_logged(self) -> None:
+        try:
+            await self.refresh(datetime.now(UTC))
+        except Exception as exc:
+            logger.warning(
+                "Could not read the box starts awaiting a first reply (%s).",
+                type(exc).__name__,
+            )
+
+    async def refresh(self, now: datetime) -> None:
+        """The agents on boxes whose start is ready and unreplied, within
+        `WINDOW`. One read of the ready boxes, then each pending box's
+        workspaces for its agents."""
+        with no_tenant():
+            async with self._factory() as session:
+                rows = (
+                    await session.execute(
+                        select(CloudMachine.id, CloudMachine.heartbeat).where(
+                            CloudMachine.backend == "box",
+                            CloudMachine.state == "ready",
+                        )
+                    )
+                ).all()
+        pending = []
+        for machine_id, heartbeat in rows:
+            started = (
+                (heartbeat or {}).get(START_KEY)
+                if isinstance(heartbeat, dict)
+                else None
+            )
+            ready = (
+                _when(started.get("ready_at")) if isinstance(started, dict) else None
+            )
+            if (
+                _awaits_reply(heartbeat)
+                and ready is not None
+                and now - ready <= self.WINDOW
+            ):
+                pending.append(machine_id)
+        agents: set[str] = set()
+        for machine_id in pending:
+            for workspace in await workspaces_on(self._factory, machine_id):
+                if workspace.controller_id is None:
+                    continue
+                async with tenant_session(self._factory, workspace.tenant_id) as scoped:
+                    agents.update(
+                        await scoped.scalars(
+                            select(AgentDefinition.agent_id).where(
+                                AgentDefinition.tenant_id == workspace.tenant_id,
+                                AgentDefinition.controller_id
+                                == workspace.controller_id,
+                            )
+                        )
+                    )
+        self.agents = frozenset(agents)
+
+
+_pending_replies: PendingFirstReplies | None = None
+
+
+def set_pending_replies(pending: PendingFirstReplies | None) -> None:
+    global _pending_replies
+    _pending_replies = pending
 
 
 def _awaits_reply(heartbeat: Any) -> bool:

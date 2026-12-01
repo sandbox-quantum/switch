@@ -16,6 +16,7 @@ from switch_core.gateway.cloud_controllers import (
     ENROLLED_KEY,
     START_KEY,
     STEPS_KEY,
+    PendingFirstReplies,
     note_first_reply,
 )
 from switch_core.observability.catalogue import (
@@ -365,3 +366,117 @@ async def test_a_pool_boxs_wait_for_its_code_reads_as_box_running_after_code_iss
     }
     assert 4 <= stages["code_issued"] <= 6
     assert 70 <= stages["box_running"] <= 80
+
+
+class _CountingFactory:
+    """A session factory that counts the sessions it opens."""
+
+    def __init__(self, factory: async_sessionmaker[AsyncSession]) -> None:
+        self._factory = factory
+        self.opened = 0
+
+    def __call__(self):
+        self.opened += 1
+        return self._factory()
+
+
+async def test_an_ordinary_message_reads_nothing_and_the_first_reply_reads_once(
+    harness: Harness,
+    hosted_metrics: MetricsRegistry,  # noqa: F811
+) -> None:
+    """The lead's condition: no database read on every agent message. An
+    agent with no start pending is answered from memory; one with a start
+    pending is read once, timed, and then answered from memory too."""
+    owner = await add_member(harness.session_factory, "ada")
+    async with (
+        _hosted_app(harness.session_factory, owner) as hosted,
+        harness.client() as client,
+    ):
+        box = await _box(harness, owner, hosted, client)
+        machine = await _state(harness, box)
+        await _click(harness, box.machine_id, datetime.now(UTC) - timedelta(seconds=20))
+        await _report(box, 1)
+        await _observe(box, machine.revision)
+    async with harness.session_factory() as session:
+        agent = await place_managed_agent(
+            session,
+            owner_id=owner.id,
+            controller_id=box.controller.controller_id,
+            name="buddy",
+        )
+        await session.commit()
+    counting = _CountingFactory(harness.session_factory)
+    pending = PendingFirstReplies(counting)  # type: ignore[arg-type]
+    await pending.refresh(datetime.now(UTC))
+    assert pending.agents == {agent.agent_id}
+    clock = [1000.0]
+    pending._clock = lambda: clock[0]  # type: ignore[method-assign]
+    pending._refreshed = clock[0]  # just refreshed: no background read due
+    _collect(hosted_metrics)
+
+    counting.opened = 0
+    await pending.observe("some-other-agent", datetime.now(UTC))
+    assert counting.opened == 0  # not pending: memory only
+    await pending.observe(agent.agent_id, datetime.now(UTC))
+    first = counting.opened
+    assert first >= 1  # the first reply: read and timed
+    await pending.observe(agent.agent_id, datetime.now(UTC))
+    assert counting.opened == first  # its second message: memory only
+    stages = {
+        attrs["stage"]
+        for attrs, _, _ in _collect(hosted_metrics)[HOSTED_START_SECONDS.name]
+    }
+    assert stages == {"first_reply", "reply_after_ready"}
+    # After the reply, a refresh no longer lists it.
+    await pending.refresh(datetime.now(UTC))
+    assert pending.agents == frozenset()
+
+
+async def test_a_start_older_than_the_window_is_not_pending(
+    harness: Harness,
+) -> None:
+    owner = await add_member(harness.session_factory, "ada")
+    async with (
+        _hosted_app(harness.session_factory, owner) as hosted,
+        harness.client() as client,
+    ):
+        box = await _box(harness, owner, hosted, client)
+        machine = await _state(harness, box)
+        await _click(harness, box.machine_id, datetime.now(UTC) - timedelta(seconds=20))
+        await _report(box, 1)
+        await _observe(box, machine.revision)
+    async with harness.session_factory() as session:
+        await place_managed_agent(
+            session,
+            owner_id=owner.id,
+            controller_id=box.controller.controller_id,
+            name="buddy",
+        )
+        await session.commit()
+    pending = PendingFirstReplies(harness.session_factory)
+    await pending.refresh(
+        datetime.now(UTC) + PendingFirstReplies.WINDOW + timedelta(minutes=1)
+    )
+    assert pending.agents == frozenset()
+
+
+async def test_a_refresh_runs_in_the_background_at_most_every_few_seconds(
+    harness: Harness,
+) -> None:
+    counting = _CountingFactory(harness.session_factory)
+    pending = PendingFirstReplies(counting)  # type: ignore[arg-type]
+    clock = [0.0]
+    pending._clock = lambda: clock[0]  # type: ignore[method-assign]
+    await pending.observe(
+        "a", datetime.now(UTC)
+    )  # starts a refresh, doesn't wait for it
+    assert pending._refreshing is not None
+    await pending._refreshing
+    opened = counting.opened
+    clock[0] += 1
+    await pending.observe("a", datetime.now(UTC))
+    assert pending._refreshing.done() and counting.opened == opened  # not due yet
+    pending.starts_ready()  # a start became ready here: due at once
+    await pending.observe("a", datetime.now(UTC))
+    await pending._refreshing
+    assert counting.opened > opened
