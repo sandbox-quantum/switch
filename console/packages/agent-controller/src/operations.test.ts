@@ -152,6 +152,52 @@ describe('executeOperation', () => {
     });
   });
 
+  it('checks a login sent only to be checked, answering fixed words only', async () => {
+    const check = (params: Record<string, unknown>) =>
+      operation({ kind: 'provider.check_login', agent_id: null, params });
+    const sealed = { alg: 'X25519-HKDF-SHA256-A256GCM', ciphertext: 'c' };
+    const asked: unknown[] = [];
+    const withVerdict = (verdict: 'ok' | 'rejected' | 'unreachable') =>
+      deps({
+        checkLogin: async (provider, given) => {
+          asked.push([provider, given]);
+          return { verdict };
+        },
+      }).deps;
+    expect(await executeOperation(check({ provider: 'codex', sealed }), withVerdict('ok'))).toEqual(
+      { outcome: 'succeeded', output: { verdict: 'ok' } }
+    );
+    expect(asked).toEqual([['codex', sealed]]);
+    expect(
+      await executeOperation(check({ provider: 'codex', sealed }), withVerdict('rejected'))
+    ).toEqual({
+      outcome: 'failed',
+      error: { code: 'login_rejected', message: "The provider didn't accept this codex login." },
+    });
+    expect(
+      await executeOperation(check({ provider: 'codex', sealed }), withVerdict('unreachable'))
+    ).toMatchObject({ outcome: 'failed', error: { code: 'login_not_checked' } });
+    const refused = deps({
+      checkLogin: async () => ({ problem: { code: 'provider_login_missing', message: 'No.' } }),
+    }).deps;
+    expect(await executeOperation(check({ provider: 'codex', sealed }), refused)).toEqual({
+      outcome: 'failed',
+      error: { code: 'provider_login_missing', message: 'No.' },
+    });
+    // A controller with no check of its own, a missing login, or an unknown provider.
+    expect(await executeOperation(check({ provider: 'codex', sealed }), deps().deps)).toMatchObject(
+      {
+        error: { code: 'operation_unsupported' },
+      }
+    );
+    expect(await executeOperation(check({ provider: 'codex' }), withVerdict('ok'))).toMatchObject({
+      error: { code: 'operation_unsupported' },
+    });
+    expect(
+      await executeOperation(check({ provider: 'nope', sealed }), withVerdict('ok'))
+    ).toMatchObject({ error: { code: 'validation_error' } });
+  });
+
   it('answers any other kind with operation_unsupported', async () => {
     const { deps: d } = deps();
     for (const kind of ['agent.start', 'session.send', 'something.new'])

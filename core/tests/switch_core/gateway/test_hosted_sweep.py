@@ -1,11 +1,11 @@
 """Core's own run of the hosted sweep (`hosted_sweep`), and a box request
 that runs out.
 
-With hosted agents v2 on and nothing polling `GET /hosted-controller/machines`
+With a box cluster and nothing polling `GET /hosted-controller/machines`
 (no box provisioner or controller service deployed), a claimed box used to wait
 for its box for ever. Core now runs the sweep itself as owned work, and an
 expired request marks its machine as not made: `error`, `box_not_made`, one
-`failed/launch_refused`. With v2 off nothing of it runs."""
+`failed/launch_refused`. Without a box cluster nothing of it runs."""
 
 from __future__ import annotations
 
@@ -76,7 +76,7 @@ def _no_settings() -> None:
     return None
 
 
-def test_with_v2_off_boot_registers_nothing() -> None:
+def test_without_a_box_cluster_boot_registers_nothing() -> None:
     """No loop, no kind and so no lease: a v1 server is as before."""
     ownership = _Ownership()
     started = hosted_sweep.start_hosted_sweep(
@@ -155,18 +155,53 @@ async def test_a_failed_pass_logs_a_fixed_line_and_the_loop_goes_on(
     assert line.exc_info is None
 
 
-async def test_a_pass_does_nothing_with_v2_off_or_no_hosted_config(
+async def test_a_pass_does_nothing_without_a_box_cluster_or_hosted_config(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from switch_core import box_cluster
 
     def never(*_a: Any, **_k: Any) -> Any:
-        raise AssertionError("no session with v2 off or no hosted config")
+        raise AssertionError("no session without a box cluster or hosted config")
 
     monkeypatch.setattr(box_cluster, "_process_on", False)
     assert not await hosted_sweep.sweep_once(never, object(), lambda: object())  # type: ignore[arg-type, return-value]
     monkeypatch.setattr(box_cluster, "_process_on", True)
     assert not await hosted_sweep.sweep_once(never, object(), _no_settings)  # type: ignore[arg-type]
+
+
+async def test_a_pass_runs_the_wiring_s_extra_sweep_after_the_machines_in_its_own_session(
+    provisioner_app,  # noqa: F811
+) -> None:
+    """What the wiring hands in (agent management's sweep of login checks)
+    runs on every pass, after the machines', on a session of its own."""
+    app = provisioner_app
+    seen: list[tuple[object, datetime]] = []
+
+    async def also(session: Any, now: datetime) -> None:
+        seen.append((session, now))
+
+    assert await hosted_sweep.sweep_once(
+        app.factory, app.config, lambda: app.settings, also=also
+    )
+    assert len(seen) == 1
+    assert seen[0][1].tzinfo is not None
+
+
+async def test_without_a_box_cluster_the_extra_sweep_doesn_t_run(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from switch_core import box_cluster
+
+    async def also(*_a: Any) -> None:
+        raise AssertionError("no extra sweep without a box cluster")
+
+    monkeypatch.setattr(box_cluster, "_process_on", False)
+    assert not await hosted_sweep.sweep_once(
+        object(),  # type: ignore[arg-type]
+        object(),  # type: ignore[arg-type]
+        lambda: object(),  # type: ignore[arg-type, return-value]
+        also=also,
+    )
 
 
 # ── Against Postgres: a request that runs out ──────────────────────────────
@@ -221,7 +256,6 @@ async def _requests(app) -> list[ServerAuditEvent]:
     ]
 
 
-@pytest.mark.usefixtures("hosted_v2_on")
 async def test_with_nothing_polling_core_marks_the_box_not_made(
     provisioner_app,  # noqa: F811
     machine_metrics,  # noqa: F811
@@ -255,7 +289,6 @@ async def test_with_nothing_polling_core_marks_the_box_not_made(
     assert len(await _requests(app)) == asked
 
 
-@pytest.mark.usefixtures("hosted_v2_on")
 async def test_the_controller_poll_gives_the_same_outcome_once(
     provisioner_app,  # noqa: F811
     machine_metrics,  # noqa: F811
@@ -273,7 +306,6 @@ async def test_the_controller_poll_gives_the_same_outcome_once(
     assert _total(machine_metrics, seen) == {"launch_refused": 1.0}
 
 
-@pytest.mark.usefixtures("hosted_v2_on")
 async def test_the_loop_and_the_poll_at_once_mark_each_box_once(
     provisioner_app,  # noqa: F811
     machine_metrics,  # noqa: F811
@@ -308,7 +340,6 @@ async def test_the_loop_and_the_poll_at_once_mark_each_box_once(
     assert _total(machine_metrics, seen) == {"launch_refused": 2.0}
 
 
-@pytest.mark.usefixtures("hosted_v2_on")
 async def test_core_s_own_pass_doesn_t_count_as_hearing_the_controller(
     provisioner_app,  # noqa: F811
     monkeypatch: pytest.MonkeyPatch,
@@ -327,7 +358,6 @@ async def test_core_s_own_pass_doesn_t_count_as_hearing_the_controller(
     assert heard == [1]
 
 
-@pytest.mark.usefixtures("hosted_v2_on")
 @pytest.mark.parametrize("observed", ["running", "provisioning", "error"])
 @pytest.mark.parametrize("revision_of", ["previous", "current"])
 async def test_a_late_report_doesn_t_bring_back_a_box_not_made(
@@ -370,7 +400,6 @@ async def test_a_late_report_doesn_t_bring_back_a_box_not_made(
     assert _total(machine_metrics, seen) == {"launch_refused": 1.0}
 
 
-@pytest.mark.usefixtures("hosted_v2_on")
 async def test_the_owner_sees_the_not_made_error_and_can_retry(
     provisioner_app,  # noqa: F811
 ) -> None:
@@ -394,7 +423,6 @@ async def test_the_owner_sees_the_not_made_error_and_can_retry(
     assert (machine.state, machine.desired_state) == ("queued", "running")
 
 
-@pytest.mark.usefixtures("hosted_v2_on")
 async def test_a_request_still_in_its_15_minutes_is_left_alone(
     provisioner_app,  # noqa: F811
     machine_metrics,  # noqa: F811
@@ -411,7 +439,6 @@ async def test_a_request_still_in_its_15_minutes_is_left_alone(
     )
 
 
-@pytest.mark.usefixtures("hosted_v2_on")
 async def test_a_result_after_expiry_is_refused_and_changes_nothing(
     provisioner_app,  # noqa: F811
     machine_metrics,  # noqa: F811
@@ -464,7 +491,6 @@ async def test_a_result_after_expiry_is_refused_and_changes_nothing(
     assert len(await _requests(app)) == asked + 1
 
 
-@pytest.mark.usefixtures("hosted_v2_on")
 async def test_a_box_not_made_is_released_then_deleted_if_nobody_retries(
     provisioner_app,  # noqa: F811
 ) -> None:
@@ -488,7 +514,6 @@ async def test_a_box_not_made_is_released_then_deleted_if_nobody_retries(
     assert (await _machine(app)).desired_state == "deleted"
 
 
-@pytest.mark.usefixtures("hosted_v2_on")
 async def test_with_no_keyed_id_key_a_waiting_box_is_marked_not_made_once(
     provisioner_app,  # noqa: F811
     machine_metrics,  # noqa: F811
@@ -615,7 +640,6 @@ async def _report(app, state: str, revision: int) -> None:
     assert reported.status_code == 200, reported.text
 
 
-@pytest.mark.usefixtures("hosted_v2_on")
 @pytest.mark.parametrize("state", ["stopped", "stopping", "error"])
 async def test_a_deleted_box_at_zero_counts_as_deleted_and_is_listed_for_removal(
     provisioner_app,  # noqa: F811
@@ -642,7 +666,6 @@ async def test_a_deleted_box_at_zero_counts_as_deleted_and_is_listed_for_removal
     assert len(await _box_to_remove(app)) == 1
 
 
-@pytest.mark.usefixtures("hosted_v2_on")
 async def test_a_v1_machine_reported_stopped_waits_for_its_real_deleted_report(
     provisioner_app,  # noqa: F811
 ) -> None:

@@ -342,6 +342,11 @@ export const statusReportSchema = z.object({
     /** Box only: `/proc/meminfo`'s `AnonPages` and `Cached`, in bytes. */
     mem_anon_bytes: z.number().int().nonnegative().max(MEMINFO_MAX_BYTES).optional(),
     mem_cached_bytes: z.number().int().nonnegative().max(MEMINFO_MAX_BYTES).optional(),
+    /**
+     * Box only: how busy the box's processors were since the last report, as
+     * a share (0-100) of those it sees, from `/proc/stat`. For charts only.
+     */
+    cpu_used_percent: z.number().min(0).max(100).optional(),
     /** Which machine, OS account and data folder this is (`readDeviceId`); left out when unknown. */
     device_id: deviceIdSchema.optional(),
   }),
