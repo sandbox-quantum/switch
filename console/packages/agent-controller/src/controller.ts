@@ -766,6 +766,7 @@ export async function runController(
             void reconcileLocally();
             return status;
           },
+          checkLogin: (provider, sealed) => providers.checkCandidate(provider, sealed),
           takeUpLogin: async (provider) => {
             const status = await providers.check(provider, { verify: true });
             await reporter?.sendNow();

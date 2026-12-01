@@ -14,6 +14,10 @@ the operators list) is the actor of every audit entry. It adds no web route.
 - `switch-hosted-migration record PERSON`: the move's record as JSON, for the
   cloud-side `snapshot` and `clean-up --execute` steps. Changes nothing.
 - `switch-hosted-migration rollback PERSON --operator ID [--execute]`.
+- `switch-hosted-migration retry PERSON --operator ID --cause CODE [--execute]`:
+  start a move rolled back past its flip again, under a fresh name, once its
+  box is confirmed gone. CODE is one of copy_failed, box_failed,
+  enrol_failed or other. At most twice.
 - `switch-hosted-migration clean-up PERSON --operator ID [--execute]`: after
   the rollback window, say which v1 resources may go, and record it.
 
@@ -47,6 +51,7 @@ from switch_core.providers.hosted import load_hosted_settings
 from switch_core.visibility.box_provision import box_allowed
 from switch_core.visibility.dependencies import load_keyed_id_key
 from switch_core.visibility.hosted_migration import (
+    RETRY_CAUSES,
     CopyReport,
     HostedMigrations,
     MigrationRecord,
@@ -72,11 +77,13 @@ def _parser() -> argparse.ArgumentParser:
     manifest.add_argument("person")
     record = commands.add_parser("record")
     record.add_argument("person")
-    for name in ("run", "rollback", "clean-up"):
+    for name in ("run", "rollback", "retry", "clean-up"):
         command = commands.add_parser(name)
         command.add_argument("person")
         command.add_argument("--operator", required=True)
         command.add_argument("--execute", action="store_true")
+        if name == "retry":
+            command.add_argument("--cause", required=True, choices=sorted(RETRY_CAUSES))
         if name == "run":
             command.add_argument("--snapshot-id")
             command.add_argument("--copy-report", type=Path)
@@ -130,7 +137,8 @@ def read_copy_report(path: Path) -> CopyReport:
 
 
 def record_body(record: MigrationRecord) -> dict[str, Any]:
-    """`record`'s JSON: exactly these seven keys, null where not set."""
+    """`record`'s JSON: exactly these eight keys, null where not set
+    (`attempt` is always a number: 0 for the first move)."""
     return {
         "machine_id": record.machine_id,
         "owner_keyed_id": record.owner_keyed_id,
@@ -139,11 +147,15 @@ def record_body(record: MigrationRecord) -> dict[str, Any]:
         "v1_data_volume_id": record.v1_data_volume_id,
         "snapshot_id": record.snapshot_id,
         "done_at": record.done_at.isoformat() if record.done_at else None,
+        "attempt": record.attempt,
     }
 
 
 def _print_plan(plan: Plan) -> None:
     print(f"person: {plan.person}  box: {plan.box}  step: {plan.step or 'not started'}")
+    print(
+        f"  attempt: {plan.attempt}  namespace: {plan.namespace or 'decided as the box is made'}"
+    )
     for workspace in plan.workspaces:
         moves = "moves" if workspace.still_member else "doesn't move (person left)"
         print(f"  workspace {workspace.workspace}: {moves}")
@@ -264,6 +276,10 @@ async def _run(config: SwitchConfig, arguments: argparse.Namespace) -> int:
         elif arguments.command == "rollback":
             outcome = await migrations.rollback(
                 person, operator_id=operator, execute=execute
+            )
+        elif arguments.command == "retry":
+            outcome = await migrations.retry(
+                person, operator_id=operator, cause=arguments.cause, execute=execute
             )
         else:
             outcome, v1 = await migrations.clean_up(

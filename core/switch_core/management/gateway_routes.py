@@ -50,6 +50,10 @@ from switch_core.management.service import ManagementService, placement_from
 from switch_core.management.workspace_devices import workspace_devices
 
 router = APIRouter(route_class=ManagementRoute, tags=["agent management"])
+# The routes only a box serves. `mount_gateway_routes` puts the box cluster
+# gate ahead of everything else on them, authentication included, so without a
+# box cluster they answer as routes that don't exist.
+box_router = APIRouter(route_class=ManagementRoute, tags=["agent management"])
 
 Management = Annotated[ManagementService, Depends(get_management)]
 Session = Annotated[AsyncSession, Depends(get_session)]
@@ -300,6 +304,24 @@ async def give_sealed_login(
     caller's client. Returns the login and the `provider.login` operation
     whose result says whether the provider signs in with it."""
     return await management.give_sealed_login(
+        session, require_tenant_id(), user.id, controller_id, provider, body.sealed
+    )
+
+
+@box_router.post("/controllers/{controller_id}/provider-logins/{provider}/check")
+async def check_sealed_login(
+    controller_id: str,
+    provider: str,
+    body: PutSealedLoginRequest,
+    session: Session,
+    user: CurrentUser,
+    management: Management,
+) -> dict[str, Any]:
+    """Have this machine check a provider login sealed to it, without giving it
+    the login. Returns the `provider.check_login` operation, whose result is
+    the machine's verdict: succeeded when the provider accepts the login,
+    failed with `login_rejected` when it refuses it."""
+    return await management.check_sealed_login(
         session, require_tenant_id(), user.id, controller_id, provider, body.sealed
     )
 
