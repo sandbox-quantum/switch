@@ -15,7 +15,7 @@ becomes a no-op:
         ON media_blobs (tenant_id, created_at, id);
 
 Revision ID: 5a3eb69967ad
-Revises: a7d3e9f1c4b2
+Revises: 5f2c8e1a9d47
 Create Date: 2026-11-30 00:00:00.000000
 
 """
@@ -25,7 +25,7 @@ from collections.abc import Sequence
 from alembic import op
 
 revision: str = "5a3eb69967ad"
-down_revision: str | None = "a7d3e9f1c4b2"
+down_revision: str | None = "5f2c8e1a9d47"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 # Only adds an index: an older release goes on serving on the schema it leaves.
