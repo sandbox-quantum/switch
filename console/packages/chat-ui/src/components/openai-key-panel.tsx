@@ -1,0 +1,274 @@
+import { CircleAlert, Eye, EyeOff, MoreHorizontal } from 'lucide-react';
+import { type FormEvent, useId, useRef, useState } from 'react';
+import {
+  OPENAI_KEY_ERRORS,
+  OPENAI_KEYS_PAGE,
+  type OpenAiKeyOutcome,
+  looksLikeOpenAiKey,
+  tidyOpenAiKey,
+} from '../model/openai-key';
+import { Button } from '../primitives/button';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '../primitives/dialog';
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from '../primitives/dropdown-menu';
+import { Input } from '../primitives/input';
+import { Spinner } from '../primitives/spinner';
+
+/**
+ * Codex on Switch Cloud takes an OpenAI API key, never Codex's own sign-in:
+ * the panel a person types it into, to connect Codex or replace its key.
+ *
+ * `connect` seals the key to the box, has the box check it with OpenAI, and
+ * makes it the box's login only once that passes, so a key OpenAI turns down
+ * is never saved and never replaces one that works. The field is cleared as
+ * soon as `connect` starts (no plain copy stays here), and is hidden by
+ * default and whenever the panel opens again: it holds nothing once closed.
+ * No message here ever repeats the key.
+ */
+export function OpenAiKeyPanel({
+  mode,
+  connect,
+  onConnected,
+  onCancel,
+}: {
+  /** `add` connects Codex; `replace` swaps the key it has for a new one. */
+  mode: 'add' | 'replace';
+  /** Seals the key, has the box check it, and saves it once it passes. Never rejects. */
+  connect: (key: string) => Promise<Exclude<OpenAiKeyOutcome, 'looks-wrong'>>;
+  onConnected: () => void;
+  onCancel: () => void;
+}) {
+  const ids = { help: useId(), error: useId(), field: useId() };
+  const field = useRef<HTMLInputElement>(null);
+  const [value, setValue] = useState('');
+  const [shown, setShown] = useState(false);
+  const [checking, setChecking] = useState(false);
+  const [error, setError] = useState<Exclude<OpenAiKeyOutcome, 'ok'> | null>(null);
+  const empty = tidyOpenAiKey(value) === '';
+
+  const fail = (why: Exclude<OpenAiKeyOutcome, 'ok'>) => {
+    setChecking(false);
+    setError(why);
+    // After the field is enabled again, so it can take focus.
+    setTimeout(() => field.current?.focus(), 0);
+  };
+
+  const submit = async (event: FormEvent) => {
+    event.preventDefault();
+    if (checking || empty) return;
+    const key = tidyOpenAiKey(value);
+    if (!looksLikeOpenAiKey(key)) return fail('looks-wrong');
+    setError(null);
+    setChecking(true);
+    const given = connect(key).catch((): OpenAiKeyOutcome => 'unreachable');
+    // Being sealed and sent: no plain copy stays in this page.
+    setValue('');
+    setShown(false);
+    const outcome = await given;
+    if (outcome === 'ok') {
+      setChecking(false);
+      onConnected();
+    } else fail(outcome);
+  };
+
+  return (
+    <form className="flex flex-col gap-3" onSubmit={(event) => void submit(event)} noValidate>
+      <div className="space-y-1">
+        <p className="text-sm font-medium text-foreground">
+          {mode === 'add' ? 'Connect Codex with an API key' : 'Replace your OpenAI API key'}
+        </p>
+        <p className="text-xs text-foreground-muted">
+          Codex on Switch Cloud uses an OpenAI API key. Your ChatGPT sign-in can’t be used here.
+        </p>
+      </div>
+      <div className="space-y-1">
+        <label htmlFor={ids.field} className="text-xs font-medium text-foreground">
+          OpenAI API key
+        </label>
+        <div className="flex items-center gap-2">
+          <Input
+            ref={field}
+            id={ids.field}
+            type={shown ? 'text' : 'password'}
+            autoFocus
+            autoComplete="off"
+            autoCorrect="off"
+            autoCapitalize="off"
+            spellCheck={false}
+            data-1p-ignore
+            data-lpignore="true"
+            placeholder="sk-…"
+            value={value}
+            disabled={checking}
+            aria-invalid={error !== null}
+            aria-describedby={error ? `${ids.error} ${ids.help}` : ids.help}
+            onChange={(event) => {
+              setValue(event.target.value);
+              if (error) setError(null);
+            }}
+          />
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            aria-pressed={shown}
+            aria-label={shown ? 'Hide key' : 'Show key'}
+            onClick={() => setShown((now) => !now)}
+            disabled={checking}
+          >
+            {shown ? <EyeOff className="size-3.5" /> : <Eye className="size-3.5" />}
+          </Button>
+        </div>
+        <div aria-live="polite">
+          {error && (
+            <p id={ids.error} className="flex items-start gap-1.5 text-xs text-destructive">
+              <CircleAlert className="mt-0.5 size-3.5 shrink-0" aria-hidden />
+              <span>{OPENAI_KEY_ERRORS[error]}</span>
+            </p>
+          )}
+        </div>
+        <div id={ids.help} className="space-y-1 text-xs text-foreground-muted">
+          <p>
+            Create one at platform.openai.com → API keys. Usage is billed to that OpenAI account.
+            Switch keeps your key encrypted so only your cloud box can use it. It’s never shown
+            again.
+          </p>
+          <p>Tip: use a project key with a spending limit.</p>
+        </div>
+        <a
+          href={OPENAI_KEYS_PAGE}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="text-xs text-foreground underline underline-offset-2"
+        >
+          Where do I get one?
+        </a>
+      </div>
+      <div className="flex flex-wrap items-center gap-2">
+        <Button type="submit" disabled={empty || checking}>
+          {checking && <Spinner className="size-3.5" />}
+          {checking ? 'Checking…' : mode === 'add' ? 'Connect Codex' : 'Save new key'}
+        </Button>
+        <Button
+          type="button"
+          variant="outline"
+          disabled={checking}
+          onClick={() => {
+            setValue('');
+            setShown(false);
+            onCancel();
+          }}
+        >
+          Cancel
+        </Button>
+      </div>
+    </form>
+  );
+}
+
+/** The Codex card's menu once its key is connected: Replace key, Remove key. */
+export function OpenAiKeyMenu({
+  onReplace,
+  onRemove,
+}: {
+  onReplace: () => void;
+  onRemove: () => void;
+}) {
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger
+        className="flex size-6 items-center justify-center rounded-md text-foreground-tertiary-muted hover:bg-background-tertiary-2"
+        aria-label="OpenAI API key actions"
+      >
+        <MoreHorizontal className="size-3.5" />
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end">
+        <DropdownMenuItem onClick={onReplace}>Replace key</DropdownMenuItem>
+        <DropdownMenuItem onClick={onRemove}>Remove key</DropdownMenuItem>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
+
+/**
+ * Asks before the key is taken off the box: Codex agents there stop until a
+ * key is added again, and the key itself still works at OpenAI until revoked.
+ */
+export function RemoveOpenAiKeyDialog({
+  open,
+  remove,
+  onClose,
+}: {
+  open: boolean;
+  /** Takes the key off the box. */
+  remove: () => Promise<void>;
+  onClose: () => void;
+}) {
+  const [removing, setRemoving] = useState(false);
+  const [failed, setFailed] = useState(false);
+  return (
+    <Dialog
+      open={open}
+      onOpenChange={(next) => {
+        if (!next && !removing) onClose();
+      }}
+    >
+      <DialogContent>
+        <DialogHeader showCloseButton={!removing}>
+          <DialogTitle>Remove your OpenAI API key?</DialogTitle>
+        </DialogHeader>
+        <div className="space-y-2 px-6 pb-6">
+          <DialogDescription>
+            Codex agents on your cloud box stop working until you add a key again. This doesn’t
+            delete the key at OpenAI; revoke it there if it may have leaked.
+          </DialogDescription>
+          <div aria-live="polite">
+            {failed && (
+              <p className="flex items-start gap-1.5 text-xs text-destructive">
+                <CircleAlert className="mt-0.5 size-3.5 shrink-0" aria-hidden />
+                <span>We couldn’t remove the key just now. Try again in a moment.</span>
+              </p>
+            )}
+          </div>
+        </div>
+        <DialogFooter>
+          <Button variant="outline" disabled={removing} onClick={onClose}>
+            Cancel
+          </Button>
+          <Button
+            variant="destructive"
+            disabled={removing}
+            onClick={() => {
+              setRemoving(true);
+              setFailed(false);
+              remove().then(
+                () => {
+                  setRemoving(false);
+                  onClose();
+                },
+                () => {
+                  setRemoving(false);
+                  setFailed(true);
+                }
+              );
+            }}
+          >
+            {removing && <Spinner className="size-3.5" />}
+            Remove key
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}

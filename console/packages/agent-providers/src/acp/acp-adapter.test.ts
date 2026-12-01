@@ -1,14 +1,21 @@
 import type * as fs from 'node:fs/promises';
+import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { beforeEach, expect, it, vi } from 'vitest';
-import { ProviderConversationUnavailableError, SteerNotSentError } from '../adapter';
+import {
+  ProviderConversationUnavailableError,
+  ProviderSessionError,
+  SteerNotSentError,
+} from '../adapter';
 import { FakeAppServer } from '../codex/fake-app-server';
 import type { ProviderRuntimeEvent } from '../events';
 import type { AcpCompactionProgress, AcpProviderHooks } from './hooks';
 
+let realpathMock: ((path: string) => Promise<string>) | undefined;
+
 vi.mock('node:fs/promises', async (original) => ({
   ...(await original<typeof fs>()),
-  realpath: async (path: string) => path,
+  realpath: async (path: string) => (realpathMock ? realpathMock(path) : path),
   readFile: async (_path: string, encoding?: string) =>
     encoding ? 'file text' : Buffer.from('bytes'),
 }));
@@ -67,6 +74,7 @@ beforeEach(() => {
   agent.capabilities = {};
   agent.session = {};
   agent.resumeError = undefined;
+  realpathMock = undefined;
 });
 
 async function start(
@@ -209,6 +217,83 @@ it('embeds file contents when the agent takes embedded context', async () => {
     type: 'resource',
     resource: {
       uri: pathToFileURL('/work/notes.txt').href,
+      mimeType: 'text/plain',
+      text: 'file text',
+    },
+  });
+});
+
+it('refuses attachments with paths outside the workspace or path traversal', async () => {
+  const { adapter } = await start();
+  await expect(
+    adapter.sendTurn({
+      sessionId: 's',
+      turnId: 't',
+      text: 'look',
+      attachments: [{ path: '/etc/passwd', mimeType: 'image/png' }],
+    })
+  ).rejects.toBeInstanceOf(ProviderSessionError);
+
+  await expect(
+    adapter.sendTurn({
+      sessionId: 's',
+      turnId: 't',
+      text: 'look',
+      attachments: [{ path: '../../../../../etc/shadow', mimeType: 'text/plain' }],
+    })
+  ).rejects.toBeInstanceOf(ProviderSessionError);
+
+  await expect(
+    adapter.sendTurn({
+      sessionId: 's',
+      turnId: 't',
+      text: 'look',
+      attachments: [{ path: '/work/../outside.txt', mimeType: 'text/plain' }],
+    })
+  ).rejects.toBeInstanceOf(ProviderSessionError);
+
+  await expect(
+    adapter.sendTurn({
+      sessionId: 's',
+      turnId: 't',
+      text: 'look',
+      attachments: [{ path: 'invalid\0path.txt', mimeType: 'text/plain' }],
+    })
+  ).rejects.toBeInstanceOf(ProviderSessionError);
+});
+
+it('refuses attachments whose symlink target resolves outside the workspace', async () => {
+  realpathMock = async (path: string) => {
+    if (path === resolve('/work/symlink.txt')) return resolve('/etc/passwd');
+    return path;
+  };
+  const { adapter } = await start();
+  await expect(
+    adapter.sendTurn({
+      sessionId: 's',
+      turnId: 't',
+      text: 'read',
+      attachments: [{ path: '/work/symlink.txt', mimeType: 'text/plain' }],
+    })
+  ).rejects.toBeInstanceOf(ProviderSessionError);
+});
+
+it('accepts relative attachment paths within workspace and resolves them against cwd', async () => {
+  agent.capabilities = { promptCapabilities: { embeddedContext: true } };
+  const { adapter, server } = await start();
+  await adapter.sendTurn({
+    sessionId: 's',
+    turnId: 't',
+    text: 'read',
+    attachments: [{ path: 'relative/notes.txt', mimeType: 'text/plain' }],
+  });
+  const prompt = (await server.waitFor('session/prompt')).params?.prompt as Array<
+    Record<string, unknown>
+  >;
+  expect(prompt[1]).toEqual({
+    type: 'resource',
+    resource: {
+      uri: pathToFileURL('/work/relative/notes.txt').href,
       mimeType: 'text/plain',
       text: 'file text',
     },
