@@ -590,3 +590,57 @@ describe("Deleting your account removes your cloud machine first", () => {
     expect(dialog.getByRole("button", { name: "OK" })).toBeTruthy();
   });
 });
+
+describe("Deleting your account with a cloud box in each workspace", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("says all your cloud boxes go, in every line", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    signedIn();
+    let asked = 0;
+    answer({
+      "GET /auth/me": me(),
+      "GET /auth/me/deletion": { refusal: null, machine: "box", machines: 3 },
+      "DELETE /auth/me": () =>
+        ++asked < 2
+          ? { ok: false, finished: false, waiting: "Still removing." }
+          : { ok: true, finished: true, waiting: null },
+    });
+    render(<AccountPage />);
+    const dialog = within(await openDelete());
+    expect(
+      await dialog.findByText(
+        "Your cloud boxes in all your workspaces, and all their files, will be removed,",
+      ),
+    ).toBeTruthy();
+    expect(dialog.queryByText(/Your Switch Cloud box and all its files/)).toBeNull();
+    fireEvent.change(dialog.getByLabelText("Type ada@example.test to confirm"), {
+      target: { value: "ada@example.test" },
+    });
+    fireEvent.click(dialog.getByRole("button", { name: "Delete account" }));
+    expect((await dialog.findByRole("status")).textContent).toContain(
+      "Removing your cloud boxes and files first.",
+    );
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(WAIT_POLL_MS);
+    });
+    expect(
+      await dialog.findByText(/Your cloud boxes and files have been removed\./),
+    ).toBeTruthy();
+  });
+
+  it("keeps the singular for one box", async () => {
+    signedIn();
+    answer({
+      "GET /auth/me": me(),
+      "GET /auth/me/deletion": { refusal: null, machine: "box", machines: 1 },
+    });
+    render(<AccountPage />);
+    const dialog = within(await openDelete());
+    expect(
+      await dialog.findByText(/Your Switch Cloud box and all its files will be removed,/),
+    ).toBeTruthy();
+  });
+});

@@ -1401,6 +1401,8 @@ class AccountDeletionCheck(BaseModel):
 
     refusal: str | None
     machine: Literal["box", "cloud_machine"] | None = None
+    # How many: a person has a box in each workspace they use (a v1 machine is one).
+    machines: int = 0
     moved_recently: bool = False
 
 
