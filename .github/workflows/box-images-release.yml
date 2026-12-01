@@ -8,24 +8,30 @@
 #                           (deploy/hosted/controller: operator, scaler and
 #                           the other workers).
 #
-# Each image is built once, then pushed to every environment in the matrix
-# with that environment's own AWS role, assumed through GitHub's OIDC token:
-# no AWS key is stored anywhere. The role, region and registry come from the
-# GitHub environment's variables (not secrets: none of them is one), or from
-# the inputs of a manual run:
+# Each image is built once, then pushed to every environment in turn, dev
+# first, with that environment's own AWS role, assumed through GitHub's OIDC
+# token: no AWS key is stored anywhere. Only a release tag pushes: a manual run
+# builds and pushes nothing, so no branch can reach a registry. Each push job
+# runs in its GitHub environment, so the OIDC token's subject is
+# `repo:<owner>/<repo>:environment:<env>`, which each role's trust names, and
+# pilot and prod's required reviewers approve each push. Tags matching
+# `switch-box-v*` are protected.
 #
-#   BOX_IMAGES_ROLE_ARN   the role this workflow assumes in that account,
-#                         trusted for this repository's tags only
-#   BOX_IMAGES_REGION     the registry's region
-#   BOX_IMAGES_REGISTRY   <account>.dkr.ecr.<region>.amazonaws.com
+# Everything comes from the GitHub environment's variables (none is a secret):
 #
-# Every pushed image is signed by its digest with cosign, keyless: the
-# signature names this workflow and the tag it ran for, through Sigstore's
-# public transparency log, and there is no signing key to keep. Verify with
+#   BOX_IMAGES_ROLE_ARN       the role this workflow assumes in that account
+#   BOX_IMAGES_REGION         the registry's region
+#   BOX_IMAGES_REGISTRY       <account>.dkr.ecr.<region>.amazonaws.com
+#   BOX_IMAGES_BOX_REPO       the agent box image's repository, e.g. switch/<env>/box
+#   BOX_IMAGES_WORKERS_REPO   the box workers' image's repository
+#   BOX_IMAGES_SIGNING_KEY    awskms://<key ARN or alias>, the environment's
+#                             cosign key in KMS (the role may sign with it)
 #
-#   cosign verify <registry>/<repo>@<digest> \
-#     --certificate-identity-regexp '^https://github.com/<owner>/<repo>/\.github/workflows/box-images-release\.yml@refs/tags/switch-box-v' \
-#     --certificate-oidc-issuer https://token.actions.githubusercontent.com
+# Every pushed image is signed by its digest with the environment's KMS key,
+# and nothing is written to Sigstore's public log, so no registry or account
+# name is published. Verify with
+#
+#   cosign verify --key awskms://<key> --insecure-ignore-tlog <registry>/<repo>@<digest>
 #
 # The digests are written to the run's summary, for the target `image` and
 # `allowed_images` in each environment's config.
@@ -35,22 +41,8 @@ on:
   push:
     tags:
       - "switch-box-v*"
+  # A manual run builds both images and pushes nothing.
   workflow_dispatch:
-    inputs:
-      environment:
-        description: "One environment to push to (its GitHub environment name)"
-        required: true
-        type: choice
-        options: [dev, pilot, prod]
-      role_arn:
-        description: "The role to assume there; empty for the environment's BOX_IMAGES_ROLE_ARN"
-        required: false
-        type: string
-      push:
-        description: "Push and sign (off: build only)"
-        required: false
-        type: boolean
-        default: false
 
 permissions:
   contents: read
@@ -137,27 +129,37 @@ jobs:
   push:
     name: push to ${{ matrix.environment }}
     needs: build
-    if: ${{ github.ref_type == 'tag' || inputs.push }}
+    # Only a release tag pushes.
+    if: ${{ github.ref_type == 'tag' && startsWith(github.ref_name, 'switch-box-v') }}
     runs-on: ubuntu-24.04
     # Each environment's own variables, and any approval rules it has.
     environment: ${{ matrix.environment }}
     permissions:
       contents: read
-      # The OIDC token: for the AWS role, and for cosign's keyless signing.
+      # The OIDC token, for the AWS role.
       id-token: write
     strategy:
       fail-fast: true
       # One at a time, dev first: a refusal stops the rest.
       max-parallel: 1
       matrix:
-        environment: ${{ fromJSON(github.ref_type == 'tag' && '["dev","pilot","prod"]' || format('["{0}"]', inputs.environment)) }}
+        environment: [development, pilot, production]
     steps:
       - name: Check the environment's settings
         env:
-          ROLE_ARN: ${{ inputs.role_arn || vars.BOX_IMAGES_ROLE_ARN }}
+          ROLE_ARN: ${{ vars.BOX_IMAGES_ROLE_ARN }}
           REGION: ${{ vars.BOX_IMAGES_REGION }}
           REGISTRY: ${{ vars.BOX_IMAGES_REGISTRY }}
+          BOX_REPO: ${{ vars.BOX_IMAGES_BOX_REPO }}
+          WORKERS_REPO: ${{ vars.BOX_IMAGES_WORKERS_REPO }}
+          SIGNING_KEY: ${{ vars.BOX_IMAGES_SIGNING_KEY }}
         run: |
+          for repo in "$BOX_REPO" "$WORKERS_REPO"; do
+            printf '%s' "$repo" | grep -qE '^[a-z0-9]+([._/-][a-z0-9]+)*$' \
+              || { echo "BOX_IMAGES_BOX_REPO and BOX_IMAGES_WORKERS_REPO must both be ECR repository names" >&2; exit 1; }
+          done
+          printf '%s' "$SIGNING_KEY" | grep -qE '^awskms://' \
+            || { echo "BOX_IMAGES_SIGNING_KEY must be an awskms:// key" >&2; exit 1; }
           printf '%s' "$ROLE_ARN" | grep -qE '^arn:aws:iam::[0-9]{12}:role/[A-Za-z0-9+=,.@_/-]+$' \
             || { echo "BOX_IMAGES_ROLE_ARN is missing or not a role ARN" >&2; exit 1; }
           [ -n "$REGION" ] || { echo "BOX_IMAGES_REGION is not set" >&2; exit 1; }
@@ -167,7 +169,7 @@ jobs:
       - name: Assume the environment's role
         uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
         with:
-          role-to-assume: ${{ inputs.role_arn || vars.BOX_IMAGES_ROLE_ARN }}
+          role-to-assume: ${{ vars.BOX_IMAGES_ROLE_ARN }}
           aws-region: ${{ vars.BOX_IMAGES_REGION }}
           role-session-name: box-images-${{ github.run_id }}
 
@@ -187,6 +189,9 @@ jobs:
       - name: Push and sign
         env:
           REGISTRY: ${{ vars.BOX_IMAGES_REGISTRY }}
+          BOX_REPO: ${{ vars.BOX_IMAGES_BOX_REPO }}
+          WORKERS_REPO: ${{ vars.BOX_IMAGES_WORKERS_REPO }}
+          SIGNING_KEY: ${{ vars.BOX_IMAGES_SIGNING_KEY }}
           VERSION: ${{ needs.build.outputs.version }}
           ENVIRONMENT: ${{ matrix.environment }}
         run: |
@@ -196,15 +201,18 @@ jobs:
             echo "| image | digest |"
             echo "|---|---|"
           } >> "$GITHUB_STEP_SUMMARY"
-          for image in switch-agent-box switch-box-workers; do
+          for pair in "switch-agent-box:$BOX_REPO" "switch-box-workers:$WORKERS_REPO"; do
+            image=${pair%%:*}
+            repo=${pair#*:}
             gunzip -c "images/$image/$image.tar.gz" | docker load
-            target="$REGISTRY/$image:$VERSION"
+            target="$REGISTRY/$repo:$VERSION"
             docker image tag "local/$image:$VERSION" "$target"
             docker push "$target"
             digest=$(docker image inspect "$target" --format '{{range .RepoDigests}}{{println .}}{{end}}' \
-              | grep -F "$REGISTRY/$image@sha256:" | head -1)
+              | grep -F "$REGISTRY/$repo@sha256:" | head -1)
             [ -n "$digest" ] || { echo "no digest for $target" >&2; exit 1; }
-            # Signed by digest, never by tag, so the signature names what a box pulls.
-            cosign sign --yes "$digest"
+            # Signed by digest, never by tag, with the environment's KMS key and
+            # nothing sent to the public transparency log.
+            cosign sign --yes --key "$SIGNING_KEY" --tlog-upload=false "$digest"
             echo "| $image | \`${digest#*@}\` |" >> "$GITHUB_STEP_SUMMARY"
           done
