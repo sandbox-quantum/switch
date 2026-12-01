@@ -82,6 +82,34 @@ class AgentControllerOperationStore:
         )
         return list(result.scalars().all())
 
+    async def list_offered_for_controllers(
+        self,
+        session: AsyncSession,
+        tenant_id: str,
+        controller_ids: Sequence[str],
+        now: datetime,
+    ) -> dict[str, list[AgentControllerOperation]]:
+        """`list_offered` for several controllers in one query, by controller."""
+        result = await session.execute(
+            select(AgentControllerOperation)
+            .where(
+                AgentControllerOperation.tenant_id == tenant_id,
+                AgentControllerOperation.controller_id.in_(controller_ids),
+                or_(
+                    AgentControllerOperation.state == "pending",
+                    and_(
+                        AgentControllerOperation.state == "claimed",
+                        AgentControllerOperation.lease_expires_at <= now,
+                    ),
+                ),
+            )
+            .order_by(AgentControllerOperation.created_at, AgentControllerOperation.id)
+        )
+        offered: dict[str, list[AgentControllerOperation]] = {}
+        for operation in result.scalars().all():
+            offered.setdefault(operation.controller_id, []).append(operation)
+        return offered
+
     async def list_for_controllers(
         self,
         session: AsyncSession,

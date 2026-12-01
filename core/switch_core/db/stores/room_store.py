@@ -27,6 +27,7 @@ from sqlalchemy.orm import InstrumentedAttribute
 from switch_core.authz import require_group_filing
 from switch_core.chats import MEMBER_CLIENT_TYPE
 from switch_core.db.audit import AuditAction, record_audit_event, request_actor
+from switch_core.db.fingerprint import Fingerprint, row_hash
 from switch_core.db.id_lists import any_of
 from switch_core.db.models import (
     Agent,
@@ -123,6 +124,15 @@ class AgentRoom(NamedTuple):
     room_id: str
     name: str
     archived: bool
+
+
+class ChannelMapping(NamedTuple):
+    """A bridged room as a bridge maps it to its channel."""
+
+    room_id: str
+    transport_room_id: str
+    external_channel_id: str
+    tenant_id: str
 
 
 class RoomStore:
@@ -1273,6 +1283,41 @@ class RoomStore:
     async def get_by_bridge(self, session: AsyncSession, bridge_id: str) -> list[Room]:
         result = await session.execute(select(Room).where(Room.bridge_id == bridge_id))
         return list(result.scalars().all())
+
+    async def channel_map(
+        self, session: AsyncSession, bridge_id: str
+    ) -> list[ChannelMapping]:
+        """The bridge's rooms that name a channel, with only the columns a
+        bridge maps them by."""
+        result = await session.execute(
+            select(
+                Room.id,
+                Room.transport_room_id,
+                Room.external_channel_id,
+                Room.tenant_id,
+            ).where(Room.bridge_id == bridge_id, Room.external_channel_id.is_not(None))
+        )
+        return [ChannelMapping(*row) for row in result.all()]
+
+    async def channel_map_fingerprint(
+        self, session: AsyncSession, bridge_id: str
+    ) -> Fingerprint:
+        """The fingerprint of what `channel_map` returns, without the rows."""
+        result = await session.execute(
+            select(
+                sa_func.count(),
+                sa_func.coalesce(
+                    sa_func.sum(
+                        row_hash(
+                            Room.id, Room.transport_room_id, Room.external_channel_id
+                        )
+                    ),
+                    0,
+                ),
+            ).where(Room.bridge_id == bridge_id, Room.external_channel_id.is_not(None))
+        )
+        count, total = result.one()
+        return int(count), int(total)
 
     async def get_by_external_channel(
         self,
