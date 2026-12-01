@@ -2301,6 +2301,23 @@ class CollaborationBridgeLifecycleService:
                     exc_info=True,
                 )
 
+    async def recheck_all_rooms(self) -> None:
+        """The periodic re-check of every bridge running here: each maps its
+        rooms again only when they read differently from its last mapping."""
+        for bridge_id in sorted(self._bridges):
+            bridge = self._bridges.get(bridge_id)
+            if bridge is None:
+                continue
+            try:
+                await bridge.recheck_channel_map()
+            except Exception:
+                logger.warning(
+                    "Could not map collaboration bridge %s's rooms again; "
+                    "retrying at the next re-check",
+                    bridge_id,
+                    exc_info=True,
+                )
+
     def agents_changed(
         self, tenant_id: str, client_ids: frozenset[str] | None = None
     ) -> None:
