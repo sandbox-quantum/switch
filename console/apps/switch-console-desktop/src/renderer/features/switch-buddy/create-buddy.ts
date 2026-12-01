@@ -58,6 +58,8 @@ export async function createBuddy(input: {
         }
         if (result.problems.some((problem) => problem.code === 'name_taken'))
           return { kind: 'name_taken' };
+        if (result.problems.some((problem) => problem.code === 'machine_starting'))
+          return { kind: 'starting' };
         return {
           kind: 'failed',
           message: result.problems.map((problem) => problem.message).join(' ') || result.message,

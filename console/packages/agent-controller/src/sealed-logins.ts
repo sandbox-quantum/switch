@@ -109,17 +109,29 @@ export class SealedLogins {
           message: `No ${provider} login has been given to this machine.`,
         },
       };
+    return this.open(provider, answer.sealed, String(answer.revision));
+  }
+
+  /**
+   * A sealed login opened here, as `fetch` opens the one Switch keeps: also
+   * for one sent only to be checked, which is never kept (`revision` says so).
+   */
+  open(
+    provider: Provider,
+    sealed: unknown,
+    revision: string
+  ): { login: GivenLogin } | { problem: LoginProblem } {
     try {
       const opened = openProviderLogin({
         keys: this.deps.keys,
         controllerId: this.deps.controllerId,
         provider,
-        sealed: answer.sealed,
+        sealed: sealed as Parameters<typeof openProviderLogin>[0]['sealed'],
       });
       const login = hostedCredentialSchema.safeParse({
         status: 'connected',
         provider,
-        revision: String(answer.revision),
+        revision,
         kind: opened.kind,
         credential: opened.credential,
       });
