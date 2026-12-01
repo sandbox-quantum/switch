@@ -37,9 +37,9 @@ from switch_core.security_events import (
 )
 
 # Set, to true, in the details of every audit event a platform operator's
-# server command records (`switch-accounts`, `switch-connector-apps`,
-# `switch-promote-org-admin`, `switch-suspend`): no account is behind the
-# change, so the event names no actor.
+# server command records (`switch-accounts`, `switch-auto-route`,
+# `switch-connector-apps`, `switch-promote-org-admin`, `switch-suspend`): no
+# account is behind the change, so the event names no actor.
 PLATFORM_OPERATOR_COMMAND = "platform_operator_command"
 
 
@@ -237,6 +237,10 @@ class OrganizationIssueKind(StrEnum):
 
 
 class ServerAuditAction(StrEnum):
+    # The operator turned auto-route off, or back on, for the whole server
+    # (`switch-auto-route`), with the reason given.
+    AUTO_ROUTE_TURNED_OFF = "auto_route.turned_off"
+    AUTO_ROUTE_TURNED_ON = "auto_route.turned_on"
     CONNECTOR_APP_SAVED = "connector_app.saved"
     CONNECTOR_APP_IMPORTED = "connector_app.imported"
     CONNECTOR_APP_REMOVED = "connector_app.removed"

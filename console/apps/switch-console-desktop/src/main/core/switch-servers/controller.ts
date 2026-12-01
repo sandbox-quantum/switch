@@ -40,10 +40,10 @@ import {
   normaliseServerUrl,
   type AddServerParams,
   type ApiKeyLifetime,
-  type ClearDecisionSettingsResult,
   type ClearTrustSettingsResult,
   type CreatedRegistrationKey,
   type FetchDecisionSettingsResult,
+  type FetchDefaultRoutingResult,
   type FetchWorkspaceGuardrailsResult,
   type FetchTrustSettingsResult,
   type PasswordLoginParams,
@@ -61,6 +61,8 @@ import {
   type TestDecisionSettingsResult,
   type UpdateDecisionSettingsParams,
   type UpdateDecisionSettingsResult,
+  type UpdateDefaultRoutingParams,
+  type UpdateDefaultRoutingResult,
   type UpdateTrustSettingsParams,
   type UpdateTrustSettingsResult,
   type TestAccountResetProgress,
@@ -78,10 +80,11 @@ import {
 } from './auth';
 import { openDashboardPage } from './dashboard-page';
 import {
-  clearDecisionSettingsOnServer,
   fetchDecisionSettingsFromServer,
+  fetchDefaultRoutingFromServer,
   testDecisionSettingsOnServer,
   updateDecisionSettingsOnServer,
+  updateDefaultRoutingOnServer,
 } from './decision-settings';
 import {
   getConnectionCatalog,
@@ -626,33 +629,43 @@ export const switchServersController = createRPCController({
     withReachableWorkspaceSession(workspaceId, fetchWorkspaceGuardrailsFromServer),
 
   /**
-   * A workspace's decision routing settings, its admins only. Scoped to the
-   * workspace named, not the server: each workspace chooses its own decision
-   * backend, so the call runs with that workspace's tenant selected.
+   * Where a workspace's Auto-route decisions come from, its admins only:
+   * the server's model, or the workspace's own endpoint where the server
+   * takes one. Scoped to the workspace named, not the server, so the call
+   * runs with that workspace's tenant selected.
    */
   getDecisionSettings: (workspaceId: string): Promise<FetchDecisionSettingsResult> =>
     withReachableWorkspaceSession(workspaceId, fetchDecisionSettingsFromServer),
 
   updateDecisionSettings: ({
     workspaceId,
-    ...input
+    input,
   }: UpdateDecisionSettingsParams): Promise<UpdateDecisionSettingsResult> =>
     withReachableWorkspaceSession(workspaceId, (server) =>
       updateDecisionSettingsOnServer(server, input)
     ),
 
-  /** Return the workspace to the server's default decision backend. */
-  clearDecisionSettings: (workspaceId: string): Promise<ClearDecisionSettingsResult> =>
-    withReachableWorkspaceSession(workspaceId, clearDecisionSettingsOnServer),
-
-  /** Run one sample decision against the unsaved values, or the server
-   * default, nothing stored. */
+  /** Run one sample decision against the endpoint as entered, or the
+   * server's model, nothing stored. */
   testDecisionSettings: ({
     workspaceId,
-    ...input
+    input,
   }: TestDecisionSettingsParams): Promise<TestDecisionSettingsResult> =>
     withReachableWorkspaceSession(workspaceId, (server) =>
       testDecisionSettingsOnServer(server, input)
+    ),
+
+  /** The routing every room of a workspace follows until it chooses its own, its admins only. */
+  getDefaultRouting: (workspaceId: string): Promise<FetchDefaultRoutingResult> =>
+    withReachableWorkspaceSession(workspaceId, fetchDefaultRoutingFromServer),
+
+  /** Set a workspace's default routing, or null to follow the server's. */
+  setDefaultRouting: ({
+    workspaceId,
+    mode,
+  }: UpdateDefaultRoutingParams): Promise<UpdateDefaultRoutingResult> =>
+    withReachableWorkspaceSession(workspaceId, (server) =>
+      updateDefaultRoutingOnServer(server, mode)
     ),
 
   /**

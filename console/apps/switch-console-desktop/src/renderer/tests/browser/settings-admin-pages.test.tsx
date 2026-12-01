@@ -1,6 +1,6 @@
 /**
  * The admin pages in Settings, for the workspace in scope: a workspace
- * admin's switch for each service, drawn as tiles, and its decision routing.
+ * admin's switch for each service, drawn as tiles, and its message routing.
  * A switch asks before it reaches other people, shows what the server says
  * rather than what was asked, and keeps its place when it flips. Whoever runs
  * a Switch with no web gateway also has the apps connectors sign in through,
@@ -32,6 +32,10 @@ const featureFlags = vi.hoisted(() => ({
 }));
 const switchServers = vi.hoisted(() => ({
   getDecisionSettings: vi.fn(),
+  getDefaultRouting: vi.fn(async () => ({
+    kind: 'loaded',
+    routing: { mode: null, serverDefault: null },
+  })),
   getConnectorApps: vi.fn(),
   checkConnectorApp: vi.fn(),
   saveConnectorApp: vi.fn(),
@@ -380,41 +384,27 @@ it('gives the workspace’s admins Decision routing, with service connections of
   switchServers.getDecisionSettings.mockResolvedValue({
     kind: 'loaded',
     settings: {
-      source: 'server_default',
-      effective: {
-        backend: 'endpoint',
-        endpoint: 'http://decision:8230',
-        threshold: null,
-        available: true,
-        reason: null,
-      },
-      workspace: null,
-      serverDefault: {
-        configured: true,
-        endpoint: 'http://decision:8230',
-        hasApiKey: false,
-        info: null,
-      },
-      options: {
-        haikuAnthropic: true,
-        haikuBedrock: false,
-        selfHosted: false,
-        gemini: false,
-        details: {},
-        source: 'configuration',
-        note: null,
-      },
+      backend: 'server_default',
+      endpoint: null,
+      hasKey: false,
+      threshold: null,
+      endpointAllowed: true,
+      serverDefault: { label: 'Qwen3 235B (Bedrock)', model: 'qwen3-235b' },
     },
   });
   navigation.navigate('settings', { tab: 'decision-routing' });
   const page = await render();
 
   await vi.waitFor(() =>
-    expect(page.textContent).toContain('This workspace uses the server default')
+    expect(page.textContent).toContain(
+      'Auto-route uses Qwen3 235B (Bedrock), the model this server runs.'
+    )
   );
+  expect(page.textContent).toContain('Default routing for rooms');
   expect(switchServers.getDecisionSettings).toHaveBeenCalledWith('workspace');
+  expect(switchServers.getDefaultRouting).toHaveBeenCalledWith('workspace');
   expect(page.querySelector('[role="note"]')!.textContent).toBe(
-    'As a workspace admin, you are able to choose the decision service for every auto-route room in Acme.'
+    'As a workspace admin, you can set the default routing for every room in Acme.'
   );
   expect(workspaces.getWorkspaceServices).not.toHaveBeenCalled();
 });
@@ -426,7 +416,7 @@ it('says so when it cannot read the decision routing, rather than drawing a gues
 
   await vi.waitFor(() =>
     expect(page.textContent).toContain(
-      'Only an admin of this workspace can view or change its decision routing.'
+      'Only an admin of this workspace can view or change its message routing.'
     )
   );
 });
