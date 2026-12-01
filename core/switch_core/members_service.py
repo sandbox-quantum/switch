@@ -1,4 +1,4 @@
-"""The service a shared WorkOS environment's members are changed through.
+"""The service that changes organizations in a shared WorkOS environment.
 
 When several products share one WorkOS environment, one service owns each
 customer's account there and every product changes its members through it,
@@ -9,12 +9,14 @@ change (`gateway/admin_tokens.py`), never a credential of its own: the
 service sees who acted and decides by their live role there, as it does for
 its own product.
 
-The calls, each acting on the organization the token was issued for and on
-a membership by its WorkOS id (`workos_directory.py` reads it with the API
-key, before any lock is taken):
+Each call acts on the organization the token was issued for. A member call
+names the membership by its WorkOS id, which `workos_directory.py` reads
+with the API key before any lock is taken.
 
 - `PATCH {url}/v1/auth/tenants/members/{id}` with `{"role": <slug>}`;
-- `DELETE {url}/v1/auth/tenants/members/{id}`.
+- `DELETE {url}/v1/auth/tenants/members/{id}`;
+- `PATCH {url}/v1/auth/tenants` with `{"name": <name>}`, answered with
+  `{"name": <the name as stored>}`.
 
 Invitations to the organization the token was issued for, which WorkOS
 sends, with the application's own link when the service sends them with
@@ -31,7 +33,8 @@ the caller its `org_admin` and one workspace recorded on it, and answers
 `{"org_id": <id>}`. Each person creates one: asked again, it answers with the
 one they made before, whatever its name.
 
-A refusal comes back as `{"error": <reason>}`.
+The service refuses with `{"error": <reason>}`. Switch shows a 422 name
+refusal in the service's words, because the service's rules decide.
 """
 
 from __future__ import annotations
@@ -44,9 +47,12 @@ from urllib.parse import quote
 
 import httpx
 import jwt
+from pydantic import TypeAdapter, ValidationError
 
+from switch_core.names import OneLineName
 from switch_core.organization_directory import (
     DirectoryInvitation,
+    DirectoryNameRefused,
     DirectoryRefusal,
     DirectorySignInRequired,
     DirectoryUnavailable,
@@ -54,6 +60,8 @@ from switch_core.organization_directory import (
 from switch_core.outbound import OutboundHostUnresolved, OutboundURLRefused
 
 logger = logging.getLogger(__name__)
+
+_ORGANIZATION_NAME: TypeAdapter[str] = TypeAdapter(OneLineName)
 
 # Bounds every call: a route holds locks while it waits.
 MEMBERS_SERVICE_TIMEOUT_SECONDS = 10.0
@@ -164,6 +172,32 @@ class MembersService:
             )
         return organization_id
 
+    async def rename(self, access_token: str, name: str) -> str:
+        """Rename the token's organization and return the name the service
+        stored.
+
+        A returned name that breaks Switch's name rules is unavailable. The
+        mirror refuses the same name from WorkOS, so Switch never stores it.
+        """
+        response = await self._send(
+            "PATCH",
+            "/v1/auth/tenants",
+            access_token,
+            json={"name": name},
+            timeout=MEMBERS_SERVICE_TIMEOUT_SECONDS,
+        )
+        if response.status_code == 422:
+            raise DirectoryNameRefused(_error_of(response) or _reason(response))
+        _refuse_unless_done(response)
+        body = _json(response)
+        stored = body.get("name") if isinstance(body, dict) else None
+        try:
+            return _ORGANIZATION_NAME.validate_python(stored)
+        except ValidationError:
+            raise DirectoryUnavailable(
+                "The members service answered with no name Switch accepts."
+            ) from None
+
     async def _call(
         self,
         method: str,
@@ -173,6 +207,23 @@ class MembersService:
         json: dict[str, str] | None = None,
         timeout: float = MEMBERS_SERVICE_TIMEOUT_SECONDS,
     ) -> httpx.Response:
+        response = await self._send(
+            method, path, access_token, json=json, timeout=timeout
+        )
+        _refuse_unless_done(response)
+        return response
+
+    async def _send(
+        self,
+        method: str,
+        path: str,
+        access_token: str,
+        *,
+        json: dict[str, str] | None = None,
+        timeout: float,
+    ) -> httpx.Response:
+        """Send the request and return the response. Raise if the service is
+        unreachable or rejects the token."""
         try:
             response = await self._http.request(
                 method,
@@ -205,13 +256,16 @@ class MembersService:
                 path,
             )
             raise DirectoryUnavailable(NOT_ACCEPTED)
-        if response.status_code in (400, 403, 404, 409, 422):
-            raise DirectoryRefusal(_reason(response))
-        if response.status_code >= 300:
-            raise DirectoryUnavailable(
-                f"The members service answered {response.status_code}."
-            )
         return response
+
+
+def _refuse_unless_done(response: httpx.Response) -> None:
+    if response.status_code in (400, 403, 404, 409, 422):
+        raise DirectoryRefusal(_reason(response))
+    if response.status_code >= 300:
+        raise DirectoryUnavailable(
+            f"The members service answered {response.status_code}."
+        )
 
 
 def _ran_out(access_token: str) -> bool:
@@ -263,12 +317,19 @@ def _invitation(item: Any) -> DirectoryInvitation:
     )
 
 
-def _reason(response: httpx.Response) -> str:
-    """The service's own words for a refusal, or its status when it gave none."""
+def _error_of(response: httpx.Response) -> str | None:
+    """Return the service's refusal message, or None if it gave none."""
     try:
         body = response.json()
     except ValueError:
-        body = None
-    if isinstance(body, dict) and isinstance(body.get("error"), str):
-        return f"Your organization's account settings refused: {body['error']}."
+        return None
+    error = body.get("error") if isinstance(body, dict) else None
+    return error if isinstance(error, str) else None
+
+
+def _reason(response: httpx.Response) -> str:
+    """The service's own words for a refusal, or its status when it gave none."""
+    error = _error_of(response)
+    if error is not None:
+        return f"Your organization's account settings refused: {error}."
     return f"Your organization's account settings refused ({response.status_code})."

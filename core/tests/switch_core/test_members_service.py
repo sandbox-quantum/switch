@@ -10,7 +10,9 @@ import jwt
 import pytest
 
 from switch_core.members_service import MembersService
+from switch_core.names import MAX_ONE_LINE_NAME_LENGTH
 from switch_core.organization_directory import (
+    DirectoryNameRefused,
     DirectoryRefusal,
     DirectorySignInRequired,
     DirectoryUnavailable,
@@ -61,6 +63,54 @@ class TestChanging:
         assert [(r.method, r.url.path) for r in seen] == [
             ("DELETE", "/v1/auth/tenants/members/om_1")
         ]
+
+
+class TestRenaming:
+    async def test_the_organization_is_renamed_and_the_stored_name_returned(
+        self,
+    ) -> None:
+        seen: list[httpx.Request] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            seen.append(request)
+            return httpx.Response(200, json={"name": "Café"})
+
+        stored = await _service(handler).rename(TOKEN, "Cafe\u0301")
+
+        assert stored == "Café"
+        [request] = seen
+        assert (request.method, request.url.path) == ("PATCH", "/v1/auth/tenants")
+        assert json.loads(request.content) == {"name": "Cafe\u0301"}
+        assert request.headers["Authorization"] == f"Bearer {TOKEN}"
+
+    async def test_a_name_it_refuses_comes_back_in_its_own_words(self) -> None:
+        def handler(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(
+                422, json={"error": "name must be at most 64 characters"}
+            )
+
+        with pytest.raises(DirectoryNameRefused) as refused:
+            await _service(handler).rename(TOKEN, "A" * 65)
+        assert refused.value.message == "name must be at most 64 characters"
+
+    @pytest.mark.parametrize(
+        "answer",
+        [
+            {},
+            {"name": ""},
+            {"name": "Acme\u202eLabs"},
+            {"name": "Acme\nLabs"},
+            {"name": "A" * (MAX_ONE_LINE_NAME_LENGTH + 1)},
+        ],
+    )
+    async def test_an_answer_with_no_name_switch_accepts_is_unavailable(
+        self, answer: dict[str, str]
+    ) -> None:
+        def handler(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(200, json=answer)
+
+        with pytest.raises(DirectoryUnavailable):
+            await _service(handler).rename(TOKEN, "Acme Labs")
 
 
 class TestRefusals:

@@ -75,6 +75,7 @@ from switch_core.db.stores.user_store import UserStore
 from switch_core.gateway.admin_tokens import (
     signed_in_admin_token,
     signed_in_creator_token,
+    signed_in_renaming_token,
 )
 from switch_core.gateway.auth import (
     LINKED_ORGANIZATION_REFUSAL,
@@ -163,6 +164,7 @@ from switch_core.organization_directory import (
     CreatorToken,
     DirectoryError,
     DirectoryInvitation,
+    DirectoryNameRefused,
     DirectorySignInRequired,
     MemberChange,
     OrganizationDirectory,
@@ -565,42 +567,67 @@ async def rename_current_organization(
     session: Annotated[AsyncSession, Depends(get_session)],
     user_store: Annotated[UserStore, Depends(get_user_store)],
     organization_store: Annotated[OrganizationStore, Depends(get_organization_store)],
+    organization_directory: Annotated[
+        OrganizationDirectory, Depends(get_organization_directory)
+    ],
+    admin_token: Annotated[AdminToken, Depends(signed_in_renaming_token)],
     user: Annotated[User, Depends(get_current_user)],
 ) -> OrganizationRenameResponse:
-    """Rename the organization. Its `org_admin`s only: the operator who may
-    restore one is let in to change roles, not this. The slug stays as it
-    is, being an identifier. One whose members come from a directory such
-    as WorkOS keeps its own name here: Switch writes nothing about the
-    organization there, and reads no name back. The name it already has
-    changes and records nothing; a rename is recorded in its audit log."""
+    """Rename the organization and record the rename in its audit log.
+
+    Only its `org_admin`s may rename it. The operator who restores an admin
+    may not. The slug does not change. For a linked organization, the
+    directory renames it first, and Switch stores the name the directory
+    returns. If the directory refuses the name, the route returns 422 with
+    the directory's message. Sending the current name changes nothing.
+    """
     access = await require_organization_admin(
         session, user_store, organization_store, user, operator_restores=False
     )
-    # Locked, so renames made at the same moment each record the name they
-    # replaced.
-    organization = await session.get(
-        Organization, access.organization_id, with_for_update={"key_share": True}
+    organization = await _organization(session, access.organization_id)
+    if req.name == organization.name:
+        return OrganizationRenameResponse(id=organization.id, name=organization.name)
+    # Let go of the request's connection while the directory is asked.
+    await session.commit()
+    try:
+        name = await organization_directory.rename_organization(
+            organization, req.name, admin_token
+        )
+    except DirectoryNameRefused as error:
+        raise HTTPException(status_code=422, detail=error.message) from None
+    except DirectorySignInRequired as error:
+        raise _sign_in_required(
+            error, organization, NOTHING_CHANGED, access_ended=False
+        ) from None
+    except DirectoryError as error:
+        raise directory_failed(error, NOTHING_CHANGED) from None
+    # Lock so concurrent renames each record the right previous name.
+    locked = await session.get(
+        Organization,
+        access.organization_id,
+        with_for_update={"key_share": True},
+        populate_existing=True,
     )
-    if organization is None:
+    if locked is None:
         raise RuntimeError(f"Organization {access.organization_id} is not visible here")
-    if req.name != organization.name:
+    if name != locked.name:
         await record_organization_audit_event(
             session,
-            organization_id=organization.id,
+            organization_id=locked.id,
             actor_user_id=user.id,
             action=OrganizationAuditAction.ORGANIZATION_RENAMED,
             target_type="organization",
-            target_id=organization.id,
+            target_id=locked.id,
             details={
-                "name": req.name,
-                "previous_name": organization.name,
+                "name": name,
+                "previous_name": locked.name,
                 **made_from(access),
             },
         )
-        organization.name = req.name
+        locked.name = name
         await session.commit()
-        logger.info("User %s renamed organization %s", user.id, organization.id)
-    return OrganizationRenameResponse(id=access.organization_id, name=req.name)
+        logger.info("User %s renamed organization %s", user.id, locked.id)
+    return OrganizationRenameResponse(id=locked.id, name=name)
 
 
 @router.get("/organizations/current/workspaces")

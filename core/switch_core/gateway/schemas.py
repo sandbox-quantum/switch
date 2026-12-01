@@ -1624,8 +1624,8 @@ class CurrentOrganizationResponse(BaseModel):
     for the platform operator there on the operator flag alone.
     `members_from_directory`: its members and `org_admin`s come from a
     directory kept outside Switch (`OrganizationDirectory.keeps_members_of`);
-    `directory_takes_changes`: changes made here to them are made there too
-    (`OrganizationDirectory.sends_changes_for`)."""
+    `directory_takes_changes`: changes made here to them, and to its name,
+    are made there too (`OrganizationDirectory.sends_changes_for`)."""
 
     id: str
     slug: str
