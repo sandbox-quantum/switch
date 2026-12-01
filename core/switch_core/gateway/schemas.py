@@ -1768,6 +1768,9 @@ class SessionStateResponse(BaseModel):
     # sharing the WorkOS environment has (`members_service.py`), with one
     # workspace, under that account's naming rules.
     organizations_in_directory: bool
+    # Switch Trust's web app, which the product switcher opens
+    # (`SwitchConfig.trust_app_url`).
+    trust_url: str
     # Whether the caller's organizations in that account couldn't be read, so
     # creating one isn't offered until they can (`can_create_workspace`).
     organizations_unreadable: bool
