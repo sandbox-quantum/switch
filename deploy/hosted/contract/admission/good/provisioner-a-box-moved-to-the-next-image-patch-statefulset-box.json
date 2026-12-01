@@ -8,6 +8,9 @@
   "operation": "UPDATE",
   "request": {
     "body": {
+      "metadata": {
+        "resourceVersion": "51"
+      },
       "spec": {
         "template": {
           "spec": {

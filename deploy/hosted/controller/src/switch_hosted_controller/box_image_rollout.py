@@ -16,6 +16,8 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
+from .box_image_update import BoxChanged
+
 logger = logging.getLogger(__name__)
 
 DEFAULT_READY_WITHIN_S = 15 * 60.0
@@ -26,7 +28,9 @@ class RolloutKube(Protocol):
     def statefulset(
         self, namespace: str
     ) -> dict | None: ...  # the box's `box` StatefulSet, None if gone
-    def update_image(self, namespace: str, image: str) -> Any: ...
+    def update_image(
+        self, namespace: str, image: str, sts: dict | None = None
+    ) -> Any: ...  # BoxChanged if `sts` is out of date
 
 
 @dataclass
@@ -137,7 +141,13 @@ def rollout_pass(
             sts = kube.statefulset(ns)  # again, just before the write
             if sts is None or not _asleep(sts):
                 continue
-            kube.update_image(ns, settings.image)
+            try:
+                # At the version just read (replicas 0): a wake since then
+                # makes the API server refuse it, and the box waits a pass.
+                kube.update_image(ns, settings.image, sts)
+            except BoxChanged:
+                logger.info("Box changed before its image update; next pass: namespace=%s", ns)
+                continue
             state.moved[ns] = Moved(ns, stage, now)
             logger.info("Box moved to the target image: namespace=%s stage=%s", ns, stage)
         if stage != "dropped" and stages[stage]:

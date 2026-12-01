@@ -17,6 +17,7 @@ import copy
 import re
 from collections.abc import Callable
 from typing import Any
+from urllib.error import HTTPError
 
 from .box_names import KNOWN_BOX_NAMESPACE_RE
 
@@ -24,9 +25,16 @@ BOX = "box"
 DIGEST_RE = re.compile(r"^[a-z0-9.\-/:]+@sha256:[0-9a-f]{64}$")
 
 
+class BoxChanged(Exception):
+    """The box's StatefulSet changed since it was read (a wake scaled it up):
+    the patch was refused (409) and nothing changed."""
+
+
 def image_patch(sts: dict[str, Any], image: str) -> dict[str, Any]:
     """The merge patch moving a box's StatefulSet to `image`, or ValueError for
-    an image that isn't pinned by digest."""
+    an image that isn't pinned by digest. It carries the `resourceVersion` it
+    was built from, so the API server refuses it (409) if the StatefulSet
+    changed since: a wake between the read and the write is never raced."""
     if not DIGEST_RE.fullmatch(image):
         raise ValueError("a box image is pinned by digest")
     template = sts["spec"]["template"]["spec"]
@@ -43,7 +51,11 @@ def image_patch(sts: dict[str, Any], image: str) -> dict[str, Any]:
             moved["image"] = image
             inits.append(moved)
         spec["initContainers"] = inits
-    return {"spec": {"template": {"spec": spec}}}
+    patch: dict[str, Any] = {"spec": {"template": {"spec": spec}}}
+    version = (sts.get("metadata") or {}).get("resourceVersion")
+    if isinstance(version, str) and version:
+        patch["metadata"] = {"resourceVersion": version}
+    return patch
 
 
 class BoxImageKubeApi:
@@ -52,9 +64,36 @@ class BoxImageKubeApi:
     def __init__(self, call: Callable[..., Any]):
         self._call = call
 
-    def update_image(self, namespace: str, image: str) -> dict[str, Any]:
+    def statefulset(self, namespace: str) -> dict[str, Any] | None:
+        """The box's StatefulSet, or None when there's none."""
         if not KNOWN_BOX_NAMESPACE_RE.fullmatch(namespace):
             raise ValueError("not a box namespace")
-        path = f"/apis/apps/v1/namespaces/{namespace}/statefulsets/{BOX}"
-        sts = self._call("GET", path)
-        return self._call("PATCH", path, image_patch(sts, image))
+        try:
+            found: dict[str, Any] = self._call("GET", self._path(namespace))
+        except HTTPError as error:
+            if error.code == 404:
+                return None
+            raise
+        return found
+
+    def update_image(
+        self, namespace: str, image: str, sts: dict[str, Any] | None = None
+    ) -> dict[str, Any]:
+        """Move the box to `image`, from `sts` as read (read now if not given):
+        BoxChanged if it changed since."""
+        if not KNOWN_BOX_NAMESPACE_RE.fullmatch(namespace):
+            raise ValueError("not a box namespace")
+        path = self._path(namespace)
+        if sts is None:
+            sts = self._call("GET", path)
+        try:
+            patched: dict[str, Any] = self._call("PATCH", path, image_patch(sts, image))
+        except HTTPError as error:
+            if error.code == 409:
+                raise BoxChanged() from None
+            raise
+        return patched
+
+    @staticmethod
+    def _path(namespace: str) -> str:
+        return f"/apis/apps/v1/namespaces/{namespace}/statefulsets/{BOX}"

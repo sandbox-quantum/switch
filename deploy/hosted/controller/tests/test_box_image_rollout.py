@@ -3,6 +3,7 @@ from __future__ import annotations
 import copy
 
 from switch_hosted_controller.box_image_rollout import Rollout, RolloutSettings, rollout_pass
+from switch_hosted_controller.box_image_update import BoxChanged, BoxImageKubeApi, image_patch
 
 OLD = "registry.example/box@sha256:" + "1" * 64
 NEW = "registry.example/box@sha256:" + "2" * 64
@@ -30,7 +31,11 @@ class Kube:
     def statefulset(self, namespace):  # type: ignore[no-untyped-def]
         return copy.deepcopy(self.sts.get(namespace))
 
-    def update_image(self, namespace, image):  # type: ignore[no-untyped-def]
+    def update_image(self, namespace, image, sts=None):  # type: ignore[no-untyped-def]
+        assert sts is not None, "the patch is built from the asleep read"
+        if self.__dict__.get("woken_between") == namespace:
+            self.sts[namespace]["spec"]["replicas"] = 1
+            raise BoxChanged()
         assert self.sts[namespace]["spec"]["replicas"] == 0, "never moves an awake box"
         for c in self.sts[namespace]["spec"]["template"]["spec"]["containers"]:
             c["image"] = image
@@ -97,3 +102,43 @@ def test_a_new_target_starts_over():
     state = Rollout(image=OLD, stopped=ns(1))
     rollout_pass(kube, kube.sts, settings(), state, 0)
     assert kube.updated == [ns(1)]
+
+
+def test_a_wake_between_the_read_and_the_patch_skips_the_box_this_pass():
+    kube = Kube({ns(1): OLD, ns(2): OLD})
+    kube.woken_between = ns(1)
+    state = rollout_pass(kube, kube.sts, settings(canary=frozenset({ns(1), ns(2)})), Rollout(), 0)
+    assert ns(1) not in state.moved
+    assert kube.updated == [ns(2)]
+
+
+def test_the_patch_carries_the_version_it_was_read_at():
+    sts = {
+        "metadata": {"resourceVersion": "41"},
+        "spec": {
+            "replicas": 0,
+            "template": {"spec": {"containers": [{"name": "box", "image": OLD}]}},
+        },
+    }
+    assert image_patch(sts, NEW)["metadata"] == {"resourceVersion": "41"}
+
+
+def test_a_409_from_the_api_server_is_box_changed():
+    from urllib.error import HTTPError
+
+    import pytest
+
+    sts = {
+        "metadata": {"resourceVersion": "41"},
+        "spec": {
+            "replicas": 0,
+            "template": {"spec": {"containers": [{"name": "box", "image": OLD}]}},
+        },
+    }
+
+    def call(method, path, body=None):  # type: ignore[no-untyped-def]
+        assert method == "PATCH" and body["metadata"]["resourceVersion"] == "41"
+        raise HTTPError(path, 409, "conflict", {}, None)  # type: ignore[arg-type]
+
+    with pytest.raises(BoxChanged):
+        BoxImageKubeApi(call).update_image(ns(1), NEW, sts)

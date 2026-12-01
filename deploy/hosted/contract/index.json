@@ -54,87 +54,87 @@
     },
     {
       "path": "admission/bad/image-update-a-command.json",
-      "sha256": "cbc66d51d9bedd02f48b7e823c5939ea989efb3f4e362b1c044a87c75b8ff494"
+      "sha256": "364b689a83158a388aa8edd8ba8003a69cfc9507c035d22a4e267bd7a6e2fa53"
     },
     {
       "path": "admission/bad/image-update-a-digest-not-listed.json",
-      "sha256": "8ecbd530120aaa5609b047217993d1f7cf5e06026f8870790d9a50e9ef9b68f7"
+      "sha256": "bf79f363e496ab85b309ef5bc2c6d4a4c718dd537e895c321aaf3c180cce8592"
     },
     {
       "path": "admission/bad/image-update-a-tag.json",
-      "sha256": "dd309ae06ffea147a991f503a7fe5993e1819eda87026e30e3bd0f1d6166c481"
+      "sha256": "752bfc54c12a13034dfa15bf29d642c4d137b1105b4fb40df4ba67affbec6c2a"
     },
     {
       "path": "admission/bad/image-update-a-template-annotation.json",
-      "sha256": "97f144e1be0460a8e9597fd4ff25fee9dc48a4cde0f25c0f82ee40f929d156d8"
+      "sha256": "123b60181e2510f693464debd0e4cb71a180fd84a1173d83e181e1fc645e1cba"
     },
     {
       "path": "admission/bad/image-update-a-template-label.json",
-      "sha256": "c6353c1612c7658e65361c885d562d2624f34f62f487a2efab5cbf675148552a"
+      "sha256": "9ec1155382d329e4a3ebcc9da7760d434d408a5429f21be7f63a89e77a0a69d6"
     },
     {
       "path": "admission/bad/image-update-a-volume-mount.json",
-      "sha256": "5c9e9f3dcad3ab63bf09975db627888c40da3905344b81038a9b79e2d3c2b1e5"
+      "sha256": "86f523458aedc4731234fbeb850fc0cee88e1d7a12fdf70658a5d164c5f49e26"
     },
     {
       "path": "admission/bad/image-update-an-extra-container.json",
-      "sha256": "1de3e56e445aa8e374a0ed81b2889aa5001376839568e8d1d25b53a38e4667b4"
+      "sha256": "461e897bf97f9c758f9c1402bc8f09f90bcd959f456d47199386405d5ce47328"
     },
     {
       "path": "admission/bad/image-update-another-image-for-one-container.json",
-      "sha256": "9e967b082a8b93ebe982865ce66794471a0a7bfc1db8cc0dc1c2a1f1654c3f1d"
+      "sha256": "f43cfd8778a245f1927bb9dceec3c20bea2b13285514e626ddad8714679df14c"
     },
     {
       "path": "admission/bad/image-update-another-statefulset.json",
-      "sha256": "c82fe965f480ce3a2a977a5f8dfb60d2145bf6d4647a3e81c8fcd005551b2553"
+      "sha256": "f0fee97a51c027f140ddffa348e7d93f14cd171579d19cd65c4daf9165fd6ae1"
     },
     {
       "path": "admission/bad/image-update-args.json",
-      "sha256": "a2fad7ad4f89cde8ce98fe76cdaed2d82268d0ade942c8fe958cd94fb7159e28"
+      "sha256": "5873b1cb95dee6285579fd0d5530d5a1b729750707d76b8f6d75ed5125152da2"
     },
     {
       "path": "admission/bad/image-update-env.json",
-      "sha256": "ffdbce5751e8c3f4916b4a987e61488d1bdc2252a3b6eb3cc90be430ae02d3bb"
+      "sha256": "d865d2d1dfc15467f2e52ec259ac87f43e9c3b594ae7e972a7f90ac620897563"
     },
     {
       "path": "admission/bad/image-update-host-network.json",
-      "sha256": "408dd1eb2b0bc77d9b8deffeaf964fd44a85fc73893a364f3868580ed502ae7c"
+      "sha256": "a85485d3a95708cc528e298ef4d9f53685a87d46687e4199dc028b07414b1ba0"
     },
     {
       "path": "admission/bad/image-update-node-selector.json",
-      "sha256": "64b28a1ea4ae8b97b44ce65f2a21990a93e377013984e2ae2b1661271119931d"
+      "sha256": "ece3a5b33124427bef4b695999d41602ff584916a2bc68585678695ff886f9d8"
     },
     {
       "path": "admission/bad/image-update-outside-a-box-namespace.json",
-      "sha256": "953f80c188c1e7de03455f3f488a2382e632c2487b4057c1d8262c8a1090d229"
+      "sha256": "47b0c0f074c878919d4758c9785a11454bae2b67498907deacb00c9e22cfd2f4"
     },
     {
       "path": "admission/bad/image-update-replicas.json",
-      "sha256": "58dfd983664e1f44116babd97c6d18e472f5394009a2534135e8718540eaa8c2"
+      "sha256": "c66cd3e9c35644366d58c3ffcd67c78b35eaad5a885f881a6b8e54727a3e5115"
     },
     {
       "path": "admission/bad/image-update-resources.json",
-      "sha256": "078de266b0ad254728d9409b096f50e51793ddf2bf8ccb560675078e92a95f93"
+      "sha256": "f5ab4c540f3ccb5c84f733ef70539ecfe93ff0b8cf67c00eded975ae96258b48"
     },
     {
       "path": "admission/bad/image-update-runtime-class.json",
-      "sha256": "51303d3e1971a35de9d268fdd0b00ae2a9229477520ee8011bcf52c7cbb57f75"
+      "sha256": "09e53144995494433942862fb3001e9d80b446948d7fa0df7424adf51d162560"
     },
     {
       "path": "admission/bad/image-update-security-context.json",
-      "sha256": "ca19888490000693940fcdf9533589b5c7e035842742bc1ff7752a82f097d799"
+      "sha256": "3d5d9ce62de6b267914e450fc8e978d1e6ccf57d1496338c08fc9cd5eb73246a"
     },
     {
       "path": "admission/bad/image-update-service-account.json",
-      "sha256": "399894032ee291f53ab129c48028dafd124579bc6b007e0949fe89454ca52950"
+      "sha256": "c8987bb435b0328905c6141fe434cf7a2afa28904473be5500a1f020ac88aa90"
     },
     {
       "path": "admission/bad/image-update-the-init-containers-dropped.json",
-      "sha256": "295aaf3a76f0eadff0e3be41b102f072362ce33733f055b7669cf3fdca06a30a"
+      "sha256": "4ddf1a63205d68c2b830cc4733e909fec062bd57b6bed38f9516e320abbdf55e"
     },
     {
       "path": "admission/bad/image-update-volumes.json",
-      "sha256": "bccc28de579bf946ac22ff269a184d69070470604daa4c7f9537982daf8f2f22"
+      "sha256": "ed67fcec212e04f26151bc45baab8848b47b56dec78ef5ede6c8dd08d4dc8476"
     },
     {
       "path": "admission/bad/m1-another-label.json",
@@ -946,7 +946,7 @@
     },
     {
       "path": "admission/good/provisioner-a-box-moved-to-the-next-image-patch-statefulset-box.json",
-      "sha256": "19f6c9cc17cc5d5584b898d07f71db77377ffcbb3819362ed47d29b3f2a62696"
+      "sha256": "e6195ddd814a9fb736a12eb2c06944a5a931f621b543e1a4c8638205b8c7f7f4"
     },
     {
       "path": "admission/good/provisioner-a-box-named-for-removal-listed-put-secret-box-removals.json",
