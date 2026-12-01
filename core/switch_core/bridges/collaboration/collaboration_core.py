@@ -1318,9 +1318,17 @@ class CollaborationCore:
         """Bring the platform in line with `current`, the tenant's agents:
         the agents of `compared` this copy gave an identity to are renamed,
         relabelled or let go of to match it, then every agent's identity is
-        provisioned. Nothing, in a quiet copy of a bridge whose platform
-        identities only the holder keeps (`provisions_identities_when_quiet`)."""
+        provisioned. A quiet copy of a bridge whose platform identities only
+        the holder keeps (`provisions_identities_when_quiet`) changes nothing
+        there and only reads them, so it can resolve a mention of an agent."""
         if not self._active and not self._adapter.provisions_identities_when_quiet:
+            try:
+                await self._adapter.learn_agent_identities(list(current.values()))
+            except Exception:
+                logger.exception(
+                    "Failed to read the %s identities of the tenant's agents",
+                    self._bridge_type,
+                )
             return
         # Deleted, renamed or relabelled since the last run here, wherever that
         # was served: a change served by another process reaches this copy of

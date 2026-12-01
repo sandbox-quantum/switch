@@ -2177,6 +2177,15 @@ class PlatformAdapter(ABC):
         for platforms whose handle carries neither."""
         return None
 
+    async def learn_agent_identities(self, agents: Sequence[AgentIdentity]) -> None:
+        """Know the tenant's agents and the handles they already have, and
+        create, rename or retire none. What a quiet copy does on a platform
+        whose identities only the holder keeps
+        (`provisions_identities_when_quiet` false): a message can still be
+        handed to it, and it has to tell which agent a mention names.
+        Default: nothing to learn."""
+        return None
+
     async def sync_agent_identities(
         self, agents: Sequence[AgentIdentity]
     ) -> list[tuple[str, BaseException]]:

@@ -66,6 +66,7 @@ class _Adapter:
     def __init__(self) -> None:
         self.calls: list[tuple[str, Any]] = []
         self.provisioned: list[list[str]] = []
+        self.learned: list[list[str]] = []
 
     async def remove_agent_identity(self, agent: AgentIdentity) -> None:
         self.calls.append(("remove", agent.name))
@@ -75,6 +76,9 @@ class _Adapter:
 
     async def update_agent_identity(self, agent: AgentIdentity) -> None:
         self.calls.append(("update", agent.name))
+
+    async def learn_agent_identities(self, agents: Sequence[AgentIdentity]) -> None:
+        self.learned.append(sorted(agent.name for agent in agents))
 
     async def sync_agent_identities(
         self, agents: Sequence[AgentIdentity]
@@ -278,8 +282,11 @@ class _MattermostAdapter(_Adapter):
 
 
 async def test_a_new_slack_agent_reaches_the_platform_from_the_holder_only() -> None:
-    """Every process is told; only the one holding the bridge calls Slack, so
-    a new agent costs one set of user group calls however many pods run."""
+    """Every process is told; only the one holding the bridge changes
+    anything in Slack, so a new agent costs one set of user group calls
+    however many pods run. A quiet copy still reads the agents' groups: with
+    events over HTTP a message can be handed to it, and it has to tell which
+    agent a group mention names."""
     store = _Store(_agent("scout"))
     holder, holder_platform = _core(store, active=True, adapter=_SlackAdapter())
     quiet, quiet_platform = _core(store, active=False, adapter=_SlackAdapter())
@@ -295,6 +302,8 @@ async def test_a_new_slack_agent_reaches_the_platform_from_the_holder_only() -> 
     assert holder_platform.provisioned == [["scout"], ["scout", "tracker"]]
     assert quiet_platform.provisioned == []
     assert quiet_platform.calls == []
+    assert quiet_platform.learned == [["scout"], ["scout", "tracker"]]
+    assert holder_platform.learned == []
 
 
 async def test_a_quiet_mattermost_copy_still_learns_its_agents_bots() -> None:

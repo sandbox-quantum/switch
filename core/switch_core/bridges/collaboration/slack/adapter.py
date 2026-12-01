@@ -733,7 +733,7 @@ class SlackAdapter(PlatformAdapter):
     # Events API opens none anywhere: Slack posts each event to one process.
     keeps_quiet_unless_listening: ClassVar[bool] = True
     # Agents' user groups are made and kept in line by the process holding
-    # the bridge; a quiet copy reads them when a request needs them.
+    # the bridge; a quiet copy only reads them (`learn_agent_identities`).
     provisions_identities_when_quiet: ClassVar[bool] = False
     # Slack sends an event nobody acknowledged again, a minute later.
     sends_missed_events_again: ClassVar[bool] = True
@@ -3525,6 +3525,17 @@ class SlackAdapter(PlatformAdapter):
         """The display name or description changed: the group's visible name
         and description follow it."""
         await self.create_agent_identity(agent)
+
+    async def learn_agent_identities(self, agents: Sequence[AgentIdentity]) -> None:
+        """Read the workspace's user groups and tie ours to these agents, and
+        change nothing in Slack. With events delivered over HTTP a message
+        reaches whichever process the request lands on, quiet copies included,
+        and `_translate_usergroup_mentions` resolves a group mention from what
+        this read fills in."""
+        if not self._agent_usergroups_available() or not self._web_client:
+            return
+        self._known_agents = {agent.agent_id: agent for agent in agents}
+        await self._load_agent_usergroups()
 
     async def sync_agent_identities(
         self, agents: Sequence[AgentIdentity]
