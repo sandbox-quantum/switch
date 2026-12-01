@@ -4,8 +4,8 @@ A sign-in through WorkOS AuthKit stands on the person's AuthKit session,
 which every application in the WorkOS environment shares. Its session cookie
 names the `identity_sessions` row recorded at sign-in (`isid`), and every
 authenticated request, socket and stream re-check asks `require_live` or
-`still_live` whether that row has ended: one indexed read, on a connection
-the check already holds.
+`live_on` whether that row has ended: one indexed read, on a connection the
+check already holds.
 
 The session is followed: when WorkOS was last asked about it more than
 `CHECK_EVERY` ago, the request that notices claims the next check (a
@@ -138,16 +138,11 @@ class IdentitySessions:
         assert row is not None
         self._follow(row)
 
-    async def still_live(self, user_id: str, identity_session: str) -> bool:
-        """`require_live` for a socket or stream asking again, on a short
-        session of its own."""
-        async with self._session_factory() as db:
-            return await self.live_on(db, user_id, identity_session)
-
     async def live_on(
         self, db: AsyncSession, user_id: str, identity_session: str
     ) -> bool:
-        """`still_live`, on a session the caller already holds."""
+        """`require_live` for a socket or stream asking again, answered rather
+        than raised, on a session the caller already holds."""
         row = await self._store.get(db, identity_session)
         if not self._live(row, user_id):
             return False
