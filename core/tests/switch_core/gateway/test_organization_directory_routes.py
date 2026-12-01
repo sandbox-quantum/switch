@@ -120,6 +120,9 @@ class _Directory:
     ) -> list[DirectoryMembership] | None:
         return []
 
+    async def created_by(self, workos_organization_id: str) -> str | None:
+        return None
+
     async def creator_role(
         self, organization: DirectoryOrganization, subject: str
     ) -> str | None:

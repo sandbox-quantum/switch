@@ -333,12 +333,16 @@ service first, with the creator's own token renewed from their sign-in as
 above, on no organization yet: `POST /v1/auth/tenants` with `{"name": ...}`
 creates the customer's account, a WorkOS organization with the creator its
 `org_admin`, and answers its id. The service limits only what each person
-created, so before asking it Switch reads the person's WorkOS memberships and
-refuses with 409 if they're already in an organization, other than the one
-the service answered for them before (`users.created_directory_organization_id`).
-`GET /auth/session` runs the same check for someone in no workspace, so
-creating is offered only when it would be allowed, and never to the
-operator.
+created: it answers someone who created one with that one, but makes anyone
+else a new one even if they're already in another. So before asking it,
+Switch reads the person's WorkOS memberships and refuses with 409 if they're
+in an organization and created none of them. Who created one is the
+service's own record, the organization's `created_by` metadata, or the one
+the service answered them with before (`users.created_directory_organization_id`).
+Someone who created their organization in Trust, which Switch doesn't follow
+yet, connects it by creating one here. `GET /auth/session` runs the same
+check for someone in no workspace, so creating is offered only when it would
+be allowed, and never to the operator.
 
 Switch reads the organization back with its API key and links it at once:
 the customer id from its `tenant_id` metadata and the WorkOS organization's

@@ -477,6 +477,13 @@ class WorkOSDirectory:
                 organization.workos_organization_id,
             )
 
+    async def created_by(self, workos_organization_id: str) -> str | None:
+        """From the organization's `created_by` metadata, which the members
+        service writes when it creates one."""
+        metadata = (await self.organization(workos_organization_id)).get("metadata")
+        creator = metadata.get("created_by") if isinstance(metadata, dict) else None
+        return creator if isinstance(creator, str) and creator else None
+
     async def creator_role(
         self, organization: DirectoryOrganization, subject: str
     ) -> str | None:

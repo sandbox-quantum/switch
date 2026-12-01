@@ -70,7 +70,9 @@ class _Accounts(_WorkOS):
     """`_WorkOS`, with the members service creating accounts: each person
     gets one, named as they first asked, and is answered with it after.
     Whoever asks is listed in it as `creator_role` from then on (None: not
-    at all), and as a member of `elsewhere` throughout."""
+    at all), and as a member of `elsewhere` throughout. With `trust_creator`,
+    that WorkOS user made the account in Trust already: it's listed for them
+    from the start, recorded as theirs."""
 
     def __init__(self) -> None:
         super().__init__({})
@@ -82,17 +84,31 @@ class _Accounts(_WorkOS):
         self.read_back_fails = False
         self.elsewhere: str | None = None
         self.memberships_fail = False
+        self.trust_creator: str | None = None
 
     def api(self, request: httpx.Request) -> httpx.Response:
-        if request.url.path == f"/organizations/{WORKOS_ORGANIZATION}":
+        if request.url.path.startswith("/organizations/"):
+            organization = request.url.path.removeprefix("/organizations/")
+            if organization != WORKOS_ORGANIZATION:
+                return httpx.Response(
+                    200,
+                    json={
+                        "id": organization,
+                        "name": "Someone else's",
+                        "metadata": {"created_by": "user_SOMEONE_ELSE"},
+                    },
+                )
             if self.read_back_fails:
                 return httpx.Response(503, json={"message": "Unavailable."})
+            metadata = {"tenant_id": "ten_EXAMPLE"}
+            if self.trust_creator is not None:
+                metadata["created_by"] = self.trust_creator
             return httpx.Response(
                 200,
                 json={
                     "id": WORKOS_ORGANIZATION,
-                    "name": next(iter(self.names.values())),
-                    "metadata": {"tenant_id": "ten_EXAMPLE"},
+                    "name": next(iter(self.names.values()), "Made in Trust"),
+                    "metadata": metadata,
                 },
             )
         if request.url.path == "/user_management/organization_memberships":
@@ -105,7 +121,9 @@ class _Accounts(_WorkOS):
         listed = []
         if self.elsewhere is not None:
             listed.append((self.elsewhere, "om_elsewhere", "member"))
-        if self.created and self.creator_role is not None:
+        if (self.created or self.trust_creator is not None) and (
+            self.creator_role is not None
+        ):
             listed.append((WORKOS_ORGANIZATION, "om_creator", self.creator_role))
         asked = request.url.params.get("organization_id")
         return httpx.Response(
@@ -349,6 +367,37 @@ class TestCreating:
         assert response.json()["detail"] == IN_AN_ORGANIZATION_ALREADY
         assert workos.created == []
         assert await _workspaces_created(session_factory, ada) == 0
+
+    async def test_one_its_creator_made_in_trust_is_connected_by_creating(
+        self, session_factory
+    ) -> None:
+        """auth-gateway answers its creator with the account they made, so
+        their membership of it doesn't refuse them, and the session offers
+        it."""
+        ada, isid = await _signed_in_newcomer(session_factory)
+        workos = _Accounts()
+        workos.trust_creator = f"user_{ada}"
+
+        async with _client(_session_with(session_factory, workos), ada, None) as client:
+            session = (await client.get("/auth/session")).json()
+        async with _client_on(
+            _with(session_factory, workos), ada, None, isid
+        ) as client:
+            response = await client.post("/organizations", json={"name": "Acme"})
+
+        assert (
+            session["can_create_workspace"],
+            session["in_unfollowed_organization"],
+        ) == (True, False)
+        assert response.status_code == 201, response.text
+        assert response.json()["organization"]["role"] == "org_admin"
+        async with session_factory() as db:
+            linked = await db.scalar(
+                select(Organization.id).where(
+                    Organization.workos_organization_id == WORKOS_ORGANIZATION
+                )
+            )
+        assert linked == response.json()["organization"]["id"]
 
     async def test_one_created_but_not_read_back_is_connected_by_trying_again(
         self, session_factory

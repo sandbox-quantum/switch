@@ -448,12 +448,11 @@ async def in_a_directory_organization(
     organization_directory: OrganizationDirectory,
     user: User,
 ) -> bool | None:
-    """Whether `user` belongs to an organization in the shared account, other
-    than the one they created, which creating one would refuse
-    (`_refuse_a_member_elsewhere`); None if that can't be read now. For the
-    session to offer creating one only to someone who may. Someone not known
-    there belongs to none: creating tells them to sign in through it. Commits
-    `session` before the directory is asked."""
+    """Whether `user` belongs to an organization in the shared account that
+    creating one would refuse (`_member_elsewhere`); None if that can't be
+    read now. For the session to offer creating one only to someone who may.
+    Someone not known there belongs to none: creating tells them to sign in
+    through it. Commits `session` before the directory is asked."""
     issuer = organization_directory.identity_issuer
     subject = (
         None
@@ -464,7 +463,7 @@ async def in_a_directory_organization(
     if subject is None:
         return False
     try:
-        memberships = await organization_directory.memberships_at_sign_in(subject)
+        return await _member_elsewhere(organization_directory, subject, user)
     except DirectoryError as error:
         logger.warning(
             "Could not read user %s's organizations for the session: %s",
@@ -472,28 +471,40 @@ async def in_a_directory_organization(
             error.message,
         )
         return None
-    return any(
-        membership.workos_organization_id != user.created_directory_organization_id
-        for membership in memberships or []
-    )
+
+
+async def _member_elsewhere(
+    organization_directory: OrganizationDirectory, subject: str, user: User
+) -> bool:
+    """Whether the person belongs to an organization in the shared account
+    that they didn't create. The members service limits only what each
+    person created: for someone who created one, there or here, it answers
+    creating with that one (`User.created_directory_organization_id`, or the
+    directory's record of who created it), but for anyone else it makes a
+    second. Read live, so an invitation accepted since signing in counts."""
+    listed = [
+        membership.workos_organization_id
+        for membership in await organization_directory.memberships_at_sign_in(subject)
+        or []
+    ]
+    if not listed or user.created_directory_organization_id in listed:
+        return False
+    for workos_organization_id in listed:
+        if await organization_directory.created_by(workos_organization_id) == subject:
+            return False
+    return True
 
 
 async def _refuse_a_member_elsewhere(
     organization_directory: OrganizationDirectory, subject: str, user: User
 ) -> None:
-    """409 if the person already belongs to an organization in the shared
-    account, other than the one they created (`User.created_directory_organization_id`):
-    the members service would make them a second, as it limits only what a
-    person created. Read live, so an invitation accepted since signing in
-    counts."""
+    """409 if the person belongs to an organization in the shared account
+    that they didn't create (`_member_elsewhere`)."""
     try:
-        memberships = await organization_directory.memberships_at_sign_in(subject)
+        elsewhere = await _member_elsewhere(organization_directory, subject, user)
     except DirectoryError as error:
         raise directory_failed(error, NOTHING_CHANGED) from None
-    if any(
-        membership.workos_organization_id != user.created_directory_organization_id
-        for membership in memberships or []
-    ):
+    if elsewhere:
         raise HTTPException(status_code=409, detail=IN_AN_ORGANIZATION_ALREADY)
 
 

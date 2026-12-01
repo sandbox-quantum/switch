@@ -199,6 +199,13 @@ class OrganizationDirectory(Protocol):
         that follow it."""
         ...
 
+    async def created_by(self, workos_organization_id: str) -> str | None:
+        """The directory's id for the person who created the organization
+        `workos_organization_id`, as the members service recorded it, or None
+        if it recorded none: answered creating again, the service hands that
+        person this same organization."""
+        ...
+
     async def creator_role(
         self, organization: DirectoryOrganization, subject: str
     ) -> str | None:
@@ -301,6 +308,9 @@ class LocalDirectory:
         return NOT_IN_A_DIRECTORY
 
     async def discard_organization(self, organization: DirectoryOrganization) -> None:
+        return None
+
+    async def created_by(self, workos_organization_id: str) -> str | None:
         return None
 
     async def creator_role(

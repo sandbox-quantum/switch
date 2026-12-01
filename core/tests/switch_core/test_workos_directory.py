@@ -837,3 +837,33 @@ class TestCreatingThroughTheMembersService:
             )
         )
         assert "left in WorkOS" in caplog.text
+
+
+class TestWhoCreatedAnOrganization:
+    """Read from the `created_by` metadata the members service writes."""
+
+    @pytest.mark.parametrize(
+        ("metadata", "creator"),
+        [
+            ({"created_by": "user_ADA", "tenant_id": "ten_EXAMPLE"}, "user_ADA"),
+            ({"tenant_id": "ten_EXAMPLE"}, None),
+            ({"created_by": ""}, None),
+            (None, None),
+        ],
+    )
+    async def test_the_creator_is_its_metadatas(
+        self, metadata: dict[str, str] | None, creator: str | None
+    ) -> None:
+        def handler(request: httpx.Request) -> httpx.Response:
+            assert request.url.path == "/organizations/org_A"
+            return httpx.Response(
+                200, json={"id": "org_A", "name": "A", "metadata": metadata}
+            )
+
+        assert await _directory(handler).created_by("org_A") == creator
+
+    async def test_an_organization_that_cannot_be_read_is_raised(self) -> None:
+        with pytest.raises(DirectoryUnavailable):
+            await _directory(
+                lambda request: httpx.Response(503, json={"message": "Down."})
+            ).created_by("org_A")
