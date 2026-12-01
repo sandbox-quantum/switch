@@ -1,7 +1,7 @@
 """room agent turns
 
 Revision ID: b8e4d1c7a259
-Revises: 5c50c7ae76dd
+Revises: e4b9d1c7a2f5
 Create Date: 2026-11-30 16:00:00.000000
 
 """
@@ -12,7 +12,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision: str = "b8e4d1c7a259"
-down_revision: str | None = "5c50c7ae76dd"
+down_revision: str | None = "e4b9d1c7a2f5"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
