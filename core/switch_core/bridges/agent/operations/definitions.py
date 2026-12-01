@@ -1505,9 +1505,11 @@ async def list_room_schedules(room_id: str) -> list[dict[str, Any]]:
 
     Returns:
         One `{id, agents, text, cron, run_at, timezone, paused, next_run_at,
-        last_run_at, set_up_by_you}` per schedule, oldest first. `next_run_at`
-        is null once a one-off has been sent; `set_up_by_you` marks the ones
-        you may change.
+        last_run_at, last_skipped_at, last_skip_reason, set_up_by_you}` per
+        schedule, oldest first. `next_run_at` is null once a one-off has been
+        sent; `last_skipped_at` and `last_skip_reason` say when a run was last
+        skipped because the room's scheduled posts came too fast, and why;
+        `set_up_by_you` marks the ones you may change.
     """
     return await get_protocol().list_room_schedules(get_agent_id(), room_id)
 
@@ -1539,7 +1541,10 @@ async def create_room_schedule(
     It is posted as you, so each agent answers it as it would answer you, and
     it stops (paused, the room told) if you leave the room. You need to be in
     the room, and your owner needs to be allowed to manage it (its owner or a
-    workspace admin). Give exactly one of `cron` and `run_at`.
+    workspace admin). Give exactly one of `cron` and `run_at`. A room and a
+    workspace hold a limited number of schedules, one addresses a limited
+    number of agents, and a recurring one runs at most so often; a refusal
+    says which limit it met.
 
     Args:
         room_id: The Switch room id.

@@ -17,6 +17,7 @@ from fastapi import APIRouter, Depends, HTTPException, Response
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from switch_core.config import SwitchConfig
 from switch_core.db.models import RoomSchedule, User
 from switch_core.db.stores.room_schedule_store import RoomScheduleStore
 from switch_core.db.stores.room_store import RoomStore
@@ -27,12 +28,14 @@ from switch_core.gateway.auth import (
 )
 from switch_core.gateway.dependencies import (
     current_telemetry,
+    get_config,
     get_room_store,
     get_session,
 )
 from switch_core.room_schedules import (
     TEXT_LIMIT,
     ScheduleError,
+    ScheduleLimits,
     addressed_first_run,
     first_run,
     report_schedule_created,
@@ -73,6 +76,10 @@ class RoomScheduleDetail(BaseModel):
     # None once a one-off has been sent.
     next_run_at: datetime | None
     last_run_at: datetime | None
+    # The last run skipped because the room's scheduled posts were coming
+    # too fast, and why.
+    last_skipped_at: datetime | None
+    last_skip_reason: str | None
 
 
 def _detail(schedule: RoomSchedule) -> RoomScheduleDetail:
@@ -89,13 +96,22 @@ def _detail(schedule: RoomSchedule) -> RoomScheduleDetail:
         paused=schedule.paused,
         next_run_at=schedule.next_run_at,
         last_run_at=schedule.last_run_at,
+        last_skipped_at=schedule.last_skipped_at,
+        last_skip_reason=schedule.last_skip_reason,
     )
 
 
 async def _checked_first_run(
-    session: AsyncSession, room_store: RoomStore, room_id: str, body: RoomScheduleWrite
+    session: AsyncSession,
+    room_store: RoomStore,
+    room_id: str,
+    body: RoomScheduleWrite,
+    config: SwitchConfig,
+    *,
+    adding: bool,
 ) -> datetime:
-    """When `body` first fires, once its agents are known to be in the room."""
+    """When `body` first fires, once its agents are known to be in the room
+    and it keeps to the limits on schedules."""
     try:
         return await addressed_first_run(
             session,
@@ -106,6 +122,8 @@ async def _checked_first_run(
             run_at=body.run_at,
             timezone=body.timezone,
             now=datetime.now(UTC),
+            limits=ScheduleLimits.from_config(config),
+            adding=adding,
         )
     except ScheduleError as e:
         raise HTTPException(status_code=422, detail=str(e)) from e
@@ -140,15 +158,18 @@ async def create_room_schedule(
     room_store: Annotated[RoomStore, Depends(get_room_store)],
     user: Annotated[User, Depends(get_current_user)],
     is_admin: Annotated[bool, Depends(get_tenant_is_admin)],
+    config: Annotated[SwitchConfig, Depends(get_config)],
 ) -> RoomScheduleDetail:
     await require_room_access(session, room_store, room_id, user, "configure", is_admin)
-    next_run_at = await _checked_first_run(session, room_store, room_id, body)
+    next_run_at = await _checked_first_run(
+        session, room_store, room_id, body, config, adding=True
+    )
     schedule = await STORE.create(
         session,
         RoomSchedule(
             room_id=room_id,
             author_id=user.id,
-            agent_ids=body.agent_ids,
+            agent_ids=list(dict.fromkeys(body.agent_ids)),
             text=body.text,
             cron=body.cron,
             run_at=body.run_at,
@@ -172,13 +193,16 @@ async def update_room_schedule(
     room_store: Annotated[RoomStore, Depends(get_room_store)],
     user: Annotated[User, Depends(get_current_user)],
     is_admin: Annotated[bool, Depends(get_tenant_is_admin)],
+    config: Annotated[SwitchConfig, Depends(get_config)],
 ) -> RoomScheduleDetail:
     await require_room_access(session, room_store, room_id, user, "configure", is_admin)
     schedule = await _schedule_in(session, room_id, schedule_id)
-    schedule.next_run_at = await _checked_first_run(session, room_store, room_id, body)
+    schedule.next_run_at = await _checked_first_run(
+        session, room_store, room_id, body, config, adding=False
+    )
     schedule.author_id = user.id
     schedule.author_agent_id = None
-    schedule.agent_ids = body.agent_ids
+    schedule.agent_ids = list(dict.fromkeys(body.agent_ids))
     schedule.text = body.text
     schedule.cron = body.cron
     schedule.run_at = body.run_at
