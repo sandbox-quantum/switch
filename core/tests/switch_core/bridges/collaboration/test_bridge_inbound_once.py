@@ -12,8 +12,6 @@ from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
 
-import pytest
-
 from switch_core.bridges.collaboration.collaboration_core import CollaborationCore
 from switch_core.bridges.collaboration.models import InboundMessage
 from switch_core.trust.client import NullTrustClient
@@ -164,7 +162,6 @@ def _bridge(rows: dict[tuple[str, str], str]) -> SimpleNamespace:
     return bridge
 
 
-@pytest.mark.usefixtures("hosted_v2_on")
 class TestHandInOnce:
     async def test_a_second_copy_of_a_post_is_not_a_second_message(self) -> None:
         rows: dict[tuple[str, str], str] = {}

@@ -255,7 +255,7 @@ def _bridge(
         _repair_placeholder_username=noop,
         _post_sender_notice=noop,
         _handle_text_answer=noop,
-        # Hosted agents v2's once-only check: no press is in its room yet.
+        # The once-only check: no press is in its room yet.
         _already_handed_in=not_handed_in,
         _record_message_map=noop,
         _session_factory=_session,

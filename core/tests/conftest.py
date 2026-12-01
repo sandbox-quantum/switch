@@ -80,12 +80,6 @@ def _box_cluster_on(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture
-def hosted_v2_on() -> None:
-    """The old name for a test written for a box cluster, which every test now
-    has (`_box_cluster_on`). Goes once the two-mode tests are collapsed."""
-
-
-@pytest.fixture
 def box_cluster_off(monkeypatch: pytest.MonkeyPatch) -> None:
     """A server with no box cluster configured: hosted agents are off."""
     from switch_core import box_cluster

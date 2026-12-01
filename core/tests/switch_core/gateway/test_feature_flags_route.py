@@ -32,8 +32,8 @@ def test_lists_every_flag_with_its_deployment_state() -> None:
     }
 
 
-def test_the_awake_budgets_flag_is_listed_and_hosted_v2_is_not() -> None:
-    """There's no v1/v2 switch to report: `hosted_v2` is never a flag."""
+def test_the_awake_budgets_flag_is_listed_and_no_hosted_version_flag_is() -> None:
+    """There's no hosted version switch to report: `hosted_v2` is never a flag."""
     response = _client({ECOSYSTEM_SHOW_OWNERS: False, HOSTED_AWAKE_BUDGETS: True}).get(
         "/feature-flags"
     )

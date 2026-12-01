@@ -215,6 +215,7 @@ from switch_core.gateway.invite_mail import SmtpInviteMailer
 from switch_core.gateway.ui import GatewayUi
 from switch_core.keys import Keyring
 from switch_core.logging_config import configure_logging
+from switch_core.management.service import sweep_login_checks
 from switch_core.management.signals import REVOKED_SIGNAL
 from switch_core.management.template_updates import TemplateUpdates
 from switch_core.management.wiring import Management, create_management
@@ -1112,7 +1113,7 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
     # here too (`clients/client_signals.py`).
     ClientSignals(lifecycle=client_lifecycle, bus=signal_bus)
     # Room schedules post from whichever process owns them (`room_schedules.py`).
-    own_room_schedules(ownership, session_factory, client_lifecycle)
+    own_room_schedules(ownership, session_factory, client_lifecycle, telemetry)
     # Every process runs each tenant's admin actor, so the process that wrote
     # a message posts the heads-up it owes (`clients/mention_warnings.py`).
     router.use_admin(
@@ -1771,6 +1772,9 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
                 session_factory,
                 config,
                 lambda: getattr(gateway_app.state, "hosted_controller_settings", None),
+                # Login checks left on a box that never polls again lose their
+                # sealed copy within 15 minutes all the same.
+                also=sweep_login_checks if management is not None else None,
             )
             # A pause or resume Core stopped part-way through is recorded
             # failed at the step it reached. Once, at start.

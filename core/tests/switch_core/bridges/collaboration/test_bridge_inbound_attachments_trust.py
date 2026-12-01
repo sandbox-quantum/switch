@@ -120,8 +120,8 @@ def _bridge(
         recorded.append(kwargs)
 
     async def _not_handed_in(_msg: object) -> bool:
-        # Hosted agents v2's once-only check (`_already_handed_in`): every post
-        # here is a first copy. With v2 off it is never asked.
+        # The once-only check (`_already_handed_in`): every post
+        # here is a first copy. Without a box cluster it is never asked.
         return False
 
     bridge = SimpleNamespace(
