@@ -78,6 +78,11 @@ class ToolCallReport(BaseModel):
     cost: float | None = None
 
 
+class ReportRefused(Exception):
+    """A report of tool and model calls Switch will not store, with why in
+    words for the agent that sent it."""
+
+
 class LlmCallReport(BaseModel):
     type: Literal["llm_call"] = "llm_call"
     model: str
