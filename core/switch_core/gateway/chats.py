@@ -1019,11 +1019,10 @@ class _ChatStream:
                 session, {room_id: self.cursors[room_id] for room_id in to_read}
             )
             reading = [room_id for room_id in to_read if room_id in moved]
-            rooms = await service.rooms_by_id(session, {*announce, *reading})
+            rooms = await service.rooms_by_id(session, set(announce))
             # A room deleted, or left, since `member_rooms` read it is gone for
             # this pass; the next one untracks it.
             announce = [room_id for room_id in announce if room_id in rooms]
-            reading = [room_id for room_id in reading if room_id in rooms]
             frames.extend(
                 await self._announce(session, [rooms[room_id] for room_id in announce])
             )
@@ -1032,7 +1031,7 @@ class _ChatStream:
                 frames.extend(
                     await self._read(
                         session,
-                        rooms[room_id],
+                        room_id,
                         read.get(room_id) if read is not None else None,
                     )
                 )
@@ -1054,36 +1053,41 @@ class _ChatStream:
         return frames
 
     async def _read(
-        self, session: AsyncSession, room: Room, rung_at: float | None
+        self, session: AsyncSession, room_id: str, rung_at: float | None
     ) -> list[bytes]:
         """The room's rows past this stream's cursor, as frames. Pages read for
         another stream are taken when they were read after the room was rung
         here (`rung_at`); a room read for any other reason is read here."""
         frames: list[bytes] = []
         while True:
-            after = self.cursors[room.id]
+            after = self.cursors[room_id]
             page = await self.service.stream_reads.page(
                 self.tenant_id,
-                room.id,
+                room_id,
                 after,
                 rung_at,
-                partial(_page, self.service, session, room, after),
+                partial(_page, self.service, session, room_id, after),
             )
             if page.last_seq is None:
                 return frames
-            self.cursors[room.id] = page.last_seq
+            self.cursors[room_id] = page.last_seq
             frames.extend(page.frames)
             if not page.full:
                 return frames
 
 
 async def _page(
-    service: ChatService, session: AsyncSession, room: Room, after_seq: int
+    service: ChatService, session: AsyncSession, room_id: str, after_seq: int
 ) -> Page:
     """The room's rows after `after_seq`, rendered as every member's stream
-    sends them: what a member sees of a row does not depend on who they are."""
-    rows = await service.messages_after(session, room.id, after_seq, _CATCH_UP_PAGE)
+    sends them: what a member sees of a row does not depend on who they are.
+    The room's own row is read here, once for every stream taking the page."""
+    rows = await service.messages_after(session, room_id, after_seq, _CATCH_UP_PAGE)
     if not rows:
+        return Page(frames=(), last_seq=None, full=False)
+    room = (await service.rooms_by_id(session, {room_id})).get(room_id)
+    if room is None:
+        # Deleted since its rows were read: the next pass untracks it.
         return Page(frames=(), last_seq=None, full=False)
     return Page(
         frames=tuple(

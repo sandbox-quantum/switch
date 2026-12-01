@@ -24,7 +24,7 @@ from dataclasses import dataclass
 from types import SimpleNamespace
 
 import pytest
-from fastapi import HTTPException
+from fastapi import HTTPException, Response
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.bridges.agent.protocol.agent_connections import AgentConnectionRegistry
@@ -252,6 +252,7 @@ async def test_unlinking_is_for_the_room_owner_admins_and_the_resource_owner(
             _USER_STORE,
             world.member,
             False,
+            Response(),
         )
         assert {r.name: (r.can_write, r.can_unlink) for r in summaries} == {
             "public": (False, False),
