@@ -22,6 +22,7 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import quote
 from urllib.request import HTTPRedirectHandler, HTTPSHandler, Request, build_opener
 
+from .box_image_update import BoxImageKubeApi
 from .box_names import REMOVALS_SECRET
 from .box_operator import (
     ACTION_ID_RE,
@@ -430,7 +431,8 @@ def main() -> int:
     server = f"https://{os.environ['KUBERNETES_SERVICE_HOST']}:{os.environ.get('KUBERNETES_SERVICE_PORT', '443')}"
     kube = OperatorKubeApi(server, SA_DIR / "token", str(SA_DIR / "ca.crt"))
     core = OperatorCoreApi(core_url, core_token_file, core_ca)
-    operator = BoxOperator(core, kube, config)
+    # The update pass moves asleep boxes to the configured image, through the one write the cluster lets it make.
+    operator = BoxOperator(core, kube, config, rollout_kube=BoxImageKubeApi(kube._call))
     stopping = {"now": False}
     signal.signal(signal.SIGTERM, lambda *_: stopping.__setitem__("now", True))
     logger.info("%s", start_line(config))

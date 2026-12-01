@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import io
 import json
+from types import SimpleNamespace
 from urllib.error import HTTPError
 
 import pytest
@@ -386,7 +387,9 @@ def test_the_start_line_names_the_ceiling_default_size_and_sizes(tmp_path, monke
         "KUBERNETES_SERVICE_HOST": "10.0.0.1",
     }.items():
         monkeypatch.setenv(key, str(value))
-    monkeypatch.setattr(bom, "OperatorKubeApi", lambda *a, **k: object())
+    monkeypatch.setattr(
+        bom, "OperatorKubeApi", lambda *a, **k: SimpleNamespace(_call=lambda *c: None)
+    )
     monkeypatch.setattr(bom, "OperatorCoreApi", lambda *a, **k: object())
     monkeypatch.setattr(bom, "run", lambda *a, **k: None)
     with caplog.at_level(logging.INFO):

@@ -29,8 +29,16 @@ from urllib.error import HTTPError, URLError
 from uuid import UUID
 
 from . import server_endpoint as endpoint
+from .box_image_rollout import (
+    DEFAULT_READY_WITHIN_S,
+    Rollout,
+    RolloutKube,
+    RolloutSettings,
+    rollout_pass,
+)
 from .box_names import (
     BOX_NAMESPACE_RE,
+    KNOWN_BOX_NAMESPACE_RE,
     REMOVALS_SECRET,
     USER_LABEL,
     box_namespace,
@@ -123,6 +131,56 @@ class BoxSize:
     memory_limit: str
 
 
+# Box namespaces at most in the update pass's canary list: a handful of test boxes, not a batch.
+MAX_CANARY_BOXES = 50
+# The longest a moved box may take to come ready after its wake before the rollout stops: a day.
+MAX_READY_WITHIN_S = 24 * 3600.0
+
+
+@dataclass(frozen=True)
+class RolloutConfig:
+    """The `rollout:` block: whether the update pass is paused, the box namespaces it moves first, and how long a moved
+    box may take to come ready after its next wake before the rollout stops."""
+
+    paused: bool = False
+    canary: frozenset[str] = frozenset()
+    ready_within_s: float = DEFAULT_READY_WITHIN_S
+
+
+def rollout_config_from(raw: Any) -> RolloutConfig:
+    """`rollout:`, refused whole if anything in it is off. Absent: the pass runs, with no canary boxes."""
+    if raw is None:
+        return RolloutConfig()
+    if not isinstance(raw, dict):
+        raise ConfigError("rollout must be an object")
+    unknown = set(raw) - {"paused", "canary", "ready_within_s"}
+    if unknown:
+        raise ConfigError(f"unknown rollout keys: {sorted(unknown)}")
+    paused = raw.get("paused", False)
+    if not isinstance(paused, bool):
+        raise ConfigError("rollout.paused must be true or false")
+    canary = raw.get("canary", [])
+    if (
+        not isinstance(canary, list)
+        or len(canary) > MAX_CANARY_BOXES
+        or not all(isinstance(ns, str) and KNOWN_BOX_NAMESPACE_RE.fullmatch(ns) for ns in canary)
+        or len(set(canary)) != len(canary)
+    ):
+        raise ConfigError(
+            f"rollout.canary must be a list of at most {MAX_CANARY_BOXES} distinct box namespaces"
+        )
+    ready = raw.get("ready_within_s", DEFAULT_READY_WITHIN_S)
+    if (
+        not isinstance(ready, (int, float))
+        or isinstance(ready, bool)
+        or not 60 <= ready <= MAX_READY_WITHIN_S
+    ):
+        raise ConfigError(
+            f"rollout.ready_within_s must be a number of seconds from 60 to {int(MAX_READY_WITHIN_S)}"
+        )
+    return RolloutConfig(paused=paused, canary=frozenset(canary), ready_within_s=float(ready))
+
+
 @dataclass(frozen=True)
 class OperatorConfig:
     server_host: str  # Core's host name: its URL, and NO_PROXY
@@ -148,6 +206,8 @@ class OperatorConfig:
     # was then (a CA renewal changes the bundle). Without the earlier one listed, a renewal would make every box made
     # before it "not ours" on re-claim.
     earlier_box_cas: tuple[str, ...] = ()
+    # The update pass: moving asleep boxes to `image` (`box_image_rollout`).
+    rollout: RolloutConfig = field(default_factory=lambda: RolloutConfig())
 
     def image_allowed(self, image: Any) -> bool:
         return (
@@ -181,7 +241,7 @@ def config_from(raw: Any, ca_cert: str, managed_settings: str) -> OperatorConfig
         raise ConfigError("the configuration must be an object")
     known = {
         "server_host", "server_cidrs", "server_url", "image", "storage_class", "proxy_host", "proxy_port", "zones", "sizes",
-        "ceiling", "default_size", "split", "allowed_images", "earlier_box_cas",
+        "ceiling", "default_size", "split", "allowed_images", "earlier_box_cas", "rollout",
     }  # fmt: skip
     if "server_ip" in raw:
         raise ConfigError("server_ip is no longer read: give server_host and server_cidrs instead")
@@ -299,6 +359,7 @@ def config_from(raw: Any, ca_cert: str, managed_settings: str) -> OperatorConfig
         split=split,
         allowed_images=frozenset([image, *allowed_raw]),
         earlier_box_cas=tuple(earlier_cas),
+        rollout=rollout_config_from(raw.get("rollout")),
     )
 
 
@@ -466,6 +527,8 @@ AGENT_EGRESS = "agent-egress"
 #: How often every live box's `agent-egress` is checked against the operator's current configuration (a woken box
 #: runs with the rule it was made with until then; a stale one only ever reaches less, never more).
 EGRESS_RECHECK_S = 300.0
+# How often the update pass runs: it reads every live box's StatefulSet, so not on every claim round.
+ROLLOUT_RECHECK_S = 60.0
 #: The box namespace's label that marks a migration's copy window (`enforce: baseline`): its `agent-egress` is the
 #: migration runner's to set aside and put back then, never the operator's.
 ENFORCE_LABEL = "pod-security.kubernetes.io/enforce"
@@ -1471,10 +1534,15 @@ class BoxOperator:
         config: OperatorConfig,
         clock: Callable[[], float] = time.monotonic,
         sleep: Callable[[float], None] = time.sleep,
+        rollout_kube: RolloutKube | None = None,
     ):
         self._core = core
         self._kube = kube
         self._config = config
+        # The update pass's reads and its one write (`BoxImageKubeApi`); None: no update pass.
+        self._rollout_kube = rollout_kube
+        self._rollout = Rollout()
+        self._rollout_checked: float | None = None
         self._clock = clock
         self._sleep = sleep
         self._names_admitted = False
@@ -1560,6 +1628,7 @@ class BoxOperator:
         waiting."""
         self.removal_once()
         self.refresh_egress()
+        self.rollout_once()
         raw = self._claim()
         if raw is None:
             return False
@@ -1913,6 +1982,31 @@ class BoxOperator:
                     namespace,
                 )
         return replaced
+
+    def rollout_once(self) -> None:
+        """Every ROLLOUT_RECHECK_S: one update pass over the live boxes (`box_image_rollout.rollout_pass`), moving
+        asleep boxes to the configured image in its batches. Its progress is kept between passes, and anything it
+        raises is logged by type and never stops a claim."""
+        if self._rollout_kube is None:
+            return
+        now = self._clock()
+        if self._rollout_checked is not None and now - self._rollout_checked < ROLLOUT_RECHECK_S:
+            return
+        self._rollout_checked = now
+        rollout = self._config.rollout
+        try:
+            boxes, _ = self._kube.box_map()
+            live = sorted(set(live_boxes(boxes, self._removals()).values()))
+            settings = RolloutSettings(
+                image=self._config.image,
+                allowed=self._config.allowed_images,
+                canary=rollout.canary,
+                paused=rollout.paused,
+                ready_within_s=rollout.ready_within_s,
+            )
+            self._rollout = rollout_pass(self._rollout_kube, live, settings, self._rollout, now)
+        except Exception as error:
+            logger.warning("Box image update pass not run (%s).", type(error).__name__)
 
     # ---- retired boxes (`box-removals`) ----
 
