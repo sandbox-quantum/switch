@@ -1734,7 +1734,13 @@ class BoxOperator:
             # A box made, bound or made again under an older configuration (a Switch server range since changed)
             # gets today's rule rather than keeping the old one for good.
             if existing.get("spec") != obj["spec"]:
-                self._replace_egress(existing, obj, refused)
+                if self._egress_is_ours(obj["metadata"]["namespace"]):
+                    self._replace_egress(existing, obj, refused)
+                else:
+                    logger.info(
+                        "Box agent-egress left as it is (a migration's copy window): namespace=%s",
+                        obj["metadata"]["namespace"],
+                    )
             return
         else:
             ours = matches(existing, obj)
@@ -1746,9 +1752,19 @@ class BoxOperator:
 
     # ---- a box's rule out, kept to the current configuration ----
 
+    def _egress_is_ours(self, namespace: str) -> bool:
+        """Whether the operator may bring the namespace's `agent-egress` up to date: only in a box namespace as
+        it makes them (`enforce: restricted`), never in a migration's copy window (`baseline`), when the rule is
+        the runner's to set aside and put back. The bind or remake and the periodic check both ask this."""
+        labels = ((self._kube.get_namespace(namespace) or {}).get("metadata") or {}).get(
+            "labels"
+        ) or {}
+        return labels.get(ENFORCE_LABEL) == "restricted"
+
     def _replace_egress(self, existing: dict, wanted: dict, refused: str) -> None:
         """Replace a box's `agent-egress` that differs from the current configuration's, at the version read.
-        Never during a migration's copy window (the runner's then). Logs names and outcomes only."""
+        The caller has checked it's the operator's to replace (`_egress_is_ours`). Logs names and outcomes
+        only."""
         namespace = wanted["metadata"]["namespace"]
         version = (existing.get("metadata") or {}).get("resourceVersion")
         if not isinstance(version, str) or not version:
@@ -1790,11 +1806,8 @@ class BoxOperator:
                 wanted = egress_policy(namespace, self._config)
                 if existing.get("spec") == wanted["spec"]:
                     continue
-                labels = ((self._kube.get_namespace(namespace) or {}).get("metadata") or {}).get(
-                    "labels"
-                ) or {}
-                if labels.get(ENFORCE_LABEL) != "restricted":
-                    continue  # a migration's copy window, or not a box as the operator makes them
+                if not self._egress_is_ours(namespace):
+                    continue
                 self._replace_egress(existing, wanted, "policy_refused")
                 replaced += 1
             except (ProvisionFailed, HTTPError, URLError, OSError, ValueError) as error:

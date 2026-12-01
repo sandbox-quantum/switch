@@ -15,7 +15,7 @@ edit cannot change what this revision means.
 Expand only: a process from before this revision never calls them.
 
 Revision ID: 6ad4b2e3b0ea
-Revises: e4b9d1c7a2f5
+Revises: a7d3e9f1c4b2
 Create Date: 2026-11-30 00:00:00.000000
 
 """
@@ -25,7 +25,7 @@ from collections.abc import Sequence
 from alembic import op
 
 revision: str = "6ad4b2e3b0ea"
-down_revision: str | Sequence[str] | None = "e4b9d1c7a2f5"
+down_revision: str | Sequence[str] | None = "a7d3e9f1c4b2"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 expand_only: bool = True
