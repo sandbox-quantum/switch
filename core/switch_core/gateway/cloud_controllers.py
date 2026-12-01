@@ -797,7 +797,7 @@ async def note_first_reply(
     tenant_id = current_tenant_id()
     if tenant_id is None:
         return
-    async with session_factory() as session:
+    async with tenant_session(session_factory, tenant_id) as session:
         found = (
             await session.execute(
                 select(CloudMachine.id, CloudMachine.heartbeat)
