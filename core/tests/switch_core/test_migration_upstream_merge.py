@@ -92,7 +92,10 @@ _AFTER_FIFTEENTH = (
 _MAIN_SIXTEENTH = "8e3f1a6c2d94"  # users.organizations_created
 _SIXTEENTH_MERGE = "e4b9d1c7a2f5"
 # Ours after the sixteenth merge, in order; the last is the head.
-_AFTER_SIXTEENTH = ("a7d3e9f1c4b2",)  # users.hosted_deleting_at
+_AFTER_SIXTEENTH = (
+    "a7d3e9f1c4b2",  # users.hosted_deleting_at
+    "6ad4b2e3b0ea",  # lookups for the sweeps with work due
+)
 _HEAD = _AFTER_SIXTEENTH[-1]
 _EIGHTH_MAIN_MERGE = "97c1c62e3ca3"
 _MAIN_ARCHIVE_HEAD = "e2c7a94f1b38"

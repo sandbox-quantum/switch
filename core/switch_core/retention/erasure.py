@@ -53,7 +53,7 @@ from switch_core.db.stores.erasure_store import (
 )
 from switch_core.db.stores.message_store import MessageStore
 from switch_core.db.stores.retention_store import RetentionStore
-from switch_core.db.tenant_lookup import all_tenant_ids
+from switch_core.db.tenant_lookup import tenants_with_open_erasures
 from switch_core.tenant_context import no_tenant, tenant_scope
 
 logger = logging.getLogger(__name__)
@@ -289,14 +289,22 @@ async def erase_once(service: ErasureService, tenant_ids: list[str]) -> None:
                 logger.exception("Erasure upkeep failed for tenant %s", tenant_id)
 
 
+async def erase_due(
+    session_factory: async_sessionmaker[AsyncSession], service: ErasureService
+) -> None:
+    """One pass: work the erasure queue of every tenant with a request queued
+    or running."""
+    await erase_once(service, await tenants_with_open_erasures(session_factory))
+
+
 async def erasure_loop(
     session_factory: async_sessionmaker[AsyncSession], service: ErasureService
 ) -> None:
-    """Work every tenant's erasure queue every few seconds."""
+    """`erase_due` every few seconds."""
     with no_tenant():
         while True:
             try:
-                await erase_once(service, await all_tenant_ids(session_factory))
+                await erase_due(session_factory, service)
             except Exception:
                 logger.exception("Erasure upkeep could not list tenants")
             await asyncio.sleep(ERASURE_INTERVAL_SECONDS)
