@@ -1,7 +1,7 @@
-"""Changing a linked organization's members from Switch, with the admin's own
-WorkOS token: renewed for the organization from the refresh token their
-sign-in keeps, only when WorkOS has to change, and made through the members
-service. Nobody signs in a second time.
+"""Changing a linked organization's members or name from Switch, with the
+admin's own WorkOS token: renewed for the organization from the refresh token
+their sign-in keeps, only when WorkOS has to change, and made through the
+members service. Nobody signs in a second time.
 
 Against Postgres, through the real routes, with WorkOS and the members
 service answered in process.
@@ -22,18 +22,22 @@ from fastapi import FastAPI
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from switch_core.db.audit import OrganizationAuditAction
 from switch_core.db.models import (
     IdentitySession,
     OidcIdentity,
     Organization,
+    OrganizationAuditEvent,
     OrganizationMember,
     User,
 )
 from switch_core.db.stores.identity_session_store import IdentitySessionStore
 from switch_core.gateway import dependencies as gw_deps
+from switch_core.gateway import organizations
 from switch_core.gateway.admin_tokens import (
     CHANGING_MEMBERS,
     NOT_THROUGH_WORKOS,
+    RENAMING,
     SIGN_IN_AGAIN,
     SIGN_IN_ENDED,
 )
@@ -76,7 +80,8 @@ class _WorkOS:
     the API key, renewing refresh tokens (`refresh_refuses` answers a renewal
     with (status, code) instead), listing `active` sessions, and the members
     service, recording each change with the token it came with, or answering
-    it with `refuses_with`."""
+    it with `refuses_with` and `refusal`. It stores a rename as
+    `stores_name_as`, or as sent when that is None."""
 
     def __init__(self, members: dict[str, tuple[str, str]]) -> None:
         self.members = members
@@ -85,7 +90,10 @@ class _WorkOS:
         self.spent: set[str] = set()
         self.active: set[str] = {"session_ADMIN"}
         self.refuses_with: int | None = None
+        self.refusal = "refused"
+        self.stores_name_as: str | None = None
         self.changes: list[tuple[str, str, str]] = []
+        self.renames: list[str] = []
 
     def api(self, request: httpx.Request) -> httpx.Response:
         assert request.url.path == "/user_management/organization_memberships"
@@ -147,7 +155,11 @@ class _WorkOS:
 
     def members_service(self, request: httpx.Request) -> httpx.Response:
         if self.refuses_with is not None:
-            return httpx.Response(self.refuses_with, json={"error": "refused"})
+            return httpx.Response(self.refuses_with, json={"error": self.refusal})
+        if request.url.path == "/v1/auth/tenants":
+            sent = json.loads(request.content)["name"]
+            self.renames.append(sent)
+            return httpx.Response(200, json={"name": self.stores_name_as or sent})
         self.changes.append(
             (
                 request.method,
@@ -168,7 +180,9 @@ def _authkit(workos: _WorkOS) -> AuthKit:
 
 
 def _with(
-    session_factory: async_sessionmaker[AsyncSession], workos: _WorkOS
+    session_factory: async_sessionmaker[AsyncSession],
+    workos: _WorkOS,
+    members_service: bool = True,
 ) -> FastAPI:
     app = _app(session_factory)
     directory = WorkOSDirectory(
@@ -179,7 +193,9 @@ def _with(
         MembersService(
             httpx.AsyncClient(transport=httpx.MockTransport(workos.members_service)),
             "https://members.example.test",
-        ),
+        )
+        if members_service
+        else None,
     )
     app.dependency_overrides[gw_deps.get_organization_directory] = lambda: directory
     app.state.identity_sessions = IdentitySessions(
@@ -673,6 +689,244 @@ class TestKeyRotationMeanwhile:
 
         monkeypatch.undo()
         assert await _kept(session_factory, isid) == ("refresh-2", None)
+
+
+async def _organization(
+    session_factory: async_sessionmaker[AsyncSession], organization_id: str
+) -> Organization:
+    async with session_factory() as session:
+        organization = await session.get(Organization, organization_id)
+        assert organization is not None
+        return organization
+
+
+async def _renames_audited(
+    session_factory: async_sessionmaker[AsyncSession], organization_id: str
+) -> list[dict]:
+    async with session_factory() as session:
+        return [
+            event.details or {}
+            for event in await session.scalars(
+                select(OrganizationAuditEvent).where(
+                    OrganizationAuditEvent.organization_id == organization_id,
+                    OrganizationAuditEvent.action
+                    == OrganizationAuditAction.ORGANIZATION_RENAMED,
+                )
+            )
+        ]
+
+
+class TestRenaming:
+    """The members service writes a linked organization's name to WorkOS."""
+
+    async def test_a_rename_is_made_with_the_admins_own_sign_in_and_stores_the_name_returned(
+        self, session_factory
+    ) -> None:
+        ada = _name("ada")
+        tenant_id, organization_id = await _linked(
+            session_factory, {ada: ("admin", "org_admin")}
+        )
+        slug = (await _organization(session_factory, organization_id)).slug
+        isid = await _signed_in_through_workos(session_factory, ada)
+        workos = _WorkOS({})
+        workos.stores_name_as = "Café"
+
+        async with _client_on(
+            _with(session_factory, workos), ada, tenant_id, isid
+        ) as client:
+            renamed = await client.patch(
+                "/organizations/current", json={"name": " Cafe\u0301 "}
+            )
+
+        assert renamed.status_code == 200, renamed.text
+        assert renamed.json()["name"] == "Café"
+        assert workos.renames == ["Cafe\u0301"]
+        assert [grant["organization_id"] for grant in workos.refreshes] == [
+            WORKOS_ORGANIZATION
+        ]
+        organization = await _organization(session_factory, organization_id)
+        assert (organization.name, organization.slug) == ("Café", slug)
+        assert await _renames_audited(session_factory, organization_id) == [
+            {"name": "Café", "previous_name": "Acme", "workspace_id": tenant_id}
+        ]
+
+    async def test_a_sign_in_not_through_workos_is_sent_through_it(
+        self, session_factory
+    ) -> None:
+        ada = _name("ada")
+        tenant_id, organization_id = await _linked(
+            session_factory, {ada: ("admin", "org_admin")}
+        )
+        workos = _WorkOS({})
+
+        async with _client(_with(session_factory, workos), ada, tenant_id) as client:
+            refused = await client.patch(
+                "/organizations/current", json={"name": "Acme Labs"}
+            )
+
+        assert refused.status_code == 403
+        detail = refused.json()["detail"]
+        assert detail["error"] == "directory_sign_in_required"
+        assert detail["message"].startswith(NOT_THROUGH_WORKOS.format(doing=RENAMING))
+        assert detail["organization_id"] == WORKOS_ORGANIZATION
+        assert workos.renames == []
+        assert (await _organization(session_factory, organization_id)).name == "Acme"
+
+    async def test_a_name_the_service_refuses_is_shown_in_its_words(
+        self, session_factory
+    ) -> None:
+        ada = _name("ada")
+        tenant_id, organization_id = await _linked(
+            session_factory, {ada: ("admin", "org_admin")}
+        )
+        isid = await _signed_in_through_workos(session_factory, ada)
+        workos = _WorkOS({})
+        workos.refuses_with = 422
+        workos.refusal = "name must not contain double quotes"
+
+        async with _client_on(
+            _with(session_factory, workos), ada, tenant_id, isid
+        ) as client:
+            refused = await client.patch(
+                "/organizations/current", json={"name": 'The "Best" Org'}
+            )
+
+        assert refused.status_code == 422
+        assert refused.json()["detail"] == "name must not contain double quotes"
+        assert (await _organization(session_factory, organization_id)).name == "Acme"
+        assert await _renames_audited(session_factory, organization_id) == []
+
+    async def test_without_a_members_service_it_is_renamed_in_account_settings(
+        self, session_factory
+    ) -> None:
+        ada = _name("ada")
+        tenant_id, organization_id = await _linked(
+            session_factory, {ada: ("admin", "org_admin")}
+        )
+        workos = _WorkOS({})
+        app = _with(session_factory, workos, members_service=False)
+
+        async with _client(app, ada, tenant_id) as client:
+            refused = await client.patch(
+                "/organizations/current", json={"name": "Acme Labs"}
+            )
+
+        assert refused.status_code == 409
+        assert refused.json()["detail"] == (
+            "Rename this organization in your organization's account settings. "
+            "Nothing was changed."
+        )
+        assert workos.refreshes == []
+        assert (await _organization(session_factory, organization_id)).name == "Acme"
+
+    async def test_the_name_it_already_has_asks_for_nothing(
+        self, session_factory
+    ) -> None:
+        ada = _name("ada")
+        tenant_id, organization_id = await _linked(
+            session_factory, {ada: ("admin", "org_admin")}
+        )
+        workos = _WorkOS({})
+
+        async with _client(_with(session_factory, workos), ada, tenant_id) as client:
+            same = await client.patch("/organizations/current", json={"name": "Acme"})
+
+        assert same.status_code == 200, same.text
+        assert workos.renames == []
+        assert workos.refreshes == []
+        assert await _renames_audited(session_factory, organization_id) == []
+
+    async def test_an_organization_nobody_linked_is_renamed_in_switch_alone(
+        self, session_factory
+    ) -> None:
+        ada = _name("ada")
+        tenant_id = await _workspace(session_factory, {ada: ("admin", "org_admin")})
+        workos = _WorkOS({})
+
+        async with _client(_with(session_factory, workos), ada, tenant_id) as client:
+            renamed = await client.patch(
+                "/organizations/current", json={"name": "Acme Labs"}
+            )
+
+        assert renamed.status_code == 200, renamed.text
+        assert renamed.json()["name"] == "Acme Labs"
+        assert workos.renames == []
+        assert workos.refreshes == []
+
+    async def test_invalid_returned_names_are_not_stored(self, session_factory) -> None:
+        """The mirror refuses this name from WorkOS, so the route must not
+        store it either."""
+        ada = _name("ada")
+        tenant_id, organization_id = await _linked(
+            session_factory, {ada: ("admin", "org_admin")}
+        )
+        isid = await _signed_in_through_workos(session_factory, ada)
+        workos = _WorkOS({})
+        workos.stores_name_as = "Acme\u202eLabs"
+
+        async with _client_on(
+            _with(session_factory, workos), ada, tenant_id, isid
+        ) as client:
+            refused = await client.patch(
+                "/organizations/current", json={"name": "Acme Labs"}
+            )
+
+        assert refused.status_code == 503
+        assert (await _organization(session_factory, organization_id)).name == "Acme"
+        assert await _renames_audited(session_factory, organization_id) == []
+
+    async def test_a_service_that_times_out_changes_nothing(
+        self, session_factory
+    ) -> None:
+        class _TimesOut(_WorkOS):
+            def members_service(self, request: httpx.Request) -> httpx.Response:
+                raise httpx.ReadTimeout("timed out", request=request)
+
+        ada = _name("ada")
+        tenant_id, organization_id = await _linked(
+            session_factory, {ada: ("admin", "org_admin")}
+        )
+        isid = await _signed_in_through_workos(session_factory, ada)
+        workos = _TimesOut({})
+
+        async with _client_on(
+            _with(session_factory, workos), ada, tenant_id, isid
+        ) as client:
+            failed = await client.patch(
+                "/organizations/current", json={"name": "Acme Labs"}
+            )
+
+        assert failed.status_code == 503
+        assert (await _organization(session_factory, organization_id)).name == "Acme"
+        assert await _renames_audited(session_factory, organization_id) == []
+
+    async def test_a_failed_write_after_the_service_renamed_is_not_a_success(
+        self, session_factory, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """WorkOS keeps the new name and the mirror copies it later. The
+        route must not report a rename it did not store."""
+
+        async def _audit_store_down(*args: object, **kwargs: object) -> None:
+            raise RuntimeError("audit store down")
+
+        monkeypatch.setattr(
+            organizations, "record_organization_audit_event", _audit_store_down
+        )
+        ada = _name("ada")
+        tenant_id, organization_id = await _linked(
+            session_factory, {ada: ("admin", "org_admin")}
+        )
+        isid = await _signed_in_through_workos(session_factory, ada)
+        workos = _WorkOS({})
+
+        async with _client_on(
+            _with(session_factory, workos), ada, tenant_id, isid
+        ) as client:
+            with pytest.raises(RuntimeError, match="audit store down"):
+                await client.patch("/organizations/current", json={"name": "Acme Labs"})
+
+        assert workos.renames == ["Acme Labs"]
+        assert (await _organization(session_factory, organization_id)).name == "Acme"
 
 
 class TestOperatorRestoring:
