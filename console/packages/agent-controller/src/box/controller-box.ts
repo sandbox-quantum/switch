@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { homedir } from 'node:os';
 import {
   type OpenAgentStream,
   type SealingKeyPair,
@@ -52,7 +53,9 @@ import {
   type LoginCaches,
   VertexTokenCache,
 } from './gateway-logins';
+import { heldGatewayProxy } from './gateway-proxy';
 import { boxHubValve } from './hub-valve';
+import { isKeptLoginProvider, writeKeptLogin } from './kept-logins';
 import type { LauncherLink, LinkState } from './launcher-link';
 import type { LauncherMeasure } from './launcher-measure';
 import type { LauncherRunner } from './launcher-runner';
@@ -505,7 +508,7 @@ export class BoxController {
 
   /**
    * Why the box refuses a browser sign-in for `provider`, or null when it runs
-   * one: the login it ends with must go through the provider gateway.
+   * one (`BOX_BROWSER_SIGN_IN`).
    */
   browserSignInRefusal(provider: string): OperationResult | null {
     if (BOX_BROWSER_SIGN_IN.includes(provider)) return null;
@@ -513,7 +516,40 @@ export class BoxController {
       outcome: 'failed',
       error: {
         code: 'operation_unsupported',
-        message: `Switch Cloud signs only Claude Code and Codex in through a browser. Give ${provider} an API key instead.`,
+        message: `Switch Cloud doesn't sign ${provider} in through a browser. Give it an API key instead.`,
+      },
+    };
+  }
+
+  /**
+   * What a browser sign-in on the box needs beyond the controller's own: the
+   * CLI's way out, and where Cursor's and Antigravity's login goes.
+   *
+   * - `env`: on a split box the egress proxy lets the controller out only with
+   *   its own proxy login (`SWITCH_CONTROLLER_GATEWAY_PROXY`), so the sign-in
+   *   CLI gets it. That CLI runs in the controller's container as its user,
+   *   which already holds that login, so nothing reaches the agents.
+   * - `keepLogin`: puts Cursor's or Antigravity's login files in the agents'
+   *   home (`kept-logins.ts`): here on an unsplit box, through the launcher on
+   *   a split one.
+   */
+  browserSignIn(): {
+    env: Record<string, string>;
+    keepLogin: (provider: string, files: Record<string, string>) => Promise<void>;
+  } {
+    const proxy = heldGatewayProxy();
+    return {
+      env: proxy ? { HTTPS_PROXY: proxy, https_proxy: proxy } : {},
+      keepLogin: async (provider, files) => {
+        if (!isKeptLoginProvider(provider))
+          throw new Error(`Switch Cloud keeps no ${provider} login on the box.`);
+        const split = this.split;
+        if (!split) return writeKeptLogin(homedir(), provider, files);
+        const reply = await split.link.order({ kind: 'keep-login', provider, files });
+        if (!reply.ok)
+          throw new Error(
+            `The agents container did not take the ${provider} login (${reply.code ?? 'failed'}).`
+          );
       },
     };
   }

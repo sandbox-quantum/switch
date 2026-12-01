@@ -33,11 +33,31 @@ export type SignInPage = { url: string; userCode: string | null; needsCode: bool
 export type SignedInLogin = { kind: 'setup-token' | 'auth-json'; credential: string };
 
 /**
+ * Where Cursor's and Antigravity's CLIs keep their login on Linux without a
+ * keyring and with no XDG folder set, relative to their home: Cursor's
+ * `auth.json` under `~/.config/cursor`, and agy's token file under `~/.gemini`
+ * (with the scope it signed in for). The first of each is the login itself.
+ */
+export const KEPT_LOGIN_FILES = {
+  cursor: ['.config/cursor/auth.json'],
+  antigravity: [
+    '.gemini/antigravity-cli/antigravity-oauth-token',
+    '.config/antigravity/credential-user-scope',
+  ],
+} as const satisfies Record<string, readonly string[]>;
+export type KeptLoginProvider = keyof typeof KEPT_LOGIN_FILES;
+
+/**
  * How a sign-in ended: with a login to give the machine, or (Cursor,
  * Antigravity) with the CLI keeping it on the machine itself, where its own
- * sign-in keeps one and where its agents read it, as if signed in there.
+ * sign-in keeps one and where its agents read it, as if signed in there; or,
+ * asked for with `keepLoginFiles`, with the files that login is (by their
+ * path in `KEPT_LOGIN_FILES`), for the caller to put where its agents read them.
  */
-export type SignedIn = SignedInLogin | { kind: 'kept-on-machine' };
+export type SignedIn =
+  | SignedInLogin
+  | { kind: 'kept-on-machine' }
+  | { kind: 'login-files'; files: Record<string, string> };
 
 export type BrowserSignIn = {
   /** The sign-in as the CLI last showed it; null until it printed its page. */
@@ -130,6 +150,10 @@ function underTerminal(command: string): { file: string; args: string[] } {
  *   on the machine (the system keychain, or a file in `~/.gemini` without
  *   one), the only place Google's agy reads a Google sign-in from.
  *
+ * With `keepLoginFiles`, Cursor and Antigravity sign in with a home of their
+ * own and their file store (never a keyring), and it ends with the files
+ * they wrote (`KEPT_LOGIN_FILES`).
+ *
  * Fails with the CLI's last lines when it ends without a login, and kills it
  * on `timeoutMs`, on `signal` and on `cancel`. The login is never logged.
  */
@@ -139,6 +163,15 @@ export function startBrowserSignIn(input: {
   timeoutMs: number;
   signal: AbortSignal;
   onPage: (page: SignInPage) => void;
+  /**
+   * Cursor and Antigravity: sign in with a home of their own and end with the
+   * login files they wrote there (`login-files`), leaving this machine's own
+   * home alone. For a machine whose agents read their login from another home
+   * than this process's (a Switch Cloud box).
+   */
+  keepLoginFiles?: boolean;
+  /** Variables the CLI runs with on top of this process's, e.g. a proxy of its own. */
+  env?: Record<string, string>;
 }): BrowserSignIn {
   let page: SignInPage | null = null;
   let child: ChildProcess | null = null;
@@ -163,7 +196,18 @@ export function startBrowserSignIn(input: {
   function signIn(home: string): Promise<SignedIn> {
     const env: NodeJS.ProcessEnv = { ...process.env, TERM: 'xterm-256color' };
     for (const name of CLEARED) delete env[name];
+    Object.assign(env, input.env);
     const provider = input.provider;
+    /** The login files to read once it signed in, for a CLI that keeps its login in its home. */
+    const keptFiles =
+      input.keepLoginFiles && (provider === 'cursor' || provider === 'antigravity')
+        ? KEPT_LOGIN_FILES[provider]
+        : null;
+    // Laid out as in the agents' home, which sets no XDG folder.
+    if (keptFiles) {
+      env.HOME = home;
+      delete env.XDG_CONFIG_HOME;
+    }
     const claude = provider === 'claude';
     /** Where its login file is written, for the providers whose CLI writes one to read. */
     let loginFile: string | null = null;
@@ -193,6 +237,8 @@ export function startBrowserSignIn(input: {
       loginFile = join(home, 'data', 'opencode', 'auth.json');
     } else if (provider === 'cursor') {
       env.NO_OPEN_BROWSER = '1';
+      // Its file, never a keyring, so there is a file to read.
+      if (keptFiles) env.AGENT_CLI_CREDENTIAL_STORE = 'file';
       args = ['login'];
       what = 'agent login';
     } else {
@@ -204,6 +250,8 @@ export function startBrowserSignIn(input: {
           )
         );
       env.BROWSER = 'false';
+      // Its token file, never a keyring, so there is a file to read.
+      if (keptFiles) env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE = '1';
       args = ['acp', '--login'];
       what = 'agy acp --login';
     }
@@ -326,6 +374,13 @@ export function startBrowserSignIn(input: {
               `${what} ended (${signalName ?? `exit ${code}`}) without signing in. It printed:\n${lastLines()}`
             ),
           });
+        if (keptFiles) {
+          readKept(home, keptFiles).then(
+            (files) => finish({ login: { kind: 'login-files', files } }),
+            (error: Error) => finish({ error: new Error(`${what} ${error.message}`) })
+          );
+          return;
+        }
         if (loginFile === null) return finish({ login: { kind: 'kept-on-machine' } });
         readFile(loginFile, 'utf8').then(
           (text) => {
@@ -356,6 +411,21 @@ export function startBrowserSignIn(input: {
         );
       });
     });
+  }
+
+  /** The login files the CLI wrote under `home`: the first must be there, the others are read if they are. */
+  async function readKept(home: string, paths: readonly string[]): Promise<Record<string, string>> {
+    const files: Record<string, string> = {};
+    for (const [index, path] of paths.entries()) {
+      try {
+        files[path] = await readFile(join(home, path), 'utf8');
+      } catch (error) {
+        if (index > 0 && (error as NodeJS.ErrnoException).code === 'ENOENT') continue;
+        throw new Error(`signed in but wrote no login at ~/${path}: ${(error as Error).message}`);
+      }
+    }
+    if (!files[paths[0]!]?.trim()) throw new Error(`signed in but left ~/${paths[0]} empty.`);
+    return files;
   }
 
   function kill(): void {

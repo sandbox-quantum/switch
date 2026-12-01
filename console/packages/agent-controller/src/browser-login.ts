@@ -27,6 +27,16 @@ export type BrowserLoginDeps = {
   timeoutMs: number;
   progressEveryMs: number;
   log: Logger;
+  /**
+   * A box (`BoxController.browserSignIn`): the CLI's own variables, and where
+   * Cursor's and Antigravity's login files go, as the box's agents read them
+   * from another home than the controller's. Absent elsewhere: those two keep
+   * their login on the machine itself.
+   */
+  box?: {
+    env: Record<string, string>;
+    keepLogin: (provider: BrowserSignInProvider, files: Record<string, string>) => Promise<void>;
+  };
 };
 
 function failed(code: string, message: string): OperationResult {
@@ -63,7 +73,8 @@ function lost(error: unknown): boolean {
  * kept by Switch as a login given to the machine, then taken up exactly as a
  * pasted one is, so it outlives this controller and is withdrawn the same way.
  * A CLI that keeps its login on the machine itself (Cursor, Antigravity) has
- * nothing to seal: the machine is then signed in as by hand, and checked.
+ * nothing to seal: the machine is then signed in as by hand, and checked. On
+ * a box its login files are put where the box's agents read them instead.
  */
 export async function signInWithBrowser(
   operationId: string,
@@ -86,6 +97,7 @@ export async function signInWithBrowser(
     timeoutMs: deps.timeoutMs,
     signal: deps.signal,
     onPage: () => {},
+    ...(deps.box ? { keepLoginFiles: true, env: deps.box.env } : {}),
   });
   let ended = false;
   const settled = signIn.done.then(
@@ -145,7 +157,25 @@ export async function signInWithBrowser(
     });
     return failed('provider_login_missing', errorMessage(error));
   }
-  if (login.kind === 'kept-on-machine') {
+  if (login.kind === 'login-files') {
+    try {
+      await deps.box!.keepLogin(provider, login.files);
+    } catch (error) {
+      deps.log.warn('Could not keep the login a browser sign-in ended with on this box', {
+        operationId,
+        provider,
+        error: errorMessage(error),
+      });
+      return failed(
+        'provider_login_missing',
+        `Signed in, but the ${provider} login could not be kept on this machine: ${errorMessage(error)}`
+      );
+    }
+    deps.log.info('Kept the login a browser sign-in ended with where agents read it', {
+      operationId,
+      provider,
+    });
+  } else if (login.kind === 'kept-on-machine') {
     deps.log.info('A browser sign-in left the provider signed in on this machine', {
       operationId,
       provider,

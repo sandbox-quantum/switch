@@ -797,6 +797,7 @@ export async function runController(
               timeoutMs: BROWSER_SIGN_IN_TIMEOUT_MS,
               progressEveryMs: BROWSER_SIGN_IN_PROGRESS_MS,
               log,
+              ...(boxed ? { box: boxed.browserSignIn() } : {}),
             }),
           restartController: () => {
             if (!deps.supervised)

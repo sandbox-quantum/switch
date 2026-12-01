@@ -164,6 +164,67 @@ describe('signInWithBrowser', { timeout: SLOW }, () => {
     }
   );
 
+  it.runIf(unix)(
+    'on a box, puts a Cursor login’s files where its agents read them, sealing nothing, and checks it',
+    async () => {
+      const path = join(dir, 'agent');
+      await writeFile(
+        path,
+        [
+          '#!/bin/sh',
+          '[ "$HTTPS_PROXY" = http://ctl@proxy:3128 ] || { echo "no proxy"; exit 2; }',
+          'echo "Open a browser and navigate to this link: https://cursor.com/loginDeepControl?uuid=u"',
+          'mkdir -p "$HOME/.config/cursor"',
+          'printf \'{"accessToken":"at"}\' > "$HOME/.config/cursor/auth.json"',
+          '',
+        ].join('\n')
+      );
+      await chmod(path, 0o755);
+      const placed: [string, Record<string, string>][] = [];
+      const { deps, kept, takenUp } = harness({
+        binaryPath: async () => path,
+        box: {
+          env: { HTTPS_PROXY: 'http://ctl@proxy:3128' },
+          keepLogin: async (provider, files) => void placed.push([provider, files]),
+        },
+      });
+      expect(await signInWithBrowser('op-1', 'cursor', deps)).toEqual({
+        outcome: 'succeeded',
+        output: { provider: signedIn },
+      });
+      expect(placed).toEqual([['cursor', { '.config/cursor/auth.json': '{"accessToken":"at"}' }]]);
+      expect(kept).toEqual([]);
+      expect(takenUp).toEqual(['cursor']);
+    }
+  );
+
+  it.runIf(unix)('fails, saying why, when the box could not keep the login', async () => {
+    const path = join(dir, 'agent');
+    await writeFile(
+      path,
+      '#!/bin/sh\necho "Open a browser and navigate to this link: https://cursor.com/loginDeepControl?uuid=u"\nmkdir -p "$HOME/.config/cursor"\necho "{}" > "$HOME/.config/cursor/auth.json"\n'
+    );
+    await chmod(path, 0o755);
+    const { deps, takenUp } = harness({
+      binaryPath: async () => path,
+      box: {
+        env: {},
+        keepLogin: async () => {
+          throw new Error('The agents container did not take the cursor login (launcher_lost).');
+        },
+      },
+    });
+    expect(await signInWithBrowser('op-1', 'cursor', deps)).toEqual({
+      outcome: 'failed',
+      error: {
+        code: 'provider_login_missing',
+        message:
+          'Signed in, but the cursor login could not be kept on this machine: The agents container did not take the cursor login (launcher_lost).',
+      },
+    });
+    expect(takenUp).toEqual([]);
+  });
+
   it('refuses without a key to keep the login with, or without the CLI', async () => {
     expect(await signInWithBrowser('op-1', 'codex', harness({ keys: null }).deps)).toMatchObject({
       error: { code: 'operation_unsupported' },

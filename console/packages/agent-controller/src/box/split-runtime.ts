@@ -199,11 +199,13 @@ export class SplitRuntime implements AgentRuntime {
   }
 
   /**
-   * Nothing to remove: on a split box no login ever reaches the agents
+   * Nothing to remove: on a split box no given login reaches the agents
    * container. The launcher writes each host's credentials with no login, a
    * given login goes only through the provider gateway (whose token stops
    * working the moment the login is withdrawn), and a launch or probe that
-   * would carry one is refused (`credentialsCrossing`).
+   * would carry one is refused (`credentialsCrossing`). Cursor's and
+   * Antigravity's browser sign-ins are kept in the agents' home instead
+   * (`kept-logins.ts`): no agent's own.
    */
   async forgetProviderLogin(_agentId: string): Promise<void> {}
 

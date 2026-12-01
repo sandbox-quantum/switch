@@ -45,6 +45,12 @@ echo "Waiting for browser authentication..."
 echo "Open a browser and navigate to this link: https://cursor.com/loginDeepControl?challenge=c&uuid=u&mode=login&redirectTarget=cli"
 sleep 0.2
 [ "$FAKE_FAIL" = 1 ] && { echo "Login failed: expired"; exit 1; }
+if [ "$FAKE_WRITE" = 1 ]; then
+  [ "$AGENT_CLI_CREDENTIAL_STORE" = file ] || { echo "would use a keyring"; exit 2; }
+  [ -z "$XDG_CONFIG_HOME" ] || { echo "an XDG folder of the machine's"; exit 2; }
+  mkdir -p "$HOME/.config/cursor"
+  printf '{"accessToken":"at","refreshToken":"rt"}' > "$HOME/.config/cursor/auth.json"
+fi
 echo "Login successful!"
 `;
 
@@ -55,6 +61,10 @@ printf 'Open this link in a browser to log in with Google:\\n\\n  https://accoun
 printf 'Then paste the authorization code, or the full URL of the page you land on, and press Enter:\\n'
 read code
 [ "$code" = "4/good" ] || { echo "couldn't log in: token exchange failed: invalid_grant"; exit 1; }
+if [ "$FAKE_WRITE" = 1 ]; then
+  mkdir -p "$HOME/.gemini/antigravity-cli"
+  printf '{"refresh_token":"rt"}' > "$HOME/.gemini/antigravity-cli/antigravity-oauth-token"
+fi
 echo "Authenticated as someone"
 `;
 
@@ -77,7 +87,12 @@ async function fake(name: string, script: string): Promise<string> {
   return path;
 }
 
-function start(provider: BrowserSignInProvider, binaryPath: string, timeoutMs = 20_000) {
+function start(
+  provider: BrowserSignInProvider,
+  binaryPath: string,
+  timeoutMs = 20_000,
+  options: { keepLoginFiles?: boolean; env?: Record<string, string> } = {}
+) {
   const pages: SignInPage[] = [];
   const signIn = startBrowserSignIn({
     provider,
@@ -85,6 +100,7 @@ function start(provider: BrowserSignInProvider, binaryPath: string, timeoutMs = 
     timeoutMs,
     signal: new AbortController().signal,
     onPage: (page) => pages.push(page),
+    ...options,
   });
   return { signIn, pages };
 }
@@ -168,6 +184,26 @@ describe.runIf(unix)('startBrowserSignIn', { timeout: 30_000 }, () => {
     ]);
   });
 
+  it('ends a Cursor sign-in with the login file it wrote in a home of its own, when asked', async () => {
+    const { signIn } = start('cursor', await fake('agent', FAKE_CURSOR), 20_000, {
+      keepLoginFiles: true,
+      env: { FAKE_WRITE: '1' },
+    });
+    await expect(signIn.done).resolves.toEqual({
+      kind: 'login-files',
+      files: { '.config/cursor/auth.json': '{"accessToken":"at","refreshToken":"rt"}' },
+    });
+  });
+
+  it('fails a Cursor sign-in asked for its login file when it wrote none', async () => {
+    const { signIn } = start('cursor', await fake('agent', FAKE_CURSOR), 20_000, {
+      keepLoginFiles: true,
+    });
+    await expect(signIn.done).rejects.toThrow(
+      /agent login signed in but wrote no login at ~\/\.config\/cursor\/auth\.json/
+    );
+  });
+
   it('fails when Cursor ends without signing in', async () => {
     process.env.FAKE_FAIL = '1';
     const { signIn } = start('cursor', await fake('agent', FAKE_CURSOR));
@@ -184,6 +220,19 @@ describe.runIf(unix)('startBrowserSignIn', { timeout: 30_000 }, () => {
     });
     signIn.enterCode('4/good');
     await expect(signIn.done).resolves.toEqual({ kind: 'kept-on-machine' });
+  });
+
+  it('ends an Antigravity sign-in with the token file it wrote in a home of its own, when asked', async () => {
+    const { signIn, pages } = start('antigravity', await fake('agy', FAKE_AGY), 20_000, {
+      keepLoginFiles: true,
+      env: { FAKE_WRITE: '1' },
+    });
+    await until(() => pages.at(-1)?.needsCode === true);
+    signIn.enterCode('4/good');
+    await expect(signIn.done).resolves.toEqual({
+      kind: 'login-files',
+      files: { '.gemini/antigravity-cli/antigravity-oauth-token': '{"refresh_token":"rt"}' },
+    });
   });
 
   it("fails with agy's words, the code left out, when it refuses the code", async () => {

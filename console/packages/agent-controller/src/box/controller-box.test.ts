@@ -419,10 +419,10 @@ describe('runController in box mode', () => {
     expect(await running).toBe('stopped');
   });
 
-  it('refuses a browser sign-in for every provider but Claude Code and Codex, whose logins go through the provider gateway', async () => {
+  it('refuses a browser sign-in for a provider the box does not carry', async () => {
     core.setAssignment({ revision: 1, agents: [] });
     running = runController(boxDeps(), stop.signal);
-    const refused = ['opencode', 'cursor', 'antigravity'];
+    const refused = ['pi'];
     for (const provider of refused) {
       core.addOperation({
         id: `op-${provider}`,
