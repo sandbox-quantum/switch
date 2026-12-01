@@ -17,7 +17,6 @@ from switch_core.db.stores.hosted_machine_store import (
     MACHINE_WORKSPACES_FULL,
     MACHINES_FULL,
     MAX_MACHINE_WORKSPACES,
-    BoxRetired,
     CloudMachineConflict,
     CloudMachineStore,
     WorkspaceOnMachine,
@@ -146,10 +145,9 @@ async def test_a_claim_says_what_it_changed(factory):
         row.stop_reason = "owner"
         await session.commit()
     assert await claimed_change(factory, "owner-a") == "restarted"
-    # A box serves one workspace: claimed from another, it isn't joined. Its
-    # owner is in none of the workspaces it served, so it's retired.
-    with pytest.raises(BoxRetired):
-        await claimed_change(factory, "owner-a", TENANT_B)
+    # Another workspace gets a box of its own: new there, never a join.
+    assert await claimed_change(factory, "owner-a", TENANT_B) == "new"
+    assert await claimed_change(factory, "owner-a", TENANT_B) is None
     # A v1 machine still joins a second workspace.
     await seed(
         factory,

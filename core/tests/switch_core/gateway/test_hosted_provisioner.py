@@ -33,7 +33,6 @@ from switch_core.gateway.hosted_controller import router as controller_router
 from switch_core.gateway.hosted_machines import router as machines_router
 from switch_core.gateway.hosted_provisioner import router as provisioner_router
 from switch_core.providers.hosted import HostedControllerSettings
-from switch_core.tenant_context import current_tenant_id
 from switch_core.visibility.alerts import Condition, open_alerts
 from switch_core.visibility.box_provision import (
     LEASE,
@@ -75,9 +74,8 @@ async def _owner_and_machine(factory, *, email: str, state: str = "provisioning"
             desired_state="running",
             stop_reason=None,
             revision=1,
+            backend="box",
         )
-        machine.backend = "box"  # box provisioning made it
-        machine.tenant_id = current_tenant_id()  # a box serves the bound workspace
         await session.commit()
         return owner, machine.id
 

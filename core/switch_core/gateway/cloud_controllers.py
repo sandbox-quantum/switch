@@ -31,6 +31,7 @@ from switch_core.db.models import (
     require_tenant_id,
 )
 from switch_core.db.session_scope import tenant_session
+from switch_core.db.standing import stands_in
 from switch_core.db.stores.hosted_machine_store import (
     FROM_POOL_KEY,
     CloudMachineStore,
@@ -905,6 +906,10 @@ async def wake_controller_machine(
         await block_reason_in(session, machine.owner_id, workspace.tenant_id)
         is not None
     ):
+        return machine
+    if not await stands_in(session, workspace.tenant_id, machine.owner_id):
+        # Its owner left the workspace: a message or a placement there never
+        # wakes the box (leaving retires it).
         return machine
     if machine.desired_state in ("retained", "deleted"):
         # Retained or on its way out: only its owner's claim or Retry brings

@@ -23,8 +23,6 @@ from switch_core.db.stores.hosted_machine_store import (
     MACHINE_PAUSED,
     MACHINE_STOPPED_BY_ADMIN,
     MACHINE_TURNED_OFF,
-    BoxRetired,
-    BoxServesAnotherWorkspace,
     CloudMachineConflict,
     CloudMachineStore,
     PersonBoxesFull,
@@ -336,11 +334,12 @@ async def ensure_machine(
     if settings is None:
         raise MachineUnavailable(MACHINES_DISABLED)
     machines = CloudMachineStore()
-    on_v1 = _on_v1(await machines.live_for_owner(session, owner_id))
+    tenant_id = require_tenant_id()
+    on_v1 = _on_v1(await machines.live_for(session, owner_id, tenant_id))
     await _may_have(session, config, settings, owner_id, on_v1=on_v1)
     await lock_claims(session)
     await refuse_if_deleting(session, owner_id)
-    existing = await machines.live_for_owner(session, owner_id)
+    existing = await machines.live_for(session, owner_id, tenant_id)
     workspace = None
     if on_v1 and not _on_v1(existing):
         # Again under the claims lock: a v1 machine deleted meanwhile leaves
@@ -439,7 +438,7 @@ async def warm_after_sign_in(
     if box_cluster_on() and config.hosted_pool_size > 0:
         return
     async with tenant_session(factory, tenant_id) as session:
-        on_v1 = _on_v1(await CloudMachineStore().live_for_owner(session, user_id))
+        on_v1 = _on_v1(await CloudMachineStore().live_for(session, user_id, tenant_id))
         if not (box_cluster_on() or on_v1) or not machines_enabled(
             config, settings, user_id, on_v1=on_v1
         ):
@@ -492,7 +491,7 @@ async def owned_machines(
     }
 
 
-# `response_model=None`: it answers a JSON body, or the refusal's own (`BoxServesAnotherWorkspace`).
+# `response_model=None`: it answers a JSON body, or the refusal's own (`PersonBoxesFull`).
 @router.post("/ensure", response_model=None)
 async def ensure(
     user: Annotated[User, Depends(get_current_user)],
@@ -528,26 +527,6 @@ async def _ensure_for(
             status_code=409,
             content={"detail": str(error), "code": error.code, "max": error.limit},
         )
-    except BoxServesAnotherWorkspace as error:
-        # A box serves one workspace: Console says which, by name only, to its
-        # own member (the claim names it only then).
-        record_route_refusal("ensure", error.code)
-        return JSONResponse(
-            status_code=409,
-            content={
-                "detail": str(error),
-                "code": error.code,
-                **(
-                    {"workspace_name": error.workspace_name}
-                    if error.workspace_name
-                    else {}
-                ),
-            },
-        )
-    except BoxRetired as error:
-        # The claim retired the owner's box: that stands, the claim doesn't.
-        await session.commit()
-        raise refusal("ensure", "box_retired", 409, str(error)) from None
     except CloudMachineConflict as error:
         raise refusal("ensure", "conflict", 409, str(error)) from None
     # The person opening hosted agents starts a box start's clock.

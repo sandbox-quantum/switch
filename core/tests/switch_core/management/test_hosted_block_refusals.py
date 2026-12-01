@@ -19,7 +19,7 @@ from switch_core.db.models import (
 )
 from switch_core.db.session_scope import tenant_session
 from switch_core.management.errors import ManagementError
-from switch_core.tenant_context import current_tenant_id, no_tenant
+from switch_core.tenant_context import no_tenant
 from tests.switch_core.management.harness import (
     EnrolledController,
     Harness,
@@ -348,9 +348,8 @@ async def _box_workspace(harness: Harness, owner_id: str) -> str:
             desired_state="running",
             stop_reason=None,
             revision=1,
+            backend="box",
         )
-        machine.backend = "box"
-        machine.tenant_id = current_tenant_id()  # a box serves the bound workspace
         workspace = await session.scalar(
             select(MachineWorkspace).where(MachineWorkspace.machine_id == machine.id)
         )

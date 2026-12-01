@@ -55,6 +55,7 @@ from switch_core.tenant_context import tenant_scope
 from tests.switch_core.hosted_machine_helpers import (
     add_tenant,
     add_workspace,
+    box_takes_its_workspace,
     link_controller,
     no_revoke,
     place_managed_agent,
@@ -239,6 +240,7 @@ async def update_machine(factory, machine_id: str, **values) -> None:
         assert machine is not None
         for key, value in values.items():
             setattr(machine, key, value)
+        await box_takes_its_workspace(factory, machine)
         await session.commit()
 
 

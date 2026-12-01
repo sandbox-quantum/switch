@@ -64,6 +64,7 @@ from switch_core.providers.hosted import HostedControllerSettings
 from switch_core.tenant_context import tenant_scope
 from tests.switch_core.hosted_machine_helpers import (
     add_tenant,
+    box_takes_its_workspace,
     no_revoke,
     place_managed_agent,
 )
@@ -228,6 +229,7 @@ async def _update(
         assert machine is not None
         for key, value in values.items():
             setattr(machine, key, value)
+        await box_takes_its_workspace(session_factory, machine)
         await session.commit()
 
 

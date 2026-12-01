@@ -44,7 +44,6 @@ from switch_core.db.stores.message_store import MessageStore
 from switch_core.gateway.hosted_controller import machine_item
 from switch_core.keys import Keyring
 from switch_core.purge_organization import BACKUPS_NOTE, execute
-from switch_core.tenant_context import current_tenant_id
 from switch_core.trust.client import HttpTrustClient
 from tests.switch_core.accounts.test_account_deletion import ADMIN_EMAIL, _agent
 from tests.switch_core.accounts.test_workos_offboarding import FakeWorkOS
@@ -597,9 +596,8 @@ async def test_a_box_revoke_that_fails_never_stops_a_purge(
             desired_state="running",
             stop_reason=None,
             revision=3,
+            backend="box",
         )
-        machine.backend = "box"
-        machine.tenant_id = current_tenant_id()  # a box serves the bound workspace
         await link_controller(session, machine)
         await session.commit()
         machine_id = machine.id

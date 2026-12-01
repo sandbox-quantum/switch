@@ -567,8 +567,8 @@ async def test_every_workspace_may_use_machines_when_none_is_listed(
     listed,
 ):
     """For a box, `"*"` (as a list or bare) admits every workspace and unset
-    admits none; an admitted second workspace then meets the one-workspace
-    rule. (A v1 owner keeps v1's reading: `test_box_cluster`.)"""
+    admits none; an admitted second workspace then gets a box of its own.
+    (A v1 owner keeps v1's reading: `test_box_cluster`.)"""
     app = controller_app
     await update_machine(app.factory, app.machine_id, backend="box")
     fastapi_app = app.client._transport.app
@@ -591,10 +591,10 @@ async def test_every_workspace_may_use_machines_when_none_is_listed(
         assert joined.status_code == 503
         assert joined.json() == {"detail": "This server does not support cloud agents."}
         return
-    # The list admits the workspace; a box then serves one workspace for now,
-    # so the claim from a second one is refused by that rule, not the list.
-    assert joined.status_code == 409, joined.text
-    assert joined.json()["code"] == "box_one_workspace"
+    # The list admits the workspace, which gets a box of its own: the first
+    # box still serves only the first workspace.
+    assert joined.status_code == 200, joined.text
+    assert joined.json()["machine_id"] != app.machine_id
     assert await tenants_of_cloud_machine(app.factory, app.machine_id) == [
         TENANT_ZERO_ID
     ]
