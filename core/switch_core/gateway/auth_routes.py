@@ -1146,9 +1146,6 @@ async def change_password(
     session: Annotated[AsyncSession, Depends(get_session)],
     user: Annotated[User, Depends(get_current_user)],
     config: Annotated[SwitchConfig, Depends(get_config)],
-    session_factory: Annotated[
-        async_sessionmaker[AsyncSession], Depends(get_session_factory)
-    ],
 ) -> dict[str, bool]:
     """Change the signed-in person's password, signing them out everywhere
     else. The current password is checked as a sign-in is: counted against
@@ -1161,21 +1158,20 @@ async def change_password(
     stays signed in here, and every other copy of the old cookie is refused.
     """
     # Counted as a sign-in is, against the account's email and the client's
-    # address, on a session of its own so this one's `user` is left alone.
-    async with session_factory() as counting:
-        attempt = await admit_login(counting, config, user.email, request)
-        try:
-            async with password_check_slot(config) as slot:
-                matched = await verify_password_off_loop(
-                    req.current_password, user.password_hash, slot
-                )
-        except PasswordChecksBusy:
-            await attempt.withdrawn(counting)
-            raise
-        if not matched:
-            attempt.failed()
-            raise HTTPException(status_code=403, detail="Current password is incorrect")
-        await attempt.succeeded(counting)
+    # address. `admit_login` commits, so no connection is held across bcrypt.
+    attempt = await admit_login(session, config, user.email, request)
+    try:
+        async with password_check_slot(config) as slot:
+            matched = await verify_password_off_loop(
+                req.current_password, user.password_hash, slot
+            )
+    except PasswordChecksBusy:
+        await attempt.withdrawn(session)
+        raise
+    if not matched:
+        attempt.failed()
+        raise HTTPException(status_code=403, detail="Current password is incorrect")
+    await attempt.succeeded(session)
 
     user.password_hash = await hash_password_off_loop(req.new_password)
     await session.commit()
