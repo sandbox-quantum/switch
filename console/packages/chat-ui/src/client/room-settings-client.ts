@@ -2,13 +2,19 @@ import type {
   ChannelRetirement,
   LinkedRoom,
   RetireOutcome,
-  RoomAutoRoute,
   RoomChanges,
   RoomDocumentContent,
   RoomGroup,
   RoomResource,
   RoomResourceKind,
   RoomRole,
+  RoomRouting,
+  RoomRoutingChange,
+  RoomRoutingState,
+  RoomTriageState,
+  RoutingAgent,
+  RoutingMode,
+  RoutingSource,
   RoomRoleInput,
   RoomSchedule,
   RoomScheduleDraft,
@@ -27,14 +33,20 @@ export type RoomSettingsClientDeps = {
 
 type RoleJson = { name: string; instructions: string; exclusive: boolean; held_by?: string[] };
 
-type AutoRouteJson = {
-  on: boolean;
+/** The gateway's older auto-route status, still sent beside `routing`; read for whether Auto-route can act. */
+export type RoomAutoRouteJson = {
   available: boolean;
   reason: string | null;
   fallback_agent: string | null;
   fallback_agent_name?: string | null;
-  assigned_agent?: string | null;
-  assigned_agent_name?: string | null;
+};
+
+/** The gateway's room `routing`. */
+export type RoomRoutingJson = {
+  mode: RoutingMode;
+  agent: RoutingAgent | null;
+  source: RoutingSource;
+  fallback_agent: RoutingAgent | null;
 };
 
 /** The gateway's `RoomDetail`, as far as a room's settings read it. */
@@ -60,7 +72,8 @@ type RoomJson = {
   transport_room_id?: string | null;
   channel_on_delete?: ChannelRetirement | null;
   roles?: RoleJson[];
-  auto_route?: AutoRouteJson | null;
+  auto_route?: RoomAutoRouteJson | null;
+  routing?: RoomRoutingJson | null;
   can_write: boolean;
   can_change_members: boolean;
   can_invite_agents: boolean;
@@ -120,15 +133,39 @@ function role(json: RoleJson): RoomRole {
   };
 }
 
-function autoRoute(json: AutoRouteJson): RoomAutoRoute {
+/** A room's routing as a routing write answers for it. */
+export function roomRoutingState(json: RoomRoutingJson): RoomRoutingState {
   return {
-    on: json.on,
-    available: json.available,
-    reason: json.reason,
-    fallbackAgent: json.fallback_agent,
-    fallbackAgentName: json.fallback_agent_name ?? null,
-    assignedAgent: json.assigned_agent ?? null,
-    assignedAgentName: json.assigned_agent_name ?? null,
+    mode: json.mode,
+    agent: json.agent ? { id: json.agent.id, name: json.agent.name } : null,
+    source: json.source,
+    fallbackAgent: json.fallback_agent
+      ? { id: json.fallback_agent.id, name: json.fallback_agent.name }
+      : null,
+  };
+}
+
+/** The triage agent and whether Auto-route can act, from the gateway's auto-route status. */
+export function roomTriageState(json: RoomAutoRouteJson): RoomTriageState {
+  return {
+    fallbackAgent: json.fallback_agent
+      ? { id: json.fallback_agent, name: json.fallback_agent_name ?? json.fallback_agent }
+      : null,
+    autoRouteAvailable: json.available,
+    autoRouteReason: json.reason,
+  };
+}
+
+/** A room's routing as the room's detail carries it, with its auto-route status beside it. */
+export function roomRouting(
+  json: RoomRoutingJson,
+  autoRoute: RoomAutoRouteJson | null | undefined
+): RoomRouting {
+  return {
+    ...roomRoutingState(json),
+    // A server that leaves the status out says nothing against it.
+    autoRouteAvailable: autoRoute?.available ?? true,
+    autoRouteReason: autoRoute?.reason ?? null,
   };
 }
 
@@ -156,7 +193,7 @@ export function roomSettingsDetail(json: RoomJson): RoomSettingsDetail {
     transportRoomId: json.transport_room_id ?? null,
     channelOnDelete: json.channel_on_delete,
     roles: (json.roles ?? []).map(role),
-    ...(json.auto_route ? { autoRoute: autoRoute(json.auto_route) } : {}),
+    ...(json.routing ? { routing: roomRouting(json.routing, json.auto_route) } : {}),
     // The server's own answers, by the rules its routes enforce.
     permissions: {
       canWrite: json.can_write,
@@ -257,19 +294,23 @@ export function createRoomSettingsClient({ call }: RoomSettingsClientDeps) {
       room(`${roomPath(roomId)}/group`, { method: 'PUT', body: { group_id: groupId } }),
     setArchived: (roomId: string, archived: boolean) =>
       room(`${roomPath(roomId)}/${archived ? 'archive' : 'unarchive'}`, { method: 'POST' }),
-    setAutoRoute: async (
-      roomId: string,
-      changes: { on?: boolean; fallbackAgent?: string | null }
-    ) =>
-      autoRoute(
-        await json<AutoRouteJson>(`${roomPath(roomId)}/auto-route`, {
+    /**
+     * Sets the room's routing mode, or returns it to the workspace default
+     * (`PUT /rooms/{id}/routing`), answering with the routing as it now stands.
+     */
+    setRouting: async (roomId: string, change: RoomRoutingChange) =>
+      roomRoutingState(
+        await json<RoomRoutingJson>(`${roomPath(roomId)}/routing`, {
           method: 'PUT',
-          body: {
-            ...(changes.on !== undefined ? { on: changes.on } : {}),
-            ...(changes.fallbackAgent !== undefined
-              ? { fallback_agent: changes.fallbackAgent }
-              : {}),
-          },
+          body: { mode: change.mode, agent: change.agent },
+        })
+      ),
+    /** Names the room's triage agent for Auto-route, or nobody (`PUT /rooms/{id}/auto-route`). */
+    setTriageAgent: async (roomId: string, agentId: string | null) =>
+      roomTriageState(
+        await json<RoomAutoRouteJson>(`${roomPath(roomId)}/auto-route`, {
+          method: 'PUT',
+          body: { fallback_agent: agentId },
         })
       ),
     createRole: (roomId: string, input: RoomRoleInput) =>
