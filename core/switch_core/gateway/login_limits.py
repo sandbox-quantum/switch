@@ -285,6 +285,7 @@ class LoginAttempt:
     """A password sign-in counted as failed until `succeeded` says not."""
 
     email_key: str
+    email_limit: Limit
     address: str | None
     address_limit: Limit
     # The limits counting this attempt locked out: they stand if it fails.
@@ -305,6 +306,21 @@ class LoginAttempt:
                 session, [(LOGIN_ADDRESS, digest(self.address))], datetime.now(UTC)
             )
             _refund(row, self.address_limit)
+        await session.commit()
+
+    async def withdrawn(self, session: AsyncSession) -> None:
+        """Take this attempt back off the email's and the client address's
+        counts, lifting any lock it caused: it was never checked (no password
+        check slot freed in time). Commits."""
+        keys = [(LOGIN_EMAIL, self.email_key)]
+        limits = [self.email_limit]
+        if self.address is not None:
+            # The address first, as `admit_login` locks them.
+            keys.insert(0, (LOGIN_ADDRESS, digest(self.address)))
+            limits.insert(0, self.address_limit)
+        rows = await STORE.lock(session, keys, datetime.now(UTC))
+        for row, limit in zip(rows, limits, strict=True):
+            _refund(row, limit)
         await session.commit()
 
 
@@ -342,6 +358,7 @@ async def admit_login(
     await session.commit()
     return LoginAttempt(
         email_key=email_key(email),
+        email_limit=_login_email(config),
         address=address,
         address_limit=_login_address(config),
         locked=locked,

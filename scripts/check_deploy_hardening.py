@@ -11,6 +11,10 @@ fails when a change breaks it:
   Content-Security-Policy that refuses framing and foreign scripts, nosniff
   and a same-origin Referrer-Policy, and the chart's copy of that config is
   the image's;
+* the gateway's nginx passes an outer proxy's X-Forwarded-For on with the
+  address that connected to it appended, so an install behind a reverse
+  proxy of its own can name both and switch-core reads the client from the
+  right;
 * every image Switch does not build itself is named by tag and digest: the
   bases of the images it ships, the third-party images the chart and the
   standalone compose run, and what CI runs with `docker run`. A tag can be
@@ -142,6 +146,25 @@ def test_the_chart_serves_the_images_nginx_config() -> None:
     assert rendered == NGINX_CONF.read_text(), (
         "the chart's gateway nginx config (templates/gateway/configmap-nginx.yaml) "
         f"differs from {NGINX_CONF}, the one the gateway image ships"
+    )
+
+
+def test_the_gateway_keeps_and_appends_to_x_forwarded_for() -> None:
+    """Every location the image's nginx passes to switch-core appends the
+    address that connected to it to the X-Forwarded-For it received, and none
+    replaces it: an install behind a reverse proxy of its own needs that
+    proxy's entry kept. switch-core takes the right-most address it does not
+    trust, so what a client wrote to the left is never believed."""
+    conf = NGINX_CONF.read_text()
+    proxied = conf.count("proxy_pass ")
+    appended = conf.count(
+        "proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;"
+    )
+    assert appended == proxied, (
+        f"not every proxied location of {NGINX_CONF} appends to X-Forwarded-For"
+    )
+    assert "X-Forwarded-For $remote_addr" not in conf, (
+        f"{NGINX_CONF} replaces an outer proxy's X-Forwarded-For"
     )
 
 
@@ -462,6 +485,7 @@ def test_only_switch_leaves_loopback_when_its_bind_address_says_so() -> None:
 TESTS = [
     test_the_dashboard_files_carry_the_security_headers,
     test_the_chart_serves_the_images_nginx_config,
+    test_the_gateway_keeps_and_appends_to_x_forwarded_for,
     test_third_party_images_are_pinned_by_digest,
     test_every_pod_runs_unprivileged,
     test_postgres_admits_only_the_release_clients,
