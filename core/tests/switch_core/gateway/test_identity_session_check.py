@@ -8,6 +8,7 @@ Real HTTP against real Postgres; WorkOS is a stand-in.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import secrets
 from datetime import UTC, datetime, timedelta
@@ -656,3 +657,52 @@ async def test_sessions_workos_cannot_list_are_reported_never_taken_as_ended(
     assert "1 of your sign-ins" in response.json()["detail"]
     assert workos.revoked == []
     assert await _live(session_factory, laptop)
+
+
+async def test_ending_every_session_reads_every_page_workos_lists(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """Through AuthKit itself: a session WorkOS lists only on its second page
+    is revoked, not taken as already ended."""
+    ada = await _person(session_factory, "ada-paged@example.test")
+    here = await _signed_in(session_factory, ada, "s-here-4", datetime.now(UTC))
+    laptop = await _signed_in(session_factory, ada, "s-laptop-4", datetime.now(UTC))
+    revoked: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/user_management/sessions/revoke":
+            revoked.append(json.loads(request.content)["session_id"])
+            return httpx.Response(204)
+        assert (
+            request.url.path == f"/user_management/users/{_workos_user(ada)}/sessions"
+        )
+        if "after" not in request.url.params:
+            return httpx.Response(
+                200,
+                json={
+                    "data": [{"id": "s-other", "status": "active", "ended_at": None}],
+                    "list_metadata": {"after": "s-other"},
+                },
+            )
+        return httpx.Response(
+            200,
+            json={
+                "data": [{"id": "s-laptop-4", "status": "active", "ended_at": None}],
+                "list_metadata": {"after": None},
+            },
+        )
+
+    authkit = AuthKit(
+        httpx.AsyncClient(transport=httpx.MockTransport(handler)),
+        "sk_test_example",  # gitleaks:allow
+        "https://api.workos.test",
+        "client_EXAMPLE",
+    )
+    follower = IdentitySessions(session_factory, authkit, _KEYRING)
+
+    unended = await follower.end_all(ada, keep=here)
+
+    assert unended == 0
+    assert revoked == ["s-laptop-4"]
+    assert not await _live(session_factory, laptop)
+    assert await _live(session_factory, here)

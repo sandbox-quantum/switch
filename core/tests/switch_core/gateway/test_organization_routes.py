@@ -88,12 +88,7 @@ class _FakeClientLifecycle:
     def __init__(self, session_factory: async_sessionmaker[AsyncSession]) -> None:
         self._session_factory = session_factory
 
-    async def create_tenant(
-        self,
-        name: str,
-        slug: str,
-        organization_id: str,
-    ) -> Tenant:
+    async def create_tenant(self, name: str, slug: str, organization_id: str) -> Tenant:
         tenant = Tenant(
             id=str(uuid.uuid4()),
             name=name,

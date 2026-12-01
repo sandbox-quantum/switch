@@ -495,6 +495,30 @@ class TestTheWorkspace:
             bea: "admin",
         }
 
+    async def test_a_daily_check_that_cannot_add_members_is_counted(
+        self,
+        rls_harness: RLSHarness,
+        registry: MetricsRegistry,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        owner = rls_harness.owner
+        organization_id, workos_id = await _linked(owner)
+        await _workspace(owner, organization_id)
+
+        async def failing(*args: object, **kwargs: object) -> None:
+            raise RuntimeError("the workspaces could not be read")
+
+        monkeypatch.setattr(workos_mirror, "ensure_workspace_memberships", failing)
+
+        await (await _mirror(rls_harness, _WorkOS())).check_once()
+
+        assert [
+            (dict(number.attributes), number.value)
+            for payload in registry.collect()
+            if payload.name == "switch.workos.workspace_setup_failed"
+            for number in payload.numbers
+        ] == [({"stage": "daily_check"}, 1)]
+
     async def test_a_member_the_check_removes_gets_no_workspace_row(
         self, rls_harness: RLSHarness
     ) -> None:

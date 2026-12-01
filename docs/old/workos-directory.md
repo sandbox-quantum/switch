@@ -101,7 +101,10 @@ away; the mirror does.
 Then each linked organization that lists them gets its workspace if it has
 none, and they get a membership in it (see "First workspace"). If that
 fails, the sign-in still goes ahead. The failure is logged at `error` and
-counted in `switch.workos.link_failed`, and their next sign-in tries again.
+counted in `switch.workos.workspace_setup_failed` with `stage` `sign_in`,
+and their next sign-in tries again. The mirror's full check adds every
+member to the organization's workspaces too; a failure there is counted
+with `stage` `daily_check`, and the next check tries again.
 
 ## First workspace
 
@@ -196,9 +199,10 @@ are collected (`docs/old/observability.md`):
   was last checked in full.
 
 Only that process reports them, so no reading means no process is running
-the mirror. Any process that signs people in counts
-`switch.workos.link_failed`: linked organizations whose workspace setup
-failed at sign-in. Alert on each, and only on a deployment that runs the
+the mirror. `switch.workos.workspace_setup_failed` counts linked
+organizations whose workspace setup failed, at sign-in (`stage` `sign_in`,
+from any process that signs people in) or in the full check (`daily_check`).
+Alert on each, and only on a deployment that runs the
 mirror: these gauges report nothing elsewhere, so a monitor that fires on no
 data would fire for ever there. Those monitors are maintained with the
 deployment's infrastructure, outside this repository.

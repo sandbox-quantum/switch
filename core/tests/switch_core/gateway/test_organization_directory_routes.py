@@ -280,12 +280,7 @@ async def _outsider(session_factory) -> str:
 
 
 class _FailingLifecycle:
-    async def create_tenant(
-        self,
-        name: str,
-        slug: str,
-        organization_id: str,
-    ):
+    async def create_tenant(self, name: str, slug: str, organization_id: str):
         raise RuntimeError("provisioning failed")
 
 

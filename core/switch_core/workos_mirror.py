@@ -89,6 +89,7 @@ from switch_core.observability.catalogue import (
     WORKOS_FULL_CHECK_AGE,
     WORKOS_ORGANIZATION_DELETED,
     WORKOS_RECHECK_OLDEST_AGE,
+    WORKOS_WORKSPACE_SETUP_FAILED,
 )
 from switch_core.observability.metrics import GaugeReading, metrics
 from switch_core.organization_issues import workos_organization_deleted
@@ -458,6 +459,7 @@ class WorkOSMirror:
                 "Adding organization %s's members to its workspaces failed",
                 organization_id,
             )
+            metrics().increment(WORKOS_WORKSPACE_SETUP_FAILED, {"stage": "daily_check"})
             complete = False
         return complete
 

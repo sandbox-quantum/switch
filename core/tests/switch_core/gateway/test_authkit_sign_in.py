@@ -723,17 +723,17 @@ class TestBringingInOrganizations:
         try:
             async with _client(app) as client:
                 response = await _come_back(client, await _start(client))
-            counted = sum(
-                number.value
+            counted = [
+                (dict(number.attributes), number.value)
                 for payload in registry.collect()
-                if payload.name == "switch.workos.link_failed"
+                if payload.name == "switch.workos.workspace_setup_failed"
                 for number in payload.numbers
-            )
+            ]
         finally:
             uninstall()
 
         user, _ = await _signed_in_as(session_factory, response)
-        assert counted == 1
+        assert counted == [({"stage": "sign_in"}, 1)]
         [record] = [r for r in caplog.records if "Workspace setup failed" in r.message]
         assert record.levelname == "ERROR"
         async with session_factory() as session:

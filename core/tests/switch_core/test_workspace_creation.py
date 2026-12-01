@@ -28,6 +28,7 @@ from switch_core.db.models import (
 from switch_core.db.session_scope import tenant_session
 from switch_core.db.stores.user_store import UserStore
 from switch_core.gateway.workspace_creation import ensure_default_workspace
+from switch_core.organization_access import lock_organization_member
 from switch_core.organization_mirror import ensure_workspace_memberships
 from tests.conftest import RLSHarness
 from tests.switch_core.gateway.test_organization_routes import _FakeClientLifecycle
@@ -470,29 +471,31 @@ class TestWorkspaceMemberships:
     async def test_a_removal_under_way_holds_off_the_add(
         self, rls_harness: RLSHarness
     ) -> None:
-        """A removal locks the person's organization row, which blocks the add
-        until the removal commits. After that the add finds no member
-        (`test_someone_not_in_the_organization_gets_none`)."""
+        """A removal locks the person's organization row
+        (`lock_organization_member`), which blocks the add until the removal
+        commits. After that the add finds no member, and adds nothing. The
+        removal route itself is driven the same way in
+        `test_organization_directory_routes` (`_SignInWhileRemoving`)."""
         owner, restricted = rls_harness.owner, rls_harness.restricted
         organization = await _organization(owner)
         workspace = await _workspace(owner, organization.id)
         ada = await _person(owner, organization.id)
 
         async with owner() as removal:
-            await removal.execute(
-                select(OrganizationMember)
-                .where(
-                    OrganizationMember.organization_id == organization.id,
-                    OrganizationMember.user_id == ada,
-                )
-                .with_for_update()
-            )
+            member = await lock_organization_member(removal, organization.id, ada)
+            assert member is not None
             blocked = await _add_is_blocked_by_lock(
                 restricted, workspace, organization.id, ada
             )
-            await removal.rollback()
+            await removal.delete(member)
+            await removal.commit()
 
         assert blocked
-        assert not await _add_is_blocked_by_lock(
-            restricted, workspace, organization.id, ada
+        await ensure_workspace_memberships(
+            restricted,
+            UserStore(),
+            organization.id,
+            user_ids=[ada],
+            source="sign_in",
         )
+        assert await _memberships(owner, workspace) == {}

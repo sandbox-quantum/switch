@@ -57,7 +57,7 @@ from switch_core.gateway.login_limits import client_address
 from switch_core.gateway.sign_in_events import record_sign_in, sign_in_failed
 from switch_core.gateway.workspace_creation import ensure_default_workspace
 from switch_core.keys import Keyring
-from switch_core.observability.catalogue import WORKOS_LINK_FAILED
+from switch_core.observability.catalogue import WORKOS_WORKSPACE_SETUP_FAILED
 from switch_core.observability.metrics import metrics
 from switch_core.organization_directory import (
     DirectoryUnavailable,
@@ -288,7 +288,7 @@ async def _ensure_workspace(
             user.id,
             organization_id,
         )
-        metrics().increment(WORKOS_LINK_FAILED, {})
+        metrics().increment(WORKOS_WORKSPACE_SETUP_FAILED, {"stage": "sign_in"})
 
 
 # ── Where a sign-in lands ────────────────────────────────────────────────────
