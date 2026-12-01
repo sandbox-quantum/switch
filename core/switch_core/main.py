@@ -1337,6 +1337,7 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
         connections=connections,
         room_access=room_access,
         telemetry=telemetry,
+        announcer=announcer,
         trust_client=trust_client,
         gateway_ui=(
             GatewayUi.load(config.gateway_ui_dir)

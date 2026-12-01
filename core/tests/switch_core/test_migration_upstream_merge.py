@@ -100,6 +100,7 @@ _AFTER_SIXTEENTH = (
     "5f2c8e1a9d47",  # decision_settings: no model choice
     "6ad4b2e3b0ea",  # lookups for the sweeps with work due
     "6bd198b5da88",  # external_users by member client
+    "fe9cf47d119d",  # the session-activity writer announces
 )
 _HEAD = _AFTER_SIXTEENTH[-1]
 _EIGHTH_MAIN_MERGE = "97c1c62e3ca3"
