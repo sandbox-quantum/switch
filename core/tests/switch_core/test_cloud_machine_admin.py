@@ -196,7 +196,7 @@ async def test_an_operators_hold_is_counted_as_a_stop(rls_harness: RLSHarness) -
 async def test_an_operators_hold_on_a_box_is_counted_as_a_box(
     rls_harness: RLSHarness,
 ) -> None:
-    """A hosted agents v2 box held stopped counts under `backend:box`, not as
+    """A box held stopped counts under `backend:box`, not as
     a v1 machine."""
     from switch_core.observability.metrics import MetricsRegistry, install, uninstall
 

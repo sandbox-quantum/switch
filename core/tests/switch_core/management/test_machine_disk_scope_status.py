@@ -39,7 +39,6 @@ def test_a_report_without_it_is_accepted_and_reads_none() -> None:
     )
 
 
-@pytest.mark.usefixtures("hosted_v2_on")
 @pytest.mark.parametrize(
     "value", ["system", "WORKSPACE", "Unknown", "", 1, True, ["workspace"], {"a": 1}]
 )

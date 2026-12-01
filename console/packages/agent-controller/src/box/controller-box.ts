@@ -33,6 +33,7 @@ import { LeftoverWatch } from './agent-removal';
 import { AgentsDisk } from './agents-disk';
 import { readBoxMemory } from './box-memory';
 import { valveLimits } from './controller-reserve';
+import { CpuMeter } from './cpu';
 import {
   type GatewayDeps,
   gatewayEnvironment,
@@ -183,6 +184,7 @@ export class BoxController {
   private readonly liveEvents: LiveEvents | null;
   private readonly split: BoxControllerDeps['split'];
   private readonly sourceCheck: MemorySourceCheck;
+  private readonly cpu = new CpuMeter();
   private readonly cap: ReturnType<typeof boxCap> | null;
   /** The box's memory limit, as the valve takes it; null where none is set. */
   private readonly boxLimit: number | null;
@@ -483,6 +485,7 @@ export class BoxController {
       gatewayCounts: () => (this.gateway ? this.gateway.gateway.counts() : null),
       operatorExec: split?.operatorExec === true,
       meminfo: readMeminfo,
+      cpuPercent: () => this.cpu.percent(),
       ...(agentsDisk ? { disk: () => agentsDisk.reading() } : {}),
     };
   }

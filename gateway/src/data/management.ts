@@ -364,7 +364,7 @@ export function createOperation(body: {
 export type OperationOutcome =
   | { state: "pending" }
   | { state: "succeeded" }
-  | { state: "failed"; message: string };
+  | { state: "failed"; message: string; code?: string };
 
 /**
  * How the device took up an operation, by its id, among those sent to it:
@@ -379,11 +379,12 @@ export async function operationOutcome(
   const listed = await request<Operation[]>(`/operations?controller_id=${encodeURIComponent(controllerId)}`);
   const found = listed.find((operation) => operation.id === operationId);
   if (!found || found.state === "pending" || found.state === "claimed") return { state: "pending" };
-  const error = found.result?.error as { message?: string } | undefined;
+  const error = found.result?.error as { message?: string; code?: unknown } | undefined;
   if (found.state === "succeeded" && !error) return { state: "succeeded" };
   return {
     state: "failed",
     message: error?.message ?? (found.state === "expired" ? words.expired : words.failed),
+    ...(typeof error?.code === "string" ? { code: error.code } : {}),
   };
 }
 
