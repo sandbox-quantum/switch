@@ -1895,6 +1895,43 @@ class TestOneRoomCannotStallAnother:
         await _settled(second)
         assert sorted(in_hand) == sorted(first_rooms + second_rooms)
 
+    async def test_a_deferral_does_not_rewind_a_subscription_made_since(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        """The room is dropped and put back while the handler runs, the new
+        subscription starting at the very row in hand. The old subscription's
+        deferral is not the new one's to act on: the row is not handed over
+        again."""
+        tried: list[str] = []
+        reading: dict[str, PostgresTransport] = {}
+
+        async def on_message(room: RoomRef, event: InboundMessage) -> None:
+            tried.append(event.body)
+            if tried == ["one"]:
+                transport = reading["transport"]
+                (room_id,) = list(transport._watching)
+                joined_at = transport._joined_at[room_id]
+                seq = transport._cursors[room_id]
+                transport._release_claim(room_id, room.room_id)
+                transport._watching[room_id] = room.room_id
+                transport._subscribe_room(room_id, room.room_id, seq, joined_at)
+                raise DeliveryDeferred(0.05)
+
+        transport, (room,) = await self._reading(
+            session_factory, rooms=1, rooms_at_once=2, on_message=on_message
+        )
+        reading["transport"] = transport
+        await transport.send_message(room, "one", sender_name="a", metered=False)
+        await self._wake(transport, room)
+        await _settled(transport)
+        await asyncio.sleep(0.3)  # past the deferral's delay
+        await _settled(transport)
+        await transport.send_message(room, "two", sender_name="a", metered=False)
+        await self._wake(transport, room)
+        await _settled(transport)
+
+        assert tried == ["one", "two"]
+
     async def test_a_deferred_row_is_handed_over_again_ahead_of_later_ones(
         self, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:
