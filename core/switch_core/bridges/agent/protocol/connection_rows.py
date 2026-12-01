@@ -526,8 +526,7 @@ class SharedConnections:
         self._deliver(relayed)
         # Only what this pass read and applied in full may stand in for a read:
         # an agent it skipped holds state from after the fingerprint, and the
-        # waiting commands are counted rather than named, so one taken here and
-        # another written since would leave the count where it was.
+        # commands it took are in the fingerprint but no longer waiting.
         if not skipped and not relayed:
             self._fingerprints[tenant_id] = fingerprint
 
