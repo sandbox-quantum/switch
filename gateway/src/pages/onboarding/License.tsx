@@ -1,7 +1,7 @@
 import { Alert } from "@switch-console/chat-ui/primitives/alert";
 import { Button } from "@switch-console/chat-ui/primitives/button";
 import { Spinner } from "@switch-console/chat-ui/primitives/spinner";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { type LicenseAcceptance, type LicenseText, acceptLicense, fetchLicense } from "../../data/api";
 import { PRIMARY_BUTTON, SignUpSteps } from "../auth/AuthLayout";
 import CenteredCard from "./CenteredCard";
@@ -34,29 +34,64 @@ export function LicensePanel({ text }: { text: string }) {
   );
 }
 
+/** The tab's note that its person pressed accept for a license version, kept
+ * until the server has recorded it: a page that loads again before the answer
+ * (a reload, the session read again) sends it again rather than losing the
+ * click. Session storage, so it never outlives the tab. */
+export function pendingAcceptKey(userId: string): string {
+  return `switch.license.accepting:${userId}`;
+}
+
+export function clearPendingAccept(userId: string): void {
+  window.sessionStorage.removeItem(pendingAcceptKey(userId));
+}
+
 /** Asks the signed-in person to accept the license, once per version of it. */
 export function LicenseStep({
   signingUp,
+  userId,
   onAccepted,
 }: {
   signingUp: boolean;
+  /** Whose acceptance a pending click is: the signed-in person's. */
+  userId: string;
   onAccepted: (acceptance: LicenseAcceptance) => void;
 }) {
   const { license, error } = useLicenseText();
   const [submitting, setSubmitting] = useState(false);
   const [acceptError, setAcceptError] = useState<string | null>(null);
+  const resumed = useRef(false);
 
-  const accept = async () => {
-    if (license === null) return;
-    setSubmitting(true);
-    setAcceptError(null);
-    try {
-      onAccepted(await acceptLicense(license.version));
-    } catch (err) {
-      setAcceptError(`Couldn't record that you accepted the license: ${message(err)}`);
-      setSubmitting(false);
-    }
-  };
+  const accept = useCallback(
+    async (version: string) => {
+      const key = pendingAcceptKey(userId);
+      window.sessionStorage.setItem(key, version);
+      setSubmitting(true);
+      setAcceptError(null);
+      try {
+        const accepted = await acceptLicense(version);
+        window.sessionStorage.removeItem(key);
+        onAccepted(accepted);
+      } catch (err) {
+        // Said, never lost: the person presses accept again.
+        window.sessionStorage.removeItem(key);
+        setAcceptError(
+          `Couldn't record that you accepted the license (${message(err)}). Press accept again to try once more.`,
+        );
+        setSubmitting(false);
+      }
+    },
+    [userId, onAccepted],
+  );
+
+  // A click this tab made for this version that the server never answered,
+  // because the page loaded again in between: sent again, once.
+  useEffect(() => {
+    if (license === null || resumed.current) return;
+    resumed.current = true;
+    if (window.sessionStorage.getItem(pendingAcceptKey(userId)) === license.version)
+      void accept(license.version);
+  }, [license, userId, accept]);
 
   return (
     <CenteredCard
@@ -72,7 +107,7 @@ export function LicenseStep({
       <div className="flex flex-col gap-5">
         {(error ?? acceptError) && <Alert variant="destructive">{error ?? acceptError}</Alert>}
         {license ? <LicensePanel text={license.text} /> : !error && <Spinner className="mx-auto size-5" />}
-        <Button className={PRIMARY_BUTTON} disabled={license === null || submitting} onClick={() => void accept()}>
+        <Button className={PRIMARY_BUTTON} disabled={license === null || submitting} onClick={() => license && void accept(license.version)}>
           {submitting && <Spinner className="size-4" />}I have reviewed and accept the license
         </Button>
       </div>

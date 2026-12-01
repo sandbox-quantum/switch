@@ -12,7 +12,7 @@ import { useAuth } from "../../data/AuthContext";
 import { GATEWAY_ONBOARDING } from "../../data/featureFlags";
 import { PRIMARY_BUTTON } from "../auth/AuthLayout";
 import CenteredCard from "./CenteredCard";
-import { LicenseStep } from "./License";
+import { LicenseStep, clearPendingAccept } from "./License";
 import TeamSurveyStep from "./TeamSurveyStep";
 
 interface Steps {
@@ -33,6 +33,7 @@ export default function SetupGate({ children }: { children: ReactNode }) {
 }
 
 function FirstRunSteps({ children }: { children: ReactNode }) {
+  const { user } = useAuth();
   const [steps, setSteps] = useState<Steps | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -44,6 +45,11 @@ function FirstRunSteps({ children }: { children: ReactNode }) {
     );
   }, []);
   useEffect(load, [load]);
+  // Accepted, perhaps by a click whose answer the page never saw: nothing is pending.
+  const accepted = steps !== null && steps.license.accepted_version === steps.license.version;
+  useEffect(() => {
+    if (accepted && user) clearPendingAccept(user.id);
+  }, [accepted, user]);
 
   if (error !== null)
     return (
@@ -67,6 +73,7 @@ function FirstRunSteps({ children }: { children: ReactNode }) {
   if (steps.license.accepted_version !== steps.license.version)
     return (
       <LicenseStep
+        userId={user?.id ?? "unknown"}
         // Someone who has never accepted one is still signing up, even when
         // the gate loads again after the survey (a reload, coming back): only
         // someone who accepted an older version is told the license changed.
