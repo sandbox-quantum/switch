@@ -35,6 +35,7 @@ from switch_core.gateway import dependencies as gw_deps
 from switch_core.gateway.admin_tokens import CREATING_AN_ORGANIZATION, SIGN_IN_ENDED
 from switch_core.gateway.auth import LINKED_ORGANIZATION_REFUSAL
 from switch_core.gateway.directory_errors import (
+    CONNECT_IT_AGAIN,
     IN_AN_ORGANIZATION_ALREADY,
     NOT_IN_IT_ANY_MORE,
     OPERATOR_CANNOT_CREATE,
@@ -453,6 +454,32 @@ class TestCreating:
         assert again.status_code == 201, again.text
         async with session_factory() as session:
             user = await session.get(User, ada)
+        assert user is not None
+        assert user.created_directory_organization_id == WORKOS_ORGANIZATION
+
+    async def test_a_role_that_cannot_be_read_says_trying_again_connects_it(
+        self, session_factory
+    ) -> None:
+        """The organization exists there by then, and trying again isn't
+        refused for the membership it gave them."""
+        ada, isid = await _signed_in_newcomer(session_factory)
+
+        class _RoleUnreadable(_Accounts):
+            def _memberships(self, request: httpx.Request) -> httpx.Response:
+                if "organization_id" in request.url.params:
+                    return httpx.Response(503, json={"message": "Unavailable."})
+                return super()._memberships(request)
+
+        workos = _RoleUnreadable()
+        async with _client_on(
+            _with(session_factory, workos), ada, None, isid
+        ) as client:
+            failed = await client.post("/organizations", json={"name": "Acme"})
+
+        assert failed.status_code == 503, failed.text
+        assert failed.json()["detail"].endswith(CONNECT_IT_AGAIN)
+        async with session_factory() as db:
+            user = await db.get(User, ada)
         assert user is not None
         assert user.created_directory_organization_id == WORKOS_ORGANIZATION
 

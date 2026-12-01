@@ -719,8 +719,9 @@ version of their own to them without also giving them a release of their own.
   through the members service with the creator's own token, and Switch links
   the WorkOS organization it makes at once, so the account exists in every
   product sharing the environment. Someone already in an organization in
-  WorkOS is refused, and the session doesn't offer it to them or to the
-  operator. The creator joins with the role WorkOS gives them, and the
+  WorkOS who created none of theirs is refused, and the session doesn't offer
+  it to them or to the operator; someone who created theirs in Trust connects
+  it this way. The creator joins with the role WorkOS gives them, and the
   workspace, `Default`, has no admin rows: the organization's Org Admins
   administer it. It can't be deleted, and adding another is refused.
   Organizations linked earlier keep the workspaces they have.
