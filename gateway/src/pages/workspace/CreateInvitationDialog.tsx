@@ -30,7 +30,7 @@ import {
   createInvitation,
   inviteToOrganizationWorkspace,
 } from "../../data/api";
-import { type DeliveryNotice, deliveryNotice, inviteUrl } from "../../data/sessionState";
+import { inviteUrl } from "../../data/sessionState";
 import { announceInvitationCreated } from "./invitationEvents";
 import { WORKSPACE_ROLES, workspaceRoleLabel } from "./roles";
 
@@ -83,7 +83,7 @@ type View =
   | { kind: "email" }
   | { kind: "link" }
   | { kind: "emailsDone"; outcomes: EmailOutcome[] }
-  | { kind: "linkDone"; link: string; notice: DeliveryNotice };
+  | { kind: "linkDone"; link: string };
 
 interface Props {
   open: boolean;
@@ -177,7 +177,6 @@ export default function CreateInvitationDialog({
       setView({
         kind: "linkDone",
         link: inviteUrl(window.location.origin, created.token),
-        notice: deliveryNotice(created.email_delivery, created.email),
       });
       announceInvitationCreated();
     } catch (err) {
@@ -332,7 +331,10 @@ export default function CreateInvitationDialog({
 
         {view.kind === "linkDone" && (
           <Stack spacing={2} sx={{ pt: 1 }}>
-            <Alert severity={view.notice.severity}>{view.notice.text}</Alert>
+            <Alert severity="success">
+              Anyone with this link can join until it expires or runs out of uses. It is shown only
+              once.
+            </Alert>
             <CopyableLink label="Invite link" link={view.link} />
           </Stack>
         )}
