@@ -329,12 +329,53 @@ async def test_get_active_leaves_out_the_bound_tenants_inactive_bridges(
 
 
 @pytest.mark.asyncio
+async def test_get_and_get_many_return_only_the_bound_tenants_bridges(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """A tenant cannot retrieve another tenant's bridge by id via get or get_many."""
+    store = CollaborationBridgeStore()
+    other_tenant = f"tenant-{uuid.uuid4().hex[:8]}"
+
+    async with session_factory() as session:
+        session.add(Tenant(id=other_tenant, slug=other_tenant, name=other_tenant))
+        own_bridge = await _make_bridge(session)
+        await session.commit()
+
+    async with tenant_session(session_factory, other_tenant) as other_session:
+        other_bridge = await _make_bridge(other_session)
+        await other_session.commit()
+
+    async with session_factory() as session:
+        own_row = await store.get(session, own_bridge)
+        assert own_row is not None
+        assert own_row.id == own_bridge
+        assert await store.get(session, other_bridge) is None
+        assert [
+            b.id for b in await store.get_many(session, [own_bridge, other_bridge])
+        ] == [own_bridge]
+
+    async with tenant_session(session_factory, other_tenant) as other_session:
+        other_row = await store.get(other_session, other_bridge)
+        assert other_row is not None
+        assert other_row.id == other_bridge
+        assert await store.get(other_session, own_bridge) is None
+        assert [
+            b.id
+            for b in await store.get_many(other_session, [own_bridge, other_bridge])
+        ] == [other_bridge]
+
+
+@pytest.mark.asyncio
 async def test_listing_bridges_with_no_tenant_bound_raises(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
     store = CollaborationBridgeStore()
     with no_tenant():
         async with session_factory() as session:
+            with pytest.raises(TenantNotBoundError):
+                await store.get(session, "any-id")
+            with pytest.raises(TenantNotBoundError):
+                await store.get_many(session, ["any-id"])
             with pytest.raises(TenantNotBoundError):
                 await store.get_all(session)
             with pytest.raises(TenantNotBoundError):

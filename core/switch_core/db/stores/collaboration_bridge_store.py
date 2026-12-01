@@ -28,7 +28,15 @@ class CollaborationBridgeStore:
     async def get(
         self, session: AsyncSession, bridge_id: str
     ) -> CollaborationBridge | None:
-        return await session.get(CollaborationBridge, bridge_id)
+        """The bridge by id within the bound tenant, or None when it does not
+        exist or belongs to another tenant."""
+        result = await session.execute(
+            select(CollaborationBridge).where(
+                CollaborationBridge.id == bridge_id,
+                CollaborationBridge.tenant_id == require_tenant_id(),
+            )
+        )
+        return result.scalars().one_or_none()
 
     async def get_many(
         self, session: AsyncSession, bridge_ids: Collection[str]
@@ -37,7 +45,10 @@ class CollaborationBridgeStore:
         if not bridge_ids:
             return []
         result = await session.execute(
-            select(CollaborationBridge).where(CollaborationBridge.id.in_(bridge_ids))
+            select(CollaborationBridge).where(
+                CollaborationBridge.id.in_(bridge_ids),
+                CollaborationBridge.tenant_id == require_tenant_id(),
+            )
         )
         return list(result.scalars().all())
 
@@ -135,7 +146,7 @@ class CollaborationBridgeStore:
     async def update_status(
         self, session: AsyncSession, bridge_id: str, status: str
     ) -> None:
-        bridge = await session.get(CollaborationBridge, bridge_id)
+        bridge = await self.get(session, bridge_id)
         if bridge is None:
             raise ValueError(f"Bridge not found: {bridge_id}")
         bridge.status = status
@@ -144,7 +155,7 @@ class CollaborationBridgeStore:
     async def set_agent_greetings_enabled(
         self, session: AsyncSession, bridge_id: str, enabled: bool
     ) -> CollaborationBridge:
-        bridge = await session.get(CollaborationBridge, bridge_id)
+        bridge = await self.get(session, bridge_id)
         if bridge is None:
             raise ValueError(f"Bridge not found: {bridge_id}")
         bridge.agent_greetings_enabled = enabled
@@ -154,7 +165,7 @@ class CollaborationBridgeStore:
     async def set_channel_creation_enabled(
         self, session: AsyncSession, bridge_id: str, enabled: bool
     ) -> CollaborationBridge:
-        bridge = await session.get(CollaborationBridge, bridge_id)
+        bridge = await self.get(session, bridge_id)
         if bridge is None:
             raise ValueError(f"Bridge not found: {bridge_id}")
         bridge.channel_creation_enabled = enabled
@@ -164,7 +175,7 @@ class CollaborationBridgeStore:
     async def set_preconfigured(
         self, session: AsyncSession, bridge_id: str, preconfigured: bool
     ) -> CollaborationBridge:
-        bridge = await session.get(CollaborationBridge, bridge_id)
+        bridge = await self.get(session, bridge_id)
         if bridge is None:
             raise ValueError(f"Bridge not found: {bridge_id}")
         bridge.preconfigured = preconfigured
@@ -207,7 +218,10 @@ class CollaborationBridgeStore:
         # otherwise come back as it was first read, lock or no lock.
         row = await session.execute(
             select(CollaborationBridge)
-            .where(CollaborationBridge.id == bridge_id)
+            .where(
+                CollaborationBridge.id == bridge_id,
+                CollaborationBridge.tenant_id == require_tenant_id(),
+            )
             .with_for_update()
             .execution_options(populate_existing=True)
         )
@@ -269,7 +283,7 @@ class CollaborationBridgeStore:
         return bridge
 
     async def delete(self, session: AsyncSession, bridge_id: str) -> None:
-        bridge = await session.get(CollaborationBridge, bridge_id)
+        bridge = await self.get(session, bridge_id)
         if bridge:
             await session.delete(bridge)
             await session.flush()
