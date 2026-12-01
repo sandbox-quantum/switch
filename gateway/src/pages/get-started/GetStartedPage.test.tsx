@@ -722,7 +722,7 @@ describe("GetStartedPage", () => {
     api.fetchAuthConfig.mockResolvedValue({ test_account_reset_enabled: true });
     const ctrl = controller("ok");
     device.snapshot = snapshot({ agents: [buddy], controller: ctrl });
-    onboarding.startOver.mockResolvedValue(undefined);
+    onboarding.startOver.mockResolvedValue(null);
     localStorage.setItem("switch.get-started.sent:me:t1", "2026-01-01");
     renderPage();
     fireEvent.click(await screen.findByRole("button", { name: "Start over" }));
@@ -739,6 +739,24 @@ describe("GetStartedPage", () => {
     await waitFor(() => expect(auth.refresh).toHaveBeenCalled());
     // The next sign-in opens Get started again, as a first visit does.
     expect(localStorage.getItem("switch.get-started.sent:me:t1")).toBeNull();
+  });
+
+  it("leaves for WorkOS to end the sign-in when starting over stood on one", async () => {
+    api.fetchAuthConfig.mockResolvedValue({ test_account_reset_enabled: true });
+    device.snapshot = snapshot({ agents: [buddy], controller: controller("ok") });
+    onboarding.startOver.mockResolvedValue("https://auth.example.test/logout");
+    renderPage();
+    fireEvent.click(await screen.findByRole("button", { name: "Start over" }));
+    const assign = vi.fn();
+    const realLocation = window.location;
+    Object.defineProperty(window, "location", { value: { assign }, configurable: true });
+    try {
+      fireEvent.click(screen.getByRole("button", { name: "Yes, start over" }));
+      await waitFor(() => expect(assign).toHaveBeenCalledWith("https://auth.example.test/logout"));
+      expect(auth.refresh).not.toHaveBeenCalled();
+    } finally {
+      Object.defineProperty(window, "location", { value: realLocation, configurable: true });
+    }
   });
 
   it("offers no start over outside test servers", async () => {

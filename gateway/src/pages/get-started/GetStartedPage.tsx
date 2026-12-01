@@ -214,13 +214,18 @@ export default function GetStartedPage() {
           testServer={testServer}
           onStartOver={async () => {
             if (!user) return;
-            await startOver({
+            const endSessionUrl = await startOver({
               buddyId: buddy?.agent_id ?? null,
               controller: snapshot?.controller ?? null,
               email: user.email,
             });
             // Signed out by the server: signing in again starts from the beginning.
             if (tenantId) forgetGetStartedVisit(user.id, tenantId);
+            if (endSessionUrl !== null) {
+              // WorkOS ends the AuthKit session too, then sends the browser back to sign-in.
+              window.location.assign(endSessionUrl);
+              return;
+            }
             await refreshSession();
           }}
         />

@@ -160,6 +160,7 @@ Handling = Literal[
 USER_REFERENCES: dict[tuple[str, str], Handling] = {
     ("tenant_members", "user_id"): "deleted",
     ("oidc_identities", "user_id"): "deleted",
+    ("identity_sessions", "user_id"): "database cascades",
     ("api_keys", "user_id"): "deleted",
     # Torn down first (`tear_down_machines`), then deleted with the account.
     ("cloud_machines", "owner_id"): "deleted",
@@ -1283,7 +1284,9 @@ class AccountDeletion:
             members = await self.users.list_tenant_members(session)
             if members:
                 return
-            reason = await workspace_refusal(session, tenant_id, user_id)
+            reason = await workspace_refusal(
+                session, tenant_id, user_id, members_block_deletion=True
+            )
             if reason is not None:
                 logger.info(
                     "Workspace %s is left empty, not deleted, with user %s: %s",
@@ -1294,7 +1297,7 @@ class AccountDeletion:
                 return
             try:
                 key_hashes = await delete_workspace(
-                    session, tenant_id, user_id, actor_id
+                    session, tenant_id, user_id, actor_id, members_block_deletion=True
                 )
             except WorkspaceDeletionRefused as refused:
                 # Something arrived since the check above.

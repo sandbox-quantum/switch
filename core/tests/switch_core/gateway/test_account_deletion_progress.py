@@ -64,7 +64,12 @@ async def test_with_progress_a_waiting_deletion_answers_finished_false_and_keeps
             "DELETE", "/auth/me", params={"progress": "1"}, json={"email": EMAIL}
         )
     assert response.status_code == 200, response.text
-    assert response.json() == {"ok": False, "finished": False, "waiting": WAITING}
+    assert response.json() == {
+        "ok": False,
+        "finished": False,
+        "waiting": WAITING,
+        "end_session_url": None,
+    }
     assert LEFT_ID not in response.text
     # Still signed in: nothing was deleted, so the cookie stays.
     assert "switch_auth" not in response.headers.get("set-cookie", "")
@@ -97,7 +102,12 @@ async def test_a_finished_deletion_says_so_and_signs_out_either_way(
             "DELETE", "/auth/me", params=params, json={"email": EMAIL}
         )
     assert response.status_code == 200, response.text
-    assert response.json() == {"ok": True, "finished": True, "waiting": None}
+    assert response.json() == {
+        "ok": True,
+        "finished": True,
+        "waiting": None,
+        "end_session_url": None,
+    }
     assert "switch_auth=" in response.headers.get("set-cookie", "")
     assert not await _exists(session_factory, member)
 

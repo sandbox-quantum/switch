@@ -94,6 +94,7 @@ describe("Connector apps", () => {
       inOrganization: true,
       canDeleteWorkspace: true,
       canManageDataProtection: true,
+      membersFromDirectory: false,
       canManageConnectorApps,
       connectorAppsInDashboard: null,
       features: featureFlagsFrom(
@@ -184,6 +185,7 @@ describe("Organization settings for everyone else", () => {
       inOrganization: true,
       canDeleteWorkspace: true,
       canManageDataProtection: true,
+      membersFromDirectory: false,
       canManageConnectorApps: false,
       connectorAppsInDashboard: true,
       features: flags,
@@ -211,6 +213,7 @@ describe("Message routing", () => {
       inOrganization: true,
       canDeleteWorkspace: false,
       canManageDataProtection: false,
+      membersFromDirectory: false,
       canManageConnectorApps: false,
       connectorAppsInDashboard: null,
       features: featureFlagsFrom([
@@ -254,6 +257,7 @@ describe("the rail", () => {
       inOrganization: true,
       canDeleteWorkspace: false,
       canManageDataProtection: false,
+      membersFromDirectory: false,
       canManageConnectorApps: false,
       connectorAppsInDashboard: null,
       features: featureFlagsFrom([{ key: "gateway_chats", enabled: chats }]),

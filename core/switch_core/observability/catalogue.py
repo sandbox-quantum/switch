@@ -963,6 +963,16 @@ WORKOS_ORGANIZATION_DELETED = _spec(
     "The Switch organization keeps its members, rooms and agents, and is left "
     "for an operator to remove.",
 )
+# `stage` is `sign_in` (a member signing in) or `daily_check` (the mirror's
+# full check of every linked organization).
+WORKOS_WORKSPACE_SETUP_FAILED = _spec(
+    "switch.workos.workspace_setup_failed",
+    "sum",
+    "{failure}",
+    "Linked organizations whose workspace setup failed: making their Default "
+    "workspace, or adding their members to their workspaces.",
+    "stage",
+)
 
 
 # ── Health ───────────────────────────────────────────────────────────────────
@@ -1394,6 +1404,16 @@ AUTH_SIGN_IN_FAILURES = _spec(
     "Password sign-ins refused for a wrong password or an unknown email. No "
     "attributes: never the email, the account or the caller's address.",
 )
+AUTH_IDENTITY_SESSION_CHECKS = _spec(
+    "switch.auth.identity_session_checks",
+    "sum",
+    "{check}",
+    "Checks of a WorkOS AuthKit session a gateway sign-in stands on, by "
+    "`outcome`: `alive`, `ended` (the session ended there, so the Switch "
+    "session ends too) or `failed` (WorkOS could not be asked; the session is "
+    "kept and asked again later). No account or session id.",
+    "outcome",
+)
 # `limit` is `email` or `client_address`, the sign-in limit that locked
 # (`gateway/login_limits.py`). Email lock-outs coming steadily with no
 # address lock-outs beside them are someone keeping one person out on
@@ -1537,6 +1557,7 @@ CATALOGUE: dict[str, MetricSpec] = {
         WORKOS_RECHECK_OLDEST_AGE,
         WORKOS_FULL_CHECK_AGE,
         WORKOS_ORGANIZATION_DELETED,
+        WORKOS_WORKSPACE_SETUP_FAILED,
         HEALTH_CHECK,
         HOSTED_AGENTS,
         HOSTED_AGENTS_STOPPED,
@@ -1581,6 +1602,7 @@ CATALOGUE: dict[str, MetricSpec] = {
         HOSTED_CONTROLLER_ERRORS,
         HOSTED_CONTROLLER_RESTARTS,
         AUTH_SIGN_IN_FAILURES,
+        AUTH_IDENTITY_SESSION_CHECKS,
         AUTH_SIGN_IN_LOCKOUTS,
         CONTROLLER_CREDENTIAL_REFUSALS,
         TRUST_CHECK_FAILURES,

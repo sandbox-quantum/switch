@@ -78,7 +78,7 @@ async def signup_app(session_factory):
         gateway_signup_max_per_hour=20,
         gateway_signup_refused_header=None,
         gateway_password_login_enabled=True,
-        gateway_oidc_enabled=False,
+        gateway_sso_enabled=False,
         gateway_oidc_provider_label=None,
         gateway_oidc_login_options=[],
         hosted_launch_capacity=2,
@@ -270,6 +270,7 @@ async def test_open_signup_signs_in_an_account_in_no_workspace_that_then_creates
         gateway_signup_mode="open",
         gateway_max_workspaces_per_user=3,
         one_organization_one_workspace=True,
+        organizations_created_in_directory=False,
     )
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=workspaces),

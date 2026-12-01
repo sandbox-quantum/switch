@@ -17,7 +17,7 @@ person, and one live box per person per workspace.
 Not expand-only: it replaces a unique index.
 
 Revision ID: f2c8d4a6b1e3
-Revises: 5f2c8e1a9d47
+Revises: a1d7c3e9f402
 Create Date: 2026-12-01
 
 """
@@ -28,7 +28,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision: str = "f2c8d4a6b1e3"
-down_revision: str | Sequence[str] | None = "5f2c8e1a9d47"
+down_revision: str | Sequence[str] | None = "a1d7c3e9f402"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

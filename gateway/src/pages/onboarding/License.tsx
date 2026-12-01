@@ -47,13 +47,16 @@ export function clearPendingAccept(userId: string): void {
   window.sessionStorage.removeItem(pendingAcceptKey(userId));
 }
 
-/** Asks the signed-in person to accept the license, once per version of it. */
+/** Asks the signed-in person to accept the license, once per version of it.
+ * `showSteps` marks it as the last of sign-up's steps, where it comes last. */
 export function LicenseStep({
   signingUp,
+  showSteps,
   userId,
   onAccepted,
 }: {
   signingUp: boolean;
+  showSteps: boolean;
   /** Whose acceptance a pending click is: the signed-in person's. */
   userId: string;
   onAccepted: (acceptance: LicenseAcceptance) => void;
@@ -131,7 +134,7 @@ export function LicenseStep({
       }
       width="xl"
     >
-      {signingUp && <SignUpSteps active={3} />}
+      {showSteps && <SignUpSteps active={3} />}
       <div className="flex flex-col gap-5">
         {(error ?? acceptError) && <Alert variant="destructive">{error ?? acceptError}</Alert>}
         {unanswered && !acceptError && (

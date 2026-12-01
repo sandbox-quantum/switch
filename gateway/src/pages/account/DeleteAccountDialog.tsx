@@ -54,7 +54,9 @@ type Run =
   | { state: "waiting"; slow: boolean }
   // Asked for too long without finishing: nothing more was deleted.
   | { state: "stopped" }
-  | { state: "done" };
+  // Gone; `endSessionUrl` is where the browser goes for WorkOS to end the
+  // AuthKit session it stood on.
+  | { state: "done"; endSessionUrl: string | null };
 
 function messageOf(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
@@ -82,7 +84,7 @@ function cloudWord(cloud: CloudKind): string | null {
  * sign-out. */
 export default function DeleteAccountDialog({ open, email, mode, onClose }: Props) {
   const reset = mode === "reset";
-  const { logout } = useAuth();
+  const { finishSignOut } = useAuth();
   const descriptionId = useId();
   const closeRef = useRef<HTMLButtonElement>(null);
   const [check, setCheck] = useState<Check>({ state: "checking" });
@@ -148,7 +150,10 @@ export default function DeleteAccountDialog({ open, email, mode, onClose }: Prop
         const progress = reset
           ? await resetTestAccount(confirmed)
           : await deleteMyAccount(confirmed);
-        if (progress.finished) break;
+        if (progress.finished) {
+          setRun({ state: "done", endSessionUrl: progress.endSessionUrl });
+          return;
+        }
         const waited = Date.now() - started;
         if (waited >= WAIT_LIMIT_MS) {
           setRun({ state: "stopped" });
@@ -159,7 +164,6 @@ export default function DeleteAccountDialog({ open, email, mode, onClose }: Prop
         await new Promise((resolve) => setTimeout(resolve, WAIT_POLL_MS));
         if (!stillOpen.current) return;
       }
-      setRun({ state: "done" });
     } catch (err) {
       // A refusal, something that changed since the dialog opened, takes the
       // form's place as the check's would; anything else shows under it.
@@ -183,12 +187,9 @@ export default function DeleteAccountDialog({ open, email, mode, onClose }: Prop
   const close = () => {
     if (busy) return;
     if (run.state === "done") {
-      // The account and its cookie are already gone, so a sign-out call that
-      // fails changes nothing: loading the app again lands signed out too.
-      logout().catch((err) => {
-        console.warn("Signing out after deleting the account failed; reloading", err);
-        window.location.assign("/");
-      });
+      // The account and its cookie are already gone: only what the browser
+      // holds is left to clear, and the AuthKit session to end at WorkOS.
+      finishSignOut({ endSessionUrl: run.endSessionUrl, notice: null });
       return;
     }
     onClose();
