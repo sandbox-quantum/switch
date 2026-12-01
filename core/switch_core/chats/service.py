@@ -105,6 +105,7 @@ from switch_core.db.stores.session_activity_store import (
 from switch_core.db.stores.usage_store import UsageStore
 from switch_core.db.stores.user_store import UserStore
 from switch_core.delivery.addressing import MENTIONS_KEY, AddressingResolver
+from switch_core.delivery.fan_out import ReachRefused
 from switch_core.delivery.media_limits import (
     MediaPostTooLarge,
     MediaRateLimited,
@@ -2384,6 +2385,8 @@ class ChatService:
                     # and past even the room a row keeps for the notes and
                     # mentions Switch wrote into it (`SWITCH_ADDITIONS_MAX_CHARS`).
                     raise ChatError(422, "MESSAGE_TOO_LONG", str(error)) from error
+                except ReachRefused as error:
+                    raise ChatError(422, error.reason.upper(), str(error)) from error
                 routed.append(stored)
                 posted.append(message)
             # A command is not something said, so it is neither metered nor

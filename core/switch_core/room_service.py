@@ -242,6 +242,27 @@ class MembershipFixed(ValueError):
     """Who is in a direct or group conversation is not changed from outside it."""
 
 
+# The most agents one room holds, however they are added. Every message in a
+# room is decided for each agent in it, inside its writer's transaction.
+ROOM_AGENTS_MAX = 50
+
+
+class RoomAgentsFull(ValueError):
+    """Adding these agents would take a room past `ROOM_AGENTS_MAX`."""
+
+
+def require_room_agents_fit(present: int, adding: int) -> None:
+    """Raise `RoomAgentsFull` if a room holding `present` agents cannot take
+    `adding` more. A room already past the limit keeps its agents, and takes
+    none."""
+    if adding and present + adding > ROOM_AGENTS_MAX:
+        raise RoomAgentsFull(
+            f"A room holds at most {ROOM_AGENTS_MAX} agents. This one has "
+            f"{present}, and adding {adding} would make {present + adding}. "
+            "Remove agents it no longer needs, or use another room."
+        )
+
+
 def require_membership_changeable_from_outside(room: Room) -> None:
     """Raise `MembershipFixed` for a direct or group conversation.
 
@@ -1026,6 +1047,7 @@ class RoomService:
                 if await session.get(RoomGroup, config.group_id) is None:
                     raise ValueError(f"Room group not found: {config.group_id}")
         agent_ids = await self._resolve_agent_ids(config)
+        require_room_agents_fit(0, len(set(agent_ids)))
         join_event_listeners = await self._resolve_join_event_listeners(config)
         channel_type = config.channel_type
         external_channel_id = config.external_channel_id
@@ -1667,7 +1689,10 @@ class RoomService:
 
             existing = await self._room_store.get_agent_ids(session, room.id)
 
-        new_agent_ids = [aid for aid in agent_ids if aid not in existing]
+        new_agent_ids = list(
+            dict.fromkeys(aid for aid in agent_ids if aid not in existing)
+        )
+        require_room_agents_fit(len(existing), len(new_agent_ids))
         if not new_agent_ids:
             logger.debug(
                 "All agents are already part of the room, existing %s, new agent ids %s, agent ids %s",

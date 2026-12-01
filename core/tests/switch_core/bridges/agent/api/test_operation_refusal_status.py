@@ -5,6 +5,7 @@ from __future__ import annotations
 from switch_core.bridges.agent.api.operations import refusal_status
 from switch_core.bridges.agent.protocol.agent_core import AgentClientNotRunning
 from switch_core.bridges.collaboration.models import BridgeOperationError
+from switch_core.delivery.fan_out import AgentTurnsHeld, TooManyAddressed
 from switch_core.delivery.send_limits import MessageTooLong, SendRateLimited
 from switch_core.room_service import MembershipFixed
 
@@ -36,3 +37,8 @@ def test_a_message_too_long_is_unprocessable_and_one_too_fast_is_429() -> None:
         )
         == 429
     )
+
+
+def test_a_message_reaching_too_far_is_unprocessable() -> None:
+    assert refusal_status(TooManyAddressed(30, 20)) == 422
+    assert refusal_status(AgentTurnsHeld(25)) == 422

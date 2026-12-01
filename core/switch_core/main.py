@@ -197,6 +197,7 @@ from switch_core.db.tenant_lookup import (
 from switch_core.decision.pending_gauge import PendingDecisionGauge
 from switch_core.decision.setup import build_decision_client
 from switch_core.delivery.conversation import ConversationRules, ConversationSettings
+from switch_core.delivery.fan_out import FanOutLimits
 from switch_core.delivery.media_limits import MediaLimits
 from switch_core.delivery.recipient import RecipientServices
 from switch_core.delivery.router import (
@@ -1045,6 +1046,7 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
         decision_max_age_seconds=config.decision_pending_max_age_seconds,
         send_limits=SendLimits.from_config(config, clock=time.monotonic),
         media_limits=MediaLimits.from_config(config, clock=time.monotonic),
+        fan_out=FanOutLimits.from_config(config),
     )
     metrics().register_observer(router.media_limits.readings)
 

@@ -95,6 +95,7 @@ _SIXTEENTH_MERGE = "e4b9d1c7a2f5"
 _AFTER_SIXTEENTH = (
     "a7d3e9f1c4b2",  # users.hosted_deleting_at
     "a6f3c2d91e07",  # room schedules' skipped runs
+    "b8e4d1c7a259",  # a room's run of agents naming agents
 )
 _HEAD = _AFTER_SIXTEENTH[-1]
 _EIGHTH_MAIN_MERGE = "97c1c62e3ca3"

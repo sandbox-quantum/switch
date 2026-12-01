@@ -55,7 +55,7 @@ from switch_core.room_invites import (
     require_user_may_add_to_new_room,
 )
 from switch_core.room_policy import visible_from_outside
-from switch_core.room_service import RoleSpec, RoomCreateConfig
+from switch_core.room_service import ROOM_AGENTS_MAX, RoleSpec, RoomCreateConfig
 from switch_core.telemetry import TelemetryService, emit_after_commit
 from switch_core.template_yaml import load_template_yaml
 
@@ -499,7 +499,6 @@ class DocSpec(BaseModel):
 # document names. Each is created or added on its own, with platform calls, by
 # the request that asked.
 GROUP_ROOMS_MAX = 50
-ROOM_AGENTS_MAX = 50
 ROOM_USERS_MAX = 200
 
 
