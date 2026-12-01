@@ -416,6 +416,7 @@ async def test_a_new_box_takes_over_the_workspace_row_left_on_an_older_box(
                 now=datetime.now(UTC),
                 revoke=record,
                 per_workspace=0,
+                per_person=0,
                 pool_pick=None,
             )
             await session.commit()
