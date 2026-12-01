@@ -1072,7 +1072,8 @@ class AgentRecipient:
         lead: InboundMedia,
         complete: bool,
         message_key: str,
-        follow: ConversationDecision | None = None,
+        follow: ConversationDecision | None,
+        routed_reason: Literal["decided", "fallback"] | None,
     ) -> Delivery:
         """Whether a post of one or more files is one of the agent's own
         events, delivered as one message carrying every file.
@@ -1081,6 +1082,11 @@ class AgentRecipient:
         given only when no file of the post named any agent in the room: the
         post is then delivered as a follow-up would be (`decide_follow_up`),
         quietly, with no refusal for a sender the policy turns away.
+
+        `routed_reason` is given for a post that named nobody and was routed
+        to the agent once it had committed (`delivery/decision.py`), as
+        `decide_routed` does a message: as quiet as a follow-up, and marked
+        routed.
 
         `files` are the post's rows, in the order they were written; a file
         still being written is given as it will be stored, and replaced by
@@ -1105,6 +1111,13 @@ class AgentRecipient:
         if named:
             agent = await self._fresh_agent(session)
             gate = await self._gate_addressed(session, agent, anchor, meta)
+        elif routed_reason is not None:
+            agent = await self._fresh_agent(session)
+            # Quiet: a refusal is not posted, and the router's decision
+            # record says why the post reached nobody.
+            followed = (
+                await self._gate_addressed(session, agent, anchor, meta)
+            ).addressed
         elif follow is not None:
             followed = await self._follows(session, anchor, follow)
             if followed:
@@ -1167,6 +1180,7 @@ class AgentRecipient:
                 sender_role=sender_role,
                 mid_turn_delivery=self._mid_turn_delivery(),
                 switch_notice=switch_notice,
+                routed_reason=routed_reason if followed else None,
                 follow_up=follow_up,
             )
             if logger.isEnabledFor(logging.DEBUG):

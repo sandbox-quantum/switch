@@ -93,6 +93,7 @@ from switch_core.gateway.room_links import router as room_links_router
 from switch_core.gateway.room_schedules import router as room_schedules_router
 from switch_core.gateway.rooms import auto_route_router as room_auto_route_router
 from switch_core.gateway.rooms import router as rooms_router
+from switch_core.gateway.routing import router as routing_router
 from switch_core.gateway.service_connections import (
     router as service_connections_router,
 )
@@ -353,6 +354,8 @@ def create_gateway_app(
     app.include_router(rooms_router, prefix="/rooms", tags=["rooms"])
     if config.decision_routing_enabled:
         app.include_router(room_auto_route_router, prefix="/rooms", tags=["rooms"])
+    if config.follow_the_conversation_enabled:
+        app.include_router(routing_router, tags=["routing"])
     app.include_router(moderation_router, tags=["moderation"])
     app.include_router(changes_router, tags=["changes"])
     app.include_router(chats_router, prefix="/chats", tags=["chats"])
