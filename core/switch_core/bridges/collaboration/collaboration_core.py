@@ -3597,8 +3597,20 @@ class CollaborationCore:
             turn_id,
             interaction.sender_display_name or interaction.sender_name,
         )
+        if platform_stop:
+            self._adapter.session_stop_relayed(message_ref)
+        # The platform's own Stop on a thread's session can mean any of the
+        # agents working there, so say which one was asked.
+        who = "the agent"
+        if platform_stop:
+            async with tenant_session(
+                self._session_factory, self._bridge_tenant_id
+            ) as session:
+                agent = await self._agent_store.get(session, target.agent_id)
+            if agent is not None:
+                who = agent.display_name or agent.name
         await tell(
-            "Switch has asked the agent to stop its current work. The activity "
+            f"Switch has asked {who} to stop its current work. The activity "
             "message will say when it has."
         )
 

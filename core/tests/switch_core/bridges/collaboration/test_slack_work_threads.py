@@ -814,3 +814,32 @@ def test_a_work_message_names_its_turns_end_in_a_few_words(
         work_ending(tools, _turn(status), elapsed_seconds=72, stopped_by=stopped_by)
         == expected
     )
+
+
+async def test_pressing_slacks_stop_alone_does_not_mark_the_turn_stopped() -> None:
+    """Only a stop the bridge relayed counts: a refused press leaves the turn
+    running, and free to carry on in a new stream."""
+    client = FakeWebClient()
+    adapter = _adapter(client)
+
+    async def on_interaction(interaction: Any) -> None:
+        return None
+
+    adapter._on_interaction = on_interaction
+    adapter._resolve_user_name = _named  # type: ignore[method-assign]
+    await adapter.dispatch_event(
+        envelope_type="events_api",
+        payload={
+            "event": {
+                "type": "agent_session_stopped",
+                "channel": CHANNEL,
+                "thread_ts": "4.0",
+                "user": ASKER,
+            }
+        },
+    )
+    assert f"{CHANNEL}:4.0" not in adapter._sessions_stopped
+    adapter.session_stop_relayed(f"{CHANNEL}:4.0")
+    assert f"{CHANNEL}:4.0" in adapter._sessions_stopped
+    await adapter.close_session(CHANNEL, "Agent", f"{CHANNEL}:4.0", "done")
+    assert f"{CHANNEL}:4.0" not in adapter._sessions_stopped, "the turn ended"

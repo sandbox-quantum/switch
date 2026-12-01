@@ -2388,3 +2388,20 @@ async def test_a_root_question_in_a_room_left_on_the_retired_inline_setting_gets
     )
     [first] = _turns(inline_platform)
     assert first.thread_ref == inline_platform.of("open_work_message")[0].ref
+
+
+async def test_slacks_stop_on_a_thread_prefers_a_running_turn_to_a_queued_one(
+    service, publisher, platform, bridged
+):
+    """A queued turn isn't what anyone sees working, and its Stop would be
+    refused as not running. The queued turn is drawn after the running one,
+    so its row is the newer."""
+    await _turn(service, bridged.room_id, "running", 1)
+    await platform.wait_until(lambda: len(_turns(platform)) >= 1)
+    await _turn(service, bridged.room_id, "queued", 1, turn_id="turn-2")
+    await platform.wait_until(
+        lambda: any(d.content.turn.turn_id == "turn-2" for d in _turns(platform))
+    )
+    target = await publisher.stop_target(bridged.channel_id, ASKED_POST)
+    assert target is not None
+    assert target.turn_id == "turn-1"

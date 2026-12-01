@@ -2308,12 +2308,23 @@ class SlackAdapter(PlatformAdapter):
         went. `active` rather than `closed`: the work is over for now, and
         `closed` says the agent will not answer there again.
         """
+        self._sessions_stopped.pop(message_ref, None)
         _, ts = self._parse_message_ref(message_ref)
         if not ts:
             return
         await self._set_session_status(
             {"channel_id": channel_id, "thread_ts": ts, "status": "active"}
         )
+
+    def session_stop_relayed(self, message_ref: str) -> None:
+        """A press of Slack's own Stop on the session at `message_ref` reached
+        the agent: its turn must not carry on in a new stream once Slack
+        closes this one. Only a stop that was acted on counts; a refused press
+        leaves the turn running, and reopening it."""
+        self._sessions_stopped[message_ref] = None
+        self._sessions_stopped.move_to_end(message_ref)
+        if len(self._sessions_stopped) > _MAX_OPEN_STREAMS:
+            self._sessions_stopped.popitem(last=False)
 
     async def restore_session(
         self, channel_id: str, message_ref: str, *, working: bool
@@ -4960,9 +4971,6 @@ class SlackAdapter(PlatformAdapter):
             )
             return
         message_ref = f"{channel_id}:{thread_ts}"
-        self._sessions_stopped[message_ref] = None
-        if len(self._sessions_stopped) > _MAX_OPEN_STREAMS:
-            self._sessions_stopped.popitem(last=False)
         user = await self._resolve_user_name(user_id)
         try:
             await self._on_interaction(

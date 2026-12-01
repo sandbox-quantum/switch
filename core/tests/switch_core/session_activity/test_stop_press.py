@@ -48,6 +48,7 @@ class Platform:
         self.told: list[str] = []
         self.told_in: list[str | None] = []
         self.restored: list[tuple[str, bool]] = []
+        self.relayed: list[str] = []
 
     async def tell_actor(self, channel_id, actor_ref, actor_name, thread_ref, text):
         self.told.append(text)
@@ -55,6 +56,9 @@ class Platform:
 
     async def restore_session(self, channel_id, message_ref, *, working):
         self.restored.append((message_ref, working))
+
+    def session_stop_relayed(self, message_ref: str) -> None:
+        self.relayed.append(message_ref)
 
 
 def _watching(registry: AgentConnectionRegistry):
@@ -232,7 +236,8 @@ async def test_slacks_own_stop_stops_the_turn_its_message_shows(service, people,
     await bridge._handle_inbound_interaction(_session_stop())
     [command] = conn.session_commands
     assert command["body"] == {"type": "turn.interrupt", "turnId": "current"}
-    assert "asked the agent to stop" in platform.told[0]
+    assert f"asked {AGENT} to stop" in platform.told[0], "says which agent"
+    assert platform.relayed == [STATUS_POST]
 
 
 async def test_slacks_own_stop_leaves_a_later_turn_running(service, people, room):
@@ -301,3 +306,24 @@ async def test_switchs_own_stop_never_touches_the_session(service, people, room)
     assert "TURN_NOT_RUNNING" in platform.told[0]
     assert platform.restored == []
     assert platform.told_in == [None]
+
+
+async def test_a_refused_slack_stop_is_not_remembered_as_a_stop(service, people, room):
+    """A press that was not acted on leaves the turn running, so it must not
+    keep the turn from carrying on in a new stream."""
+    registry = AgentConnectionRegistry()
+    _watching(registry)
+    bridge, platform = _bridge(
+        service, registry, _shown(room, "turn-1", "turn-2"), people.owner
+    )
+    await bridge._handle_inbound_interaction(_session_stop())
+    assert platform.relayed == []
+
+
+async def test_switchs_own_stop_says_the_agent_as_before(service, people, room):
+    registry = AgentConnectionRegistry()
+    _watching(registry)
+    bridge, platform = _bridge(service, registry, _target(room), people.owner)
+    await bridge._handle_inbound_interaction(_press())
+    assert "asked the agent to stop" in platform.told[0]
+    assert platform.relayed == []

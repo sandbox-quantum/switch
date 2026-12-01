@@ -1943,6 +1943,10 @@ class PlatformAdapter(ABC):
     ) -> None:
         """End what `open_session` started, naming how the turn ended."""
 
+    def session_stop_relayed(self, message_ref: str) -> None:
+        """The platform's own Stop on the session at `message_ref` was relayed
+        to the agent. Nothing by default."""
+
     async def restore_session(
         self, channel_id: str, message_ref: str, *, working: bool
     ) -> None:

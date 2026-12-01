@@ -209,7 +209,8 @@ class TurnStatusPostStore:
         it is stamped when the turn ends, and a running turn's row is not
         rewritten as it redraws.
         """
-        running = _turn_still_going()
+        running = _turn_in(("running",))
+        going = _turn_in(("queued", "running"))
         result = await session.execute(
             select(TurnStatusPost)
             .where(
@@ -217,7 +218,9 @@ class TurnStatusPostStore:
                 TurnStatusPost.external_channel_id == channel_id,
                 TurnStatusPost.thread_ref == thread_ref,
             )
-            .order_by(running.desc(), TurnStatusPost.updated_at.desc())
+            # Running first: a queued turn is not what anyone sees working,
+            # and its Stop would be refused as not running.
+            .order_by(running.desc(), going.desc(), TurnStatusPost.updated_at.desc())
             .limit(1)
         )
         return result.scalar_one_or_none()
@@ -359,6 +362,12 @@ class SteeredMessageMarkStore:
 def _turn_still_going() -> Any:
     """Whether the turn a `TurnStatusPost` shows is still queued or running,
     as a condition on that post."""
+    return _turn_in(("queued", "running"))
+
+
+def _turn_in(statuses: tuple[str, ...]) -> Any:
+    """Whether the turn a `TurnStatusPost` shows has one of these statuses, as
+    a condition on that post."""
     turn = AgentSessionActivityItem
     return (
         select(turn.turn_id)
@@ -367,7 +376,7 @@ def _turn_still_going() -> Any:
             turn.session_id == TurnStatusPost.session_id,
             turn.turn_id == TurnStatusPost.turn_id,
             turn.item_id == TURN_ITEM_ID,
-            turn.status.in_(("queued", "running")),
+            turn.status.in_(statuses),
         )
         .exists()
     )
