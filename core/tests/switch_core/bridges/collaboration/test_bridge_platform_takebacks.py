@@ -25,7 +25,10 @@ from switch_core.db.models import (
     Message,
     Room,
 )
+from switch_core.db.stores.external_user_store import ExternalUserStore
 from switch_core.db.stores.message_store import MessageStore
+from switch_core.db.stores.room_store import RoomStore
+from switch_core.delivery.send_limits import SendLimits
 from switch_core.retention.platform_deletes import PlatformDeletions
 from switch_core.transport.content import EDITED_AT_KEY
 from switch_core.trust.client import NullTrustClient, TrustCheckResult
@@ -35,9 +38,53 @@ CHANNEL = "C-takeback"
 
 class _Adapter:
     platform_name = "Slack"
+    private_notice_delivery = "in_channel"
+
+    def __init__(self) -> None:
+        self.notices: list[tuple[str, str]] = []
 
     def translate_inbound(self, raw: str) -> str:
         return raw.replace("<@U1>", "@alice")
+
+    @classmethod
+    def unlinkable_account_reason(cls, external_user_id: str) -> str | None:
+        return None
+
+    async def admin_message(
+        self, channel_id: str, body: str, thread_root_id: str | None, **_: Any
+    ) -> None:
+        self.notices.append((channel_id, body))
+
+
+class _Person:
+    """A human actor, as far as its sends are admitted."""
+
+    def __init__(self, client_id: str, limits: SendLimits) -> None:
+        self._client_id = client_id
+        self._limits = limits
+        self.edit_refusal_told = False
+
+    def admit_message(self, authored: str | None) -> None:
+        self._limits.admit(self._client_id, authored, actor="human")
+
+
+class _People:
+    """The running human actors, each held to `limits`."""
+
+    def __init__(self, limits: SendLimits) -> None:
+        self.limits = limits
+        self._running: dict[str, _Person] = {}
+
+    def get(self, client_id: str) -> _Person:
+        if client_id not in self._running:
+            self._running[client_id] = _Person(client_id, self.limits)
+        return self._running[client_id]
+
+
+def _limits(*, burst: int = 30, max_chars: int = 1000) -> SendLimits:
+    return SendLimits(
+        max_message_chars=max_chars, burst=burst, per_second=0.001, clock=lambda: 0.0
+    )
 
 
 class _RoomService:
@@ -160,6 +207,9 @@ async def _setup(
     core._adapter = _Adapter()  # type: ignore[assignment]
     core._trust_client = NullTrustClient()
     core._room_service = _RoomService()  # type: ignore[assignment]
+    core._external_user_store = ExternalUserStore()
+    core._room_store = RoomStore()
+    core._client_lifecycle = _People(_limits())  # type: ignore[assignment]
     return core, room, person.transport_user_id
 
 
@@ -307,6 +357,52 @@ class TestEdited:
         )
 
         assert set(await _bodies(session_factory)) == {"$agent", "$switch-only"}
+
+
+class TestAnEditIsAdmitted:
+    async def test_an_edit_past_the_allowance_leaves_the_message_and_is_told_once(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        core, _, _ = await _setup(session_factory)
+        core._client_lifecycle = _People(_limits(burst=1))  # type: ignore[assignment]
+        trust = _Recording()
+        core._trust_client = trust  # type: ignore[assignment]
+
+        for words in ("first", "second", "third"):
+            await core._handle_message_edited(
+                InboundMessageEdited(
+                    channel_id=CHANNEL, message_ref="p-person", content=words
+                )
+            )
+
+        assert (await _bodies(session_factory))["$person"] == "first"
+        assert trust.checked == [("user", "first")]
+        adapter: Any = core._adapter
+        assert len(adapter.notices) == 1
+        channel, notice = adapter.notices[0]
+        assert channel == CHANNEL
+        assert "Your edit was not applied" in notice
+        assert "faster than Switch accepts" in notice
+
+    async def test_an_edit_over_the_length_limit_leaves_the_message(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        core, _, _ = await _setup(session_factory)
+        core._client_lifecycle = _People(_limits(max_chars=5))  # type: ignore[assignment]
+        trust = _Recording()
+        core._trust_client = trust  # type: ignore[assignment]
+
+        await core._handle_message_edited(
+            InboundMessageEdited(
+                channel_id=CHANNEL, message_ref="p-person", content="far too long"
+            )
+        )
+
+        assert (await _bodies(session_factory))["$person"] == "$person"
+        assert trust.checked == []
+        adapter: Any = core._adapter
+        [(_, notice)] = adapter.notices
+        assert "at most 5" in notice
 
 
 class TestChannelRemoved:

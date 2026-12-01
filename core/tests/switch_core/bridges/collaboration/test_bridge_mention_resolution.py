@@ -7,6 +7,7 @@ from types import SimpleNamespace
 from typing import Any
 
 from switch_core.bridges.collaboration.collaboration_core import CollaborationCore
+from switch_core.bridges.collaboration.inbound_limits import DEFAULT_INBOUND_LIMITS
 from switch_core.bridges.collaboration.slack.adapter import (
     SlackAdapter,
     SlackConnectionConfig,
@@ -153,6 +154,7 @@ async def test_new_human_actor_is_mentionable_without_waiting_for_a_restart() ->
         _client_lifecycle=SimpleNamespace(create_and_start=_create_and_start),
         _external_user_store=SimpleNamespace(create=_create),
         _adopt_human_actor=_minted_elsewhere,
+        _inbound_limits=DEFAULT_INBOUND_LIMITS,
     )
     bridge._create_human_actor_locked = functools.partial(
         CollaborationCore._create_human_actor_locked, bridge

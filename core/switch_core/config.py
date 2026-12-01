@@ -14,6 +14,10 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 from pydantic import AliasChoices, BaseModel, Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from switch_core.bridges.collaboration.inbound_limits import (
+    DEFAULT_DOWNLOADS_AT_ONCE,
+    DEFAULT_FILES_PER_MESSAGE,
+)
 from switch_core.decision.routing import RoutingMode
 from switch_core.feature_flags import (
     ALWAYS_ON_FEATURE_FLAGS,
@@ -1000,6 +1004,19 @@ class SwitchConfig(BaseSettings):
     # times the rate.
     message_rate_burst: int = Field(default=30, ge=1)
     message_rate_per_second: float = Field(default=2.0, gt=0)
+
+    # What a chat bridge takes in from its platform (`inbound_limits.py`).
+    # The files of one message past `bridge_inbound_files_max` are not
+    # downloaded, and the room is told which. A bridge downloads at most
+    # `bridge_inbound_downloads_max` files at once, whoever sent them.
+    bridge_inbound_files_max: int = Field(default=DEFAULT_FILES_PER_MESSAGE, ge=1)
+    bridge_inbound_downloads_max: int = Field(default=DEFAULT_DOWNLOADS_AT_ONCE, ge=1)
+    # The most people one chat bridge comes to know, and the most rooms it
+    # makes for channels on its own, unset for no limit. Past either, a new
+    # person's message, or a message in a new channel, is not relayed, and
+    # the channel is told why.
+    bridge_people_max: int | None = Field(default=None, ge=1)
+    bridge_auto_rooms_max: int | None = Field(default=None, ge=1)
 
     # Development only. No agent host speaks the session interaction contract
     # yet, so there is no session whose requests could reach a channel. With
