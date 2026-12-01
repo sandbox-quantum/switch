@@ -2922,6 +2922,36 @@ def test_a_box_made_again_gets_today_s_rule_instead_of_failing():
     assert _cidrs(_egress(kube)) == list(cfg().server_cidrs)
 
 
+def _bound_pool_box(window: str):  # type: ignore[no-untyped-def]
+    """A pool box bound under an older range, its namespace then labelled `window`, and bound again (a retry)
+    under the current configuration."""
+    kube, _ = _pooled()
+    BoxOperator(PoolCore(), kube, cfg(server_cidrs=["10.20.30.0/28"])).bind(bind_action())
+    egress = kube.objects[("NetworkPolicy", POOL_NS, "agent-egress")]
+    egress["metadata"]["resourceVersion"] = "1"
+    kube.objects[("Namespace", "", POOL_NS)]["metadata"].setdefault("labels", {})[
+        "pod-security.kubernetes.io/enforce"
+    ] = window
+    BoxOperator(PoolCore(), kube, cfg()).bind(bind_action())
+    return kube
+
+
+def test_a_bind_in_a_copy_window_never_replaces_the_rule():
+    """The bind and remake path asks what the periodic check asks: in a migration's copy window (`enforce:
+    baseline`) the rule is the runner's, so the operator doesn't try to replace it."""
+    kube = _bound_pool_box("baseline")
+    assert "replaced" not in kube.__dict__
+    assert _cidrs(kube.objects[("NetworkPolicy", POOL_NS, "agent-egress")]) == ["10.20.30.0/28"]
+
+
+def test_a_bind_outside_a_copy_window_brings_the_rule_up_to_date():
+    kube = _bound_pool_box("restricted")
+    assert kube.replaced == [("NetworkPolicy", POOL_NS, "agent-egress")]
+    assert _cidrs(kube.objects[("NetworkPolicy", POOL_NS, "agent-egress")]) == list(
+        cfg().server_cidrs
+    )
+
+
 def test_a_refused_replace_is_an_alert_and_leaves_the_rule(caplog):  # type: ignore[no-untyped-def]
     kube = FakeKube()
     _bound_box(kube, cidrs=["10.20.30.0/28"])
@@ -2931,3 +2961,27 @@ def test_a_refused_replace_is_an_alert_and_leaves_the_rule(caplog):  # type: ign
     assert op.refresh_egress() == 0
     assert any("ALERT" in r.message and "agent-egress" in r.message for r in caplog.records)
     assert _cidrs(_egress(kube)) == ["10.20.30.0/28"]
+
+
+def test_the_egress_check_never_writes_a_rule_for_a_box_that_has_none():
+    """A box with no `agent-egress` (a pool box before its bind, or a box mapped to a person whose rule was set
+    aside) gets none written by the egress check: no create and no replace, on every pass."""
+    from switch_hosted_controller.box_operator import EGRESS_RECHECK_S
+
+    kube, _ = _pooled()
+    # The pool box in the box map as well, so the check reads it rather than skipping it as unmapped.
+    kube.boxes[POOL_ID] = POOL_NS
+    _bound_box(kube, cidrs=["10.20.30.0/28"])
+    del kube.objects[("NetworkPolicy", NS, "agent-egress")]
+    created = list(kube.created)
+    clock = {"now": 1000.0}
+    op = BoxOperator(FakeCore(), kube, cfg(), clock=lambda: clock["now"])
+
+    for _ in range(3):
+        assert op.refresh_egress() == 0
+        clock["now"] += EGRESS_RECHECK_S
+
+    assert ("NetworkPolicy", NS, "agent-egress") not in kube.objects
+    assert ("NetworkPolicy", POOL_NS, "agent-egress") not in kube.objects
+    assert kube.created == created
+    assert "replaced" not in kube.__dict__

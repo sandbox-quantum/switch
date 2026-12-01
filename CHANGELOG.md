@@ -70,6 +70,16 @@ version of their own to them without also giving them a release of their own.
   a test server now says it can't be undone.
 
 #### Changed
+- **Deleting an account removes its cloud box and files.** Self-deletion and
+  `switch-accounts delete` no longer refuse an account with a cloud machine:
+  they tear it down first, through the same step the test-account reset uses,
+  and delete the account only once the machine is gone and a box's disk is
+  confirmed removed. Until then the deletion waits, having deleted nothing
+  else, and asking again finishes it; meanwhile nothing claims a box for the
+  account. A move to a box under way, or a box also serving a workspace the
+  person isn't in, is refused with what to do. Someone who was moved from a
+  v1 machine can now be deleted or reset (the move's record blocked it), and
+  what the move left outside Switch is handed to the operator.
 - **The hosted agents Datadog board is titled "Switch — Hosted agents"**, not
   "…v1": it covers boxes and v1 machines alike. Hosted agents v1 stays frozen,
   and its code is removed once its last machine has moved to a box.

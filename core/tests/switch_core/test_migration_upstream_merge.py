@@ -91,8 +91,11 @@ _AFTER_FIFTEENTH = (
 # joining it with ours: the head.
 _MAIN_SIXTEENTH = "8e3f1a6c2d94"  # users.organizations_created
 _SIXTEENTH_MERGE = "e4b9d1c7a2f5"
-# Revisions after the sixteenth merge, in order; the last is the head.
-_AFTER_SIXTEENTH = ("b8e4d1c7a259",)  # a room's run of agents naming agents
+# Ours after the sixteenth merge, in order; the last is the head.
+_AFTER_SIXTEENTH = (
+    "a7d3e9f1c4b2",  # users.hosted_deleting_at
+    "b8e4d1c7a259",  # a room's run of agents naming agents
+)
 _HEAD = _AFTER_SIXTEENTH[-1]
 _EIGHTH_MAIN_MERGE = "97c1c62e3ca3"
 _MAIN_ARCHIVE_HEAD = "e2c7a94f1b38"
@@ -338,12 +341,11 @@ def _without_main_thirteenth(ran: list[str]) -> list[str]:
     """An upgrade from before the thirteenth merge ends with that merge, and
     runs main's `e223eae63078` once, somewhere after its parent `c18f5ebeef66`
     (when that runs too). Check that, and return the run without the two."""
-    # The revisions after the sixteenth merge last, in order, then that
-    # merge, and main's one after the fifteenth merge once, somewhere after
-    # that merge.
-    tail = len(_AFTER_SIXTEENTH)
-    assert ran[-tail:] == list(_AFTER_SIXTEENTH)
-    ran = ran[:-tail]
+    # Ours after the sixteenth merge last, in order.
+    assert ran[-len(_AFTER_SIXTEENTH) :] == list(_AFTER_SIXTEENTH)
+    ran = ran[: -len(_AFTER_SIXTEENTH)]
+    # The sixteenth merge last of the rest, and main's one after the fifteenth
+    # merge once, somewhere after that merge.
     assert ran[-1] == _SIXTEENTH_MERGE
     ran = ran[:-1]
     assert ran.count(_MAIN_SIXTEENTH) == 1
@@ -413,9 +415,8 @@ async def _missing(engine: AsyncEngine) -> list[str]:
 
 
 def test_there_is_exactly_one_head_and_it_is_the_merge() -> None:
-    """One head, a straight line after the sixteenth merge, which joins a
-    straight line of ours after the fifteenth merge with main's one revision
-    after it; the fifteenth joins
+    """One head, ours after the sixteenth merge, which joins a straight line of ours after
+    the fifteenth merge with main's one revision after it; the fifteenth joins
     the fourteenth with main's next;
     the fourteenth joins ours after the thirteenth merge with main's three
     after its own; the thirteenth joins our hosted migrations (after the
@@ -423,9 +424,11 @@ def test_there_is_exactly_one_head_and_it_is_the_merge() -> None:
     next."""
     script = _script()
     assert script.get_heads() == [_HEAD]
-    after = [_SIXTEENTH_MERGE, *_AFTER_SIXTEENTH]
-    for parent, child in zip(after, after[1:], strict=False):
-        assert script.get_revision(child).down_revision == parent  # type: ignore[union-attr]
+    below = _SIXTEENTH_MERGE
+    for revision in _AFTER_SIXTEENTH:
+        after_sixteenth = script.get_revision(revision)
+        assert after_sixteenth is not None and after_sixteenth.down_revision == below
+        below = revision
     sixteenth = script.get_revision(_SIXTEENTH_MERGE)
     assert sixteenth is not None
     assert set(sixteenth._all_down_revisions) == {_AFTER_FIFTEENTH[-1], _MAIN_SIXTEENTH}

@@ -423,6 +423,13 @@ class User(Base):
     hosted_paused_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
+    # When this account's deletion (or test-account reset) began tearing
+    # down its cloud machines, or None. While set, nothing claims or revives a
+    # machine for it (`CloudMachineStore.claim`), so a sign-in mid-teardown
+    # can't bring back a box whose disk is on its way out.
+    hosted_deleting_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
     created_at: Mapped[str] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )

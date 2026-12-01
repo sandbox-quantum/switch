@@ -55,6 +55,7 @@ def _app(
     app = FastAPI()
     app.include_router(router)
     app.state.sign_in_flows = _SignInFlows()
+    app.state.organization_purge = deletion.machines
     overrides = app.dependency_overrides
     overrides[gw_deps.get_session] = _session_dep
     overrides[gw_deps.get_system_session] = _session_dep
@@ -124,7 +125,11 @@ async def test_a_member_beside_another_admin_may_delete_and_nothing_changes(
     ) as client:
         response = await client.get("/auth/me/deletion")
     assert response.status_code == 200, response.text
-    assert response.json() == {"refusal": None}
+    assert response.json() == {
+        "refusal": None,
+        "machine": None,
+        "moved_recently": False,
+    }
     async with session_factory() as session:
         assert await session.get(User, member) is not None
 
@@ -183,7 +188,7 @@ async def test_the_only_org_admin_is_told_while_others_are_in_the_organization(
     assert refusal is not None and "only organization admin" in refusal
 
 
-async def test_an_account_with_a_cloud_machine_is_told(
+async def test_an_account_with_a_cloud_machine_is_not_refused(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
     _, member = await _people(session_factory)
@@ -202,8 +207,8 @@ async def test_an_account_with_a_cloud_machine_is_told(
     ) as client:
         response = await client.get("/auth/me/deletion")
     assert response.status_code == 200, response.text
-    refusal = response.json()["refusal"]
-    assert refusal is not None and "cloud machine" in refusal
+    # Not refused: the deletion tears the machine down first.
+    assert response.json()["refusal"] is None
 
 
 async def test_the_operators_account_is_refused(
@@ -274,7 +279,7 @@ async def test_another_operator_may_delete_their_own_account(
     ) as client:
         response = await client.get("/auth/me/deletion")
     assert response.status_code == 200, response.text
-    assert response.json() == {"refusal": None}
+    assert response.json()["refusal"] is None
 
 
 async def test_the_only_operator_is_refused(
