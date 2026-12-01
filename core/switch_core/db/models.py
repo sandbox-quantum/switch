@@ -2569,6 +2569,9 @@ class ExternalUser(TenantScoped, Base):
     __tablename__ = "external_users"
     __table_args__ = (
         Index("ix_external_users_tenant_id", "tenant_id"),
+        # A room's people are read through its member clients
+        # (`RoomStore.external_user_names_by_room`).
+        Index("ix_external_users_client_id", "client_id", "tenant_id"),
         UniqueConstraint("bridge_id", "external_user_id"),
         UniqueConstraint("id", "tenant_id", name="uq_external_users_id_tenant"),
         ForeignKeyConstraint(
