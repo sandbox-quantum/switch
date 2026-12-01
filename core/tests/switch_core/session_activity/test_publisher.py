@@ -1001,6 +1001,87 @@ async def test_a_turn_waiting_on_a_request_says_so_until_it_settles(
     await platform.wait_until(lambda: _turns(platform)[-1].content.awaiting is None)
 
 
+@pytest.mark.parametrize(
+    ("status", "mark"), [("completed", "done"), ("interrupted", "stopped")]
+)
+async def test_a_finished_status_comes_down_and_the_question_says_how_it_ended(
+    service, publisher, platform, bridged, session_factory, status, mark
+):
+    """Where the status is a line in the conversation, a finished one is only
+    in the way: it comes down, and the asking message carries the ending."""
+    platform.removes_finished_status = True
+    await _turn(service, bridged.room_id, "running", 1)
+    [first] = await platform.wait_for(1)
+
+    await _turn(service, bridged.room_id, status, 2)
+    await platform.wait_until(lambda: (ASKED_POST, mark, True) in platform.marks)
+    removals = [d for d in platform.drawn if d.call == "remove_publication"]
+    assert [d.ref for d in removals] == [first.ref]
+    assert platform.marks[-2:] == [
+        (ASKED_POST, "working", False),
+        (ASKED_POST, mark, True),
+    ]
+    assert (await _turn_post(session_factory)).removed_at is not None
+
+    # Nothing draws into the message again, whatever the turn reports later.
+    await _turn(service, bridged.room_id, status, 3)
+    await asyncio.sleep(0.3)
+    assert not any(
+        d.call == "update_rich" and d.ref == first.ref for d in platform.drawn
+    )
+
+
+async def test_a_failed_turn_keeps_its_status(service, publisher, platform, bridged):
+    platform.removes_finished_status = True
+    await _turn(service, bridged.room_id, "running", 1)
+    [first] = await platform.wait_for(1)
+
+    await _turn(service, bridged.room_id, "error", 2)
+    await platform.wait_until(
+        lambda: _turns(platform)[-1].content.turn.status == "error"
+    )
+    assert _turns(platform)[-1].ref == first.ref
+    assert not any(d.call == "remove_publication" for d in platform.drawn)
+    assert not any(m[1] in ("done", "stopped") for m in platform.marks)
+
+
+async def test_a_quick_answer_is_marked_done_though_it_had_no_status(
+    service, publisher, platform, bridged
+):
+    platform.removes_finished_status = True
+    platform.status_post_delay_seconds = 5.0
+    await _turn(service, bridged.room_id, "running", 1)
+    await platform.wait_until(lambda: len(platform.marks) == 1)
+
+    await _turn(service, bridged.room_id, "completed", 2)
+    await platform.wait_until(lambda: (ASKED_POST, "done", True) in platform.marks)
+    assert _turns(platform) == []
+
+
+async def test_the_activity_is_found_from_the_asking_message(
+    service, publisher, platform, bridged
+):
+    """Once the status has come down, or where it never went up, the message
+    that asked is the way into the turn."""
+    await _turn(service, bridged.room_id, "running", 1)
+    await _step(
+        service,
+        bridged.room_id,
+        item_id="tool-1",
+        kind="tool-activity",
+        status="completed",
+        revision=1,
+        title="ls",
+    )
+    await platform.wait_for(1)
+
+    snapshot = await publisher.activity_shown_at(bridged.channel_id, ASKED_POST)
+
+    assert snapshot is not None
+    assert [item.title for item in snapshot.items] == ["ls"]
+    assert await publisher.activity_shown_at(bridged.channel_id, "elsewhere") is None
+
+
 def test_the_clock_stops_earning_redraws_where_the_platform_says_so():
     """Discord limits edits to older messages, so past its horizon a running
     turn is redrawn only when it changes."""

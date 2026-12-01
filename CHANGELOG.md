@@ -62,14 +62,21 @@ version of their own to them without also giving them a release of their own.
   thread as before.
 - **A Discord turn's status is one line.** It says what the agent is doing and
   for how long ("Thinking… (3s)", "Running `npm test` (30s)", "Waiting for
-  approval (12s)", "Queued: starts when the current turn ends") and, once the turn ends, how it went in
-  Discord's small grey text ("Done (1m 5s)", "Stopped", "Failed", with any
-  failed or declined tool calls counted). The steps behind it are under View
-  activity. It is posted without a push notification and redrawn every ten
-  seconds; past an hour it shows when the turn started as a timestamp Discord
+  approval (12s)", "Queued: starts when the current turn ends"), with View
+  activity and Stop under it; a turn that failed ends as "Failed (12s)" in
+  Discord's small grey text, with any failed or declined tool calls counted.
+  It is posted without a push notification and redrawn every ten seconds; past an hour it shows when the turn started as a timestamp Discord
   keeps current, since Discord limits edits to older messages. A turn that's
   over before its status goes up, about five seconds in, gets no status at
-  all, the 👀 and the reply saying it all, and an attention post is taken down once nobody has to act.
+  all, and an attention post is taken down once nobody has to act.
+- **A finished Discord turn leaves no line behind.** Once a turn is done (or
+  stopped), its status is deleted and ✅ (or ⏹️) takes the place of 👀 on the
+  message that asked, so the channel reads question, answer. A turn that
+  failed keeps its line. The turn's activity is under the message's Apps menu
+  (right-click or long-press → Apps → View activity), privately, for any
+  message that asked an agent something, including quick answers that never
+  had a status. An agent's greeting in the channel, `!help`, and the log
+  opened from a running line each say where to find it.
 - **An answered Discord approval or question leaves a one-line record** ("Approved
   by @kim · Allow once · request `A3`", "Expired before it was answered") in
   place of the card, instead of disappearing. Cards whose options are on

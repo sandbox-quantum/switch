@@ -90,6 +90,7 @@ class RecordingPlatform:
     clock_redraws_for_seconds: float | None = None
     status_post_delay_seconds: float = 0.0
     removes_cleared_attention: bool = False
+    removes_finished_status: bool = False
     # What `activity_closes_in` answers for every message posted.
     closes_in: float | None = None
     supports_activity_reactions: bool = True

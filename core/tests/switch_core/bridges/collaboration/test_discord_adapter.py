@@ -8,7 +8,7 @@ import discord
 import pytest
 from discord.http import handle_message_parameters
 
-from switch_core.bridges.agent.commands import commands_for
+from switch_core.bridges.agent.commands import HELP_HEADING, commands_for
 from switch_core.bridges.collaboration.adapter import MessagePartlySent
 from switch_core.bridges.collaboration.discord import adapter as adapter_module
 from switch_core.bridges.collaboration.discord import connection as connection_module
@@ -17,6 +17,7 @@ from switch_core.bridges.collaboration.discord.adapter import (
     DiscordAdapter,
     DiscordConnectionConfig,
 )
+from switch_core.bridges.collaboration.discord.slash import VIEW_ACTIVITY_COMMAND
 from switch_core.bridges.collaboration.models import InboundCommand, InboundMessage
 
 GUILD_ID = 900
@@ -772,6 +773,21 @@ def test_an_admin_message_cannot_page_the_channel() -> None:
     _run(adapter.admin_message(str(CHANNEL_ID), "notice"))
 
     assert channel.sent[0]["allowed_mentions"].everyone is False
+
+
+def test_help_says_where_a_finished_turns_activity_is() -> None:
+    """The commands are the same everywhere; the Apps menu is Discord's."""
+    adapter = _adapter()
+    channel = _FakeChannel()
+    adapter._connection._client = _FakeClient({CHANNEL_ID: channel})
+
+    _run(adapter.admin_message(str(CHANNEL_ID), f"{HELP_HEADING}\n- `!help` — this"))
+    _run(adapter.admin_message(str(CHANNEL_ID), "notice"))
+
+    assert (
+        "right-click your message → Apps → View activity" in channel.sent[0]["content"]
+    )
+    assert "Apps" not in channel.sent[1]["content"]
 
 
 # A role or person Switch never resolved stays silent: Discord pings every
@@ -1539,7 +1555,7 @@ def test_start_becomes_ready_then_stop_closes_client() -> None:
             # A server without auto-route registers no `/auto-route`.
             assert {c["name"] for c in payload} == {
                 c.name for c in commands_for({}) if not c.hidden and c.description
-            }
+            } | {VIEW_ACTIVITY_COMMAND}
 
             await adapter.stop()
             assert fake.closed

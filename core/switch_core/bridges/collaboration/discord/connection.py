@@ -4,7 +4,7 @@ import asyncio
 import logging
 import time
 from collections import deque
-from collections.abc import Awaitable, Callable, Coroutine
+from collections.abc import Awaitable, Callable, Coroutine, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -322,7 +322,9 @@ class DiscordConnection:
     async def connect(
         self,
         *,
-        commands: list[app_commands.Command[Any, ..., Any]],
+        commands: Sequence[
+            app_commands.Command[Any, ..., Any] | app_commands.ContextMenu
+        ],
     ) -> None:
         """Open the Gateway connection and block until it is ready.
 

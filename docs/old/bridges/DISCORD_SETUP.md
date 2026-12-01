@@ -133,10 +133,15 @@ When a Switch Console-managed agent starts on a message, two things appear:
   the **Add Reactions** permission; without
   it the bridge
   logs a warning and posts no reaction rather than a mark that is not there.
-- **A status message** posted under the agent's own name and avatar, edited in
-  place as the activity changes: "Working… 41s" while the turn runs, "Worked for
-  2m 14s." when it finishes. It stays in the channel after the turn rather than
-  being deleted, so someone scrolling back can still see that the turn ran.
+- **A one-line status** posted under the agent's own name and avatar, beside
+  the message in the channel (in the thread only when the message was in one),
+  without a push notification, and redrawn as the turn changes and every ten
+  seconds: "Thinking… (3s)", "Running `npm test` (30s)", "Waiting for approval
+  (12s)". A turn that is over within about five seconds gets none. When the turn
+  ends well the line is deleted and ✅ (⏹️ if it was stopped) replaces 👀 on the
+  message; a turn that failed keeps its line, "Failed (12s)". The turn's tool log
+  stays one step away on the message itself: right-click (long-press on mobile)
+  → **Apps** → **View activity**, answered to whoever asks alone.
 
 **Stopping an agent.** The status message carries a red **Stop current work**
 button while there is something to stop, beside the **View activity** button

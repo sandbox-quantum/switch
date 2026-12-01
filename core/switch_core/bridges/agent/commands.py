@@ -486,10 +486,15 @@ async def _reply(
     )
 
 
+# How `!help` opens, so a platform can recognise its answer and add what is
+# true there alone (Discord's Apps menu).
+HELP_HEADING = "**Available commands:**"
+
+
 async def _cmd_help(
     client: AgentRecipient, room: RoomRef, event: CommandEvent, _is_direct: bool
 ) -> None:
-    lines = ["**Available commands:**"]
+    lines = [HELP_HEADING]
     for cmd in commands_for(cast("CommandConsumer", client).feature_flags):
         if cmd.hidden:
             continue

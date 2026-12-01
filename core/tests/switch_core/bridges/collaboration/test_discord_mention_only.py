@@ -124,15 +124,24 @@ def test_the_greeting_says_to_mention_the_bot_with_the_agent() -> None:
     assert f"<@&{AGENT_ROLE_ID}>" in rendered
 
 
-def test_the_greeting_is_left_alone_where_every_message_arrives() -> None:
+def test_the_greeting_keeps_its_words_where_every_message_arrives() -> None:
+    """Only the pointer to the Apps menu is added: the one place a channel is
+    told where a finished turn's activity went."""
+    hint = "When I'm done, right-click your message → Apps → View activity"
     adapter, _ = _shared_adapter(message_content=True)
-    assert (
-        _run(adapter.agent_greeting(str(CHANNEL_ID), "reviewer", GREETING)) == GREETING
-    )
-    assert (
-        _run(_own_adapter().agent_greeting(str(CHANNEL_ID), "reviewer", GREETING))
-        == GREETING
-    )
+    shared = _run(adapter.agent_greeting(str(CHANNEL_ID), "reviewer", GREETING))
+    own = _run(_own_adapter().agent_greeting(str(CHANNEL_ID), "reviewer", GREETING))
+
+    for greeting in (shared, own):
+        assert greeting.startswith(f"{GREETING} ")
+        assert hint in greeting
+
+
+def test_the_mention_only_greeting_points_to_the_apps_menu_too() -> None:
+    adapter, _ = _shared_adapter(message_content=False)
+    greeting = _run(adapter.agent_greeting(str(CHANNEL_ID), "reviewer", GREETING))
+
+    assert "right-click your message → Apps → View activity" in greeting
 
 
 def test_the_no_agents_notice_offers_the_slash_command_and_the_bot_mention() -> None:

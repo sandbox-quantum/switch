@@ -479,7 +479,11 @@ class ActivityMarkRefused(RuntimeError):
 #: agent holding it behind something else and not started, which is a different
 #: thing to be told and is why it is a mark of its own rather than a second
 #: meaning for the first.
-ActivityMark = Literal["working", "queued"]
+#:
+#: "done" and "stopped" are how a turn ended, left on the message for good on a
+#: platform that takes the turn's status down once it ends well
+#: (`removes_finished_status`): there the mark is the record.
+ActivityMark = Literal["working", "queued", "done", "stopped"]
 
 #: How a platform refused a send, for a caller deciding whether to send it again.
 #:
@@ -672,6 +676,17 @@ class PlatformAdapter(ABC):
     #: mark and the platform's typing nudge still say at once that the agent
     #: has it. A turn that fails gets its status whenever it ends.
     status_post_delay_seconds: ClassVar[float] = 0.0
+
+    #: Whether a turn's status is taken down once the turn ends well, leaving
+    #: a mark on the asking message saying how it ended ("done", "stopped").
+    #:
+    #: False keeps the status as the record of the turn. True where the status
+    #: is a line in the conversation itself and a finished one is only in the
+    #: way: the reply is there, the mark says the agent finished, and the turn's
+    #: activity is reached some other way the adapter offers. A turn that
+    #: failed keeps its status, since somebody has to act on it. The adapter
+    #: implements `remove_publication` and the two marks.
+    removes_finished_status: ClassVar[bool] = False
 
     #: Whether an attention post is taken down once nobody has to act.
     #:

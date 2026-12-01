@@ -17,7 +17,7 @@ from __future__ import annotations
 import inspect
 import logging
 import re
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Coroutine, Mapping
 from typing import Any
 
 import discord
@@ -61,6 +61,15 @@ SlashSuggest = Callable[
 Asked as someone fills in an argument that names an agent (`names_agent`).
 Discord shows at most 25 and takes whatever is typed regardless.
 """
+
+MessageInvoke = Callable[
+    [discord.Interaction, discord.Message], Coroutine[Any, Any, None]
+]
+"""(interaction, the message it was used on) -> None, for a message command."""
+
+# The message command that opens a turn's activity from the message that asked
+# for it: right-click (or long-press) a message → Apps → this.
+VIEW_ACTIVITY_COMMAND = "View activity"
 
 # Discord's limits on one autocomplete answer: how many suggestions, and how
 # long the text shown for one and the value it fills in may each be.
@@ -370,3 +379,24 @@ def build_app_commands(
                 app_command.autocomplete(arg.name)(_make_suggester(suggest))
         built.append(app_command)
     return built
+
+
+def build_message_commands(
+    view_activity: MessageInvoke,
+) -> list[app_commands.ContextMenu]:
+    """The commands offered on a message itself, in its Apps menu.
+
+    One: the activity behind the message, which is the turn it asked an agent
+    for, or the turn a status message of ours is showing. It is where a
+    finished turn's activity lives once its status has come down, and where a
+    quick turn's lives when it never had one, so it is offered on every
+    message and answers privately either way.
+    """
+    menu = app_commands.ContextMenu(
+        name=VIEW_ACTIVITY_COMMAND,
+        callback=view_activity,
+        type=discord.AppCommandType.message,
+        allowed_contexts=_SERVER_ONLY,
+    )
+    menu.guild_only = True
+    return [menu]

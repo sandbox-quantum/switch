@@ -28,7 +28,7 @@ from discord.http import Route
 from pydantic import ConfigDict, Field, model_validator
 from pydantic.json_schema import SkipJsonSchema
 
-from switch_core.bridges.agent.commands import COMMANDS_BY_NAME
+from switch_core.bridges.agent.commands import COMMANDS_BY_NAME, HELP_HEADING
 from switch_core.bridges.agent.commands import Command as InRoomCommand
 from switch_core.bridges.collaboration.adapter import (
     ActivityMark,
@@ -64,6 +64,7 @@ from switch_core.bridges.collaboration.discord.slash import (
     SlashArgError,
     agent_choices,
     build_app_commands,
+    build_message_commands,
     reassemble_args,
     slash_form,
     slash_forms_in,
@@ -155,7 +156,12 @@ DISCORD_GATEWAY = "discord-gateway"
 DISCORD_GATEWAY_KEY = "app"
 
 # Put on the message an agent is working on for as long as its turn lasts.
-_REACTION: dict[ActivityMark, str] = {"working": "👀", "queued": "⏳"}
+_REACTION: dict[ActivityMark, str] = {
+    "working": "👀",
+    "queued": "⏳",
+    "done": "✅",
+    "stopped": "⏹️",
+}
 
 # Discord's error code for "Maximum number of guild roles reached" (250).
 _MAX_GUILD_ROLES_CODE = 30005
@@ -278,6 +284,19 @@ _ACTIVITY_REFRESH_ID = f"{_ACTIVITY_PREFIX}:r"
 _INTERRUPT_PREFIX = "swstop"
 _ACTIVITY_LABEL = "View activity"
 _REFRESH_LABEL = "Refresh"
+# Where a turn's log is once its line has gone, said where people first meet
+# it: in the agent's greeting, and under the log opened from a running line.
+_APPS_MENU_HINT = "right-click your message → Apps → View activity"
+_LOG_STAYS_HINT = (
+    f"When this turn is done its line goes away; {_APPS_MENU_HINT} to see this again."
+)
+_GREETING_HINT = f"When I'm done, {_APPS_MENU_HINT} to see what I did."
+# What the Apps menu's View activity says on a message that asked no agent
+# anything and is no status of ours.
+_NO_ACTIVITY_HERE = (
+    "There's no agent activity behind this message. Use View activity on the "
+    "message you sent an agent."
+)
 
 # Discord's small grey "subtext" line, for a status that is a record now.
 _SUBTEXT = "-# "
@@ -929,6 +948,11 @@ class DiscordAdapter(PlatformAdapter):
     # A cleared attention post would otherwise stay as a second status line.
     removes_cleared_attention: ClassVar[bool] = True
 
+    # A finished turn's line is only in the way between a question and its
+    # answer: it comes down, ✅ (or ⏹️) takes the place of 👀 on the question,
+    # and the activity is a right-click away (Apps → View activity).
+    removes_finished_status: ClassVar[bool] = True
+
     supports_activity_reactions: ClassVar[bool] = True
     supports_queue_reaction: ClassVar[bool] = True
 
@@ -1109,9 +1133,12 @@ class DiscordAdapter(PlatformAdapter):
             on_thread_delete=self.dispatch_thread_delete,
         )
         await conn.connect(
-            commands=build_app_commands(
-                self._handle_slash_command, self.suggest_agents, self.feature_flags
-            ),
+            commands=[
+                *build_app_commands(
+                    self._handle_slash_command, self.suggest_agents, self.feature_flags
+                ),
+                *build_message_commands(self.view_activity_of),
+            ],
         )
         logger.info(
             "Discord adapter connected as %s (guild %s)",
@@ -2137,15 +2164,17 @@ class DiscordAdapter(PlatformAdapter):
     async def agent_greeting(
         self, channel_id: str, agent_name: str, greeting: str
     ) -> str:
-        """Where Discord shows the bridge only messages that mention the bot,
-        a mention of the agent's role alone arrives empty, so the greeting
-        says to mention the bot with it."""
+        """The greeting, and where to find what the agent did once its line
+        has gone (`removes_finished_status`): the one place a channel is told
+        about the Apps menu. Where Discord shows the bridge only messages that
+        mention the bot, a mention of the agent's role alone arrives empty, so
+        the greeting says to mention the bot with it."""
         if not self._hears_only_mentions():
-            return greeting
+            return f"{greeting} {_GREETING_HINT}"
         app = self._app_mention()
         return (
             f"Hi! Switch only sees messages here that mention {app}, so mention "
-            f"{app} and @{agent_name} together when you need me."
+            f"{app} and @{agent_name} together when you need me. {_GREETING_HINT}"
         )
 
     def replies_and_commands_hint(self) -> str:
@@ -2291,6 +2320,10 @@ class DiscordAdapter(PlatformAdapter):
         message_type: str | None = None,
         drawn: str | None = None,
     ) -> str | None:
+        if content.startswith(HELP_HEADING):
+            # The commands are the same everywhere; where a turn's activity is
+            # once its line has gone is Discord's alone.
+            content = f"{content}\n\n**To see what an agent did**: {_APPS_MENU_HINT}."
         # Renders its own body: every caller of `admin_message` passes Switch
         # Markdown, so the conversion belongs here rather than at each of
         # them — one of them forgetting is how a notice reached a chat with
@@ -4630,9 +4663,37 @@ class DiscordAdapter(PlatformAdapter):
                 channel.id,
             )
             return
-        await self._show_activity(interaction, ref)
+        await self._show_activity(interaction, ref, from_status=True)
 
-    async def _show_activity(self, interaction: discord.Interaction, ref: str) -> None:
+    async def view_activity_of(
+        self, interaction: discord.Interaction, message: discord.Message
+    ) -> None:
+        """Show one reader the activity behind a message, from its Apps menu.
+
+        Used on a message somebody asked an agent something with, it opens the
+        turn that message started — which, once that turn's status has come
+        down (`removes_finished_status`), or for a quick answer that never had
+        one, is the only way into it. Used on a status of ours while it runs,
+        it is the View activity button by another route. Answered privately
+        either way, and checked against the conversation the message is in,
+        as the button is.
+        """
+        try:
+            await interaction.response.defer(ephemeral=True, thinking=True)
+        except discord.HTTPException:
+            logger.exception(
+                "Discord would not accept the acknowledgement of View activity "
+                "on message %s, so nothing is shown.",
+                message.id,
+            )
+            return
+        await self._show_activity(
+            interaction, f"{message.channel.id}:{message.id}", from_status=False
+        )
+
+    async def _show_activity(
+        self, interaction: discord.Interaction, ref: str, *, from_status: bool
+    ) -> None:
         """Read the turn behind `ref` and put it in front of this reader alone.
 
         The reader is authorised against the conversation `ref` names, never
@@ -4702,19 +4763,29 @@ class DiscordAdapter(PlatformAdapter):
             await self._privately(interaction, ACTIVITY_FAILED, ref)
             return
         if snapshot is None:
-            await self._privately(interaction, ACTIVITY_GONE, ref)
+            missing = ACTIVITY_GONE if from_status else _NO_ACTIVITY_HERE
+            await self._privately(interaction, missing, ref)
             return
-        await self._privately(interaction, self._activity_text(snapshot), ref)
+        await self._privately(
+            interaction, self._activity_text(snapshot, from_status=from_status), ref
+        )
 
-    def _activity_text(self, snapshot: ActivitySnapshot) -> str:
+    def _activity_text(self, snapshot: ActivitySnapshot, *, from_status: bool) -> str:
         """The tool log, and when it was read.
 
         The time is Discord's own relative stamp, which the client rewrites as
         it ages: a view left open says "20 minutes ago" without anything here
         having to refresh it, so a reader can tell a stale snapshot from a
         current one before deciding whether to press.
+
+        `from_status` is a reader who opened it from a running turn's line,
+        which goes away when the turn ends well (`removes_finished_status`).
+        They are told where the log will be then, at the moment they have
+        shown they want it: the Apps menu is otherwise easy never to find.
         """
         stamp = f"Read <t:{int(snapshot.read_at.timestamp())}:R>"
+        if from_status and snapshot.turn.status not in TURN_ENDED:
+            stamp = f"{stamp}\n{_SUBTEXT}{_LOG_STAYS_HINT}"
         body = activity_log(
             snapshot.items,
             snapshot.turn,
