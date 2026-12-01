@@ -1802,9 +1802,9 @@ class TestTheRecheck:
         processes: tuple[Process, Process],
         session_factory: SessionFactory,
     ) -> None:
-        """Waiting commands are counted, not named: one taken by this pass and
-        another written before the next would leave the count unchanged. So a
-        pass that took any keeps no fingerprint, and the next one reads."""
+        """The commands a pass takes are in the fingerprint it took first but
+        no longer waiting, so a pass that took any keeps no fingerprint, and
+        the next one reads."""
         _, b = processes
         await b.shared.recheck_all()
         async with session_factory() as session:
