@@ -373,8 +373,9 @@ describe("OrganizationUsersSettings", () => {
     expect(within(screen.getByRole("listbox")).queryByText("Old")).toBeNull();
     fireEvent.click(within(screen.getByRole("listbox")).getByText("Lab"));
     fireEvent.click(screen.getByRole("button", { name: "Next" }));
+    fireEvent.click(screen.getByRole("button", { name: "Get a shareable link" }));
     choose("Role", "Member");
-    fireEvent.click(screen.getByRole("button", { name: /Create/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Create link" }));
 
     await waitFor(() =>
       expect(calls.some((c) => c.path === "/organizations/current/workspaces/w2/invitations")).toBe(
