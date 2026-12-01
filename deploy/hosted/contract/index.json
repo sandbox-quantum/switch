@@ -29,6 +29,10 @@
       "sha256": "70dccadc71dd57573d61bc6a93206f211a1f789cacaaae0cafed6acb0982b476"
     },
     {
+      "path": "admission/bad/ephemeral-container-on-a-box.json",
+      "sha256": "aa30330afc31013b54a1b56514a0af7a793b48de57b4ec4315edea960a575d10"
+    },
+    {
       "path": "admission/bad/evict-another-pod.json",
       "sha256": "6446537a9e2b5f2a789a0c5882a91642d87eb1fa092bdbcb15da414c7f874b1f"
     },
@@ -270,7 +274,7 @@
     },
     {
       "path": "admission/bad/nudge-outside-a-box-namespace.json",
-      "sha256": "f168b0f0dbd6e2b0ad89c7a9a482df1d7a42c3c4da257f3d4d3927be96a58474"
+      "sha256": "f977b928e08a025c2b041985d9dbbda39459d4680dea0c24e01745d3083adb3a"
     },
     {
       "path": "admission/bad/nudge-the-spec.json",
@@ -1266,7 +1270,7 @@
     },
     {
       "path": "log-lines.json",
-      "sha256": "dad6a3bd1962b93e40b1e61978c78c400cb34eabcc2c68cfb99f7e8be4259d8b"
+      "sha256": "c97c49764da47c357acce329edfa7bc1ed32701c184b03d267bc641fd2f328d5"
     },
     {
       "path": "rbac.json",
