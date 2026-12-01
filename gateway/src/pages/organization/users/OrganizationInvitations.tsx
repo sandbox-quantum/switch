@@ -22,8 +22,7 @@ import {
   resendOrganizationInvitation,
   revokeOrganizationInvitation,
 } from "../../../data/api";
-
-const ROLE_LABELS = { org_admin: "Org Admin", member: "Viewer" } as const;
+import { DIRECTORY_ROLE_LABELS } from "./directoryRoles";
 
 /** The organization's pending invitations, as its account settings have
  * them, each to send again or revoke. Read again when `version` changes,
@@ -31,6 +30,8 @@ const ROLE_LABELS = { org_admin: "Org Admin", member: "Viewer" } as const;
 export default function OrganizationInvitations({ version }: { version: number }) {
   const [invitations, setInvitations] = useState<OrganizationInvitation[] | null>(null);
   const [loadError, setLoadError] = useState<Failure | null>(null);
+  // Not useLoad: reading the invitations can ask for the admin's sign-in to
+  // the organization, and the Sign in button needs it from the error itself.
   // Only the latest read is kept: two in flight can answer out of order.
   const latest = useRef(0);
   const reload = useCallback(async () => {
@@ -53,24 +54,36 @@ export default function OrganizationInvitations({ version }: { version: number }
   const [notice, setNotice] = useState<string | null>(null);
   const [revoking, setRevoking] = useState<OrganizationInvitation | null>(null);
 
-  const act = async (invitation: OrganizationInvitation, kind: "resend" | "revoke") => {
+  const resend = async (invitation: OrganizationInvitation) => {
     setBusy(invitation.id);
     setError(null);
     setNotice(null);
     try {
-      if (kind === "resend") {
-        await resendOrganizationInvitation(invitation.id);
-        setNotice(`Invitation sent to ${invitation.email} again.`);
-      } else {
-        await revokeOrganizationInvitation(invitation.id);
-        setNotice(`Invitation to ${invitation.email} revoked.`);
-        await reload();
-      }
+      await resendOrganizationInvitation(invitation.id);
+      setNotice(`Invitation sent to ${invitation.email} again.`);
+      await reload();
     } catch (err) {
       setError(failure(err));
     } finally {
       setBusy(null);
     }
+  };
+
+  // Rejects on a refusal, so the confirmation shows it and stays open. A
+  // sign-in the organization asks for closes it instead: the page offers the
+  // sign-in, and nothing was revoked.
+  const revoke = async (invitation: OrganizationInvitation) => {
+    setError(null);
+    setNotice(null);
+    try {
+      await revokeOrganizationInvitation(invitation.id);
+    } catch (err) {
+      if (!needsOrganizationSignIn(err)) throw err;
+      setError(failure(err));
+      return;
+    }
+    setNotice(`Invitation to ${invitation.email} revoked.`);
+    await reload();
   };
 
   const pending = (invitations ?? []).filter((invitation) => invitation.state === "pending");
@@ -126,14 +139,14 @@ export default function OrganizationInvitations({ version }: { version: number }
                 <TableRow key={invitation.id} data-testid={`invitation-${invitation.id}`}>
                   <TableCell>{invitation.email}</TableCell>
                   <TableCell>
-                    <Chip label={ROLE_LABELS[invitation.role]} size="small" variant="outlined" />
+                    <Chip label={DIRECTORY_ROLE_LABELS[invitation.role]} size="small" variant="outlined" />
                   </TableCell>
                   <TableCell>{new Date(invitation.expires_at).toLocaleDateString()}</TableCell>
                   <TableCell align="right">
                     <Button
                       size="small"
                       disabled={busy !== null}
-                      onClick={() => void act(invitation, "resend")}
+                      onClick={() => void resend(invitation)}
                     >
                       Resend
                     </Button>
@@ -159,7 +172,7 @@ export default function OrganizationInvitations({ version }: { version: number }
           description={`${revoking.email} can no longer use this invitation to join.`}
           confirmLabel="Revoke"
           tone="destructive"
-          onConfirm={() => act(revoking, "revoke")}
+          onConfirm={() => revoke(revoking)}
           onClose={() => setRevoking(null)}
         />
       )}

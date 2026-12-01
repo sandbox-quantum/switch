@@ -37,6 +37,7 @@ import { useLoad } from "../../workspace/useLoad";
 import UserAvatar from "../../workspace/UserAvatar";
 import { useMemberChanges } from "../memberChanges";
 import OrganizationUsersNotices from "../OrganizationUsersNotices";
+import { DIRECTORY_ROLE_LABELS } from "./directoryRoles";
 import InviteToOrganizationDialog from "./InviteToOrganizationDialog";
 import InviteWorkspacePicker from "./InviteWorkspacePicker";
 import OrganizationInvitations from "./OrganizationInvitations";
@@ -46,10 +47,6 @@ import WorkspaceRoleDialog from "./WorkspaceRoleDialog";
 type Row = OrganizationMemberEntry & { id: string };
 
 const ROLE_LABELS = { org_admin: "Org admin", member: "Member" } as const;
-// Switch stores `member` either way. Where the members come from the
-// organization's WorkOS account, the roles are shown as Switch Trust names
-// them, so the two products use one word for each.
-const DIRECTORY_ROLE_LABELS = { org_admin: "Org Admin", member: "Viewer" } as const;
 type RoleLabels = typeof ROLE_LABELS | typeof DIRECTORY_ROLE_LABELS;
 
 /** Kept stable: a fresh array on each render rebuilds the grid's columns. */

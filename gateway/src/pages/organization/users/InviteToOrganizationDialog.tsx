@@ -19,14 +19,15 @@ import {
   organizationSignInUrl,
   organizationToSignInTo,
 } from "../../../data/api";
+import { DIRECTORY_ROLE_LABELS } from "./directoryRoles";
 
 /** The same words as making someone Org Admin on the members page. */
 export const ORG_ADMIN_BILLING_WARNING =
   "This person also becomes Org Admin in Switch Trust, with billing permissions.";
 
-const ROLES: { value: OrganizationRole; label: string; help: string }[] = [
-  { value: "member", label: "Viewer", help: "Joins the organization and its workspace." },
-  { value: "org_admin", label: "Org Admin", help: "Administers the organization and every workspace." },
+const ROLES: { value: OrganizationRole; help: string }[] = [
+  { value: "member", help: "Joins the organization and its workspace." },
+  { value: "org_admin", help: "Administers the organization and every workspace." },
 ];
 
 /** Invite someone new to an organization whose members come from its account
@@ -65,7 +66,7 @@ export default function InviteToOrganizationDialog({
   };
 
   return (
-    <Dialog open onClose={onClose} fullWidth maxWidth="sm">
+    <Dialog open onClose={submitting ? undefined : onClose} fullWidth maxWidth="sm">
       <DialogTitle>Invite to {organizationName}</DialogTitle>
       <DialogContent>
         <Stack spacing={2} sx={{ pt: 1 }}>
@@ -89,7 +90,7 @@ export default function InviteToOrganizationDialog({
           >
             {ROLES.map((r) => (
               <MenuItem key={r.value} value={r.value}>
-                {r.label}
+                {DIRECTORY_ROLE_LABELS[r.value]}
               </MenuItem>
             ))}
           </TextField>
@@ -115,7 +116,9 @@ export default function InviteToOrganizationDialog({
         </Stack>
       </DialogContent>
       <DialogActions>
-        <Button onClick={onClose}>Cancel</Button>
+        <Button onClick={onClose} disabled={submitting}>
+          Cancel
+        </Button>
         <Button
           variant="contained"
           onClick={() => void submit()}
