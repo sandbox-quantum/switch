@@ -505,26 +505,28 @@ async def owner_suspended(session: AsyncSession, owner_id: str) -> bool:
     return suspended_at is not None
 
 
-async def suspend_box(
+async def suspend_boxes(
     session: AsyncSession, owner_id: str, now: datetime
-) -> str | None:
-    """Stop the owner's live box at once as their account is suspended:
-    wanted stopped, `stop_reason` `suspended` (which no other stop but an
-    administrator's replaces, and nothing starts), and a new revision, so the
-    box scaler scales it to 0 on its next pass. Only a box:
-    a v1 machine's controller is already refused and disconnected by the
-    suspension. Returns the box's id, or None when there's none. The caller
+) -> list[str]:
+    """Stop each of the owner's live boxes (one per workspace they use) at
+    once as their account is suspended: wanted stopped, `stop_reason`
+    `suspended` (which no other stop but an administrator's replaces, and
+    nothing starts), and a new revision, so the box scaler scales it to 0 on
+    its next pass. Only boxes: a v1 machine's controller is already refused
+    and disconnected by the suspension. Returns the boxes' ids. The caller
     holds no other machine lock and commits."""
     store = CloudMachineStore()
-    machine = await store.live_for_owner(session, owner_id)
-    if machine is None or machine.backend != "box":
-        return None
-    machine = await store.locked(session, machine.id)
-    if machine is None or machine.state == "deleted":
-        return None
-    if machine.stop_reason != "suspended":  # a re-run changes nothing
-        store.stop(machine, "suspended", now)
-    return machine.id
+    stopped: list[str] = []
+    for live in await store.live_of_owner(session, owner_id):
+        if live.backend != "box":
+            continue
+        machine = await store.locked(session, live.id)
+        if machine is None or machine.state == "deleted":
+            continue
+        if machine.stop_reason != "suspended":  # a re-run changes nothing
+            store.stop(machine, "suspended", now)
+        stopped.append(machine.id)
+    return stopped
 
 
 async def lift_box_suspension(
@@ -533,20 +535,18 @@ async def lift_box_suspension(
     owner_id: str,
     now: datetime,
 ) -> None:
-    """When the owner's suspension is lifted, a box stopped for it stays
+    """When the owner's suspension is lifted, each box stopped for it stays
     stopped, held by whatever still holds it (`held_after_suspension`), or
     otherwise asleep (`idle`), so the next message wakes it through every gate
     again. The caller holds no other machine lock and commits."""
     store = CloudMachineStore()
-    machine = await store.live_for_owner(session, owner_id)
-    if machine is None:
-        return
-    machine = await store.locked(session, machine.id)
-    if machine is not None and machine.stop_reason == "suspended":
-        machine.stop_reason = await held_after_suspension(
-            session, factory, machine.id, owner_id
-        )
-        machine.updated_at = now
+    for live in await store.live_of_owner(session, owner_id):
+        machine = await store.locked(session, live.id)
+        if machine is not None and machine.stop_reason == "suspended":
+            machine.stop_reason = await held_after_suspension(
+                session, factory, machine.id, owner_id
+            )
+            machine.updated_at = now
 
 
 async def held_after_suspension(
