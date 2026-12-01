@@ -1319,14 +1319,16 @@ function SettingUpPage({
       />
       {signInId !== null && (
         <QueryClientProvider client={providersQueryClient}>
-          <BrowserSignInPanel
-            machineName={deviceName}
-            provider={provider}
-            providerName={name}
-            state={signInState}
-            sendCode={(code) => sendSignInCode(signInId, code)}
-            failureText={failureText}
-          />
+          <div className="mx-auto w-full max-w-sm">
+            <BrowserSignInPanel
+              machineName={deviceName}
+              provider={provider}
+              providerName={name}
+              state={signInState}
+              sendCode={(code) => sendSignInCode(signInId, code)}
+              failureText={failureText}
+            />
+          </div>
         </QueryClientProvider>
       )}
       {deviceError && <Alert>{deviceError}</Alert>}
