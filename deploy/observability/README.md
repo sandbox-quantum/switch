@@ -714,9 +714,21 @@ machine: `vm` for a v1 machine, `box` for a hosted agents v2 box.
   inside a box start's `box_running` stage, as the box scaler read them from
   the pod's status: `scaled_to_pod_created`, `pod_created_to_scheduled`,
   `scheduled_to_initialized`, `initialized_to_started` (the image pull and the
-  container start) and `started_to_ready`. `switch.hosted.start_seconds` has
-  a `controller_enrolled` stage between `box_running` and
-  `controller_reported` on a first start.
+  container start) and `started_to_ready`.
+- `switch.hosted.start_seconds` carries `from_pool` (`yes`, `no`, or `none`
+  for a wake). `code_issued` is Core giving the box its enrolment code, and
+  the `box_running` after it is the pod seeing that code (the kubelet's
+  Secret refresh) and its starter finishing, since a box's pod is ready only
+  then: the wait a warm pool box spends there is what the scaler's nudge
+  removes. `first_reply` (from the
+  person's request) and `reply_after_ready` (from ready) time the agent's
+  first message, and aren't part of `total`. The same figures go out as one
+  log line per start, `switch.event: hosted.box_start` (and
+  `hosted.box_first_reply`), with the case, `from_pool` and each stage's
+  seconds and nothing about the person, workspace or box, for a log-based
+  metric where the metric export doesn't reach. "Hosted box first starts slow"
+  pages at p90 above 20 seconds, and "Hosted box first reply slow" at
+  `reply_after_ready` p90 above 30.
 - `switch.hosted.route_refusals` counts the box routes' 4xx and 503 refusals
   by `route` and `reason`, both fixed words. Their 5xx and overall rate are in
   `switch.http.requests` by route template.

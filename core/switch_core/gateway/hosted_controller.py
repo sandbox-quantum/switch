@@ -50,6 +50,7 @@ from switch_core.gateway.cloud_controllers import (
     forget_missing_box,
     given_up,
     live_controller,
+    note_code_issued,
     note_start_click,
     note_start_steps,
     note_waiting_for_room,
@@ -925,6 +926,9 @@ async def prepare(
                         "prepare", "enrollment_unavailable", 409, str(error)
                     ) from None
                 await scoped.commit()
+                if code is not None:
+                    # For the start's `code_issued` stage.
+                    note_code_issued(machine, now)
                 controllers.append(
                     {
                         "key": row.id,
