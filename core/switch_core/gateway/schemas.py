@@ -1771,6 +1771,10 @@ class SessionStateResponse(BaseModel):
     # Whether the caller's organizations in that account couldn't be read, so
     # creating one isn't offered until they can (`can_create_workspace`).
     organizations_unreadable: bool
+    # Whether the caller, in no workspace yet, is already in an organization
+    # in that account that Switch doesn't follow yet: creating one is
+    # refused, and onboarding says why.
+    in_unfollowed_organization: bool
 
 
 MAX_INVITATION_USES = 100

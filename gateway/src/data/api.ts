@@ -2000,6 +2000,10 @@ export interface Session {
   // now, so creating one isn't offered until they can. Absent from a server
   // from before it said.
   organizations_unreadable?: boolean;
+  // Whether the caller, in no workspace yet, is already in an organization in
+  // that account that Switch doesn't follow yet. Absent from a server from
+  // before it said.
+  in_unfollowed_organization?: boolean;
 }
 
 /** The signed-in session, or null when nobody is signed in. Any other

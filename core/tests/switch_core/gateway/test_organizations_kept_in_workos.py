@@ -659,10 +659,11 @@ class TestTheSessionOffersCreating:
 
         body = await self._session(session_factory, ada, workos)
 
-        assert (body["can_create_workspace"], body["organizations_unreadable"]) == (
-            False,
-            False,
-        )
+        assert (
+            body["can_create_workspace"],
+            body["organizations_unreadable"],
+            body["in_unfollowed_organization"],
+        ) == (False, False, True)
 
     async def test_not_while_their_organizations_cannot_be_read(
         self, session_factory

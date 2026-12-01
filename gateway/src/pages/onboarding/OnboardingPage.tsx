@@ -121,10 +121,17 @@ function DirectoryOnboarding({ landing }: { landing: string }) {
     );
   }
   if (!canCreate) {
+    const unfollowed = session?.in_unfollowed_organization ?? false;
     return (
       <CenteredCard
-        title="You're not in an organization yet"
-        subtitle="Ask an admin of your organization to invite you. If you've just been invited or added, sign in again to pick it up."
+        title={
+          unfollowed ? "Your organization isn't on Switch Rooms yet" : "You're not in an organization yet"
+        }
+        subtitle={
+          unfollowed
+            ? "You're already in an organization in your organization's account, and Switch Rooms doesn't follow it yet. Ask its admin to get it connected, then sign in again."
+            : "Ask an admin of your organization to invite you. If you've just been invited or added, sign in again to pick it up."
+        }
       >
         <div className="space-y-6">
           <OrganizationsWithoutWorkspace />

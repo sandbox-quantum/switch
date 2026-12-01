@@ -324,3 +324,30 @@ describe("OnboardingPage when the shared account's organizations can't be read",
     expect(refresh).toHaveBeenCalled();
   });
 });
+
+describe("OnboardingPage for someone in an organization Switch doesn't follow yet", () => {
+  it("says so rather than offering to create one", async () => {
+    answer({ "GET /organizations/without-workspace": NONE_LEFT, ...NO_OFFERS });
+    vi.mocked(useAuth).mockReturnValue({
+      session: {
+        user: { id: "u1", name: "Ada", email: "ada@example.com", is_operator: false },
+        tenant: null,
+        tenants: [],
+        state: "needs_workspace",
+        can_create_workspace: false,
+        organizations_in_directory: true,
+        organizations_unreadable: false,
+        in_unfollowed_organization: true,
+      },
+      refresh: vi.fn(),
+      capabilities: { features: {} },
+    } as unknown as ReturnType<typeof useAuth>);
+    render(<OnboardingPage />);
+
+    expect(
+      await screen.findByRole("heading", { name: "Your organization isn't on Switch Rooms yet" }),
+    ).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Sign in again" })).toBeTruthy();
+    expect(screen.queryByLabelText(/What's your organization called/)).toBeNull();
+  });
+});
