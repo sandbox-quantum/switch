@@ -98,7 +98,7 @@ async def _process(
     factory = ClientFactory(
         client_store=ClientStore(),
         session_factory=session_factory,
-        config=MagicMock(),
+        config=MagicMock(extra_rooms_at_once=4),
         room_store=RoomStore(),
         message_store=MessageStore(),
         usage_store=UsageStore(),

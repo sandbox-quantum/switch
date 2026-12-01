@@ -298,7 +298,7 @@ def process_on(
     factory = ClientFactory(
         client_store=client_store,
         session_factory=session_factory,
-        config=SimpleNamespace(),  # type: ignore[arg-type]
+        config=SimpleNamespace(extra_rooms_at_once=4),  # type: ignore[arg-type]
         room_store=room_store,
         message_store=message_store,
         usage_store=UsageStore(),
