@@ -253,9 +253,8 @@ it cannot shell into.
 
 The server must allow sign-up: `GATEWAY_SIGNUP_ENABLED=true`, with password
 sign-in on, no gateway OIDC sign-in and `GATEWAY_SIGNUP_MODE=default_tenant`,
-and `GATEWAY_SIGNUP_MAX_PER_HOUR` and `GATEWAY_SIGNUP_MAX_PER_HOUR_PER_ADDRESS`
-above what a run signs up, since the caps count every account created, and a
-run signs up from one address. The ephemeral stack starts its server that way.
+and a `GATEWAY_SIGNUP_MAX_PER_HOUR` above what a run signs up, since the cap
+counts every account created. The ephemeral stack starts its server that way.
 Against a server that refuses sign-up, a scenario that needs an account fails
 saying so. Every such scenario runs only on `ephemeral`.
 

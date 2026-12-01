@@ -1,6 +1,5 @@
-"""The sign-in and sign-up limits' settings and the password check bound's at
-their defaults, for a test's stand-in config (`gateway/login_limits.py` and
-`gateway/auth.py` read them on every sign-in)."""
+"""The sign-in and sign-up limits' settings at their defaults, for a test's
+stand-in config (`gateway/login_limits.py` reads them on every sign-in)."""
 
 from __future__ import annotations
 
@@ -14,7 +13,5 @@ LOGIN_LIMIT_DEFAULTS = {
         "gateway_login_failure_window_minutes",
         "gateway_login_lock_minutes",
         "gateway_signup_max_per_hour_per_address",
-        "gateway_password_checks_at_once",
-        "gateway_password_check_wait_seconds",
     )
 }

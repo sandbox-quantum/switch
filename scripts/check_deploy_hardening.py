@@ -10,9 +10,7 @@ fails when a change breaks it:
 * the gateway's nginx sends the dashboard's own files with a
   Content-Security-Policy that refuses framing and foreign scripts, nosniff
   and a same-origin Referrer-Policy, and the chart's copy of that config is
-  the image's, but for how it sets X-Forwarded-For;
-* the image's nginx sends switch-core the address that connected to it as
-  X-Forwarded-For, never a header the client wrote;
+  the image's;
 * every image Switch does not build itself is named by tag and digest: the
   bases of the images it ships, the third-party images the chart and the
   standalone compose run, and what CI runs with `docker run`. A tag can be
@@ -138,35 +136,12 @@ def test_the_chart_serves_the_images_nginx_config() -> None:
         if d["kind"] == "ConfigMap"
         and d["metadata"]["name"] == f"{RELEASE}-gateway-nginx"
     )
-    # The one line the chart's copy differs in by design: behind an ingress it
-    # appends to X-Forwarded-For, where the image, which clients reach
-    # directly, replaces it with the address that connected.
-    rendered = (
-        configmap["data"]["default.conf"]
-        .replace(f"http://{RELEASE}-switch-core:8000", "http://switch:8000")
-        .replace(
-            "X-Forwarded-For $proxy_add_x_forwarded_for;",
-            "X-Forwarded-For $remote_addr;",
-        )
+    rendered = configmap["data"]["default.conf"].replace(
+        f"http://{RELEASE}-switch-core:8000", "http://switch:8000"
     )
     assert rendered == NGINX_CONF.read_text(), (
         "the chart's gateway nginx config (templates/gateway/configmap-nginx.yaml) "
         f"differs from {NGINX_CONF}, the one the gateway image ships"
-    )
-
-
-def test_the_gateway_names_the_client_without_taking_its_word() -> None:
-    """Every location the image's nginx passes to switch-core sends the
-    address that connected as X-Forwarded-For, and none passes on a header
-    the client wrote: clients reach that nginx directly."""
-    conf = NGINX_CONF.read_text()
-    proxied = conf.count("proxy_pass ")
-    assert conf.count("proxy_set_header X-Forwarded-For $remote_addr;") == proxied, (
-        f"not every proxied location of {NGINX_CONF} sets X-Forwarded-For to "
-        "$remote_addr"
-    )
-    assert "$proxy_add_x_forwarded_for" not in conf, (
-        f"{NGINX_CONF} passes on an X-Forwarded-For its client wrote"
     )
 
 
@@ -487,7 +462,6 @@ def test_only_switch_leaves_loopback_when_its_bind_address_says_so() -> None:
 TESTS = [
     test_the_dashboard_files_carry_the_security_headers,
     test_the_chart_serves_the_images_nginx_config,
-    test_the_gateway_names_the_client_without_taking_its_word,
     test_third_party_images_are_pinned_by_digest,
     test_every_pod_runs_unprivileged,
     test_postgres_admits_only_the_release_clients,

@@ -49,15 +49,12 @@ who they were made against.
 peer, or, from a proxy named in `FORWARDED_ALLOW_IPS`, the client that proxy
 says it forwarded for in `X-Forwarded-For`. That is uvicorn's rule, and this
 module adds no other. An address in a private, loopback or link-local range is
-not a client's own, as it is a proxy's, a container network's or this
-computer's, standing for every client behind it. Every request from such an
-address, or with none, is counted under one shared allowance
-(`SHARED_ADDRESS`) at the per-address limits: the limit gets stricter where
-clients cannot be told apart, never absent, at the price that one person's
-failures there can pause password sign-in for everyone behind the same proxy.
-A warning says so, once a process, naming the setting that makes the client's
-own address visible. IPv6 addresses are counted by their /64, which one
-subscriber usually holds whole.
+not counted, as it is a proxy's, a container network's or this computer's,
+standing for every client behind it: counting it would let one person's
+failures lock out everyone signing in through the same proxy. A warning says
+so, once a process, naming the setting that makes the client's own address
+visible. IPv6 addresses are counted by their /64, which one subscriber
+usually holds whole.
 """
 
 from __future__ import annotations
@@ -97,9 +94,6 @@ _FREE_FAILURES = 3
 _FIRST_WAIT = timedelta(seconds=1)
 
 _SIGNUP_WINDOW = timedelta(hours=1)
-
-# What every request whose client cannot be told apart is counted as.
-SHARED_ADDRESS = "unattributed"
 
 # What a reverse proxy, a container network or the server's own computer
 # reaches switch-core from. Behind one, every client arrives with its address.
@@ -175,10 +169,10 @@ def email_key(email: str) -> str:
     return digest(email.lower())
 
 
-def counted_address(request: Request) -> str:
-    """The client address to count `request` against, or `SHARED_ADDRESS`
-    when there is none of its own: no address at all, or one a proxy in
-    front stands for every client behind."""
+def counted_address(request: Request) -> str | None:
+    """The client address to count `request` against, or None when there is
+    none to count: no address at all, or one a proxy in front stands for
+    every client behind."""
     global _warned_uncounted
     host = request.client.host if request.client is not None else None
     try:
@@ -194,15 +188,15 @@ def counted_address(request: Request) -> str:
     if not _warned_uncounted:
         _warned_uncounted = True
         logger.warning(
-            "Requests from %s share one allowance of failed sign-ins and "
-            "sign-ups: it is not a client's own internet address, so it likely "
-            "stands for every client behind a proxy, and one client's failures "
-            "there can pause password sign-in for all of them. Set "
-            "FORWARDED_ALLOW_IPS to the proxy's address, and have the proxy send "
-            "X-Forwarded-For, for switch-core to count each client on its own.",
+            "Sign-in and sign-up limits per client address are not applied to "
+            "requests from %s: it is not a client's own internet address, so it "
+            "likely stands for every client behind a proxy. Only the per-account "
+            "sign-in limit and the deployment-wide sign-up cap apply to them. "
+            "Set FORWARDED_ALLOW_IPS to the proxy's address, and have the proxy "
+            "send X-Forwarded-For, for switch-core to see each client's address.",
             host or "an unknown address",
         )
-    return SHARED_ADDRESS
+    return None
 
 
 def _refused_for(row: AuthAttempt | None, now: datetime) -> timedelta | None:
@@ -291,7 +285,7 @@ class LoginAttempt:
     """A password sign-in counted as failed until `succeeded` says not."""
 
     email_key: str
-    address: str
+    address: str | None
     address_limit: Limit
     # The limits counting this attempt locked out: they stand if it fails.
     locked: tuple[str, ...]
@@ -306,10 +300,11 @@ class LoginAttempt:
         """Clear the email's failures, and take this attempt back off the
         client address's count. Commits."""
         await STORE.clear(session, LOGIN_EMAIL, self.email_key)
-        [row] = await STORE.lock(
-            session, [(LOGIN_ADDRESS, digest(self.address))], datetime.now(UTC)
-        )
-        _refund(row, self.address_limit)
+        if self.address is not None:
+            [row] = await STORE.lock(
+                session, [(LOGIN_ADDRESS, digest(self.address))], datetime.now(UTC)
+            )
+            _refund(row, self.address_limit)
         await session.commit()
 
 
@@ -321,12 +316,11 @@ async def admit_login(
     lock is held across bcrypt."""
     now = datetime.now(UTC)
     address = counted_address(request)
-    # The address before the email, in every attempt: rows are locked in this
-    # order, so two attempts sharing both queue rather than deadlock.
-    limits = [
-        (_login_address(config), digest(address)),
-        (_login_email(config), email_key(email)),
-    ]
+    limits = [(_login_email(config), email_key(email))]
+    if address is not None:
+        # The address before the email, in every attempt: rows are locked in
+        # this order, so two attempts sharing both queue rather than deadlock.
+        limits.insert(0, (_login_address(config), digest(address)))
     await STORE.prune(session, now)
     rows = await STORE.lock(session, [(limit.kind, key) for limit, key in limits], now)
     refusals = [
@@ -360,9 +354,11 @@ async def clear_login_failures(session: AsyncSession, email: str) -> None:
     await STORE.clear(session, LOGIN_EMAIL, email_key(email))
 
 
-async def refuse_signup_from(session: AsyncSession, address: str) -> None:
+async def refuse_signup_from(session: AsyncSession, address: str | None) -> None:
     """Raise 429 if the client address has signed up as many accounts as it
     may this hour. Reads only; `count_signup` counts one."""
+    if address is None:
+        return
     row = await STORE.get(session, SIGNUP_ADDRESS, digest(address))
     wait = _refused_for(row, datetime.now(UTC))
     if wait is not None:
@@ -373,10 +369,12 @@ async def refuse_signup_from(session: AsyncSession, address: str) -> None:
 
 
 async def count_signup(
-    session: AsyncSession, config: SwitchConfig, address: str
+    session: AsyncSession, config: SwitchConfig, address: str | None
 ) -> None:
     """Count an account signed up from the client address, in the caller's
     transaction, to commit with the account."""
+    if address is None:
+        return
     now = datetime.now(UTC)
     [row] = await STORE.lock(session, [(SIGNUP_ADDRESS, digest(address))], now)
     _charge(row, _signup_address(config), now)

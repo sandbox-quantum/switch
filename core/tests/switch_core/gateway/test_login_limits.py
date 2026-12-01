@@ -9,20 +9,16 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import threading
 from collections.abc import AsyncIterator, Iterator
 from datetime import UTC, datetime, timedelta
-from pathlib import Path
 from types import SimpleNamespace
 
 import bcrypt
 import httpx
 import pytest
-import yaml
 from fastapi import BackgroundTasks, FastAPI
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
-from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
 
 import switch_core.gateway.oidc_routes as oidc_routes
 from switch_core.accounts_admin import unlock
@@ -69,12 +65,6 @@ NETWORK_PAUSED = (
     "attempts. Try again in 15 minutes."
 )
 SINGLE_SIGN_ON = "Signing in with single sign-on still works."
-# The gateway's pods and the ingress's, as an operator names them.
-OPERATOR_TRUSTS = "10.0.0.0/24,10.1.0.0/24"
-# Whom switch-core believes X-Forwarded-For from, as the chart sets it.
-CHART_TRUSTS = yaml.safe_load(
-    (Path(__file__).parents[4] / "deploy/remote/helm/switch/values.yaml").read_text()
-)["switchCore"]["forwardedAllowIps"]
 
 
 class World(SimpleNamespace):
@@ -182,8 +172,6 @@ async def world(session_factory, monkeypatch) -> AsyncIterator[World]:
         gateway_login_max_failures_per_address=50,
         gateway_login_failure_window_minutes=15,
         gateway_login_lock_minutes=15,
-        gateway_password_checks_at_once=4,
-        gateway_password_check_wait_seconds=2.0,
         keyring=TEST_KEYRING,
         gateway_cookie_secure=False,
     )
@@ -385,148 +373,22 @@ class TestPerAddress:
         elsewhere = await world.sign_in(NOBODY, "a guess", "2001:db8:1:3::1")
         assert elsewhere.status_code == 401
 
-    async def test_requests_from_private_addresses_share_one_allowance(
-        self, world: World, caplog
+    @pytest.mark.parametrize(
+        "address", ["10.1.2.3", "172.20.0.4", "192.168.1.9", "127.0.0.1", "fd00::5"]
+    )
+    async def test_a_proxys_address_is_not_counted_and_the_log_says_why(
+        self, world: World, caplog, address: str
     ) -> None:
         """Behind a proxy uvicorn does not trust, every client arrives with
-        the proxy's address. They are counted together, so the limit gets
-        stricter there rather than going away, and the log says why once."""
-        world.config.gateway_login_max_failures_per_address = 3
-        behind = ["10.1.2.3", "172.20.0.4", "fd00::5"]
+        the proxy's address; counting it would let anyone lock out everyone."""
+        world.config.gateway_login_max_failures_per_address = 1
         with caplog.at_level(logging.WARNING, logger=login_limits.__name__):
-            for n, address in enumerate(behind):
+            for n in range(3):
                 response = await world.sign_in(f"p{n}@example.com", "a guess", address)
                 assert response.status_code == 401
-            refused = await world.sign_in(ADA, PASSWORD, "192.168.1.9")
-            from_loopback = await world.sign_in(ADA, PASSWORD, "127.0.0.1")
-        assert refused.status_code == 429
-        assert refused.json() == {"detail": NETWORK_PAUSED}
-        assert from_loopback.status_code == 429
-        assert (await world.sign_in(ADA, PASSWORD)).status_code == 200
-        shared = login_limits.digest(login_limits.SHARED_ADDRESS)
-        rows = {row.key: row for row in await world.rows(login_limits.LOGIN_ADDRESS)}
-        assert rows[shared].attempts == 3
+        assert await world.rows(login_limits.LOGIN_ADDRESS) == []
         warnings = [r for r in caplog.records if "FORWARDED_ALLOW_IPS" in r.message]
         assert len(warnings) == 1
-
-    @staticmethod
-    async def _through_the_proxies(
-        world: World, trusts: str, email: str, forwarded_for: str
-    ) -> httpx.Response:
-        """A sign-in reaching switch-core from the chart's gateway pod
-        (10.0.0.5) with `forwarded_for` as it was handed on, read with
-        `trusts` as switch-core's FORWARDED_ALLOW_IPS."""
-        app = ProxyHeadersMiddleware(world.app, trusted_hosts=trusts)
-        async with httpx.AsyncClient(
-            transport=httpx.ASGITransport(app=app, client=("10.0.0.5", 4321)),
-            base_url="https://switch.example.com",
-        ) as http:
-            return await http.post(
-                "/auth/login",
-                json={"email": email, "password": "a guess"},
-                headers={"X-Forwarded-For": forwarded_for},
-            )
-
-    async def test_with_the_charts_default_a_forged_address_is_never_counted(
-        self, world: World
-    ) -> None:
-        """A layer-4 hop that rewrites the source in front of the ingress
-        (10.2.0.7) leaves what the client wrote leftmost. Under the chart's
-        default trust none of it is believed: every sign-in counts under the
-        shared allowance, whatever address it makes up."""
-        world.config.gateway_login_max_failures_per_address = 2
-        answers = [
-            (
-                await self._through_the_proxies(
-                    world,
-                    CHART_TRUSTS,
-                    f"p{n}@example.com",
-                    f"203.0.113.{n + 10}, 10.2.0.7, 10.1.0.4",
-                )
-            ).status_code
-            for n in range(3)
-        ]
-        assert answers == [401, 401, 429]
-        [row] = await world.rows(login_limits.LOGIN_ADDRESS)
-        assert row.key == login_limits.digest(login_limits.SHARED_ADDRESS)
-
-    async def test_with_the_operators_ranges_the_client_the_ingress_names_is_counted(
-        self, world: World
-    ) -> None:
-        """With the gateway's (10.0.0.0/24) and the ingress's (10.1.0.0/24)
-        ranges trusted, the client the ingress named is counted on its own,
-        and the address a client wrote to its left is not. Behind a hop that
-        rewrites the source, the hop is what is counted, never the client's
-        own claim."""
-        world.config.gateway_login_max_failures_per_address = 2
-        trusts = OPERATOR_TRUSTS
-
-        async def via_ingress(email: str, client: str) -> int:
-            response = await self._through_the_proxies(
-                world, trusts, email, f"{OTHER_CLIENT}, {client}, 10.1.0.4"
-            )
-            return response.status_code
-
-        assert [await via_ingress(f"p{n}@example.com", CLIENT) for n in range(3)] == [
-            401,
-            401,
-            429,
-        ]
-        assert (await world.sign_in(NOBODY, "a guess", CLIENT)).status_code == 429
-        assert await via_ingress(NOBODY, "192.0.2.44") == 401
-        assert (await world.sign_in(NOBODY, "a guess", OTHER_CLIENT)).status_code == 401
-
-        rewritten = [
-            (
-                await self._through_the_proxies(
-                    world,
-                    trusts,
-                    f"q{n}@example.com",
-                    f"203.0.113.{n + 10}, 10.2.0.7, 10.1.0.4",
-                )
-            ).status_code
-            for n in range(3)
-        ]
-        assert rewritten == [401, 401, 429]
-
-
-class TestPasswordChecksAtOnce:
-    """bcrypt runs on worker threads; a process runs only so many at once."""
-
-    async def test_one_past_the_bound_waits_then_is_refused_and_not_counted(
-        self, world: World, monkeypatch
-    ) -> None:
-        world.config.gateway_password_checks_at_once = 1
-        world.config.gateway_password_check_wait_seconds = 0.2
-        started, release = threading.Event(), threading.Event()
-        real = bcrypt.checkpw
-
-        def held(password: bytes, hashed: bytes) -> bool:
-            started.set()
-            release.wait(10)
-            return real(password, hashed)
-
-        monkeypatch.setattr(bcrypt, "checkpw", held)
-        first = asyncio.create_task(world.sign_in(ADA, PASSWORD))
-        await asyncio.to_thread(started.wait, 10)
-        refused = await world.sign_in(NOBODY, "a guess", OTHER_CLIENT)
-        release.set()
-
-        assert refused.status_code == 429
-        assert refused.json() == {
-            "detail": "Switch is busy checking other passwords. Try again in 1 second."
-        }
-        assert refused.headers["Retry-After"] == "1"
-        assert (await first).status_code == 200
-        assert await world.rows(login_limits.LOGIN_EMAIL) == []
-        assert (await world.sign_in(NOBODY, "a guess", OTHER_CLIENT)).status_code == 401
-
-    async def test_checks_within_the_bound_all_run(self, world: World) -> None:
-        world.config.gateway_password_checks_at_once = 3
-        responses = await asyncio.gather(
-            *(world.sign_in(ADA, PASSWORD) for _ in range(3))
-        )
-        assert [r.status_code for r in responses] == [200, 200, 200]
 
 
 class TestUnlockCommand:

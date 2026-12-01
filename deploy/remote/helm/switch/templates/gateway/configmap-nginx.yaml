@@ -6,15 +6,6 @@ metadata:
   labels:
     {{- include "switch.labels" . | nindent 4 }}
 data:
-  {{- /*
-  The image's config (deploy/shared_resources/gateway-nginx.conf), but for
-  X-Forwarded-For: here the gateway sits behind the cluster's ingress, so it
-  adds the address that connected to it to the ingress's header rather than
-  replacing it. switch-core reads that header from the right and stops at the
-  first address it does not trust (switchCore.forwardedAllowIps, only itself
-  until an operator names the gateway's and the ingress's ranges), so a value
-  a client wrote to its left is never taken for the client's address.
-  */}}
   default.conf: |
     server {
         listen 3000;
@@ -28,7 +19,6 @@ data:
             proxy_pass http://{{ include "switch.switchCoreHost" . }}:{{ .Values.switchCore.service.port }};
             proxy_set_header Host $host;
             proxy_set_header X-Real-IP $remote_addr;
-            proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
         }
 
         # The signed-in user's change socket (core gateway/changes.py): a WebSocket,
@@ -41,7 +31,6 @@ data:
             proxy_set_header Connection "upgrade";
             proxy_set_header Host $host;
             proxy_set_header X-Real-IP $remote_addr;
-            proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
             proxy_read_timeout 1h;
         }
 
@@ -49,7 +38,6 @@ data:
             proxy_pass http://{{ include "switch.switchCoreHost" . }}:{{ .Values.switchCore.service.port }};
             proxy_set_header Host $host;
             proxy_set_header X-Real-IP $remote_addr;
-            proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
         }
 
         # The dashboard's own files: scripts and connections only to this origin,

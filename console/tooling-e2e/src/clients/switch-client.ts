@@ -559,8 +559,8 @@ export class SwitchClient {
             "The harness makes its own accounts by signing up, as a person does, so the server " +
             "must allow it: GATEWAY_SIGNUP_ENABLED=true, with password sign-in on, no gateway " +
             "OIDC sign-in and GATEWAY_SIGNUP_MODE=default_tenant, and GATEWAY_SIGNUP_MAX_PER_HOUR " +
-            "and GATEWAY_SIGNUP_MAX_PER_HOUR_PER_ADDRESS above what a run signs up. The ephemeral " +
-            "stack (scripts/ephemeral-stack.sh) starts its server that way.",
+            "above what a run signs up. The ephemeral stack (scripts/ephemeral-stack.sh) starts " +
+            "its server that way.",
           { cause: error },
         );
       }
