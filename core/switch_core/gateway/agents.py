@@ -106,6 +106,7 @@ from switch_core.gateway.schemas import (
 )
 from switch_core.gateway.subagent_registration import derive_subagent_registrations
 from switch_core.providers.registry import ProviderNotOffered, require_offered_provider
+from switch_core.quotas import QuotaExceeded, require_agent_room
 from switch_core.request_validation import public_errors
 
 logger = logging.getLogger(__name__)
@@ -597,6 +598,12 @@ async def register_known_subagents(
                     + ". Pass overwrite=true to re-register."
                 ),
             )
+    # The whole batch against the quota, so it is refused before any is made.
+    new = [d for d in derived if await agent_store.get_by_name(session, d.name) is None]
+    try:
+        await require_agent_room(session, protocol.quotas, user.id, parent.id, len(new))
+    except QuotaExceeded as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     # Not held across registration, which opens its own session and calls every bridge.
     await session.commit()

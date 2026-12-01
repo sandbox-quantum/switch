@@ -50,6 +50,7 @@ from switch_core.gateway.schemas import (
     CreateApiKeyResponse,
     RevealKeyResponse,
 )
+from switch_core.quotas import CreationQuotas, QuotaExceeded, require_api_key_room
 from switch_core.telemetry import emit_safely
 from switch_core.telemetry.ages import age_days
 
@@ -186,6 +187,12 @@ async def create_api_key(
     user: Annotated[User, Depends(get_current_user)],
     config: Annotated[SwitchConfig, Depends(get_config)],
 ) -> CreateApiKeyResponse:
+    try:
+        await require_api_key_room(
+            session, CreationQuotas.from_config(config), user.id, "registration"
+        )
+    except QuotaExceeded as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     plaintext = secrets.token_urlsafe(32)
     key_hash = hashlib.sha256(plaintext.encode()).hexdigest()
     expires_at = (

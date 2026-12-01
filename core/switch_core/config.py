@@ -447,8 +447,9 @@ class SwitchConfig(BaseSettings):
     # How many live cloud machines may serve any one workspace, under
     # `hosted_launch_capacity`, so one workspace can't take every machine. A box
     # serving several workspaces counts in each. 0 means no per-workspace limit
-    # (Core warns at start when machines can run).
-    hosted_launch_capacity_per_workspace: int = Field(default=0, ge=0, le=100)
+    # (Core warns at start when machines can run), which an operator has to
+    # choose: without it a few accounts could hold every machine.
+    hosted_launch_capacity_per_workspace: int = Field(default=10, ge=0, le=100)
     # The warm pool: how many boxes wait, made ahead, for the
     # next person's first start. 0 makes none (and retires any waiting); at
     # most 50. Waiting and requested pool boxes count towards
@@ -594,6 +595,24 @@ class SwitchConfig(BaseSettings):
     # an operator provisioning workspaces for other people is not that.
     # docs/old/multi-tenancy-phase2-tenants.md, §5.
     gateway_max_workspaces_per_user: int = 3
+
+    # How much one person and one workspace may create (`quotas.py`), counted
+    # in the database so every process agrees. A person is counted in the
+    # workspace they create in. Operators are exempt, as from the workspace
+    # quota. A request past one is refused, naming the setting; nothing that
+    # exists is deleted. The defaults sit well above ordinary use: an official
+    # template creates at most 3 agents and 1 room, and a group request at
+    # most 50 rooms, so the hourly room rate admits two of those. A subagent
+    # is counted against its parent, not its owner or the workspace: one
+    # coding agent can bring a few dozen.
+    quota_agents_per_user: int = Field(default=100, ge=1)
+    quota_agents_per_workspace: int = Field(default=500, ge=1)
+    quota_subagents_per_agent: int = Field(default=100, ge=1)
+    quota_rooms_per_workspace: int = Field(default=5000, ge=1)
+    quota_rooms_per_user_per_hour: int = Field(default=100, ge=1)
+    quota_api_keys_per_user: int = Field(default=50, ge=1)
+    quota_controllers_per_user: int = Field(default=20, ge=1)
+    quota_enrollment_codes_per_user: int = Field(default=10, ge=1)
 
     # Each person may create one organization (`users.organizations_created`),
     # and each organization has one workspace: anyone else joins by

@@ -144,6 +144,7 @@ from switch_core.events import (
 )
 from switch_core.messages.recorded_types import MEMBERSHIP_EVENT_TYPE
 from switch_core.platform_access import administers_on_record
+from switch_core.quotas import UNLIMITED, CreationQuotas, require_agent_room
 from switch_core.room_invites import (
     require_agent_may_add_to_new_room,
     require_agent_may_invite,
@@ -430,6 +431,7 @@ class AgentCore:
     # `__init__`, and `emit_safely` treats None as "report nothing".
     telemetry: TelemetryService | None = None
     sessions: SessionReporter = SessionReporter(None)
+    quotas: CreationQuotas = UNLIMITED
     # None only for the minimal instances tests assemble; the server always
     # supplies it, and a stream without it simply carries no approval outcomes.
     approval_outcomes: ApprovalOutcomes | None = None
@@ -529,6 +531,7 @@ class AgentCore:
         self.bridge_store = bridge_store
         self.session_factory = session_factory
         self.config = config
+        self.quotas = CreationQuotas.from_config(config)
 
     # ── Registration ──────────────────────────────────────────────────────────
 
@@ -590,6 +593,9 @@ class AgentCore:
                 both belong to a tenant and neither can be placed without one.
             InvalidIconUrl: ``icon_url`` is malformed or points somewhere unsafe.
             InvalidDisplayName: ``display_name`` is over-long or unsafe to render.
+            QuotaExceeded: a new agent past its owner's or the workspace's
+                quota (`quotas.py`). A ValueError, so every caller refuses it
+                as it does a bad name, with the reason.
             AgentExistsError: agent with this name exists and ``overwrite`` is
                 False, or the existing agent is owned by another user
                 (``agents.name`` is unique per tenant, but re-registration
@@ -677,6 +683,9 @@ class AgentCore:
                 # reserved keeps reconnecting, and a room-wide mention in a
                 # room it belongs to is refused instead.
                 reject_reserved_mention_name(name, kind="Agent name")
+                await require_agent_room(
+                    session, self.quotas, owner_id, parent_agent_id
+                )
                 agent_id = await self._create_agent(
                     session=session,
                     name=name,

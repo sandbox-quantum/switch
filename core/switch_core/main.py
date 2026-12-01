@@ -255,6 +255,7 @@ from switch_core.process_identity import new_process_id
 from switch_core.process_lease import ProcessLease
 from switch_core.provisioning import Provisioning
 from switch_core.provisioning.postgres import PostgresProvisioning
+from switch_core.quotas import CreationQuotas
 from switch_core.retention.audit_history import check_purge_function
 from switch_core.retention.erasure import ErasureService, erasure_loop
 from switch_core.retention.service import retention_loop
@@ -1242,6 +1243,7 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
         telemetry=telemetry,
         room_cache=room_cache,
     )
+    room_service.use_quotas(CreationQuotas.from_config(config))
     collab_lifecycle._room_service = room_service
 
     # The rename and delete commands reach AgentCore through this, bound once

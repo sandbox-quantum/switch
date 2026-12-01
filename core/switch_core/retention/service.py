@@ -14,7 +14,8 @@ never holds a long lock, and each whether or not the others failed:
    This runs whatever the policy: an orphaned file is not something any
    workspace chose to keep.
 4. Deletes settled approval requests, lapsed invitations, expired install
-   links and finished controller operations once `SETTLED_GRACE` has passed.
+   links and finished controller operations once `SETTLED_GRACE` has passed,
+   and enrollment codes as soon as they expire unused.
 
 After the tenants, it purges the audit history of workspaces deleted more than
 `AUDIT_HISTORY_HORIZON` ago (`retention/audit_history.py`). A live workspace's
@@ -69,6 +70,7 @@ class RetentionPass:
     invitations: int
     install_states: int
     operations: int
+    enrollment_codes: int
     backlog: bool
     failed: tuple[str, ...]
 
@@ -135,6 +137,7 @@ class RetentionService:
             failed.append("media")
 
         approvals = invitations = install_states = operations = 0
+        enrollment_codes = 0
         settled_before = now - SETTLED_GRACE
         try:
             async with tenant_session(self._sessions, tenant_id) as db, db.begin():
@@ -150,6 +153,9 @@ class RetentionService:
                 operations = await self._retention.delete_finished_operations(
                     db, settled_before
                 )
+                enrollment_codes = (
+                    await self._retention.delete_expired_enrollment_codes(db, now)
+                )
         except Exception:
             logger.exception(
                 "Retention could not prune leftover records in tenant %s", tenant_id
@@ -164,6 +170,7 @@ class RetentionService:
             invitations=invitations,
             install_states=install_states,
             operations=operations,
+            enrollment_codes=enrollment_codes,
             backlog=message_backlog or upload_backlog or media_backlog,
             failed=tuple(failed),
         )
@@ -182,6 +189,7 @@ class RetentionService:
             or invitations
             or install_states
             or operations
+            or enrollment_codes
         ):
             logger.info("Retention in tenant %s: %s", tenant_id, result)
         return result

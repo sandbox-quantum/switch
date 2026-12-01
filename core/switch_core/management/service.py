@@ -130,6 +130,13 @@ from switch_core.providers.registry import (
     provider_ids,
     require_offered_provider,
 )
+from switch_core.quotas import (
+    UNLIMITED,
+    CreationQuotas,
+    QuotaExceeded,
+    require_controller_room,
+    require_enrollment_code_room,
+)
 from switch_core.user_changes import MACHINE, MANAGED_AGENT, UserChangePublisher
 from switch_core.visibility.awake_usage import (
     record_awake_minutes,
@@ -204,6 +211,8 @@ class ManagementSettings:
     # How long a box lets a message wait for room before it lets it go and its agent shows
     # `waiting_too_long`: `hosted_wait_limit_minutes`, sent in every status answer.
     wait_limit_seconds: int = 600
+    # What one person may enroll and issue (`quotas.py`).
+    quotas: CreationQuotas = UNLIMITED
 
 
 @dataclass(frozen=True)
@@ -361,6 +370,7 @@ class ManagementService:
             self.signals.credential_replaced(twin.id)
             self.user_changes.publish(tenant_id, owner_id, MACHINE, twin.id)
             return Enrolled(twin, credential, adopted=True)
+        await self._require_controller_room(session, owner_id)
         key, credential = await self._new_hash_only_key(
             session,
             owner_id=owner_id,
@@ -391,6 +401,15 @@ class ManagementService:
             owner_id,
         )
         return Enrolled(controller, credential, adopted=False)
+
+    async def _require_controller_room(
+        self, session: AsyncSession, owner_id: str
+    ) -> None:
+        """Refuse a new controller past its owner's quota."""
+        try:
+            await require_controller_room(session, self.settings.quotas, owner_id)
+        except QuotaExceeded as exc:
+            raise ManagementError(403, reason_codes.FORBIDDEN, str(exc)) from exc
 
     async def _device_to_take_over(
         self,
@@ -516,6 +535,12 @@ class ManagementService:
         self, session: AsyncSession, *, owner_id: str
     ) -> tuple[str, datetime]:
         await self._refuse_archived(session, require_tenant_id())
+        try:
+            await require_enrollment_code_room(
+                session, self.settings.quotas, owner_id, self.now()
+            )
+        except QuotaExceeded as exc:
+            raise ManagementError(403, reason_codes.FORBIDDEN, str(exc)) from exc
         key, code = await self._new_hash_only_key(
             session,
             owner_id=owner_id,
@@ -670,6 +695,9 @@ class ManagementService:
                 session, tenant_id, twin, description, public_key
             )
         else:
+            # A Switch Cloud machine's is bounded by the hosted capacity instead.
+            if machine is None:
+                await self._require_controller_room(session, consumed.owner_id)
             controller_key, credential = await self._new_hash_only_key(
                 session,
                 owner_id=consumed.owner_id,

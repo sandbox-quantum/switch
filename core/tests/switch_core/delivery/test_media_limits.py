@@ -160,7 +160,7 @@ async def test_a_workspace_at_its_quota_stores_nothing_until_space_is_freed(
         await session.commit()
     with pytest.raises(WorkspaceMediaFull):
         await _admit(limits, session_factory, [101])
-    await RetentionService(session_factory).apply(
+    await RetentionService(session_factory, staged_upload_ttl=timedelta(days=1)).apply(
         datetime.now(UTC), timedelta(minutes=1)
     )
     await _admit(limits, session_factory, [101])

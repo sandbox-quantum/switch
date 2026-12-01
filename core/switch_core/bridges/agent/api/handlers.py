@@ -106,6 +106,7 @@ from switch_core.feature_flags import BOX_CLUSTER_ONLY_FLAGS
 from switch_core.gateway.known_agents import known_agent
 from switch_core.observability.catalogue import AGENT_CONNECTIONS_REFUSED
 from switch_core.observability.metrics import metrics
+from switch_core.quotas import QuotaExceeded, require_agent_room
 from switch_core.request_validation import public_errors
 from switch_core.trust.client import GuardrailBlockedError
 from switch_core.version import switch_core_version
@@ -400,6 +401,18 @@ async def register_known_agents_bulk_endpoint(
                     + ". Pass overwrite=true to re-register."
                 ),
             )
+    # The whole batch against the quota, so it is refused before any is made.
+    new = [
+        name
+        for _, name, _ in derived
+        if await protocol.agent_store.get_by_name(session, name) is None
+    ]
+    try:
+        await require_agent_room(
+            session, protocol.quotas, owner_id, parent.id, len(new)
+        )
+    except QuotaExceeded as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     # Not held across registration, which opens its own session and calls every bridge.
     await session.commit()

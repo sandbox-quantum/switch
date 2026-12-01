@@ -181,6 +181,10 @@ After a 30-day grace period, every pass also deletes:
   expired), and any still open that are older than the grace period: an open
   operation expires an hour after it is created.
 
+With no grace period, it also deletes the controller enrollment codes a person
+issued that expired unused, with the credential each code was. A code given to
+a Switch Cloud machine is replaced by that machine's own flow and is left.
+
 ### What is deliberately not touched
 
 - **A live workspace's audit log** (`audit_events`). It is append-only by

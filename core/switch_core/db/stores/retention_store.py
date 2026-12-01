@@ -29,8 +29,10 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from switch_core.db.models import (
+    AgentControllerEnrollmentCode,
     AgentControllerOperation,
     AgentEventRow,
+    ApiKey,
     ApprovalRequest,
     BridgeMessageMap,
     Invitation,
@@ -350,6 +352,31 @@ class RetentionStore:
                 AgentControllerOperation.state.not_in(OPEN_STATES)
                 | (AgentControllerOperation.created_at < before),
             )
+        )
+        return _rowcount(result)
+
+    async def delete_expired_enrollment_codes(
+        self, session: AsyncSession, before: datetime
+    ) -> int:
+        """Delete controller enrollment codes a person issued that expired
+        unused before `before`, and the credential each was. A code a Switch
+        Cloud machine was given is its machine's to replace, and is left."""
+        lapsed = (
+            AgentControllerEnrollmentCode.tenant_id == require_tenant_id(),
+            AgentControllerEnrollmentCode.used_at.is_(None),
+            AgentControllerEnrollmentCode.expires_at < before,
+            AgentControllerEnrollmentCode.machine_workspace_id.is_(None),
+        )
+        await session.execute(
+            delete(ApiKey).where(
+                ApiKey.tenant_id == require_tenant_id(),
+                ApiKey.id.in_(
+                    select(AgentControllerEnrollmentCode.api_key_id).where(*lapsed)
+                ),
+            )
+        )
+        result = await session.execute(
+            delete(AgentControllerEnrollmentCode).where(*lapsed)
         )
         return _rowcount(result)
 
