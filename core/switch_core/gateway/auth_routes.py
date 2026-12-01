@@ -66,19 +66,19 @@ from switch_core.gateway.auth import (
     get_authenticated_user_id,
     get_current_user,
     hash_password_off_loop,
-    identity_session_of,
+    identity_session_claim,
     in_linked_organization,
     initial_tenant_claim,
     list_held_memberships,
     list_tenant_memberships,
     operator_entered_workspace,
     password_matches_off_loop,
+    session_claims,
     session_identity,
     session_signed_in,
     session_tenant,
     set_session_cookie,
     sign_out_session,
-    signed_claims,
     signed_in_now,
     signup_refused_by_edge,
     tenants_held_by,
@@ -526,8 +526,13 @@ async def _end_this_browsers_identity_session(
     signing out of it does, and answer where the browser goes to end it at
     WorkOS too. None for a cookie that stands on none, or one opened from
     Switch Console's one-time link (`logout`)."""
-    payload = signed_claims(request, config.keyring)
-    identity_session = None if payload is None else identity_session_of(payload)
+    token = request.cookies.get("switch_auth")
+    payload = (
+        None
+        if token is None
+        else session_claims(token, config.keyring, check_expiry=False)
+    )
+    identity_session = None if payload is None else identity_session_claim(payload)
     if payload is None or identity_session is None:
         return None
     session_id = payload.get(SESSION_ID_CLAIM)
@@ -1016,12 +1021,8 @@ async def delete_my_account(
     response.delete_cookie("switch_auth", path="/")
     # Its row went with the account; its AuthKit session is ended here, and
     # left to the browser only when WorkOS could not be asked.
-    end_session_url = (
-        None
-        if this_browser is None
-        else await identity_sessions.end_after_deletion(
-            user.id, this_browser, _sign_out_return(config)
-        )
+    end_session_url = await identity_sessions.end_after_deletion(
+        user.id, [], this_browser, _sign_out_return(config)
     )
     return DeleteAccountProgress(
         ok=True, finished=True, waiting=None, end_session_url=end_session_url
@@ -1106,15 +1107,11 @@ async def reset_test_account(
         raise
     background.add_task(notices.send_all, changes)
     this_browser = next((row for row in live if row.id == here), None)
-    await identity_sessions.revoke_at_provider(
-        user_id, [row for row in live if row is not this_browser]
-    )
-    end_session_url = (
-        None
-        if this_browser is None
-        else await identity_sessions.end_after_deletion(
-            user_id, this_browser, _sign_out_return(config)
-        )
+    end_session_url = await identity_sessions.end_after_deletion(
+        user_id,
+        [row for row in live if row is not this_browser],
+        this_browser,
+        _sign_out_return(config),
     )
     response.delete_cookie("switch_auth", path="/")
     return StartOverResponse(

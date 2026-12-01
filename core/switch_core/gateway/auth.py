@@ -400,32 +400,20 @@ def _session_key(token: str, keyring: Keyring) -> bytes | str:
         raise jwt.InvalidTokenError(str(exc)) from exc
 
 
-def signed_claims(request: HTTPConnection, keyring: Keyring) -> dict | None:
-    """The session cookie's claims, its signature checked but not its
-    expiry, or None with no cookie or one that is not ours. For signing out,
-    which ends what an expired cookie stood on too."""
-    token = request.cookies.get("switch_auth")
-    if token is None:
-        return None
+def session_claims(
+    token: str, keyring: Keyring, *, check_expiry: bool
+) -> dict[str, Any] | None:
+    """A session token's claims, if its signature checks out and, with
+    `check_expiry`, it has not expired; None otherwise. Signing out reads
+    them without the expiry, since it ends what an expired cookie stood on
+    too. Reads nothing: whether the session was ended since, or the user is
+    still there, is for authentication to ask."""
     try:
-        payload: dict = jwt.decode(
+        payload = jwt.decode(
             token,
             _session_key(token, keyring),
             algorithms=[JWT_ALGORITHM],
-            options={"verify_exp": False},
-        )
-    except jwt.InvalidTokenError:
-        return None
-    return payload
-
-
-def session_claims(token: str, keyring: Keyring) -> dict[str, Any] | None:
-    """A session token's claims, if its signature checks out and it has not
-    expired; None otherwise. Reads nothing: whether the session was ended
-    since, or the user is still there, is for authentication to ask."""
-    try:
-        payload = jwt.decode(
-            token, _session_key(token, keyring), algorithms=[JWT_ALGORITHM]
+            options={"verify_exp": check_expiry},
         )
     except jwt.InvalidTokenError:
         return None
@@ -434,7 +422,7 @@ def session_claims(token: str, keyring: Keyring) -> dict[str, Any] | None:
 
 def session_subject(token: str, keyring: Keyring) -> str | None:
     """The user a session token names, as `session_claims` reads it."""
-    payload = session_claims(token, keyring)
+    payload = session_claims(token, keyring, check_expiry=True)
     subject = payload.get("sub") if payload is not None else None
     return subject if isinstance(subject, str) else None
 
@@ -478,7 +466,7 @@ def _session_claims(request: HTTPConnection, config: SwitchConfig) -> dict:
     payload = decode_jwt(token, config.keyring)
     request.state.session_auth_time = _auth_time(payload)
     request.state.session_id = _session_id(payload)
-    request.state.identity_session = identity_session_of(payload)
+    request.state.identity_session = identity_session_claim(payload)
     return payload
 
 
@@ -493,7 +481,7 @@ def _session_id(payload: dict) -> str | None:
     return session_id if isinstance(session_id, str) else None
 
 
-def identity_session_of(payload: dict) -> str | None:
+def identity_session_claim(payload: dict) -> str | None:
     """The identity-provider session a session's claims stand on, if any."""
     value = payload.get(IDENTITY_SESSION_CLAIM)
     return value if isinstance(value, str) and value else None
@@ -563,7 +551,7 @@ async def _check_session(
     caller already holds; both are read on it."""
     _refuse_ended_session(current_version, payload)
     await _refuse_signed_out_session(db, payload)
-    identity_session = identity_session_of(payload)
+    identity_session = identity_session_claim(payload)
     if identity_session is not None:
         await identity_sessions_of(connection).require_live(
             db, payload["sub"], identity_session
@@ -786,7 +774,7 @@ async def signed_in_user(
         return None
     if await _signed_out(session, _session_id(payload)):
         return None
-    identity_session = identity_session_of(payload)
+    identity_session = identity_session_claim(payload)
     if identity_session is not None and not await identity_sessions_of(request).live_on(
         session, user.id, identity_session
     ):
@@ -1921,7 +1909,7 @@ async def authenticate_socket(
         expires_at=float(payload["exp"]),
         session_version=_session_version(payload),
         session_id=_session_id(payload),
-        identity_session=identity_session_of(payload),
+        identity_session=identity_session_claim(payload),
     )
 
 
