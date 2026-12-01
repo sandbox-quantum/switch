@@ -115,6 +115,20 @@ describe("SetupGate", () => {
     expect(api.answerTeamSurvey).not.toHaveBeenCalled();
   });
 
+  it("never tells someone who has not accepted any license yet that it has changed", async () => {
+    // The survey was answered before, and the gate loads again: a reload, or
+    // coming back to the page, before the license was accepted.
+    server({ answered: true, accepted: null });
+    renderGate();
+    expect(
+      await screen.findByText("Switch is offered under this license. Read it, then accept it to get started."),
+    ).toBeTruthy();
+    expect(screen.queryByText(/has changed/)).toBeNull();
+    fireEvent.click(await screen.findByRole("button", { name: "I have reviewed and accept the license" }));
+    await waitFor(() => expect(api.acceptLicense).toHaveBeenCalledWith("v2"));
+    expect(await screen.findByText("The dashboard")).toBeTruthy();
+  });
+
   it("shows why the license can't be shown, and offers nothing to accept", async () => {
     server({ answered: true, accepted: "v1" });
     api.fetchLicense.mockRejectedValue(new Error("This server can't read the license it is offered under"));

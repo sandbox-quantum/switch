@@ -67,7 +67,10 @@ function FirstRunSteps({ children }: { children: ReactNode }) {
   if (steps.license.accepted_version !== steps.license.version)
     return (
       <LicenseStep
-        signingUp={steps.firstTime}
+        // Someone who has never accepted one is still signing up, even when
+        // the gate loads again after the survey (a reload, coming back): only
+        // someone who accepted an older version is told the license changed.
+        signingUp={steps.firstTime || steps.license.accepted_version === null}
         onAccepted={(license) => setSteps({ ...steps, license })}
       />
     );
