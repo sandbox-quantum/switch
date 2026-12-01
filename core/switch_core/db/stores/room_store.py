@@ -1241,6 +1241,45 @@ class RoomStore:
             by_room.setdefault(room_id, {})[client_id] = transport_user_id
         return by_room
 
+    async def rooms_missing_clients(
+        self,
+        session: AsyncSession,
+        tenant_id: str,
+        system_client_ids: Collection[str],
+    ) -> list[str]:
+        """The ids of `tenant_id`'s rooms, archived ones left out, that lack
+        one of `system_client_ids` or the client of one of their agents.
+
+        Only those rooms come back, so the rows read do not grow with the
+        rooms that are whole. Filtered on the room's own tenant, as a fan-out
+        over tenants must be (`db/tenant_lookup.py`)."""
+        live = and_(Room.tenant_id == tenant_id, Room.archived_at.is_(None))
+        missing_agent = (
+            select(room_agents.c.room_id)
+            .join(Room, Room.id == room_agents.c.room_id)
+            .join(Agent, Agent.id == room_agents.c.agent_id)
+            .join(Client, Client.id == Agent.client_id)
+            .where(
+                live,
+                ~exists().where(
+                    ClientRoom.room_id == room_agents.c.room_id,
+                    ClientRoom.client_id == Client.id,
+                ),
+            )
+        )
+        wanted = set(system_client_ids)
+        if not wanted:
+            result = await session.execute(missing_agent.distinct())
+            return list(result.scalars().all())
+        present = (
+            select(sa_func.count())
+            .where(ClientRoom.room_id == Room.id, any_of(ClientRoom.client_id, wanted))
+            .scalar_subquery()
+        )
+        missing_system = select(Room.id).where(live, present < len(wanted))
+        result = await session.execute(union(missing_agent, missing_system))
+        return list(result.scalars().all())
+
     async def get_by_bridge(self, session: AsyncSession, bridge_id: str) -> list[Room]:
         result = await session.execute(select(Room).where(Room.bridge_id == bridge_id))
         return list(result.scalars().all())
