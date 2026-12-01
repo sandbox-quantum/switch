@@ -1913,3 +1913,21 @@ async def test_the_record_carries_the_attempt(
     body = record_body(await world.migrations.record(ada.id))
     assert body["attempt"] == 0
     assert len(body) == 8
+
+
+async def test_a_box_that_isn_t_the_person_s_is_refused_as_a_target(
+    session_factory: async_sessionmaker[AsyncSession], people: dict[str, Any]
+) -> None:
+    """The namespace a move acts on is only ever read for the person's own
+    machine: another person's is refused, never named."""
+    world = World(session_factory)
+    ada, op = people["ada"], people["op"]
+    machine_id, _controller, _agent = await world.v1_machine(ada)
+    with no_tenant():
+        async with session_factory() as session:
+            machine = await session.get(CloudMachine, machine_id)
+            assert machine is not None
+            assert await world.migrations._box_namespace(session, machine, ada.id)
+            with pytest.raises(MigrationRefused) as refused:
+                await world.migrations._box_namespace(session, machine, op.id)
+    assert refused.value.code == "target_mismatch"
