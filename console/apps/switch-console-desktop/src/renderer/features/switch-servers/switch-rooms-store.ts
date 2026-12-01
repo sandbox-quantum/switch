@@ -431,6 +431,13 @@ export class SwitchRoomsStore {
     return this.namedWorkspacesInScope([...this.roomListErrors.keys()]);
   }
 
+  /** Whether the last read of an agent's rooms failed in a workspace on
+   * screen. A failure kept for a workspace that is not on screen does not count. */
+  get membershipFailedInScope(): boolean {
+    const inScope = this.workspaceIdsInScope;
+    return [...this.errors.keys()].some((k) => inScope.some((id) => k.startsWith(`${id}:`)));
+  }
+
   /**
    * Workspaces on screen that were never asked because Switch Console is not
    * signed in to their server.
