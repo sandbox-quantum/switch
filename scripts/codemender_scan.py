@@ -70,10 +70,35 @@ Branch lifecycle:
      whether complex vulnerabilities — where an LLM might generate a
      slightly different fix each time — would behave the same way.
 
+  Findings whose fixes always fail:
+     A finding can fail every cm fix within seconds with
+     "[permission_denied] The caller does not have permission" while fixes
+     for other findings succeed. The cause is unconfirmed. In the case seen
+     so far the finding came from a find session that failed at the moment
+     it reported the finding, and cm stored it anyway, under a locally
+     generated ID rather than the one the server reported and without the
+     finding's details. Keeping such a record and listing it as OPEN is a
+     cm bug. It does not fully explain the error, though: a fix run with
+     gemini-3.8-flash got further on the same finding than any run with
+     gemini-3.8-flash-cyber.
+
+     cm has no command to dismiss a finding or change its status, so this
+     script cannot clear it. It stays in cm report; the failed-fix guard
+     below skips it after its second failed fix. Whether a later scan
+     replaces it with a fixable finding is unknown — cm may match the new
+     result to the old record by fingerprint.
+
   Guard rails:
-  - Stale sessions (active but no update for 1 hour) are cancelled first.
-  - Active non-stale sessions cause an early exit.
+  - Abandoned sessions are cancelled first. A session cm lists as active is
+    abandoned when no cm process is running (cm leaves a killed session
+    marked active in its database), or when it has had no update for 1 hour
+    (a hung run, checked while a cm process is running).
+  - Other active sessions cause an early exit. Abandoned ones never do, even
+    if cancelling them fails.
   - Each calendar day (UTC, anchored at 05:00) gets at most one branch.
+  - A finding whose fix has failed twice is skipped permanently. This also
+    drops a real finding whose fixes failed for a passing reason (outage,
+    quota); the only reset is cm clean, which wipes cm's local history.
 """
 
 from __future__ import annotations
@@ -408,7 +433,7 @@ def query_sessions(
     """
     if not CM_STATE_DB.is_file():
         return []
-    conn = sqlite3.connect(str(CM_STATE_DB))
+    conn = sqlite3.connect(f"{CM_STATE_DB.as_uri()}?mode=ro", uri=True)
     try:
         clauses: list[str] = []
         params: list[str] = []
@@ -446,47 +471,173 @@ class CancelResult:
     failed: list[dict[str, str]] = field(default_factory=list)
 
 
-def cancel_stale_sessions(notifier: Notifier, dry_run: bool) -> CancelResult:
-    """Cancel sessions that are active but stale (no update for over an hour)."""
-    cr = CancelResult()
+def cm_process_running() -> bool:
+    """Whether any live (non-zombie) cm process exists on this machine.
+
+    cm leaves a killed session marked active in state.db. cm session list
+    shows such sessions as "expired", but by a cutoff that is built into cm
+    and not documented, so this script checks for a process instead: every
+    cm find and cm fix it starts is a cm process until it ends.
+    """
+    for proc in Path("/proc").iterdir():
+        if not proc.name.isdigit():
+            continue
+        try:
+            if (proc / "comm").read_text().strip() != "cm":
+                continue
+            stat = (proc / "stat").read_text()
+        except OSError:
+            continue
+        if stat.rsplit(")", 1)[1].split()[0] != "Z":
+            return True
+    return False
+
+
+ABANDONED_NO_PROCESS = "no cm process running"
+ABANDONED_NO_UPDATE = "no update for 1 hour"
+
+
+@dataclass
+class ActiveSessions:
+    live: list[SessionInfo]
+    abandoned: list[tuple[SessionInfo, str]]
+
+
+def classify_active_sessions(dry_run: bool) -> ActiveSessions:
+    """Split the sessions cm lists as active into live and abandoned ones."""
     if dry_run:
-        print("[dry-run] Would check for stale (expired) sessions")
-        return cr
+        print("[dry-run] Would check for running and abandoned Codemender sessions")
+        return ActiveSessions(live=[], abandoned=[])
     sessions = query_sessions(statuses=ACTIVE_STATUSES_SQL)
-    stale = [s for s in sessions if s.is_stale()]
-    for s in stale:
+    if not sessions:
+        return ActiveSessions(live=[], abandoned=[])
+    if not cm_process_running():
+        return ActiveSessions(
+            live=[], abandoned=[(s, ABANDONED_NO_PROCESS) for s in sessions]
+        )
+    return ActiveSessions(
+        live=[s for s in sessions if not s.is_stale()],
+        abandoned=[(s, ABANDONED_NO_UPDATE) for s in sessions if s.is_stale()],
+    )
+
+
+def cancel_abandoned_sessions(
+    abandoned: list[tuple[SessionInfo, str]], notifier: Notifier
+) -> CancelResult:
+    cr = CancelResult()
+    for s, reason in abandoned:
         cancel = run_cm(
             ["cm", "session", "cancel", s.session_id], check=False
         )
         if cancel.returncode == 0:
             cr.cancelled.append(s.session_id)
-            print(f"Cancelled stale session: {s.session_id}")
+            print(f"Cancelled abandoned session ({reason}): {s.session_id}")
         else:
             error = cancel.stderr.strip()[:200]
             cr.failed.append({"id": s.session_id, "error": error})
             print(
-                f"ERROR: failed to cancel {s.session_id}: {error}",
+                f"ERROR: failed to cancel abandoned session {s.session_id}: {error}",
                 file=sys.stderr,
             )
     if cr.cancelled or cr.failed:
+        reasons = {s.session_id: reason for s, reason in abandoned}
         parts = []
         if cr.cancelled:
-            ids = ", ".join(f"`{s}`" for s in cr.cancelled)
-            parts.append(f"Cancelled {len(cr.cancelled)} stale session(s): {ids}")
+            ids = ", ".join(f"`{i}` ({reasons[i]})" for i in cr.cancelled)
+            parts.append(f"Cancelled {len(cr.cancelled)} abandoned session(s): {ids}")
         if cr.failed:
-            failed_ids = ", ".join(f"`{f['id']}`" for f in cr.failed)
-            parts.append(f"Failed to cancel: {failed_ids}")
+            failed_ids = ", ".join(f"`{f['id']}` ({reasons[f['id']]})" for f in cr.failed)
+            parts.append(
+                f"Failed to cancel: {failed_ids}. They no longer block this script."
+            )
         notifier.log("\n".join(parts))
     return cr
 
 
-def check_running_sessions(dry_run: bool) -> list[str]:
-    """Return session IDs of active, non-stale sessions."""
-    if dry_run:
-        print("[dry-run] Would check for running Codemender sessions")
-        return []
-    sessions = query_sessions(statuses=ACTIVE_STATUSES_SQL)
-    return [s.session_id for s in sessions if not s.is_stale()]
+MAX_FIX_FAILURES = 2
+
+
+def fix_failure_counts() -> dict[str, int]:
+    """Count failed fix sessions per finding ID, across all of cm's history.
+
+    Some findings fail every fix (see "Findings whose fixes always fail" in
+    the module docstring), and cm offers no way to dismiss them. Counting
+    failures lets the script skip them.
+    """
+    counts: dict[str, int] = {}
+    for s in query_sessions(statuses=("FAILED",), session_type="FIX"):
+        counts[s.target] = counts.get(s.target, 0) + 1
+    return counts
+
+
+def split_blocked_findings(
+    findings: list[dict[str, str]],
+) -> tuple[list[dict[str, str]], list[tuple[dict[str, str], int]]]:
+    """Split findings into fixable ones (sorted by severity) and blocked ones.
+
+    A finding is blocked once its fix has failed MAX_FIX_FAILURES times.
+    """
+    if not findings:
+        return [], []
+    failures = fix_failure_counts()
+    fixable: list[dict[str, str]] = []
+    blocked: list[tuple[dict[str, str], int]] = []
+    for f in sorted(findings, key=severity_key):
+        count = failures.get(finding_id(f), 0)
+        if count >= MAX_FIX_FAILURES:
+            blocked.append((f, count))
+        else:
+            fixable.append(f)
+    return fixable, blocked
+
+
+def record_blocked_findings(
+    result: InvocationResult, blocked: list[tuple[dict[str, str], int]]
+) -> None:
+    if not blocked:
+        return
+    result.add_action(
+        "skip_failed_findings",
+        ", ".join(f"{finding_id(f)} ({count} failed fixes)" for f, count in blocked),
+    )
+
+
+def report_failed_fix(notifier: Notifier, result: InvocationResult) -> None:
+    """Report, once, a dispatched fix that ended without changes.
+
+    commit_completed_fix removes the pending-fix file only when the fix left
+    changes behind, so a file still present here belongs to a fix that changed
+    nothing. Removing it afterwards keeps the report to one per fix.
+    """
+    try:
+        pending = json.loads(Path(PENDING_FIX_FILE).read_text())
+    except FileNotFoundError:
+        return
+    fid = pending["finding_id"]
+    latest = next(
+        (s for s in query_sessions(session_type="FIX") if s.target == fid), None
+    )
+    status = latest.status.upper() if latest else "UNKNOWN (no fix session found)"
+    if status == "FAILED":
+        count = fix_failure_counts().get(fid, 0)
+        if count >= MAX_FIX_FAILURES:
+            outcome = (
+                "skipping it permanently (see \"Findings whose fixes always "
+                "fail\" in the script's docstring)."
+            )
+        else:
+            outcome = "it will be retried."
+        msg = f"Fix for `{fid}` failed ({count}/{MAX_FIX_FAILURES}) — {outcome}"
+        result.errors.append(msg)
+        result.add_action("fix_failed", fid)
+        print(msg, file=sys.stderr)
+        notifier.log(msg)
+    elif status != "COMPLETED":
+        msg = f"Fix for `{fid}` ended with status {status} and no changes."
+        result.errors.append(msg)
+        print(msg, file=sys.stderr)
+        notifier.log(msg)
+    os.remove(PENDING_FIX_FILE)
 
 
 def pull_latest(dry_run: bool) -> None:
@@ -605,6 +756,10 @@ def get_findings(dry_run: bool) -> tuple[list[dict[str, str]], str | None]:
         except (json.JSONDecodeError, TypeError):
             continue
     return all_findings, last_log
+
+
+def finding_id(finding: dict[str, str]) -> str:
+    return finding.get("id", finding.get("finding_id", "unknown"))
 
 
 def severity_key(finding: dict[str, str]) -> int:
@@ -752,18 +907,18 @@ def commit_completed_fix(dry_run: bool) -> tuple[str | None, list[str]]:
 
 def dispatch_fix(finding: dict[str, str], dry_run: bool) -> str | None:
     """Start cm fix for one finding in the background. Returns session log path."""
-    finding_id = finding.get("id", finding.get("finding_id", "unknown"))
+    fid = finding_id(finding)
     severity = finding.get("severity", "UNKNOWN").upper()
     title = finding.get("title", finding.get("summary", "unknown finding"))
     scope = finding.get("file", finding.get("location", "security"))
     scope = Path(scope).stem if scope and scope != "security" else "security"
 
     if dry_run:
-        print(f"[dry-run] Would dispatch fix for {finding_id} ({severity}): {title}")
+        print(f"[dry-run] Would dispatch fix for {fid} ({severity}): {title}")
         return None
 
     Path(PENDING_FIX_FILE).write_text(json.dumps({
-        "finding_id": finding_id,
+        "finding_id": fid,
         "severity": severity,
         "title": title,
         "scope": scope,
@@ -774,7 +929,7 @@ def dispatch_fix(finding: dict[str, str], dry_run: bool) -> str | None:
     env = os.environ.copy()
     env["GOOGLE_APPLICATION_CREDENTIALS"] = SA_KEY_PATH
     log = open(CM_SCAN_LOG, "a")
-    log.write(f"\n--- fix {finding_id} started {datetime.now(timezone.utc).isoformat()} ---\n")
+    log.write(f"\n--- fix {fid} started {datetime.now(timezone.utc).isoformat()} ---\n")
     log.flush()
     subprocess.Popen(
         [
@@ -785,7 +940,7 @@ def dispatch_fix(finding: dict[str, str], dry_run: bool) -> str | None:
             "--yes",
             "--bypass-warning",
             "--allow-all-commands",
-            finding_id,
+            fid,
         ],
         cwd=REPO_DIR,
         env=env,
@@ -826,8 +981,9 @@ def format_scan_notification(
 def _run_scan_workflow(
     args: argparse.Namespace, notifier: Notifier, result: InvocationResult
 ) -> None:
-    # 0. Cancel stale sessions (active but expired).
-    cr = cancel_stale_sessions(notifier, args.dry_run)
+    # 0. Cancel abandoned sessions (no cm process, or no update for 1 hour).
+    sessions = classify_active_sessions(args.dry_run)
+    cr = cancel_abandoned_sessions(sessions.abandoned, notifier)
     if cr.cancelled or cr.failed:
         parts = []
         if cr.cancelled:
@@ -837,14 +993,14 @@ def _run_scan_workflow(
             parts.append(f"failed to cancel: {failed_ids}")
             for f in cr.failed:
                 result.errors.append(f"failed to cancel session {f['id']}: {f['error']}")
-        result.add_action("cancel_stale_sessions", "; ".join(parts))
+        result.add_action("cancel_abandoned_sessions", "; ".join(parts))
     else:
-        result.add_action("cancel_stale_sessions", "none found")
+        result.add_action("cancel_abandoned_sessions", "none found")
 
-    # 1. If a session is still running, exit early.
-    active = check_running_sessions(args.dry_run)
-    if active:
-        ids = ", ".join(active)
+    # 1. If a live session is still running, exit early. Abandoned sessions
+    # never block, even when cancelling them failed.
+    if sessions.live:
+        ids = ", ".join(s.session_id for s in sessions.live)
         progress = scan_progress()
         detail = f"active: {ids}"
         if progress:
@@ -878,6 +1034,8 @@ def _run_scan_workflow(
                 "Codemender: the last fix changed gitignored files (build output or "
                 f"bundled dependencies). They were not committed:\n{listed}",
             )
+        if not args.dry_run:
+            report_failed_fix(notifier, result)
 
         # If the branch is from a previous day, push it and return to main.
         if is_branch_expired(branch):
@@ -925,12 +1083,14 @@ def _run_scan_workflow(
         findings, report_log = get_findings(args.dry_run)
         if report_log:
             result.log_paths.add(report_log)
-        remaining = len(findings)
+        fixable, blocked = split_blocked_findings(findings)
+        record_blocked_findings(result, blocked)
+        remaining = len(fixable)
         result.findings_total = remaining
 
         if remaining > 0:
-            next_finding = sorted(findings, key=severity_key)[0]
-            fid = next_finding.get("id", next_finding.get("finding_id", "unknown"))
+            next_finding = fixable[0]
+            fid = finding_id(next_finding)
             sev = next_finding.get("severity", "UNKNOWN")
             title = next_finding.get("title", next_finding.get("summary", ""))
 
@@ -940,6 +1100,8 @@ def _run_scan_workflow(
             result.add_action("dispatch_fix", f"{fid} ({sev}): {title}")
 
             msg = f"Fixing: `{fid}` ({sev}) — {remaining} finding(s) remaining."
+            if blocked:
+                msg += f" {len(blocked)} skipped after repeated fix failures."
             if fix_log:
                 msg += f"\nSession log: `{fix_log}`"
             print(msg)
@@ -954,12 +1116,14 @@ def _run_scan_workflow(
     findings, report_log = get_findings(args.dry_run)
     if report_log:
         result.log_paths.add(report_log)
-    total = len(findings)
+    fixable, blocked = split_blocked_findings(findings)
+    record_blocked_findings(result, blocked)
+    total = len(fixable)
     result.findings_total = total
 
     if total > 0:
         severity_counts: dict[str, int] = {}
-        for f in findings:
+        for f in fixable:
             sev = f.get("severity", "UNKNOWN").upper()
             severity_counts[sev] = severity_counts.get(sev, 0) + 1
         result.severity_counts = severity_counts
@@ -978,8 +1142,8 @@ def _run_scan_workflow(
         result.branch = branch
         result.add_action("create_branch", branch)
 
-        first_finding = sorted(findings, key=severity_key)[0]
-        fid = first_finding.get("id", first_finding.get("finding_id", "unknown"))
+        first_finding = fixable[0]
+        fid = finding_id(first_finding)
         sev = first_finding.get("severity", "UNKNOWN")
         title = first_finding.get("title", first_finding.get("summary", ""))
 
@@ -989,8 +1153,14 @@ def _run_scan_workflow(
         result.add_action("dispatch_fix", f"{fid} ({sev}): {title}")
         return
 
-    # 4. No findings — start a new scan.
-    result.add_action("get_findings", "no open findings")
+    # 4. No fixable findings — start a new scan.
+    if blocked:
+        result.add_action(
+            "get_findings",
+            f"no fixable findings ({len(blocked)} skipped after repeated fix failures)",
+        )
+    else:
+        result.add_action("get_findings", "no open findings")
     pull_latest(args.dry_run)
     result.add_action("pull_latest", "reset to origin/main")
 
