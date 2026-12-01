@@ -425,18 +425,19 @@ class SwitchConfig(BaseSettings):
     # How many cloud machines may exist at once across the whole server (one
     # count, not per workspace); 0 means this server
     # cannot run them. The `hosted_agents` flag is what offers them.
-    hosted_launch_capacity: int = Field(default=0, ge=0, le=100)
+    hosted_launch_capacity: int = Field(default=0, ge=0)
     # How many live cloud machines may serve any one workspace, under
     # `hosted_launch_capacity`, so one workspace can't take every machine. A box
     # serving several workspaces counts in each. 0 means no per-workspace limit
     # (Core warns at start when machines can run).
-    hosted_launch_capacity_per_workspace: int = Field(default=0, ge=0, le=100)
+    hosted_launch_capacity_per_workspace: int = Field(default=0, ge=0)
     # The warm pool: how many boxes wait, made ahead, for the
-    # next person's first start. 0 makes none (and retires any waiting); at
-    # most 50. Waiting and requested pool boxes count towards
+    # next person's first start. 0 makes none (and retires any waiting). Its
+    # size is the deployment's to set, with no maximum here: the box ceiling
+    # and the cost alarms are the spend stop. Waiting and requested pool boxes count towards
     # `hosted_launch_capacity` and `hosted_box_ceiling`, and Core refuses to
     # start if the pool would leave fewer than 2 of either for people.
-    hosted_pool_size: int = Field(default=0, ge=0, le=50)
+    hosted_pool_size: int = Field(default=0, ge=0)
     hosted_idle_stop_minutes: int = Field(default=30, ge=0, le=1440)
     # How long a message may wait for room on a full box before it's let go and the agent shows
     # `waiting_too_long`. Sent to each box controller in Core's answer to its status report.

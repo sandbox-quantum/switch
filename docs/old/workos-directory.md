@@ -113,8 +113,10 @@ are collected (`docs/old/observability.md`):
   was last checked in full.
 
 Only that process reports them, so no reading means no process is running
-the mirror. `deploy/observability/monitors.json` alerts on each; import those
-monitors with `WORKOS_DIRECTORY=1` (see its README).
+the mirror. Alert on each, and only on a deployment that runs the mirror: these
+gauges report nothing elsewhere, so a monitor that fires on no data would fire
+for ever there. Those monitors are maintained with the deployment's
+infrastructure, outside this repository.
 
 For each person it matches (by the WorkOS user their account signs in as):
 
