@@ -4,6 +4,7 @@ passes, and an error in it never stopping a claim."""
 from __future__ import annotations
 
 import pytest
+from test_box_operator import CA, SETTINGS, FakeCore, FakeKube, cfg
 
 from switch_hosted_controller.box_image_rollout import Rollout
 from switch_hosted_controller.box_operator import (
@@ -12,7 +13,6 @@ from switch_hosted_controller.box_operator import (
     ConfigError,
     RolloutConfig,
 )
-from tests.test_box_operator import CA, SETTINGS, FakeCore, FakeKube, cfg
 
 TARGET = "registry.example/hosted-agents-box@sha256:" + "a" * 64
 OLD = "registry.example/hosted-agents-box@sha256:" + "b" * 64
@@ -189,17 +189,30 @@ def test_the_time_a_box_has_had_to_come_ready_counts_the_restart_too() -> None:
         '{"image": "", "stopped": null, "saved_at": 1, "moved": [], "extra": 1}',
     ],
 )
-def test_unreadable_progress_is_set_aside_and_the_pass_starts_again(text: str, caplog) -> None:  # type: ignore[no-untyped-def]
+def test_unreadable_progress_holds_the_rollout_until_someone_clears_it(text: str, caplog) -> None:  # type: ignore[no-untyped-def]
     kube = FakeKube()
     kube.boxes = {"m-a": BOX_A}
     kube.rollout_saved = (text, "7")
     rollout_kube = RolloutKube([BOX_A])
-    op = operator(kube, rollout_kube, Clock())
+    clock = Clock()
+    op = operator(kube, rollout_kube, clock)
     op.run_once()
-    assert "Box image update progress not read back" in caplog.text
+    assert (
+        "Box operator ALERT: the box image update progress (box-rollout) can't be read"
+        in caplog.text
+    )
+    assert rollout_kube.written == []
+    # The unreadable progress is left as it is, for someone to look at.
+    assert kube.rollout_saved == (text, "7")
+    # Held across a restart too.
+    operator(kube, rollout_kube, Clock()).run_once()
+    assert rollout_kube.written == []
+    # Cleared (deleted): the next pass carries on.
+    del kube.rollout_saved
+    clock.now += ROLLOUT_RECHECK_S
+    op.run_once()
     assert rollout_kube.written == [(BOX_A, TARGET)]
-    # Overwritten at the version read, with today's progress.
-    assert kube.rollout_saved[1] == "8"
+    assert kube.rollout_saved[1] == "1"
 
 
 def test_progress_written_meanwhile_is_read_again(caplog) -> None:  # type: ignore[no-untyped-def]
@@ -219,3 +232,26 @@ def test_progress_written_meanwhile_is_read_again(caplog) -> None:  # type: igno
     clock.now += ROLLOUT_RECHECK_S
     op.run_once()
     assert kube.rollout_saved[1] == "51"
+
+
+def test_a_rollout_halted_by_a_failed_canary_stays_halted_after_a_restart() -> None:
+    kube = FakeKube()
+    kube.boxes = {"m-a": BOX_A, "m-b": BOX_B}
+    rollout_kube = RolloutKube([BOX_A, BOX_B])
+    clock = Clock()
+    op = operator(kube, rollout_kube, clock, rollout={"canary": [BOX_A], "ready_within_s": 600})
+    op.run_once()
+    assert rollout_kube.written == [(BOX_A, TARGET)]
+    # The canary wakes but never comes ready: past its time, the rollout stops.
+    rollout_kube.sts[BOX_A]["spec"]["replicas"] = 1
+    clock.now += 601 + ROLLOUT_RECHECK_S
+    op.run_once()
+    assert op._rollout.stopped == BOX_A
+    assert BOX_A in kube.rollout_saved[0]
+
+    restarted = operator(
+        kube, rollout_kube, Clock(), rollout={"canary": [BOX_A], "ready_within_s": 600}
+    )
+    restarted.run_once()
+    assert restarted._rollout.stopped == BOX_A
+    assert rollout_kube.written == [(BOX_A, TARGET)]  # B never moved

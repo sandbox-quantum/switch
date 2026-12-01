@@ -1629,6 +1629,9 @@ class BoxOperator:
         # The saved progress: read back once (`_rollout_loaded`), then written whenever a pass changes it, at the
         # version last read or written.
         self._rollout_loaded = False
+        # Saved progress that couldn't be read: the rollout is held (fails closed) and the progress left as it is,
+        # read again each pass, until someone fixes or deletes `box-rollout`.
+        self._rollout_held = False
         self._rollout_saved: str | None = None
         self._rollout_version: str | None = None
         self._clock = clock
@@ -2083,8 +2086,10 @@ class BoxOperator:
         self._rollout_checked = now
         rollout = self._config.rollout
         try:
-            if not self._rollout_loaded:
+            if not self._rollout_loaded or self._rollout_held:
                 self._load_rollout(now)
+            if self._rollout_held:
+                return  # unreadable progress: nothing moves until someone clears it
             boxes, _ = self._kube.box_map()
             live = sorted(set(live_boxes(boxes, self._removals()).values()))
             settings = RolloutSettings(
@@ -2100,30 +2105,45 @@ class BoxOperator:
         self._save_rollout(now)
 
     def _load_rollout(self, now: float) -> None:
-        """The progress a previous operator saved, read once at the first pass. Unreadable progress is set aside
-        (logged): the pass then starts the rollout again from its first batch, which is safe, since it only ever
-        moves an asleep box and skips one already on the target."""
+        """The progress a previous operator saved, read at the first pass. Progress that can't be read fails closed:
+        the rollout is held, with an ALERT, and the saved progress is never overwritten, so it stays held across
+        restarts too, until someone fixes or deletes `box-rollout` (read again each pass meanwhile)."""
         text, version = self._kube.rollout_state()
         self._rollout_version = version
         self._rollout_loaded = True
+        was_held = self._rollout_held
         if text is None:
+            self._rollout_held = False
+            if was_held:
+                logger.warning("Box image update progress cleared; the rollout starts again.")
+                self._rollout = Rollout()
             return
         try:
-            self._rollout = rollout_from_json(text, now, self._wall())
-            self._rollout_saved = rollout_to_json(self._rollout, now, self._wall())
-            logger.info(
-                "Box image update progress read back: %d box(es) moved%s",
-                len(self._rollout.moved),
-                ", stopped" if self._rollout.stopped else "",
-            )
+            loaded = rollout_from_json(text, now, self._wall())
         except ValueError as error:
-            logger.warning("Box image update progress not read back (%s); starting again.", error)
+            if not was_held:
+                logger.error(
+                    "Box operator ALERT: the box image update progress (%s) can't be read (%s); the rollout is"
+                    " held until it's fixed or deleted.",
+                    ROLLOUT_CONFIGMAP,
+                    error,
+                )
+            self._rollout_held = True
+            return
+        self._rollout = loaded
+        self._rollout_held = False
+        self._rollout_saved = rollout_to_json(self._rollout, now, self._wall())
+        logger.info(
+            "Box image update progress read back: %d box(es) moved%s",
+            len(self._rollout.moved),
+            ", stopped" if self._rollout.stopped else "",
+        )
 
     def _save_rollout(self, now: float) -> None:
         """Writes the progress when this pass changed it (an age moving on alone isn't a change). Never raises: an
         unsaved pass is saved by the next one."""
-        if not self._rollout_loaded:
-            return
+        if not self._rollout_loaded or self._rollout_held:
+            return  # held: the unreadable progress stays for someone to look at
         moved = {ns: (m.stage, m.ready) for ns, m in self._rollout.moved.items()}
         shape = json.dumps([self._rollout.image, self._rollout.stopped, sorted(moved.items())])
         if shape == getattr(self, "_rollout_shape", None):
