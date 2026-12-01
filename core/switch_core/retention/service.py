@@ -13,8 +13,8 @@ never holds a long lock, and each whether or not the others failed:
    were deleted by step 1, their uploads by step 2, or by deleting a room.
    This runs whatever the policy: an orphaned file is not something any
    workspace chose to keep.
-4. Deletes settled approval requests, lapsed invitations and expired install
-   links once `SETTLED_GRACE` has passed.
+4. Deletes settled approval requests, lapsed invitations, expired install
+   links and finished controller operations once `SETTLED_GRACE` has passed.
 
 After the tenants, it purges the audit history of workspaces deleted more than
 `AUDIT_HISTORY_HORIZON` ago (`retention/audit_history.py`). A live workspace's
@@ -42,8 +42,9 @@ from switch_core.tenant_context import no_tenant, tenant_scope
 
 logger = logging.getLogger(__name__)
 
-#: How long a settled approval, lapsed invitation or expired install link is
-#: kept, so an operator asking what happened to one can still see it.
+#: How long a settled approval, lapsed invitation, expired install link or
+#: finished controller operation is kept, so an operator asking what happened
+#: to one can still see it.
 SETTLED_GRACE = timedelta(days=30)
 #: How old an unreferenced file must be before it is deleted; see
 #: `retention_store._UNREFERENCED_BLOBS`.
@@ -67,6 +68,7 @@ class RetentionPass:
     approvals: int
     invitations: int
     install_states: int
+    operations: int
     backlog: bool
     failed: tuple[str, ...]
 
@@ -132,7 +134,7 @@ class RetentionService:
             logger.exception("Retention could not sweep files in tenant %s", tenant_id)
             failed.append("media")
 
-        approvals = invitations = install_states = 0
+        approvals = invitations = install_states = operations = 0
         settled_before = now - SETTLED_GRACE
         try:
             async with tenant_session(self._sessions, tenant_id) as db, db.begin():
@@ -143,6 +145,9 @@ class RetentionService:
                     db, settled_before
                 )
                 install_states = await self._retention.delete_expired_install_states(
+                    db, settled_before
+                )
+                operations = await self._retention.delete_finished_operations(
                     db, settled_before
                 )
         except Exception:
@@ -158,6 +163,7 @@ class RetentionService:
             approvals=approvals,
             invitations=invitations,
             install_states=install_states,
+            operations=operations,
             backlog=message_backlog or upload_backlog or media_backlog,
             failed=tuple(failed),
         )
@@ -168,7 +174,15 @@ class RetentionService:
                 tenant_id,
                 result,
             )
-        elif messages or uploads or media or approvals or invitations or install_states:
+        elif (
+            messages
+            or uploads
+            or media
+            or approvals
+            or invitations
+            or install_states
+            or operations
+        ):
             logger.info("Retention in tenant %s: %s", tenant_id, result)
         return result
 

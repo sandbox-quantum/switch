@@ -668,6 +668,21 @@ async def operation_result(
     management: Management,
     session: Session,
 ) -> Response:
+    refusal = body.refusal()
+    if refusal is not None:
+        await management.complete_operation(
+            session,
+            principal,
+            operation_id,
+            {
+                "outcome": "failed",
+                "error": {
+                    "code": reason_codes.VALIDATION_ERROR,
+                    "message": f"Switch refused the controller's result: {refusal}",
+                },
+            },
+        )
+        raise ManagementError(413, reason_codes.VALIDATION_ERROR, refusal)
     await management.complete_operation(session, principal, operation_id, body.stored())
     return Response(status_code=204)
 
