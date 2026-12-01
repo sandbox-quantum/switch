@@ -24,7 +24,6 @@ T0 = datetime(2026, 12, 1, 12, tzinfo=UTC)
 @pytest.mark.parametrize(
     ("severity", "window"),
     [
-        ("critical", timedelta(hours=24)),
         ("high", timedelta(hours=72)),
         ("medium", timedelta(days=14)),
     ],
@@ -32,8 +31,7 @@ T0 = datetime(2026, 12, 1, 12, tzinfo=UTC)
 def test_a_box_is_flagged_only_past_its_deadline(severity, window) -> None:
     target = UpdateTarget("img@sha256:aa", severity, T0)
     assert due(target, T0 + window - timedelta(seconds=1), None) == "none"
-    if severity != "critical":
-        assert due(target, T0 + window, None) == "flag"
+    assert due(target, T0 + window, None) == "flag"
 
 
 def test_a_low_update_waits_for_the_next_sleep_however_long() -> None:
@@ -42,12 +40,27 @@ def test_a_low_update_waits_for_the_next_sleep_however_long() -> None:
     assert due(target, T0 + timedelta(days=365), None) == "none"
 
 
-def test_a_critical_update_tells_the_owner_then_stops_the_box() -> None:
+def test_a_critical_update_tells_the_owner_then_stops_at_the_deadline() -> None:
     target = UpdateTarget("img@sha256:aa", "critical", T0)
-    past = T0 + timedelta(hours=24)
-    assert due(target, past, None) == "notify"
-    assert due(target, past + CRITICAL_NOTICE - timedelta(seconds=1), past) == "flag"
-    assert due(target, past + CRITICAL_NOTICE, past) == "stop"
+    deadline = T0 + timedelta(hours=24)
+    notice_from = deadline - CRITICAL_NOTICE
+    assert due(target, notice_from - timedelta(seconds=1), None) == "none"
+    assert due(target, notice_from, None) == "notify"
+    assert due(target, notice_from, notice_from) == "none"
+    assert due(target, deadline - timedelta(seconds=1), notice_from) == "none"
+    assert due(target, deadline, notice_from) == "stop"
+
+
+def test_a_critical_box_is_stopped_within_24_hours_even_untold() -> None:
+    """The stop is due at the deadline, 24 hours, never later, told or not."""
+    target = UpdateTarget("img@sha256:aa", "critical", T0)
+    stop_at = next(
+        T0 + timedelta(minutes=m)
+        for m in range(0, 26 * 60)
+        if due(target, T0 + timedelta(minutes=m), None) == "stop"
+    )
+    assert stop_at - T0 <= timedelta(hours=24)
+    assert stop_at - T0 == timedelta(hours=24)
 
 
 async def _box(session_factory, stop_reason=None, desired="running") -> str:

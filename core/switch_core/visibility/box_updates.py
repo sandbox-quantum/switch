@@ -2,9 +2,9 @@
 
 The box operator updates a box's image only while it's asleep. A box that
 stays awake past its update's deadline is flagged; for a `critical` update,
-Core tells its owner, then stops it at a set time as if it fell asleep
-(`idle`), so the next message wakes it as usual, and the operator updates it
-in the meantime.
+Core tells its owner `CRITICAL_NOTICE` before the deadline, then stops it at
+the deadline as if it fell asleep (`idle`), so the next message wakes it as
+usual, and the operator updates it in the meantime.
 
 The target (image and severity, from the operator's configuration) and which
 awake boxes still run an older image are the caller's: this decides only what
@@ -32,7 +32,8 @@ DEADLINES: dict[Severity, timedelta | None] = {
     "low": None,
 }
 
-#: For a critical update, how long after the owner is told the box is stopped.
+#: For a critical update, how long before its deadline the owner is told: the
+#: box is stopped at the deadline itself, never after it.
 CRITICAL_NOTICE = timedelta(hours=1)
 
 
@@ -51,18 +52,22 @@ Due = Literal["none", "flag", "notify", "stop"]
 
 
 def due(target: UpdateTarget, now: datetime, notified_at: datetime | None) -> Due:
-    """What a box still awake on an older image is due now: nothing before
-    the deadline (or ever, for `low`); past it, flagged; for a critical
-    update, its owner told first, then the box stopped once
-    `CRITICAL_NOTICE` has passed since."""
+    """What a box still awake on an older image is due now. `high` and
+    `medium`: nothing before the deadline, flagged after (it moves on its
+    next sleep). `low`: never anything. `critical`: its owner told from
+    `CRITICAL_NOTICE` before the deadline, and the box stopped at the
+    deadline, whether or not the notice went out (the caller sends it first
+    then)."""
     deadline = target.deadline()
-    if deadline is None or now < deadline:
+    if deadline is None:
         return "none"
     if target.severity != "critical":
-        return "flag"
-    if notified_at is None:
+        return "flag" if now >= deadline else "none"
+    if now >= deadline:
+        return "stop"
+    if notified_at is None and now >= deadline - CRITICAL_NOTICE:
         return "notify"
-    return "stop" if now - notified_at >= CRITICAL_NOTICE else "flag"
+    return "none"
 
 
 async def stop_for_update(
