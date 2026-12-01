@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run a Codemender security scan, fix findings, push a branch, and notify a Switch room.
+"""Run a Codemender security scan, fix findings, push a branch, and notify Switch rooms.
 
 ⚠️  SECURITY — INDIRECT PROMPT INJECTION
 
@@ -17,7 +17,13 @@ Codemender sessions:
 Intended for scheduled invocation by a Switch Room task. The script is
 idempotent: if a Codemender session is already running it exits cleanly.
 
-    python scripts/codemender_scan.py --room-id <ROOM_UUID>
+    python scripts/codemender_scan.py \
+        --log-room-id <ROOM_UUID> --pr-room-id <ROOM_UUID>
+
+Switch rooms:
+  Log room  — receives every message: progress, errors, the result JSON.
+  PR room   — receives only messages a user can act on: the "Create PR"
+              link for a pushed fix branch. Each is also posted to the log room.
 
 Switch credentials are read from, in order:
   1. Environment variables: SWITCH_API_ENDPOINT, SWITCH_API_TOKEN, SWITCH_AGENT_ID
@@ -42,7 +48,7 @@ Branch lifecycle:
 
   3. Expiration — 05:00 UTC the day after the branch date:
      If expired with commits: push to origin, post a "Create PR" compare
-     link to the Switch room, then git checkout main.
+     link and one line per fix commit to the PR room, then git checkout main.
      If expired with no commits: skip the push, just return to main.
 
   4. Death — back on main:
@@ -158,7 +164,16 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
-    parser.add_argument("--room-id", required=True, help="Switch room UUID")
+    parser.add_argument(
+        "--log-room-id",
+        required=True,
+        help="Switch room UUID that receives every message",
+    )
+    parser.add_argument(
+        "--pr-room-id",
+        required=True,
+        help="Switch room UUID that receives the Create PR messages",
+    )
     parser.add_argument(
         "--credentials",
         help="Path to a Switch credentials JSON file (auto-discovered if omitted)",
@@ -268,6 +283,37 @@ def post_to_room(env: dict[str, str], room_id: str, content: str) -> str | None:
         return None
     except (urllib.error.HTTPError, urllib.error.URLError, OSError) as exc:
         return str(exc)
+
+
+@dataclass
+class Notifier:
+    """Posts to the log room (everything) and the PR room (actionable PRs only)."""
+
+    env: dict[str, str]
+    log_room_id: str
+    pr_room_id: str
+    dry_run: bool
+    result: InvocationResult
+
+    def log(self, content: str) -> None:
+        if self.dry_run:
+            print("[dry-run] Would post to the log room")
+            return
+        err = post_to_room(self.env, self.log_room_id, content)
+        if err:
+            self.result.errors.append(f"failed to post to log room: {err}")
+            print(f"ERROR: failed to post to log room: {err}", file=sys.stderr)
+
+    def pr(self, content: str) -> None:
+        if self.dry_run:
+            print("[dry-run] Would post to the PR room and the log room")
+            return
+        err = post_to_room(self.env, self.pr_room_id, content)
+        if err:
+            self.result.errors.append(f"failed to post to PR room: {err}")
+            self.result.return_code = max(self.result.return_code, 1)
+            print(f"ERROR: failed to post to PR room: {err}", file=sys.stderr)
+        self.log(content)
 
 
 def run_cmd(
@@ -400,9 +446,7 @@ class CancelResult:
     failed: list[dict[str, str]] = field(default_factory=list)
 
 
-def cancel_stale_sessions(
-    env: dict[str, str], room_id: str, dry_run: bool
-) -> CancelResult:
+def cancel_stale_sessions(notifier: Notifier, dry_run: bool) -> CancelResult:
     """Cancel sessions that are active but stale (no update for over an hour)."""
     cr = CancelResult()
     if dry_run:
@@ -432,7 +476,7 @@ def cancel_stale_sessions(
         if cr.failed:
             failed_ids = ", ".join(f"`{f['id']}`" for f in cr.failed)
             parts.append(f"Failed to cancel: {failed_ids}")
-        post_to_room(env, room_id, "\n".join(parts))
+        notifier.log("\n".join(parts))
     return cr
 
 
@@ -780,10 +824,10 @@ def format_scan_notification(
 
 
 def _run_scan_workflow(
-    args: argparse.Namespace, env: dict[str, str], result: InvocationResult
+    args: argparse.Namespace, notifier: Notifier, result: InvocationResult
 ) -> None:
     # 0. Cancel stale sessions (active but expired).
-    cr = cancel_stale_sessions(env, args.room_id, args.dry_run)
+    cr = cancel_stale_sessions(notifier, args.dry_run)
     if cr.cancelled or cr.failed:
         parts = []
         if cr.cancelled:
@@ -811,8 +855,7 @@ def _run_scan_workflow(
             msg += f" ({progress})"
         msg += " — will check back next invocation."
         print(msg)
-        if not args.dry_run:
-            post_to_room(env, args.room_id, msg)
+        notifier.log(msg)
         return
 
     result.add_action("check_running_sessions", "no active sessions")
@@ -831,20 +874,19 @@ def _run_scan_workflow(
             result.add_action("skip_ignored_changes", paths)
             result.errors.append(f"fix changed gitignored paths, not committed: {paths}")
             listed = "\n".join(f"- `{p}`" for p in skipped)
-            post_to_room(
-                env,
-                args.room_id,
+            notifier.log(
                 "Codemender: the last fix changed gitignored files (build output or "
                 f"bundled dependencies). They were not committed:\n{listed}",
             )
 
         # If the branch is from a previous day, push it and return to main.
         if is_branch_expired(branch):
-            count_result = run_cmd(
-                ["git", "rev-list", "--count", f"main..{branch}"],
-                cwd=REPO_DIR, check=False,
+            log_result = run_cmd(
+                ["git", "log", "--reverse", "--format=%s", f"main..{branch}"],
+                cwd=REPO_DIR,
             )
-            fixed_count = int(count_result.stdout.strip()) if count_result.returncode == 0 else 0
+            fix_subjects = log_result.stdout.splitlines()
+            fixed_count = len(fix_subjects)
             result.findings_fixed = fixed_count
 
             if fixed_count == 0:
@@ -860,21 +902,20 @@ def _run_scan_workflow(
                 result.add_action("push_branch", "failed")
                 result.errors.append(f"git push failed for {branch}")
                 result.return_code = 1
-                if not args.dry_run:
-                    msg = f"Codemender: fixed {fixed_count} finding(s) but push failed."
-                    post_to_room(env, args.room_id, msg)
+                notifier.log(f"Codemender: fixed {fixed_count} finding(s) but push failed.")
                 return
 
             compare_url = (
                 f"https://github.com/sandbox-quantum/switch/compare/main...{branch}?expand=1"
             )
+            fix_lines = "\n".join(f"- {s}" for s in fix_subjects)
             msg = (
                 f"**Codemender fix results:** {fixed_count} finding(s) fixed.\n\n"
+                f"{fix_lines}\n\n"
                 f"[Create PR]({compare_url})"
             )
             print(msg)
-            if not args.dry_run:
-                post_to_room(env, args.room_id, msg)
+            notifier.pr(msg)
 
             run_cmd(["git", "checkout", "main"], cwd=REPO_DIR)
             result.add_action("checkout_main", "daily branch pushed")
@@ -902,8 +943,7 @@ def _run_scan_workflow(
             if fix_log:
                 msg += f"\nSession log: `{fix_log}`"
             print(msg)
-            if not args.dry_run:
-                post_to_room(env, args.room_id, msg)
+            notifier.log(msg)
             return
 
         # No more findings for today — stay on the branch, nothing to do.
@@ -929,8 +969,7 @@ def _run_scan_workflow(
         if report_log:
             scan_msg += f"\nSession log: `{report_log}`"
         print(scan_msg)
-        if not args.dry_run:
-            post_to_room(env, args.room_id, scan_msg)
+        notifier.log(scan_msg)
 
         pull_latest(args.dry_run)
         result.add_action("pull_latest", "reset to origin/main")
@@ -964,8 +1003,7 @@ def _run_scan_workflow(
     if scan_log:
         msg += f"\nSession log: `{scan_log}`"
     print(msg)
-    if not args.dry_run:
-        post_to_room(env, args.room_id, msg)
+    notifier.log(msg)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -979,7 +1017,14 @@ def main(argv: list[str] | None = None) -> int:
     try:
         env = load_switch_env(args.credentials)
         os.environ["GOOGLE_APPLICATION_CREDENTIALS"] = SA_KEY_PATH
-        _run_scan_workflow(args, env, result)
+        notifier = Notifier(
+            env=env,
+            log_room_id=args.log_room_id,
+            pr_room_id=args.pr_room_id,
+            dry_run=args.dry_run,
+            result=result,
+        )
+        _run_scan_workflow(args, notifier, result)
     except Exception as exc:
         result.return_code = 2
         result.errors.append(str(exc))
@@ -994,10 +1039,10 @@ def main(argv: list[str] | None = None) -> int:
     result_json = result.to_json()
 
     if env and not args.dry_run:
-        err = post_to_room(env, args.room_id, f"```{result_json}```")
+        err = post_to_room(env, args.log_room_id, f"```{result_json}```")
         if err:
             print(result_json)
-            print(f"ERROR: failed to post results to room: {err}", file=sys.stderr)
+            print(f"ERROR: failed to post results to log room: {err}", file=sys.stderr)
     else:
         print(result_json)
 
