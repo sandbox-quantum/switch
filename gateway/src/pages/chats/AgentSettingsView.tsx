@@ -4,7 +4,6 @@ import {
   AdvancedConfigDisclosure,
   summariseValues,
 } from "@switch-console/chat-ui/components/advanced-config-disclosure";
-import { SectionLabel } from "@switch-console/chat-ui/components/agent-page-section";
 import {
   CanManageAgentsSetting,
   MidTurnDeliverySetting,
@@ -49,7 +48,7 @@ import {
 } from "../../data/management";
 import { agentsClient } from "../../data/useManagedAgent";
 import AgentAddressingSetting from "../agents/AgentAddressingSetting";
-import ServiceAccessSection from "../agents/ServiceAccessSection";
+import AgentConnectorsTab from "../agents/AgentConnectorsTab";
 import { providerReport, useOwnDevices } from "../ai-providers/DeviceProviders";
 
 const serverId = "web";
@@ -553,15 +552,10 @@ export function AgentConnectorsView({ agentId }: { agentId: string }) {
       </p>
     );
   return (
-    <div className="min-h-0 flex-1 overflow-y-auto">
-      <section className="mx-auto flex w-full max-w-[900px] flex-col gap-6 px-8 pt-10 pb-20">
-        <SectionLabel>Service Access</SectionLabel>
-        <ServiceAccessSection
-          agent={agent}
-          canGrant={agent.can_grant_services}
-          onAgentUpdated={() => void agentQuery.refetch()}
-        />
-      </section>
-    </div>
+    <AgentConnectorsTab
+      agentId={agent.id}
+      agentName={agent.display_name ?? agent.name}
+      onAgentUpdated={() => void agentQuery.refetch()}
+    />
   );
 }

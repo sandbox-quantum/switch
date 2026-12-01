@@ -132,11 +132,7 @@ export default function ProductSwitcher() {
               display: "flex",
               flexDirection: "column",
               gap: 2,
-              borderRadius: "16px",
-              backgroundColor: "var(--sw-popover)",
               color: "text.primary",
-              backgroundImage: "none",
-              boxShadow: "0 1px 3px rgba(0,0,0,0.06), 0 1px 12px rgba(0,0,0,0.1)",
             },
           },
         }}
