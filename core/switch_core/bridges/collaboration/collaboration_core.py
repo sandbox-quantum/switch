@@ -4285,6 +4285,11 @@ class CollaborationCore:
         self.add_room_mapping(
             room.id, room.transport_room_id, room.external_channel_id, room.tenant_id
         )
+        # This row was read a moment ago, and a reload may have mapped the
+        # bridge's rooms since: a room unlinked in between is now mapped here
+        # and nowhere in what the reload saw. Forgetting the fingerprint makes
+        # the next re-check read the rooms in full and drop it.
+        self._channel_map_fingerprint = None
         return room.external_channel_id
 
     async def reload_channel_map(self) -> None:

@@ -427,3 +427,60 @@ async def test_a_room_recheck_with_nothing_changed_reads_no_room(
     assert len(reads) == 1
     assert "count(" in reads[0]
     assert bridge._room_to_channel[first] == "moved"
+
+
+async def test_a_lookup_that_read_before_an_unlink_does_not_stay_mapped(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """A lookup reads a room's row, the room is unlinked and the bridge maps
+    its rooms again, and only then does the lookup install what it read. The
+    next re-check reads the rooms in full and drops the stale mapping."""
+    tenant = f"tenant-{uuid.uuid4().hex[:8]}"
+    async with session_factory() as session:
+        await _make_tenant(session, tenant)
+        bridge_id, _ = await _make_bridge(session, tenant_id=tenant)
+        room = Room(
+            tenant_id=tenant,
+            transport_room_id=f"!room-{uuid.uuid4().hex[:8]}:test",
+            name="room",
+            description="",
+            bridge_id=bridge_id,
+            external_channel_id="C1",
+        )
+        session.add(room)
+        await session.commit()
+        read_before_the_unlink = Room(
+            id=room.id,
+            tenant_id=tenant,
+            transport_room_id=room.transport_room_id,
+            name="room",
+            description="",
+            bridge_id=bridge_id,
+            external_channel_id="C1",
+        )
+        transport_room_id = room.transport_room_id
+        room_id = room.id
+    bridge = _mapping_bridge(session_factory, tenant, bridge_id)
+
+    async with session_factory() as session:
+        await session.execute(
+            update(Room)
+            .where(Room.id == room_id)
+            .values(bridge_id=None, external_channel_id=None)
+        )
+        await session.commit()
+    await bridge.recheck_channel_map()
+    assert bridge._room_to_channel == {}
+
+    class _ReadEarlier(RoomStore):
+        async def get_by_transport_room_id(
+            self, session: AsyncSession, transport_room_id: str
+        ) -> Room | None:
+            return read_before_the_unlink
+
+    bridge._room_store = _ReadEarlier()
+    assert await bridge._channel_for_room(transport_room_id) == "C1"
+    bridge._room_store = RoomStore()
+
+    await bridge.recheck_channel_map()
+    assert bridge._room_to_channel == {}
