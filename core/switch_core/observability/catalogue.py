@@ -1298,6 +1298,15 @@ HOSTED_BOXES_BY_AGENTS = _spec(
     "out. Never which box.",
     "agents",
 )
+HOSTED_BOXES_BY_IMAGE = _spec(
+    "switch.hosted.boxes_by_image",
+    "gauge",
+    "{box}",
+    "Hosted agents v2 boxes by the image their box container last ran, as "
+    "the digest's first 12 hex characters in `image` (`unknown` when not "
+    "reported), for following an update across boxes. Never which box.",
+    "image",
+)
 HOSTED_AGENTS_PER_BOX_MAX = _spec(
     "switch.hosted.agents_per_box_max",
     "gauge",
@@ -1561,6 +1570,7 @@ CATALOGUE: dict[str, MetricSpec] = {
         HOSTED_DISK_USED,
         HOSTED_BOXES,
         HOSTED_BOXES_BY_AGENTS,
+        HOSTED_BOXES_BY_IMAGE,
         HOSTED_AGENTS_PER_BOX_MAX,
         HOSTED_BOX_CPU_USED,
         HOSTED_BOX_START_STEP_SECONDS,

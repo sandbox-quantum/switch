@@ -60,6 +60,7 @@ from switch_core.observability.catalogue import (
     HOSTED_BOX_START_STEP_SECONDS,
     HOSTED_BOXES,
     HOSTED_BOXES_BY_AGENTS,
+    HOSTED_BOXES_BY_IMAGE,
     HOSTED_BOXES_EXPECTED,
     HOSTED_BOXES_REPORTING,
     HOSTED_BOXES_VALVE_MEMORY,
@@ -652,6 +653,23 @@ class HostedSnapshot:
         default_factory=lambda: dict.fromkeys(AGENT_BUCKETS, 0)
     )
     agents_per_box_max: int = 0
+    # Owned boxes by short image digest (`short_image`), `unknown` if unreported.
+    boxes_by_image: dict[str, int] = field(default_factory=dict)
+
+
+#: How many distinct images the gauge names before folding the rest into
+#: `other`, so a bad report can't grow its series without bound.
+MAX_IMAGES = 20
+
+
+def short_image(digest: object) -> str:
+    """A box's image as the gauge names it: the digest's first 12 hex
+    characters, or `unknown`."""
+    if isinstance(digest, str) and digest.startswith("sha256:"):
+        hexpart = digest[len("sha256:") :]
+        if len(hexpart) == 64 and all(c in "0123456789abcdef" for c in hexpart):
+            return hexpart[:12]
+    return "unknown"
 
 
 def agent_bucket(agents: int) -> str:
@@ -740,6 +758,11 @@ def _count_box(
     if state is None:
         return
     snap.boxes[state] += 1
+    facts = (row.heartbeat or {}).get("box")
+    image = short_image(facts.get("image") if isinstance(facts, Mapping) else None)
+    if image not in snap.boxes_by_image and len(snap.boxes_by_image) >= MAX_IMAGES:
+        image = "other"
+    snap.boxes_by_image[image] = snap.boxes_by_image.get(image, 0) + 1
     if agents is not None:
         snap.boxes_by_agents[agent_bucket(agents)] += 1
         snap.agents_per_box_max = max(snap.agents_per_box_max, agents)
@@ -881,6 +904,8 @@ def snapshot_readings(snap: HostedSnapshot) -> Iterator[GaugeReading]:
             float(snap.boxes_by_agents[bucket]),
             {"agents": bucket},
         )
+    for image, count in sorted(snap.boxes_by_image.items()):
+        yield GaugeReading(HOSTED_BOXES_BY_IMAGE, float(count), {"image": image})
     yield GaugeReading(HOSTED_AGENTS_PER_BOX_MAX, float(snap.agents_per_box_max), {})
 
 

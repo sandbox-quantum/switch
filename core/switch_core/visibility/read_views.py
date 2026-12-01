@@ -41,6 +41,7 @@ from switch_core.gateway.dependencies import (
 from switch_core.gateway.hosted_machines import (
     your_cloud,
 )
+from switch_core.observability.hosted import short_image
 from switch_core.tenant_context import no_tenant
 from switch_core.visibility.alerts import overview_alerts
 from switch_core.visibility.audit_log import (
@@ -340,6 +341,15 @@ class OverviewBox(BaseModel):
     # The disk the box last reported, with which disk it is. Null when not
     # reported, out of shape, or 0 of 0 (a box that couldn't measure it).
     disk: DiskUsage | None = None
+    # The box container's image the operator last reported: its digest's
+    # first 12 hex characters, or null when not reported.
+    image: str | None = None
+
+
+def box_image(machine: CloudMachine) -> str | None:
+    """The box's image as last reported, short form, or None."""
+    short = short_image(box_facts(machine).get("image"))
+    return None if short == "unknown" else short
 
 
 def _byte_count(value: object) -> int | None:
@@ -513,6 +523,7 @@ async def shared_cloud_overview(
                 running_observed_at=_iso(box.running_observed_at),
                 retain_until=_iso(box.retain_until),
                 disk=box_disk(box),
+                image=box_image(box),
             )
         )
     # A paused user may have no box at all: they're still listed, as paused.
