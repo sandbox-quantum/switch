@@ -872,6 +872,13 @@ class _ChatStream:
         self.sent.pop(room_id, None)
         return _removed(room_id, reason)
 
+    async def first_pass(self) -> tuple[list[bytes], bool]:
+        """The first catch-up, once a first-pass slot is free. The wait is not
+        shielded, so a stream whose client went while it queued leaves without
+        reading; the read is, once it holds the slot."""
+        async with self.service.stream_reads.first_slot():
+            return await finish_shielded(self.refresh(None, initial=True))
+
     async def refresh(
         self, read: dict[str, float] | None, initial: bool
     ) -> tuple[list[bytes], bool]:
@@ -885,6 +892,7 @@ class _ChatStream:
         # A first catch-up is not held to the slots: it pages through every
         # room that moved, so after a deploy reconnects every Console the
         # catch-ups would take every slot and hold up the open streams' wakes.
+        # It waits for a first-pass slot instead (`first_pass`).
         slot: contextlib.AbstractAsyncContextManager[None] = (
             contextlib.nullcontext() if initial else service.stream_reads.slot()
         )
@@ -1069,7 +1077,7 @@ async def chat_events(
     stream = _ChatStream(service, tenant_id, user, after)
     service.watch_memberships(tenant_id, user.id, stream.on_memberships)
     try:
-        frames, alive = await finish_shielded(stream.refresh(None, initial=True))
+        frames, alive = await stream.first_pass()
         for frame in frames:
             yield frame
         if not alive:
@@ -1131,9 +1139,10 @@ async def chat_activity_events(
     leaving a room stops its frames at once. `resync` means changes may have
     been missed (the listener reconnected, this connection fell behind, or the
     caller joined a room): reload snapshots. Each re-read first ends the
-    stream if the caller's session no longer `session_current`. The re-reads
-    after the first hold their connection in a slot shared with the chat
-    streams (`ChatService.stream_reads`). A change's own read does not: steps
+    stream if the caller's session no longer `session_current`. The first read
+    waits for a first-pass slot and the re-reads after it hold their
+    connection in a slot, each shared with the chat streams
+    (`ChatService.stream_reads`). A change's own read does not: steps
     posted quickly would queue past `queue_max` behind the chat streams' wakes,
     and the resync that follows costs more than the reads it saved.
     """
@@ -1173,8 +1182,11 @@ async def chat_activity_events(
     # Per-connection, so a turn reread on every change resends only moved steps.
     sent: dict[tuple[str, str, str, str], int] = {}
     try:
-        await finish_shielded(service.sync_owned_rooms(tenant_id, user.id))
-        rooms = await finish_shielded(_readable_room_ids(service, tenant_id, user))
+        # Queued for a first-pass slot unshielded, as a chat stream's first
+        # catch-up is (`_ChatStream.first_pass`).
+        async with service.stream_reads.first_slot():
+            await finish_shielded(service.sync_owned_rooms(tenant_id, user.id))
+            rooms = await finish_shielded(_readable_room_ids(service, tenant_id, user))
         if rooms is None:
             return
         subscription = service.activity_listener.subscribe_rooms(
