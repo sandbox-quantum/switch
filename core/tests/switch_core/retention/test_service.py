@@ -18,8 +18,10 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.attachments import ATTACHMENT_GROUP_KEY
 from switch_core.db.models import (
+    CONTROLLER_ENROLLMENT_KEY_TYPE,
     TENANT_ZERO_ID,
     Agent,
+    AgentControllerEnrollmentCode,
     AgentEventRow,
     ApiKey,
     ApprovalRequest,
@@ -569,6 +571,58 @@ class TestLeftovers:
         assert hashes == {"expired-recent", "live"}
         assert states == 1
         assert (result.invitations, result.install_states) == (2, 1)
+
+    async def test_enrollment_codes_that_expired_unused_go_with_their_credential(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        async with session_factory() as session:
+            user = await _user(session, "enroller")
+            for label, expires, used in (
+                ("expired", NOW - timedelta(minutes=1), None),
+                ("live", NOW + timedelta(minutes=10), None),
+                ("used", NOW - timedelta(days=1), NOW - timedelta(days=2)),
+            ):
+                key = ApiKey(
+                    user_id=user.id,
+                    key_hash=label,
+                    encrypted_key=label,
+                    label=label,
+                    type=CONTROLLER_ENROLLMENT_KEY_TYPE,
+                )
+                session.add(key)
+                await session.flush()
+                session.add(
+                    AgentControllerEnrollmentCode(
+                        owner_id=user.id,
+                        api_key_id=None if used else key.id,
+                        expires_at=expires,
+                        used_at=used,
+                    )
+                )
+            await session.commit()
+
+        result = await RetentionService(session_factory).apply(NOW, BUDGET)
+
+        async with session_factory() as session:
+            keys = set(
+                (
+                    await session.execute(
+                        select(ApiKey.key_hash).where(
+                            ApiKey.type == CONTROLLER_ENROLLMENT_KEY_TYPE
+                        )
+                    )
+                ).scalars()
+            )
+            codes = set(
+                (
+                    await session.execute(
+                        select(AgentControllerEnrollmentCode.expires_at)
+                    )
+                ).scalars()
+            )
+        assert keys == {"live", "used"}
+        assert codes == {NOW + timedelta(minutes=10), NOW - timedelta(days=1)}
+        assert result.enrollment_codes == 1
 
 
 class TestPass:
