@@ -62,17 +62,14 @@ def _controller(**values: object) -> SimpleNamespace:
 # ── the rule ──
 
 
-@pytest.mark.usefixtures("hosted_v2_on")
 def test_a_report_at_this_revision_by_the_live_controller_counts() -> None:
     assert workspace_reported(_machine(), "w", _controller())  # type: ignore[arg-type]
 
 
-@pytest.mark.usefixtures("hosted_v2_on")
 def test_a_report_from_before_a_revision_bump_doesnt_count() -> None:
     assert not workspace_reported(_machine(revision=4), "w", _controller())  # type: ignore[arg-type]
 
 
-@pytest.mark.usefixtures("hosted_v2_on")
 @pytest.mark.parametrize(
     "controller",
     [
@@ -89,12 +86,10 @@ def test_only_the_workspaces_own_live_controller_counts(
     assert not workspace_reported(_machine(), "w", controller)  # type: ignore[arg-type]
 
 
-@pytest.mark.usefixtures("hosted_v2_on")
 def test_a_report_counts_for_its_own_workspace_only() -> None:
     assert not workspace_reported(_machine(), "other", _controller())  # type: ignore[arg-type]
 
 
-@pytest.mark.usefixtures("hosted_v2_on")
 def test_a_v1_machine_is_unchanged() -> None:
     vm = _machine(backend="vm")
     assert not workspace_reported(vm, "w", _controller())  # type: ignore[arg-type]
@@ -110,7 +105,6 @@ def test_a_v1_machine_is_unchanged() -> None:
 # ── through the owner's route ──
 
 
-@pytest.mark.usefixtures("hosted_v2_on")
 async def test_report_first_then_running_is_ready_on_screen_at_once(
     harness: Harness,
 ) -> None:
@@ -129,7 +123,6 @@ async def test_report_first_then_running_is_ready_on_screen_at_once(
     assert machine["state"] == "ready"
 
 
-@pytest.mark.usefixtures("hosted_v2_on")
 async def test_a_report_before_a_revision_bump_isnt_ready_on_screen(
     harness: Harness,
 ) -> None:
