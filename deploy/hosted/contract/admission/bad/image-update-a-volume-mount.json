@@ -170,7 +170,7 @@
                   },
                   {
                     "mountPath": "/extra",
-                    "name": "extra"
+                    "name": "data-controller"
                   }
                 ]
               },

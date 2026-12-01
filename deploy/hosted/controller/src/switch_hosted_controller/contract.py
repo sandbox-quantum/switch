@@ -1639,6 +1639,20 @@ def _patch_container(s: dict, index: int = 0) -> dict:
     return _patch_tmpl(s)["containers"][index]
 
 
+def _mount_existing_volume_again(s: dict) -> None:
+    """A mount of one of the box's own volumes at a new path: valid Kubernetes, but not an image change."""
+    container = _patch_container(s)
+    existing = container["volumeMounts"][0]["name"]
+    container["volumeMounts"].append({"name": existing, "mountPath": "/extra"})
+
+
+def _add_a_volume(s: dict) -> None:
+    """The box's volumes, kept, plus one more: a merge patch replaces the list whole, so it carries them all."""
+    box = _setup(s, "/statefulsets/box")
+    volumes = copy.deepcopy(box["spec"]["template"]["spec"]["volumes"])
+    _patch_tmpl(s)["volumes"] = [*volumes, {"name": "extra", "emptyDir": {}}]
+
+
 def _image_everywhere(image: str) -> Callable[[dict], None]:
     def apply(s: dict) -> None:
         for key in ("containers", "initContainers"):
@@ -1857,10 +1871,10 @@ BAD: list[Bad] = [
     Bad("image-update-env", NEXT_IMAGE, lambda s: _patch_container(s).setdefault("env", []).append({"name": "EXTRA", "value": "x"}), (IMAGE_ONLY,), _IMAGE_FIELDS),
     Bad("image-update-resources", NEXT_IMAGE, lambda s: _patch_container(s).__setitem__("resources", {"limits": {"memory": "64Gi"}}), (IMAGE_ONLY,), _IMAGE_FIELDS),
     Bad("image-update-security-context", NEXT_IMAGE, lambda s: _patch_container(s).__setitem__("securityContext", {"privileged": True, "allowPrivilegeEscalation": True}), (IMAGE_ONLY,), _IMAGE_FIELDS),
-    Bad("image-update-a-volume-mount", NEXT_IMAGE, lambda s: _patch_container(s).setdefault("volumeMounts", []).append({"name": "extra", "mountPath": "/extra"}), (IMAGE_ONLY,), _IMAGE_FIELDS),
+    Bad("image-update-a-volume-mount", NEXT_IMAGE, _mount_existing_volume_again, (IMAGE_ONLY,), _IMAGE_FIELDS),
     Bad("image-update-an-extra-container", NEXT_IMAGE, lambda s: _patch_tmpl(s)["containers"].append({**copy.deepcopy(_patch_container(s)), "name": "extra"}), (IMAGE_ONLY,), _IMAGE_FIELDS),
     Bad("image-update-the-init-containers-dropped", NEXT_IMAGE, lambda s: _patch_tmpl(s).__setitem__("initContainers", []), (IMAGE_ONLY,), _IMAGE_FIELDS),
-    Bad("image-update-volumes", NEXT_IMAGE, lambda s: _patch_tmpl(s).__setitem__("volumes", [{"name": "extra", "emptyDir": {}}]), (IMAGE_ONLY,), _IMAGE_FIELDS),
+    Bad("image-update-volumes", NEXT_IMAGE, _add_a_volume, (IMAGE_ONLY,), _IMAGE_FIELDS),
     Bad("image-update-node-selector", NEXT_IMAGE, lambda s: _patch_tmpl(s).__setitem__("nodeSelector", {"example.com/pool": "other"}), (IMAGE_ONLY,), _IMAGE_FIELDS),
     Bad("image-update-runtime-class", NEXT_IMAGE, lambda s: _patch_tmpl(s).__setitem__("runtimeClassName", "runc"), (IMAGE_ONLY,), _IMAGE_FIELDS),
     Bad("image-update-service-account", NEXT_IMAGE, lambda s: _patch_tmpl(s).__setitem__("serviceAccountName", "default"), (IMAGE_ONLY,), _IMAGE_FIELDS),

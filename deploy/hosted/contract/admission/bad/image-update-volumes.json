@@ -336,6 +336,64 @@
             ],
             "volumes": [
               {
+                "name": "data-controller",
+                "persistentVolumeClaim": {
+                  "claimName": "data-controller"
+                }
+              },
+              {
+                "name": "data-agents",
+                "persistentVolumeClaim": {
+                  "claimName": "data-agents"
+                }
+              },
+              {
+                "emptyDir": {
+                  "sizeLimit": "512Mi"
+                },
+                "name": "tmp-controller"
+              },
+              {
+                "emptyDir": {
+                  "sizeLimit": "2Gi"
+                },
+                "name": "tmp-agents"
+              },
+              {
+                "configMap": {
+                  "name": "switch-ca"
+                },
+                "name": "ca"
+              },
+              {
+                "name": "enrol",
+                "secret": {
+                  "defaultMode": 288,
+                  "optional": true,
+                  "secretName": "switch-enrol"
+                }
+              },
+              {
+                "configMap": {
+                  "name": "claude-managed-settings"
+                },
+                "name": "claude-managed"
+              },
+              {
+                "name": "login-check",
+                "secret": {
+                  "defaultMode": 288,
+                  "items": [
+                    {
+                      "key": "https_proxy",
+                      "path": "https_proxy"
+                    }
+                  ],
+                  "optional": true,
+                  "secretName": "switch-proxy-login"
+                }
+              },
+              {
                 "emptyDir": {},
                 "name": "extra"
               }

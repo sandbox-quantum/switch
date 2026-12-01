@@ -78,7 +78,7 @@
     },
     {
       "path": "admission/bad/image-update-a-volume-mount.json",
-      "sha256": "86f523458aedc4731234fbeb850fc0cee88e1d7a12fdf70658a5d164c5f49e26"
+      "sha256": "ccd043bf27f00d6ca81f8a3a3c9896380904fd10d9de2d6a39ca22ab303a7d2f"
     },
     {
       "path": "admission/bad/image-update-an-extra-container.json",
@@ -138,7 +138,7 @@
     },
     {
       "path": "admission/bad/image-update-volumes.json",
-      "sha256": "ed67fcec212e04f26151bc45baab8848b47b56dec78ef5ede6c8dd08d4dc8476"
+      "sha256": "a7806c4c66a14464ff5909d77d40d0cb706b608d42f8c7b69c2565560639d215"
     },
     {
       "path": "admission/bad/m1-another-label.json",
