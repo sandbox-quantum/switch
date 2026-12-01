@@ -118,3 +118,41 @@ async def test_another_workspace_s_row_left_on_a_box_is_not_served(factory):
     assert sorted(
         w.tenant_id for w in await workspaces_on(factory, box, every_row=True)
     ) == sorted([TENANT_ZERO_ID, TENANT_B])
+
+
+async def test_another_workspace_s_controller_never_reaches_a_box(factory):
+    """B's controller, enrolled on a row left on a box whose workspace is A,
+    finds no machine: a message in B can't wake A's box. A's own controller
+    still finds it."""
+    from datetime import UTC, datetime
+
+    from switch_core.db.models import AgentController
+    from switch_core.gateway.cloud_controllers import machine_of_controller
+    from tests.switch_core.hosted_machine_helpers import (
+        add_workspace,
+        link_controller,
+    )
+
+    box = await _box(factory, "owner-a", TENANT_ZERO_ID)
+    with tenant_scope(TENANT_ZERO_ID):
+        async with factory() as session:
+            own = await link_controller(
+                session, await CloudMachineStore().get(session, box)
+            )
+            await session.commit()
+            own_id = own.id
+        async with factory() as session:
+            found = await machine_of_controller(session, own_id)
+            assert found is not None and found[0].id == box
+    with tenant_scope(TENANT_B):
+        async with factory() as session:
+            machine = await CloudMachineStore().get(session, box)
+            row = await add_workspace(session, machine, created_at=datetime.now(UTC))
+            stray = AgentController(owner_id="owner-a", name="Switch Cloud", kind="ec2")
+            session.add(stray)
+            await session.flush()
+            row.controller_id = stray.id
+            await session.commit()
+            stray_id = stray.id
+        async with factory() as session:
+            assert await machine_of_controller(session, stray_id) is None

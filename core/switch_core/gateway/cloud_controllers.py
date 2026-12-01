@@ -39,6 +39,7 @@ from switch_core.db.stores.hosted_machine_store import (
     bump_revision,
     idle_sleeping,
     revoke_box_controllers,
+    serves_workspace,
     workspace_on,
     workspaces_on,
 )
@@ -230,7 +231,11 @@ async def machine_of_controller(
     if workspace is None:
         return None
     machine = await CloudMachineStore().locked(session, workspace.machine_id)
-    if machine is None or machine.state == "deleted":
+    if (
+        machine is None
+        or machine.state == "deleted"
+        or not serves_workspace(machine, workspace.tenant_id)
+    ):
         return None
     return machine, workspace
 

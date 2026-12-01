@@ -235,6 +235,14 @@ async def workspaces_on(
     return found
 
 
+def serves_workspace(machine: CloudMachine, tenant_id: str) -> bool:
+    """Whether the machine may be reached from `tenant_id`: a v1 machine
+    through any of its rows, a box only from its own workspace (or, with no
+    workspace named, as before). Every path that finds a machine through a
+    `machine_workspaces` row asks this."""
+    return machine.backend != "box" or machine.tenant_id in (None, tenant_id)
+
+
 async def _workspace_row(
     session: AsyncSession, machine_id: str
 ) -> MachineWorkspace | None:
