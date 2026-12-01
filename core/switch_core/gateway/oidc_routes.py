@@ -333,6 +333,19 @@ def _on_dashboard(config: SwitchConfig, location: str) -> str:
     return f"{base}{location}"
 
 
+# The security log's reasons for the codes it logged before they were named
+# for the sign-in page, kept so what counts them still does. Codes not listed
+# are logged as they are.
+_LOGGED_AS = {
+    "cancelled": "provider_refused",
+    "expired": "provider_refused",
+    "refused": "provider_refused",
+    "misconfigured": "claims_missing",
+    "email_unverified": "email_not_verified",
+    "account_conflict": "identity_conflict",
+}
+
+
 class SignInError(Exception):
     """A sign-in that did not finish, and why, as the dashboard's sign-in page
     names it (`?sign_in_error=`): `cancelled`, `refused`, `expired`,
@@ -575,7 +588,7 @@ async def _authkit_identity(
     error = request.query_params.get("error")
     if error is not None:
         logger.info(
-            "AuthKit sign-in came back with %s: %s",
+            "AuthKit sign-in came back with %r: %r",
             error,
             request.query_params.get("error_description"),
         )
@@ -614,12 +627,11 @@ async def _authkit_identity(
     except AuthKitUnavailable as unavailable:
         logger.error("AuthKit sign-in could not finish: %s", unavailable.message)
         raise SignInError("unavailable") from unavailable
-    if signed_in.impersonator is not None:
+    if signed_in.impersonated:
         logger.warning(
-            "Refused a WorkOS impersonation of user %s by %s: Switch does not "
-            "accept impersonated sign-ins",
+            "Refused a WorkOS impersonation of user %s: Switch does not accept "
+            "impersonated sign-ins",
             signed_in.user_id,
-            signed_in.impersonator,
         )
         raise SignInError("impersonation")
     return (
@@ -871,7 +883,11 @@ async def oidc_callback(
         )
     except SignInError as error:
         sign_in_failed(
-            request, method=method, reason=error.code, user_id=None, tenant_id=None
+            request,
+            method=method,
+            reason=_LOGGED_AS.get(error.code, error.code),
+            user_id=None,
+            tenant_id=None,
         )
         return _sign_in_failed(config, error)
     await _bring_in_organizations(

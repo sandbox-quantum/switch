@@ -145,7 +145,7 @@ async def test_a_code_is_exchanged_with_the_verifier_and_the_tokens_are_dropped(
     assert sign_in.name == "Ada Lovelace"
     assert sign_in.session_id == "session_A"
     assert sign_in.organization_id == "org_A"
-    assert sign_in.impersonator is None
+    assert sign_in.impersonated is False
     assert "access_token" not in vars(sign_in)
 
 
@@ -167,7 +167,7 @@ async def test_without_a_client_address_none_is_sent() -> None:
     assert "user_agent" not in sent[0]
 
 
-async def test_an_impersonated_sign_in_names_who_is_really_signing_in() -> None:
+async def test_an_impersonated_sign_in_is_marked() -> None:
     sign_in = await _authkit(
         lambda request: httpx.Response(
             200,
@@ -182,7 +182,8 @@ async def test_an_impersonated_sign_in_names_who_is_really_signing_in() -> None:
         user_agent=None,
         choose_organization=_never,
     )
-    assert sign_in.impersonator == "support@example.test"
+    assert sign_in.impersonated is True
+    assert "support@example.test" not in repr(sign_in)
 
 
 async def test_a_person_in_several_organizations_signs_in_to_the_one_chosen() -> None:

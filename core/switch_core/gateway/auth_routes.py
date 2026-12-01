@@ -534,7 +534,10 @@ async def _end_this_browsers_identity_session(
     opened_by_console = isinstance(
         session_id, str
     ) and await BROWSER_HANDOFFS.opened_by_link(session, session_id)
-    await session.rollback()
+    # Ends the read's transaction so no connection is held while WorkOS is
+    # asked. A commit, not a rollback: nothing is pending from either caller,
+    # and if something ever were, it would be kept rather than dropped.
+    await session.commit()
     if opened_by_console:
         return None
     return await identity_sessions.end_here(

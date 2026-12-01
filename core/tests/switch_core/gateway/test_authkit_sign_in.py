@@ -7,6 +7,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import logging
 import uuid
 from datetime import UTC, datetime
 from types import SimpleNamespace
@@ -36,12 +37,14 @@ from switch_core.db.stores.identity_session_store import IdentitySessionStore
 from switch_core.db.stores.user_store import UserStore
 from switch_core.gateway import dependencies as gw_deps
 from switch_core.gateway.auth import decode_jwt
+from switch_core.logging_context import structured_fields
 from switch_core.observability.metrics import MetricsRegistry, install, uninstall
 from switch_core.organization_directory import (
     DirectoryMembership,
     DirectoryUnavailable,
     LocalDirectory,
 )
+from switch_core.security_events import LOGGER_NAME as SECURITY_LOGGER_NAME
 from switch_core.workos_authkit import AuthKit
 from tests.switch_core.gateway.test_organization_directory_routes import (
     _FailingLifecycle,
@@ -401,14 +404,20 @@ class TestCompletingASignIn:
         assert "switch_auth" not in response.cookies
 
     async def test_an_impersonated_sign_in_is_refused(
-        self, session_factory: async_sessionmaker[AsyncSession]
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        caplog: pytest.LogCaptureFixture,
     ) -> None:
+        """Logged by the WorkOS user impersonated, never by who did it."""
+        caplog.set_level(logging.WARNING)
         workos = _WorkOS()
         workos.impersonator = {"email": "support@example.test", "reason": "debug"}
         app = _app(session_factory, workos, _config())
         async with _client(app) as client:
             response = await _come_back(client, await _start(client))
         assert _sign_in_error(response) == "impersonation"
+        assert "Refused a WorkOS impersonation of user" in caplog.text
+        assert "support@example.test" not in caplog.text
         async with session_factory() as session:
             assert await UserStore().get_by_email(session, "ada@example.test") is None
 
@@ -437,8 +446,14 @@ class TestCompletingASignIn:
         ("error", "code"), [("access_denied", "cancelled"), ("server_error", "refused")]
     )
     async def test_a_sign_in_workos_sends_back_with_an_error_says_so(
-        self, session_factory: async_sessionmaker[AsyncSession], error: str, code: str
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        caplog: pytest.LogCaptureFixture,
+        error: str,
+        code: str,
     ) -> None:
+        """The security log keeps the reason it has always given these."""
+        caplog.set_level(logging.INFO, logger=SECURITY_LOGGER_NAME)
         app = _app(session_factory, _WorkOS(), _config())
         async with _client(app) as client:
             authorize = await _start(client)
@@ -447,6 +462,12 @@ class TestCompletingASignIn:
                 params={"error": error, "state": authorize["state"]},
             )
         assert _sign_in_error(response) == code
+        [failed] = [
+            structured_fields(record)
+            for record in caplog.records
+            if record.name == SECURITY_LOGGER_NAME
+        ]
+        assert failed["security_details"]["reason"] == "provider_refused"
 
     async def test_a_state_this_browser_did_not_keep_restarts_once_then_gives_up(
         self, session_factory: async_sessionmaker[AsyncSession]

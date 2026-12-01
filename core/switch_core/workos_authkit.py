@@ -24,7 +24,7 @@ import logging
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
-from urllib.parse import urlencode
+from urllib.parse import quote, urlencode
 
 import httpx
 import jwt
@@ -88,9 +88,8 @@ class AuthKitSignIn:
     name: str | None
     session_id: str
     organization_id: str | None
-    # Who is really signing in, when this is a WorkOS dashboard user
-    # impersonating the person: their email.
-    impersonator: str | None
+    # A WorkOS dashboard user is signing in as the person.
+    impersonated: bool
     # What renews the session's access, scoped to any organization the
     # person is in (`AuthKit.refresh`). A credential: never logged.
     refresh_token: str = field(repr=False)
@@ -368,8 +367,14 @@ class AuthKit:
         """The ids of the AuthKit sessions of WorkOS user `user_id` (a
         `user_…` id, not a Switch account's) that are still active, across
         every application of the environment. A user the environment no
-        longer has (404) has none."""
-        path = f"/user_management/users/{user_id}/sessions"
+        longer has (404) has none.
+
+        A key from another WorkOS environment is answered 404 too, but it
+        can't go unnoticed: it can't complete a sign-in or renew a token
+        either. Treating the 404 as a failure instead would make the account
+        of anyone already deleted in WorkOS impossible to delete here, since
+        deleting it ends their sessions first and stops if that fails."""
+        path = f"/user_management/users/{quote(user_id, safe='')}/sessions"
         found: set[str] = set()
         after: str | None = None
         while True:
@@ -481,7 +486,6 @@ def _sign_in_from(body: Mapping[str, Any]) -> AuthKitSignIn:
         )
     names = [user.get("first_name"), user.get("last_name")]
     name = " ".join(part for part in names if isinstance(part, str) and part) or None
-    impersonator = body.get("impersonator")
     organization_id = body.get("organization_id")
     return AuthKitSignIn(
         user_id=user["id"],
@@ -490,10 +494,6 @@ def _sign_in_from(body: Mapping[str, Any]) -> AuthKitSignIn:
         name=name,
         session_id=session_id,
         organization_id=organization_id if isinstance(organization_id, str) else None,
-        impersonator=(
-            str(impersonator.get("email") or "a WorkOS dashboard user")
-            if isinstance(impersonator, dict)
-            else None
-        ),
+        impersonated=body.get("impersonator") is not None,
         refresh_token=refresh_token,
     )
