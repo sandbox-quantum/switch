@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import copy
 import hashlib
+import json
 import logging
 import re
 import time
@@ -31,6 +32,8 @@ from uuid import UUID
 from . import server_endpoint as endpoint
 from .box_image_rollout import (
     DEFAULT_READY_WITHIN_S,
+    STAGES,
+    Moved,
     Rollout,
     RolloutKube,
     RolloutSettings,
@@ -529,6 +532,76 @@ AGENT_EGRESS = "agent-egress"
 EGRESS_RECHECK_S = 300.0
 # How often the update pass runs: it reads every live box's StatefulSet, so not on every claim round.
 ROLLOUT_RECHECK_S = 60.0
+# Where the update pass's progress is kept, so a restarted operator carries on: a ConfigMap in the home namespace,
+# never on a box. It holds image digests, box namespaces and ages, nothing about a person.
+ROLLOUT_CONFIGMAP = "box-rollout"
+ROLLOUT_KEY = "state"
+# The most boxes the saved progress names: well above any ceiling, so a corrupt one can't grow without bound.
+MAX_ROLLOUT_MOVED = 10_000
+
+
+def rollout_to_json(state: Rollout, now: float, wall: float) -> str:
+    """The update pass's progress as saved: each moved box's age rather than its time (the operator's clock is
+    monotonic and starts again with it), and the wall-clock time it was saved."""
+    return json.dumps(
+        {
+            "image": state.image,
+            "stopped": state.stopped,
+            "saved_at": wall,
+            "moved": [
+                {
+                    "namespace": m.namespace,
+                    "stage": m.stage,
+                    "age_s": max(0.0, now - m.at),
+                    "ready": m.ready,
+                }
+                for m in sorted(state.moved.values(), key=lambda m: m.namespace)
+            ],
+        },
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+
+
+def rollout_from_json(text: str, now: float, wall: float) -> Rollout:
+    """Saved progress read back, refused whole (ValueError) if anything in it is off. A moved box's age counts the
+    time the operator was away too, so a box that didn't come ready meanwhile isn't given the time over again."""
+    raw = json.loads(text)
+    if not isinstance(raw, dict) or set(raw) != {"image", "stopped", "saved_at", "moved"}:
+        raise ValueError("not the update pass's saved progress")
+    image, stopped, saved_at, moved = raw["image"], raw["stopped"], raw["saved_at"], raw["moved"]
+    if not isinstance(image, str) or (image and not DIGEST_IMAGE_RE.fullmatch(image)):
+        raise ValueError("the saved image isn't pinned by digest")
+    if stopped is not None and not (
+        isinstance(stopped, str) and KNOWN_BOX_NAMESPACE_RE.fullmatch(stopped)
+    ):
+        raise ValueError("the saved stop names no box")
+    if not isinstance(saved_at, (int, float)) or isinstance(saved_at, bool):
+        raise ValueError("the saved time isn't a number")
+    if not isinstance(moved, list) or len(moved) > MAX_ROLLOUT_MOVED:
+        raise ValueError("the saved boxes aren't a list")
+    away = max(0.0, wall - float(saved_at))
+    state = Rollout(image=image, stopped=stopped)
+    for entry in moved:
+        if (
+            not isinstance(entry, dict)
+            or set(entry) != {"namespace", "stage", "age_s", "ready"}
+            or not isinstance(entry["namespace"], str)
+            or not KNOWN_BOX_NAMESPACE_RE.fullmatch(entry["namespace"])
+            or entry["stage"] not in STAGES
+            or not isinstance(entry["age_s"], (int, float))
+            or isinstance(entry["age_s"], bool)
+            or entry["age_s"] < 0
+            or not isinstance(entry["ready"], bool)
+        ):
+            raise ValueError("a saved box is off")
+        ns = entry["namespace"]
+        state.moved[ns] = Moved(
+            ns, entry["stage"], now - float(entry["age_s"]) - away, entry["ready"]
+        )
+    return state
+
+
 #: The box namespace's label that marks a migration's copy window (`enforce: baseline`): its `agent-egress` is the
 #: migration runner's to set aside and put back then, never the operator's.
 ENFORCE_LABEL = "pod-security.kubernetes.io/enforce"
@@ -1502,6 +1575,14 @@ class OperatorKube(Protocol):
     def volumes_left(
         self, namespace: str
     ) -> int: ...  # persistent volumes whose claim was in `namespace`
+    def rollout_state(
+        self,
+    ) -> tuple[
+        str | None, str | None
+    ]: ...  # the update pass's saved progress and its version, or (None, None)
+    def write_rollout_state(
+        self, state: str, resource_version: str | None
+    ) -> str: ...  # made, or replaced at that version (BoxMapConflict on 409); the new version
 
 
 class Refused(Exception):
@@ -1535,6 +1616,7 @@ class BoxOperator:
         clock: Callable[[], float] = time.monotonic,
         sleep: Callable[[float], None] = time.sleep,
         rollout_kube: RolloutKube | None = None,
+        wall: Callable[[], float] = time.time,
     ):
         self._core = core
         self._kube = kube
@@ -1543,6 +1625,12 @@ class BoxOperator:
         self._rollout_kube = rollout_kube
         self._rollout = Rollout()
         self._rollout_checked: float | None = None
+        self._wall = wall
+        # The saved progress: read back once (`_rollout_loaded`), then written whenever a pass changes it, at the
+        # version last read or written.
+        self._rollout_loaded = False
+        self._rollout_saved: str | None = None
+        self._rollout_version: str | None = None
         self._clock = clock
         self._sleep = sleep
         self._names_admitted = False
@@ -1995,6 +2083,8 @@ class BoxOperator:
         self._rollout_checked = now
         rollout = self._config.rollout
         try:
+            if not self._rollout_loaded:
+                self._load_rollout(now)
             boxes, _ = self._kube.box_map()
             live = sorted(set(live_boxes(boxes, self._removals()).values()))
             settings = RolloutSettings(
@@ -2007,6 +2097,48 @@ class BoxOperator:
             self._rollout = rollout_pass(self._rollout_kube, live, settings, self._rollout, now)
         except Exception as error:
             logger.warning("Box image update pass not run (%s).", type(error).__name__)
+        self._save_rollout(now)
+
+    def _load_rollout(self, now: float) -> None:
+        """The progress a previous operator saved, read once at the first pass. Unreadable progress is set aside
+        (logged): the pass then starts the rollout again from its first batch, which is safe, since it only ever
+        moves an asleep box and skips one already on the target."""
+        text, version = self._kube.rollout_state()
+        self._rollout_version = version
+        self._rollout_loaded = True
+        if text is None:
+            return
+        try:
+            self._rollout = rollout_from_json(text, now, self._wall())
+            self._rollout_saved = rollout_to_json(self._rollout, now, self._wall())
+            logger.info(
+                "Box image update progress read back: %d box(es) moved%s",
+                len(self._rollout.moved),
+                ", stopped" if self._rollout.stopped else "",
+            )
+        except ValueError as error:
+            logger.warning("Box image update progress not read back (%s); starting again.", error)
+
+    def _save_rollout(self, now: float) -> None:
+        """Writes the progress when this pass changed it (an age moving on alone isn't a change). Never raises: an
+        unsaved pass is saved by the next one."""
+        if not self._rollout_loaded:
+            return
+        moved = {ns: (m.stage, m.ready) for ns, m in self._rollout.moved.items()}
+        shape = json.dumps([self._rollout.image, self._rollout.stopped, sorted(moved.items())])
+        if shape == getattr(self, "_rollout_shape", None):
+            return
+        text = rollout_to_json(self._rollout, now, self._wall())
+        try:
+            self._rollout_version = self._kube.write_rollout_state(text, self._rollout_version)
+            self._rollout_saved = text
+            self._rollout_shape = shape
+        except BoxMapConflict:
+            # Written meanwhile (two operators for a moment): read it again at the next pass.
+            self._rollout_loaded = False
+            logger.warning("Box image update progress changed meanwhile; reading it again.")
+        except Exception as error:
+            logger.warning("Box image update progress not saved (%s).", type(error).__name__)
 
     # ---- retired boxes (`box-removals`) ----
 

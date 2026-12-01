@@ -796,6 +796,14 @@ def run_services() -> Cluster:
     _migration_copy(cluster, 7, box_keyed=True)
     # Last: it adds entries to the home lists, which every later sample's setup would carry.
     _retry_takes_over_box_map(cluster, core, op)
+    # After it, so no sample's setup carries it: the update pass's progress, kept in the home namespace so a
+    # restarted operator carries on: read back (none yet), saved the first time, then replaced at the version read.
+    with cluster.acting(ACCOUNT["provisioner"], "provisioner: the update pass's progress saved"):
+        _, version = kube.rollout_state()
+        version = kube.write_rollout_state('{"image":""}', version)
+        kube.rollout_state()
+        kube.write_rollout_state('{"image":""}', version)
+
     return cluster
 
 

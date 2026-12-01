@@ -34,6 +34,8 @@ from .box_operator import (
     MACHINE_ID_RE,
     NAMESPACE_RE,
     POOL_MAP_SECRET,
+    ROLLOUT_CONFIGMAP,
+    ROLLOUT_KEY,
     BoxMapConflict,
     BoxOperator,
     Refused,
@@ -242,6 +244,49 @@ class OperatorKubeApi:
             if error.code == 409:
                 raise BoxMapConflict() from None
             raise
+
+    def rollout_state(self) -> tuple[str | None, str | None]:
+        """The update pass's saved progress (`box-rollout` in the home namespace) and its resourceVersion, or
+        (None, None) when it was never saved."""
+        try:
+            cm = self._call(
+                "GET", f"/api/v1/namespaces/{HOME_NAMESPACE}/configmaps/{ROLLOUT_CONFIGMAP}"
+            )
+        except HTTPError as error:
+            if error.code == 404:
+                return None, None
+            raise
+        state = (cm.get("data") or {}).get(ROLLOUT_KEY)
+        return (state if isinstance(state, str) else None), cm["metadata"]["resourceVersion"]
+
+    def write_rollout_state(self, state: str, resource_version: str | None) -> str:
+        """Saves the update pass's progress: made the first time, then replaced at the version read (a 409 means
+        another operator wrote meanwhile: BoxMapConflict, read again). Returns the new resourceVersion."""
+        path = f"/api/v1/namespaces/{HOME_NAMESPACE}/configmaps"
+        body: dict[str, Any] = {
+            "apiVersion": "v1",
+            "kind": "ConfigMap",
+            "metadata": {"name": ROLLOUT_CONFIGMAP, "namespace": HOME_NAMESPACE},
+            "data": {ROLLOUT_KEY: state},
+        }
+        try:
+            if resource_version is None:
+                written = self._call("POST", path, body)
+            else:
+                body["metadata"]["resourceVersion"] = resource_version
+                written = self._call("PUT", f"{path}/{ROLLOUT_CONFIGMAP}", body)
+        except HTTPError as error:
+            if error.code == 409:
+                raise BoxMapConflict() from None
+            raise
+        version = ((written or {}).get("metadata") or {}).get("resourceVersion")
+        if isinstance(version, str):
+            return version
+        # An answer without its version (the API server always sends it): read it back.
+        _, read = self.rollout_state()
+        if read is None:
+            raise ValueError("the saved progress went missing")
+        return read
 
     def volumes_left(self, namespace: str) -> int:
         """How many persistent volumes still name a claim in `namespace` (read only: `list` on volumes)."""
