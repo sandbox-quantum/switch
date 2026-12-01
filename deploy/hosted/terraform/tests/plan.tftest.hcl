@@ -67,7 +67,7 @@ run "rendered_permissions" {
     error_message = "The controller needs no secrets: a machine's bundle is its user data."
   }
   assert {
-    condition     = var.data_volume_gib == 200 && one([for statement in jsondecode(aws_iam_role_policy.controller.policy).Statement : statement if statement.Sid == "DenyUnapprovedType"]).Condition.StringNotEquals["ec2:InstanceType"] == ["c7i.2xlarge"]
+    condition     = var.data_volume_gib == 200 && one([for statement in jsondecode(aws_iam_role_policy.controller.policy).Statement : statement if statement.Sid == "ApprovedLaunchInputs"]).Condition.StringEquals["ec2:InstanceType"] == ["c7i.2xlarge"]
     error_message = "Defaults must allow c7i.2xlarge workers with 200 GiB data disks."
   }
   assert {
