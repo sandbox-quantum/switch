@@ -1100,8 +1100,9 @@ def egress_probes(raw: bytes | None) -> list[Probe]:
     ):
         raise CopyRefused("network_open", "the network probes file isn't version 1's exact shape")
     cidrs = body["server"]["cidrs"]
-    if not isinstance(cidrs, list) or not cidrs:
-        raise CopyRefused("network_open", "the network probes name no server range")
+    # Empty for a box that reaches Core through the proxy: the proxy is then its only destination.
+    if not isinstance(cidrs, list):
+        raise CopyRefused("network_open", "the network probes' server ranges aren't a list")
     server_port = _port(body["server"]["port"])
     addresses: list[str] = []
     for value in cidrs:

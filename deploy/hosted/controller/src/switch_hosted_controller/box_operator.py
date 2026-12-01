@@ -481,22 +481,10 @@ def egress_policy(ns: str, config: OperatorConfig) -> dict:
         "spec": {
             "podSelector": {},
             "policyTypes": ["Egress"],
+            # Only squid. No DNS: squid resolves every name a box asks for, Core's host included (it isn't in the box's
+            # NO_PROXY), so no lookup leaves the box and every way out is the proxy's (a lookup is a way out that
+            # nothing else watches).
             "egress": [
-                {
-                    "to": [
-                        {
-                            "namespaceSelector": {
-                                "matchLabels": {"kubernetes.io/metadata.name": "kube-system"}
-                            },
-                            "podSelector": {"matchLabels": {"k8s-app": "kube-dns"}},
-                        }
-                    ],
-                    "ports": [{"protocol": "UDP", "port": 53}, {"protocol": "TCP", "port": 53}],
-                },
-                {
-                    "to": [{"ipBlock": {"cidr": cidr}} for cidr in config.server_cidrs],
-                    "ports": [{"protocol": "TCP", "port": 443}],
-                },
                 {
                     "to": [
                         {
@@ -725,7 +713,9 @@ def _box_pod_spec(
 ) -> dict:
     """The split box (two containers on loopback, two disks), as split template v2 has it. Fixed apart from the image
     digest, the agents' size and the server address, all from the operator's own configuration."""
-    no_proxy = f"{config.server_host},.svc,.cluster.local,localhost,127.0.0.1"
+    # Core's host is not here: a box reaches Core through squid like everything else, since it has no DNS to look
+    # Core up itself.
+    no_proxy = ".svc,.cluster.local,localhost,127.0.0.1"
     proxy_url = f"http://{config.proxy_host}:{config.proxy_port}"
     common = [
         {"name": "NO_PROXY", "value": no_proxy},
@@ -764,6 +754,10 @@ def _box_pod_spec(
             {"name": "SWITCH_CONTROLLER_RESERVE_BYTES", "value": "268435456"},
             # The controller's gateway takes its own login; its other traffic uses the plain proxy URL.
             _proxy_env("SWITCH_CONTROLLER_GATEWAY_PROXY", "ctl_https_proxy"),
+            # Node's own fetch and WebSocket ignore HTTPS_PROXY unless told: with it, the controller's connection to
+            # Core goes through squid too (the box has no DNS and no other way out), and NO_PROXY's loopback and
+            # cluster names stay direct.
+            {"name": "NODE_USE_ENV_PROXY", "value": "1"},
             *(
                 {"name": name, "value": proxy_url}
                 for name in ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy")
@@ -1187,6 +1181,14 @@ def _earlier_templates(spec: dict, daily_calls: dict | None) -> list[tuple[str |
                 _with_daily_calls(before_starter, daily_calls),
             ),
         ]
+    # Each of those, as made before Core went through the proxy: Core's host first in every container's NO_PROXY, and
+    # Node not told to use HTTPS_PROXY. Such a box keeps its own way to Core (its egress rule's direct route and DNS,
+    # `_before_core_through_proxy_egress`) until it is recreated.
+    for name, shape in list(shapes):
+        label = "before Core went through the proxy"
+        shapes.append(
+            (label if name is None else f"{name}, and {label}", _before_core_through_proxy(shape))
+        )
     # Each of those, as made before the controller's memory was held whole (its request below its limit).
     for name, shape in list(shapes):
         part_held = copy.deepcopy(shape)
@@ -1196,6 +1198,84 @@ def _earlier_templates(spec: dict, daily_calls: dict | None) -> list[tuple[str |
         label = "before the controller's memory was held"
         shapes.append((label if name is None else f"{name}, and {label}", part_held))
     return shapes
+
+
+def _before_core_through_proxy(spec: dict) -> dict:
+    """The template before boxes reached Core through squid: Core's host (from SWITCH_SERVER) first in NO_PROXY, and no
+    NODE_USE_ENV_PROXY."""
+    out = copy.deepcopy(spec)
+    containers = out["template"]["spec"]["containers"]
+    server = next(
+        (
+            e.get("value", "")
+            for c in containers
+            for e in c.get("env", [])
+            if e.get("name") == "SWITCH_SERVER"
+        ),
+        "",
+    )
+    host = server.removeprefix("https://")
+    for container in containers:
+        env = [e for e in container.get("env", []) if e.get("name") != "NODE_USE_ENV_PROXY"]
+        for e in env:
+            if e.get("name") in ("NO_PROXY", "no_proxy"):
+                e["value"] = f"{host},{e['value']}"
+        container["env"] = env
+    return out
+
+
+def _before_core_through_proxy_egress(egress: dict, config: OperatorConfig) -> dict:
+    """agent-egress as it was before Core went through squid: the cluster's DNS, a direct route to Core's ranges on
+    443, then squid."""
+    out = copy.deepcopy(egress)
+    out["spec"]["egress"] = [
+        {
+            "to": [
+                {
+                    "namespaceSelector": {
+                        "matchLabels": {"kubernetes.io/metadata.name": "kube-system"}
+                    },
+                    "podSelector": {"matchLabels": {"k8s-app": "kube-dns"}},
+                }
+            ],
+            "ports": [{"protocol": "UDP", "port": 53}, {"protocol": "TCP", "port": 53}],
+        },
+        {
+            "to": [{"ipBlock": {"cidr": cidr}} for cidr in config.server_cidrs],
+            "ports": [{"protocol": "TCP", "port": 443}],
+        },
+        *egress["spec"]["egress"],
+    ]
+    return out
+
+
+def made_before_core_through_proxy(box: dict | None) -> bool:
+    """Whether the box's StatefulSet is from before Core went through the proxy: its controller isn't told to use
+    HTTPS_PROXY, so it reaches Core directly and needs DNS and a direct route to Core."""
+    if box is None:
+        return False
+    containers = ((box.get("spec") or {}).get("template") or {}).get("spec", {}).get(
+        "containers"
+    ) or []
+    controller = next(
+        (c for c in containers if isinstance(c, dict) and c.get("name") == "controller"), None
+    )
+    if controller is None:
+        return False
+    return not any(e.get("name") == "NODE_USE_ENV_PROXY" for e in controller.get("env") or [])
+
+
+def egress_for_box(egress: dict, box: dict | None, config: OperatorConfig) -> dict:
+    """The agent-egress a box works with: today's (the proxy only), or, for a box whose StatefulSet is from before
+    Core went through the proxy, that earlier rule (DNS, Core's ranges, the proxy). Such a box keeps its own way to
+    Core until it is recreated; an egress update must never take it away. Built from the configuration alone, so
+    giving it a rule it already returned gives the same rule back."""
+    today = egress_policy(egress["metadata"]["namespace"], config)
+    return (
+        _before_core_through_proxy_egress(today, config)
+        if made_before_core_through_proxy(box)
+        else today
+    )
 
 
 def _stop(stop_after: Callable[[str], None] | None, step: str) -> None:
@@ -1353,6 +1433,9 @@ class OperatorKube(Protocol):
         self, name: str, data: dict[str, str], resource_version: str
     ) -> None: ...  # BoxMapConflict on 409
     def get_namespace(self, name: str) -> dict | None: ...  # None when there's none
+    def get_box(
+        self, namespace: str
+    ) -> dict | None: ...  # the box's StatefulSet, None when there's none
     def volumes_left(
         self, namespace: str
     ) -> int: ...  # persistent volumes whose claim was in `namespace`
@@ -1554,7 +1637,12 @@ class BoxOperator:
                 for _, obj in box_objects(action, self._config)
                 if obj["kind"] == "NetworkPolicy" and obj["metadata"]["name"] == "agent-egress"
             ]
-            self._make("policies_ready", egress)
+            # A pool box made before Core went through the proxy still reaches Core directly: its rule keeps the
+            # route its StatefulSet works with.
+            self._make(
+                "policies_ready",
+                egress_for_box(egress, self._kube.get_box(namespace), self._config),
+            )
             _stop(stop_after, "B3")
             if not self._core.is_open(action.action_id, action.claim_token):
                 raise ProvisionFailed("bind_closed")
@@ -1732,10 +1820,14 @@ class BoxOperator:
             ours = ca_matches(existing, obj, self._config)
         elif obj["kind"] == "NetworkPolicy" and obj["metadata"]["name"] == AGENT_EGRESS:
             # A box made, bound or made again under an older configuration (a Switch server range since changed)
-            # gets today's rule rather than keeping the old one for good.
-            if existing.get("spec") != obj["spec"]:
+            # gets today's rule rather than keeping the old one for good: the rule its StatefulSet works with
+            # (`egress_for_box`).
+            wanted = egress_for_box(
+                obj, self._kube.get_box(obj["metadata"]["namespace"]), self._config
+            )
+            if existing.get("spec") != wanted["spec"]:
                 if self._egress_is_ours(obj["metadata"]["namespace"]):
-                    self._replace_egress(existing, obj, refused)
+                    self._replace_egress(existing, wanted, refused)
                 else:
                     logger.info(
                         "Box agent-egress left as it is (a migration's copy window): namespace=%s",
@@ -1803,7 +1895,11 @@ class BoxOperator:
                 existing = self._kube.get_policy(namespace, AGENT_EGRESS)
                 if existing is None:
                     continue
-                wanted = egress_policy(namespace, self._config)
+                wanted = egress_for_box(
+                    egress_policy(namespace, self._config),
+                    self._kube.get_box(namespace),
+                    self._config,
+                )
                 if existing.get("spec") == wanted["spec"]:
                     continue
                 if not self._egress_is_ours(namespace):

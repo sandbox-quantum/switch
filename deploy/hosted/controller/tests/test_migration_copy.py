@@ -833,7 +833,7 @@ def test_the_probes_cover_the_api_server_the_internet_dns_and_the_boxs_egress(
             **e,
             "server": {"cidrs": ["192.0.2.1/29"], "port": 443},
         },  # not a network address
-        lambda e: {**e, "server": {"cidrs": [], "port": 443}},
+        lambda e: {**e, "server": {"cidrs": "192.0.2.0/29", "port": 443}},  # not a list
         lambda e: {
             **e,
             "proxy": {"ip": "squid.egress-proxy.svc", "port": 3128},
@@ -847,6 +847,12 @@ def test_a_missing_or_malformed_probes_file_refuses_the_copy(tmp_path: Path, cha
     with pytest.raises(CopyRefused) as refused:
         migration_copy.network_probes(ENV, _resolv(tmp_path), raw)
     assert refused.value.code == "network_open"
+
+
+def test_a_box_that_reaches_core_through_squid_probes_the_proxy_only(tmp_path: Path) -> None:
+    body = {**EGRESS, "server": {"cidrs": [], "port": 443}}
+    probes = migration_copy.network_probes(ENV, _resolv(tmp_path), json.dumps(body).encode())
+    assert [p.kind for p in probes] == ["api server", "public", "dns", "proxy"]
 
 
 def test_a_pod_with_no_api_server_address_or_no_dns_server_refuses_the_copy(tmp_path: Path) -> None:
