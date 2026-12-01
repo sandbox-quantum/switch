@@ -118,3 +118,46 @@ async def test_all_mutations_require_bound_tenant() -> None:
             await store.replace_team(mock_session, "b1", expected=None, team_id="team")
         with pytest.raises(TenantNotBoundError):
             await store.delete(mock_session, "b1")
+
+
+@pytest.mark.asyncio
+async def test_delete_queries_scoped_to_bound_tenant() -> None:
+    store = CollaborationBridgeStore()
+    mock_session = AsyncMock()
+    mock_result = MagicMock()
+    mock_bridge = CollaborationBridge(
+        id="bridge-123",
+        tenant_id="tenant-abc",
+        type="slack",
+        display_name="Slack Bridge",
+    )
+    mock_result.scalars.return_value.one_or_none.return_value = mock_bridge
+    mock_session.execute.return_value = mock_result
+
+    with tenant_scope("tenant-abc"):
+        await store.delete(mock_session, "bridge-123")
+        assert mock_session.execute.call_count == 1
+        stmt = mock_session.execute.call_args[0][0]
+        compiled = str(stmt.compile(compile_kwargs={"literal_binds": True}))
+        assert "collaboration_bridges.id = 'bridge-123'" in compiled
+        assert "collaboration_bridges.tenant_id = 'tenant-abc'" in compiled
+        mock_session.delete.assert_awaited_once_with(mock_bridge)
+        mock_session.flush.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_delete_does_not_delete_when_bridge_belongs_to_other_tenant() -> None:
+    store = CollaborationBridgeStore()
+    mock_session = AsyncMock()
+    mock_result = MagicMock()
+    mock_result.scalars.return_value.one_or_none.return_value = None
+    mock_session.execute.return_value = mock_result
+
+    with tenant_scope("tenant-abc"):
+        await store.delete(mock_session, "bridge-other-tenant")
+        assert mock_session.execute.call_count == 1
+        stmt = mock_session.execute.call_args[0][0]
+        compiled = str(stmt.compile(compile_kwargs={"literal_binds": True}))
+        assert "collaboration_bridges.id = 'bridge-other-tenant'" in compiled
+        assert "collaboration_bridges.tenant_id = 'tenant-abc'" in compiled
+        mock_session.delete.assert_not_called()

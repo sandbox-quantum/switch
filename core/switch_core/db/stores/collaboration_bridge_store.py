@@ -283,6 +283,8 @@ class CollaborationBridgeStore:
         return bridge
 
     async def delete(self, session: AsyncSession, bridge_id: str) -> None:
+        """The bridge by id within the bound tenant deleted, if it exists and
+        belongs to the bound tenant."""
         bridge = await self.get(session, bridge_id)
         if bridge:
             await session.delete(bridge)
