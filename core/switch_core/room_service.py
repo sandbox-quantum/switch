@@ -2833,15 +2833,19 @@ class RoomService:
                 # owner connection no policy narrows this read, and the fan-out
                 # would act on every tenant's rows once per tenant. See
                 # `db/tenant_lookup.py`, "a fan-out ... filters what it reads back".
-                rooms = [
-                    room
-                    for room in (
-                        await self._room_store.get_many(session, incomplete)
-                    ).values()
-                    if room.tenant_id == tenant_id
-                ]
-                for start in range(0, len(rooms), RECONCILE_BATCH_SIZE):
-                    batch = rooms[start : start + RECONCILE_BATCH_SIZE]
+                # Read in batches too: one bind per id, and a tenant can have
+                # more incomplete rooms than a statement takes binds.
+                ids = list(incomplete)
+                for start in range(0, len(ids), RECONCILE_BATCH_SIZE):
+                    batch = [
+                        room
+                        for room in (
+                            await self._room_store.get_many(
+                                session, ids[start : start + RECONCILE_BATCH_SIZE]
+                            )
+                        ).values()
+                        if room.tenant_id == tenant_id
+                    ]
                     room_ids = [room.id for room in batch]
                     existing = await self._room_store.client_ids_by_room(
                         session, room_ids
