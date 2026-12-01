@@ -57,6 +57,7 @@ from switch_core.bridges.collaboration.adapter import (
     TurnActivity,
 )
 from switch_core.bridges.collaboration.chunking import split_markdown
+from switch_core.bridges.collaboration.inbound_files import too_large
 from switch_core.bridges.collaboration.ingress import (
     CallbackEndpoint,
     CallbackRefused,
@@ -76,7 +77,6 @@ from switch_core.bridges.collaboration.mattermost.callback import (
 from switch_core.bridges.collaboration.mattermost.http_client import NoRedirectClient
 from switch_core.bridges.collaboration.models import (
     Attachment,
-    AttachmentFailure,
     BridgeConnectionConfig,
     BridgeCredentialError,
     BridgeOperationError,
@@ -96,6 +96,7 @@ from switch_core.bridges.collaboration.models import (
     InboundUserJoin,
     InboundUserLeave,
     OutboundAttachment,
+    PendingFile,
     PrivateNoticeDelivery,
     RetireOutcome,
 )
@@ -4190,9 +4191,6 @@ class MattermostAdapter(PlatformAdapter):
 
         if self._on_message is None:
             return None
-        attachments, attachment_failures = await self._fetch_attachments(
-            post.get("file_ids", []), ws_loop
-        )
         inbound = InboundMessage(
             channel_id=channel_id,
             channel_type=channel_type,
@@ -4203,8 +4201,7 @@ class MattermostAdapter(PlatformAdapter):
             root_id=root_id,
             agent_name=agent_name,
             channel_name=channel_name,
-            attachments=attachments,
-            attachment_failures=attachment_failures,
+            pending_files=_pending_files(post),
             sender_is_app=sender_is_app,
         )
         return self._on_message(inbound)  # type: ignore[return-value]
@@ -4292,69 +4289,32 @@ class MattermostAdapter(PlatformAdapter):
             return
         await self.report_channel_removed(channel_id, deleted=False)
 
-    async def _fetch_attachments(
-        self, file_ids: list[str], loop: asyncio.AbstractEventLoop
-    ) -> tuple[list[Attachment], list[AttachmentFailure]]:
-        """Download every attachment for a post's file ids, whatever the type.
+    async def download_inbound_file(self, file: PendingFile) -> Attachment:
+        """Download a post's file by its id, whatever the type: its metadata
+        first, refused there when Mattermost reports it over the size limit,
+        then its bytes a chunk at a time, stopping at the limit.
 
-        Metadata and bytes are fetched via the admin driver off the websocket
-        loop. Returns the downloaded attachments and, separately, the ones that
-        could not be relayed (oversize, download failure) so the bridge can
-        disclose them in the room rather than dropping them silently.
-        """
-        if not file_ids or self._admin_driver is None:
-            return [], []
-
+        The post names only the file's id, so its name and type come from the
+        metadata. Both reads go through the admin driver, off the loop."""
         driver = self._admin_driver
-        attachments: list[Attachment] = []
-        failures: list[AttachmentFailure] = []
-        for file_id in file_ids:
-            filename = file_id
-            try:
-                meta = await loop.run_in_executor(
-                    None, driver.files.get_file_metadata, file_id
-                )
-                mimetype = str(meta.get("mime_type", "")) or "application/octet-stream"
-                filename = str(meta.get("name", file_id))
-                size = meta.get("size")
-                if isinstance(size, int) and size > self._max_attachment_bytes:
-                    logger.warning(
-                        "[MM-INBOUND] attachment %s is %d bytes, over the %d cap",
-                        filename,
-                        size,
-                        self._max_attachment_bytes,
-                    )
-                    failures.append(
-                        AttachmentFailure(
-                            filename=filename,
-                            reason=f"{size} bytes exceeds the {self._max_attachment_bytes} byte limit",
-                        )
-                    )
-                    continue
-                resp = await loop.run_in_executor(None, driver.files.get_file, file_id)
-                data: bytes = resp.content
-            except Exception as exc:
-                logger.exception(
-                    "[MM-INBOUND] failed to download attachment %s", file_id
-                )
-                failures.append(
-                    AttachmentFailure(
-                        filename=filename, reason=f"download failed: {exc}"
-                    )
-                )
-                continue
-            if len(data) > self._max_attachment_bytes:
-                failures.append(
-                    AttachmentFailure(
-                        filename=filename,
-                        reason=f"{len(data)} bytes exceeds the {self._max_attachment_bytes} byte limit",
-                    )
-                )
-                continue
-            attachments.append(
-                Attachment(filename=filename, mimetype=mimetype, data=data)
-            )
-        return attachments, failures
+        if driver is None:
+            raise RuntimeError("Mattermost is not connected")
+        loop = asyncio.get_running_loop()
+        meta = await loop.run_in_executor(
+            None, driver.files.get_file_metadata, file.source
+        )
+        filename = str(meta.get("name", file.source))
+        mimetype = str(meta.get("mime_type", "")) or "application/octet-stream"
+        size = meta.get("size")
+        if isinstance(size, int) and size > self._max_attachment_bytes:
+            raise too_large(size, self._max_attachment_bytes)
+        data = await loop.run_in_executor(
+            None,
+            driver.client.get_file_capped,
+            file.source,
+            self._max_attachment_bytes,
+        )
+        return Attachment(filename=filename, mimetype=mimetype, data=data)
 
     async def _handle_user_removed(self, event: dict[str, Any]) -> None:
         """Someone left a channel, or was taken out of it.
@@ -4709,3 +4669,37 @@ class MattermostAdapter(PlatformAdapter):
         except Exception:
             pass
         return None
+
+
+def _pending_files(post: dict[str, Any]) -> list[PendingFile]:
+    """The files a post names, by the name, type and size its `metadata.files`
+    gives each, so a file that is not relayed is named as its sender knows
+    it. A file the metadata does not describe is named by its id, and its
+    type and size come from its own metadata when it is downloaded."""
+    metadata = post.get("metadata")
+    described: dict[str, dict[str, Any]] = {}
+    if isinstance(metadata, dict) and isinstance(metadata.get("files"), list):
+        described = {
+            str(info["id"]): info
+            for info in metadata["files"]
+            if isinstance(info, dict) and info.get("id")
+        }
+    pending: list[PendingFile] = []
+    for file_id in post.get("file_ids", []) or []:
+        info = described.get(str(file_id), {})
+        name = info.get("name")
+        mimetype = info.get("mime_type")
+        size = info.get("size")
+        pending.append(
+            PendingFile(
+                filename=str(name) if isinstance(name, str) and name else str(file_id),
+                mimetype=str(mimetype)
+                if isinstance(mimetype, str) and mimetype
+                else "application/octet-stream",
+                size=size
+                if isinstance(size, int) and not isinstance(size, bool)
+                else None,
+                source=str(file_id),
+            )
+        )
+    return pending

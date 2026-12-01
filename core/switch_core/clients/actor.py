@@ -366,6 +366,10 @@ class HumanActor(Actor[ClientConfig]):
     """
 
     role: ClassVar[ActorRole] = "human"
+    # Whether this person was told an edit of theirs was refused for pace
+    # since a message or edit of theirs was last admitted: a run of fast
+    # edits is told once (`CollaborationCore._tell_edit_refused`).
+    edit_refusal_told: bool = False
 
 
 class AgentActor(Actor[ClientConfig]):
