@@ -5,6 +5,7 @@ the room's agents is not checked at all."""
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import Any
 
 import pytest
@@ -13,6 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from switch_core.clients.admin_messages import AdminMessageType, admin_extra_content
 from switch_core.clients.mention_warnings import MentionWarnings
 from switch_core.db.models import TENANT_ZERO_ID
+from switch_core.invite_offers import InviteOffer
 from tests.routing import add_member, make_agent, make_person, make_room, process_on
 
 SessionFactory = async_sessionmaker[AsyncSession]
@@ -32,6 +34,7 @@ class _Admin:
         message_type: AdminMessageType,
         thread_root_id: str | None,
         mentions: list[str] | None = None,
+        invite_offers: Sequence[InviteOffer] = (),
     ) -> None:
         self.posted.append(
             {
@@ -39,6 +42,7 @@ class _Admin:
                 "body": body,
                 "type": message_type,
                 "thread_root_id": thread_root_id,
+                "invite_offers": list(invite_offers),
             }
         )
 
@@ -67,7 +71,7 @@ async def test_tagging_an_agent_not_in_the_room_is_warned_by_the_writer(
     room = await make_room(session_factory)
     alice = await make_person(session_factory, "alice")
     helper, helper_client = await make_agent(session_factory, "helper")
-    await make_agent(session_factory, "absentee")
+    absentee, _ = await make_agent(session_factory, "absentee")
     await add_member(session_factory, room, helper_client, agent=helper)
     await add_member(session_factory, room, alice)
 
@@ -80,6 +84,10 @@ async def test_tagging_an_agent_not_in_the_room_is_warned_by_the_writer(
     assert "absentee" in admin.posted[0]["body"]
     assert admin.posted[0]["room_id"] == room.transport_room_id
     assert admin.posted[0]["thread_root_id"] == event_id
+    # An Invite button that hands the absentee this message once it is in.
+    assert admin.posted[0]["invite_offers"] == [
+        InviteOffer(agent_id=absentee.id, agent_label="absentee", message_id=event_id)
+    ]
 
 
 async def test_tagging_only_the_rooms_agents_is_not_checked(
