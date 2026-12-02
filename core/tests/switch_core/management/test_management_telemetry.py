@@ -1,6 +1,7 @@
-"""What agent management reports to telemetry: a device's provider login
-changing state (`provider_login_changed`), and a new agent's placement
-refused (`agent_create_refused`)."""
+"""What agent management reports to telemetry: a device enrolled
+(`device_enrolled`), a device's provider login changing state
+(`provider_login_changed`), and a new agent's placement refused
+(`agent_create_refused`)."""
 
 from __future__ import annotations
 
@@ -16,6 +17,7 @@ from tests.switch_core.management.harness import (
     create_managed_agent,
     definition,
     enroll_console,
+    enroll_daemon,
     provider,
     report_status,
 )
@@ -102,3 +104,21 @@ async def test_a_placement_refused_from_the_gateway_is_counted_with_its_reason(
     assert sink.events("agent_create_refused") == [
         {"reason": "provider_login_expired", "from_template": False, "by_buddy": False}
     ]
+
+
+async def test_a_headless_controller_enrolling_is_an_agent_controller_not_console(
+    recorded: tuple[Harness, RecordingSink],
+) -> None:
+    """Its request carries no credential yet and a Node user agent, which
+    Console's older releases also send."""
+    harness, sink = recorded
+    owner = await add_member(harness.session_factory, "ada")
+    async with harness.client() as client:
+        await enroll_daemon(harness, client, owner)
+
+    records = [r for r in sink.sent if r.name == "switch_core.device_enrolled"]
+    assert [r.properties["kind"] for r in records] == ["daemon"]
+    assert records[0].properties["source"] == "agent"
+    assert (
+        records[0].identity.get("user_id") == Pseudonyms(bytes(32)).of(owner.id).user_id
+    )

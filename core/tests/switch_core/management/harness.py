@@ -241,6 +241,7 @@ def build_harness(
         ttl_seconds=controller_auth_ttl_seconds, max_entries=64
     )
     protocol = protocol_service(session_factory, cache)
+    protocol.telemetry = telemetry
     process_id = str(uuid.uuid4())
     signal_bus = SignalBus(session_factory, signal_engine, process_id=process_id)
     user_changes = LocalUserChanges()

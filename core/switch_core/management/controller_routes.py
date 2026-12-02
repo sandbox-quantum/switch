@@ -103,7 +103,7 @@ from switch_core.management.sealed_logins import (
 from switch_core.management.service import ManagementService
 from switch_core.management.wake_replay import resume_cursors_after_wake
 from switch_core.telemetry import emit_safely
-from switch_core.telemetry.people import as_person
+from switch_core.telemetry.attribution import attributed
 
 logger = logging.getLogger(__name__)
 
@@ -238,9 +238,10 @@ async def enroll_controller(
                 broker,
                 ServiceTokenIssuance.controller_id == enrolled.controller.id,
             )
-    # The device's owner's, as the code was theirs: the request is the
-    # device's own, before it has any credential.
-    with as_person(enrolled.controller.owner_id):
+    # The controller's own request, before it has a credential to say so (read
+    # by its shape, its Node user agent would pass for Console's), reported as
+    # the device's owner's, as the code was theirs.
+    with attributed("agent", person=enrolled.controller.owner_id):
         emit_safely(
             protocol.telemetry,
             "device_enrolled",
