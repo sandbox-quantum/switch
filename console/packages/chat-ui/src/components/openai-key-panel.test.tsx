@@ -133,7 +133,7 @@ describe('OpenAiKeyPanel', () => {
 
   it('replaces under its own title and button', () => {
     renderPanel(vi.fn(), 'replace');
-    expect(screen.getByText('Replace your OpenAI API key')).toBeTruthy();
+    expect(screen.getByText('Replace Codex’s login with an API key')).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Save new key' })).toBeTruthy();
   });
 });
@@ -143,14 +143,14 @@ describe('RemoveOpenAiKeyDialog', () => {
     const remove = vi.fn().mockRejectedValueOnce(new Error('no')).mockResolvedValueOnce(undefined);
     const onClose = vi.fn();
     render(<RemoveOpenAiKeyDialog open remove={remove} onClose={onClose} />);
-    expect(screen.getByText('Remove your OpenAI API key?')).toBeTruthy();
+    expect(screen.getByText('Remove Codex’s login?')).toBeTruthy();
     expect(remove).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole('button', { name: 'Remove key' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Remove login' }));
     expect(
-      await screen.findByText('We couldn’t remove the key just now. Try again in a moment.')
+      await screen.findByText('We couldn’t remove the login just now. Try again in a moment.')
     ).toBeTruthy();
     expect(onClose).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole('button', { name: 'Remove key' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Remove login' }));
     await waitFor(() => expect(onClose).toHaveBeenCalled());
   });
 });

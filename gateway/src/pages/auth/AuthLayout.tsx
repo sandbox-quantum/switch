@@ -67,9 +67,9 @@ export default function AuthLayout({
   );
 }
 
-const SIGN_UP_STEPS = ["Account", "Workspace", "Team", "License"];
+const SIGN_UP_STEPS = ["Account", "License", "Organization", "Team"];
 
-/** Where a new person is in signing up: account, workspace, team, license. */
+/** Where a new person is in signing up: account, license, organization, team. */
 export function SignUpSteps({ active }: { active: number }) {
   return (
     <ol className="mb-6 flex items-center gap-2 text-xs" aria-label="Sign-up steps">

@@ -244,8 +244,12 @@ async def test_an_open_that_goes_away_while_waiting_leaves_no_slot_taken() -> No
     leaving = asyncio.create_task(_open(gate, _scope("b")))
     staying = asyncio.create_task(_open(gate, _scope("c")))
     await _settle()
+    assert app.calls == 1
 
     leaving.cancel()
+    await _settle()
+    assert app.calls == 1  # cancelling b must not prematurely grant slot to c
+
     app.answers[0].set()
     await _settle()
     assert app.calls == 2  # "c" has the slot "b" would have had
@@ -256,6 +260,101 @@ async def test_an_open_that_goes_away_while_waiting_leaves_no_slot_taken() -> No
     await _settle()
     assert app.calls == 3
     await _answer_all(app, [nxt])
+
+
+async def test_cancellation_of_queued_waiter_does_not_release_slot_prematurely() -> (
+    None
+):
+    app = _Held()
+    gate = OpenGate(app, limit=1, caller_share=1.0, clock=_Clock())
+    running = asyncio.create_task(_open(gate, _scope("a")))
+    await _settle()
+    assert app.calls == 1
+    assert gate._running == 1
+
+    waiter1 = asyncio.create_task(_open(gate, _scope("b")))
+    waiter2 = asyncio.create_task(_open(gate, _scope("c")))
+    await _settle()
+    assert app.calls == 1
+    assert len(gate._waiting) == 2
+
+    # Cancelling waiter2 (tail of queue) should not grant slot to waiter1 or pop waiter1
+    waiter2.cancel()
+    await _settle()
+    assert app.calls == 1
+    assert len(gate._waiting) == 1
+    assert gate._waiting[0].caller == open_gate.bearer_caller(_scope("b"))
+    assert gate._running == 1
+
+    # Cancelling waiter1 (head of queue) should not decrement running while running is active
+    waiter1.cancel()
+    await _settle()
+    assert app.calls == 1
+    assert len(gate._waiting) == 0
+    assert gate._running == 1
+
+    # Now finish the running open
+    app.answers[0].set()
+    await _settle()
+    assert gate._running == 0
+
+    # New incoming request should be able to acquire slot cleanly
+    nxt = asyncio.create_task(_open(gate, _scope("d")))
+    await _settle()
+    assert app.calls == 2
+    assert gate._running == 1
+    app.answers[1].set()
+    await _settle()
+    assert gate._running == 0
+    await asyncio.gather(running, nxt)
+
+
+async def test_burst_cancellations_do_not_corrupt_gate_or_exceed_limit() -> None:
+    app = _Held()
+    limit = 2
+    gate = OpenGate(app, limit=limit, caller_share=1.0, clock=_Clock())
+
+    # Fill slots to limit
+    active1 = asyncio.create_task(_open(gate, _scope("act1")))
+    active2 = asyncio.create_task(_open(gate, _scope("act2")))
+    await _settle()
+    assert app.calls == 2
+    assert gate._running == 2
+
+    # Queue and immediately cancel requests in bursts
+    for i in range(30):
+        t = asyncio.create_task(_open(gate, _scope(f"storm-{i}")))
+        await _settle()
+        t.cancel()
+        await _settle()
+
+    # The running connections must still be 2, app.calls must still be 2, waiting must be 0
+    assert app.calls == 2
+    assert gate._running == 2
+    assert len(gate._waiting) == 0
+
+    # Complete the active connections
+    app.answers[0].set()
+    app.answers[1].set()
+    await _settle()
+    assert gate._running == 0
+
+    # New requests now run up to limit
+    next1 = asyncio.create_task(_open(gate, _scope("next1")))
+    next2 = asyncio.create_task(_open(gate, _scope("next2")))
+    next3 = asyncio.create_task(_open(gate, _scope("next3")))
+    await _settle()
+    assert app.calls == 4  # next1 and next2 run, next3 waits
+    assert gate._running == 2
+    assert len(gate._waiting) == 1
+
+    app.answers[2].set()
+    await _settle()
+    assert app.calls == 5  # next3 now runs
+    app.answers[3].set()
+    app.answers[4].set()
+    await asyncio.gather(active1, active2, next1, next2, next3)
+    assert gate._running == 0
 
 
 async def test_an_open_handed_a_slot_as_it_goes_away_passes_the_slot_on() -> None:

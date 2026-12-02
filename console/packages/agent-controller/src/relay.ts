@@ -241,7 +241,7 @@ export class LocalRelay {
 
   private checkForwardable(url: URL, raw: string, agentId: string): void {
     const rawPath = raw.split('?')[0]!;
-    if (/%2f|%5c/i.test(rawPath) || !FORWARDED.test(url.pathname))
+    if (/%2e|%2f|%5c/i.test(rawPath) || !FORWARDED.test(url.pathname))
       throw new HttpRefusal(404, `The agent controller does not relay ${url.pathname}.`);
     const segment = /^\/agents\/([^/]+)\//.exec(url.pathname)?.[1];
     if (segment === undefined) return;

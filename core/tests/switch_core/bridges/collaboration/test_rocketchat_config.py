@@ -121,9 +121,13 @@ def test_failures_are_classified_from_the_real_exception_types() -> None:
 
 @pytest.fixture
 def fake(monkeypatch: pytest.MonkeyPatch) -> FakeRocketChat:
-    """The fake behind `verify_credentials`, which builds a client of its own."""
+    """The fake behind `verify_credentials`."""
     server = FakeRocketChat()
-    monkeypatch.setattr(httpx, "AsyncClient", server.client)
+    monkeypatch.setattr(
+        adapter_module,
+        "guarded_async_client",
+        lambda policy, **kw: server.client(**kw),
+    )
     return server
 
 
@@ -179,11 +183,10 @@ async def test_an_unreachable_server_is_named(monkeypatch: pytest.MonkeyPatch) -
     def unreachable(request: httpx.Request) -> httpx.Response:
         raise httpx.ConnectError("connection refused", request=request)
 
-    real = httpx.AsyncClient
     monkeypatch.setattr(
-        httpx,
-        "AsyncClient",
-        lambda **kw: real(
+        adapter_module,
+        "guarded_async_client",
+        lambda policy, **kw: httpx.AsyncClient(
             transport=httpx.MockTransport(unreachable), base_url=kw["base_url"]
         ),
     )
@@ -191,6 +194,32 @@ async def test_an_unreachable_server_is_named(monkeypatch: pytest.MonkeyPatch) -
         await RocketChatAdapter.verify_credentials(
             _raw(), outbound_policy=OutboundPolicy.parse("")
         )
+
+
+async def test_verification_refuses_a_server_the_policy_does_not_allow() -> None:
+    """Not monkeypatched: the real guarded client refuses the address before
+    connecting, so credentials never leave."""
+    with pytest.raises(BridgeCredentialError, match="Switch may not connect"):
+        await RocketChatAdapter.verify_credentials(
+            {**_raw(), "server_url": "https://169.254.169.254"},
+            outbound_policy=OutboundPolicy.parse(""),
+        )
+
+
+async def test_verify_credentials_passes_outbound_policy(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    policies: list[OutboundPolicy] = []
+    server = FakeRocketChat()
+
+    def client(policy: OutboundPolicy, **kwargs: Any) -> httpx.AsyncClient:
+        policies.append(policy)
+        return server.client(**kwargs)
+
+    monkeypatch.setattr(adapter_module, "guarded_async_client", client)
+    policy = OutboundPolicy.parse("10.0.0.0/8")
+    await RocketChatAdapter.verify_credentials(_raw(), outbound_policy=policy)
+    assert policies == [policy]
 
 
 async def test_start_refuses_an_account_that_lost_the_bot_role_and_closes_its_client(

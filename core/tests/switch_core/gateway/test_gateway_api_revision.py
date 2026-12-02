@@ -48,8 +48,14 @@ NOT_GATEWAY_API = frozenset(
     }
 )
 # Bodies in a shared module that only an agent controller sends: part of its
-# status report, so versioned by the controller protocol too.
-NOT_GATEWAY_API_BODIES = frozenset({"switch_core.management.schemas.AgentLetGo"})
+# status report, or a box's renewed login, so versioned by the controller
+# protocol too.
+NOT_GATEWAY_API_BODIES = frozenset(
+    {
+        "switch_core.management.schemas.AgentLetGo",
+        "switch_core.management.sealed_logins.ReplaceSealedLoginRequest",
+    }
+)
 
 
 def strict_bodies() -> dict[str, list[str]]:

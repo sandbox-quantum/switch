@@ -104,6 +104,9 @@ _AFTER_SIXTEENTH = (
     "6bd198b5da88",  # external_users by member client
     "fe9cf47d119d",  # the session-activity writer announces
     "5a3eb69967ad",  # the orphaned-file sweep's index
+    "f2c8d4a6b1e3",  # cloud_machines.tenant_id: a box per person per workspace
+    "c3e8a1f5d2b7",  # box_update_records
+    "a6d3f1c8e925",  # an operation's progress and input
     "a6f3c2d91e07",  # room schedules' skipped runs
     "b8e4d1c7a259",  # a room's run of agents naming agents
 )

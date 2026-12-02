@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -16,7 +16,7 @@ import { type AgentAssignment, type Assignment, PROVIDERS } from './schemas';
 import type { GivenLogin } from './sealed-logins';
 import { LAUNCH_GRACE_MS, mapAgentProcess } from './status';
 import { ControllerStore } from './store';
-import { FakeRuntime } from './testing/fake-runtime';
+import { FakeRuntime, type RuntimeCall } from './testing/fake-runtime';
 
 const RELAY = 'http://127.0.0.1:43210';
 
@@ -620,6 +620,39 @@ describe('the agent hosts this machine has room for', () => {
       'agent-3',
     ]);
     expect(store.agent('agent-3')).toMatchObject({ appliedRevision: 1, failure: null });
+  });
+});
+
+describe('skills on a split box', () => {
+  it('sends the skills with the launch and writes none from the controller', async () => {
+    runtime.skillsAtLaunch = true;
+    const skills = [{ name: 'switch-buddy-onboarding', content: '# Onboarding\n' }];
+    const folder = join(dir, 'ws-split');
+    mkdirSync(folder);
+    policy = allowInPolicy(policy!, 'agent-1', { bypass: false, directory: folder });
+    await reconcile(assignment(agent({}, { name: 'buddy', skills, directory: folder })), deps());
+    const launches = runtime.calls.filter((call) => call.kind === 'launch');
+    expect(launches).toHaveLength(1);
+    expect((launches[0] as Extract<RuntimeCall, { kind: 'launch' }>).options.skills).toEqual(
+      skills
+    );
+    expect(existsSync(join(folder, '.switch'))).toBe(false);
+  });
+
+  it('elsewhere writes the skills itself and sends none with the launch', async () => {
+    const skills = [{ name: 'switch-buddy-onboarding', content: '# Onboarding\n' }];
+    const folder = join(dir, 'ws-here');
+    mkdirSync(folder);
+    policy = allowInPolicy(policy!, 'agent-1', { bypass: false, directory: folder });
+    await reconcile(assignment(agent({}, { name: 'buddy', skills, directory: folder })), deps());
+    const launch = runtime.calls.find((call) => call.kind === 'launch') as Extract<
+      RuntimeCall,
+      { kind: 'launch' }
+    >;
+    expect(launch.options.skills).toBeUndefined();
+    expect(
+      existsSync(join(folder, '.switch', 'skills', 'switch-buddy-onboarding', 'SKILL.md'))
+    ).toBe(true);
   });
 });
 

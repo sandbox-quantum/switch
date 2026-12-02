@@ -913,11 +913,13 @@ async def check_my_account_deletion(
         return AccountDeletionCheck(
             refusal=await reset.refusal(user, workspaces, keep_login=False),
             machine=machine,
+            machines=notice.boxes,
             moved_recently=moved_recently,
         )
     return AccountDeletionCheck(
         refusal=await deletion.refusal(session, user, workspaces),
         machine=machine,
+        machines=notice.boxes,
         moved_recently=moved_recently,
     )
 

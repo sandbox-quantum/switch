@@ -137,6 +137,7 @@ async def _revive(app):
             now=datetime.now(UTC),
             revoke=revoke,  # type: ignore[arg-type]
             per_workspace=0,
+            per_person=0,
             pool_pick=None,
         )
         await session.commit()

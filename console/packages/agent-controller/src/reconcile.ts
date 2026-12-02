@@ -1,6 +1,5 @@
-import { mkdir, readdir, rm, writeFile } from 'node:fs/promises';
 import { totalmem } from 'node:os';
-import { isAbsolute, join } from 'node:path';
+import { isAbsolute } from 'node:path';
 import {
   isSafeId,
   machineCap,
@@ -27,6 +26,7 @@ import {
   type ReasonCode,
 } from './schemas';
 import type { GivenLogin } from './sealed-logins';
+import { syncDefinitionSkills } from './skills';
 import { isCredentialFailure, LAUNCH_GRACE_MS, noSessionMidTurn } from './status';
 import type { AgentRow, ControllerStore } from './store';
 import {
@@ -443,10 +443,11 @@ export type ReconcileDeps = {
   givenLogin: (provider: Provider) => Promise<GivenLogin | null>;
   /**
    * Box mode, with a provider gateway: the CLI environment for an agent's
-   * gateway-backed login (a local base URL and its opaque token), or null when
-   * the login isn't one. Absent, logins go in the environment as they are.
+   * gateway-backed login (a local base URL and its opaque token), and for
+   * Codex the configuration pointing it there, or null when the login isn't
+   * one. Absent, logins go in the environment as they are.
    */
-  gatewayEnv?: (agentId: string, login: GivenLogin) => Promise<Record<string, string> | null>;
+  gatewayEnv?: (agentId: string, login: GivenLogin) => Promise<GatewayCli | null>;
   /** The agent is no longer assigned here: the relay stops accepting its token. */
   forgetAgent: (agentId: string) => void;
   binaryPath: (provider: Provider) => Promise<string | null>;
@@ -491,7 +492,7 @@ export async function startAgent(
     await deps.ensureCredentials(agentId, provider);
     const login = await deps.givenLogin(provider);
     const cwd = await deps.runtime.workingDirectory(agentId, definition.name, definition.directory);
-    await syncDefinitionSkills(cwd, definition.skills ?? []);
+    if (!deps.runtime.skillsAtLaunch) await syncDefinitionSkills(cwd, definition.skills ?? []);
     const binaryPath = await deps.binaryPath(provider);
     if (!binaryPath)
       throw new ReasonedError(
@@ -514,10 +515,16 @@ export async function startAgent(
       // Box mode, through the provider gateway: the CLI gets its base URL and
       // token, never the login. With the gateway on, a login it can't front
       // isn't used at all: no login goes in the environment.
-      const loginEnv = deps.gatewayEnv
+      const cli = deps.gatewayEnv
         ? await deps.gatewayEnv(agentId, login)
-        : providerLoginEnvironment(deps.runtime.agentStateRoot(agentId), login);
-      if (loginEnv) template.start.input.env = { ...template.start.input.env, ...loginEnv };
+        : {
+            env: providerLoginEnvironment(deps.runtime.agentStateRoot(agentId), login),
+            codexConfig: null,
+          };
+      if (cli) template.start.input.env = { ...template.start.input.env, ...cli.env };
+      // Before the agent's own configuration, so these keys stay at the top level.
+      if (cli?.codexConfig && template.execution)
+        template.execution.codexConfig = `${cli.codexConfig}${template.execution.codexConfig}`;
     }
     const observation = await deps.runtime.observe(agentId);
     const replaceIdentity =
@@ -535,6 +542,7 @@ export async function startAgent(
       replaceIdentity,
       clearTakenOver: action.clearTakenOver,
       ...(action.asked === false ? { asked: false } : {}),
+      ...(deps.runtime.skillsAtLaunch ? { skills: definition.skills ?? [] } : {}),
     });
     deps.store.recordApplied(agentId, entry.revision, now);
     // Whatever (re)started its host (a reconcile, a wake, an owner's
@@ -826,42 +834,7 @@ export async function reconcile(
  */
 export type CredentialChange = false | 'login' | 'withdrawn' | 'relay' | boolean;
 
-/**
- * Sync template/agent skills into `<cwd>/.switch/skills/<name>/SKILL.md`,
- * writing `<cwd>/.switch/.gitignore` (`*`) so user repositories ignore Switch's
- * managed folder, and pruning stale skill directories when skills are removed.
- * When `skills` is empty and `.switch/skills` does not exist yet, does nothing
- * so workspaces with no skills stay untouched.
- */
-export async function syncDefinitionSkills(
-  cwd: string,
-  skills: ReadonlyArray<{ name: string; content: string }>
-): Promise<void> {
-  const switchDir = join(cwd, '.switch');
-  const skillsRoot = join(switchDir, 'skills');
-  const existing = await readdir(skillsRoot, { withFileTypes: true }).catch(() => null);
-  if (skills.length === 0) {
-    if (existing) {
-      for (const entry of existing) {
-        await rm(join(skillsRoot, entry.name), { recursive: true, force: true });
-      }
-    }
-    return;
-  }
-  const wanted = new Set(skills.map((s) => s.name));
-  await mkdir(skillsRoot, { recursive: true });
-  await writeFile(join(switchDir, '.gitignore'), '*\n', 'utf8');
-  for (const skill of skills) {
-    if (!isSafeId(skill.name)) continue;
-    const dir = join(skillsRoot, skill.name);
-    await mkdir(dir, { recursive: true });
-    await writeFile(join(dir, 'SKILL.md'), skill.content, 'utf8');
-  }
-  if (existing) {
-    for (const entry of existing) {
-      if (!wanted.has(entry.name)) {
-        await rm(join(skillsRoot, entry.name), { recursive: true, force: true });
-      }
-    }
-  }
-}
+export { syncDefinitionSkills } from './skills';
+
+/** What a gateway-backed login gives an agent's CLI: its environment, and Codex's configuration (TOML). */
+export type GatewayCli = { env: Record<string, string>; codexConfig: string | null };

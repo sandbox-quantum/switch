@@ -1189,7 +1189,8 @@ HOSTED_CLAIM_REFUSED = _spec(
     "sum",
     "{claim}",
     "Cloud machine claims refused at a limit. `reason` is a fixed word: "
-    "`workspace_full` (the workspace's `HOSTED_LAUNCH_CAPACITY_PER_WORKSPACE`). "
+    "`workspace_full` (the workspace's `HOSTED_LAUNCH_CAPACITY_PER_WORKSPACE`) or "
+    "`person_full` (the person's `HOSTED_BOXES_PER_PERSON`). "
     "Never which workspace or person.",
     "reason",
 )
@@ -1376,6 +1377,15 @@ HOSTED_BOXES_BY_AGENTS = _spec(
     "asleep counts by its last report; one that has never reported is left "
     "out. Never which box.",
     "agents",
+)
+HOSTED_BOXES_BY_IMAGE = _spec(
+    "switch.hosted.boxes_by_image",
+    "gauge",
+    "{box}",
+    "Hosted agents v2 boxes by the image their box container last ran, as "
+    "the digest's first 12 hex characters in `image` (`unknown` when not "
+    "reported), for following an update across boxes. Never which box.",
+    "image",
 )
 HOSTED_AGENTS_PER_BOX_MAX = _spec(
     "switch.hosted.agents_per_box_max",
@@ -1656,6 +1666,7 @@ CATALOGUE: dict[str, MetricSpec] = {
         HOSTED_DISK_USED,
         HOSTED_BOXES,
         HOSTED_BOXES_BY_AGENTS,
+        HOSTED_BOXES_BY_IMAGE,
         HOSTED_AGENTS_PER_BOX_MAX,
         HOSTED_BOX_CPU_USED,
         HOSTED_BOX_START_STEP_SECONDS,

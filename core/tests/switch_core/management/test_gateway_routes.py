@@ -154,7 +154,7 @@ class TestOwnerIsolation:
             for r in [*gateway_router.routes, *gateway_box_router.routes]
             if hasattr(r, "dependant")
         ]
-        assert len(routes) == 18
+        assert len(routes) == 20
         for route in routes:
             assert get_current_user in calls(route.dependant), route.path  # type: ignore[attr-defined]
 
