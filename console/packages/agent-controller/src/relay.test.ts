@@ -11,7 +11,15 @@ import type {
   SwitchEventStreamDeps,
 } from '@sandboxaq/switch-agent-runtime';
 import {
+  agentFetch,
+  RELAY_PROOF_HEADER,
+  RELAY_REFUSAL_HEADER,
+  RelayNotProvenError,
+  signRelayRequest,
+} from '@sandboxaq/switch-agent-runtime';
+import {
   callOperation,
+  callOperationOutcome,
   type CallerContext,
   fetchMediaToFile,
   SESSION_SELECTOR_HEADERS,
@@ -21,7 +29,7 @@ import {
   type AgentStreamDeps,
   openHubStream,
 } from '@switch-console/agent-providers';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import WebSocket from 'ws';
 import { AgentHub } from './agent-hub';
 import { AccessTokens } from './api';
@@ -94,6 +102,12 @@ let calls: SocketCalls;
 let token: string;
 let revokedCalls: number;
 let cursorsSaved: [string, number][];
+/** The agents whose running host the controller sees on an older bundle. */
+let outdatedHosts: Set<string>;
+/** The relay's wall clock. */
+let clock: () => number;
+/** What the relay warned of. */
+let relayWarnings: string[];
 const stops: (() => void)[] = [];
 
 function newRelay(): LocalRelay {
@@ -106,9 +120,11 @@ function newRelay(): LocalRelay {
     log: silentLogger,
   });
   return new LocalRelay({
-    log: silentLogger,
+    log: { ...silentLogger, warn: (message) => void relayWarnings.push(message) },
     roomFor: (agentId, sessionId) => hub.roomFor(agentId, sessionId),
     hub: new HubSocket({ hub, log: silentLogger }),
+    runsOutdatedHost: async (agentId) => outdatedHosts.has(agentId),
+    now: () => clock(),
     forwarder: new UpstreamForwarder({
       server: core.url,
       auth: {
@@ -128,6 +144,9 @@ beforeEach(async () => {
   core.setAssignment({ revision: 1, agents: [assigned(AGENT), assigned('agent-2')] });
   revokedCalls = 0;
   cursorsSaved = [];
+  outdatedHosts = new Set();
+  clock = () => Date.now();
+  relayWarnings = [];
   calls = new SocketCalls();
   hub = new AgentHub({
     log: silentLogger,
@@ -209,19 +228,27 @@ function caller(overrides: Partial<CallerContext> = {}, sessionId: string | null
   } satisfies CallerContext;
 }
 
-async function post(path: string, body: unknown, bearer = token): Promise<Response> {
-  return fetch(`${relay.endpoint}${path}`, {
+/** A signed relay `Authorization` for one request, as an agent host on this release makes it. */
+function signed(as: string, method: string, url: string, agentId = AGENT): string {
+  const target = new URL(url);
+  return signRelayRequest(as, agentId, method, `${target.pathname}${target.search}`).authorization;
+}
+
+async function post(path: string, body: unknown, as = token): Promise<Response> {
+  const url = `${relay.endpoint}${path}`;
+  return fetch(url, {
     method: 'POST',
-    headers: { Authorization: `Bearer ${bearer}`, 'Content-Type': 'application/json' },
+    headers: { Authorization: signed(as, 'POST', url), 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
   });
 }
 
 /** The status a WebSocket upgrade to the hub is answered with, as a raw client sees it. */
-function upgradeStatus(bearer: string, path = '/hub'): Promise<number> {
+function upgradeStatus(as: string, path = '/hub', authorization?: string): Promise<number> {
   return new Promise((resolve, reject) => {
-    const socket = new WebSocket(`${relay.hubUrl.replace('/hub', path)}`, {
-      headers: { Authorization: `Bearer ${bearer}` },
+    const url = relay.hubUrl.replace('/hub', path);
+    const socket = new WebSocket(url, {
+      headers: { Authorization: authorization ?? signed(as, 'GET', url.replace('ws:', 'http:')) },
     });
     socket.on('unexpected-response', (_req, res) => {
       resolve(res.statusCode ?? 0);
@@ -463,17 +490,65 @@ describe('what the relay refuses', () => {
     expect(relay.endpoint).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/);
   });
 
+  it('refuses a relay token sent as a bearer by an agent host that is not on an older bundle', async () => {
+    const url = `${relay.endpoint}/agents/${AGENT}/ops`;
+    const response = await fetch(url, { headers: { Authorization: `Bearer ${token}` } });
+    expect(response.status).toBe(401);
+    expect(JSON.stringify(await response.json())).toMatch(/relay_signature_required/);
+    expect(response.headers.get(RELAY_PROOF_HEADER)).toBeNull();
+    expect(await upgradeStatus(token, '/hub', `Bearer ${token}`)).toBe(401);
+    expect(core.requests.filter((r) => r.path === `/agents/${AGENT}/ops`)).toEqual([]);
+  });
+
+  it('proves itself on every answer to a signed request, and takes each signature once', async () => {
+    const url = `${relay.endpoint}/agents/${AGENT}/ops`;
+    const request = signRelayRequest(token, AGENT, 'GET', `/agents/${AGENT}/ops`);
+    const first = await fetch(url, { headers: { Authorization: request.authorization } });
+    expect(first.status).toBe(200);
+    expect(request.proven(first.headers.get(RELAY_PROOF_HEADER))).toBe(true);
+    const again = await fetch(url, { headers: { Authorization: request.authorization } });
+    expect(again.status).toBe(401);
+    expect(JSON.stringify(await again.json())).toMatch(/already used/);
+    // The signature covers the path: one made for another route is refused.
+    const elsewhere = await fetch(`${relay.endpoint}/agents/${AGENT}/typing`, {
+      method: 'POST',
+      headers: { Authorization: signed(token, 'POST', url) },
+    });
+    expect(elsewhere.status).toBe(401);
+  });
+
+  it('refuses a request signed before it was listening, which a squatter may hold', async () => {
+    await relay.close();
+    const path = `/agents/${AGENT}/ops`;
+    const early = signRelayRequest(token, AGENT, 'GET', path);
+    await delay(5);
+    relay = newRelay();
+    relay.register(AGENT, token);
+    relay.setReady();
+    await relay.start(null);
+    const response = await fetch(`${relay.endpoint}${path}`, {
+      headers: { Authorization: early.authorization },
+    });
+    expect(response.status).toBe(401);
+    expect(JSON.stringify(await response.json())).toMatch(/before the agent controller relay/);
+    expect((await post(`/agents/${AGENT}/ops/post_message`, {})).status).toBe(200);
+  });
+
   it('refuses a token it did not mint with 401, and asks to retry while starting', async () => {
     const refused = await post(`/agents/${AGENT}/ops/post_message`, {}, 'swlr_not-a-token');
     expect(refused.status).toBe(401);
-    expect(await upgradeStatus('swlr_not-a-token')).toBe(401);
+    const hubUrl = relay.hubUrl.replace('ws:', 'http:');
+    expect(
+      await upgradeStatus('', '/hub', signed('swlr_not-a-token', 'GET', hubUrl, 'agent-unknown'))
+    ).toBe(401);
     expect(await upgradeStatus(token)).toBe(101);
     expect(await upgradeStatus(token, '/elsewhere')).toBe(404);
     const starting = newRelay();
     await starting.start(null);
     try {
-      const early = await fetch(`${starting.endpoint}/agents/${AGENT}/ops`, {
-        headers: { Authorization: 'Bearer swlr_unknown' },
+      const url = `${starting.endpoint}/agents/${AGENT}/ops`;
+      const early = await fetch(url, {
+        headers: { Authorization: signed('swlr_unknown', 'GET', url) },
       });
       expect(early.status).toBe(503);
     } finally {
@@ -483,9 +558,10 @@ describe('what the relay refuses', () => {
 
   it('answers the agent connection routes of an agent host from before the hub with 410', async () => {
     for (const path of [`/agents/${AGENT}/connection/beat`, `/agents/${AGENT}/events`]) {
+      const method = path.endsWith('beat') ? 'POST' : 'GET';
       const response = await fetch(`${relay.endpoint}${path}`, {
-        method: path.endsWith('beat') ? 'POST' : 'GET',
-        headers: { Authorization: `Bearer ${token}` },
+        method,
+        headers: { Authorization: signed(token, method, `${relay.endpoint}${path}`) },
       });
       expect(response.status, path).toBe(410);
       expect(JSON.stringify(await response.json())).toMatch(/\/hub/);
@@ -495,7 +571,7 @@ describe('what the relay refuses', () => {
 
   it('refuses another agent’s routes, and never relays the management routes', async () => {
     const other = await fetch(`${relay.endpoint}/agents/agent-2/ops`, {
-      headers: { Authorization: `Bearer ${token}` },
+      headers: { Authorization: signed(token, 'GET', `${relay.endpoint}/agents/agent-2/ops`) },
     });
     expect(other.status).toBe(403);
     for (const path of [
@@ -520,9 +596,253 @@ describe('what the relay refuses', () => {
   it('stops accepting an agent’s token once it is unregistered', async () => {
     relay.unregister(AGENT);
     const response = await fetch(`${relay.endpoint}/agents/${AGENT}/ops`, {
-      headers: { Authorization: `Bearer ${token}` },
+      headers: { Authorization: signed(token, 'GET', `${relay.endpoint}/agents/${AGENT}/ops`) },
     });
     expect(response.status).toBe(401);
+  });
+});
+
+/**
+ * The first frame the hub sends on an upgrade within a moment, as a raw
+ * client reads it, and how the socket closes.
+ */
+function firstFrame(authorization: string): Promise<{ frame: string | null; code: number }> {
+  return new Promise((resolve, reject) => {
+    const socket = new WebSocket(relay.hubUrl, { headers: { Authorization: authorization } });
+    let frame: string | null = null;
+    socket.on('open', () => {
+      setTimeout(() => {
+        if (frame === null) socket.terminate();
+      }, 300);
+    });
+    socket.on('message', (data) => {
+      frame ??= String(data);
+      if (!frame.includes('relay_refused')) socket.terminate();
+    });
+    socket.on('close', (code) => resolve({ frame, code }));
+    socket.on('unexpected-response', (_req, res) => {
+      socket.terminate();
+      reject(new Error(`refused with ${res.statusCode}`));
+    });
+  });
+}
+
+describe('an agent host from before signing, across a controller upgrade', () => {
+  const ops = () => `${relay.endpoint}/agents/${AGENT}/ops/post_message`;
+  const asBearer = (as = token) =>
+    fetch(ops(), {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${as}`, 'Content-Type': 'application/json' },
+      body: '{}',
+    });
+  const took = () =>
+    relayWarnings.filter((w) => w.startsWith('Took a relay token sent as a bearer'));
+
+  it('is taken with its bearer token, with a warning for each request, while its host runs an older bundle', async () => {
+    outdatedHosts.add(AGENT);
+    const first = await asBearer();
+    expect(first.status).toBe(200);
+    // It reads no proof, and is given none.
+    expect(first.headers.get(RELAY_PROOF_HEADER)).toBeNull();
+    expect((await asBearer()).status).toBe(200);
+    expect(took()).toHaveLength(2);
+    expect(
+      core.requests.filter((r) => r.path === `/agents/${AGENT}/ops/post_message`)
+    ).toHaveLength(2);
+    // On the hub too, where it expects no proof first either.
+    const hub = await firstFrame(`Bearer ${token}`);
+    expect(hub.frame ?? '').not.toContain('relay_proof');
+    expect(took()).toHaveLength(3);
+  });
+
+  it('is refused once its host has been restarted onto this controller’s bundle', async () => {
+    outdatedHosts.add(AGENT);
+    expect((await asBearer()).status).toBe(200);
+    outdatedHosts.delete(AGENT);
+    const refused = await asBearer();
+    expect(refused.status).toBe(401);
+    expect(JSON.stringify(await refused.json())).toMatch(/relay_signature_required/);
+    expect(await upgradeStatus(token, '/hub', `Bearer ${token}`)).toBe(401);
+    expect(took()).toHaveLength(1);
+  });
+
+  it('never lets a host on this bundle in with a bearer, whatever other agents run', async () => {
+    outdatedHosts.add('agent-2');
+    relay.mint('agent-2');
+    const refused = await asBearer();
+    expect(refused.status).toBe(401);
+    expect(await upgradeStatus(token, '/hub', `Bearer ${token}`)).toBe(401);
+    // A token it never minted, for an agent on an older bundle, is no better.
+    expect((await asBearer('swlr_not-a-token')).status).toBe(401);
+    expect(took()).toEqual([]);
+  });
+
+  it('is refused when whether its host is outdated cannot be told', async () => {
+    await relay.close();
+    relay = new LocalRelay({
+      log: silentLogger,
+      roomFor: () => null,
+      hub: new HubSocket({ hub, log: silentLogger }),
+      runsOutdatedHost: async () => {
+        throw new Error('the agent host root cannot be read');
+      },
+      now: () => Date.now(),
+      forwarder: { forward: async () => {} },
+    });
+    relay.register(AGENT, token);
+    relay.setReady();
+    await relay.start(null);
+    expect((await asBearer()).status).toBe(401);
+  });
+});
+
+describe('the relay’s refusals', () => {
+  const credential = () => ({ token, agentId: AGENT });
+  const url = (agentId = AGENT) => `${relay.endpoint}/agents/${agentId}/ops/post_message`;
+
+  it('prove a reused signature, which the agent host answers by signing again', async () => {
+    const request = signRelayRequest(token, AGENT, 'GET', `/agents/${AGENT}/ops`);
+    await fetch(`${relay.endpoint}/agents/${AGENT}/ops`, {
+      headers: { Authorization: request.authorization },
+    });
+    const again = await fetch(`${relay.endpoint}/agents/${AGENT}/ops`, {
+      headers: { Authorization: request.authorization },
+    });
+    expect(again.status).toBe(401);
+    expect(again.headers.get(RELAY_REFUSAL_HEADER)).toBe('signature_reused');
+    expect(
+      request.provenRefusal(again.headers.get(RELAY_PROOF_HEADER), 401, 'signature_reused')
+    ).toBe(true);
+    expect(request.proven(again.headers.get(RELAY_PROOF_HEADER))).toBe(false);
+  });
+
+  it('prove a stale signature, and agentFetch signs again and gets through', async () => {
+    // The relay's clock is two minutes ahead for the first request only.
+    let ahead = true;
+    let sent = 0;
+    clock = () => Date.now() + (ahead ? 120_000 : 0);
+    const response = await agentFetch(
+      credential(),
+      url(),
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: '{}',
+      },
+      async (input, init) => {
+        sent++;
+        const answer = await fetch(input, init);
+        ahead = false;
+        return answer;
+      }
+    );
+    expect(response.status).toBe(200);
+    expect(sent).toBe(2);
+  });
+
+  it('prove an agent no longer assigned here, which is final, not a relay away', async () => {
+    relay.unregister(AGENT);
+    const response = await agentFetch(credential(), url(), { method: 'POST', body: '{}' });
+    expect(response.status).toBe(401);
+    expect(response.headers.get(RELAY_REFUSAL_HEADER)).toBe('agent_not_assigned');
+    const outcome = await callOperationOutcome(caller(), 'post_message', {});
+    expect(outcome.result.isError).toBe(true);
+    expect(outcome.unavailable).toBe(false);
+    // On the hub, the agent host stands down rather than retrying for ever.
+    const agentHost = host();
+    await waitFor(() => agentHost.seen.disconnected.length > 0, 'the hub to refuse the agent host');
+    expect(agentHost.seen.disconnected[0]).toMatch(
+      /refused this agent host on its hub \(agent_not_assigned\)/
+    );
+    await delay(400);
+    expect(agentHost.seen.disconnected).toHaveLength(1);
+    // Assigned again, its token is taken again.
+    relay.register(AGENT, token);
+    expect((await agentFetch(credential(), url(), { method: 'POST', body: '{}' })).status).toBe(
+      200
+    );
+  });
+
+  it('say on the hub, with a proof, a stale upgrade, which the agent host signs again', async () => {
+    const early = signRelayRequest(token, AGENT, 'GET', '/hub');
+    clock = () => Date.now() + 120_000;
+    const refused = await firstFrame(early.authorization);
+    expect(refused.code).toBe(4403);
+    const frame = JSON.parse(refused.frame!) as {
+      type: string;
+      status: number;
+      code: string;
+      proof: string;
+    };
+    expect(frame).toMatchObject({ type: 'relay_refused', status: 401, code: 'signature_stale' });
+    expect(early.provenRefusal(frame.proof, 401, 'signature_stale')).toBe(true);
+    clock = () => Date.now();
+    const agentHost = host();
+    await connected(agentHost);
+  });
+
+  it('cannot be proved for an agent it does not know, or while it starts: the agent host retries', async () => {
+    const unknown = agentFetch(
+      { token: 'swlr_unknown', agentId: 'agent-unknown' },
+      url('agent-unknown'),
+      {
+        method: 'POST',
+        body: '{}',
+      }
+    );
+    await expect(unknown).rejects.toBeInstanceOf(RelayNotProvenError);
+    await expect(unknown).rejects.toMatchObject({ status: 401 });
+    const outcome = await callOperationOutcome(
+      caller({
+        identity: { endpoint: relay.endpoint, agentId: 'agent-unknown', token: 'swlr_unknown' },
+      }),
+      'post_message',
+      {}
+    );
+    expect(outcome.unavailable).toBe(true);
+    const starting = newRelay();
+    await starting.start(null);
+    try {
+      await expect(
+        agentFetch(credential(), `${starting.endpoint}/agents/${AGENT}/ops`, {})
+      ).rejects.toMatchObject({ name: 'RelayNotProvenError', status: 503 });
+    } finally {
+      await starting.close();
+    }
+  });
+});
+
+describe('the relay’s clock', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('counts as listening from a clock that stepped back past when it began, and says so', async () => {
+    const listening = Date.now();
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(listening - 10 * 60_000);
+    expect((await post(`/agents/${AGENT}/ops/post_message`, {})).status).toBe(200);
+    expect(relayWarnings.some((w) => w.startsWith('The clock stepped back'))).toBe(true);
+    expect((await post(`/agents/${AGENT}/ops/post_message`, {})).status).toBe(200);
+  });
+
+  it('still refuses, after the step, a request signed before it was listening', async () => {
+    await relay.close();
+    const path = `/agents/${AGENT}/ops`;
+    const early = signRelayRequest(token, AGENT, 'GET', path);
+    await delay(5);
+    relay = newRelay();
+    relay.register(AGENT, token);
+    relay.setReady();
+    await relay.start(null);
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(Date.now() - 10 * 60_000);
+    expect((await post(`/agents/${AGENT}/ops/post_message`, {})).status).toBe(200);
+    const replayed = await fetch(`${relay.endpoint}${path}`, {
+      headers: { Authorization: early.authorization },
+    });
+    expect(replayed.status).toBe(401);
+    expect(replayed.headers.get(RELAY_REFUSAL_HEADER)).toBe('signature_stale');
   });
 });
 
@@ -531,7 +851,7 @@ describe('forwarding to Switch', () => {
     const response = await fetch(`${relay.endpoint}/agent-sessions/session-1/activity`, {
       method: 'POST',
       headers: {
-        Authorization: `Bearer ${token}`,
+        Authorization: signed(token, 'POST', `${relay.endpoint}/agent-sessions/session-1/activity`),
         'Content-Type': 'application/json',
         'X-Switch-Agent-Id': 'agent-2',
         'X-Switch-Room-Id': 'room-spoofed',
@@ -583,7 +903,12 @@ describe('forwarding to Switch', () => {
     const response = await fetch(`${relay.endpoint}/agents/agent-2/ops/post_message`, {
       method: 'POST',
       headers: {
-        Authorization: `Bearer ${shared}`,
+        Authorization: signed(
+          shared,
+          'POST',
+          `${relay.endpoint}/agents/agent-2/ops/post_message`,
+          'agent-2'
+        ),
         'Content-Type': 'application/json',
         'X-Switch-Session-Id': 'session-7',
       },
@@ -637,7 +962,7 @@ describe('forwarding to Switch', () => {
     const response = await fetch(`${relay.endpoint}/agents/${AGENT}/ops/post_message`, {
       method: 'POST',
       headers: {
-        Authorization: `Bearer ${token}`,
+        Authorization: signed(token, 'POST', `${relay.endpoint}/agents/${AGENT}/ops/post_message`),
         'Content-Type': 'application/json',
         'X-Request-Id': 'request-9',
       },
@@ -701,7 +1026,10 @@ describe('forwarding to Switch', () => {
       const url = new URL(`${relay.endpoint}/agents/${AGENT}/rooms/room-a/media`);
       const upload = request(url, {
         method: 'POST',
-        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/octet-stream' },
+        headers: {
+          Authorization: signed(token, 'POST', url.href),
+          'Content-Type': 'application/octet-stream',
+        },
       });
       upload.on('response', (response) => {
         let body = '';
@@ -727,8 +1055,9 @@ describe('forwarding to Switch', () => {
     let release: () => void = () => {};
     core.waitBetweenChunks = new Promise<void>((resolve) => (release = resolve));
     core.mediaChunks = [Buffer.from('first-part-'), Buffer.from('second-part')];
-    const response = await fetch(`${relay.endpoint}/agents/${AGENT}/rooms/room-a/media?mxc=x`, {
-      headers: { Authorization: `Bearer ${token}` },
+    const mediaUrl = `${relay.endpoint}/agents/${AGENT}/rooms/room-a/media?mxc=x`;
+    const response = await fetch(mediaUrl, {
+      headers: { Authorization: signed(token, 'GET', mediaUrl) },
     });
     const reader = response.body!.getReader();
     const first = await reader.read();

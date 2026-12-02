@@ -19,6 +19,7 @@ import * as path from 'node:path';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
+import { agentFetch, RelayNotProvenError } from './relay-auth';
 
 export { SESSION_SELECTOR_HEADERS } from './session-selector';
 
@@ -144,8 +145,7 @@ const OPERATIONS_FETCH_TIMEOUT_MS = 15_000;
  * server would get.
  */
 export async function loadOperations(identity: SwitchIdentity): Promise<SwitchOperation[]> {
-  const resp = await fetch(`${identity.endpoint}/agents/${identity.agentId}/ops`, {
-    headers: { Authorization: `Bearer ${identity.token}` },
+  const resp = await agentFetch(identity, `${identity.endpoint}/agents/${identity.agentId}/ops`, {
     signal: AbortSignal.timeout(OPERATIONS_FETCH_TIMEOUT_MS),
   });
   if (!resp.ok) {
@@ -326,18 +326,25 @@ export async function callOperationOutcome(
   const { identity } = ctx;
   let resp: Response;
   try {
-    resp = await fetch(`${identity.endpoint}/agents/${identity.agentId}/ops/${name}`, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${identity.token}`,
-        'Content-Type': 'application/json',
-        'X-Switch-Connection-Id': ctx.connectionId,
-        ...ctx.selector,
-        ...(ctx.clientTxnId ? { 'X-Switch-Client-Txn-Id': ctx.clientTxnId } : {}),
-      },
-      body: JSON.stringify(args),
-    });
+    resp = await agentFetch(
+      identity,
+      `${identity.endpoint}/agents/${identity.agentId}/ops/${name}`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Switch-Connection-Id': ctx.connectionId,
+          ...ctx.selector,
+          ...(ctx.clientTxnId ? { 'X-Switch-Client-Txn-Id': ctx.clientTxnId } : {}),
+        },
+        body: JSON.stringify(args),
+      }
+    );
   } catch (err) {
+    // Something answered without proving it is the relay: possibly another
+    // process on its port. Worth trying again once the controller is back,
+    // but said loudly, unlike a relay that could not be reached at all.
+    if (err instanceof RelayNotProvenError) console.error(`${name}: ${err.message}`);
     return {
       result: { isError: true, content: [{ type: 'text', text: `${name} failed: ${err}` }] },
       unavailable: true,
@@ -467,9 +474,7 @@ export async function fetchMediaToFile(
   const url =
     `${identity.endpoint}/agents/${identity.agentId}/rooms/${encodeURIComponent(roomId)}/media` +
     `?mxc=${encodeURIComponent(mxc)}`;
-  const resp = await fetch(url, {
-    headers: { Authorization: `Bearer ${identity.token}` },
-  });
+  const resp = await agentFetch(identity, url, {});
   if (!resp.ok) {
     throw new Error(`HTTP ${resp.status}: ${await resp.text()}`);
   }
@@ -735,11 +740,11 @@ async function sendAttachmentTool(
 
   const { identity } = ctx;
   try {
-    const resp = await fetch(
+    const resp = await agentFetch(
+      identity,
       `${identity.endpoint}/agents/${identity.agentId}/rooms/${encodeURIComponent(roomId)}/media`,
       {
         method: 'POST',
-        headers: { Authorization: `Bearer ${identity.token}` },
         body: form,
       }
     );
@@ -772,14 +777,17 @@ export async function setTyping(
   roomId: string,
   isTyping: boolean
 ): Promise<void> {
-  const resp = await fetch(`${identity.endpoint}/agents/${identity.agentId}/typing`, {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${identity.token}`,
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify({ room_id: roomId, is_typing: isTyping }),
-  });
+  const resp = await agentFetch(
+    identity,
+    `${identity.endpoint}/agents/${identity.agentId}/typing`,
+    {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ room_id: roomId, is_typing: isTyping }),
+    }
+  );
   if (!resp.ok) throw new Error(`set typing failed: HTTP ${resp.status}: ${await resp.text()}`);
 }
 
