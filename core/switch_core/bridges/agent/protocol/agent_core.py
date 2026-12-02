@@ -173,6 +173,7 @@ from switch_core.room_wide_mention import (
 from switch_core.security_events import SecuritySignal, log_security_event
 from switch_core.sessions.attachments import normalise_mime_type
 from switch_core.telemetry import TelemetryService, emit_after_commit, emit_safely
+from switch_core.telemetry.agent_replies import report_agent_reply
 from switch_core.telemetry.ages import age_days
 from switch_core.telemetry.origins import is_buddy
 from switch_core.telemetry.snapshot import normalise_known_agent_type
@@ -548,6 +549,7 @@ class AgentCore:
         overwrite: bool = False,
         addressing_policy: AddressingPolicy | None = default_agent_policy(),
         registration_path: str = "other",
+        from_template: bool = False,
     ) -> RegistrationResult:
         """Register or re-register an agent.
 
@@ -709,6 +711,7 @@ class AgentCore:
                     "registration_path": registration_path,
                     "has_parent": parent_agent_id is not None,
                     "created_by_buddy": created_by_buddy,
+                    "from_template": from_template,
                 },
             )
             if self.telemetry is not None:
@@ -2160,6 +2163,11 @@ class AgentCore:
             )
         # A box start's first reply is timed from here (`agent_replies`).
         await agent_replied(agent_id, datetime.now(UTC))
+        telemetry = getattr(self, "telemetry", None)
+        if telemetry is not None and telemetry.enabled:
+            await report_agent_reply(
+                telemetry, self.session_factory, require_tenant_id(), agent_id, content
+            )
         return SentMessage(
             event_id=event_id,
             trust=_trust_feedback(

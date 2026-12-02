@@ -558,6 +558,7 @@ class TemplateAgents:
             isolation=plan.isolation,
             start=True,
             skills=plan.skills,
+            from_template=True,
         )
 
     async def create(

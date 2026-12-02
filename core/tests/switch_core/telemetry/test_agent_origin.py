@@ -430,6 +430,7 @@ class TestDeclared:
                 "registration_path": "gateway",
                 "has_parent": False,
                 "created_by_buddy": True,
+                "from_template": False,
             },
         )
         validate(
