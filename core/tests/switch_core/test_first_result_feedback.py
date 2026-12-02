@@ -355,3 +355,47 @@ async def test_report_activity_completed_turn_triggers_first_result_feedback() -
         agent_id="agent-1",
         room_id="room-1",
     )
+
+
+@pytest.mark.asyncio
+async def test_report_activity_swallows_feedback_hook_errors() -> None:
+    from datetime import UTC, datetime
+    from unittest.mock import patch
+
+    from switch_core.bridges.agent.api.activity_routes import (
+        ActivityReport,
+        report_activity,
+    )
+
+    agent = SimpleNamespace(id="agent-1")
+    protocol = MagicMock()
+    protocol.maybe_post_first_result_feedback_for_room = AsyncMock(
+        side_effect=RuntimeError("boom")
+    )
+    body = ActivityReport(
+        turn_id="turn-1",
+        item_id="turn",
+        kind="turn",
+        revision=2,
+        status="completed",
+        title="",
+        text="",
+        command_id=None,
+        room_id="room-1",
+        thread_id="sw_user_msg",
+        message_id="sw_user_msg",
+        occurred_at=datetime.now(UTC),
+    )
+    with patch(
+        "switch_core.bridges.agent.api.activity_routes.AgentSessionActivityService"
+    ) as svc_cls:
+        svc_cls.return_value.report_item = AsyncMock(return_value=True)
+        receipt = await report_activity(
+            session_id="sess-1",
+            body=body,
+            agent=agent,  # type: ignore[arg-type]
+            factory=MagicMock(),
+            announcer=None,
+            protocol=protocol,
+        )
+    assert receipt.recorded is True

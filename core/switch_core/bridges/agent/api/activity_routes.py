@@ -6,6 +6,7 @@ shows and what the server must check when a person answers. The agent is the
 one the API key belongs to, so a host can only ever write for its own agent.
 """
 
+import logging
 from datetime import datetime
 from typing import Annotated, Any, Literal
 from uuid import UUID
@@ -19,7 +20,7 @@ from switch_core.announcer import Announcer
 from switch_core.bridges.agent.auth import get_agent_from_scope
 from switch_core.bridges.agent.dependencies import (
     get_announcer,
-    get_optional_protocol,
+    get_protocol,
     get_session_factory,
     get_session_start_limiter,
     get_telemetry,
@@ -50,13 +51,14 @@ from switch_core.telemetry.session_start import (
     report_session_started,
 )
 
+logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/agent-sessions")
 Factory = Annotated[async_sessionmaker[AsyncSession], Depends(get_session_factory)]
 ProcessAnnouncer = Annotated[Announcer | None, Depends(get_announcer)]
 AuthenticatedAgent = Annotated[Agent, Depends(get_agent_from_scope)]
 Telemetry = Annotated[TelemetryService | None, Depends(get_telemetry)]
 Limiter = Annotated[SessionStartLimiter, Depends(get_session_start_limiter)]
-OptionalProtocol = Annotated[AgentCore | None, Depends(get_optional_protocol)]
+Protocol = Annotated[AgentCore, Depends(get_protocol)]
 
 _Id = Annotated[str, Field(min_length=1, max_length=200)]
 
@@ -216,7 +218,7 @@ async def report_activity(
     agent: AuthenticatedAgent,
     factory: Factory,
     announcer: ProcessAnnouncer,
-    protocol: OptionalProtocol = None,
+    protocol: Protocol,
 ) -> ActivityReceipt:
     recorded = await AgentSessionActivityService(factory).report_item(
         agent.id,
@@ -247,16 +249,19 @@ async def report_activity(
         ],
         announcer=announcer,
     )
-    if (
-        protocol is not None
-        and body.kind == "turn"
-        and body.status == "completed"
-        and body.room_id
-    ):
-        await protocol.maybe_post_first_result_feedback_for_room(
-            agent_id=agent.id,
-            room_id=body.room_id,
-        )
+    if body.kind == "turn" and body.status == "completed" and body.room_id:
+        try:
+            await protocol.maybe_post_first_result_feedback_for_room(
+                agent_id=agent.id,
+                room_id=body.room_id,
+            )
+        except Exception:
+            logger.warning(
+                "First-result feedback check failed for agent %s in room %s",
+                agent.id,
+                body.room_id,
+                exc_info=True,
+            )
     return ActivityReceipt(recorded=recorded)
 
 

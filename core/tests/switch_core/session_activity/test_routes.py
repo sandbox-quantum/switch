@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
+from unittest.mock import AsyncMock, MagicMock
 
 import httpx
 import pytest
@@ -9,7 +10,7 @@ from sqlalchemy import select
 
 from switch_core.bridges.agent.api.activity_routes import router
 from switch_core.bridges.agent.auth import get_agent_from_scope
-from switch_core.bridges.agent.dependencies import get_session_factory
+from switch_core.bridges.agent.dependencies import get_protocol, get_session_factory
 from switch_core.db.models import Agent, ApprovalRequest, TenantUsage
 from switch_core.session_activity.service import ApprovalOption, PlatformPerson
 from switch_core.sessions.contract import Answer, QuestionsResult
@@ -28,6 +29,9 @@ async def client(service, session_factory):
     app.add_exception_handler(SessionError, session_error_response)
     app.dependency_overrides[get_session_factory] = lambda: session_factory
     app.dependency_overrides[get_agent_from_scope] = lambda: Agent(id=AGENT)
+    protocol = MagicMock()
+    protocol.maybe_post_first_result_feedback_for_room = AsyncMock()
+    app.dependency_overrides[get_protocol] = lambda: protocol
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url="http://test"
     ) as http:

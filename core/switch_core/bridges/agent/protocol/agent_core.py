@@ -2809,10 +2809,6 @@ class AgentCore:
                 bridge_type is None
                 or self.collab_lifecycle.renders_custom_url_schemes(bridge_type),
             )
-            prev_state = await self.agent_runtime_state_store.get(
-                session, agent_id, room.id
-            )
-            was_working = prev_state is not None and prev_state.state == "working"
             await self.agent_runtime_state_store.upsert(
                 session,
                 agent_id,
@@ -2837,14 +2833,6 @@ class AgentCore:
             detail=detail,
             anchor_event_id=anchor_event_id,
         )
-
-        if was_working and state == "idle":
-            await self._maybe_post_first_result_feedback(
-                agent_id=agent_id,
-                room_id=room.id,
-                transport_room_id=room.transport_room_id,
-                thread_id=thread_id,
-            )
 
     async def maybe_post_first_result_feedback_for_room(
         self,
@@ -2929,6 +2917,14 @@ class AgentCore:
                     break
             if not found_substantive:
                 return
+            client = self.client_lifecycle.get_by_agent_id(agent_id)
+            if client is None or client.transport is None:
+                logger.warning(
+                    "No live client for agent %s; skipping first-result feedback prompt in room %s",
+                    agent_id,
+                    room_id,
+                )
+                return
             meta[FIRST_RESULT_PROMPTED_META] = True
             agent.metadata_ = meta
             flag_modified(agent, "metadata_")
@@ -2936,9 +2932,6 @@ class AgentCore:
             sender_name = agent.name
             display_name = agent.display_name or agent.name
 
-        client = self.client_lifecycle.get_by_agent_id(agent_id)
-        if client is None or client.transport is None:
-            return
         try:
             await client.transport.send_message(
                 transport_room_id,
@@ -2954,7 +2947,7 @@ class AgentCore:
                 ),
             )
         except Exception:
-            logger.debug(
+            logger.warning(
                 "Could not post first-result feedback prompt for agent %s in room %s",
                 agent_id,
                 room_id,
