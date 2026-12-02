@@ -30,6 +30,7 @@ from switch_core.bridges.collaboration.adapter import (
     AgentIdentityConflict,
     MessagePartlySent,
     PlatformAdapter,
+    PlatformThrottled,
     RefusalKind,
     RemovalFailed,
     RequestCard,
@@ -153,8 +154,9 @@ _MESSAGE_TEXT_MAX = 40_000
 _MESSAGE_TEXT_RECOMMENDED = 4_000
 
 # Every attempt at one post, the first included, while Slack answers
-# `ratelimited`. Each waits the `Retry-After` Slack names, and the delivery
-# loop waits with it, so the bound is small.
+# `ratelimited`. Each waits the `Retry-After` Slack names, and the room's
+# delivery waits with it, so the bound is small: past it the post is handed
+# back to be posted later (`SlackStillRateLimited`).
 _SEND_ATTEMPTS = 3
 
 # These responses confirm that Slack rejected the format before publication.
@@ -319,6 +321,23 @@ def _retry_after_seconds(error: SlackApiError) -> int:
         return max(1, int(headers.get("Retry-After", _RATE_LIMIT_DEFAULT_DELAY)))
     except (TypeError, ValueError):
         return _RATE_LIMIT_DEFAULT_DELAY
+
+
+class SlackStillRateLimited(SlackApiError, PlatformThrottled):
+    """Slack answered `ratelimited` to every attempt at a post.
+
+    A `SlackApiError` still, so whatever handles Slack's refusals handles this
+    one as before (a later part of a split message is still `MessagePartlySent`);
+    a `PlatformThrottled` as well, so a post nothing of which went out is
+    posted again later instead of dropped.
+    """
+
+    def __init__(self, error: SlackApiError, *, retry_after: float) -> None:
+        # Not through `SlackApiError.__init__`, whose `super()` call would
+        # reach `PlatformThrottled` without the wait. Its message is the one
+        # `error` already carries; its response is set here as it would be.
+        PlatformThrottled.__init__(self, str(error), retry_after=retry_after)
+        self.response = error.response
 
 
 class SlackReactionsRateLimited(RuntimeError):
@@ -748,6 +767,9 @@ class SlackAdapter(PlatformAdapter):
     # A quiet Slack bridge opens no Socket Mode connection. One over the
     # Events API opens none anywhere: Slack posts each event to one process.
     keeps_quiet_unless_listening: ClassVar[bool] = True
+    # Agents' user groups are made and kept in line by the process holding
+    # the bridge; a quiet copy only reads them (`learn_agent_identities`).
+    provisions_identities_when_quiet: ClassVar[bool] = False
     # Slack sends an event nobody acknowledged again, a minute later.
     sends_missed_events_again: ClassVar[bool] = True
     # Slack routes events to a new Socket Mode connection about a second
@@ -1184,14 +1206,19 @@ class SlackAdapter(PlatformAdapter):
         than losing what it posts.
 
         Slack names the wait in `Retry-After`. After `_SEND_ATTEMPTS` the last
-        refusal is raised like any other, so a caller handles a workspace that
-        stays throttled the way it handles every refusal."""
+        refusal is raised as `SlackStillRateLimited`, still a `SlackApiError`,
+        so a caller handles a workspace that stays throttled the way it
+        handles every refusal, and the relay can post it again later."""
         for attempt in range(1, _SEND_ATTEMPTS + 1):
             try:
                 return await call()
             except SlackApiError as error:
-                if attempt == _SEND_ATTEMPTS or not _rate_limit(error):
+                if not _rate_limit(error):
                     raise
+                if attempt == _SEND_ATTEMPTS:
+                    raise SlackStillRateLimited(
+                        error, retry_after=self._retry_after(error)
+                    ) from error
                 delay = self._retry_after(error)
                 logger.warning(
                     "Slack rate-limited the attempt to %s; trying again in %.0fs "
@@ -2679,14 +2706,22 @@ class SlackAdapter(PlatformAdapter):
             else f"*{label}* sent `{filename}`"
         )
 
+        web_client = self._web_client
         try:
-            result = await self._web_client.files_upload_v2(
-                channel=channel_id,
-                file=data,
-                filename=filename,
-                initial_comment=comment,
-                thread_ts=thread_ts,
+            result = await self._waiting_out_rate_limits(
+                lambda: web_client.files_upload_v2(
+                    channel=channel_id,
+                    file=data,
+                    filename=filename,
+                    initial_comment=comment,
+                    thread_ts=thread_ts,
+                ),
+                what="upload a file",
             )
+        except SlackStillRateLimited:
+            # The file is shared by the last call of an upload, so nothing of
+            # it is in the channel: it is uploaded again later, whole.
+            raise
         except SlackApiError as e:
             logger.error(
                 "Failed to upload attachment '%s' to Slack channel %s: %s",
@@ -2750,15 +2785,21 @@ class SlackAdapter(PlatformAdapter):
             else f"*{label}* sent {names}"
         )
 
+        web_client = self._web_client
         try:
-            result = await self._web_client.files_upload_v2(
-                channel=channel_id,
-                file_uploads=[
-                    {"file": file.data, "filename": file.filename} for file in files
-                ],
-                initial_comment=comment,
-                thread_ts=thread_ts,
+            result = await self._waiting_out_rate_limits(
+                lambda: web_client.files_upload_v2(
+                    channel=channel_id,
+                    file_uploads=[
+                        {"file": file.data, "filename": file.filename} for file in files
+                    ],
+                    initial_comment=comment,
+                    thread_ts=thread_ts,
+                ),
+                what="upload files",
             )
+        except SlackStillRateLimited:
+            raise
         except SlackApiError as e:
             logger.error(
                 "Failed to upload %d attachments to Slack channel %s: %s",
@@ -3539,6 +3580,17 @@ class SlackAdapter(PlatformAdapter):
         """The display name or description changed: the group's visible name
         and description follow it."""
         await self.create_agent_identity(agent)
+
+    async def learn_agent_identities(self, agents: Sequence[AgentIdentity]) -> None:
+        """Read the workspace's user groups and tie ours to these agents, and
+        change nothing in Slack. With events delivered over HTTP a message
+        reaches whichever process the request lands on, quiet copies included,
+        and `_translate_usergroup_mentions` resolves a group mention from what
+        this read fills in."""
+        if not self._agent_usergroups_available() or not self._web_client:
+            return
+        self._known_agents = {agent.agent_id: agent for agent in agents}
+        await self._load_agent_usergroups()
 
     async def sync_agent_identities(
         self, agents: Sequence[AgentIdentity]

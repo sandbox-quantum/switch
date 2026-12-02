@@ -15,6 +15,10 @@ Two things here keep that bounded:
   pass over that waits holding nothing, as the agent streams' passes do
   (`EventBuffer.one_session`), so a herd of passes queues behind each other
   instead of taking the pool from requests and from the process's own work.
+  A stream's first pass takes a slot of its own kind (`first_slots`): after a
+  pod is lost every Console it held opens its streams here at once, and those
+  catch-ups queue behind each other without holding up the open streams'
+  wakes.
 
 - The page of a room's rows after a given position, rendered as the Console
   shows them, is read once and handed to every stream that asks for the same
@@ -45,6 +49,15 @@ PAGE_KEEP_SECONDS = 2.0
 # The most pages kept at once. A page is up to a catch-up page of rendered
 # messages; this bounds the memory to a few MB at worst.
 MAX_PAGES = 256
+
+
+def chat_first_pass_slots_for(pool_size: int, max_overflow: int) -> int:
+    """How many first passes of chat and activity streams may hold a
+    connection at once: an eighth of the pool, beside the quarter the later
+    passes may hold (`chat_stream_slots_for`) and the half the agent streams
+    may (`session_slots_for`), so a wave of reconnecting Consoles still leaves
+    an eighth for requests and for the process's own work."""
+    return max(1, (pool_size + max_overflow) // 8)
 
 
 def chat_stream_slots_for(pool_size: int, max_overflow: int) -> int:
@@ -78,11 +91,15 @@ class StreamReads:
     def __init__(
         self,
         slots: int | None,
+        first_slots: int | None,
         *,
         keep_seconds: float = PAGE_KEEP_SECONDS,
         max_pages: int = MAX_PAGES,
     ) -> None:
         self._slots = asyncio.Semaphore(slots) if slots is not None else None
+        self._first_slots = (
+            asyncio.Semaphore(first_slots) if first_slots is not None else None
+        )
         self._keep_seconds = keep_seconds
         self._max_pages = max_pages
         self._reads: OrderedDict[tuple[str, str, int], _Read] = OrderedDict()
@@ -90,6 +107,10 @@ class StreamReads:
     def slot(self) -> AbstractAsyncContextManager[None]:
         """Held by a stream pass for as long as it holds a connection."""
         return self._slots if self._slots is not None else nullcontext()
+
+    def first_slot(self) -> AbstractAsyncContextManager[None]:
+        """Held by a stream's first pass for as long as it holds a connection."""
+        return self._first_slots if self._first_slots is not None else nullcontext()
 
     async def page(
         self,

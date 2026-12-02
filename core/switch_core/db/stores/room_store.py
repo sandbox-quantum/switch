@@ -27,6 +27,7 @@ from sqlalchemy.orm import InstrumentedAttribute
 from switch_core.authz import require_group_filing
 from switch_core.chats import MEMBER_CLIENT_TYPE
 from switch_core.db.audit import AuditAction, record_audit_event, request_actor
+from switch_core.db.fingerprint import Fingerprint, row_hash
 from switch_core.db.id_lists import any_of
 from switch_core.db.models import (
     Agent,
@@ -91,6 +92,15 @@ class AgentRoom(NamedTuple):
     room_id: str
     name: str
     archived: bool
+
+
+class ChannelMapping(NamedTuple):
+    """A bridged room as a bridge maps it to its channel."""
+
+    room_id: str
+    transport_room_id: str
+    external_channel_id: str
+    tenant_id: str
 
 
 class RoomStore:
@@ -1115,6 +1125,21 @@ class RoomStore:
         )
         return list(result.scalars().all())
 
+    async def bridge_rooms_without_client(
+        self, session: AsyncSession, bridge_id: str, client_id: str
+    ) -> list[str]:
+        """The ids of the bridge's rooms `client_id` is not recorded in, in one
+        query: only those come back, however many rooms the bridge carries."""
+        result = await session.execute(
+            select(Room.id).where(
+                Room.bridge_id == bridge_id,
+                ~exists().where(
+                    ClientRoom.room_id == Room.id, ClientRoom.client_id == client_id
+                ),
+            )
+        )
+        return list(result.scalars().all())
+
     async def client_ids_by_room(
         self, session: AsyncSession, room_ids: Collection[str]
     ) -> dict[str, list[str]]:
@@ -1160,6 +1185,35 @@ class RoomStore:
             members.sort(key=lambda member: (member[1], member[0]))
         return by_room
 
+    async def external_user_names_by_room(
+        self,
+        session: AsyncSession,
+        room_ids: Collection[str],
+        bridge_ids: Collection[str],
+    ) -> dict[str, list[str]]:
+        """The platform usernames of each room's members known to one of
+        `bridge_ids`, one per member client, sorted, for many rooms in one
+        query. A room with no such members has no key.
+
+        Read through the rooms' memberships, so it costs what the rooms hold
+        and not what the bridges' directories do."""
+        if not room_ids or not bridge_ids:
+            return {}
+        result = await session.execute(
+            select(
+                ClientRoom.room_id, ClientRoom.client_id, ExternalUser.external_username
+            )
+            .join(ExternalUser, ExternalUser.client_id == ClientRoom.client_id)
+            .where(
+                any_of(ClientRoom.room_id, room_ids),
+                any_of(ExternalUser.bridge_id, bridge_ids),
+            )
+        )
+        by_room: dict[str, dict[str, str]] = {}
+        for room_id, client_id, username in result.all():
+            by_room.setdefault(room_id, {}).setdefault(client_id, username)
+        return {room_id: sorted(names.values()) for room_id, names in by_room.items()}
+
     async def get_member_agent_clients(
         self, session: AsyncSession, room_id: str
     ) -> dict[str, str]:
@@ -1198,9 +1252,83 @@ class RoomStore:
             by_room.setdefault(room_id, {})[client_id] = transport_user_id
         return by_room
 
+    async def rooms_missing_clients(
+        self,
+        session: AsyncSession,
+        tenant_id: str,
+        system_client_ids: Collection[str],
+    ) -> list[str]:
+        """The ids of `tenant_id`'s rooms, archived ones left out, that lack
+        one of `system_client_ids` or the client of one of their agents.
+
+        Only those rooms come back, so the rows read do not grow with the
+        rooms that are whole. Filtered on the room's own tenant, as a fan-out
+        over tenants must be (`db/tenant_lookup.py`)."""
+        live = and_(Room.tenant_id == tenant_id, Room.archived_at.is_(None))
+        missing_agent = (
+            select(room_agents.c.room_id)
+            .join(Room, Room.id == room_agents.c.room_id)
+            .join(Agent, Agent.id == room_agents.c.agent_id)
+            .join(Client, Client.id == Agent.client_id)
+            .where(
+                live,
+                ~exists().where(
+                    ClientRoom.room_id == room_agents.c.room_id,
+                    ClientRoom.client_id == Client.id,
+                ),
+            )
+        )
+        wanted = set(system_client_ids)
+        if not wanted:
+            result = await session.execute(missing_agent.distinct())
+            return list(result.scalars().all())
+        present = (
+            select(sa_func.count())
+            .where(ClientRoom.room_id == Room.id, any_of(ClientRoom.client_id, wanted))
+            .scalar_subquery()
+        )
+        missing_system = select(Room.id).where(live, present < len(wanted))
+        result = await session.execute(union(missing_agent, missing_system))
+        return list(result.scalars().all())
+
     async def get_by_bridge(self, session: AsyncSession, bridge_id: str) -> list[Room]:
         result = await session.execute(select(Room).where(Room.bridge_id == bridge_id))
         return list(result.scalars().all())
+
+    async def channel_map(
+        self, session: AsyncSession, bridge_id: str
+    ) -> list[ChannelMapping]:
+        """The bridge's rooms that name a channel, with only the columns a
+        bridge maps them by."""
+        result = await session.execute(
+            select(
+                Room.id,
+                Room.transport_room_id,
+                Room.external_channel_id,
+                Room.tenant_id,
+            ).where(Room.bridge_id == bridge_id, Room.external_channel_id.is_not(None))
+        )
+        return [ChannelMapping(*row) for row in result.all()]
+
+    async def channel_map_fingerprint(
+        self, session: AsyncSession, bridge_id: str
+    ) -> Fingerprint:
+        """The fingerprint of what `channel_map` returns, without the rows."""
+        result = await session.execute(
+            select(
+                sa_func.count(),
+                sa_func.coalesce(
+                    sa_func.sum(
+                        row_hash(
+                            Room.id, Room.transport_room_id, Room.external_channel_id
+                        )
+                    ),
+                    0,
+                ),
+            ).where(Room.bridge_id == bridge_id, Room.external_channel_id.is_not(None))
+        )
+        count, total = result.one()
+        return int(count), int(total)
 
     async def get_by_external_channel(
         self,

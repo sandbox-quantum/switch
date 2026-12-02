@@ -279,6 +279,17 @@ describe('listed rooms', () => {
     expect(store.workspacesNotSignedIn).toEqual([]);
   });
 
+  it('counts a failed read of an agent’s rooms only in the workspace on screen', () => {
+    const store = new SwitchRoomsStore();
+    workspaces.activeId = 'ws-b';
+
+    store.errors.set('ws-a:agent-1', 'Could not load the rooms this agent belongs to.');
+    expect(store.membershipFailedInScope).toBe(false);
+
+    store.errors.set('ws-b:agent-2', 'Could not load the rooms this agent belongs to.');
+    expect(store.membershipFailedInScope).toBe(true);
+  });
+
   it('does not report a signed-out workspace you are not viewing', async () => {
     workspaces.activeId = 'ws-b';
     serversStore.isConnected = (serverId: string) => serverId !== 'srv-a';

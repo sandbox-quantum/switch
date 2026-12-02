@@ -1609,15 +1609,13 @@ class CollaborationBridgeLifecycleService:
         bridge carries change while it is stopped.
         """
         async with tenant_session(self._session_factory, tenant_id) as session:
-            rooms = await self._room_store.get_by_bridge(session, bridge_id)
-            added = 0
-            for room in rooms:
-                members = await self._room_store.get_client_ids(session, room.id)
-                if client_id in members:
-                    continue
-                await self._room_store.add_client(session, client_id, room.id)
-                added += 1
+            missing = await self._room_store.bridge_rooms_without_client(
+                session, bridge_id, client_id
+            )
+            for room_id in missing:
+                await self._room_store.add_client(session, client_id, room_id)
             await session.commit()
+        added = len(missing)
         if added:
             logger.info(
                 "Recorded bridge %s as a member of %d room(s) it carries",
@@ -2270,6 +2268,23 @@ class CollaborationBridgeLifecycleService:
         for bridge_id in sorted(self._bridges):
             try:
                 await self.reload_rooms(bridge_id)
+            except Exception:
+                logger.warning(
+                    "Could not map collaboration bridge %s's rooms again; "
+                    "retrying at the next re-check",
+                    bridge_id,
+                    exc_info=True,
+                )
+
+    async def recheck_all_rooms(self) -> None:
+        """The periodic re-check of every bridge running here: each maps its
+        rooms again only when they read differently from its last mapping."""
+        for bridge_id in sorted(self._bridges):
+            bridge = self._bridges.get(bridge_id)
+            if bridge is None:
+                continue
+            try:
+                await bridge.recheck_channel_map()
             except Exception:
                 logger.warning(
                     "Could not map collaboration bridge %s's rooms again; "

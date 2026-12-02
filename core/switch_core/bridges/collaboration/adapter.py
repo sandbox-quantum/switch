@@ -296,6 +296,21 @@ class MessagePartlySent(Exception):
         self.total = total
 
 
+class PlatformThrottled(Exception):
+    """The platform went on refusing a post for its rate limit after the
+    adapter had waited it out as long as it waits inside a delivery, and none
+    of the post is on the platform.
+
+    The message is not lost: the bridge hands it back to the delivery loop to
+    be posted again after `retry_after` seconds, the wait the platform last
+    asked for, with the room's later messages held behind it.
+    """
+
+    def __init__(self, message: str, *, retry_after: float) -> None:
+        super().__init__(message)
+        self.retry_after = retry_after
+
+
 class PrivateNoticeRefused(Exception):
     """The platform would not let the bot reach this person privately, as it
     refuses for someone who never opened a chat with the bot, blocked it, or
@@ -755,6 +770,13 @@ class PlatformAdapter(ABC):
     # requests and webhooks that reach it. An adapter that cannot keep quiet
     # listens wherever it runs, so its platform delivers to every process.
     keeps_quiet_unless_listening: ClassVar[bool] = False
+
+    # Whether a quiet copy provisions agents' platform identities too, as
+    # Mattermost does to learn each agent's bot. Off where the identities are
+    # only made and kept in line on the platform: the process holding the
+    # bridge does that once, rather than every process each time an agent
+    # changes, against the workspace's rate limit.
+    provisions_identities_when_quiet: ClassVar[bool] = True
 
     # Whether the platform delivers events to the agents' own identities, as
     # Mattermost does to each agent's bot over a socket of its own: the
@@ -2167,6 +2189,15 @@ class PlatformAdapter(ABC):
     async def update_agent_identity(self, agent: AgentIdentity) -> None:
         """The agent's display name or description changed. Default: nothing,
         for platforms whose handle carries neither."""
+        return None
+
+    async def learn_agent_identities(self, agents: Sequence[AgentIdentity]) -> None:
+        """Know the tenant's agents and the handles they already have, and
+        create, rename or retire none. What a quiet copy does on a platform
+        whose identities only the holder keeps
+        (`provisions_identities_when_quiet` false): a message can still be
+        handed to it, and it has to tell which agent a mention names.
+        Default: nothing to learn."""
         return None
 
     async def sync_agent_identities(

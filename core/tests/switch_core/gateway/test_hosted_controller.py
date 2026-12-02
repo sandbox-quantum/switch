@@ -32,7 +32,7 @@ from switch_core.db.stores.hosted_machine_store import (
     lock_claims,
     workspace_on,
 )
-from switch_core.gateway import hosted_controller
+from switch_core.gateway import hosted_controller, hosted_sweep
 from switch_core.gateway.auth import get_current_user
 from switch_core.gateway.cloud_controllers import (
     controller_machine_idle,
@@ -60,6 +60,7 @@ from tests.switch_core.hosted_machine_helpers import (
     place_managed_agent,
     seed_machine,
 )
+from tests.switch_core.statement_counts import StatementCounts
 from tests.telemetry_records import recording_telemetry
 
 TEST_KEYRING = Keyring.parse("test:" + "x" * 40, legacy_secret=None)
@@ -334,6 +335,34 @@ async def listed(client, machine_id: str) -> dict:
     ]
 
 
+async def swept(app: ControllerApp) -> list[dict]:
+    """Core's own pass of the sweep (`hosted_sweep`), then the controller's
+    list: the controller's poll itself sweeps nothing."""
+    assert await hosted_sweep.sweep_once(app.factory, app.config, lambda: app.settings)
+    return await list_machines(app.client)
+
+
+async def swept_one(app: ControllerApp, machine_id: str) -> dict:
+    return {item["machine_id"]: item for item in await swept(app)}[machine_id]
+
+
+async def test_a_poll_sweeps_nothing_and_reads_the_machines_once(
+    controller_app, statement_counts: StatementCounts, monkeypatch
+):
+    """The sweep runs in Core's own loop, so a controller polling every few
+    seconds costs one read of the machines, however many there are."""
+
+    async def no_sweep(*_args, **_kwargs):
+        raise AssertionError("the poll swept")
+
+    monkeypatch.setattr(hosted_controller, "sweep_hosted_machines", no_sweep)
+    with statement_counts.scope("a poll") as poll:
+        [item] = await list_machines(controller_app.client)
+    assert item["machine_id"] == controller_app.machine_id
+    reads = [sql for sql in poll.statements if "FROM cloud_machines" in sql]
+    assert len(reads) == 1, poll.statements
+
+
 async def observe(client, machine_id: str, **body) -> dict:
     response = await client.post(
         f"/hosted-controller/machines/{machine_id}/observation",
@@ -425,7 +454,7 @@ async def test_queued_machine_times_out_with_an_actionable_error(controller_app)
         app.machine_id,
         updated_at=datetime.now(UTC) - timedelta(minutes=11),
     )
-    [item] = await list_machines(app.client)
+    [item] = await swept(app)
     assert item["state"] == "error"
     saved = await machine_of(app.factory, app.machine_id)
     assert saved.error_code == "machine_connect_timeout"
@@ -446,7 +475,7 @@ async def test_running_machine_that_never_connects_times_out(controller_app):
         state="provisioning",
         running_observed_at=datetime.now(UTC) - timedelta(minutes=11),
     )
-    [item] = await list_machines(app.client)
+    [item] = await swept(app)
     assert item["state"] == "error"
     saved = await machine_of(app.factory, app.machine_id)
     assert saved.error_code == "machine_connect_timeout"
@@ -491,7 +520,7 @@ async def test_provisioning_machine_never_observed_running_times_out(controller_
         state="provisioning",
         updated_at=before - timedelta(minutes=11),
     )
-    [item] = await list_machines(app.client)
+    [item] = await swept(app)
     assert item["state"] == "error"
     saved = await machine_of(app.factory, app.machine_id)
     assert saved.error_code == "machine_connect_timeout"
@@ -525,7 +554,7 @@ async def test_retention_sweep_deletes_an_expired_retained_machine(controller_ap
         retain_until=expired,
         revision=3,
     )
-    [item] = await list_machines(app.client)
+    [item] = await swept(app)
     assert item["desired_state"] == "deleted"
     assert item["revision"] == 4
     assert item["retain_until"] == expired.isoformat()
@@ -652,7 +681,7 @@ async def test_a_new_revision_retires_the_previous_unused_code(controller_app):
 
 
 @pytest.mark.parametrize(("backend", "cleared"), [("box", True), ("vm", False)])
-async def test_the_listing_clears_a_spent_code_only_for_a_v2_box(
+async def test_the_sweep_clears_a_spent_code_only_for_a_v2_box(
     controller_app, monkeypatch, backend: str, cleared: bool
 ):
     """Sweep row 17: the once-a-minute clearing of stored codes that can no
@@ -665,7 +694,7 @@ async def test_the_listing_clears_a_spent_code_only_for_a_v2_box(
     await prepare(app.client, app.machine_id)
     assert (await workspace_of(app.factory, app.machine_id)).enrollment_code_encrypted
     monkeypatch.setattr(hosted_controller, "_codes_cleared_at", None)  # due now
-    await list_machines(app.client)
+    await swept(app)
     workspace = await workspace_of(app.factory, app.machine_id)
     assert (workspace.enrollment_code_encrypted is None) is cleared
 
@@ -842,7 +871,7 @@ async def test_a_machine_sleeps_only_once_every_workspace_is_idle(controller_app
             {app.workspace_id: (reported, 0), there.workspace_id: (reported, 2)}
         ),
     )
-    [item] = await list_machines(app.client)
+    [item] = await swept(app)
     assert (item["desired_state"], item["revision"]) == ("running", 1)
     await update_machine(
         app.factory,
@@ -851,7 +880,7 @@ async def test_a_machine_sleeps_only_once_every_workspace_is_idle(controller_app
             {app.workspace_id: (reported, 0), there.workspace_id: (reported, 0)}
         ),
     )
-    [item] = await list_machines(app.client)
+    [item] = await swept(app)
     assert (item["desired_state"], item["revision"]) == ("stopped", 2)
 
 
@@ -869,7 +898,7 @@ async def test_a_machine_is_retained_only_once_no_workspace_has_an_agent(
             {app.workspace_id: (reported, 0), there.workspace_id: (reported, 0)}
         ),
     )
-    [item] = await list_machines(app.client)
+    [item] = await swept(app)
     # Workspace B still has an agent on it, so the machine sleeps on its disk.
     assert (item["desired_state"], item["revision"]) == ("stopped", 2)
     assert (await machine_of(app.factory, app.machine_id)).stop_reason == "idle"
@@ -884,7 +913,7 @@ async def test_a_machine_is_retained_only_once_no_workspace_has_an_agent(
                 await session.delete(definition)
             await session.commit()
     before = datetime.now(UTC)
-    [item] = await list_machines(app.client)
+    [item] = await swept(app)
     assert (item["desired_state"], item["revision"]) == ("retained", 3)
     assert before + timedelta(days=7) <= datetime.fromisoformat(item["retain_until"])
 
@@ -1200,7 +1229,7 @@ async def test_errored_machine_retained_after_its_last_agent_expires(controller_
     app = controller_app
     await _errored_retained(app, datetime.now(UTC) - timedelta(seconds=1))
     await observe(app.client, app.machine_id, state="retained", revision=2)
-    [item] = await list_machines(app.client)
+    [item] = await swept(app)
     assert (item["state"], item["desired_state"], item["revision"]) == (
         "retained",
         "deleted",
@@ -1211,7 +1240,7 @@ async def test_errored_machine_retained_after_its_last_agent_expires(controller_
 async def test_retention_sweep_deletes_an_expired_errored_machine(controller_app):
     app = controller_app
     await _errored_retained(app, datetime.now(UTC) - timedelta(seconds=1))
-    [item] = await list_machines(app.client)
+    [item] = await swept(app)
     assert (item["state"], item["desired_state"], item["revision"]) == (
         "error",
         "deleted",
@@ -1282,7 +1311,7 @@ async def test_idle_machine_sleeps_once_its_controller_reports_it_idle(
 ):
     app = controller_app
     await _idle_ready(app, minutes=30)
-    [item] = await list_machines(app.client)
+    [item] = await swept(app)
     assert (item["desired_state"], item["revision"]) == ("stopped", 2)
     saved = await machine_of(app.factory, app.machine_id)
     assert saved.stop_reason == "idle"
@@ -1350,7 +1379,7 @@ async def test_a_suspended_owners_machine_is_put_to_sleep_not_replaced(controlle
         owner.suspended_by_role = "operator"
         await session.commit()
 
-    [item] = await list_machines(app.client)
+    [item] = await swept(app)
 
     assert (item["desired_state"], item["revision"]) == ("stopped", 2)
     saved = await machine_of(app.factory, app.machine_id)
@@ -1376,7 +1405,7 @@ async def test_idle_machine_whose_agents_were_removed_keeps_its_disk(controller_
     app = controller_app
     await _idle_ready(app, minutes=30, agents=0)
     before = datetime.now(UTC)
-    [item] = await list_machines(app.client)
+    [item] = await swept(app)
     assert (item["desired_state"], item["revision"]) == ("retained", 2)
     retain_until = datetime.fromisoformat(item["retain_until"])
     assert before + timedelta(days=7) <= retain_until
@@ -1393,7 +1422,7 @@ async def test_an_idle_machine_going_quiet_is_counted_either_way(
     disk kept. Both are the machine going quiet, counted apart by reason."""
     app = controller_app
     await _idle_ready(app, minutes=30, agents=agents)
-    await list_machines(app.client)
+    await swept(app)
     stopped = [
         dict(point.attributes)["reason"]
         for payload in machine_metrics.collect()
@@ -1415,7 +1444,7 @@ async def test_an_idle_box_going_quiet_is_counted_as_a_box(
     app = controller_app
     await _idle_ready(app, minutes=30, agents=agents)
     await update_machine(app.factory, app.machine_id, backend="box")
-    await list_machines(app.client)
+    await swept(app)
     stopped = [
         dict(point.attributes)
         for payload in machine_metrics.collect()
@@ -1483,11 +1512,11 @@ async def test_machine_that_never_hosted_an_agent_is_released(
     app.config.hosted_idle_stop_minutes = minutes
     machine_id, _ = await _empty_machine(app, **values)
     before = datetime.now(UTC)
-    item = await listed(app.client, machine_id)
+    item = await swept_one(app, machine_id)
     assert (item["desired_state"], item["revision"]) == ("retained", 2)
     assert before <= datetime.fromisoformat(item["retain_until"]) <= datetime.now(UTC)
     await observe(app.client, machine_id, state="retained", revision=2)
-    assert (await listed(app.client, machine_id))["desired_state"] == "deleted"
+    assert (await swept_one(app, machine_id))["desired_state"] == "deleted"
 
 
 async def test_owner_stopped_empty_machine_is_left_alone(controller_app):
@@ -1510,7 +1539,7 @@ async def test_errored_machine_that_never_hosted_an_agent_is_released(controller
         updated_at=datetime.now(UTC) - timedelta(minutes=31),
     )
     before = datetime.now(UTC)
-    item = await listed(app.client, machine_id)
+    item = await swept_one(app, machine_id)
     assert (item["state"], item["desired_state"], item["revision"]) == (
         "error",
         "retained",
@@ -1518,7 +1547,7 @@ async def test_errored_machine_that_never_hosted_an_agent_is_released(controller
     )
     assert before <= datetime.fromisoformat(item["retain_until"]) <= datetime.now(UTC)
     await observe(app.client, machine_id, state="retained", revision=2)
-    item = await listed(app.client, machine_id)
+    item = await swept_one(app, machine_id)
     assert (item["state"], item["desired_state"], item["revision"]) == (
         "retained",
         "deleted",
@@ -1584,7 +1613,7 @@ async def test_a_released_machine_is_revived_by_a_claim(controller_app):
     app = controller_app
     app.config.hosted_idle_stop_minutes = 30
     machine_id, owner_id = await _empty_machine(app)
-    assert (await listed(app.client, machine_id))["desired_state"] == "retained"
+    assert (await swept_one(app, machine_id))["desired_state"] == "retained"
     revived = await _claim(app.factory, owner_id)
     assert (revived.id, revived.desired_state, revived.retain_until) == (
         machine_id,
@@ -1863,8 +1892,8 @@ async def test_each_timeout_is_reported_with_its_own_reason(
         )
     await update_machine(app.factory, app.machine_id, **changes)
 
-    await list_machines(app.client)
-    await list_machines(app.client)
+    await swept(app)
+    await swept(app)
 
     assert reported.events("cloud_machine_failed") == [{"reason": reason}]
 
@@ -1958,7 +1987,7 @@ async def test_a_machine_that_was_woken_and_never_connected_counts_as_wake_faile
         ),
     )
     caplog.set_level(logging.WARNING, logger="switch_core.gateway.hosted_controller")
-    await list_machines(app.client)
+    await swept(app)
 
     assert reported.events("cloud_machine_failed") == [{"reason": "never_connected"}]
     assert _failure_reasons(machine_metrics) == [reason]
