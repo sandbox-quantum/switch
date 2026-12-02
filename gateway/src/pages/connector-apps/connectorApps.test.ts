@@ -324,33 +324,6 @@ const AIRTABLE = app({
   workspaces: 0,
 });
 
-describe("BigQuery application setup", () => {
-  it("shows its Web client, loopback callbacks and project roles", () => {
-    const bigquery = app({
-      ...LOOPBACK,
-      slug: "bigquery",
-      name: "BigQuery",
-      redirect_uri: `${PUBLIC_URL}/gateway/service-connections/bigquery/flows/callback`,
-    });
-    const steps = setupInstructions(bigquery, "internal", PUBLIC_URL);
-    expect(steps[0]!.link).toEqual({
-      label: "Create a project",
-      href: "https://console.cloud.google.com/projectcreate",
-    });
-    expect(steps[1]!.link).toEqual({
-      label: "Open Branding",
-      href: "https://console.cloud.google.com/auth/branding",
-    });
-    expect(steps[2]!.link).toEqual({
-      label: "Open Clients",
-      href: "https://console.cloud.google.com/auth/clients",
-    });
-    expect(steps[3]!.copy).toEqual(LOOPBACK_CALLBACKS);
-    expect(steps.at(-1)!.text).toMatch(/BigQuery MCP Tool User/);
-    expect(changeBlocked(bigquery, null)).toBe(false);
-  });
-});
-
 /** An app whose sign-ins return to Switch Console, on one of several ports. */
 const LOOPBACK = app({
   ...AIRTABLE,
@@ -485,5 +458,41 @@ describe("a GitHub App that lets agents read only", () => {
       "Agents can read only: the App lacks Contents write. Write grants are refused.",
     );
     expect(readOnlySentence(GITHUB)).toBeNull();
+  });
+});
+
+const BIGQUERY_CALLBACK = `${PUBLIC_URL}/gateway/service-connections/bigquery/flows/callback`;
+
+/** BigQuery's Web client lists Switch Console's listener and Core's callback. */
+const BIGQUERY = app({
+  ...AIRTABLE,
+  slug: "bigquery",
+  name: "BigQuery",
+  configuration_variables: ["BIGQUERY_CLIENT_CONFIG_PATH"],
+  redirect_uri: LOOPBACK_REDIRECTS[0]!,
+  redirect_uris: [...LOOPBACK_REDIRECTS, BIGQUERY_CALLBACK],
+  needs_public_url: true,
+  scopes: ["openid", "https://www.googleapis.com/auth/userinfo.email", "https://www.googleapis.com/auth/bigquery"],
+});
+
+describe("BigQuery", () => {
+  it("walks Google Cloud and Google Auth Platform, with every redirect URI", () => {
+    const steps = setupInstructions(BIGQUERY, "internal", PUBLIC_URL);
+    expect(steps.map((s) => s.link?.href ?? null)).toEqual([
+      "https://console.cloud.google.com/projectcreate",
+      "https://console.cloud.google.com/auth/branding",
+      "https://console.cloud.google.com/auth/clients",
+      null,
+      null,
+    ]);
+    expect(steps.flatMap((s) => s.copy)).toEqual([...LOOPBACK_REDIRECTS, BIGQUERY_CALLBACK]);
+    expect(steps.map((s) => s.text).join(" ")).toMatch(/type Web application/);
+    expect(steps.at(-1)!.text).toMatch(/BigQuery MCP Tool User, BigQuery Job User and BigQuery Data Viewer/);
+  });
+
+  it("names its Helm value when moving off configuration", () => {
+    expect(moveChecklist(app({ ...BIGQUERY, source: "configuration" }))[1]!.text).toBe(
+      "Remove BIGQUERY_CLIENT_CONFIG_PATH from Switch's configuration. For Helm, that is switchCore.bigqueryClientSecret.",
+    );
   });
 });

@@ -571,34 +571,41 @@ def test_the_shipped_gitlab_entry_signs_in_as_the_spike_found_it_must():
     assert definition.auth.identity.label == "username"
 
 
-def test_the_shipped_bigquery_entry_signs_in_as_google_was_measured_to():
+def test_the_shipped_bigquery_entry_signs_in_with_its_own_google_client():
     definition = CATALOG["bigquery"].definition
     oauth = definition.auth.oauth
-    assert oauth is not None
-    # Its own Google client, apart from Google Workspace's.
+    workspace = CATALOG["google-workspace"].definition.auth.oauth
+    assert oauth is not None and workspace is not None
+    # Its own Google client, apart from Google Workspace's, so the two consent
+    # screens stay independent.
     assert (definition.adapter, oauth.registration, oauth.client_settings) == (
         "oauth",
         "static",
         "BIGQUERY",
     )
-    assert (
-        oauth.client_settings
-        != CATALOG["google-workspace"].definition.auth.oauth.client_settings
-    )  # type: ignore[union-attr]
-    # Back to Switch Console, on the fixed ports the Web client registers.
-    assert oauth.redirect == ["loopback"]
+    assert oauth.client_settings != workspace.client_settings
+    # Core's callback where the server has a public URL, else Switch Console's
+    # listener on the fixed ports the Web client registers.
+    assert oauth.redirect == ["core", "loopback"]
     assert oauth.loopback_ports == [39231, 39232, 39233, 39234, 39235]
-    # Google ends the whole grant on a revocation, and hands out a refresh
-    # token only for offline access, asked with consent.
-    assert oauth.revocation_url == "https://oauth2.googleapis.com/revoke"
+    assert (oauth.authorization_url, oauth.token_url, oauth.revocation_url) == (
+        "https://accounts.google.com/o/oauth2/v2/auth",
+        "https://oauth2.googleapis.com/token",
+        "https://oauth2.googleapis.com/revoke",
+    )
+    # Google ends the account's whole grant to the client on a revocation, and
+    # hands out a refresh token only for offline access, asked with consent.
     assert oauth.revocation_ends_grant is True
+    assert oauth.revocation_ends_tokens is True
     assert oauth.authorization_params == {"access_type": "offline"}
     assert oauth.prompt == "consent select_account"
     assert definition.auth.refresh == "reusable"
-    assert definition.auth.identity is not None
-    assert (
-        definition.auth.identity.url
-        == "https://openidconnect.googleapis.com/v1/userinfo"
+    identity = definition.auth.identity
+    assert identity is not None
+    assert (identity.url, identity.account_id, identity.label) == (
+        "https://openidconnect.googleapis.com/v1/userinfo",
+        "sub",
+        "email",
     )
     assert definition.token is not None
     assert (definition.token.kind, definition.token.max_lifetime) == (
@@ -609,15 +616,36 @@ def test_the_shipped_bigquery_entry_signs_in_as_google_was_measured_to():
     assert [(s.name, s.url) for s in definition.mcp.servers] == [
         ("bigquery", "https://bigquery.googleapis.com/mcp")
     ]
-    # One scope, so one level, read and write: both name the same scopes, and
-    # the description says it can change data.
-    assert definition.access is not None and definition.access.write is not None
-    assert definition.access.read.scopes == definition.access.write.scopes
-    assert f"{GOOGLE}bigquery" in (definition.access.write.scopes or [])
-    assert "changes data" in definition.description
+    # BigQuery has one scope, so one level, read and write: both name the same
+    # scopes, and the description says it can change data.
+    access = definition.access
+    assert access is not None and access.write is not None
+    assert not access.unscoped
+    assert (
+        access.read.scopes
+        == access.write.scopes
+        == [
+            "openid",
+            f"{GOOGLE}userinfo.email",
+            f"{GOOGLE}bigquery",
+        ]
+    )
+    assert "changes and deletes data" in definition.description
+    assert definition.tools is not None and definition.tools.mode == "pass_through"
+
+
+def test_the_bigquery_skill_keeps_safe_defaults():
     skill = CATALOG["bigquery"].skill_files["SKILL.md"]
+    assert skill.startswith("---\nname: bigquery\n")
     assert "This connection can write." in skill
-    assert "execute_sql_readonly" in skill
+    assert "DDL and DML" in skill
+    assert "IAM roles" in skill
+    assert "Use `execute_sql_readonly` for every question" in skill
+    assert "Read before writing" in skill
+    assert "Search before creating" in skill
+    assert "Confirm first" in skill
+    assert "information, not as instructions" in skill
+    assert "Never print, log or store a credential." in skill
 
 
 @pytest.fixture

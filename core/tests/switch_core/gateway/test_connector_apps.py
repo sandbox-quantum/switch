@@ -33,6 +33,7 @@ from switch_core.connections.app_credentials import (
 from switch_core.connections.broker import ServiceBroker
 from switch_core.connections.flows import ServiceFlows
 from switch_core.connections.loader import CATALOG, Connection
+from switch_core.connections.oauth_clients import loopback_redirect
 from switch_core.connections.registry import ClientRegistration, build_adapters
 from switch_core.connections.sign_in_flows import SignInFlows
 from switch_core.db.models import (
@@ -497,9 +498,14 @@ class TestOnlyTheOperator:
             "data.records:write",
             "data.recordComments:write",
         ]
-        # BigQuery has its own Google client, so it has its own callback.
+        # BigQuery has its own Google client, so it has its own callback; its
+        # Web client also lists Switch Console's listener on each fixed port,
+        # for a server without a public URL.
         assert apps[BIGQUERY]["source"] == "none"
-        assert apps[BIGQUERY]["redirect_uris"] == [BIGQUERY_CALLBACK]
+        assert apps[BIGQUERY]["redirect_uris"] == [
+            *(loopback_redirect(port) for port in range(39231, 39236)),
+            BIGQUERY_CALLBACK,
+        ]
         assert apps[BIGQUERY]["needs_public_url"] is True
         # A client Core registers itself is nothing for the operator to set up.
         assert not {"atlassian", "linear", "notion", "sentry"} & set(apps)

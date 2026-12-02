@@ -337,19 +337,19 @@ export function setupInstructions(
       {
         text: "In Google Cloud, create a project for Switch, or pick one. The BigQuery API is on in a new project.",
         copy: [],
-        link: { label: "Create a project", href: "https://console.cloud.google.com/projectcreate" },
+        link: { label: "Create a project", href: `${GOOGLE_CLOUD}/projectcreate` },
         items: [],
       },
       {
         text: "In Google Auth Platform, under Branding, enter an app name people will recognise and a support email. Under Audience, choose who can sign in: Internal for your organization only, or External with each person added as a test user until the app is published.",
         copy: [],
-        link: { label: "Open Branding", href: "https://console.cloud.google.com/auth/branding" },
+        link: { label: "Open Branding", href: `${GOOGLE_CLOUD}/auth/branding` },
         items: [],
       },
       {
         text: "Under Clients, create a client of type Web application.",
         copy: [],
-        link: { label: "Open Clients", href: "https://console.cloud.google.com/auth/clients" },
+        link: { label: "Open Clients", href: `${GOOGLE_CLOUD}/auth/clients` },
         items: [],
       },
       redirectStep(
