@@ -19,10 +19,12 @@ from switch_core.announcer import Announcer
 from switch_core.bridges.agent.auth import get_agent_from_scope
 from switch_core.bridges.agent.dependencies import (
     get_announcer,
+    get_optional_protocol,
     get_session_factory,
     get_session_start_limiter,
     get_telemetry,
 )
+from switch_core.bridges.agent.protocol.agent_core import AgentCore
 from switch_core.db.models import Agent, ApprovalRequest
 from switch_core.session_activity.service import (
     MAX_DETAIL_CHARS,
@@ -54,6 +56,7 @@ ProcessAnnouncer = Annotated[Announcer | None, Depends(get_announcer)]
 AuthenticatedAgent = Annotated[Agent, Depends(get_agent_from_scope)]
 Telemetry = Annotated[TelemetryService | None, Depends(get_telemetry)]
 Limiter = Annotated[SessionStartLimiter, Depends(get_session_start_limiter)]
+OptionalProtocol = Annotated[AgentCore | None, Depends(get_optional_protocol)]
 
 _Id = Annotated[str, Field(min_length=1, max_length=200)]
 
@@ -213,6 +216,7 @@ async def report_activity(
     agent: AuthenticatedAgent,
     factory: Factory,
     announcer: ProcessAnnouncer,
+    protocol: OptionalProtocol = None,
 ) -> ActivityReceipt:
     recorded = await AgentSessionActivityService(factory).report_item(
         agent.id,
@@ -243,6 +247,16 @@ async def report_activity(
         ],
         announcer=announcer,
     )
+    if (
+        protocol is not None
+        and body.kind == "turn"
+        and body.status == "completed"
+        and body.room_id
+    ):
+        await protocol.maybe_post_first_result_feedback_for_room(
+            agent_id=agent.id,
+            room_id=body.room_id,
+        )
     return ActivityReceipt(recorded=recorded)
 
 

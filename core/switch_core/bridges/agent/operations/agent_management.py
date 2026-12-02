@@ -379,6 +379,17 @@ async def create_agent(
     created = await port.create_agent(
         permitted.tenant_id, permitted.owner.id, spec, protocol
     )
+    from switch_core.first_result_feedback import mark_buddy_first_agent_if_eligible
+
+    async with protocol.session_factory() as session:
+        marked = await mark_buddy_first_agent_if_eligible(
+            session,
+            agent_id=created["agent_id"],
+            owner_id=permitted.owner.id,
+            creator_agent_id=get_agent_id(),
+        )
+        if marked:
+            await session.commit()
     await record_new_agent_by_agent(protocol, caller_id=get_agent_id(), created=created)
     return created
 

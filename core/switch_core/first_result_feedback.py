@@ -188,6 +188,46 @@ def is_substantive_first_reply(
     return True
 
 
+async def mark_buddy_first_agent_if_eligible(
+    session: AsyncSession,
+    *,
+    agent_id: str,
+    owner_id: str | None,
+    creator_agent_id: str | None,
+) -> bool:
+    """Stamp `metadata_.buddy_first_agent = True` when `creator_agent_id` is a
+    switch-buddy and `owner_id` does not already have a first Buddy-created
+    agent. Safe to call repeatedly (idempotent)."""
+    if not owner_id or not creator_agent_id or creator_agent_id == agent_id:
+        return False
+    from sqlalchemy import select as sa_select
+
+    from switch_core.db.models import Agent as AgentModel
+    from switch_core.telemetry.origins import is_buddy
+
+    if not await is_buddy(session, creator_agent_id):
+        return False
+    already_first = (
+        await session.execute(
+            sa_select(AgentModel.id)
+            .where(AgentModel.owner_id == owner_id)
+            .where(AgentModel.metadata_[BUDDY_FIRST_AGENT_META].as_boolean().is_(True))
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+    if already_first is not None:
+        return False
+    agent = await session.get(AgentModel, agent_id)
+    if agent is None:
+        return False
+    meta = dict(agent.metadata_ or {})
+    meta[BUDDY_FIRST_AGENT_META] = True
+    agent.metadata_ = meta
+    flag_modified(agent, "metadata_")
+    await session.flush()
+    return True
+
+
 async def record_first_result_feedback(
     session: AsyncSession,
     agent: Agent,

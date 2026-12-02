@@ -259,3 +259,99 @@ async def test_gateway_feedback_route_emits_telemetry_and_enforces_owner(
     assert telemetry.emit.call_args.kwargs["helpful"] is True
     assert telemetry.emit.call_args.kwargs["surface"] == "console"
     assert telemetry.emit.call_args.kwargs["seconds_since_agent_created"] >= 50.0
+
+
+@pytest.mark.asyncio
+async def test_mark_buddy_first_agent_if_eligible_only_marks_first() -> None:
+    from unittest.mock import patch
+
+    from switch_core.first_result_feedback import (
+        BUDDY_FIRST_AGENT_META,
+        mark_buddy_first_agent_if_eligible,
+    )
+
+    agent = SimpleNamespace(id="agent-1", metadata_={})
+
+    session = MagicMock()
+    session.get = AsyncMock(return_value=agent)
+    session.flush = AsyncMock()
+    exec_none = MagicMock()
+    exec_none.scalar_one_or_none.return_value = None
+    session.execute = AsyncMock(return_value=exec_none)
+
+    with (
+        patch(
+            "switch_core.telemetry.origins.is_buddy", new=AsyncMock(return_value=True)
+        ),
+        patch("switch_core.first_result_feedback.flag_modified"),
+    ):
+        marked = await mark_buddy_first_agent_if_eligible(
+            session,
+            agent_id="agent-1",
+            owner_id="owner-1",
+            creator_agent_id="buddy-1",
+        )
+    assert marked is True
+    assert agent.metadata_[BUDDY_FIRST_AGENT_META] is True
+
+    exec_existing = MagicMock()
+    exec_existing.scalar_one_or_none.return_value = "agent-1"
+    session.execute = AsyncMock(return_value=exec_existing)
+    with patch(
+        "switch_core.telemetry.origins.is_buddy", new=AsyncMock(return_value=True)
+    ):
+        marked_second = await mark_buddy_first_agent_if_eligible(
+            session,
+            agent_id="agent-2",
+            owner_id="owner-1",
+            creator_agent_id="buddy-1",
+        )
+    assert marked_second is False
+
+
+@pytest.mark.asyncio
+async def test_report_activity_completed_turn_triggers_first_result_feedback() -> None:
+    from datetime import UTC, datetime
+    from unittest.mock import patch
+
+    from switch_core.bridges.agent.api.activity_routes import (
+        ActivityReport,
+        report_activity,
+    )
+
+    agent = SimpleNamespace(id="agent-1")
+    protocol = MagicMock()
+    protocol.maybe_post_first_result_feedback_for_room = AsyncMock()
+
+    body = ActivityReport(
+        turn_id="turn-1",
+        item_id="turn",
+        kind="turn",
+        revision=2,
+        status="completed",
+        title="",
+        text="",
+        command_id=None,
+        room_id="room-1",
+        thread_id="sw_user_msg",
+        message_id="sw_user_msg",
+        occurred_at=datetime.now(UTC),
+    )
+    with patch(
+        "switch_core.bridges.agent.api.activity_routes.AgentSessionActivityService"
+    ) as svc_cls:
+        svc_cls.return_value.report_item = AsyncMock(return_value=True)
+        receipt = await report_activity(
+            session_id="sess-1",
+            body=body,
+            agent=agent,  # type: ignore[arg-type]
+            factory=MagicMock(),
+            announcer=None,
+            protocol=protocol,
+        )
+
+    assert receipt.recorded is True
+    protocol.maybe_post_first_result_feedback_for_room.assert_awaited_once_with(
+        agent_id="agent-1",
+        room_id="room-1",
+    )

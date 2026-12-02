@@ -2846,6 +2846,28 @@ class AgentCore:
                 thread_id=thread_id,
             )
 
+    async def maybe_post_first_result_feedback_for_room(
+        self,
+        *,
+        agent_id: str,
+        room_id: str,
+        thread_id: str | None = None,
+    ) -> None:
+        """Resolve `room_id` and post the one-time first-result confirmation
+        prompt if `agent_id` is its owner's first Buddy-created agent and has
+        just posted a substantive reply in that room."""
+        async with self.session_factory() as session:
+            room = await self.room_store.get(session, room_id)
+            if room is None:
+                return
+            transport_room_id = room.transport_room_id
+        await self._maybe_post_first_result_feedback(
+            agent_id=agent_id,
+            room_id=room_id,
+            transport_room_id=transport_room_id,
+            thread_id=thread_id,
+        )
+
     async def _maybe_post_first_result_feedback(
         self,
         *,
@@ -2883,10 +2905,12 @@ class AgentCore:
                 FIRST_RESULT_PROMPTED_META
             ):
                 return
-            # Require at least one substantive reply from this agent in this room.
-            recent_bodies = (
+            # Require at least one substantive reply from this agent in this room,
+            # and place the confirmation prompt in the same thread (or top-level)
+            # as that reply.
+            recent_rows = (
                 await session.execute(
-                    sa_select(Message.body)
+                    sa_select(Message.body, Message.thread_root_event_id)
                     .where(
                         Message.room_id == room_id,
                         Message.sender_client_id == agent.client_id,
@@ -2895,11 +2919,15 @@ class AgentCore:
                     .order_by(Message.seq.desc())
                     .limit(10)
                 )
-            ).scalars()
-            if not any(
-                is_substantive_first_reply(body, agent_name=agent.name)
-                for body in recent_bodies
-            ):
+            ).all()
+            matched_thread: str | None = None
+            found_substantive = False
+            for body, reply_thread_root in recent_rows:
+                if is_substantive_first_reply(body, agent_name=agent.name):
+                    found_substantive = True
+                    matched_thread = reply_thread_root
+                    break
+            if not found_substantive:
                 return
             meta[FIRST_RESULT_PROMPTED_META] = True
             agent.metadata_ = meta
@@ -2917,7 +2945,9 @@ class AgentCore:
                 FIRST_RESULT_PROMPT_BODY,
                 sender_name=sender_name,
                 metered=False,
-                thread_root_id=thread_id,
+                thread_root_id=matched_thread
+                if matched_thread is not None
+                else thread_id,
                 extra_content=build_first_result_extra_content(
                     agent_id=agent_id,
                     agent_name=display_name,

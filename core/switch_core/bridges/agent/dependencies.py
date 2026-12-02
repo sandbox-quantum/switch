@@ -152,6 +152,10 @@ def get_protocol() -> AgentCore:
     return _state["protocol"]  # type: ignore[no-any-return]
 
 
+def get_optional_protocol() -> AgentCore | None:
+    return cast(AgentCore | None, _state.get("protocol"))
+
+
 def get_telemetry() -> TelemetryService | None:
     return cast(TelemetryService | None, _state.get("telemetry"))
 
