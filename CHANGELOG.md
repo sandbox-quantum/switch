@@ -528,6 +528,9 @@ version of their own to them without also giving them a release of their own.
   or skipped.
 
 #### Security
+- **The dashboard's react-router is 7.18.7,** past an advisory where a URL
+  with a long run of slashes made its route matching use excessive CPU
+  (GHSA-x8j4-g9rr-8j87).
 - **A Google Chat service account's `token_uri` must be Google's:
   `https://oauth2.googleapis.com/token`, or
   `https://accounts.google.com/o/oauth2/token` in older keys.** Any other value in the uploaded
