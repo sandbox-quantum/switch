@@ -295,6 +295,12 @@ class ServerAuditAction(StrEnum):
     HOSTED_USER_PAUSED = "hosted.user_paused"
     HOSTED_USER_RESUMED = "hosted.user_resumed"
     HOSTED_BOX_RESTARTED = "hosted.box_restarted"
+    # A hosted agents v2 box asked its egress proxy for a host on a threat list
+    # (a policy `halt` host category): the box, the host, the list, and what
+    # Core did about it (`gateway/hosted_network.py`): its owner suspended by
+    # the operator and the box stopped, or why not. One per hit the box
+    # cluster reports; the security line it writes pages.
+    HOSTED_BOX_EGRESS_THREAT = "hosted.box_egress_threat"
     HOSTED_MACHINE_DRAINED = "hosted.machine_drained"
     HOSTED_ADMIN_CHANGE = "hosted.admin_change"
     # Core asks the provisioner for a new user's box; claims and the

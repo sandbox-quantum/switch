@@ -474,6 +474,24 @@ async def suspend_box(
     return machine.id
 
 
+async def stop_box_as_suspended(
+    session: AsyncSession, machine_id: str, now: datetime
+) -> bool:
+    """Stop one box, by its id, as `suspend_box` stops its owner's live box.
+    For a box named by what it did rather than by its owner (an egress threat
+    hit), which need not be the owner's live box. Returns whether the box is
+    now held stopped (for a suspension, or by an administrator's stop, which
+    a suspension doesn't replace); False for a machine that isn't a live box.
+    The caller holds no other machine lock and commits."""
+    store = CloudMachineStore()
+    machine = await store.locked(session, machine_id)
+    if machine is None or machine.state == "deleted" or machine.backend != "box":
+        return False
+    if machine.stop_reason != "suspended":
+        store.stop(machine, "suspended", now)
+    return machine.stop_reason == "suspended" or admin_stopped(machine)
+
+
 async def lift_box_suspension(
     session: AsyncSession,
     factory: async_sessionmaker[AsyncSession],

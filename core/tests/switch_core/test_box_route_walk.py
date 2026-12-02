@@ -36,7 +36,7 @@ from switch_core.gateway.hosted_controller import (
     controller_session,
 )
 from switch_core.gateway.hosted_machines import controller_settings
-from switch_core.gateway.hosted_network import network_session
+from switch_core.gateway.hosted_network import network_session, threat_factory
 from switch_core.gateway.hosted_operator_bearer import require_operator_bearer
 from switch_core.gateway.hosted_provisioner import (
     provisioner_session,
@@ -87,6 +87,7 @@ NEW_ROUTES = {
     ("gateway", "POST", "/hosted-controller/cluster"),
     ("gateway", "GET", "/hosted-controller/pool"),
     ("gateway", "POST", "/hosted-network/report"),
+    ("gateway", "POST", "/hosted-network/threat"),
     ("gateway", "GET", "/hosted-provisioner/actions/{action_id}"),
     ("gateway", "POST", "/hosted-provisioner/actions/{action_id}/result"),
     ("gateway", "POST", "/hosted-provisioner/actions/{action_id}/steps"),
@@ -249,6 +250,7 @@ WORKER_AUTH = {
     ("POST", "/hosted-provisioner/removals/listed"): remover_session,
     ("GET", "/hosted-provisioner/removals/{machine_id}"): remover_session,
     ("POST", "/hosted-network/report"): network_session,
+    ("POST", "/hosted-network/threat"): threat_factory,
 }
 WORKER_SESSIONS = set(WORKER_AUTH.values())
 PREFIX_AUTH = [
@@ -325,6 +327,7 @@ def _settings_values() -> dict[str, Any]:
         "reaper_token": "r" * 32,
         "remover_token": "m" * 32,
         "network_report_token": "n" * 32,
+        "egress_threat_token": "t" * 32,
         "agent_api_endpoint": "https://agents.example.test",
     }
 

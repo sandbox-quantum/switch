@@ -1340,6 +1340,28 @@ def test_no_rules_no_files_and_an_unnamed_category_is_blocked() -> None:
     assert "note switch_category block:unnamed switch_rule_1" in files[HOST_RULES_CONF]
 
 
+def test_a_halt_category_is_refused_like_block_and_tagged_halt() -> None:
+    """A threat list (the DNS Firewall's answers, by address) is refused as a block category is, and tagged `halt`
+    so the network reporter beside squid posts each hit to Core."""
+    from switch_hosted_controller.egress_lists import (
+        HOST_RULES_CONF,
+        host_rule_files,
+        parse_host_rules,
+    )
+
+    rules = {
+        "_host_rules": [["198.51.100.1", "malware"], ["203.0.113.9", "seen"]],
+        "_host_policy": {"malware": "halt", "seen": "watch"},
+    }
+    conf = host_rule_files(parse_host_rules(json.dumps(rules)))[HOST_RULES_CONF].splitlines()
+    assert "note switch_category halt:malware switch_rule_1" in conf
+    assert "http_access deny switch_box_login switch_rule_1" in conf
+    assert "note switch_category watch:seen switch_rule_2 !switch_rule_1" in conf
+    assert not any(
+        line.startswith("http_access deny switch_box_login switch_rule_2") for line in conf
+    )
+
+
 @pytest.mark.parametrize(
     "settings",
     [
