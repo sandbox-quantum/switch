@@ -15,6 +15,8 @@ export const GATEWAY_ONBOARDING = "gateway_onboarding";
 export const HOSTED_AGENTS = "hosted_agents";
 export const BUDDY_SLACK_HANDOFF = "buddy_slack_handoff";
 export const DECISION_ROUTING = "decision_routing";
+/** The server is Switch Cloud, rather than one someone hosts themselves. */
+export const SWITCH_CLOUD = "switch_cloud";
 
 const KNOWN = [
   AGENT_MANAGEMENT,
@@ -26,6 +28,7 @@ const KNOWN = [
   HOSTED_AGENTS,
   BUDDY_SLACK_HANDOFF,
   DECISION_ROUTING,
+  SWITCH_CLOUD,
 ] as const;
 
 export type FeatureFlagKey = (typeof KNOWN)[number];

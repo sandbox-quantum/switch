@@ -1,7 +1,9 @@
 import { Check, X } from "lucide-react";
 import { Box, Dialog, IconButton, Stack, Typography } from "@mui/material";
 import type { SxProps, Theme } from "@mui/material";
-import { useId, useState } from "react";
+import { useEffect, useId, useState } from "react";
+import { useAuth } from "../data/AuthContext";
+import { SWITCH_CLOUD } from "../data/featureFlags";
 
 const PERKS = [
   "A free cloud device to host your agents",
@@ -166,10 +168,32 @@ export function FreeBetaPanel() {
   );
 }
 
-/** The top bar's "Free Beta" pill, which opens what the beta offers. */
+/** Remembers, per person and workspace, that the Free Beta already opened by itself once. */
+export function freeBetaShownKey(userId: string, tenantId: string): string {
+  return `switch.free-beta.shown:${userId}:${tenantId}`;
+}
+
+/**
+ * The top bar's "Free Beta" pill, which opens what the beta offers. On Switch
+ * Cloud it also opens by itself the first time a person reaches the dashboard
+ * in a workspace: the top bar only shows once sign-up's steps are done and
+ * outside Get started, so that is after onboarding.
+ */
 export function FreeBetaButton() {
   const titleId = useId();
   const [open, setOpen] = useState(false);
+  const { user, session, capabilities } = useAuth();
+  const userId = user?.id ?? null;
+  const tenantId = session?.tenant?.id ?? null;
+  const cloud = capabilities.features[SWITCH_CLOUD] === true;
+
+  useEffect(() => {
+    if (!cloud || userId === null || tenantId === null) return;
+    const key = freeBetaShownKey(userId, tenantId);
+    if (localStorage.getItem(key) !== null) return;
+    localStorage.setItem(key, new Date().toISOString());
+    setOpen(true);
+  }, [cloud, userId, tenantId]);
   return (
     <>
       <Box
