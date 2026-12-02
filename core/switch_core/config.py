@@ -150,6 +150,9 @@ _RESERVED_OIDC_PARAMS = frozenset(
 # application's client and changes when an environment adds a custom auth
 # domain: a WorkOS user id is unique across WorkOS, so one fixed name keys
 # them for good.
+# Switch Trust's public web app (`SwitchConfig.trust_app_url`'s default).
+PUBLIC_TRUST_APP_URL = "https://app.switchagents.ai"
+
 WORKOS_IDENTITY_ISSUER = "https://api.workos.com/user_management"
 
 
@@ -842,6 +845,26 @@ class SwitchConfig(BaseSettings):
     collaboration_callback_port: int = 8081
 
     frontend_base_url: str | None = None
+
+    # Switch Trust's web app, which the dashboard's product switcher opens:
+    # the public one unless this deployment pairs with another (a staging
+    # Trust, say).
+    trust_app_url: str = PUBLIC_TRUST_APP_URL
+
+    @field_validator("trust_app_url", mode="before")
+    @classmethod
+    def _check_trust_app_url(cls, value: object) -> object:
+        # `TRUST_APP_URL=` is how an env file leaves it to the default.
+        if value is None or (isinstance(value, str) and not value.strip()):
+            return PUBLIC_TRUST_APP_URL
+        if not isinstance(value, str):
+            return value
+        parts = urlsplit(value.strip())
+        if parts.scheme != "https" or not parts.netloc:
+            raise ValueError(
+                f"TRUST_APP_URL must be an https:// address, not {value!r}"
+            )
+        return value.strip().rstrip("/")
 
     # Public origin (scheme + host, no path) of the Switch API — the same host
     # Switch Console reports as its `server`, e.g. https://switch-api.<tailnet>.ts.net.

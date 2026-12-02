@@ -60,6 +60,10 @@ version of their own to them without also giving them a release of their own.
   invitations are listed to resend or revoke. Accepting a workspace's own
   invitation into such an organization, without its e-mail invitation, now
   says to accept that first.
+- **The product switcher opens the Switch Trust this server pairs with.**
+  `TRUST_APP_URL` (`switchCore.trustAppUrl` in the Helm chart) names it, and
+  the session tells the dashboard (`trust_url`). Unset, it's the public app,
+  as before.
 - **An organization linked to WorkOS gets its workspace when a member signs
   in.** Under `ORGANIZATION_DIRECTORY=workos`, Switch makes a workspace named
   "Default" for a linked organization that has none. It counts against

@@ -271,6 +271,7 @@ async def test_open_signup_signs_in_an_account_in_no_workspace_that_then_creates
         gateway_max_workspaces_per_user=3,
         one_organization_one_workspace=True,
         organizations_created_in_directory=False,
+        trust_app_url="https://app.switchagents.ai",
     )
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=workspaces),
