@@ -15,7 +15,7 @@ vi.hoisted(() => {
   } as unknown as typeof window.electronAPI;
 });
 
-import { buddyWelcomeMessage } from '@switch-console/chat-ui/model/buddy-welcome-message';
+import { platformLogoMarkdown } from '@switch-console/chat-ui/model/platform-logo';
 import { ChatMarkdown } from '@switch-console/chat-ui/ui/chat-markdown';
 import { ConsoleChatHost } from '@renderer/features/chats/console-chat-host';
 import '@renderer/index.css';
@@ -58,8 +58,14 @@ function apps(): string[] {
 }
 
 describe('messaging-app logos in chat', () => {
-  it('draws each app the welcome names inline, with its logo beside its name', async () => {
-    await render(buddyWelcomeMessage({ firstName: 'Max', agentName: 'switch-buddy-max' }));
+  it('draws each named app inline, with its logo beside its name', async () => {
+    const markdown = [
+      platformLogoMarkdown('slack', 'Slack'),
+      platformLogoMarkdown('teams', 'Microsoft Teams'),
+      platformLogoMarkdown('discord', 'Discord'),
+      platformLogoMarkdown('telegram', 'Telegram'),
+    ];
+    await render(`Connect ${markdown.slice(0, -1).join(', ')} and ${markdown.at(-1)}.`);
     expect(apps()).toEqual([
       'Slack (logo, inline)',
       'Microsoft Teams (logo, inline)',

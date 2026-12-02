@@ -1,20 +1,67 @@
 import { describe, expect, it } from 'vitest';
-import { buddyWelcomeMessage } from './buddy-welcome-message';
+import {
+  BUDDY_PRESET_CHATS,
+  BUDDY_WELCOME_CHAT_NAME,
+  LEGACY_BUDDY_WELCOME_CHAT_NAME,
+  buddyPresetChatGreeting,
+  buddyPresetChatRequestId,
+  buddyWelcomeChatRequestId,
+  buddyWelcomeMessage,
+  isBuddyWelcomeChatName,
+} from './buddy-welcome-message';
 
 describe('buddyWelcomeMessage', () => {
-  it('ties the name the buddy goes by to the switch-buddy the intro introduced', () => {
-    const first = buddyWelcomeMessage({ firstName: 'Max', agentName: 'switch-buddy-max' }).split(
-      '\n'
-    )[0];
-    expect(first).toBe(
-      'Hi Max, I’m **switch-buddy-max**, your switch-buddy for everything Switch Rooms. 👋'
+  it('greets the person by first name and leads into connecting a messaging app', () => {
+    const message = buddyWelcomeMessage({ firstName: 'Max', agentName: 'switch-buddy-max' });
+    expect(message).toBe(
+      [
+        'Hey Max 👋',
+        '',
+        'I’m your personal assistant for everything Switch Rooms.',
+        '',
+        'Let’s get you connected to a messaging app first, so you can start working with your team:',
+      ].join('\n')
     );
   });
 
-  it('does not say switch-buddy twice when that is its name', () => {
+  it('omits the first name cleanly when none is known', () => {
     const first = buddyWelcomeMessage({ firstName: null, agentName: 'switch-buddy' }).split(
       '\n'
     )[0];
-    expect(first).toBe('Hi, I’m **switch-buddy**, your assistant for everything Switch Rooms. 👋');
+    expect(first).toBe('Hey 👋');
+  });
+});
+
+describe('isBuddyWelcomeChatName', () => {
+  it('matches both the current Welcome! name and the legacy Welcome name', () => {
+    expect(isBuddyWelcomeChatName(BUDDY_WELCOME_CHAT_NAME)).toBe(true);
+    expect(isBuddyWelcomeChatName(LEGACY_BUDDY_WELCOME_CHAT_NAME)).toBe(true);
+    expect(isBuddyWelcomeChatName('Onboarding agents')).toBe(false);
+    expect(isBuddyWelcomeChatName(null)).toBe(false);
+    expect(isBuddyWelcomeChatName(undefined)).toBe(false);
+  });
+});
+
+describe('BUDDY_PRESET_CHATS', () => {
+  it('defines the four topic presets in sidebar order with stable request ids', () => {
+    expect(BUDDY_PRESET_CHATS.map((preset) => preset.name)).toEqual([
+      'How to use Switch Buddy',
+      'Onboarding agents',
+      'Setting up Rooms',
+      'Pro-tips!',
+    ]);
+    expect(buddyWelcomeChatRequestId('a-1')).toBe('buddy-welcome:a-1');
+    expect(buddyPresetChatRequestId('a-1', 'pro-tips')).toBe('buddy-preset:a-1:pro-tips');
+  });
+
+  it('prepends an optional illustration image when provided', () => {
+    const preset = BUDDY_PRESET_CHATS[0]!;
+    expect(buddyPresetChatGreeting(preset)).toBe(preset.body);
+    expect(
+      buddyPresetChatGreeting({
+        ...preset,
+        image: { src: 'https://example.com/buddy.svg', alt: 'Switch Buddy' },
+      })
+    ).toBe(`![Switch Buddy](https://example.com/buddy.svg)\n\n${preset.body}`);
   });
 });

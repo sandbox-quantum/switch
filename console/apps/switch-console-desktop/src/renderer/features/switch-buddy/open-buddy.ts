@@ -6,8 +6,14 @@ import {
   buddyRestartedHandoffRequestId,
 } from '@switch-console/chat-ui/model/buddy-setup-step';
 import {
+  BUDDY_PRESET_CHATS,
+  BUDDY_WELCOME_CHAT_NAME,
   buddyChannelOpener,
+  buddyPresetChatGreeting,
+  buddyPresetChatRequestId,
+  buddyWelcomeChatRequestId,
   buddyWelcomeMessage,
+  isBuddyWelcomeChatName,
 } from '@switch-console/chat-ui/model/buddy-welcome-message';
 import { chatsStore, chatTitler } from '@renderer/features/chats/stores/chats';
 import { bridgePlatformLabel } from '@renderer/lib/components/bridge-platform';
@@ -23,7 +29,7 @@ import { buddyIntroStore } from './buddy-intro-store';
 import { buddyPerson } from './buddy-person';
 
 /** What the buddy's first chat is called, as on the board; it keeps it. */
-export const BUDDY_CHAT_NAME = 'Welcome';
+export const BUDDY_CHAT_NAME = BUDDY_WELCOME_CHAT_NAME;
 
 export { buddyHandoffRequestId, buddyRestartedHandoffRequestId };
 
@@ -31,10 +37,11 @@ export { buddyHandoffRequestId, buddyRestartedHandoffRequestId };
 const finding = new Map<string, Promise<ChatSummary>>();
 
 /**
- * The buddy's chat to open: the one named Welcome, else its newest direct
- * chat; a new Welcome chat only when it has none. Opening the buddy again —
- * replaying onboarding, a second Start — lands in the same chat rather than
- * adding one each time.
+ * The buddy's chat to open: the one named Welcome! (or legacy Welcome), else
+ * its newest direct chat; a new Welcome! chat (along with the four preset
+ * topic chats seeded beneath it) only when it has none. Opening the buddy
+ * again — replaying onboarding, a second Start — lands in the same chat
+ * rather than adding one each time, and never resurrects a deleted preset.
  *
  * Two opens at once share one look, so they cannot each find no chat and
  * each make one: the setup dialog's success and the buddy's page noticing it
@@ -52,6 +59,28 @@ function buddyChat(
   return found;
 }
 
+async function seedBuddyPresetChats(serverId: string, agentId: string): Promise<void> {
+  // Seed in reverse sidebar order before Welcome! so the newest-first list
+  // places Welcome! at the top followed by the presets in display order.
+  for (const preset of [...BUDDY_PRESET_CHATS].reverse()) {
+    try {
+      const chat = await rpc.chats.create({
+        serverId,
+        agentIds: [agentId],
+        name: preset.name,
+        requestId: buddyPresetChatRequestId(agentId, preset.key),
+        greeting: buddyPresetChatGreeting(preset),
+        preset: true,
+      });
+      rememberBuddyChat(serverId, chat.roomId, agentId, Date.now());
+      chatsStore.add(serverId, chat);
+      chatTitler.created(chat, true);
+    } catch {
+      // A preset seeding hiccup should never block opening Welcome!.
+    }
+  }
+}
+
 async function findOrMakeBuddyChat(
   serverId: string,
   agent: { agentId: string; name: string }
@@ -64,16 +93,17 @@ async function findOrMakeBuddyChat(
       chat.bridgeType === null &&
       chat.agents.some((member) => member.id === agentId)
   );
-  const existing = direct.find((chat) => chat.name === BUDDY_CHAT_NAME) ?? direct[0];
+  const existing = direct.find((chat) => isBuddyWelcomeChatName(chat.name)) ?? direct[0];
   if (existing) {
     rememberBuddyChat(serverId, existing.roomId, agentId, Date.now());
     return existing;
   }
+  await seedBuddyPresetChats(serverId, agentId);
   const chat = await rpc.chats.create({
     serverId,
     agentIds: [agentId],
     name: BUDDY_CHAT_NAME,
-    requestId: crypto.randomUUID(),
+    requestId: buddyWelcomeChatRequestId(agentId),
     // Said by the buddy as it joins the chat, in place of its usual line.
     greeting: buddyWelcomeMessage({
       firstName: firstNameOf(buddyPerson(serverId).name),

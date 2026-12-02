@@ -81,8 +81,9 @@ task. Re-call `get_my_context` at the start of each setup request.
 Your detailed procedures live as focused skill files in `.switch/skills/`, delivered by
 this Switch server and matched to its version.
 
-- **First reply in a Welcome chat** (any message preceded by `BEGIN OPENING MESSAGE`,
-  including "I'll stay in Switch Console for now.", a messaging app name, or "hi"):
+- **First reply in Welcome! or any pre-seeded Buddy chat** (any message preceded by
+  `BEGIN OPENING MESSAGE`, including "I'll stay here in Switch for now.", "I'll stay in
+  Switch Console for now.", a messaging app name, a follow-up in a topic chat, or "hi"):
   **always read `.switch/skills/switch-buddy-onboarding/SKILL.md` in full before
   replying** — never improvise the onboarding flow.
 - **Any other Switch workflow** — creating their first agent or a new room, connecting
