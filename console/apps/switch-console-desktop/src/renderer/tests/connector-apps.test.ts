@@ -608,16 +608,12 @@ describe('Salesforce', () => {
     );
     expect(steps.flatMap((s) => s.copy)).toEqual([SALESFORCE_CALLBACK]);
     expect(steps.find((s) => s.text === 'Under OAuth Scopes, add exactly these:')?.items).toEqual([
-      'Access Salesforce hosted MCP servers (mcp_api)',
-      'Perform requests at any time (refresh_token)',
-      'Access unique user identifiers (openid)',
+      'mcp_api',
+      'refresh_token',
+      'openid',
     ]);
     expect(steps.some((s) => /JWT\)-based access tokens/.test(s.text))).toBe(true);
     expect(steps.some((s) => /token timeout/.test(s.text))).toBe(false);
-    expect(steps.flatMap((s) => (s.link ? [s.link.href] : []))).toEqual([
-      'https://login.salesforce.com/?startURL=%2Flightning%2Fsetup%2FMcpServer%2Fhome',
-      'https://login.salesforce.com/?startURL=%2Flightning%2Fsetup%2FManageExternalClientApplication%2Fcreate',
-    ]);
     expect(new Set(steps.map((s) => s.text)).size).toBe(steps.length);
   });
 

@@ -44,8 +44,6 @@ const ALLOWED = [
   "/hosted-machines",
   // The name of a Salesforce app setting an operator has to tick.
   "Require Secret for Web Server Flow",
-  // The name of a Salesforce OAuth scope an operator has to pick.
-  "Access Salesforce hosted MCP servers",
 ];
 
 /** Text a person could read: JSX text, and string and template literals.
