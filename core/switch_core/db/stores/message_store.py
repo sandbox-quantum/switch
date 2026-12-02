@@ -334,7 +334,7 @@ class MessageStore:
         The bytes behind the attachments are not touched: a blob may be quoted
         by a message that is kept. The result names them, and
         `RetentionStore.delete_unreferenced_media` finds the ones nothing
-        points at any more.
+        points at any more, on its walk through the tenant's files.
         """
         rows = (
             await session.execute(

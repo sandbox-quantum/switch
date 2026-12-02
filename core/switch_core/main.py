@@ -44,6 +44,9 @@ from switch_core.bridges.agent.protocol.agent_connections import (
 from switch_core.bridges.agent.protocol.agent_core import AgentCore
 from switch_core.bridges.agent.protocol.agent_event_listener import AgentEventListener
 from switch_core.bridges.agent.protocol.connection_rows import SharedConnections
+from switch_core.bridges.agent.protocol.connection_rows import (
+    own_prune as own_connection_prune,
+)
 from switch_core.bridges.agent.protocol.controller_presence import ControllerPresence
 from switch_core.bridges.agent.protocol.event_buffer import (
     EventBuffer,
@@ -102,7 +105,10 @@ from switch_core.bridges.resource.service import ResourceService
 from switch_core.budgets import enforce_awake_budgets
 from switch_core.chats.service import ChatService
 from switch_core.chats.signals import ChatSignals
-from switch_core.chats.stream_reads import chat_stream_slots_for
+from switch_core.chats.stream_reads import (
+    chat_first_pass_slots_for,
+    chat_stream_slots_for,
+)
 from switch_core.clients.actor import Actor, AgentActor, HumanActor, SystemActor
 from switch_core.clients.admin_messages import AdminMessageType
 from switch_core.clients.agent_admin import AgentAdministration, AgentRequests
@@ -194,6 +200,8 @@ from switch_core.db.stores.user_store import UserStore
 from switch_core.db.stores.workspace_service_store import WorkspaceServiceStore
 from switch_core.db.tenant_lookup import (
     all_tenant_ids,
+    tenants_with_agent_events_before,
+    tenants_with_due_attachment_groups,
     tenants_with_pending_decisions,
 )
 from switch_core.decision.gate import (
@@ -257,7 +265,7 @@ from switch_core.provisioning.postgres import PostgresProvisioning
 from switch_core.retention.audit_history import check_purge_function
 from switch_core.retention.erasure import ErasureService, erasure_loop
 from switch_core.retention.health import SweepHealth
-from switch_core.retention.service import retention_loop
+from switch_core.retention.service import own_retention
 from switch_core.room_changes import COALESCE_SECONDS, RoomChanges
 from switch_core.room_schedules import own_room_schedules
 from switch_core.room_service import RoomService
@@ -389,15 +397,25 @@ async def _agent_event_retention_loop(
     session_factory: async_sessionmaker[AsyncSession], buffer: EventBuffer
 ) -> None:
     """Once a minute, delete agent events and position tickets older than the
-    retention window, one tenant at a time."""
+    retention window (`expire_agent_events_once`)."""
     with no_tenant():
         while True:
             await asyncio.sleep(_AGENT_EVENT_RETENTION_INTERVAL)
             try:
-                for tenant_id in await all_tenant_ids(session_factory):
-                    await buffer.expire(tenant_id)
+                await expire_agent_events_once(session_factory, buffer)
             except Exception:
                 logger.exception("Agent event retention pass failed")
+
+
+async def expire_agent_events_once(
+    session_factory: async_sessionmaker[AsyncSession], buffer: EventBuffer
+) -> None:
+    """One retention pass, one tenant at a time. Only tenants with an event
+    or ticket that old are visited."""
+    for tenant_id in await tenants_with_agent_events_before(
+        session_factory, buffer.retention_cutoff()
+    ):
+        await buffer.expire(tenant_id)
 
 
 async def _attachment_group_sweep_loop(
@@ -410,20 +428,26 @@ async def _attachment_group_sweep_loop(
     with no_tenant():
         while True:
             await asyncio.sleep(GROUP_SWEEP_SECONDS)
-            try:
-                tenants = await all_tenant_ids(session_factory)
-            except Exception:
-                logger.exception("Attachment group sweep failed")
-                continue
-            # One tenant at a time, each on its own: a tenant whose sweep
-            # fails leaves the tenants after it to be swept all the same.
-            for tenant_id in tenants:
-                try:
-                    await router.flush_due_groups(tenant_id)
-                except Exception:
-                    logger.exception(
-                        "Attachment group sweep failed for tenant %s", tenant_id
-                    )
+            await sweep_attachment_groups_once(session_factory, router)
+
+
+async def sweep_attachment_groups_once(
+    session_factory: async_sessionmaker[AsyncSession], router: MessageRouter
+) -> None:
+    """One pass of the attachment group sweep. Only tenants with a post whose
+    wait is over are visited."""
+    try:
+        tenants = await tenants_with_due_attachment_groups(session_factory)
+    except Exception:
+        logger.exception("Attachment group sweep failed")
+        return
+    # One tenant at a time, each on its own: a tenant whose sweep
+    # fails leaves the tenants after it to be swept all the same.
+    for tenant_id in tenants:
+        try:
+            await router.flush_due_groups(tenant_id)
+        except Exception:
+            logger.exception("Attachment group sweep failed for tenant %s", tenant_id)
 
 
 async def _decision_sweep_loop(
@@ -1043,6 +1067,7 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
         bus=signal_bus,
         lease=process_lease,
     )
+    own_connection_prune(ownership, session_factory, AgentConnectionStore())
 
     # ── Message router ───────────────────────────────────────────────────────
     # Every row written to a room goes through it, which decides in the same
@@ -1319,6 +1344,7 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
         connections=connections,
         room_access=room_access,
         telemetry=telemetry,
+        announcer=announcer,
         trust_client=trust_client,
         gateway_ui=(
             GatewayUi.load(config.gateway_ui_dir)
@@ -1439,6 +1465,9 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
         message_observer=message_telemetry,
         telemetry=telemetry,
         stream_slots=chat_stream_slots_for(config.db_pool_size, config.db_max_overflow),
+        first_pass_slots=chat_first_pass_slots_for(
+            config.db_pool_size, config.db_max_overflow
+        ),
     )
     # Changes to people's chats made in another process wake the Console
     # streams held here too (`chats/signals.py`).
@@ -1816,11 +1845,13 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
             # Owned work, as upstream's sweeps: one process runs it.
             if management is not None and box_cluster:
                 own_restart_sweep(ownership, session_factory, router.post_as_agent)
-            # Core's own run of the hosted sweep, so a box request that runs
-            # out is marked even when no controller service polls. Only with a
-            # box cluster: any other server starts no loop and takes no lease.
+            # Core's own run of the hosted sweep, the only one: a controller's
+            # poll reads and sweeps nothing. Only on a server with cloud
+            # machines: any other starts no loop and takes no lease.
             start_hosted_sweep(
-                box_cluster,
+                box_cluster
+                or getattr(gateway_app.state, "hosted_controller_settings", None)
+                is not None,
                 ownership,
                 session_factory,
                 config,
@@ -1858,9 +1889,8 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
             )
             sweeps = SweepHealth(time.monotonic)
             metrics().register_observer(sweeps.readings)
-            data_retention_task = asyncio.create_task(
-                retention_loop(session_factory, sweeps)
-            )
+            # Owned work: one process runs it, and the ownership stops it.
+            own_retention(ownership, session_factory, sweeps)
             erasure_task = asyncio.create_task(
                 erasure_loop(
                     session_factory,
@@ -1901,7 +1931,7 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
                 router.close()
                 connection_sweep_task.cancel()
                 service_token_task.cancel()
-                await _stop_tasks(data_retention_task, erasure_task)
+                await _stop_tasks(erasure_task)
                 if snapshot_task is not None:
                     snapshot_task.cancel()
                 shared_connections_task.cancel()

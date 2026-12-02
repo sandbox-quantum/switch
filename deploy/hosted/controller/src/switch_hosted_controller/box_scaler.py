@@ -16,9 +16,12 @@ deletes anything, and never creates anything else.
 from __future__ import annotations
 
 import base64
+import http.client
+import io
 import json
 import logging
 import ssl
+import threading
 import time
 from collections.abc import Callable, Collection, Mapping
 from dataclasses import dataclass
@@ -26,7 +29,7 @@ from pathlib import Path
 from typing import Any, Protocol
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
-from urllib.request import HTTPRedirectHandler, HTTPSHandler, Request, build_opener
+from urllib.request import Request
 from uuid import UUID
 
 from .box_names import KNOWN_BOX_NAMESPACE_RE, is_box_keyed
@@ -57,13 +60,6 @@ RUNNING, STOPPED = "running", "stopped"
 # What the readers accept from the box map: exact box-keyed names, and person-keyed ones as before (`box_names`).
 NAMESPACE_RE = KNOWN_BOX_NAMESPACE_RE
 LOOPBACK = {"127.0.0.1", "localhost", "::1"}
-
-
-class _NoRedirect(HTTPRedirectHandler):
-    """Refuses every redirect, so the controller's bearer is never sent anywhere but Core."""
-
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        return None
 
 
 class CoreRefused(RuntimeError):
@@ -220,10 +216,13 @@ class Step:
     observed: str
     waiting_for_room: bool = False
 
-    @property
-    def reported(self) -> str:
-        """What Core was told, as `last_observed` keeps it: the state, and whether it's waiting for room."""
-        return self.observed + (":room" if self.waiting_for_room else "")
+
+def _report_key(observed: str, waiting_for_room: bool, revision: int, core_state: Any) -> str:
+    """What `last_observed` keeps for a box Core took a report on: what was reported (the state, and whether it's
+    waiting for room), the revision it was reported at, and the state Core listed the machine in. A box is reported
+    again when any of them moves: a new revision (Core needs `running` at it, or it times the start out) and a
+    state Core changed on its own (an error it timed out) are not the box changing, but Core still has to hear it."""
+    return f"{observed}{':room' if waiting_for_room else ''}@{revision}/{core_state}"
 
 
 def decide(desired: str, replicas: int, ready: int) -> tuple[str | None, str]:
@@ -323,10 +322,11 @@ def _observe(
     code_signal: RoomSignal | None = None,
     start_steps: dict[str, float] | None = None,
     steps_signal: RoomSignal | None = None,
-) -> None:
-    """Tell Core what the box is doing. With hosted agents v2 off, Core refuses v2's fields (`evictions`, `restarts`,
-    `node`) with a 422, as upstream refuses any unknown field: the observation then goes again with upstream's fields
-    only, and those facts stay owed. Any other failure is logged by type and goes no further than this box."""
+) -> bool:
+    """Tell Core what the box is doing, and say whether Core took it. With hosted agents v2 off, Core refuses v2's
+    fields (`evictions`, `restarts`, `node`) with a 422, as upstream refuses any unknown field: the observation then
+    goes again with upstream's fields only, and those facts stay owed. Any other failure is logged by type and goes
+    no further than this box."""
     room_field = waiting_for_room and (room is None or room.allowed())
     code = (
         error_code
@@ -339,7 +339,7 @@ def _observe(
     try:
         if evictions is None and not facts and not room_field and code is None and steps is None:
             core.observe(machine_id, observed, revision, error)
-            return
+            return True
         try:
             core.observe(
                 machine_id,
@@ -362,18 +362,20 @@ def _observe(
             if code is not None and code_signal is not None:
                 code_signal.refused()
             core.observe(machine_id, observed, revision, error)
-            return
+            return True
         # Accepted (a refused call raises): only what came after is still owed.
         if evictions is not None and watch is not None:
             watch.reported(machine_id, evictions)
         if box_facts is not None and facts:
             box_facts.reported(machine_id, facts["restarts"])
+        return True
     except Exception as exc:
         logger.warning(
             "Machine %s: Core did not take its observation (%s); the pass goes on.",
             machine_id,
             type(exc).__name__,
         )
+        return False
 
 
 _CPU_UNITS = {"n": 1e-6, "u": 1e-3, "m": 1.0, "": 1000.0}
@@ -491,11 +493,13 @@ def reconcile_once(
 ) -> list[Step]:
     """One pass over the machines Core lists that map to a box namespace.
 
-    The fast passes (`workers_main`) give three more: `listed`, Core's machine
-    list they already read, so it isn't read twice; `only`, the machine ids
+    The fast passes (`workers_main`) give two more: `listed`, Core's machine
+    list they already read, so it isn't read twice; and `only`, the machine ids
     to look at (the boxes starting or waking), every other box left to the
-    next full round; and `last_observed`, what each box was last reported as,
-    so a box whose state hasn't changed isn't reported again every 2 s.
+    next full round. `last_observed`, given by full rounds and fast passes
+    alike, keeps what Core took for each box (`_report_key`), so a box whose
+    state hasn't changed isn't reported again, every 2 s or every round. A
+    report Core didn't take is forgotten, so the next pass sends it again.
 
     `box_missing`: a machine Core lists with `box_expected: true` (Core counts its box as made) and wants
     running, whose box isn't there: no entry in the box map, when `map_read` says this round's read of it
@@ -541,10 +545,12 @@ def reconcile_once(
     waiting = {} if waiting is None else waiting
     steps: list[Step] = []
     listed = core.machines() if listed is None else listed
-    if reported_missing is not None and only is None:  # only machines Core lists now are remembered
+    if only is None:  # only machines Core lists now are remembered
         current = {str(raw.get("machine_id", "")) for raw in listed}
-        for gone in set(reported_missing) - current:
-            del reported_missing[gone]
+        for kept in (reported_missing, last_observed):
+            if kept is not None:
+                for gone in set(kept) - current:
+                    del kept[gone]
     failed = 0
     for raw in listed:
         machine_id = str(raw.get("machine_id", ""))
@@ -719,7 +725,7 @@ def reconcile_once(
                     cluster_steps = start_steps.take(
                         machine_id, lambda: _pods_of(kube, watch, machine_id, namespace)
                     )
-            seen = observed + (":room" if waiting_for_room else "")
+            seen = _report_key(observed, waiting_for_room, revision, raw.get("state"))
             unchanged = (
                 last_observed is not None
                 and last_observed.get(machine_id) == seen
@@ -728,8 +734,9 @@ def reconcile_once(
                 and not facts
                 and not cluster_steps
             )
+            taken = unchanged
             if not unchanged:
-                _observe(
+                taken = _observe(
                     core,
                     machine_id,
                     observed,
@@ -747,7 +754,10 @@ def reconcile_once(
                     steps_signal,
                 )
             if last_observed is not None:
-                last_observed[machine_id] = seen
+                if taken:
+                    last_observed[machine_id] = seen
+                else:
+                    last_observed.pop(machine_id, None)
             steps.append(
                 Step(
                     machine_id,
@@ -968,9 +978,105 @@ class KubeApi:
         )
 
 
-def _open(req: Request, ctx: ssl.SSLContext, timeout: float = KUBE_CALL_TIMEOUT_S):
-    # No redirects: the bearer only ever goes to the API it was meant for.
-    return build_opener(_NoRedirect, HTTPSHandler(context=ctx)).open(req, timeout=timeout)
+# A connection kept open is used again only while it has been idle for less than this, under the idle limit servers
+# commonly close kept-alive connections at (uvicorn's is 5 s): so a reused connection is one the server still holds.
+_KEPT_IDLE_S = 4.0
+
+
+class _Kept:
+    """One server's connection, kept open between calls."""
+
+    def __init__(self) -> None:
+        self.lock = threading.Lock()
+        self.connection: http.client.HTTPConnection | None = None
+        self.used = 0.0
+
+    def close(self) -> None:
+        if self.connection is not None:
+            self.connection.close()
+            self.connection = None
+
+
+_kept: dict[tuple[str, str, int, ssl.SSLContext | None], _Kept] = {}
+_kept_lock = threading.Lock()
+_system_context: ssl.SSLContext | None = None
+
+
+def _context_or_system(ctx: ssl.SSLContext | None) -> ssl.SSLContext:
+    """`ctx`, or the system's trust store, as urllib uses when given none."""
+    global _system_context
+    if ctx is not None:
+        return ctx
+    if _system_context is None:
+        _system_context = ssl.create_default_context()
+    return _system_context
+
+
+def _open(
+    req: Request, ctx: ssl.SSLContext | None, timeout: float = KUBE_CALL_TIMEOUT_S
+) -> io.BytesIO:
+    """Make `req` on one connection kept open to its server and used again by the calls after it, rather than a new
+    TLS connection per call: a full round makes several calls per box. Its answer is returned whole. HTTPS, or plain
+    HTTP to this machine only, the local tunnel `check_core_origin` allows.
+
+    No redirects: any status from 300 up is an `HTTPError`, a 3xx included, so the bearer only ever goes to the API
+    it was meant for. A failed connection is a `URLError` and a timeout a `TimeoutError`, as from urllib. A GET on a
+    reused connection the server had closed is tried once more on a new one; nothing else is sent twice."""
+    parts = urlsplit(req.full_url)
+    tunnel = parts.scheme == "http" and parts.hostname in LOOPBACK
+    if not parts.hostname or not (parts.scheme == "https" or tunnel):
+        raise URLError("only an https URL, or http on this machine, is called")
+    port = parts.port or (80 if tunnel else 443)
+    path = (parts.path or "/") + (f"?{parts.query}" if parts.query else "")
+    method = req.get_method()
+    headers = dict(req.header_items())
+    with _kept_lock:
+        kept = _kept.setdefault((parts.scheme, parts.hostname, port, ctx), _Kept())
+    with kept.lock:
+        for attempt in (1, 2):
+            reused = kept.connection is not None and time.monotonic() - kept.used < _KEPT_IDLE_S
+            if not reused:
+                kept.close()
+                kept.connection = (
+                    http.client.HTTPConnection(parts.hostname, port, timeout=timeout)
+                    if tunnel
+                    else http.client.HTTPSConnection(
+                        parts.hostname, port, timeout=timeout, context=_context_or_system(ctx)
+                    )
+                )
+            connection = kept.connection
+            assert connection is not None
+            connection.timeout = timeout
+            if connection.sock is not None:
+                connection.sock.settimeout(timeout)
+            try:
+                connection.request(method, path, body=req.data, headers=headers)
+                response = connection.getresponse()
+                data = response.read()
+            except (http.client.RemoteDisconnected, ConnectionResetError, BrokenPipeError) as exc:
+                kept.close()
+                if reused and attempt == 1 and method == "GET":
+                    continue
+                raise URLError(exc) from None
+            except TimeoutError:
+                kept.close()
+                raise
+            except (OSError, http.client.HTTPException) as exc:
+                kept.close()
+                raise URLError(exc) from None
+            kept.used = time.monotonic()
+            if response.will_close:
+                kept.close()
+            if response.status >= 300:
+                raise HTTPError(
+                    req.full_url,
+                    response.status,
+                    response.reason,
+                    response.headers,
+                    io.BytesIO(data),
+                )
+            return io.BytesIO(data)
+    raise AssertionError("unreachable: the second attempt returns or raises")
 
 
 def _report_missing(
@@ -1027,7 +1133,7 @@ class CoreApi:
         self._token = token
         # With a context (Core's own CA), only that CA is trusted for Core;
         # without one, the default system store, as before.
-        self._handlers = (HTTPSHandler(context=context),) if context is not None else ()
+        self._context = context
 
     def _call(self, path: str, body: dict | None = None) -> Any:
         req = Request(
@@ -1040,9 +1146,7 @@ class CoreApi:
             },
         )
         try:
-            with build_opener(*self._handlers, _NoRedirect).open(
-                req, timeout=CORE_CALL_TIMEOUT_S
-            ) as r:
+            with _open(req, self._context, CORE_CALL_TIMEOUT_S) as r:
                 return json.load(r)
         except HTTPError as exc:
             raise CoreRefused(path, exc.code, exc.reason) from None

@@ -1,4 +1,4 @@
-"""The whole exemption from row-level security, written out as eighteen functions.
+"""The whole exemption from row-level security, written out as twenty-four functions.
 
 Row-level security is enforced by `require_tenant_id()` (`db/rls_ddl.py`),
 which raises when no tenant is bound. That is the property everything else
@@ -214,6 +214,34 @@ on anywhere in it. It discloses which workspaces have a decision waiting at
 that moment, which says that auto-route is on and in use there; the sweep is
 its only caller.
 
+**The nineteenth to the twenty-fourth are the same question for the other
+background sweeps**: which workspaces have something due right now. Each
+sweep used to bind every tenant in turn, every few seconds and on every
+process, to find the few with work, so an idle server's database load grew
+with tenants times processes. Each one now asks first and binds only those:
+
+- `tenants_with_due_attachment_groups`: a multi-file post whose wait is
+  over (`pending_attachment_groups`), on the database's clock as the sweep
+  reads it.
+- `tenants_with_active_runtime_states`: an agent's runtime state in a room
+  that is not idle (`agent_runtime_states`), the rows the runtime-state
+  sweep checks.
+- `tenants_with_open_erasures`: a queued or running erasure
+  (`person_erasures`). Every running one is named, not only the stale ones
+  the claim would take, so the answer can be wider than the claim but never
+  narrower.
+- `tenants_with_agent_events_before`: an agent event or position ticket
+  older than a cutoff the caller passes, the retention window's edge.
+- `tenants_with_approvals_due`: an open approval request past its expiry at
+  the time the caller passes.
+- `tenants_with_room_schedules_due`: an unpaused room schedule whose next
+  run is at or before the time the caller passes.
+
+They disclose which workspaces have that work at that moment: that a
+multi-file post is in flight, an agent is working, a person's erasure is
+under way, agents received events, an approval went unanswered, or a schedule
+is set. The sweeps are their only callers.
+
 Why not the obvious alternatives is argued in
 `docs/old/multi-tenancy-phase1-db.md`, "The bootstrap problem"; the short
 version is that returning rows instead of tenant ids would put a second copy
@@ -238,8 +266,10 @@ is written out rather than inferred from the connection.
 paths where that would be per request or per message it is already behind a
 cache that predates this change (`ApiKeyCache`, the transport's room map, the
 bridge's room→tenant map), so the steady-state cost is one extra round trip
-per *new* credential, room or bridge rather than per use. `all_tenant_ids()`
-on the runtime-state sweep is one extra round trip every five seconds.
+per *new* credential, room or bridge rather than per use. On a background
+sweep the lookup is one round trip per pass, and it replaces a session per
+tenant: a pass with nothing due costs that one round trip however many
+tenants there are.
 """
 
 from __future__ import annotations
@@ -247,6 +277,7 @@ from __future__ import annotations
 import json
 from collections.abc import Iterable
 from dataclasses import dataclass
+from datetime import datetime
 
 from sqlalchemy import DDL, MetaData, TextClause, event, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -307,7 +338,7 @@ class TenantLookup:
         return f"{self.name}({', '.join('text' for _ in self.arguments)})"
 
 
-# The eighteen of them. Ordered as the three shapes above: enumeration, then
+# The twenty-four of them. Ordered as the three shapes above: enumeration, then
 # credential resolution, then deriving a tenant from an identifier in hand.
 TENANT_LOOKUPS: tuple[TenantLookup, ...] = (
     TenantLookup(
@@ -534,6 +565,82 @@ TENANT_LOOKUPS: tuple[TenantLookup, ...] = (
         ),
     ),
     TenantLookup(
+        name="tenants_with_due_attachment_groups",
+        arguments=(),
+        query=(
+            "SELECT DISTINCT tenant_id FROM pending_attachment_groups "
+            "WHERE deadline <= now() ORDER BY tenant_id"
+        ),
+        purpose=(
+            "The workspaces with a multi-file post whose wait is over, so the "
+            "attachment group sweep binds only those."
+        ),
+    ),
+    TenantLookup(
+        name="tenants_with_active_runtime_states",
+        arguments=(),
+        query=(
+            "SELECT DISTINCT tenant_id FROM agent_runtime_states "
+            "WHERE state <> 'idle' ORDER BY tenant_id"
+        ),
+        purpose=(
+            "The workspaces with an agent runtime state that is not idle, so "
+            "the runtime-state sweep binds only those."
+        ),
+    ),
+    TenantLookup(
+        name="tenants_with_open_erasures",
+        arguments=(),
+        query=(
+            "SELECT DISTINCT tenant_id FROM person_erasures "
+            "WHERE state IN ('queued', 'running') ORDER BY tenant_id"
+        ),
+        purpose=(
+            "The workspaces with an erasure queued or running, so the erasure "
+            "loop binds only those."
+        ),
+    ),
+    TenantLookup(
+        name="tenants_with_agent_events_before",
+        arguments=("cutoff",),
+        query=(
+            "SELECT tenant_id FROM agent_events "
+            "WHERE created_at < p_cutoff::timestamptz "
+            "UNION SELECT tenant_id FROM agent_position_tickets "
+            "WHERE created_at < p_cutoff::timestamptz ORDER BY 1"
+        ),
+        purpose=(
+            "The workspaces with an agent event or position ticket older than "
+            "the cutoff, so agent-event retention binds only those."
+        ),
+    ),
+    TenantLookup(
+        name="tenants_with_approvals_due",
+        arguments=("now",),
+        query=(
+            "SELECT DISTINCT tenant_id FROM approval_requests "
+            "WHERE state = 'open' AND expires_at IS NOT NULL "
+            "AND expires_at <= p_now::timestamptz ORDER BY tenant_id"
+        ),
+        purpose=(
+            "The workspaces with an open approval request past its expiry, so "
+            "the session-activity sweep binds only those."
+        ),
+    ),
+    TenantLookup(
+        name="tenants_with_room_schedules_due",
+        arguments=("now",),
+        query=(
+            "SELECT DISTINCT tenant_id FROM room_schedules "
+            "WHERE paused IS false AND next_run_at IS NOT NULL "
+            "AND next_run_at <= p_now::timestamptz ORDER BY tenant_id"
+        ),
+        purpose=(
+            "The workspaces with a room schedule due to run, so the scheduler "
+            "binds only those."
+        ),
+    ),
+    TenantLookup(
         name="tenant_of_messaging_install",
         arguments=("platform", "external_workspace_id"),
         query=(
@@ -606,12 +713,12 @@ def attach_tenant_lookups(metadata: MetaData) -> None:
 # ── Calling them ──────────────────────────────────────────────────────────────
 
 # One `text()` per lookup, written out rather than assembled from `lookup.name`
-# at call time: the eighteen names are fixed and known here, so there is nothing
+# at call time: the twenty-four names are fixed and known here, so there is nothing
 # for a call site to build. Each bind is named after the lookup's own argument,
 # which is what lets `_call` zip them positionally against the dataclass and
 # fail loudly on a mismatch rather than binding the workspace to the platform.
 # The assertion below is what keeps this dict from quietly falling behind
-# `TENANT_LOOKUPS`: a nineteenth lookup with no entry here fails at import, not
+# `TENANT_LOOKUPS`: a twenty-fifth lookup with no entry here fails at import, not
 # with a `KeyError` on whatever request reaches it first.
 _LOOKUP_STATEMENTS: dict[str, TextClause] = {
     "all_tenant_ids": text("SELECT tenant_id FROM all_tenant_ids() AS tenant_id"),
@@ -669,6 +776,24 @@ _LOOKUP_STATEMENTS: dict[str, TextClause] = {
     "tenants_with_pending_decisions": text(
         "SELECT tenant_id FROM tenants_with_pending_decisions() AS tenant_id"
     ),
+    "tenants_with_due_attachment_groups": text(
+        "SELECT tenant_id FROM tenants_with_due_attachment_groups() AS tenant_id"
+    ),
+    "tenants_with_active_runtime_states": text(
+        "SELECT tenant_id FROM tenants_with_active_runtime_states() AS tenant_id"
+    ),
+    "tenants_with_open_erasures": text(
+        "SELECT tenant_id FROM tenants_with_open_erasures() AS tenant_id"
+    ),
+    "tenants_with_agent_events_before": text(
+        "SELECT tenant_id FROM tenants_with_agent_events_before(:cutoff) AS tenant_id"
+    ),
+    "tenants_with_approvals_due": text(
+        "SELECT tenant_id FROM tenants_with_approvals_due(:now) AS tenant_id"
+    ),
+    "tenants_with_room_schedules_due": text(
+        "SELECT tenant_id FROM tenants_with_room_schedules_due(:now) AS tenant_id"
+    ),
 }
 
 assert _LOOKUP_STATEMENTS.keys() == TENANT_LOOKUPS_BY_NAME.keys(), (
@@ -725,6 +850,69 @@ async def tenants_with_pending_decisions(
 ) -> list[str]:
     return await _call(
         session_factory, TENANT_LOOKUPS_BY_NAME["tenants_with_pending_decisions"]
+    )
+
+
+def _instant(moment: datetime) -> str:
+    """A moment as the text a lookup casts to `timestamptz`. A naive one is
+    refused: Postgres would read it in the session's time zone, which is a
+    guess about what the caller meant."""
+    if moment.tzinfo is None or moment.utcoffset() is None:
+        raise ValueError(f"{moment!r} has no time zone")
+    return moment.isoformat()
+
+
+async def tenants_with_due_attachment_groups(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> list[str]:
+    return await _call(
+        session_factory, TENANT_LOOKUPS_BY_NAME["tenants_with_due_attachment_groups"]
+    )
+
+
+async def tenants_with_active_runtime_states(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> list[str]:
+    return await _call(
+        session_factory, TENANT_LOOKUPS_BY_NAME["tenants_with_active_runtime_states"]
+    )
+
+
+async def tenants_with_open_erasures(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> list[str]:
+    return await _call(
+        session_factory, TENANT_LOOKUPS_BY_NAME["tenants_with_open_erasures"]
+    )
+
+
+async def tenants_with_agent_events_before(
+    session_factory: async_sessionmaker[AsyncSession], cutoff: datetime
+) -> list[str]:
+    return await _call(
+        session_factory,
+        TENANT_LOOKUPS_BY_NAME["tenants_with_agent_events_before"],
+        _instant(cutoff),
+    )
+
+
+async def tenants_with_approvals_due(
+    session_factory: async_sessionmaker[AsyncSession], now: datetime
+) -> list[str]:
+    return await _call(
+        session_factory,
+        TENANT_LOOKUPS_BY_NAME["tenants_with_approvals_due"],
+        _instant(now),
+    )
+
+
+async def tenants_with_room_schedules_due(
+    session_factory: async_sessionmaker[AsyncSession], now: datetime
+) -> list[str]:
+    return await _call(
+        session_factory,
+        TENANT_LOOKUPS_BY_NAME["tenants_with_room_schedules_due"],
+        _instant(now),
     )
 
 

@@ -615,7 +615,7 @@ class TestPass:
 
         monkeypatch.setattr(MessageStore, "delete_sent_before", broken)
         health = _RecordedHealth()
-        await retention_service.retain_once(session_factory, NOW, health)
+        await retention_service.retain_once(session_factory, NOW, {}, health)
 
         assert health.passes == {
             "messages": True,
@@ -634,7 +634,7 @@ class TestPass:
 
         monkeypatch.setattr(retention_service, "all_tenant_ids", broken)
         health = _RecordedHealth()
-        await retention_service.retain_once(session_factory, NOW, health)
+        await retention_service.retain_once(session_factory, NOW, {}, health)
 
         assert health.passes == {
             "messages": True,

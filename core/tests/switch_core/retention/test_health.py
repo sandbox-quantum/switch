@@ -106,6 +106,7 @@ async def test_the_retention_loop_reports_while_it_runs(
         passes.set()
 
     monkeypatch.setattr(retention_service, "retain_once", one_pass)
+    monkeypatch.setattr(retention_service, "FIRST_PASS_AFTER_SECONDS", 0.0)
     health = SweepHealth(_Clock(0.0))
     task = asyncio.create_task(
         retention_service.retention_loop(session_factory, health)
@@ -136,7 +137,7 @@ async def test_the_erasure_loop_records_a_pass_that_could_not_list_tenants(
         listed.set()
         raise RuntimeError("the database is away")
 
-    monkeypatch.setattr(erasure_module, "all_tenant_ids", broken)
+    monkeypatch.setattr(erasure_module, "tenants_with_open_erasures", broken)
     monkeypatch.setattr(erasure_module, "ERASURE_INTERVAL_SECONDS", 60.0)
     health = SweepHealth(_Clock(0.0))
     task = asyncio.create_task(

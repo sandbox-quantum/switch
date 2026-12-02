@@ -1094,6 +1094,15 @@ class SwitchConfig(BaseSettings):
     # agent lost, against 161 pool timeouts and 56 agents lost without the
     # gate (dev-abel, 28 Oct 2026). 0 turns it off.
     agent_open_limit: int = Field(default=8, ge=0)
+    # Rooms this process's readers deliver at once beyond each reader's first,
+    # together (`ExtraRooms`). A collaboration bridge posts up to 8 of its
+    # channels at once so one slow or throttled channel does not hold up the
+    # rest, and each room in hand reads and writes through this pool: without
+    # a cap shared by every bridge, each bridge the process holds would add 7
+    # more. 4 is a tenth of 30 + 10, well inside the 10 the gateway's share
+    # leaves for the process's own work. 0 has every reader take its rooms one
+    # at a time.
+    extra_rooms_at_once: int = Field(default=4, ge=0)
     # The share of a process's pool (its size and overflow) gateway requests
     # may hold at once. The rest stays for the process's own work: renewing
     # its lease, recording controllers' connections, storing and delivering
@@ -1175,8 +1184,10 @@ class SwitchConfig(BaseSettings):
     # the other.
     controller_token_secret: str | None = None
     # How often a controller must report status. Sent to controllers as
-    # `report_within_s`; a controller that has not reported for three of these
-    # is shown as unknown and refused new placements.
+    # `report_within_s`. A controller whose socket is attached is told ten of
+    # these as `attached_report_within_s` (a Switch Cloud machine is not), and
+    # one that has not reported for three of what it was told is refused new
+    # placements.
     controller_status_interval_seconds: int = 60
     # The agent controller release every controller is told to run, in
     # answer to its status report. Set all three or none: with none, no

@@ -113,7 +113,7 @@ type Skill = { name: string; content: string }   // installed into the provider'
 
 ## 3. Status (Management)
 
-A full snapshot every time, not a delta. It's sent on every change, and at least every `report_within_s`.
+A full snapshot every time, not a delta. It's sent on every change, and at least every `report_within_s`. While the socket is attached, once a report taken `report_within_s` after it attached went out, the floor is `attached_report_within_s` from `connection_state` instead (ten status intervals; the status interval for a Switch Cloud machine). A report that changes nothing but free disk and memory and its times, from a controller whose socket is attached, is not stored while the stored one is younger than half of `attached_report_within_s`.
 
 ```
 PUT /v1/management/controllers/{id}/status
@@ -443,7 +443,7 @@ While it is not online Management:
 The status report carries the details (providers, disk, sessions, agents) and is what placement reads them from.
 
 **Placement checks.** Before binding, Management checks the target. It refuses with a reason if:
-- the controller is not `online`, or its last status is older than 3 × `report_within_s`,
+- the controller is not `online`, or its last status is older than 3 × `attached_report_within_s`,
 - the provider is not installed, or its login is not `ok`,
 - there's no session capacity, or the disk is nearly full.
 
