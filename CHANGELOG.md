@@ -53,6 +53,16 @@ version of their own to them without also giving them a release of their own.
 ### [Unreleased]
 
 #### Added
+- **Agents can query their owner's BigQuery, through the BigQuery
+  connection.** A person connects BigQuery from Switch Console (or the
+  dashboard, where the server has a public URL), and a granted agent lists
+  datasets and tables and runs SQL on them, as that person, through Google's
+  BigQuery MCP server. BigQuery has one scope, so a connection reads and
+  writes, and says so; the skill keeps agents to read-only SQL unless asked,
+  and the person's IAM roles are the second limit. Each server's operator
+  registers a Google Web client and saves it under Connector apps, or names it
+  in `BIGQUERY_CLIENT_CONFIG_PATH` (Helm: `switchCore.bigqueryClientSecret`);
+  see `docs/old/bigquery-setup.md`.
 - **An organization linked to WorkOS gets its workspace when a member signs
   in.** Under `ORGANIZATION_DIRECTORY=workos`, Switch makes a workspace named
   "Default" for a linked organization that has none. It counts against
