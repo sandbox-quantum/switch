@@ -34,7 +34,6 @@ from switch_core.db.stores.agent_session_store import AgentSessionStore
 from switch_core.db.stores.agent_store import AgentStore
 from switch_core.db.stores.collaboration_bridge_store import CollaborationBridgeStore
 from switch_core.db.stores.document_store import DocumentStore
-from switch_core.db.stores.external_user_store import ExternalUserStore
 from switch_core.db.stores.package_store import PackageStore
 from switch_core.db.stores.reference_store import ReferenceStore
 from switch_core.db.stores.reference_type_store import ReferenceTypeStore
@@ -248,7 +247,6 @@ async def test_unlinking_is_for_the_room_owner_admins_and_the_resource_owner(
             _ROOM_STORE,
             RoomGroupStore(),
             CollaborationBridgeStore(),
-            ExternalUserStore(),
             _USER_STORE,
             world.member,
             False,

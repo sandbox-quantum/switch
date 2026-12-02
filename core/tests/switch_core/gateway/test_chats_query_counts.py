@@ -5,14 +5,19 @@ missed. Measured at the engine (`statement_counts.py`)."""
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
+import time
 from typing import Any
 
 import pytest
+from sqlalchemy import delete
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from switch_core.db.models import ClientRoom
 from switch_core.db.session_scope import tenant_session
 from switch_core.db.stores.room_store import RoomStore
-from switch_core.gateway.chats import _ChatStream, _removed
+from switch_core.gateway.chats import _ChatStream, _removed, chat_events
 from tests.switch_core.gateway.conftest import _Harness
 from tests.switch_core.statement_counts import StatementCounts
 
@@ -137,3 +142,89 @@ async def test_a_room_deleted_between_the_passes_two_reads_is_skipped_then_untra
     assert alive and still
     assert len(bodies) == 1 and kept in bodies[0] and doomed not in bodies[0]
     assert [frame.decode() for frame in after] == [_removed(doomed, "access").decode()]
+
+
+async def test_a_room_wake_does_not_grow_with_the_callers_rooms(
+    chats: _Harness, statement_counts: StatementCounts
+) -> None:
+    measured: dict[int, tuple[int, int]] = {}
+    for count in range(1, 21):
+        room_id = await _chat(chats, f"w{count}")
+        if count not in (1, 20):
+            continue
+        stream = _ChatStream(chats.service, TENANT, chats.alice, {})
+        await stream.refresh(None, initial=True)
+        sent = await chats.send(chats.bob, room_id, f"wake-{count}", "ping")
+        assert sent.status_code == 200
+        with statement_counts.scope(f"wake-{count}") as wake:
+            frames, alive = await stream.refresh(
+                {room_id: time.monotonic()}, initial=False
+            )
+        stream.close()
+        assert alive and len(frames) == 1
+        measured[count] = (wake.count, wake.rows)
+
+    assert measured[20] == measured[1], measured
+
+
+async def test_a_room_wake_still_drops_a_room_the_caller_left(
+    chats: _Harness,
+) -> None:
+    kept = await _chat(chats, "kept")
+    left = await _chat(chats, "left")
+    stream = _ChatStream(chats.service, TENANT, chats.alice, {})
+    await stream.refresh(None, initial=True)
+    async with chats.factory() as session:
+        client = await chats.service.member_client(session, chats.alice.id)
+        assert client is not None
+        await session.execute(
+            delete(ClientRoom).where(
+                ClientRoom.client_id == client.id, ClientRoom.room_id == left
+            )
+        )
+        await session.commit()
+    sent = await chats.send(chats.bob, left, "after", "still there?")
+    assert sent.status_code == 200
+
+    frames, alive = await stream.refresh({left: time.monotonic()}, initial=False)
+    stream.close()
+
+    bodies = [frame.decode() for frame in frames]
+    assert alive and len(bodies) == 1
+    assert "chat.removed" in bodies[0] and left in bodies[0]
+    assert "still there?" not in bodies[0]
+    assert kept not in bodies[0]
+
+
+async def test_an_idle_stream_reads_no_rooms_between_rereads(
+    chats: _Harness, statement_counts: StatementCounts
+) -> None:
+    """The session is still checked as often as before; the caller's rooms
+    are read again only every `reread_seconds`."""
+    await _chat(chats, "idle")
+    checks = 0
+
+    async def current() -> bool:
+        nonlocal checks
+        checks += 1
+        return True
+
+    events = chat_events(
+        chats.service,
+        TENANT,
+        chats.alice,
+        {},
+        ping_seconds=3600.0,
+        recheck_seconds=0.02,
+        reread_seconds=3600.0,
+        session_current=current,
+    )
+    while b"event: ready" not in await anext(events):
+        pass
+    with statement_counts.scope("idle") as idle:
+        with contextlib.suppress(TimeoutError):
+            await asyncio.wait_for(anext(events), 0.3)
+    await events.aclose()
+
+    assert checks >= 5
+    assert idle.count == 0

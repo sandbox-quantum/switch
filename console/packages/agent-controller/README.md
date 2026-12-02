@@ -704,7 +704,10 @@ session hosts it launches with `process.execPath` run as Node too.
   - **Revision older than the one already applied:** the controller refuses it
     (fencing).
 - Status (`PUT .../status`) is sent on every observed change and at least every
-  `report_within_s`, and never more than once a second. It carries:
+  `report_within_s`, and never more than once a second. While the socket is
+  attached, once a report taken `report_within_s` after it attached went out,
+  the floor is `attached_report_within_s` from `connection_state` instead. It
+  carries:
   - **Machine:** platform, disk, memory, sessions.
   - **Providers:** installed (a `PATH` lookup and `--version`), and login (the
     bundle's `--probe`, cached for 10 minutes).

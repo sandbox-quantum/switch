@@ -289,7 +289,6 @@ async def _listed(session: AsyncSession, viewer: User, is_admin: bool) -> Any:
         _STORE,
         RoomGroupStore(),
         CollaborationBridgeStore(),
-        ExternalUserStore(),
         UserStore(),
         viewer,
         is_admin,

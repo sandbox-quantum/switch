@@ -41,7 +41,7 @@ function session(
 }
 
 function tenant(administers: boolean): CurrentTenant {
-  return { id: "t1", slug: "acme", name: "Acme", role: "member", administers, can_delete: false, can_manage_data_protection: false };
+  return { id: "t1", slug: "acme", name: "Acme", role: "member", administers, can_delete: false, can_manage_data_protection: false, members_from_directory: false };
 }
 
 describe("featureFlagsFrom", () => {

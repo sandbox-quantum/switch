@@ -8,6 +8,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from starlette.types import ASGIApp, Receive, Scope, Send
 
+from switch_core.announcer import Announcer
 from switch_core.body_limit import BodyLimit
 from switch_core.bridges.agent.admission import AgentAdmission, TokenLookups
 from switch_core.bridges.agent.api.activity_routes import router as activity_router
@@ -123,6 +124,7 @@ def create_agent_bridge_app(
     connections: AgentConnectionRegistry | None = None,
     room_access: RoomAccessCache | None = None,
     telemetry: TelemetryService | None = None,
+    announcer: Announcer | None = None,
 ) -> tuple[FastAPI, AgentCore]:
     # One registry for the whole process: the live connection set is the source
     # of truth for reachability, so every service must see the same one. The
@@ -159,6 +161,7 @@ def create_agent_bridge_app(
         trust_client=trust_client,
         room_access=room_access,
         telemetry=telemetry,
+        announcer=announcer,
     )
 
     # The one `init_dependencies` just built, not a second of its own. Every

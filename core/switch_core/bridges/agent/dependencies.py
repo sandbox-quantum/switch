@@ -5,6 +5,7 @@ from typing import TYPE_CHECKING, Any, cast
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from switch_core.announcer import Announcer
 from switch_core.bridges.agent.api_key_cache import ApiKeyCache
 from switch_core.bridges.agent.protocol.agent_connections import AgentConnectionRegistry
 from switch_core.bridges.agent.protocol.agent_core import AgentCore
@@ -58,6 +59,7 @@ def init_dependencies(
     trust_client: TrustClient,
     room_access: RoomAccessCache | None = None,
     telemetry: TelemetryService | None = None,
+    announcer: Announcer | None = None,
 ) -> None:
     _state["agent_store"] = agent_store
     _state["agent_session_store"] = agent_session_store
@@ -75,6 +77,7 @@ def init_dependencies(
     _state["session_factory"] = session_factory
     _state["config"] = config
     _state["telemetry"] = telemetry
+    _state["announcer"] = announcer
     _state["trust_client"] = trust_client
     _state["session_start_limiter"] = default_session_start_limiter()
     _state.pop("activity_allowance", None)
@@ -153,6 +156,11 @@ def get_protocol() -> AgentCore:
 
 def get_telemetry() -> TelemetryService | None:
     return cast(TelemetryService | None, _state.get("telemetry"))
+
+
+def get_announcer() -> Announcer | None:
+    """The process's `Announcer`, or None where the triggers announce."""
+    return cast(Announcer | None, _state.get("announcer"))
 
 
 def get_session_start_limiter() -> SessionStartLimiter:

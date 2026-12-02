@@ -24,7 +24,7 @@ import logging
 import re
 import uuid
 import weakref
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Callable, Collection
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -67,6 +67,7 @@ from switch_core.chats.views import (
 )
 from switch_core.clients.mentions import mention_regex, mentionable_text
 from switch_core.db.audit import AuditAction, record_audit_event
+from switch_core.db.id_lists import any_of
 from switch_core.db.models import (
     Agent,
     AgentSessionActivityItem,
@@ -262,12 +263,14 @@ class ChatService:
         message_observer: ParticipantMessageObserver,
         telemetry: TelemetryService | None,
         stream_slots: int | None = None,
+        first_pass_slots: int | None = None,
     ) -> None:
         self.session_factory = session_factory
         # What this process's Console streams share: the slots their passes
-        # hold a connection in (`stream_slots`, None for no limit) and the
-        # pages of rooms' new rows they read (`chats/stream_reads.py`).
-        self.stream_reads = StreamReads(stream_slots)
+        # hold a connection in (`stream_slots` and, for first passes,
+        # `first_pass_slots`; None for no limit) and the pages of rooms' new
+        # rows they read (`chats/stream_reads.py`).
+        self.stream_reads = StreamReads(stream_slots, first_pass_slots)
         self._trust_client = trust_client
         # A post is stored straight through the router rather than sent by a
         # transport, so it is told to the observer here, as the transport
@@ -851,25 +854,44 @@ class ChatService:
         it is one of `stream_rooms`, in one query."""
         return [
             (room, is_chat and room.archived_at is None)
-            for room, is_chat in await self._member_rooms(session, user_id)
+            for room, is_chat in await self._member_rooms(session, user_id, None)
+        ]
+
+    async def readable_and_listed_among(
+        self, session: AsyncSession, user_id: str, room_ids: Collection[str]
+    ) -> list[tuple[Room, bool]]:
+        """`readable_and_listed` for `room_ids` only: what a stream woken by
+        those rooms checks, at a cost that does not grow with the caller's
+        other rooms."""
+        return [
+            (room, is_chat and room.archived_at is None)
+            for room, is_chat in await self._member_rooms(session, user_id, room_ids)
         ]
 
     async def member_rooms(
-        self, session: AsyncSession, user_id: str
+        self,
+        session: AsyncSession,
+        user_id: str,
+        among: Collection[str] | None = None,
     ) -> list[MemberRoom]:
         """The caller's member rooms, archived ones included, oldest first,
         each with whether it is one of `stream_rooms`: ids and one flag, in
-        one query, whatever their number."""
+        one query, whatever their number. `among` keeps it to those rooms:
+        what a stream woken by them checks, at a cost that does not grow with
+        the caller's other rooms."""
         client = await self.member_client(session, user_id)
         if client is None:
             return []
         listed = and_(Room.archived_at.is_(None), _is_chat())
-        result = await session.execute(
+        query = (
             select(Room.id, listed)
             .join(ClientRoom, ClientRoom.room_id == Room.id)
             .where(ClientRoom.client_id == client.id)
             .order_by(Room.created_at, Room.id)
         )
+        if among is not None:
+            query = query.where(any_of(Room.id, among))
+        result = await session.execute(query)
         return [MemberRoom(room_id, bool(is_listed)) for room_id, is_listed in result]
 
     async def rooms_by_id(
@@ -886,25 +908,28 @@ class ChatService:
         being archived."""
         return [
             room
-            for room, is_chat in await self._member_rooms(session, user_id)
+            for room, is_chat in await self._member_rooms(session, user_id, None)
             if is_chat and room.archived_at is not None
         ]
 
     async def _member_rooms(
-        self, session: AsyncSession, user_id: str
+        self, session: AsyncSession, user_id: str, among: Collection[str] | None
     ) -> list[tuple[Room, bool]]:
-        """Every room the caller's member client is in, each with whether it
-        is a chat: holding an agent, started in Switch Console, or on no
-        messaging app."""
+        """Every room the caller's member client is in, or those of `among`,
+        each with whether it is a chat: holding an agent, started in Switch
+        Console, or on no messaging app."""
         client = await self.member_client(session, user_id)
         if client is None:
             return []
-        result = await session.execute(
+        query = (
             select(Room, _is_chat())
             .join(ClientRoom, ClientRoom.room_id == Room.id)
             .where(ClientRoom.client_id == client.id)
             .order_by(Room.created_at)
         )
+        if among is not None:
+            query = query.where(any_of(Room.id, among))
+        result = await session.execute(query)
         return [(room, bool(chat)) for room, chat in result.all()]
 
     async def moved_rooms(

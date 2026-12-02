@@ -19,6 +19,7 @@ import { Link as RouterLink, useLocation } from "react-router";
 import type { MouseEvent } from "react";
 import { useAuth } from "../data/AuthContext";
 import CreateWorkspaceForm from "../pages/onboarding/CreateWorkspaceForm";
+import OrganizationSetupForm from "../pages/onboarding/OrganizationSetupForm";
 import { type RailItem as RailItemDefinition, railFor } from "../routes/routeTable";
 import ThemeModeToggle from "./ThemeModeToggle";
 import { useWebChats } from "../pages/chats/WebChatHost";
@@ -305,7 +306,11 @@ const NavRailContent = observer(function NavRailContent() {
       <Dialog open={createOpen} onClose={() => setCreateOpen(false)} maxWidth="xs" fullWidth>
         <DialogTitle>Create an organization</DialogTitle>
         <DialogContent sx={{ pt: "8px !important" }}>
-          <CreateWorkspaceForm landing="/" onCancel={() => setCreateOpen(false)} />
+          {session?.organizations_in_directory ? (
+            <OrganizationSetupForm landing="/" />
+          ) : (
+            <CreateWorkspaceForm landing="/" onCancel={() => setCreateOpen(false)} />
+          )}
         </DialogContent>
       </Dialog>
 

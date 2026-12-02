@@ -81,7 +81,11 @@ from switch_core.bridges.agent.protocol.agent_connections import (
     evicted_session_warning,
 )
 from switch_core.bridges.agent.protocol.agent_core import AgentCore, AgentExistsError
-from switch_core.bridges.agent.protocol.event_buffer import TICKET_FLOOR, Reader
+from switch_core.bridges.agent.protocol.event_buffer import (
+    TICKET_FLOOR,
+    Reader,
+    transient_failure,
+)
 from switch_core.bridges.agent.protocol.positions import OWN_EVENTS, Position
 from switch_core.bridges.agent.protocol.stream import (
     KEEPALIVE,
@@ -1283,7 +1287,10 @@ async def connection_socket(
             )
         try:
             if failure is not None:
-                await websocket.close(code=1011)
+                # A stream that gave up on the database closes as a restart
+                # does, so its client comes back at its spread-out restart
+                # pace rather than with every other agent at once.
+                await websocket.close(code=1012 if transient_failure(failure) else 1011)
             else:
                 await websocket.close(code=close_code, reason=close_reason)
         except RuntimeError:

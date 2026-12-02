@@ -1,5 +1,6 @@
 import logging
 import secrets
+import time
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
 from typing import Annotated, Literal, NoReturn
@@ -49,6 +50,7 @@ from switch_core.gateway.cloud_controllers import (
     forget_missing_box,
     given_up,
     live_controller,
+    note_code_issued,
     note_start_click,
     note_start_steps,
     note_waiting_for_room,
@@ -77,6 +79,7 @@ from switch_core.providers.hosted import (
     HostedControllerSettings,
     open_to_all,
 )
+from switch_core.security_events import SecuritySignal, log_security_event
 from switch_core.telemetry import emit_after_commit
 from switch_core.tenant_context import no_tenant, tenant_scope
 from switch_core.visibility.alerts import (
@@ -658,10 +661,10 @@ async def sweep_hosted_machines(
 ) -> list[CloudMachine]:
     """Switch's own lifecycle changes to cloud machines: the lifecycle sweep of
     every machine, v1's included, and with a box cluster the boxes' spent
-    codes, expired box requests and boxes to ask for again. Run by each
-    controller's poll (`GET /machines`) and, with a box cluster, by Core's own
-    loop (`hosted_sweep`), so a box whose request expires is marked even when
-    nothing polls. Returns the machines read at the start. The caller commits."""
+    codes, expired box requests and boxes to ask for again. Run by Core's own
+    loop (`hosted_sweep`), one process at a time, so it costs the same however
+    many controllers poll and however often, and runs when none does. Returns
+    the machines read at the start. The caller commits."""
     store = CloudMachineStore()
     candidates = list(
         await session.scalars(
@@ -764,16 +767,14 @@ async def _stuck_removal_alerts(
 @router.get("/machines")
 async def machines(
     session: Annotated[AsyncSession, Depends(controller_session)],
-    factory: Annotated[async_sessionmaker[AsyncSession], Depends(get_session_factory)],
     config: Annotated[SwitchConfig, Depends(get_config)],
     settings: Annotated[HostedControllerSettings, Depends(controller_settings)],
     scope: Annotated[ControllerScope, Depends(controller_scope)],
 ) -> dict:
+    """The machines this controller may act on. A read only: the lifecycle
+    sweep runs in Core's own loop (`hosted_sweep`), not on every poll, so a
+    controller polling every few seconds costs one read of the machines."""
     reconciler_heard()
-    now = datetime.now(UTC)
-    # Core's own housekeeping, whichever controller asked: the sweep reads every
-    # machine itself and takes no scope, so a v1 poll still sweeps boxes.
-    await sweep_hosted_machines(session, factory, config, settings, now)
     # What this controller is shown: only the machines it may act on.
     query = select(CloudMachine).where(CloudMachine.state != "deleted")
     if scope is not None:
@@ -923,6 +924,9 @@ async def prepare(
                         "prepare", "enrollment_unavailable", 409, str(error)
                     ) from None
                 await scoped.commit()
+                if code is not None:
+                    # For the start's `code_issued` stage.
+                    note_code_issued(machine, now)
                 controllers.append(
                     {
                         "key": row.id,
@@ -1019,6 +1023,14 @@ class _UpstreamObservation(BaseModel):
     ) = None
 
 
+class BoxUsage(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    cpu_millicores: int = Field(ge=0, le=1_000_000)
+    memory_bytes: int = Field(ge=0, le=1 << 45)
+    cpu_limit_millicores: int | None = Field(default=None, ge=0, le=1_000_000)
+    memory_limit_bytes: int | None = Field(default=None, ge=0, le=1 << 45)
+
+
 class StartSteps(BaseModel):
     model_config = ConfigDict(extra="forbid")
     scaled_to_pod_created: float | None = Field(default=None, ge=0, le=3600)
@@ -1049,10 +1061,36 @@ class Observation(_UpstreamObservation):
     # limit. A field, not a state: Core keeps the box provisioning and says
     # so in the owner's `start` (`start.waiting_for_room`).
     waiting_for_room: bool | None = None
+    # The box pod's CPU and memory now, and their limits, from the cluster's
+    # metrics API. Logged as a security event per observation
+    # (`hosted.box_usage`), so a box pinned at its CPU limit can be alerted on;
+    # not stored.
+    usage: BoxUsage | None = None
     # The box scaler: the cluster's own steps in this box's start, read from
     # its pod's status, sent once with the observation that first reports it
     # running (`observability.hosted.START_STEPS`). Durations only.
     start_steps: StartSteps | None = None
+
+
+# A box's usage is logged at most once a minute per process, however often the
+# scaler observes it.
+USAGE_LOG_EVERY_S = 60.0
+_usage_logged_at: dict[str, float] = {}
+_monotonic = time.monotonic
+
+
+def usage_due(machine_id: str, now: float) -> bool:
+    last = _usage_logged_at.get(machine_id)
+    if last is not None and now - last < USAGE_LOG_EVERY_S:
+        return False
+    if len(_usage_logged_at) > 10_000:
+        _usage_logged_at.clear()
+    _usage_logged_at[machine_id] = now
+    return True
+
+
+def _ratio(used: int, limit: int | None) -> float | None:
+    return None if not limit else round(used / limit, 3)
 
 
 ERROR_REPLACING_STATES = {"error", "retained", "deleting", "deleted"}
@@ -1108,6 +1146,25 @@ async def observe(
         # On this cluster a box only moves by eviction, so this is the agents view's `box_moved`,
         # remembered in memory for 15 minutes.
         recent_moves.record(machine.id, now)
+    if body.usage is not None and usage_due(machine.id, _monotonic()):
+        usage = body.usage
+        log_security_event(
+            SecuritySignal.HOSTED_BOX_USAGE,
+            tenant_id=None,
+            actor_user_id=machine.owner_id,
+            target_type="cloud_machine",
+            target_id=machine.id,
+            agent_id=None,
+            room_id=None,
+            details={
+                "cpu_millicores": usage.cpu_millicores,
+                "memory_bytes": usage.memory_bytes,
+                "cpu_limit_millicores": usage.cpu_limit_millicores,
+                "memory_limit_bytes": usage.memory_limit_bytes,
+                "cpu_ratio": _ratio(usage.cpu_millicores, usage.cpu_limit_millicores),
+                "memory_ratio": _ratio(usage.memory_bytes, usage.memory_limit_bytes),
+            },
+        )
     # Kept whatever the revision too: they describe the box as it is now.
     box_changed = bool(body.evictions or body.restarts or body.node is not None)
     if box_changed:

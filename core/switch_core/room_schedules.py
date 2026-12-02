@@ -61,7 +61,7 @@ from switch_core.db.stores.agent_store import AgentStore
 from switch_core.db.stores.room_schedule_store import RoomScheduleStore
 from switch_core.db.stores.room_store import RoomStore
 from switch_core.db.stores.user_store import UserStore
-from switch_core.db.tenant_lookup import all_tenant_ids
+from switch_core.db.tenant_lookup import tenants_with_room_schedules_due
 from switch_core.ownership import Fence, OwnedKind, Ownership
 from switch_core.room_policy import RoomCaller
 from switch_core.room_read_only import read_only_state
@@ -489,8 +489,9 @@ class RoomScheduler:
             return (await db.execute(select(func.now()))).scalar_one()
 
     async def fire_due(self, now: datetime) -> None:
-        """One pass over every tenant: post each run due by `now` that this process claims."""
-        for tenant_id in await all_tenant_ids(self._sessions):
+        """One pass over every tenant with a run due by `now`: post each one
+        this process claims."""
+        for tenant_id in await tenants_with_room_schedules_due(self._sessions, now):
             admin = next(
                 (
                     client

@@ -65,9 +65,10 @@ from collections import deque
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
+from itertools import batched
 from typing import TYPE_CHECKING, Any, Literal, cast, overload
 
-from sqlalchemy import and_, bindparam, delete, func, literal, select, update
+from sqlalchemy import Row, and_, bindparam, delete, func, literal, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import DBAPIError
 
@@ -205,6 +206,10 @@ ATTACHMENT_GROUP_TIMEOUT_SECONDS = 5.0
 # that wrote a post's first file also sets a timer for its deadline; this is
 # what decides a post whose writer has stopped since.
 GROUP_SWEEP_SECONDS = 5.0
+
+# The most agents one query of the agent-room re-check names, well under the
+# driver's limit on parameters in one statement.
+RECHECK_AGENTS_PER_QUERY = 1000
 
 # How often every process looks for messages waiting for a decision, for one
 # whose process stopped before deciding it. The process that wrote a message
@@ -1491,17 +1496,27 @@ class MessageRouter:
         controllers = connections.controllers
         claimed = connections.claims_held_here()
         kept = controllers.rooms_kept()
-        agents = set(claimed) | set(kept)
+        agents = {
+            agent_id
+            for agent_id in set(claimed) | set(kept)
+            if self._held_tenant(agent_id) in (tenant_id, None)
+        }
         if not agents:
             return
+        rows: list[Row[tuple[str, str]]] = []
         async with tenant_session(self.services.session_factory, tenant_id) as session:
-            rows = (
-                await session.execute(
-                    select(Agent.id, ClientRoom.room_id)
-                    .outerjoin(ClientRoom, ClientRoom.client_id == Agent.client_id)
-                    .where(Agent.id.in_(agents))
+            for batch in batched(sorted(agents), RECHECK_AGENTS_PER_QUERY):
+                rows.extend(
+                    (
+                        await session.execute(
+                            select(Agent.id, ClientRoom.room_id)
+                            .outerjoin(
+                                ClientRoom, ClientRoom.client_id == Agent.client_id
+                            )
+                            .where(Agent.id.in_(batch))
+                        )
+                    ).all()
                 )
-            ).all()
         memberships: dict[str, set[str]] = {}
         for agent_id, room_id in rows:
             rooms = memberships.setdefault(agent_id, set())
@@ -1517,6 +1532,16 @@ class MessageRouter:
                     controllers.room_left(agent_id, room_id)
                 for room_id in rooms - controllers.rooms(agent_id):
                     controllers.room_joined(agent_id, room_id)
+
+    def _held_tenant(self, agent_id: str) -> str | None:
+        """The tenant of an agent this process holds a connection or a
+        controller's rooms for, or None when it does not know: such an agent
+        is checked in every tenant."""
+        connections = self.services.connections
+        binding = connections.controllers.binding(agent_id)
+        if binding is not None:
+            return binding.tenant_id
+        return connections.tenant_of_agent(agent_id)
 
     async def release_room(self, tenant_id: str, agent_id: str, room_id: str) -> None:
         """Take a room the agent is no longer in off a controller streaming

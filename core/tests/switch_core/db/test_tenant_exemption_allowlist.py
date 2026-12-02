@@ -239,6 +239,8 @@ _ALLOWED_MODULES = {
     # that workspace bound (`tenant_session`). Reached only from the operator's
     # command, run where switch-core runs.
     "switch_core.visibility.hosted_migration",
+    # Making the first workspace asks whether the organization has any, before one is bound.
+    "switch_core.gateway.workspace_creation",
 }
 
 # Every module allowed to open a session straight from the factory. Not short,
@@ -371,6 +373,12 @@ _RAW_SESSION_FACTORY_MODULES = {
     # and reads `oidc_identities` to match people, both global
     # (`rls_ddl.GLOBAL_TABLES`); every organization it changes is bound.
     "switch_core.workos_mirror",
+    # The identity-provider sessions gateway sign-ins stand on
+    # (`identity_sessions`, in `rls_ddl.GLOBAL_TABLES`): one sign-in serves
+    # every workspace the person is in, so following it, and retention's pruning
+    # of it, binds no tenant. Neither touches any other table.
+    "switch_core.gateway.identity_sessions",
+    "switch_core.retention.service",
     #
     # ── The OAuth client Core registers for itself at a vendor that offers
     # no other (`service_oauth_clients`, in `rls_ddl.GLOBAL_TABLES`). The
@@ -427,6 +435,10 @@ _RAW_SESSION_FACTORY_MODULES = {
     # with no tenant and no policy. Each workspace a box serves is read on a
     # session with that workspace bound (`tenant_scope`).
     "switch_core.gateway.hosted_controller",
+    # The box cluster's network reporter: its credential's session is opened
+    # under `no_tenant()` and only reads `cloud_machines` (box to machine and
+    # owner), a table with no tenant and no policy. Its events are log-only.
+    "switch_core.gateway.hosted_network",
     # Core's own hosted sweep loop: each pass opens one session under
     # `no_tenant()` and does nothing but call `sweep_hosted_machines`, the
     # sweep the operator controller's poll runs, which touches only
@@ -434,6 +446,12 @@ _RAW_SESSION_FACTORY_MODULES = {
     # workspaces a box serves, and revoking a deleted box's controllers) runs
     # on `tenant_session`, with that workspace bound.
     "switch_core.gateway.hosted_sweep",
+    # Cloud controllers: the first-reply list's refresh opens one session
+    # under `no_tenant()` and reads only `cloud_machines` (the ready boxes'
+    # start marks), a table with no tenant and no policy. Each box's agents
+    # are read per workspace on `tenant_session`, and the reply itself on
+    # `tenant_session` with the agent's own workspace.
+    "switch_core.gateway.cloud_controllers",
     # The provisioner routes: its credential's session is opened under
     # `no_tenant()` and touches only `cloud_machines` and `server_audit_events`
     # (the claim and the result, through box_provision). The pause and

@@ -10,7 +10,8 @@ clean up after the messages they delete with the same methods.
 from __future__ import annotations
 
 from collections.abc import Collection
-from datetime import datetime
+from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import Any, cast
 
 from sqlalchemy import (
@@ -77,16 +78,46 @@ _EXPIRED_STAGED_UPLOADS = """
           LIMIT :limit)
 """
 
-# A blob is written before the message that carries it, in a separate
-# transaction, so it is only a candidate once it has had time to gain one.
-_UNREFERENCED_BLOBS = f"""
-    SELECT b.id FROM media_blobs b
-    WHERE b.tenant_id = :tenant_id
-      AND b.created_at < :created_before
-      AND {UNREFERENCED_BLOB}
-    ORDER BY b.created_at
-    LIMIT :limit
+# The bound tenant's next stored files after a place, in the order the sweep
+# walks them (`ix_media_blobs_tenant_created`), each with whether nothing
+# refers to it. A blob is written before the message that carries it, in a
+# separate transaction, so it is only looked at once it has had time to gain
+# one (`created_before`).
+_FILES_AFTER = f"""
+    SELECT b.id, b.created_at, ({UNREFERENCED_BLOB}) AS unreferenced
+    FROM (
+        SELECT f.id, f.uri, f.tenant_id, f.created_at FROM media_blobs f
+        WHERE f.tenant_id = :tenant_id
+          AND f.created_at < :created_before
+          AND (f.created_at, f.id) > (:after_at, :after_id)
+        ORDER BY f.created_at, f.id
+        LIMIT :limit
+    ) b
+    ORDER BY b.created_at, b.id
 """
+
+
+@dataclass(frozen=True)
+class MediaPlace:
+    """Where the orphaned-file sweep has got to in a tenant's files: the last
+    one it looked at."""
+
+    created_at: datetime
+    id: str
+
+
+#: Before every file.
+MEDIA_START = MediaPlace(datetime.min.replace(tzinfo=UTC), "")
+
+
+@dataclass(frozen=True)
+class MediaPage:
+    """One page of the sweep: how many files it looked at, how many of them
+    it deleted, and the last one it looked at (None when there were none)."""
+
+    examined: int
+    deleted: int
+    last: MediaPlace | None
 
 
 def _rowcount(result: Result[Any]) -> int:
@@ -252,28 +283,59 @@ class RetentionStore:
         )
         return _rowcount(result)
 
+    async def media_span(
+        self, session: AsyncSession
+    ) -> tuple[datetime, datetime] | None:
+        """When the bound tenant's oldest and newest stored files were made, or
+        None when it has none: two ends of `ix_media_blobs_tenant_created`."""
+        oldest, newest = (
+            await session.execute(
+                text(
+                    "SELECT min(created_at), max(created_at) FROM media_blobs "
+                    "WHERE tenant_id = :tenant_id"
+                ),
+                {"tenant_id": require_tenant_id()},
+            )
+        ).one()
+        if oldest is None or newest is None:
+            return None
+        return oldest, newest
+
     async def delete_unreferenced_media(
-        self, session: AsyncSession, *, created_before: datetime, limit: int
-    ) -> int:
-        """Delete up to `limit` stored files nothing refers to any more."""
-        ids = list(
-            (
-                await session.execute(
-                    text(_UNREFERENCED_BLOBS),
-                    {
-                        "tenant_id": require_tenant_id(),
-                        "created_before": created_before,
-                        "limit": limit,
-                    },
-                )
-            ).scalars()
+        self,
+        session: AsyncSession,
+        *,
+        created_before: datetime,
+        after: MediaPlace,
+        limit: int,
+    ) -> MediaPage:
+        """Look at up to `limit` stored files after `after`, and delete those
+        nothing refers to any more."""
+        rows = (
+            await session.execute(
+                text(_FILES_AFTER),
+                {
+                    "tenant_id": require_tenant_id(),
+                    "created_before": created_before,
+                    "after_at": after.created_at,
+                    "after_id": after.id,
+                    "limit": limit,
+                },
+            )
+        ).all()
+        if not rows:
+            return MediaPage(examined=0, deleted=0, last=None)
+        ids = [row.id for row in rows if row.unreferenced]
+        if ids:
+            await session.execute(
+                text("DELETE FROM media_blobs WHERE id = ANY(:ids)"), {"ids": ids}
+            )
+        last = rows[-1]
+        return MediaPage(
+            examined=len(rows),
+            deleted=len(ids),
+            last=MediaPlace(created_at=last.created_at, id=last.id),
         )
-        if not ids:
-            return 0
-        await session.execute(
-            text("DELETE FROM media_blobs WHERE id = ANY(:ids)"), {"ids": ids}
-        )
-        return len(ids)
 
     async def delete_expired_staged_uploads(
         self, session: AsyncSession, *, created_before: datetime, limit: int

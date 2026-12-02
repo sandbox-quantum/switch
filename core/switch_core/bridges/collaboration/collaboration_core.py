@@ -36,11 +36,13 @@ from switch_core.bridges.collaboration.adapter import (
     CardRejectedError,
     MessagePartlySent,
     PlatformAdapter,
+    PlatformThrottled,
     PrivateNoticeRefused,
     SupportsReadBack,
     SupportsSharedConnection,
     agent_identity,
 )
+from switch_core.bridges.collaboration.error_kind import classify_bridge_error
 from switch_core.bridges.collaboration.inbound_files import FileTooLarge
 from switch_core.bridges.collaboration.inbound_limits import (
     DEFAULT_INBOUND_LIMITS,
@@ -85,6 +87,7 @@ from switch_core.clients.admin_messages import (
     platform_on_behalf_of,
 )
 from switch_core.clients.mentions import mention_regex, mentionable_text
+from switch_core.db.fingerprint import Fingerprint
 from switch_core.db.models import Agent, BridgeMessageMap, Client, ExternalUser
 from switch_core.db.session_scope import tenant_session
 from switch_core.db.stores.agent_store import AgentStore
@@ -503,6 +506,8 @@ class CollaborationCore:
         self._bridge_display_name = bridge_display_name
         self._adapter = adapter
         self._room_store = room_store
+        # The bridge's rooms as `reload_channel_map` last read them here.
+        self._channel_map_fingerprint: Fingerprint | None = None
         self._external_user_store = external_user_store
         self._user_store = UserStore()
         self._bridge_message_map_store = bridge_message_map_store
@@ -671,13 +676,14 @@ class CollaborationCore:
         started = time.perf_counter()
         try:
             yield
-        except Exception:
+        except Exception as exc:
             metrics().increment(
                 BRIDGE_ERRORS,
                 {
                     "bridge": "collaboration",
                     "platform": self._bridge_type,
                     "direction": "outbound",
+                    "kind": classify_bridge_error(exc, type(self._adapter)),
                 },
             )
             raise
@@ -783,6 +789,9 @@ class CollaborationCore:
                                     "bridge": "collaboration",
                                     "platform": self._bridge_type,
                                     "direction": "inbound",
+                                    "kind": classify_bridge_error(
+                                        exc, type(self._adapter)
+                                    ),
                                 },
                             )
                             raise
@@ -1185,8 +1194,12 @@ class CollaborationCore:
                 session, self._bridge_id
             )
             client_records = {
-                user.client_id: await self._client_store.get(session, user.client_id)
-                for user in users
+                client.id: client
+                for client in await self._client_store.get_many(
+                    session,
+                    self._bridge_tenant_id,
+                    {user.client_id for user in users},
+                )
             }
 
         self._adapter.prime_mention_targets(
@@ -1326,7 +1339,18 @@ class CollaborationCore:
         """Bring the platform in line with `current`, the tenant's agents:
         the agents of `compared` this copy gave an identity to are renamed,
         relabelled or let go of to match it, then every agent's identity is
-        provisioned."""
+        provisioned. A quiet copy of a bridge whose platform identities only
+        the holder keeps (`provisions_identities_when_quiet`) changes nothing
+        there and only reads them, so it can resolve a mention of an agent."""
+        if not self._active and not self._adapter.provisions_identities_when_quiet:
+            try:
+                await self._adapter.learn_agent_identities(list(current.values()))
+            except Exception:
+                logger.exception(
+                    "Failed to read the %s identities of the tenant's agents",
+                    self._bridge_type,
+                )
+            return
         # Deleted, renamed or relabelled since the last run here, wherever that
         # was served: a change served by another process reaches this copy of
         # the bridge only through a re-read.
@@ -4583,6 +4607,11 @@ class CollaborationCore:
         self.add_room_mapping(
             room.id, room.transport_room_id, room.external_channel_id, room.tenant_id
         )
+        # This row was read a moment ago, and a reload may have mapped the
+        # bridge's rooms since: a room unlinked in between is now mapped here
+        # and nowhere in what the reload saw. Forgetting the fingerprint makes
+        # the next re-check read the rooms in full and drop it.
+        self._channel_map_fingerprint = None
         return room.external_channel_id
 
     async def reload_channel_map(self) -> None:
@@ -4593,12 +4622,13 @@ class CollaborationCore:
         async with tenant_session(
             self._session_factory, self._bridge_tenant_id
         ) as session:
-            rooms = await self._room_store.get_by_bridge(session, self._bridge_id)
-        stored = {
-            (room.id, room.transport_room_id): room
-            for room in rooms
-            if room.external_channel_id
-        }
+            # Before the rows, so a change between the two reads makes the
+            # next re-check read again rather than miss it.
+            fingerprint = await self._room_store.channel_map_fingerprint(
+                session, self._bridge_id
+            )
+            rooms = await self._room_store.channel_map(session, self._bridge_id)
+        stored = {(room.room_id, room.transport_room_id): room for room in rooms}
         for key, channel_id in before.items():
             if key not in stored and self._room_to_channel.get(key) == channel_id:
                 logger.info(
@@ -4609,13 +4639,26 @@ class CollaborationCore:
                 self.remove_room_mapping(*key)
         for key, room in stored.items():
             if self._room_to_channel.get(key) != room.external_channel_id:
-                assert room.external_channel_id is not None
                 self.add_room_mapping(
-                    room.id,
+                    room.room_id,
                     room.transport_room_id,
                     room.external_channel_id,
                     room.tenant_id,
                 )
+        self._channel_map_fingerprint = fingerprint
+
+    async def recheck_channel_map(self) -> None:
+        """`reload_channel_map`, only when the bridge's rooms read differently
+        from the last time they were mapped here: the periodic re-check, which
+        on a quiet deployment finds nothing to repair."""
+        async with tenant_session(
+            self._session_factory, self._bridge_tenant_id
+        ) as session:
+            fingerprint = await self._room_store.channel_map_fingerprint(
+                session, self._bridge_id
+            )
+        if fingerprint != self._channel_map_fingerprint:
+            await self.reload_channel_map()
 
     def _find_channel(
         self, room_id: str | None = None, transport_room_id: str | None = None
@@ -4957,9 +5000,15 @@ class CollaborationCore:
                     return
                 self._cancel_outbound_group_flush(group_id)
                 self._outbound_groups.pop(group_id, None)
-                await self._relay_outbound_group(
-                    pending, channel_id, sender_name, thread_root_ref
-                )
+                try:
+                    await self._relay_outbound_group(
+                        pending, channel_id, sender_name, thread_root_ref
+                    )
+                except PlatformThrottled:
+                    # Nothing went out. Only this last file is handed over
+                    # again, so the others are kept for it to complete.
+                    self._outbound_groups[group_id] = pending
+                    raise
                 return
 
         if not await self._claim_outbound(channel_id, event.event_id):

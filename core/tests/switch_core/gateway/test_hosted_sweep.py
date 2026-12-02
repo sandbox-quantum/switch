@@ -76,8 +76,9 @@ def _no_settings() -> None:
     return None
 
 
-def test_without_a_box_cluster_boot_registers_nothing() -> None:
-    """No loop, no kind and so no lease: a v1 server is as before."""
+def test_without_cloud_machines_boot_registers_nothing() -> None:
+    """No loop, no kind and so no lease on a server with neither a hosted
+    controller config nor a box cluster."""
     ownership = _Ownership()
     started = hosted_sweep.start_hosted_sweep(
         False,
@@ -155,18 +156,17 @@ async def test_a_failed_pass_logs_a_fixed_line_and_the_loop_goes_on(
     assert line.exc_info is None
 
 
-async def test_a_pass_does_nothing_without_a_box_cluster_or_hosted_config(
+async def test_a_pass_does_nothing_with_no_hosted_config(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from switch_core import box_cluster
 
     def never(*_a: Any, **_k: Any) -> Any:
-        raise AssertionError("no session without a box cluster or hosted config")
+        raise AssertionError("no session with no hosted config")
 
-    monkeypatch.setattr(box_cluster, "_process_on", False)
-    assert not await hosted_sweep.sweep_once(never, object(), lambda: object())  # type: ignore[arg-type, return-value]
-    monkeypatch.setattr(box_cluster, "_process_on", True)
-    assert not await hosted_sweep.sweep_once(never, object(), _no_settings)  # type: ignore[arg-type]
+    for on in (False, True):
+        monkeypatch.setattr(box_cluster, "_process_on", on)
+        assert not await hosted_sweep.sweep_once(never, object(), _no_settings)  # type: ignore[arg-type]
 
 
 async def test_a_pass_runs_the_wiring_s_extra_sweep_after_the_machines_in_its_own_session(
@@ -188,19 +188,21 @@ async def test_a_pass_runs_the_wiring_s_extra_sweep_after_the_machines_in_its_ow
 
 
 async def test_without_a_box_cluster_the_extra_sweep_doesn_t_run(
+    provisioner_app,  # noqa: F811
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """The machines' pass runs with a hosted config alone; the wiring's extra
+    sweep, which is about boxes, only with a box cluster."""
     from switch_core import box_cluster
+
+    app = provisioner_app
 
     async def also(*_a: Any) -> None:
         raise AssertionError("no extra sweep without a box cluster")
 
     monkeypatch.setattr(box_cluster, "_process_on", False)
-    assert not await hosted_sweep.sweep_once(
-        object(),  # type: ignore[arg-type]
-        object(),  # type: ignore[arg-type]
-        lambda: object(),  # type: ignore[arg-type, return-value]
-        also=also,
+    assert await hosted_sweep.sweep_once(
+        app.factory, app.config, lambda: app.settings, also=also
     )
 
 
@@ -549,7 +551,9 @@ async def test_with_v2_turned_off_a_pass_marks_nothing_and_on_again_it_does(
     seen: dict[str, float] = {}
     await _expired_request(app)
     monkeypatch.setattr(box_cluster, "_process_on", False)
-    assert not await _pass(app)
+    # The machines' lifecycle sweep still runs, as on a v1 server; the box
+    # request is left alone.
+    assert await _pass(app)
     assert (await _machine(app)).state == "provisioning"
     assert _total(machine_metrics, seen) == {}
 

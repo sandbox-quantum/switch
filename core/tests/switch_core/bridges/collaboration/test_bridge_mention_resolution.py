@@ -60,8 +60,10 @@ def _loading_bridge(adapter: SlackAdapter, users: list[SimpleNamespace]) -> Any:
         assert bridge_id == BRIDGE_ID
         return users
 
-    async def _get_client(_session: object, _client_id: str) -> None:
-        return None
+    async def _get_clients(
+        _session: object, _tenant_id: str, _client_ids: object
+    ) -> list[SimpleNamespace]:
+        return []
 
     return SimpleNamespace(
         _adapter=adapter,
@@ -69,7 +71,7 @@ def _loading_bridge(adapter: SlackAdapter, users: list[SimpleNamespace]) -> Any:
         _bridge_tenant_id="tenant-1",
         _session_factory=_session_factory(),
         _external_user_store=SimpleNamespace(get_by_bridge=_get_by_bridge),
-        _client_store=SimpleNamespace(get=_get_client),
+        _client_store=SimpleNamespace(get_many=_get_clients),
         _client_lifecycle=SimpleNamespace(get=lambda _id: None),
         _human_actors={},
         _human_user_ids=set(),

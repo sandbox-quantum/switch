@@ -14,7 +14,7 @@ import httpx
 import pytest
 from fastapi import APIRouter, FastAPI
 from pydantic import BaseModel, ConfigDict
-from sqlalchemy import select, update
+from sqlalchemy import literal_column, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.bridges.agent.protocol.agent_connections import AgentConnectionRegistry
@@ -69,6 +69,7 @@ from tests.switch_core.management.harness import (
     platform,
     provider,
     report_status,
+    report_status_only,
     set_archived,
     status_report,
 )
@@ -77,6 +78,24 @@ from tests.switch_core.management.harness import (
 @pytest.fixture
 def harness(session_factory: async_sessionmaker[AsyncSession]) -> Harness:
     return build_harness(session_factory)
+
+
+async def _report_row(
+    harness: Harness, controller: EnrolledController
+) -> tuple[int | None, datetime | None, str]:
+    """The controller's stored report sequence, when it was received, and the
+    row's version (`xmin`), which any rewrite of the row changes."""
+    async with harness.session_factory() as session:
+        row = (
+            await session.execute(
+                select(
+                    AgentController.status_seq,
+                    AgentController.last_seen_at,
+                    literal_column("xmin::text"),
+                ).where(AgentController.id == controller.controller_id)
+            )
+        ).one()
+    return row[0], row[1], row[2]
 
 
 async def _code(harness: Harness, owner_cookies: dict[str, str]) -> str:
@@ -710,6 +729,85 @@ class TestStatus:
         assert online.json()[0]["state"] == "online"
         assert online.json()[0]["status"]["seq"] == 5
         assert stale.json()[0]["state"] == "online"
+
+    async def test_an_unchanged_report_from_an_attached_controller_writes_nothing(
+        self, harness: Harness
+    ) -> None:
+        owner = await add_member(harness.session_factory, "ada")
+        async with harness.client() as client:
+            controller = await enroll_console(harness, client, owner)
+            await report_status(client, controller, 1)
+            harness.clock.advance(seconds=61)
+            # A full status interval after the socket attached: stored, and from
+            # here on an unchanged report need not be.
+            await report_status(client, controller, 2)
+            settled = await _report_row(harness, controller)
+            harness.clock.advance(seconds=60)
+            # Only what moves on every report moved.
+            report = status_report(3)
+            report["observed_at"] = "2026-01-01T00:02:00Z"
+            report["machine"]["disk_free_bytes"] -= 1
+            unchanged = await client.put(
+                f"/v1/management/controllers/{controller.controller_id}/status",
+                json=report,
+                headers=controller.headers,
+            )
+            after_unchanged = await _report_row(harness, controller)
+            changed = await report_status(
+                client, controller, 4, providers=[provider("codex")]
+            )
+            after_changed = await _report_row(harness, controller)
+        assert unchanged.status_code == 200, unchanged.text
+        assert unchanged.json() == {
+            "assignment_revision": 0,
+            "report_within_s": 60,
+            "controller_release": None,
+        }
+        # The same row version: the report did not rewrite the row.
+        assert after_unchanged == settled
+        assert changed.status_code == 200, changed.text
+        assert after_changed[0] == 4
+        assert after_changed[2] != settled[2]
+
+    async def test_an_unchanged_report_is_stored_once_the_stored_one_is_old(
+        self, harness: Harness
+    ) -> None:
+        owner = await add_member(harness.session_factory, "ada")
+        async with harness.client() as client:
+            controller = await enroll_console(harness, client, owner)
+            await report_status(client, controller, 1)
+            harness.clock.advance(seconds=61)
+            await report_status(client, controller, 2)
+            harness.clock.advance(seconds=5 * 60)
+            await report_status(client, controller, 3)
+            row = await _report_row(harness, controller)
+        assert row[:2] == (3, harness.clock.now)
+
+    async def test_every_report_is_stored_until_one_a_status_interval_after_attaching(
+        self, harness: Harness
+    ) -> None:
+        owner = await add_member(harness.session_factory, "ada")
+        async with harness.client() as client:
+            controller = await enroll_console(harness, client, owner)
+            await report_status(client, controller, 1)
+            harness.clock.advance(seconds=30)
+            await report_status(client, controller, 2)
+            row = await _report_row(harness, controller)
+        assert row[:2] == (2, harness.clock.now)
+
+    async def test_every_report_is_stored_without_an_attached_socket(
+        self, harness: Harness
+    ) -> None:
+        owner = await add_member(harness.session_factory, "ada")
+        async with harness.client() as client:
+            controller = await enroll_console(harness, client, owner)
+            await report_status_only(client, controller, 1)
+            harness.clock.advance(seconds=61)
+            await report_status_only(client, controller, 2)
+            harness.clock.advance(seconds=60)
+            await report_status_only(client, controller, 3)
+            row = await _report_row(harness, controller)
+        assert row[:2] == (3, harness.clock.now)
 
     async def test_an_older_seq_is_ignored_but_answered(self, harness: Harness) -> None:
         owner = await add_member(harness.session_factory, "ada")

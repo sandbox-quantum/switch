@@ -207,6 +207,7 @@ function signedInAs(role: Role) {
         administers: role === "admin",
         can_delete: false,
         can_manage_data_protection: false,
+        members_from_directory: false,
       },
       ALL_OFF,
     ),
