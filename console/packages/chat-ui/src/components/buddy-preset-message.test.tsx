@@ -3,6 +3,7 @@ import '@testing-library/jest-dom/vitest';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ChatHostProvider } from '../host';
+import { BUDDY_PRESET_CHATS, buddyPresetChatGreeting } from '../model/buddy-welcome-message';
 import { stubChatHost } from '../testing';
 import { BuddyPresetMessage } from './buddy-preset-message';
 
@@ -14,6 +15,7 @@ function renderPreset(
   presetKey: Parameters<typeof BuddyPresetMessage>[0]['presetKey'],
   options?: {
     agentName?: string;
+    pendingPrompts?: ReadonlySet<string>;
     onSendPrompt?: (prompt: string) => void;
     openLink?: (href: string) => void;
   }
@@ -26,6 +28,7 @@ function renderPreset(
       <BuddyPresetMessage
         presetKey={presetKey}
         agentName={options?.agentName ?? 'switch-buddy-simon'}
+        pendingPrompts={options?.pendingPrompts}
         onSendPrompt={onSendPrompt}
       />
     </ChatHostProvider>
@@ -49,6 +52,18 @@ describe('BuddyPresetMessage', () => {
     );
   });
 
+  it('disables the prompt send button while that prompt is already sending', () => {
+    const prompt =
+      'Make a room for our weekly planning, with an agent that keeps the agenda and tracks action items';
+    const { onSendPrompt } = renderPreset('how-to-use-switch-buddy', {
+      pendingPrompts: new Set([prompt]),
+    });
+    const button = screen.getByRole('button', { name: `Sending prompt: ${prompt}` });
+    expect(button).toBeDisabled();
+    fireEvent.click(button);
+    expect(onSendPrompt).not.toHaveBeenCalled();
+  });
+
   it('renders Onboarding agents with location cards and a clickable prompt', () => {
     const { onSendPrompt } = renderPreset('onboarding-agents');
     expect(screen.getByText('Switch Cloud')).toBeInTheDocument();
@@ -60,7 +75,7 @@ describe('BuddyPresetMessage', () => {
     expect(onSendPrompt).toHaveBeenCalledWith(prompt);
   });
 
-  it('renders Set up rooms with the 5 room-part cards and interactive tabs', () => {
+  it('renders Set up rooms with the 5 room-part cards, keyboard-navigable tabs, and tabpanel wiring', () => {
     const { onSendPrompt } = renderPreset('set-up-rooms');
     for (const heading of [
       'People and agents',
@@ -72,12 +87,17 @@ describe('BuddyPresetMessage', () => {
       expect(screen.getByText(heading)).toBeInTheDocument();
     }
 
-    const startPrompt =
-      'Make a room for bug triage, with an agent that sorts new issues every morning';
-    expect(screen.getByText(startPrompt)).toBeInTheDocument();
+    const startTab = screen.getByRole('tab', { name: 'Start a room' });
+    expect(startTab).toHaveAttribute('aria-selected', 'true');
+    expect(screen.getByRole('tabpanel')).toHaveAttribute('aria-labelledby', startTab.id);
 
-    fireEvent.click(screen.getByRole('tab', { name: 'Use a template' }));
+    // ArrowRight moves to Use a template.
+    fireEvent.keyDown(startTab, { key: 'ArrowRight' });
     const templatePrompt = 'Find me a template for running incidents, and set it up for my team';
+    expect(screen.getByRole('tab', { name: 'Use a template' })).toHaveAttribute(
+      'aria-selected',
+      'true'
+    );
     expect(screen.getByText(templatePrompt)).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: `Send prompt: ${templatePrompt}` }));
     expect(onSendPrompt).toHaveBeenCalledWith(templatePrompt);
@@ -100,5 +120,36 @@ describe('BuddyPresetMessage', () => {
     expect(screen.getByText('!routing')).toBeInTheDocument();
     expect(screen.getByText('!set-alias @switch-buddy-max-power @buddy')).toBeInTheDocument();
     expect(screen.queryByText(/!assign-agent/)).not.toBeInTheDocument();
+  });
+
+  it('keeps every rendered prompt and doc link in sync with the stored markdown fallback', () => {
+    const agentName = 'switch-buddy-sync-check';
+    for (const preset of BUDDY_PRESET_CHATS) {
+      cleanup();
+      renderPreset(preset.key, { agentName });
+      const markdown = buddyPresetChatGreeting(preset, { agentName });
+
+      // Every doc link href rendered in the rich UI must appear in the stored markdown.
+      for (const link of screen.getAllByRole('link')) {
+        expect(markdown).toContain(link.getAttribute('href')!);
+      }
+
+      // Every clickable prompt (across all tabs if tabbed) must appear in the stored markdown.
+      const tabs = screen.queryAllByRole('tab');
+      if (tabs.length > 0) {
+        for (const tab of tabs) {
+          fireEvent.click(tab);
+          for (const button of screen.queryAllByRole('button', { name: /^Send prompt: / })) {
+            const prompt = button.getAttribute('aria-label')!.replace(/^Send prompt: /, '');
+            expect(markdown).toContain(prompt);
+          }
+        }
+      } else {
+        for (const button of screen.queryAllByRole('button', { name: /^Send prompt: / })) {
+          const prompt = button.getAttribute('aria-label')!.replace(/^Send prompt: /, '');
+          expect(markdown).toContain(prompt);
+        }
+      }
+    }
   });
 });

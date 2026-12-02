@@ -1,5 +1,5 @@
 import {
-  ArrowUp,
+  ArrowUpIcon,
   AtSign,
   BookOpen,
   CalendarClock,
@@ -16,11 +16,21 @@ import {
   UserPlus,
   Users,
 } from 'lucide-react';
-import { type ComponentType, Fragment, type ReactNode, useState } from 'react';
+import {
+  type ComponentType,
+  Fragment,
+  type KeyboardEvent,
+  type ReactNode,
+  useId,
+  useRef,
+  useState,
+} from 'react';
 import { useChatHost } from '../host';
 import type { BuddyPresetChat, BuddyPresetChatKey } from '../model/buddy-welcome-message';
 import { cn } from '../model/cn';
 import { contentLinkHandlers } from '../model/content-link';
+import { Spinner } from '../primitives/spinner';
+import { PROMPT_INPUT_BAR_CLASS, PROMPT_INPUT_SUBMIT_SHAPE } from '../ui/prompt-input';
 
 type DocLink = { label: string; href: string };
 
@@ -127,17 +137,34 @@ function InlineCode({ children }: { children: ReactNode }) {
   );
 }
 
-function PromptBox({ prompt, onSend }: { prompt: string; onSend: (prompt: string) => void }) {
+function PromptBox({
+  prompt,
+  sending,
+  onSend,
+}: {
+  prompt: string;
+  sending: boolean;
+  onSend: (prompt: string) => void;
+}) {
   return (
-    <div className="flex items-center justify-between gap-3 rounded-[20px] border border-(--composer-border) bg-background py-2 pr-2 pl-4 shadow-(--composer-shadow)">
+    <div
+      className={cn(
+        'flex items-center justify-between gap-3 py-2 pr-2 pl-4',
+        PROMPT_INPUT_BAR_CLASS
+      )}
+    >
       <p className="min-w-0 flex-1 text-sm leading-snug text-foreground">{prompt}</p>
       <button
         type="button"
-        aria-label={`Send prompt: ${prompt}`}
+        disabled={sending}
+        aria-label={sending ? `Sending prompt: ${prompt}` : `Send prompt: ${prompt}`}
         onClick={() => onSend(prompt)}
-        className="flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-xl border-none bg-(--composer-send-bg) text-(--composer-send-fg) transition-colors hover:bg-(--composer-send-bg-hover) active:bg-(--composer-send-bg-active)"
+        className={cn(
+          'flex h-8 min-w-8 shrink-0 cursor-pointer items-center justify-center transition-colors disabled:cursor-not-allowed',
+          PROMPT_INPUT_SUBMIT_SHAPE
+        )}
       >
-        <ArrowUp className="size-4" />
+        {sending ? <Spinner size="sm" className="size-3.5" /> : <ArrowUpIcon className="size-4" />}
       </button>
     </div>
   );
@@ -190,7 +217,15 @@ function InfoCardGrid({ items }: { items: readonly InfoCardItem[] }) {
   );
 }
 
-function HowToUsePreset({ onSendPrompt }: { onSendPrompt: (prompt: string) => void }) {
+function HowToUsePreset({
+  pendingPrompts,
+  onSendPrompt,
+}: {
+  pendingPrompts?: ReadonlySet<string>;
+  onSendPrompt: (prompt: string) => void;
+}) {
+  const prompt =
+    'Make a room for our weekly planning, with an agent that keeps the agenda and tracks action items';
   return (
     <div className="@container flex flex-col gap-3.5 text-sm leading-relaxed text-foreground">
       <p>I’m your Switch sidekick. Tell me the job, I’ll handle the setup.</p>
@@ -204,10 +239,11 @@ function HowToUsePreset({ onSendPrompt }: { onSendPrompt: (prompt: string) => vo
           <li>Give an agent a tool you’ve connected, like GitHub or Jira</li>
         </ul>
       </div>
-      <div className="flex flex-col gap-2.5 rounded-xl bg-background-1 p-4">
+      <div className="flex flex-col gap-2.5 rounded-[10px] bg-(--surface-2) p-4">
         <div className="text-sm font-semibold">Try:</div>
         <PromptBox
-          prompt="Make a room for our weekly planning, with an agent that keeps the agenda and tracks action items"
+          prompt={prompt}
+          sending={pendingPrompts?.has(prompt) ?? false}
           onSend={onSendPrompt}
         />
         <p className="text-xs text-foreground-muted">
@@ -226,7 +262,14 @@ function HowToUsePreset({ onSendPrompt }: { onSendPrompt: (prompt: string) => vo
   );
 }
 
-function OnboardingAgentsPreset({ onSendPrompt }: { onSendPrompt: (prompt: string) => void }) {
+function OnboardingAgentsPreset({
+  pendingPrompts,
+  onSendPrompt,
+}: {
+  pendingPrompts?: ReadonlySet<string>;
+  onSendPrompt: (prompt: string) => void;
+}) {
+  const prompt = 'Make an agent that reviews PRs in our main repo';
   return (
     <div className="@container flex flex-col gap-4 text-sm leading-relaxed text-foreground">
       <p>
@@ -263,9 +306,13 @@ function OnboardingAgentsPreset({ onSendPrompt }: { onSendPrompt: (prompt: strin
           </li>
         </ul>
       </div>
-      <div className="flex flex-col gap-2.5 rounded-xl bg-background-1 p-4">
+      <div className="flex flex-col gap-2.5 rounded-[10px] bg-(--surface-2) p-4">
         <div className="text-sm font-semibold">Ask me:</div>
-        <PromptBox prompt="Make an agent that reviews PRs in our main repo" onSend={onSendPrompt} />
+        <PromptBox
+          prompt={prompt}
+          sending={pendingPrompts?.has(prompt) ?? false}
+          onSend={onSendPrompt}
+        />
       </div>
       <DocsFooter
         links={[
@@ -291,9 +338,43 @@ function OnboardingAgentsPreset({ onSendPrompt }: { onSendPrompt: (prompt: strin
   );
 }
 
-function SetUpRoomsPreset({ onSendPrompt }: { onSendPrompt: (prompt: string) => void }) {
+function SetUpRoomsPreset({
+  pendingPrompts,
+  onSendPrompt,
+}: {
+  pendingPrompts?: ReadonlySet<string>;
+  onSendPrompt: (prompt: string) => void;
+}) {
+  const tabsId = useId();
+  const tabRefs = useRef<(HTMLButtonElement | null)[]>([]);
   const [activeKey, setActiveKey] = useState<string>(ROOM_TABS[0].key);
-  const activeTab = ROOM_TABS.find((tab) => tab.key === activeKey) ?? ROOM_TABS[0];
+  const activeIndex = Math.max(
+    0,
+    ROOM_TABS.findIndex((tab) => tab.key === activeKey)
+  );
+  const activeTab = ROOM_TABS[activeIndex] ?? ROOM_TABS[0];
+
+  const selectByIndex = (nextIndex: number) => {
+    const normalized = (nextIndex + ROOM_TABS.length) % ROOM_TABS.length;
+    setActiveKey(ROOM_TABS[normalized]!.key);
+    tabRefs.current[normalized]?.focus();
+  };
+
+  const onTabKeyDown = (event: KeyboardEvent<HTMLButtonElement>, index: number) => {
+    if (event.key === 'ArrowRight') {
+      event.preventDefault();
+      selectByIndex(index + 1);
+    } else if (event.key === 'ArrowLeft') {
+      event.preventDefault();
+      selectByIndex(index - 1);
+    } else if (event.key === 'Home') {
+      event.preventDefault();
+      selectByIndex(0);
+    } else if (event.key === 'End') {
+      event.preventDefault();
+      selectByIndex(ROOM_TABS.length - 1);
+    }
+  };
 
   return (
     <div className="@container flex flex-col gap-4 text-sm leading-relaxed text-foreground">
@@ -305,18 +386,25 @@ function SetUpRoomsPreset({ onSendPrompt }: { onSendPrompt: (prompt: string) => 
         <div className="font-semibold">What’s in a room</div>
         <InfoCardGrid items={ROOM_PARTS} />
       </div>
-      <div className="flex flex-col gap-3 rounded-xl bg-background-1 p-4">
+      <div className="flex flex-col gap-3 rounded-[10px] bg-(--surface-2) p-4">
         <div className="text-sm font-semibold">Working with rooms</div>
         <div role="tablist" aria-label="Working with rooms" className="flex flex-wrap gap-1">
-          {ROOM_TABS.map((tab) => {
+          {ROOM_TABS.map((tab, index) => {
             const selected = tab.key === activeTab.key;
             return (
               <button
                 key={tab.key}
+                ref={(el) => {
+                  tabRefs.current[index] = el;
+                }}
+                id={`${tabsId}-tab-${tab.key}`}
                 type="button"
                 role="tab"
+                tabIndex={selected ? 0 : -1}
                 aria-selected={selected}
+                aria-controls={`${tabsId}-panel-${tab.key}`}
                 onClick={() => setActiveKey(tab.key)}
+                onKeyDown={(event) => onTabKeyDown(event, index)}
                 className={cn(
                   'cursor-pointer rounded-lg px-2.5 py-1 text-xs transition-colors',
                   selected
@@ -329,16 +417,25 @@ function SetUpRoomsPreset({ onSendPrompt }: { onSendPrompt: (prompt: string) => 
             );
           })}
         </div>
-        {activeTab.kind === 'prompt' ? (
-          <>
-            <PromptBox prompt={activeTab.prompt} onSend={onSendPrompt} />
-            {activeTab.note && <p className="text-xs text-foreground-muted">{activeTab.note}</p>}
-          </>
-        ) : (
-          <div className="rounded-xl border border-border bg-background px-3.5 py-2.5 text-sm text-foreground">
-            {activeTab.body}
-          </div>
-        )}
+        <div
+          id={`${tabsId}-panel-${activeTab.key}`}
+          role="tabpanel"
+          aria-labelledby={`${tabsId}-tab-${activeTab.key}`}
+          className="flex flex-col gap-2"
+        >
+          {activeTab.kind === 'prompt' ? (
+            <>
+              <PromptBox
+                prompt={activeTab.prompt}
+                sending={pendingPrompts?.has(activeTab.prompt) ?? false}
+                onSend={onSendPrompt}
+              />
+              {activeTab.note && <p className="text-xs text-foreground-muted">{activeTab.note}</p>}
+            </>
+          ) : (
+            <p className="px-1 py-1 text-sm text-foreground-muted">{activeTab.body}</p>
+          )}
+        </div>
       </div>
       <DocsFooter
         links={[
@@ -471,11 +568,13 @@ export function BuddyPresetMessage({
   presetKey,
   agentName,
   image,
+  pendingPrompts,
   onSendPrompt,
 }: {
   presetKey: BuddyPresetChatKey;
   agentName: string;
   image?: BuddyPresetChat['image'];
+  pendingPrompts?: ReadonlySet<string>;
   onSendPrompt: (prompt: string) => void;
 }) {
   const resolvedAgentName = agentName || 'switch-buddy';
@@ -488,9 +587,15 @@ export function BuddyPresetMessage({
           className="max-h-56 w-full rounded-xl border border-border object-cover"
         />
       )}
-      {presetKey === 'how-to-use-switch-buddy' && <HowToUsePreset onSendPrompt={onSendPrompt} />}
-      {presetKey === 'onboarding-agents' && <OnboardingAgentsPreset onSendPrompt={onSendPrompt} />}
-      {presetKey === 'set-up-rooms' && <SetUpRoomsPreset onSendPrompt={onSendPrompt} />}
+      {presetKey === 'how-to-use-switch-buddy' && (
+        <HowToUsePreset pendingPrompts={pendingPrompts} onSendPrompt={onSendPrompt} />
+      )}
+      {presetKey === 'onboarding-agents' && (
+        <OnboardingAgentsPreset pendingPrompts={pendingPrompts} onSendPrompt={onSendPrompt} />
+      )}
+      {presetKey === 'set-up-rooms' && (
+        <SetUpRoomsPreset pendingPrompts={pendingPrompts} onSendPrompt={onSendPrompt} />
+      )}
       {presetKey === 'pro-tips' && <ProTipsPreset agentName={resolvedAgentName} />}
     </div>
   );

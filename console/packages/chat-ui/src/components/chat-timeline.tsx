@@ -222,7 +222,11 @@ export const ChatTimelineView = observer(function ChatTimelineView({
     chat?.channelType === 'direct' && chat.bridgeType === null
       ? buddyPresetChatForName(chat.name)
       : null;
+  const pendingPrompts = new Set(
+    timeline.pending.filter((send) => send.state === 'sending').map((send) => send.body)
+  );
   const sendPresetPrompt = (body: string) => {
+    if (pendingPrompts.has(body)) return;
     timeline.send({
       body,
       threadRootId: null,
@@ -230,7 +234,7 @@ export const ChatTimelineView = observer(function ChatTimelineView({
       mentionUserIds: [],
       mentionSpans: [],
       files: [],
-      requestId: null,
+      requestId: crypto.randomUUID(),
     });
     sent(serverId, timeline.roomId, body);
   };
@@ -536,6 +540,7 @@ export const ChatTimelineView = observer(function ChatTimelineView({
                         presetKey={preset.key}
                         agentName={agent?.name ?? message.sender.name}
                         image={preset.image}
+                        pendingPrompts={pendingPrompts}
                         onSendPrompt={sendPresetPrompt}
                       />
                     ) : (
