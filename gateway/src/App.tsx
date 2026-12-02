@@ -1,7 +1,20 @@
 import { Alert, Box, Button, CircularProgress } from "@mui/material";
-import { BrowserRouter, Navigate, Route, Routes } from "react-router";
+import { useState } from "react";
+import {
+  Navigate,
+  Route,
+  RouterProvider,
+  Routes,
+  createBrowserRouter,
+  useLocation,
+} from "react-router";
 import { AuthProvider, useAuth } from "./data/AuthContext";
-import { appView, readPendingInvite } from "./data/sessionState";
+import {
+  appView,
+  dashboardLocation,
+  nextAfterSignIn,
+  readPendingInvite,
+} from "./data/sessionState";
 import { DevRoleCorner } from "./layout/DevRoleSlot";
 import PageShell from "./layout/PageShell";
 import { renderRoutes } from "./routes/renderRoutes";
@@ -11,7 +24,9 @@ import LoginPage from "./pages/auth/LoginPage";
 import AcceptInvitePage from "./pages/onboarding/AcceptInvitePage";
 import InviteCapture from "./pages/onboarding/InviteCapture";
 import OnboardingPage from "./pages/onboarding/OnboardingPage";
+import SetupGate from "./pages/onboarding/SetupGate";
 import WorkspacePickerPage from "./pages/onboarding/WorkspacePickerPage";
+import { ReportPageViews } from "./telemetry/pageRoute";
 
 function FullScreen({ children }: { children: React.ReactNode }) {
   return (
@@ -28,6 +43,21 @@ function FullScreen({ children }: { children: React.ReactNode }) {
   );
 }
 
+/** Signed out anywhere but sign-in: to sign-in, saying where to come back to. */
+function ToSignIn() {
+  const { pathname, search } = useLocation();
+  const next = nextAfterSignIn(pathname, search);
+  return (
+    <Navigate to={next === null ? "/login" : `/login?${new URLSearchParams({ next })}`} replace />
+  );
+}
+
+/** Signed in on sign-in: on to where it was asked to come back to. */
+function FromSignIn() {
+  const { search } = useLocation();
+  return <Navigate to={dashboardLocation(new URLSearchParams(search).get("next")) ?? "/"} replace />;
+}
+
 export function AppRoutes() {
   const { session, loading, loadError } = useAuth();
 
@@ -42,6 +72,7 @@ export function AppRoutes() {
   if (loadError !== null) {
     return (
       <FullScreen>
+
         <Alert
           severity="error"
           action={
@@ -64,7 +95,7 @@ export function AppRoutes() {
       <Routes>
         <Route path="/login" element={<LoginPage />} />
         <Route path="/invite" element={<InviteCapture />} />
-        <Route path="*" element={<Navigate to="/login" replace />} />
+        <Route path="*" element={<ToSignIn />} />
       </Routes>
     );
   }
@@ -91,23 +122,26 @@ export function AppRoutes() {
   }
 
   return (
-    <Routes>
-      <Route element={<PageShell />}>
-        {renderRoutes()}
-        <Route path="*" element={<NotFoundPage />} />
-      </Route>
-      <Route path="/invite" element={<InviteCapture />} />
-      <Route path="/login" element={<Navigate to="/" replace />} />
-    </Routes>
+    <SetupGate>
+      <Routes>
+        <Route element={<PageShell />}>
+          {renderRoutes()}
+          <Route path="*" element={<NotFoundPage />} />
+        </Route>
+        <Route path="/invite" element={<InviteCapture />} />
+        <Route path="/login" element={<FromSignIn />} />
+      </Routes>
+    </SetupGate>
   );
 }
 
-export default function App() {
+function Root() {
   // The sign-in link Switch Console opens stands outside the session and both
   // layouts, beside the sign-in page: it reads its code off the address before
   // anything else runs, and replaces whatever session this browser holds.
   return (
-    <BrowserRouter>
+    <>
+      <ReportPageViews />
       <Routes>
         <Route path="/auth/handoff" element={<BrowserHandoffPage />} />
         <Route
@@ -119,6 +153,12 @@ export default function App() {
           }
         />
       </Routes>
-    </BrowserRouter>
+    </>
   );
+}
+
+export default function App() {
+  // A data router, so a page with unsaved changes can ask before it is left.
+  const [router] = useState(() => createBrowserRouter([{ path: "*", Component: Root }]));
+  return <RouterProvider router={router} />;
 }

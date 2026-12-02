@@ -22,6 +22,7 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from switch_core.db.audit_history_ddl import WORKSPACE_DELETED_ACTION
 from switch_core.db.models import (
     AuditEvent,
     OrganizationAuditEvent,
@@ -36,9 +37,9 @@ from switch_core.security_events import (
 )
 
 # Set, to true, in the details of every audit event a platform operator's
-# server command records (`switch-accounts`, `switch-connector-apps`,
-# `switch-promote-org-admin`, `switch-suspend`): no account is behind the
-# change, so the event names no actor.
+# server command records (`switch-accounts`, `switch-auto-route`,
+# `switch-connector-apps`, `switch-promote-org-admin`, `switch-suspend`): no
+# account is behind the change, so the event names no actor.
 PLATFORM_OPERATOR_COMMAND = "platform_operator_command"
 
 
@@ -92,12 +93,38 @@ class AuditAction(StrEnum):
     SERVICE_GRANT_SET = "service_grant.set"
     SERVICE_GRANT_REMOVED = "service_grant.removed"
     AGENT_DELETION_REQUESTED = "agent.deletion_requested"
+    # An agent changed another of its owner's agents, or created one, with
+    # nobody confirming (`bridges/agent/agent_change_requests.py`).
+    AGENT_CHANGED_BY_AGENT = "agent.changed_by_agent"
+    AGENT_CREATED_BY_AGENT = "agent.created_by_agent"
+    # An agent asked for a change its owner has to confirm, and the owner
+    # confirmed one, which was then made.
+    AGENT_CHANGE_REQUESTED = "agent.change_requested"
+    AGENT_CHANGE_CONFIRMED = "agent.change_confirmed"
     # Someone other than its owner, a workspace admin, narrowed who may
     # address an agent.
     AGENT_ADDRESSING_CHANGED = "agent.addressing_changed"
     AGENT_DELETED = "agent.deleted"
     WORKSPACE_SERVICE_ENABLED = "workspace_service.enabled"
     WORKSPACE_SERVICE_DISABLED = "workspace_service.disabled"
+    # Switch posted "I was restarted…" in a room as a managed agent: for its
+    # controller or for a box that never came back.
+    AGENT_RESTART_NOTICE_POSTED = "agent.restart_notice_posted"
+    AGENT_REST_NOTICE_POSTED = "agent.rest_notice_posted"
+    # Switch posted "I couldn't reset my session…" for a controller whose box
+    # had no session to take the reset.
+    AGENT_RESET_REFUSED_POSTED = "agent.reset_refused_posted"
+    # Visibility. A workspace admin turned hosted agents off or
+    # on for one person (A2).
+    HOSTED_PERSON_TURNED_OFF = "hosted.person_turned_off"
+    HOSTED_PERSON_TURNED_ON = "hosted.person_turned_on"
+    # The workspace's copy of an operator action on its people, shown to its
+    # admins as "Switch operator". The operator's own entry is server-wide.
+    HOSTED_OPERATOR_ACTION = "hosted.operator_action"
+    # A workspace admin added, changed or removed a usage budget: who, which budget, and the limit and period before and after.
+    BUDGET_CREATED = "budget.created"
+    BUDGET_UPDATED = "budget.updated"
+    BUDGET_DELETED = "budget.deleted"
     WORKSPACE_SERVICE_CLEARED = "workspace_service.cleared"
     OWNERSHIP_TRANSFERRED = "ownership.transferred"
     ROOM_ADMIN_ADDED = "room_admin.added"
@@ -192,8 +219,15 @@ class OrganizationAuditAction(StrEnum):
     DIRECTORY_CONFLICT = "organization.directory_conflict"
     # An operator made the organization follow one in the directory.
     LINKED_TO_DIRECTORY = "organization.linked_to_directory"
-    # Someone finished signing in to the organization's directory to act as
-    # one of its admins (`gateway/workos_sign_in_routes.py`).
+    # One of its admins invited someone to it through the directory, which
+    # sends the invitation, or resent or revoked one
+    # (`gateway/organizations.py`).
+    DIRECTORY_INVITATION_SENT = "organization.directory_invitation_sent"
+    DIRECTORY_INVITATION_RESENT = "organization.directory_invitation_resent"
+    DIRECTORY_INVITATION_REVOKED = "organization.directory_invitation_revoked"
+    # Someone finished a second sign-in to the organization's directory to
+    # act as one of its admins. No longer recorded: kept so the events
+    # recorded before can still be read.
     DIRECTORY_SIGN_IN = "organization.directory_sign_in"
 
 
@@ -210,6 +244,10 @@ class OrganizationIssueKind(StrEnum):
 
 
 class ServerAuditAction(StrEnum):
+    # The operator turned auto-route off, or back on, for the whole server
+    # (`switch-auto-route`), with the reason given.
+    AUTO_ROUTE_TURNED_OFF = "auto_route.turned_off"
+    AUTO_ROUTE_TURNED_ON = "auto_route.turned_on"
     CONNECTOR_APP_SAVED = "connector_app.saved"
     CONNECTOR_APP_IMPORTED = "connector_app.imported"
     CONNECTOR_APP_REMOVED = "connector_app.removed"
@@ -220,6 +258,10 @@ class ServerAuditAction(StrEnum):
     USER_PROMOTED = "user.promoted"
     USER_DEMOTED = "user.demoted"
     USER_DELETED = "user.deleted"
+    # An account's deletion, or a test-account reset, began tearing down its
+    # cloud machines (`AccountDeletion.tear_down_machines`): who asked, once
+    # per deletion however often it's asked again.
+    USER_MACHINES_TEARDOWN = "user.machines_teardown"
     USER_DELETION_REFUSED = "user.deletion_refused"
     USER_DELETION_FAILED = "user.deletion_failed"
     # Every session the account held was ended, by the person ("Sign out of
@@ -228,7 +270,7 @@ class ServerAuditAction(StrEnum):
     # The operator lifted the lock failed password sign-ins put on an account's
     # email address, so its owner could try again at once.
     USER_SIGN_IN_LOCK_CLEARED = "user.sign_in_lock_cleared"
-    WORKSPACE_DELETED = "workspace.deleted"
+    WORKSPACE_DELETED = WORKSPACE_DELETED_ACTION
     # A run of the operator's purge of an organization at its owner's request
     # (`accounts/organization_purge.py`) began deleting, naming the accounts
     # it is to delete: the record a run that stops part-way is resumed from.
@@ -236,10 +278,84 @@ class ServerAuditAction(StrEnum):
     # The purge deleted the organization's own rows, after its workspaces.
     # Each account it deleted, or failed to, is recorded on its own.
     ORGANIZATION_PURGED = "organization.purged"
+    # What a run of the purge did at WorkOS, or that it could not (no API
+    # key), and what it had Switch Trust delete (`accounts/purge_elsewhere.py`).
+    ORGANIZATION_PURGE_WORKOS = "organization.purge_workos"
+    ORGANIZATION_PURGE_TRUST = "organization.purge_trust"
+    # The operator exported everything Switch holds for an organization at
+    # its owner's request (`accounts/organization_export.py`): the archive's
+    # digest and what it held. Changes nothing else.
+    ORGANIZATION_EXPORTED = "organization.exported"
     # WorkOS refused where the directory mirror had got to in its events, and
     # the mirror started again from now, with a full check of every linked
     # organization.
     DIRECTORY_EVENTS_RESTARTED = "directory.events_restarted"
+    # Visibility: the operator list, name reveals, operator
+    # actions, and the server-wide copy of each workspace admin change, so the
+    # operators' log is this one table.
+    OPERATOR_GRANTED = "operator.granted"
+    OPERATOR_REMOVED = "operator.removed"
+    OPERATOR_NAME_REVEALED = "operator.name_revealed"
+    HOSTED_USER_PAUSED = "hosted.user_paused"
+    HOSTED_USER_RESUMED = "hosted.user_resumed"
+    HOSTED_BOX_RESTARTED = "hosted.box_restarted"
+    # A hosted agents v2 box asked its egress proxy for a host on a threat list
+    # (a policy `halt` host category): the box, the host, the list, and what
+    # Core did about it (`gateway/hosted_network.py`): its owner suspended by
+    # the operator and the box stopped, or why not. One per hit the box
+    # cluster reports; the security line it writes pages.
+    HOSTED_BOX_EGRESS_THREAT = "hosted.box_egress_threat"
+    HOSTED_MACHINE_DRAINED = "hosted.machine_drained"
+    HOSTED_ADMIN_CHANGE = "hosted.admin_change"
+    # Core asks the provisioner for a new user's box; claims and the
+    # result are linked entries.
+    HOSTED_BOX_PROVISION = "hosted.box_provision"
+    # A user's cleaned-up machine row brought back, same id, for a new box.
+    HOSTED_BOX_REVIVED = "hosted.box_revived"
+    # A deleted machine's box was scaled to 0, so Core counts the machine
+    # deleted, but its disk (the person's files and saved logins) is still in
+    # the cluster until it's removed. Server-wide, so it outlives a workspace
+    # purge; the box removal runbook lists these.
+    HOSTED_BOX_TO_REMOVE = "hosted.box_to_remove"
+    # Its revival withdraws that: the revived box reuses the namespace and
+    # disk, so the runbook skips an entry with a later cancel for the box.
+    HOSTED_BOX_TO_REMOVE_CANCELLED = "hosted.box_to_remove_cancelled"
+    # A box the box scaler found missing had its workspace controllers
+    # revoked, so a new box enrols afresh: Core's one re-ask, or the owner's
+    # Retry. Written and committed before the revokes, so none is unrecorded.
+    HOSTED_BOX_CONTROLLERS_REVOKED = "hosted.box_controllers_revoked"
+    # The move of a person's v1 machine to a v2 box, one entry per step, with
+    # the operator who ran it as the actor.
+    HOSTED_MIGRATION_STARTED = "hosted.migration_started"
+    HOSTED_MIGRATION_STEP = "hosted.migration_step"
+    HOSTED_MIGRATION_DONE = "hosted.migration_done"
+    HOSTED_MIGRATION_ROLLED_BACK = "hosted.migration_rolled_back"
+    HOSTED_MIGRATION_RETRIED = "hosted.migration_retried"
+    HOSTED_MIGRATION_CLEANED = "hosted.migration_cleaned"
+    # A deleted account's v1 machine, disk and snapshot, left outside Core for
+    # the operator to destroy.
+    HOSTED_MIGRATION_LEFTOVERS = "hosted.migration_leftovers"
+    # A box still awake on an older image past a critical update's notice
+    # time: its owner was told (once per box and image), and then stopped at
+    # the deadline (`visibility/box_updates.py`). Machine, image and times only.
+    HOSTED_BOX_UPDATE_NOTIFIED = "hosted.box_update_notified"
+    HOSTED_BOX_UPDATE_STOPPED = "hosted.box_update_stopped"
+    # The operator destroyed those leftovers, and read each back as gone.
+    HOSTED_MIGRATION_LEFTOVERS_DESTROYED = "hosted.migration_leftovers_destroyed"
+    # The warm pool: a pool box given to its person (the claim), and one the
+    # reaper destroyed after Core retired it (never a person's).
+    HOSTED_POOL_BOX_CLAIMED = "hosted.pool_box_claimed"
+    HOSTED_POOL_BOX_RETIRED = "hosted.pool_box_retired"
+    # Box removal: the provisioner claimed a box named for removal (its
+    # namespace and a lease; the claim's token only as a hash), and its
+    # confirmation that the namespace and its volumes are gone.
+    HOSTED_BOX_REMOVAL_CLAIMED = "hosted.box_removal_claimed"
+    HOSTED_BOX_REMOVED = "hosted.box_removed"
+    # Operator alerts: one row per raise and per clear, with no actor.
+    # `alert.` is one of the operators' log's prefixes; it leaves them out
+    # unless asked for.
+    ALERT_RAISED = "alert.raised"
+    ALERT_CLEARED = "alert.cleared"
     # An operator held a cloud machine stopped, so its owner cannot start it,
     # or released it again (`switch-cloud-machine`).
     CLOUD_MACHINE_ADMIN_STOPPED = "cloud_machine.admin_stopped"
@@ -266,6 +382,25 @@ def request_actor() -> tuple[str | None, str | None]:
     """
     context = current_log_context()
     return context.user_id, context.agent_id
+
+
+def escalation_details(
+    *, owner_id: str | None, actor_user_id: str | None, acting_agent_id: str | None
+) -> dict[str, Any]:
+    """Who gave an agent more power, for the details of
+    `AGENT_AUTO_APPROVE_ENABLED` and `AGENT_MANAGEMENT_GRANTED`.
+
+    `by_owner` is true only when the agent's owner did it themselves: not an
+    agent acting for them, and not anyone else. A change with no request
+    behind it counts as not by the owner. The security monitor alerts on
+    `by_owner` false, so an owner setting up their own agent does not page.
+    """
+    return {
+        "acting_agent_id": acting_agent_id,
+        "by_owner": acting_agent_id is None
+        and actor_user_id is not None
+        and actor_user_id == owner_id,
+    }
 
 
 async def record_audit_event(

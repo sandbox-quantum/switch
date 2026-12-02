@@ -13,22 +13,34 @@ from __future__ import annotations
 import logging
 import time
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Literal, Protocol
+from urllib.parse import quote
 
 import httpx
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.db.audit import AuditAction, record_audit_event
-from switch_core.db.session_scope import tenant_session
+from switch_core.db.session_scope import organization_session, tenant_session
 from switch_core.db.stores.organization_trust_settings_store import (
     OrganizationTrustSettingsStore,
 )
+from switch_core.file_text import TRUST_FILE_TEXT_LIMIT
 from switch_core.keys import Keyring
 from switch_core.logging_context import current_log_context
+from switch_core.observability.catalogue import TRUST_CHECK_FAILURES
+from switch_core.observability.metrics import metrics
 from switch_core.security_events import SecuritySignal, log_security_event
 
 logger = logging.getLogger(__name__)
+
+# The most of one message sent to Switch Trust, for the reason a file's text
+# is capped (`TRUST_FILE_TEXT_LIMIT`): a check must answer within
+# `switch_trust_timeout_seconds`, and a check that times out lets the message
+# through. Without the cap, padding a message would make its check time out
+# on purpose. A message cut here carries a visible note that only the start
+# of it was checked, and a WARNING is logged.
+TRUST_MESSAGE_TEXT_LIMIT = TRUST_FILE_TEXT_LIMIT
 
 Role = Literal["user", "assistant"]
 
@@ -77,6 +89,23 @@ class GuardrailsRefusedError(GuardrailsCheckError):
         self.status_code = status_code
 
 
+class GuardrailsTimeoutError(GuardrailsCheckError):
+    """Switch Trust did not answer within the timeout."""
+
+
+class TrustDeletionError(RuntimeError):
+    """Switch Trust did not confirm it deleted what it holds for a session:
+    network error, timeout, or an answer other than success or 404."""
+
+
+class TrustSessionEraser(Protocol):
+    async def delete_session(self, session_id: str) -> None:
+        """Have Switch Trust delete everything it holds for `session_id`
+        (the `x-agent-session-id` its checks were sent with: a room id).
+        Raises `TrustDeletionError` unless it is gone."""
+        ...
+
+
 class GuardrailBlockedError(Exception):
     """A message was refused by the guardrails policy.
 
@@ -121,6 +150,9 @@ class TrustCheckResult:
     # redact — callers must not send the original content in that case either,
     # but that situation has not come up against the real endpoint yet.
     redacted_content: str | None = None
+    # Set when only the start of the message was checked ("the first 20,000
+    # characters"): the rest reached the room unchecked (`check_message`).
+    checked_part: str | None = None
 
     @property
     def blocked(self) -> bool:
@@ -315,6 +347,32 @@ class DynamicTrustClient:
             self._kept[organization_id] = _Kept(checker, read_at)
         return checker
 
+    async def session_eraser(self, organization_id: str) -> HttpTrustClient | None:
+        """The client `organization_id`'s own settings make, to delete what
+        Switch Trust holds for its rooms, or None when it connected no policy
+        and so nothing of it was sent there. Read now, not kept: an eraser
+        outlives the settings when the organization it was made for is
+        purged. Raises `GuardrailsCheckError` when the settings can't be
+        read."""
+        try:
+            async with organization_session(
+                self._session_factory, organization_id
+            ) as session:
+                settings = await self._store.get(session, organization_id)
+            if settings is None:
+                return None
+            return HttpTrustClient(
+                base_url=settings.endpoint,
+                api_key=self._keyring.decrypt(settings.api_key_encrypted),
+                policy_id=settings.policy_id,
+                timeout_seconds=self._timeout_seconds,
+                client=self._client,
+            )
+        except Exception as error:
+            raise GuardrailsCheckError(
+                f"Could not read Switch Trust settings: {error}"
+            ) from error
+
 
 class HttpTrustClient:
     """Posts to `{base_url}/guardrails/check`. One client, reused.
@@ -334,7 +392,8 @@ class HttpTrustClient:
         timeout_seconds: float,
         client: httpx.AsyncClient,
     ) -> None:
-        self._url = base_url.rstrip("/") + "/guardrails/check"
+        self._base_url = base_url.rstrip("/")
+        self._url = self._base_url + "/guardrails/check"
         self._headers = {
             "Content-Type": "application/json",
             "x-guardrails-policy-id": policy_id,
@@ -343,6 +402,31 @@ class HttpTrustClient:
         }
         self._timeout_seconds = timeout_seconds
         self._client = client
+
+    async def delete_session(self, session_id: str) -> None:
+        """`DELETE {base_url}/guardrails/sessions/{session_id}`, with the
+        same credentials as a check. 404 means Switch Trust holds nothing for
+        the session, which is as good as deleted.
+
+        The endpoint is provisional: Switch Trust has not yet published a
+        deletion API, and this shape stands in for it until it does. Only
+        this method should need to change."""
+        url = f"{self._base_url}/guardrails/sessions/{quote(session_id, safe='')}"
+        try:
+            response = await self._client.delete(
+                url,
+                headers={**self._headers, "x-agent-session-id": session_id},
+                timeout=self._timeout_seconds,
+            )
+        except httpx.HTTPError as error:
+            raise TrustDeletionError(
+                f"DELETE {url} failed: {type(error).__name__}: {error}"
+            ) from error
+        if response.status_code == 404 or 200 <= response.status_code < 300:
+            return
+        raise TrustDeletionError(
+            f"DELETE {url} answered {response.status_code}: {response.text[:200]}"
+        )
 
     async def check(
         self, *, role: Role, content: str, room_id: str
@@ -364,6 +448,10 @@ class HttpTrustClient:
                 headers=headers,
                 timeout=self._timeout_seconds,
             )
+        except httpx.TimeoutException as error:
+            raise GuardrailsTimeoutError(
+                f"POST {self._url} did not answer within {self._timeout_seconds}s"
+            ) from error
         except httpx.HTTPError as error:
             raise GuardrailsCheckError(f"POST {self._url} failed: {error}") from error
         if response.status_code >= 400:
@@ -426,15 +514,26 @@ def trust_annotation(result: TrustCheckResult) -> str | None:
     reaction: `mark_activity` (the "working"/"queued" badge) is scoped to a
     specific agent's identity on platforms that track per-agent reactions, and
     a Switch Trust verdict belongs to no agent.
-    `None` for every other outcome, including BLOCKED (handled separately) and
-    REDACTED (the redaction itself is the signal)."""
+    A message checked only in part says so, whatever the verdict on the part
+    checked. `None` for every other outcome, including BLOCKED (handled
+    separately) and REDACTED (the redaction itself is the signal)."""
+    if result.outcome == "blocked":
+        return None
+    if result.outcome == "errored":
+        return "⚠️ _Switch Trust could not check this message_"
+    notes = []
     if result.outcome == "alerted":
         categories = ", ".join(sorted({f.category for f in result.findings}))
         detail = categories or "policy alert"
-        return f"⚠️  _Switch Trust flagged this message (not blocked - {detail})._"
-    if result.outcome == "errored":
-        return "⚠️ _Switch Trust could not check this message_"
-    return None
+        notes.append(
+            f"⚠️  _Switch Trust flagged this message (not blocked - {detail})._"
+        )
+    if result.checked_part is not None:
+        notes.append(
+            f"⚠️ _Switch Trust checked only {result.checked_part} of this message; "
+            "the rest was not checked._"
+        )
+    return "\n".join(notes) or None
 
 
 def trust_redaction_notice(result: TrustCheckResult) -> str | None:
@@ -462,24 +561,65 @@ async def check_message(
 ) -> TrustCheckResult:
     """`client.check`, failing open: a Switch Trust outage degrades to
     unchecked messages rather than to no messaging at all. Logged loudly
-    either way, since this is the one place that gap is visible. Reported as
-    `outcome="errored"` rather than `"ok"`, so callers give it the same
-    quiet in-chat annotation as an engine-side error.
+    either way, since this is the one place that gap is visible, and counted
+    by why (`TRUST_CHECK_FAILURES`): a timeout apart from other failures.
+    Reported as `outcome="errored"` rather than `"ok"`, so callers give it
+    the same quiet in-chat annotation as an engine-side error.
+
+    Only the first `TRUST_MESSAGE_TEXT_LIMIT` characters are sent. The result
+    then says so (`checked_part`, which `trust_annotation` turns into a note),
+    and a redaction keeps the unchecked rest after the redacted start.
 
     A verdict other than `ok` is a security event (`record_verdict`). A
     blocked or redacted one is written to the audit log on `sessions` before
     this returns, so before the caller can deliver anything; if that write
     fails, its error propagates and nothing is delivered."""
+    checked = content[:TRUST_MESSAGE_TEXT_LIMIT]
+    unanswered = False
     try:
         result = await client.check(
-            tenant_id=tenant_id, role=role, content=content, room_id=room_id
+            tenant_id=tenant_id, role=role, content=checked, room_id=room_id
         )
-    except GuardrailsCheckError:
+    except GuardrailsTimeoutError:
+        metrics().increment(TRUST_CHECK_FAILURES, {"reason": "timeout"})
         logger.warning(
-            "Switch Trust check failed; message allowed through unchecked",
+            "Switch Trust did not answer in time; message allowed through "
+            "unchecked in room %s",
+            room_id,
             exc_info=True,
         )
+        unanswered = True
         result = TrustCheckResult(outcome="errored", policy_id=None, policy_name=None)
+    except GuardrailsCheckError as error:
+        reason = "refused" if isinstance(error, GuardrailsRefusedError) else "error"
+        metrics().increment(TRUST_CHECK_FAILURES, {"reason": reason})
+        logger.warning(
+            "Switch Trust check failed (%s); message allowed through unchecked "
+            "in room %s",
+            reason,
+            room_id,
+            exc_info=True,
+        )
+        unanswered = True
+        result = TrustCheckResult(outcome="errored", policy_id=None, policy_name=None)
+    if len(checked) < len(content) and not unanswered:
+        checked_part = f"the first {TRUST_MESSAGE_TEXT_LIMIT:,} characters"
+        logger.warning(
+            "Switch Trust checked only %s of a %d-character message in room %s; "
+            "the rest reaches the room unchecked",
+            checked_part,
+            len(content),
+            room_id,
+        )
+        result = replace(
+            result,
+            checked_part=checked_part,
+            redacted_content=(
+                None
+                if result.redacted_content is None
+                else result.redacted_content + content[len(checked) :]
+            ),
+        )
     if result.outcome != "ok":
         await record_verdict(
             sessions, result, tenant_id=tenant_id, role=role, room_id=room_id

@@ -30,8 +30,21 @@ SLACK_CREATE_APP = "https://api.slack.com/apps"
 #: What the app is called in Slack; Slack allows 35 characters.
 SLACK_APP_NAME = "Agent Switch"
 
-#: The message events Switch reads, in every kind of conversation the bot is in.
-SLACK_BOT_EVENTS = ("message.channels", "message.groups", "message.im", "message.mpim")
+#: The events Switch reads: messages, with their edits and deletions, in every
+#: kind of conversation the bot is in, a channel being deleted or archived, and
+#: reactions, which are only counted (`message_reaction`) and never relayed.
+SLACK_BOT_EVENTS = (
+    "message.channels",
+    "message.groups",
+    "message.im",
+    "message.mpim",
+    "channel_deleted",
+    "channel_archive",
+    "group_deleted",
+    "group_archive",
+    "reaction_added",
+    "reaction_removed",
+)
 
 #: Slack refuses a slash command description longer than this.
 _SLACK_DESCRIPTION_MAX = 100
@@ -55,10 +68,12 @@ _SLACK_DESCRIPTIONS: dict[str, str] = {
     "list-documents": "List the room's documents",
     "list-references": "List the room's references",
     "list-aliases": "List agent aliases here",
-    "follow-ups": "Turn follow-ups on or off",
-    "auto-route": "Let Switch pick who answers untagged messages",
-    "assign-agent": "Send every message here to one agent",
-    "unassign-agent": "Stop sending every message to one agent",
+    "routing": "Choose how untagged messages reach agents",
+    "follow-ups": "Set routing to Follow-ups or Mentions only",
+    "auto-route": "Set routing to Auto-route or Follow-ups",
+    "agent-change": "Confirm or drop a change an agent asked for",
+    "assign-agent": "Set routing to One agent",
+    "unassign-agent": "Return routing to the workspace default",
     "add-room-admin": "Make someone a room admin",
     "remove-room-admin": "Remove a room admin",
     "list-room-admins": "Show the room's owner and admins",

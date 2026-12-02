@@ -16,8 +16,14 @@ import {
   probeSecretService,
 } from './app/linux-password-store';
 import { setupApplicationMenu } from './app/menu';
-import { APP_ORIGIN, registerAppScheme, setupAppProtocol } from './app/protocol';
+import {
+  APP_ORIGIN,
+  registerAppScheme,
+  setupAppProtocol,
+  setupDevRendererCsp,
+} from './app/protocol';
 import { LaunchesWhileQuitting } from './app/relaunch-on-quit';
+import { registerWebSecurity } from './app/web-security';
 import { createMainWindow, getMainWindow } from './app/window';
 import { startAutoMigration, stopAutoMigration } from './core/agent-migration/agent-migration';
 import { bridgeAgentEventsToRenderer } from './core/agents/agent-events-renderer-bridge';
@@ -48,11 +54,15 @@ import { sshConnectionManager } from './core/ssh/lifecycle/production-ssh-connec
 import { autoSessionWatcher } from './core/switch-rooms/auto-session-watcher';
 import { clearDashboardWindowSessions } from './core/switch-servers/dashboard-window-sessions';
 import { retireDashboardFallbacks } from './core/switch-servers/server-address';
+import { loadServerDeploymentKinds } from './core/switch-servers/server-deployment-kind';
 import { bridgeSessionEndedToRenderer } from './core/switch-servers/session-ended-bridge';
 import { currentInternalFlag } from './core/telemetry/internal-account';
 import { readThisLaunch, reportLaunch } from './core/telemetry/launch-history';
 import { registerTelemetryListeners } from './core/telemetry/telemetry-listeners';
-import { telemetryService } from './core/telemetry/telemetry-service';
+import {
+  forgetInstallIdWithoutConsent,
+  telemetryService,
+} from './core/telemetry/telemetry-service';
 import { updateService } from './core/updates/update-service';
 import { viewStateService } from './core/view-state/view-state-service';
 import { reconcileAllWorkspaces } from './core/workspaces/reconcile-workspaces';
@@ -95,6 +105,7 @@ if (process.platform === 'linux') {
 }
 
 registerAppScheme();
+registerWebSecurity();
 setupDeeplinks();
 
 initializeFileLogger();
@@ -182,6 +193,12 @@ void app.whenReady().then(async () => {
   // before it is sent, and never before the database it is read from.
   registerTelemetryListeners();
   telemetryService.setInternalSource(currentInternalFlag);
+  void loadServerDeploymentKinds().catch((error: unknown) => {
+    log.warn('telemetry: could not read which kind of server each server said it is', { error });
+  });
+  void forgetInstallIdWithoutConsent().catch((error: unknown) => {
+    log.error('telemetry: could not delete the install id while sharing is off', { error });
+  });
   void reportLaunch(readThisLaunch);
 
   // Kept off the boot path: this can open an SSH/SFTP connection per remote
@@ -324,6 +341,7 @@ void app.whenReady().then(async () => {
   });
 
   setupAppProtocol(join(app.getAppPath(), 'out', 'renderer'));
+  if (import.meta.env.DEV) setupDevRendererCsp(process.env.ELECTRON_RENDERER_URL!);
   setupApplicationMenu();
   createMainWindow();
   // A deeplink that launched the app (cold start) is buffered until the

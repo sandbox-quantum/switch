@@ -1,13 +1,32 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter, useLocation } from "react-router";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { AppRoutes } from "./App";
+import { preferReducedMotion } from "./test/reducedMotion";
 import type { Session, TenantMembership } from "./data/api";
 import { AuthProvider } from "./data/AuthContext";
 import { gatewayFetch } from "./data/gatewayFetch";
 import type { FeatureFlagKey } from "./data/featureFlags";
-import { clearPendingInvite, storePendingInvite } from "./data/sessionState";
+import {
+  clearPendingInvite,
+  keepSignOutNotice,
+  markSignedOut,
+  noteHandOff,
+  readSignOutNotice,
+  signedOutOnPurpose,
+  storePendingInvite,
+} from "./data/sessionState";
+import { leaveFor } from "./pages/auth/handOff";
+
+// jsdom navigates nowhere; the tests watch where sign-in would have gone.
+vi.mock("./pages/auth/handOff", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./pages/auth/handOff")>()),
+  leaveFor: vi.fn(),
+}));
 import { OPERATOR_ELSEWHERE, keepLinkForSignIn } from "./data/workspaceLink";
+
+// Before each test, since some unstub every global after theirs.
+beforeEach(() => preferReducedMotion());
 
 const acme: TenantMembership = {
   id: "t1",
@@ -15,6 +34,16 @@ const acme: TenantMembership = {
   name: "Acme",
   role: "admin",
   organization_role: "org_admin",
+  organization_id: "o1",
+  archived_at: null,
+};
+// A second workspace of Acme Group, so the breadcrumb names both.
+const design: TenantMembership = {
+  id: "t3",
+  slug: "design",
+  name: "Design",
+  role: "member",
+  organization_role: "member",
   organization_id: "o1",
   archived_at: null,
 };
@@ -181,10 +210,12 @@ afterEach(() => {
 describe("AppRoutes", () => {
   it("sends a signed-out visitor to sign in", async () => {
     mockFetch({ "/auth/session": [401, { detail: "Not authenticated" }], "/auth/config": [200, authConfig] });
-    renderAt("/rooms");
-    expect(await screen.findByText("Switch Gateway")).toBeTruthy();
+    renderAt("/agents");
+    expect(await screen.findByRole("heading", { name: "Sign in to Switch Rooms" })).toBeTruthy();
     expect(
-      await screen.findByText("Sign in with Example SSO to create a workspace or join one."),
+      await screen.findByText(
+        "New to Switch? Signing in creates your account, and you can create a workspace or join one.",
+      ),
     ).toBeTruthy();
   });
 
@@ -217,7 +248,7 @@ describe("AppRoutes", () => {
       "/auth/session": [200, session({ state: "needs_selection", tenants: [acme, beta] })],
       "/feature-flags": [200, { flags: [] }],
     });
-    renderAt("/rooms");
+    renderAt("/agents");
     expect(await screen.findByText("Choose a workspace")).toBeTruthy();
     expect(screen.getByText("Acme")).toBeTruthy();
     expect(screen.getByText("Beta Co")).toBeTruthy();
@@ -226,7 +257,7 @@ describe("AppRoutes", () => {
   it("puts a pending invite before everything else", async () => {
     storePendingInvite("abc");
     mockFetch(signedInAs("org_admin"));
-    renderAt("/rooms");
+    renderAt("/agents");
     expect(await screen.findByText("Join a workspace")).toBeTruthy();
   });
 
@@ -239,7 +270,7 @@ describe("AppRoutes", () => {
     });
     renderAt("/");
     fireEvent.click(await screen.findByRole("button", { name: "Sign out" }));
-    expect(await screen.findByText("Switch Gateway")).toBeTruthy();
+    expect(await screen.findByRole("heading", { name: "Sign in to Switch Rooms" })).toBeTruthy();
     expect(window.sessionStorage.getItem("switch.pendingInvite")).toBeNull();
   });
 
@@ -253,18 +284,18 @@ describe("AppRoutes", () => {
     renderAt("/");
     fireEvent.click(await screen.findByRole("button", { name: "Sign out" }));
     expect(await screen.findByText("Couldn't sign out: Bad Gateway")).toBeTruthy();
-    expect(screen.queryByText("Switch Gateway")).toBeNull();
+    expect(screen.queryByRole("heading", { name: "Sign in to Switch Rooms" })).toBeNull();
     // Still signed in, so still on the way to the invitation.
     expect(window.sessionStorage.getItem("switch.pendingInvite")).toBe("abc");
   });
 
   it("says so when the session cannot be read, instead of showing sign-in", async () => {
     mockFetch({ "/auth/session": [500, { detail: "database unavailable" }] });
-    renderAt("/rooms");
+    renderAt("/agents");
     expect(
       await screen.findByText(/Could not load your session: database unavailable/),
     ).toBeTruthy();
-    expect(screen.queryByText("Switch Gateway")).toBeNull();
+    expect(screen.queryByRole("heading", { name: "Sign in to Switch Rooms" })).toBeNull();
   });
 
   it("says so when the deployment's flags cannot be read, rather than hiding pages", async () => {
@@ -272,7 +303,7 @@ describe("AppRoutes", () => {
       ...signedInAs("member"),
       "/feature-flags": [500, { detail: "flags unavailable" }],
     });
-    renderAt("/rooms");
+    renderAt("/agents");
     expect(await screen.findByText(/Could not load your session: flags unavailable/)).toBeTruthy();
   });
 
@@ -281,7 +312,7 @@ describe("AppRoutes", () => {
       ...signedInAs("workspace_admin"),
       "/tenants/current": [500, { detail: "workspace unavailable" }],
     });
-    renderAt("/rooms");
+    renderAt("/agents");
     expect(
       await screen.findByText(/Could not load your session: workspace unavailable/),
     ).toBeTruthy();
@@ -315,13 +346,155 @@ describe("AppRoutes", () => {
       ...signedInAs("member"),
       "/auth/sessions/revoke": [500, { detail: "Internal Server Error" }],
     });
-    renderAt("/rooms");
+    renderAt("/agents");
     fireEvent.click(await screen.findByRole("button", { name: "Account menu" }));
     fireEvent.click(await screen.findByRole("menuitem", { name: "Sign out of all devices" }));
     expect(
       await screen.findByText("Couldn't sign out of every device: Internal Server Error"),
     ).toBeTruthy();
     expect(screen.getByRole("button", { name: "Account menu" })).toBeTruthy();
+  });
+});
+
+describe("signing up", () => {
+  // Chats loads the chat UI on first opening, and compiling that module graph
+  // cold takes seconds under a busy full run: done here, it is cached before
+  // the test's own clock starts, and the test still goes through the lazy load.
+  beforeAll(() => import("./pages/chats/ChatsPage"), 60_000);
+
+  /** A server under open sign-up: signed out until the account is made, in
+   * no workspace until it makes one, then in it. Every other request answers
+   * as an empty new workspace would. */
+  function openSignUp(flags: FeatureFlagKey[] = ["gateway_chats"]) {
+    let state: "signed_out" | "no_workspace" | "ready" = "signed_out";
+    let surveyAnswers: unknown = null;
+    let acceptedVersion: string | null = null;
+    const made: TenantMembership = { ...acme, id: "t9", slug: "adas-lab", name: "Ada's Lab" };
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const path = String(input).replace(/^\/gateway/, "").split("?")[0];
+        const method = init?.method ?? "GET";
+        const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status });
+        if (path === "/auth/config")
+          return json(200, { ...authConfig, oidc_enabled: false, web_signup_enabled: true });
+        if (path === "/auth/signup" && method === "POST") {
+          state = "no_workspace";
+          return json(201, { id: "u1", name: "Ada", email: "ada@example.com", role: "user" });
+        }
+        if (path === "/organizations" && method === "POST") {
+          if (state !== "no_workspace") return json(401, { detail: "Not authenticated" });
+          state = "ready";
+          return json(201, { organization: { id: "o1", slug: "adas-lab", name: "Ada's Lab" }, workspace: made });
+        }
+        if (path === "/auth/session")
+          return state === "signed_out"
+            ? json(401, { detail: "Not authenticated" })
+            : json(
+                200,
+                state === "ready"
+                  ? session({ state: "ready", tenant: made, tenants: [made] })
+                  : session({}),
+              );
+        if (path === "/feature-flags")
+          return json(200, { flags: flags.map((key) => ({ key, enabled: true })) });
+        if (path === "/auth/me/team-survey") {
+          if (method === "PUT") surveyAnswers = JSON.parse(String(init?.body));
+          return json(200, { choices: surveyChoices, answers: surveyAnswers, answered_at: null, asked: state === "ready" });
+        }
+        if (path === "/license") return json(200, { version: "v1", text: "Software: Agent Switch" });
+        if (path === "/auth/me/license") {
+          if (method === "PUT") acceptedVersion = JSON.parse(String(init?.body)).version;
+          return json(200, { version: "v1", accepted_version: acceptedVersion, accepted_at: null });
+        }
+        if (path === "/tenants/current")
+          return json(200, { ...made, administers: true, can_delete: false, can_manage_data_protection: false });
+        if (path === "/chats") return json(200, { chats: [] });
+        if (["/agents", "/rooms", "/organizations"].includes(path)) return json(200, []);
+        return json(404, { detail: `unmocked ${path}` });
+      }),
+    );
+  }
+
+  const surveyChoices = {
+    company_size: ["1-10", "11-50"],
+    role: ["Platform / DevOps", "Other"],
+    use_cases: ["Internal tools", "Other"],
+  };
+
+  /** Signs up, accepts the license where the dashboard onboards people, and
+   * names the organization; then loads the page creating it lands on, as the
+   * browser does. */
+  async function signUpWithOrganization({ license }: { license: boolean }) {
+    fireEvent.click(await screen.findByRole("button", { name: "Sign up" }));
+    fireEvent.change(screen.getByLabelText("First name"), { target: { value: "Ada" } });
+    fireEvent.change(screen.getByLabelText("Email"), { target: { value: "ada@example.com" } });
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    fireEvent.change(await screen.findByLabelText("Password"), { target: { value: "a long password" } });
+    fireEvent.click(screen.getByRole("button", { name: "Create account" }));
+    if (license) {
+      // The license straight after the account, before any organization.
+      expect(await screen.findByRole("heading", { name: "Review the license" })).toBeTruthy();
+      expect(screen.getByText("License").closest("li")?.getAttribute("aria-current")).toBe("step");
+      expect(await screen.findByText("Software: Agent Switch")).toBeTruthy();
+      expect(screen.queryByLabelText("Organization name")).toBeNull();
+      fireEvent.click(screen.getByRole("button", { name: "I have reviewed and accept the license" }));
+    }
+    const assign = vi.fn();
+    const originalLocation = window.location;
+    Object.defineProperty(window, "location", {
+      configurable: true,
+      writable: true,
+      value: { ...originalLocation, assign },
+    });
+    try {
+      fireEvent.change(await screen.findByLabelText("Organization name"), { target: { value: "Ada's Lab" } });
+      if (license)
+        expect(screen.getByText("Organization").closest("li")?.getAttribute("aria-current")).toBe("step");
+      fireEvent.click(screen.getByRole("button", { name: "Create organization" }));
+      await waitFor(() => expect(assign).toHaveBeenCalledWith("/"));
+    } finally {
+      Object.defineProperty(window, "location", { configurable: true, writable: true, value: originalLocation });
+    }
+    cleanup();
+    renderAt("/");
+  }
+
+  it("asks for the license, then the organization, then about the team, where the dashboard onboards people", async () => {
+    openSignUp(["gateway_chats", "gateway_onboarding"]);
+    renderAt("/");
+    await signUpWithOrganization({ license: true });
+
+    expect(await screen.findByRole("heading", { name: "Tell us about your team" })).toBeTruthy();
+    expect(screen.getByText("Team").closest("li")?.getAttribute("aria-current")).toBe("step");
+    const continueButton = screen.getByRole("button", { name: "Continue" }) as HTMLButtonElement;
+    expect(continueButton.disabled).toBe(true);
+    fireEvent.click(within(screen.getByRole("radiogroup", { name: "Company size" })).getByRole("radio", { name: "11-50" }));
+    fireEvent.click(within(screen.getByRole("radiogroup", { name: "Your role" })).getByRole("radio", { name: "Other" }));
+    fireEvent.click(screen.getByRole("checkbox", { name: "Internal tools" }));
+    fireEvent.click(continueButton);
+
+    // The whole sign-up runs in this one test, so a busy full run gets longer.
+    await waitFor(() => expect(screen.getByTestId("location").textContent).toBe("/overview"), {
+      timeout: 5_000,
+    });
+    expect(await screen.findByRole("navigation", { name: "Main" })).toBeTruthy();
+    expect(screen.queryByRole("heading", { name: "Review the license" })).toBeNull();
+  }, 20_000);
+
+  it("opens Chats in the new workspace", async () => {
+    openSignUp();
+    renderAt("/");
+    await signUpWithOrganization({ license: false });
+
+    await landsOn("/overview");
+    const rail = await screen.findByRole("navigation", { name: "Main" });
+    fireEvent.click(within(rail).getByRole("link", { name: "Chats" }));
+    await landsOn("/chats");
+    // The chat UI is loaded when Chats first opens.
+    expect(await screen.findByText("No agents to chat with yet.")).toBeTruthy();
+    expect(screen.queryByText("Loading your chats…")).toBeNull();
+    expect(screen.getAllByText("Ada's Lab").length).toBeGreaterThan(0);
   });
 });
 
@@ -348,17 +521,36 @@ describe("the layout", () => {
     await landsOn("/overview");
   });
 
-  it("shows a member the new rail", async () => {
+  it("shows a member the new rail, with Rooms where the server has no Chats", async () => {
     mockFetch(signedInAs("member"));
     renderAt("/overview");
-    expect(await railLabels()).toEqual([
-      "Home",
-      "Agents",
-      "Rooms",
-      "Templates",
-      "Resources",
-      "Settings",
-    ]);
+    expect(await railLabels()).toEqual(["Home", "Agents", "Rooms", "Templates", "Resources", "Settings"]);
+  });
+
+  it("leaves Rooms off the rail where rooms are listed in Chats", async () => {
+    mockFetch(signedInAs("member", { flags: ["gateway_chats"] }));
+    renderAt("/overview");
+    expect(await railLabels()).toEqual(["Home", "Chats", "Agents", "Templates", "Resources", "Settings"]);
+  });
+
+  it.each([
+    ["/rooms", "/chats?tab=rooms"],
+    ["/rooms/groups", "/settings/room-groups"],
+    ["/rooms/graph", "/settings/room-graph"],
+  ])("sends %s, no page of its own where there are Chats, to %s", async (from, to) => {
+    mockFetch(signedInAs("member", { flags: ["gateway_chats"] }));
+    renderAt(from);
+    await landsOn(to);
+  });
+
+  it.each([
+    ["/rooms", { name: "Rooms", level: 5 }],
+    ["/rooms/new", { name: "New room", level: 5 }],
+  ])("keeps %s a page of its own where the server has no Chats", async (path, heading) => {
+    mockFetch({ ...signedInAs("member"), "/rooms": [200, []] });
+    renderAt(path);
+    expect(await screen.findByRole("heading", heading)).toBeTruthy();
+    await landsOn(path);
   });
 
   it("shows the Settings cog without a label, and every other item with one", async () => {
@@ -462,6 +654,8 @@ describe("the layout", () => {
       expect(await menuLabels("Settings")).toEqual([
         "General",
         "Users",
+        "Room groups",
+        "Rooms graph",
         "Messaging apps",
         "API keys",
         "Guardrails",
@@ -469,20 +663,24 @@ describe("the layout", () => {
       ]);
     });
 
-    it("gives a workspace admin Devices and Connectors where they run", async () => {
+    it("gives a workspace admin AI providers, Devices and Connectors where they run", async () => {
       mockFetch(
         signedInAs("workspace_admin", {
-          flags: ["agent_management", "service_connections"],
+          flags: ["agent_management", "service_connections", "decision_routing"],
         }),
       );
       renderAt("/settings/general");
       expect(await menuLabels("Settings")).toEqual([
         "General",
         "Users",
+        "Room groups",
+        "Rooms graph",
         "Messaging apps",
         "Connectors",
         "API keys",
         "Guardrails",
+        "Message routing",
+        "AI providers",
         "Devices",
         "Your account",
       ]);
@@ -600,6 +798,20 @@ describe("the layout", () => {
         "Users",
         "Guardrails",
         "Audit log",
+        "Plans & billing",
+      ]);
+    });
+
+    it("shows an organization admin the Free Beta on Plans & billing", async () => {
+      mockFetch(signedInAs("org_admin"));
+      renderAt("/settings/org/billing");
+      const panel = await screen.findByRole("region", { name: "Build your human-agent hybrid team now." });
+      expect(within(panel).getByText("Free Beta for Switch Cloud")).toBeTruthy();
+      expect(within(panel).getAllByRole("listitem").map((row) => row.textContent)).toEqual([
+        "A free cloud device to host your agents",
+        "Unlimited rooms",
+        "Free until 9 Mar 2027",
+        "Self-hosting version is open source",
       ]);
     });
 
@@ -716,34 +928,88 @@ describe("the layout", () => {
 
   describe("the top bar", () => {
     async function openSwitcher() {
-      fireEvent.click(await screen.findByRole("button", { name: /Acme Group\s*\/\s*Acme/ }));
+      fireEvent.click(await screen.findByRole("button", { name: "Acme Group" }));
       return screen.findByRole("menu", { name: "Workspaces" });
     }
 
-    it("names the organization, the workspace and the page", async () => {
+    it("names the organization alone, and not the page, where its one workspace goes by it", async () => {
+      mockFetch(signedInAs("member"));
+      renderAt("/agents");
+      const crumb = await screen.findByRole("button", { name: "Acme Group" });
+      expect(crumb.parentElement!.textContent).toBe("Acme Group");
+    });
+
+    it("names the organization and the workspace where it has several here", async () => {
+      mockFetch(signedInAs("org_admin", { tenants: [design, beta] }));
+      renderAt("/agents");
+      fireEvent.click(await screen.findByRole("button", { name: /Acme Group\s*\/\s*Acme/ }));
+      const menu = await screen.findByRole("menu", { name: "Workspaces" });
+      // A heading over its workspaces, and Beta Holdings's one as a row of its own.
+      expect(within(menu).getAllByText("Acme Group")).toHaveLength(1);
+      expect(within(menu).getByRole("menuitem", { current: true }).textContent).toContain("Acme");
+      expect(within(menu).getByText("Design")).toBeTruthy();
+      expect(within(menu).getAllByText("Beta Holdings")).toHaveLength(1);
+    });
+
+    it("opens what the Free Beta offers from its pill, and closes it again", async () => {
       mockFetch(signedInAs("member"));
       renderAt("/rooms");
-      expect(await screen.findByRole("button", { name: /Acme Group\s*\/\s*Acme/ })).toBeTruthy();
-      expect(screen.getByText("Rooms", { selector: "span" })).toBeTruthy();
+      fireEvent.click(await screen.findByRole("button", { name: "Free Beta" }));
+      const dialog = await screen.findByRole("dialog", { name: "Build your human-agent hybrid team now." });
+      expect(within(dialog).getByText("Free until 9 Mar 2027")).toBeTruthy();
+      fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    });
+
+    it("leads with the product badge, which offers Switch Trust in a new tab", async () => {
+      mockFetch(signedInAs("member"));
+      renderAt("/rooms");
+      const badge = await screen.findByRole("button", { name: "Rooms" });
+      expect(badge.getAttribute("aria-expanded")).toBe("false");
+      fireEvent.click(badge);
+      const menu = await screen.findByRole("menu", { name: "Switch product" });
+      expect(badge.getAttribute("aria-expanded")).toBe("true");
+      const rooms = within(menu).getByRole("menuitemradio", { name: /^Rooms/ });
+      const trust = within(menu).getByRole("menuitemradio", { name: /^Trust/ });
+      expect(rooms.getAttribute("aria-checked")).toBe("true");
+      expect(trust.getAttribute("aria-checked")).toBe("false");
+      expect(trust.getAttribute("href")).toBe("https://app.switchagents.ai");
+      expect(trust.getAttribute("target")).toBe("_blank");
+      fireEvent.click(rooms);
+      await waitFor(() => expect(screen.queryByRole("menu", { name: "Switch product" })).toBeNull());
+    });
+
+    it("offers the Switch Trust the server pairs with", async () => {
+      const routes = signedInAs("member");
+      const [status, body] = routes["/auth/session"];
+      routes["/auth/session"] = [status, { ...(body as object), trust_url: "https://trust.example.test" }];
+      mockFetch(routes);
+      renderAt("/rooms");
+      fireEvent.click(await screen.findByRole("button", { name: "Rooms" }));
+      const menu = await screen.findByRole("menu", { name: "Switch product" });
+      const trust = within(menu).getByRole("menuitemradio", { name: /^Trust/ });
+      expect(trust.getAttribute("href")).toBe("https://trust.example.test");
     });
 
     it("names only the workspace where it belongs to no organization", async () => {
       mockFetch(signedInAs("member", { inOrganization: false }));
-      renderAt("/rooms");
+      renderAt("/agents");
       const crumb = await screen.findByRole("button", { name: "Acme" });
       expect(crumb.getAttribute("aria-haspopup")).toBe("menu");
     });
 
     it("lists the workspaces by organization, with their users and agents", async () => {
       mockFetch(signedInAs("member", { tenants: [beta] }));
-      renderAt("/rooms");
+      renderAt("/agents");
       const menu = await openSwitcher();
-      expect(within(menu).getByText("Acme Group")).toBeTruthy();
-      expect(within(menu).getByText("Beta Holdings")).toBeTruthy();
-      expect(await within(menu).findByText("3 users · 2 agents")).toBeTruthy();
-      expect(within(menu).getByText("1 user · 0 agents")).toBeTruthy();
+      // Each organization has one workspace here: one row, named for it, with
+      // the workspace's own name beside its counts, and no heading repeating it.
+      expect(within(menu).getAllByText("Acme Group")).toHaveLength(1);
+      expect(within(menu).getAllByText("Beta Holdings")).toHaveLength(1);
+      expect(await within(menu).findByText("Acme · 3 users · 2 agents")).toBeTruthy();
+      expect(within(menu).getByText("Beta Co · 1 user · 0 agents")).toBeTruthy();
       const current = within(menu).getByRole("menuitem", { current: true });
-      expect(current.textContent).toContain("Acme");
+      expect(current.textContent).toContain("Acme Group");
     });
 
     it("names the organization of a workspace the operator entered on the operator flag alone", async () => {
@@ -786,8 +1052,8 @@ describe("the layout", () => {
           },
         ],
       });
-      renderAt("/rooms");
-      fireEvent.click(await screen.findByRole("button", { name: /Gamma Corp\s*\/\s*Gamma/ }));
+      renderAt("/agents");
+      fireEvent.click(await screen.findByRole("button", { name: "Gamma Corp" }));
       const menu = await screen.findByRole("menu", { name: "Workspaces" });
       for (const heading of ["Acme Group", "Beta Holdings", "Gamma Corp"]) {
         expect(within(menu).getByText(heading)).toBeTruthy();
@@ -800,7 +1066,7 @@ describe("the layout", () => {
         ...signedInAs("member", { tenants: [beta] }),
         "/tenants/counts": [500, { detail: "counts unavailable" }],
       });
-      renderAt("/rooms");
+      renderAt("/agents");
       const menu = await openSwitcher();
       expect(
         await within(menu).findByText(/Could not load how many users and agents.*counts unavailable/),
@@ -809,7 +1075,7 @@ describe("the layout", () => {
     });
 
     it.each([
-      ["a list, staying on it", "/rooms", "/rooms"],
+      ["a list, staying on it", "/agents", "/agents"],
       ["one room, going to the landing page", "/rooms/r1", "/"],
     ])("switches to the workspace chosen from %s", async (_, from, to) => {
       const assign = vi.fn();
@@ -824,9 +1090,9 @@ describe("the layout", () => {
           ...signedInAs("member", { tenants: [beta] }),
           "/tenants/t2/switch": [200, { ok: true }],
         });
-        renderAt("/rooms");
+        renderAt("/agents");
         const menu = await openSwitcher();
-        fireEvent.click(within(menu).getByText("Beta Co"));
+        fireEvent.click(within(menu).getByText("Beta Holdings"));
         await waitFor(() => expect(assign).toHaveBeenCalledWith(to));
         expect(
           vi.mocked(fetch).mock.calls.some(([input]) => String(input).endsWith("/tenants/t2/switch")),
@@ -843,7 +1109,7 @@ describe("the layout", () => {
     it("lets a workspace admin or an organization admin invite people", async () => {
       for (const role of ["workspace_admin", "org_admin"] as const) {
         mockFetch(signedInAs(role));
-        renderAt("/rooms");
+        renderAt("/agents");
         const menu = await openSwitcher();
         fireEvent.click(within(menu).getByRole("menuitem", { name: "Invite people to Acme" }));
         expect(await screen.findByRole("dialog", { name: "Invite users to Acme" })).toBeTruthy();
@@ -853,14 +1119,14 @@ describe("the layout", () => {
 
     it("does not offer a member to invite people", async () => {
       mockFetch(signedInAs("member"));
-      renderAt("/rooms");
+      renderAt("/agents");
       const menu = await openSwitcher();
       expect(within(menu).queryByRole("menuitem", { name: /Invite people/ })).toBeNull();
     });
 
     it("links to help and the docs, and claims nothing about the system's health", async () => {
       mockFetch(signedInAs("member"));
-      renderAt("/rooms");
+      renderAt("/agents");
       const help = await screen.findByRole("link", { name: "Help" });
       expect(help.getAttribute("href")).toBe(
         "https://docs.switchagents.ai/switch-rooms/resources/troubleshooting",
@@ -879,14 +1145,28 @@ describe("the layout", () => {
   describe("the account menu", () => {
     it("leads to your account, where the password changes, and leaves switching workspace to the top bar", async () => {
       mockFetch(signedInAs("member", { tenants: [beta] }));
-      renderAt("/rooms");
+      renderAt("/agents");
       fireEvent.click(await screen.findByRole("button", { name: "Account menu" }));
       const account = await screen.findByRole("menuitem", { name: "Your account" });
       expect(account.getAttribute("href")).toBe("/settings/account");
       expect(screen.queryByText("Switch to Beta Co")).toBeNull();
       expect(screen.queryByRole("menuitem", { name: "Change password" })).toBeNull();
-      expect(screen.getByRole("menuitem", { name: "Create organization" })).toBeTruthy();
       expect(screen.getByRole("menuitem", { name: "Sign out" })).toBeTruthy();
+    });
+
+    it("does not offer to create an organization to someone who already belongs to one", async () => {
+      mockFetch(signedInAs("org_admin"));
+      renderAt("/agents");
+      fireEvent.click(await screen.findByRole("button", { name: "Account menu" }));
+      await screen.findByRole("menuitem", { name: "Your account" });
+      expect(screen.queryByRole("menuitem", { name: "Create organization" })).toBeNull();
+    });
+
+    it("offers to create an organization to someone whose workspace has none", async () => {
+      mockFetch(signedInAs("member", { inOrganization: false }));
+      renderAt("/agents");
+      fireEvent.click(await screen.findByRole("button", { name: "Account menu" }));
+      expect(await screen.findByRole("menuitem", { name: "Create organization" })).toBeTruthy();
     });
   });
 
@@ -913,12 +1193,12 @@ describe("the layout", () => {
       for (const [role, path] of [
         ["member", "/settings/org"],
         ["workspace_admin", "/settings/org/users"],
-        ["org_admin", "/settings/org/billing"],
+        ["org_admin", "/settings/org/no-such-page"],
       ] as const) {
         mockFetch(signedInAs(role));
         renderAt(path);
         expect(await screen.findByRole("navigation", { name: "Main" })).toBeTruthy();
-        expect(await screen.findByRole("button", { name: /Acme Group\s*\/\s*Acme/ })).toBeTruthy();
+        expect(await screen.findByRole("button", { name: "Acme Group" })).toBeTruthy();
         expect(screen.queryByRole("link", { name: "Back to workspace" })).toBeNull();
         expect(screen.queryByText("Organization settings")).toBeNull();
         cleanup();
@@ -1011,7 +1291,7 @@ describe("renaming the workspace", () => {
 
   it("puts the new name in the breadcrumb and the switcher as soon as it is updated", async () => {
     const { state } = serverHolding({
-      ...signedInAs("workspace_admin", { tenants: [beta] }),
+      ...signedInAs("workspace_admin", { tenants: [design, beta] }),
       ...retention,
     });
     renderAt("/settings/general");
@@ -1038,7 +1318,7 @@ describe("renaming the workspace", () => {
 
   it("reads the session again after a read already under way, which still has the old name", async () => {
     const { state, release } = serverHolding({
-      ...signedInAs("org_admin"),
+      ...signedInAs("org_admin", { tenants: [design] }),
       ...retention,
     });
     renderAt("/settings/general");
@@ -1114,7 +1394,7 @@ describe("a page that falls behind the server", () => {
 
   it("reads the session once when a restore and a tab coming back arrive together", async () => {
     mockFetch(signedInAs("member"));
-    renderAt("/rooms");
+    renderAt("/agents");
     await railLabels();
     mockFetch(signedInAs("member"));
     window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true }));
@@ -1129,14 +1409,14 @@ describe("a page that falls behind the server", () => {
 
   it("warns, keeping the page, when the session cannot be read on coming back to the tab", async () => {
     mockFetch(signedInAs("member"));
-    renderAt("/rooms");
+    renderAt("/settings/account");
     await railLabels();
     mockFetch({ ...signedInAs("member"), "/auth/session": [503, { detail: "server restarting" }] });
     comeBackToTheTab();
     expect(
       await screen.findByText(/Could not check your session with Switch: server restarting/),
     ).toBeTruthy();
-    expect(await railLabels()).toContain("Rooms");
+    expect(await railLabels()).toContain("Agents");
 
     mockFetch(signedInAs("member"));
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
@@ -1147,7 +1427,7 @@ describe("a page that falls behind the server", () => {
 
   it("fails loud when a restored page cannot be checked, since it may be another workspace's", async () => {
     mockFetch(signedInAs("member"));
-    renderAt("/rooms");
+    renderAt("/agents");
     await railLabels();
     mockFetch({ ...signedInAs("member"), "/auth/session": [503, { detail: "server restarting" }] });
     window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true }));
@@ -1201,16 +1481,16 @@ describe("what the server's answers say about the session", () => {
         const path = String(input).replace(/^\/gateway/, "").split("?")[0];
         if (path === "/auth/session" && sessionReads++ > 0)
           return new Response(JSON.stringify({ detail: "Session ended" }), { status: 401 });
-        if (path === "/rooms")
+        if (path === "/agents")
           return new Response(JSON.stringify({ detail: "Session ended" }), { status: 401 });
         const [status, body] = routes[path] ?? [404, { detail: `unmocked ${path}` }];
         return new Response(JSON.stringify(body), { status });
       }),
     );
-    renderAt("/rooms?q=ops");
+    renderAt("/agents?q=ops");
     await waitFor(() => expect(reload).toHaveBeenCalled());
     expect(JSON.parse(window.sessionStorage.getItem("switch.workspaceLinkAfterSignIn") ?? "null")).toMatchObject({
-      path: "/rooms?q=ops",
+      path: "/agents?q=ops",
       workspace: "t1",
     });
   });
@@ -1234,7 +1514,7 @@ describe("what the server's answers say about the session", () => {
 
   it("names the workspace the page shows on its writes", async () => {
     mockFetch(signedInAs("member"));
-    renderAt("/rooms");
+    renderAt("/agents");
     await railLabels();
     mockFetch({ ...signedInAs("member"), "/api-keys": [200, {}] });
     await gatewayFetch("/gateway/api-keys", { method: "POST" });
@@ -1244,7 +1524,7 @@ describe("what the server's answers say about the session", () => {
 
   it("says the tab shows another workspace, offering a reload, when a write is refused for it", async () => {
     mockFetch(signedInAs("member"));
-    renderAt("/rooms");
+    renderAt("/agents");
     await railLabels();
     mockFetch({
       ...signedInAs("member"),
@@ -1352,14 +1632,14 @@ describe("a link naming a workspace", () => {
 
   it("does not switch to a workspace the session is not in, and says so", async () => {
     mockFetch(signedInAs("operator"));
-    renderAt("/rooms?workspace=t9");
+    renderAt("/agents?workspace=t9");
     // The operator is also told where they act on someone else's.
     expect(
       await screen.findByText(
         `The link you followed is for a workspace you aren't in, so this is Acme. ${OPERATOR_ELSEWHERE}`,
       ),
     ).toBeTruthy();
-    await landsOn("/rooms");
+    await landsOn("/agents");
     expect(switchedTo("t9")).toBe(false);
     expect(replace).not.toHaveBeenCalled();
   });
@@ -1398,7 +1678,7 @@ describe("a link naming a workspace", () => {
 
   it("lets the notice be put away", async () => {
     mockFetch(signedInAs("member"));
-    renderAt("/rooms?workspace=t9");
+    renderAt("/agents?workspace=t9");
     const notice = await screen.findByText(/The link you followed/);
     fireEvent.click(within(notice.closest('[role="alert"]') as HTMLElement).getByRole("button"));
     await waitFor(() => expect(screen.queryByText(/The link you followed/)).toBeNull());
@@ -1409,13 +1689,13 @@ describe("a link naming a workspace", () => {
       ...signedInAs("member", { tenants: [beta] }),
       "/tenants/t2/switch": [403, { detail: "Not a member of this workspace" }],
     });
-    renderAt("/rooms?workspace=t2");
+    renderAt("/agents?workspace=t2");
     expect(
       await screen.findByText(
         /Couldn't switch to the workspace the link you followed is for: Not a member of this workspace/,
       ),
     ).toBeTruthy();
-    await landsOn("/rooms");
+    await landsOn("/agents");
     expect(replace).not.toHaveBeenCalled();
   });
 
@@ -1426,13 +1706,14 @@ describe("a link naming a workspace", () => {
       "/auth/login": [200, { id: "u1", name: "Ada", email: "ada@example.com" }],
     });
     renderAt("/rooms/r1?tab=documents&workspace=t2");
-    expect(await screen.findByText("Switch Gateway")).toBeTruthy();
+    expect(await screen.findByRole("heading", { name: "Sign in to Switch Rooms" })).toBeTruthy();
     expect(switchedTo("t2")).toBe(false);
 
     fireEvent.change(await screen.findByLabelText(/^Email/), {
       target: { value: "ada@example.com" },
     });
-    fireEvent.change(screen.getByLabelText(/^Password/), { target: { value: "pw" } });
+    fireEvent.click(screen.getByRole("button", { name: "Continue with email" }));
+    fireEvent.change(await screen.findByLabelText(/^Password/), { target: { value: "pw" } });
     fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
     await waitFor(() =>
       expect(replace).toHaveBeenCalledWith(`${origin}/rooms/r1?tab=documents&workspace=t2`),
@@ -1454,11 +1735,267 @@ describe("a link naming a workspace", () => {
       ...signedInAs("member"),
       "/auth/logout": [200, {}],
     });
-    renderAt("/rooms");
+    renderAt("/agents");
     await railLabels();
     keepLinkForSignIn({ path: "/agents/a1", workspace: "t2" });
     fireEvent.click(await screen.findByRole("button", { name: "Account menu" }));
     fireEvent.click(await screen.findByRole("menuitem", { name: "Sign out" }));
     await waitFor(() => expect(window.sessionStorage.length).toBe(0));
+  });
+});
+
+const signedOut: Routes = { "/auth/session": [401, { detail: "Not authenticated" }] };
+
+describe("signing in", () => {
+  it("goes straight to the identity provider when it is the only way in, to come back to the page asked for", async () => {
+    mockFetch({
+      ...signedOut,
+      "/auth/config": [200, { ...authConfig, password_login_enabled: false, signup_mode: "invite_only" }],
+    });
+    renderAt("/rooms");
+    await waitFor(() =>
+      expect(leaveFor).toHaveBeenCalledWith("/gateway/auth/oidc/login?next=%2Frooms"),
+    );
+    expect(leaveFor).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("heading", { name: "Sign in to Switch Rooms" })).toBeNull();
+    expect(screen.getByLabelText("Signing you in")).toBeTruthy();
+  });
+
+  it("goes straight to the single configured login option", async () => {
+    mockFetch({
+      ...signedOut,
+      "/auth/config": [
+        200,
+        {
+          ...authConfig,
+          password_login_enabled: false,
+          oidc_login_options: [{ id: "google", label: "Google" }],
+        },
+      ],
+    });
+    renderAt("/");
+    await waitFor(() =>
+      expect(leaveFor).toHaveBeenCalledWith("/gateway/auth/oidc/login?provider=google"),
+    );
+  });
+
+  it("offers a choice instead of going anywhere when there is one to make", async () => {
+    mockFetch({
+      ...signedOut,
+      "/auth/config": [
+        200,
+        {
+          ...authConfig,
+          password_login_enabled: false,
+          oidc_login_options: [
+            { id: "google", label: "Google" },
+            { id: "microsoft", label: "Microsoft" },
+          ],
+        },
+      ],
+    });
+    renderAt("/");
+    expect(await screen.findByRole("button", { name: "Continue with Google" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Sign in" })).toBeNull();
+    expect(screen.queryByText("or")).toBeNull();
+    expect(leaveFor).not.toHaveBeenCalled();
+  });
+
+  it("does not hand someone who signed out back to the identity provider", async () => {
+    markSignedOut();
+    mockFetch({
+      ...signedOut,
+      "/auth/config": [200, { ...authConfig, password_login_enabled: false }],
+    });
+    renderAt("/");
+    expect(await screen.findByText("You're signed out.")).toBeTruthy();
+    expect(await screen.findByRole("button", { name: "Continue with Example SSO" })).toBeTruthy();
+    expect(leaveFor).not.toHaveBeenCalled();
+  });
+
+  it("remembers a sign-out, so the sign-in page that follows waits to be asked", async () => {
+    mockFetch({
+      ...signedInAs("member"),
+      "/auth/logout": [200, { ok: true }],
+      "/auth/config": [200, { ...authConfig, password_login_enabled: false }],
+    });
+    renderAt("/rooms");
+    fireEvent.click(await screen.findByRole("button", { name: "Account menu" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Sign out" }));
+    expect(await screen.findByText("You're signed out.")).toBeTruthy();
+    expect(signedOutOnPurpose()).toBe(true);
+    expect(leaveFor).not.toHaveBeenCalled();
+  });
+
+  it("forgets the sign-out once someone is signed in again", async () => {
+    markSignedOut();
+    mockFetch(signedInAs("member"));
+    renderAt("/rooms");
+    await railLabels();
+    expect(signedOutOnPurpose()).toBe(false);
+  });
+
+  it("stops handing off, and says so, when the last sign-in did not finish", async () => {
+    noteHandOff(Date.now());
+    mockFetch({
+      ...signedOut,
+      "/auth/config": [200, { ...authConfig, password_login_enabled: false }],
+    });
+    renderAt("/");
+    expect(await screen.findByText(/Signing in didn't finish, so you're back here/)).toBeTruthy();
+    expect(await screen.findByRole("button", { name: "Continue with Example SSO" })).toBeTruthy();
+    expect(leaveFor).not.toHaveBeenCalled();
+  });
+
+  it("says why the last sign-in failed, and waits to be asked rather than handing off again", async () => {
+    mockFetch({
+      ...signedOut,
+      "/auth/config": [200, { ...authConfig, password_login_enabled: false }],
+    });
+    renderAt("/login?sign_in_error=impersonation&next=%2Frooms");
+    expect(
+      await screen.findByText(
+        "Switch can't be signed in to on someone else's behalf. Sign in as yourself.",
+      ),
+    ).toBeTruthy();
+    // Said once: dropped from the address, so a reload hands off as usual.
+    await landsOn("/login?next=%2Frooms");
+    expect(await screen.findByRole("button", { name: "Continue with Example SSO" })).toBeTruthy();
+    expect(leaveFor).not.toHaveBeenCalled();
+  });
+
+  it("names a sign-in failure it has no words for", async () => {
+    mockFetch({ ...signedOut, "/auth/config": [200, authConfig] });
+    renderAt("/login?sign_in_error=something_new");
+    expect(await screen.findByText("Signing in didn't finish (something_new). Try again.")).toBeTruthy();
+  });
+
+  it("says what signing out could not end, once, on the sign-in page it comes back to", async () => {
+    keepSignOutNotice("2 sign-ins at WorkOS could not be ended.");
+    mockFetch({
+      ...signedOut,
+      "/auth/config": [200, { ...authConfig, password_login_enabled: false }],
+    });
+    renderAt("/login");
+    expect(await screen.findByText("2 sign-ins at WorkOS could not be ended.")).toBeTruthy();
+    expect(leaveFor).not.toHaveBeenCalled();
+    expect(readSignOutNotice()).toBeNull();
+  });
+
+  it("comes back to the page asked for after signing in with a password", async () => {
+    mockFetch({ ...signedOut, "/auth/config": [200, authConfig] });
+    renderAt("/rooms");
+    await landsOn("/login?next=%2Frooms");
+    mockFetch({ ...signedInAs("member"), "/auth/login": [200, { id: "u1" }] });
+    fireEvent.change(await screen.findByLabelText(/Email/), { target: { value: "ada@example.com" } });
+    fireEvent.click(screen.getByRole("button", { name: "Continue with email" }));
+    fireEvent.change(await screen.findByLabelText(/Password/), { target: { value: "pw" } });
+    fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
+    await landsOn("/rooms");
+  });
+
+  it("lands on the home page when told to come back somewhere off the dashboard", async () => {
+    mockFetch(signedInAs("member"));
+    renderAt("/login?next=%2F%2Felsewhere.example.test%2F");
+    await landsOn("/");
+  });
+
+  it("asks to choose an organization where each has one workspace", async () => {
+    mockFetch({
+      "/auth/session": [
+        200,
+        session({
+          state: "needs_selection",
+          tenants: [beta, acme],
+          organizations_in_directory: true,
+        }),
+      ],
+      "/feature-flags": [200, { flags: [] }],
+      "/organizations": [
+        200,
+        [
+          { id: "o1", slug: "acme-group", name: "Acme Group", role: "org_admin" },
+          { id: "o2", slug: "beta-holdings", name: "Beta Holdings", role: "member" },
+        ],
+      ],
+    });
+    renderAt("/");
+    expect(await screen.findByRole("heading", { name: "Choose an organization" })).toBeTruthy();
+    // The rows are the organizations, not their workspaces, under no heading.
+    expect(await screen.findByRole("button", { name: /Acme Group/ })).toBeTruthy();
+    expect(screen.getByRole("button", { name: /Beta Holdings/ })).toBeTruthy();
+    expect(screen.queryByText("Acme", { exact: true })).toBeNull();
+  });
+
+  it("signs out, and says what could not be ended, when some sign-ins elsewhere stay", async () => {
+    mockFetch({
+      ...signedInAs("member"),
+      "/auth/sessions/revoke": [
+        502,
+        { detail: "1 sign-in at WorkOS could not be ended.", end_session_url: null },
+      ],
+      "/auth/config": [200, authConfig],
+    });
+    renderAt("/rooms");
+    fireEvent.click(await screen.findByRole("button", { name: "Account menu" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Sign out of all devices" }));
+    expect(await screen.findByRole("heading", { name: "Sign in to Switch Rooms" })).toBeTruthy();
+    expect(await screen.findByText("1 sign-in at WorkOS could not be ended.")).toBeTruthy();
+    expect(signedOutOnPurpose()).toBe(true);
+  });
+});
+
+describe("signing out of a sign-in at WorkOS", () => {
+  const originalLocation = window.location;
+  const assign = vi.fn();
+
+  beforeEach(() => {
+    Object.defineProperty(window, "location", {
+      configurable: true,
+      writable: true,
+      value: { ...originalLocation, assign },
+    });
+  });
+
+  afterEach(() => {
+    assign.mockClear();
+    Object.defineProperty(window, "location", {
+      configurable: true,
+      writable: true,
+      value: originalLocation,
+    });
+  });
+
+  it("leaves for WorkOS to end it, coming back to a sign-in that hands straight off again", async () => {
+    // An invitation to follow, so the screen is the one before a workspace,
+    // which the next person to sign in must not inherit.
+    storePendingInvite("abc");
+    mockFetch({
+      ...signedInAs("org_admin"),
+      "/auth/logout": [200, { ok: true, end_session_url: "https://auth.example.test/logout" }],
+    });
+    renderAt("/");
+    fireEvent.click(await screen.findByRole("button", { name: "Sign out" }));
+    await waitFor(() => expect(assign).toHaveBeenCalledWith("https://auth.example.test/logout"));
+    expect(signedOutOnPurpose()).toBe(false);
+    expect(window.sessionStorage.getItem("switch.pendingInvite")).toBeNull();
+  });
+
+  it("keeps what signing out of every device could not end for the page it comes back to", async () => {
+    mockFetch({
+      ...signedInAs("member"),
+      "/auth/sessions/revoke": [
+        502,
+        {
+          detail: "1 sign-in at WorkOS could not be ended.",
+          end_session_url: "https://auth.example.test/logout",
+        },
+      ],
+    });
+    renderAt("/rooms");
+    fireEvent.click(await screen.findByRole("button", { name: "Account menu" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Sign out of all devices" }));
+    await waitFor(() => expect(assign).toHaveBeenCalledWith("https://auth.example.test/logout"));
+    expect(readSignOutNotice()).toBe("1 sign-in at WorkOS could not be ended.");
   });
 });

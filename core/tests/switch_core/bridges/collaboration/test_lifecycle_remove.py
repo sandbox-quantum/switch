@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import re
 import uuid
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -26,6 +26,7 @@ from switch_core.db.stores.client_store import ClientStore
 from switch_core.db.stores.collaboration_bridge_store import CollaborationBridgeStore
 from switch_core.db.stores.external_user_store import ExternalUserStore
 from switch_core.db.stores.room_store import RoomStore
+from switch_core.tenant_context import tenant_scope
 from tests.ownership import SoleOwner
 
 
@@ -498,7 +499,9 @@ async def test_a_bridge_that_cannot_start_is_not_left_registered(
     monkeypatch.setattr(service, "check_outbound_urls", reachable)
     monkeypatch.setattr(service, "start", refuse)
     monkeypatch.setattr(
-        MattermostAdapter, "verify_credentials", classmethod(lambda cls, c: accept(c))
+        MattermostAdapter,
+        "verify_credentials",
+        classmethod(lambda cls, c, *, outbound_policy: accept(c)),
     )
 
     with pytest.raises(RuntimeError, match="could not start"):
@@ -546,7 +549,9 @@ async def test_a_failed_cleanup_does_not_hide_why_the_bridge_could_not_start(
     monkeypatch.setattr(service, "start", refuse)
     monkeypatch.setattr(service, "remove", remove_fails)
     monkeypatch.setattr(
-        MattermostAdapter, "verify_credentials", classmethod(lambda cls, c: accept(c))
+        MattermostAdapter,
+        "verify_credentials",
+        classmethod(lambda cls, c, *, outbound_policy: accept(c)),
     )
 
     with pytest.raises(RuntimeError, match="could not start"):
@@ -564,3 +569,179 @@ async def test_a_failed_cleanup_does_not_hide_why_the_bridge_could_not_start(
         )
 
     assert "could not be removed after failing to start" in caplog.text
+
+
+class TestRemoveTenantValidation:
+    async def test_remove_refuses_when_bridge_belongs_to_different_tenant(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        session = MagicMock()
+        session.__aenter__ = AsyncMock(return_value=session)
+        session.__aexit__ = AsyncMock(return_value=None)
+        factory = MagicMock(return_value=session)
+        client_lifecycle = MagicMock()
+        service = _service(factory, client_lifecycle)
+
+        running_adapter = MagicMock()
+        running_adapter.withdraw = AsyncMock()
+        running_bridge = MagicMock()
+        running_bridge.adapter = running_adapter
+        running_bridge.tenant_id = "tenant-b"
+        service._bridges["bridge-b"] = running_bridge
+
+        monkeypatch.setattr(
+            "switch_core.bridges.collaboration.lifecycle_service.tenant_of_collaboration_bridge",
+            AsyncMock(return_value="tenant-b"),
+        )
+
+        with tenant_scope("tenant-a"):
+            with pytest.raises(ValueError, match="Bridge not found: bridge-b"):
+                await service.remove("bridge-b")
+
+        running_adapter.withdraw.assert_not_called()
+        assert "bridge-b" in service._bridges
+
+    async def test_remove_refuses_when_bridge_does_not_exist(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        session = MagicMock()
+        session.__aenter__ = AsyncMock(return_value=session)
+        session.__aexit__ = AsyncMock(return_value=None)
+        factory = MagicMock(return_value=session)
+        service = _service(factory, MagicMock())
+
+        monkeypatch.setattr(
+            "switch_core.bridges.collaboration.lifecycle_service.tenant_of_collaboration_bridge",
+            AsyncMock(return_value=None),
+        )
+
+        with tenant_scope("tenant-a"):
+            with pytest.raises(ValueError, match="Bridge not found: no-such-bridge"):
+                await service.remove("no-such-bridge")
+
+    async def test_remove_succeeds_and_scopes_session_when_tenant_matches(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        session = MagicMock()
+        session.__aenter__ = AsyncMock(return_value=session)
+        session.__aexit__ = AsyncMock(return_value=None)
+        session.commit = AsyncMock()
+        factory = MagicMock(return_value=session)
+        client_lifecycle = MagicMock()
+        client_lifecycle.stop = AsyncMock()
+        client_lifecycle.delete_record = AsyncMock()
+
+        bridge_store = MagicMock()
+        bridge_mock = MagicMock(
+            client_id="client-bridge", type="mattermost", created_at=None
+        )
+        bridge_store.get = AsyncMock(return_value=bridge_mock)
+        bridge_store.delete = AsyncMock()
+
+        ext_user_store = MagicMock()
+        ext_user_store.get_by_bridge = AsyncMock(return_value=[])
+        ext_user_store.delete_by_bridge = AsyncMock()
+
+        room_store = MagicMock()
+        room_store.get_by_bridge = AsyncMock(return_value=[])
+
+        service = CollaborationBridgeLifecycleService(
+            bridge_store=bridge_store,
+            external_user_store=ext_user_store,
+            bridge_message_map_store=MagicMock(),
+            room_store=room_store,
+            agent_store=MagicMock(),
+            client_store=MagicMock(),
+            client_lifecycle=client_lifecycle,
+            room_service=MagicMock(),
+            provisioning=MagicMock(),
+            session_factory=factory,
+            config=MagicMock(),
+            client_factory=MagicMock(),
+            session_activity_listener=MagicMock(),
+            session_activity_service=MagicMock(),
+            connections=MagicMock(),
+            ownership=SoleOwner(),
+            cursor_writer=MagicMock(),
+        )
+
+        monkeypatch.setattr(
+            "switch_core.bridges.collaboration.lifecycle_service.tenant_of_collaboration_bridge",
+            AsyncMock(return_value="tenant-a"),
+        )
+        monkeypatch.setattr(
+            "switch_core.bridges.collaboration.lifecycle_service.milestone_claimed",
+            AsyncMock(return_value=False),
+        )
+
+        with tenant_scope("tenant-a"):
+            await service.remove("bridge-a")
+
+        bridge_store.delete.assert_awaited_once_with(session, "bridge-a")
+        client_lifecycle.delete_record.assert_awaited_once_with(
+            session, "client-bridge"
+        )
+        session.commit.assert_awaited_once()
+
+    async def test_remove_unbound_scopes_session_to_resolved_tenant(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        session = MagicMock()
+        session.__aenter__ = AsyncMock(return_value=session)
+        session.__aexit__ = AsyncMock(return_value=None)
+        session.commit = AsyncMock()
+        factory = MagicMock(return_value=session)
+        client_lifecycle = MagicMock()
+        client_lifecycle.stop = AsyncMock()
+        client_lifecycle.delete_record = AsyncMock()
+
+        bridge_store = MagicMock()
+        bridge_mock = MagicMock(
+            client_id="client-bridge", type="mattermost", created_at=None
+        )
+        bridge_store.get = AsyncMock(return_value=bridge_mock)
+        bridge_store.delete = AsyncMock()
+
+        ext_user_store = MagicMock()
+        ext_user_store.get_by_bridge = AsyncMock(return_value=[])
+        ext_user_store.delete_by_bridge = AsyncMock()
+
+        room_store = MagicMock()
+        room_store.get_by_bridge = AsyncMock(return_value=[])
+
+        service = CollaborationBridgeLifecycleService(
+            bridge_store=bridge_store,
+            external_user_store=ext_user_store,
+            bridge_message_map_store=MagicMock(),
+            room_store=room_store,
+            agent_store=MagicMock(),
+            client_store=MagicMock(),
+            client_lifecycle=client_lifecycle,
+            room_service=MagicMock(),
+            provisioning=MagicMock(),
+            session_factory=factory,
+            config=MagicMock(),
+            client_factory=MagicMock(),
+            session_activity_listener=MagicMock(),
+            session_activity_service=MagicMock(),
+            connections=MagicMock(),
+            ownership=SoleOwner(),
+            cursor_writer=MagicMock(),
+        )
+
+        monkeypatch.setattr(
+            "switch_core.bridges.collaboration.lifecycle_service.tenant_of_collaboration_bridge",
+            AsyncMock(return_value="tenant-x"),
+        )
+        monkeypatch.setattr(
+            "switch_core.bridges.collaboration.lifecycle_service.milestone_claimed",
+            AsyncMock(return_value=False),
+        )
+
+        await service.remove("bridge-x")
+
+        bridge_store.delete.assert_awaited_once_with(session, "bridge-x")
+        client_lifecycle.delete_record.assert_awaited_once_with(
+            session, "client-bridge"
+        )
+        session.commit.assert_awaited_once()

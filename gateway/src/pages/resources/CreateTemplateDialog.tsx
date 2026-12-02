@@ -1,4 +1,4 @@
-import UploadFileIcon from "@mui/icons-material/UploadFile";
+import { FileUp } from "lucide-react";
 import {
   Alert,
   Button,
@@ -181,7 +181,7 @@ export default function CreateTemplateDialog({
           />
           <Stack direction="row" spacing={1} alignItems="center">
             <Button
-              startIcon={<UploadFileIcon />}
+              startIcon={<FileUp size="1em" />}
               onClick={() => fileInput.current?.click()}
               disabled={submitting}
             >

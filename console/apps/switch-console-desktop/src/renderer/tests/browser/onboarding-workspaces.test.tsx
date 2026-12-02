@@ -19,6 +19,7 @@ const listPendingInvitations = vi.hoisted(() => vi.fn());
 const acceptPendingInvitation = vi.hoisted(() => vi.fn());
 const listJoinableWorkspaces = vi.hoisted(() => vi.fn());
 const joinByDomain = vi.hoisted(() => vi.fn());
+const workspaceCreation = vi.hoisted(() => vi.fn());
 
 vi.hoisted(() => {
   window.electronAPI ??= {
@@ -34,6 +35,7 @@ vi.mock('@renderer/lib/ipc', () => ({
       resolveWorkspaces,
       listPendingInvitations,
       listJoinableWorkspaces,
+      workspaceCreation,
       switchCloud: () => Promise.resolve(null),
     },
     embeddedController: { precheckProviders: () => {} },
@@ -42,6 +44,11 @@ vi.mock('@renderer/lib/ipc', () => ({
 }));
 
 vi.mock('@renderer/features/workspaces/workspaces-store', () => ({
+  workspaceCreationKey: (serverId: string, workspaceId: string | null) => [
+    'workspace-creation',
+    serverId,
+    workspaceId,
+  ],
   workspacesStore: {
     setActive: setActiveWorkspace,
     create: createWorkspace,
@@ -74,6 +81,7 @@ vi.mock('@renderer/features/switch-servers/switch-servers-store', () => ({
       testAccountResetEnabled: false,
     }),
     authConfigCheckFailed: () => false,
+    authConfigFailure: () => null,
     authConfigChecking: () => false,
     passwordLogin: () => Promise.resolve(true),
     oidcLogin: () => Promise.resolve(true),
@@ -131,6 +139,13 @@ beforeEach(() => {
   acceptPendingInvitation.mockReset();
   listJoinableWorkspaces.mockReset().mockResolvedValue({ kind: 'listed', workspaces: [] });
   joinByDomain.mockReset();
+  workspaceCreation.mockReset().mockResolvedValue({
+    canCreate: true,
+    canAddWorkspace: false,
+    oneWorkspacePerOrganization: true,
+    organizations: true,
+    workspaceId: 'ws-1',
+  });
   onboardingStore.reset();
 });
 
@@ -350,6 +365,39 @@ describe('picking a workspace after signing in', () => {
     expect(el.textContent).toContain('Create your workspace');
     // Nothing behind it: the picker had no list to return to.
     expect([...el.querySelectorAll('button')].map((b) => b.textContent)).not.toContain('Back');
+  });
+
+  it('offers no way to create one where the server says the account may not', async () => {
+    resolveWorkspaces.mockResolvedValue([workspace('ws-1', 'Acme'), workspace('ws-2', 'Skunk')]);
+    workspaceCreation.mockResolvedValue({
+      canCreate: false,
+      canAddWorkspace: false,
+      oneWorkspacePerOrganization: true,
+      organizations: true,
+      workspaceId: 'ws-1',
+    });
+
+    const el = await renderAtPickWorkspace();
+
+    expect(el.textContent).toContain('Acme');
+    expect(el.textContent).not.toContain('Create your own workspace');
+  });
+
+  it('asks for an invitation rather than creating one when in none and refused', async () => {
+    resolveWorkspaces.mockResolvedValue([]);
+    workspaceCreation.mockResolvedValue({
+      canCreate: false,
+      canAddWorkspace: false,
+      oneWorkspacePerOrganization: true,
+      organizations: true,
+      workspaceId: 'ws-1',
+    });
+
+    const el = await renderAtPickWorkspace();
+
+    expect(onboardingStore.page).toBe('pickWorkspace');
+    expect(el.textContent).toContain('Ask a workspace admin to invite you.');
+    expect(el.textContent).not.toContain('Create your own workspace');
   });
 
   it('goes back by a button and not only by a chevron', async () => {

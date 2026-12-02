@@ -43,9 +43,9 @@ from __future__ import annotations
 import logging
 from collections.abc import Callable
 from datetime import datetime
+from itertools import batched
 from typing import TYPE_CHECKING, Any
 
-from switch_core.accounts.suspension import owner_is_suspended
 from switch_core.db.fingerprint import Fingerprint
 from switch_core.db.session_scope import tenant_session
 from switch_core.db.tenant_lookup import all_tenant_ids
@@ -54,6 +54,7 @@ from switch_core.management.bindings import (
     reconcile_bindings,
     reconcile_controller_bindings,
 )
+from switch_core.management.placement import reattaching, went_with_its_process
 from switch_core.process_lease import ProcessLeases, read_leases
 from switch_core.tenant_context import no_tenant
 from switch_core.user_changes import MACHINE
@@ -62,15 +63,19 @@ if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
     from switch_core.bridges.agent.protocol.controller_presence import (
+        ControllerConnection as HeldConnection,
+    )
+    from switch_core.bridges.agent.protocol.controller_presence import (
         ControllerPresence,
     )
-    from switch_core.db.models import AgentController
+    from switch_core.db.models import AgentController, AgentControllerOperation
     from switch_core.db.stores.agent_controller_operation_store import (
         AgentControllerOperationStore,
     )
     from switch_core.db.stores.agent_controller_store import (
         AgentControllerStore,
         ControllerConnection,
+        HeldControllerState,
     )
     from switch_core.db.stores.agent_definition_store import AgentDefinitionStore
     from switch_core.db.stores.room_store import RoomStore
@@ -90,6 +95,9 @@ CREDENTIAL_REPLACED_SIGNAL = "controller.credential_replaced"
 OWNER_SUSPENDED_SIGNAL = "controller.owner_suspended"
 RENAMED_SIGNAL = "controller.renamed"
 CONNECTION_CHANGED_SIGNAL = "controller.connection_changed"
+
+# The most held controllers one query of the periodic re-check names.
+RENUDGE_CONTROLLERS_PER_QUERY = 1000
 
 # How many times a controller's row is read again when this process changed
 # that controller's connection while it was being read, before it is left to
@@ -154,6 +162,15 @@ class ControllerSignals:
         # Controllers, by (tenant id, controller id), whose connection this
         # process changed and whose owner has still to be told.
         self._owners_owed = bus.pending_work("controller owners", self._tell_owner)
+        # A machine another process held that is gone with nothing written
+        # about it, its move over or that process dead: no write tells its
+        # owner, so this does. Every process that saw it tells them, which
+        # costs their Console a read or two.
+        presence.use_gone_listener(
+            lambda tenant_id, controller_id: self._owners_owed.add(
+                (tenant_id, controller_id)
+            )
+        )
         bus.handle(ASSIGNMENT_CHANGED_SIGNAL, self._on_assignment_changed)
         bus.handle(OPERATION_PENDING_SIGNAL, self._on_operation_pending)
         bus.handle(REVOKED_SIGNAL, self._on_revoked)
@@ -371,7 +388,7 @@ class ControllerSignals:
                     continue
                 self._apply_connection(controller, leases, rooms[controller.id])
         for controller_id in elsewhere - seen:
-            self._presence.held_elsewhere(controller_id, None)
+            self._presence.held_elsewhere(controller_id, None, None)
 
     async def _rooms_if_held_elsewhere(
         self,
@@ -380,9 +397,13 @@ class ControllerSignals:
         leases: ProcessLeases,
     ) -> dict[str, set[str]]:
         """The rooms of each agent the controller runs, when another process
-        holds its socket: they are what makes those agents present in a room
-        here, and the stream that loads them runs over there."""
-        if self._held_elsewhere(controller, leases) is None:
+        holds its socket or it is moving to one: they are what makes those
+        agents present in a room here, and the stream that loads them runs
+        over there."""
+        if (
+            self._held_elsewhere(controller, leases) is None
+            and self._move_ends(controller, leases) is None
+        ):
             return {}
         # One query for all of them: every process re-reads this for every
         # controller another process holds at each re-check, so a query per
@@ -406,6 +427,18 @@ class ControllerSignals:
             return None
         return process_id
 
+    def _move_ends(
+        self, controller: AgentController | ControllerConnection, leases: ProcessLeases
+    ) -> float | None:
+        """When the controller's time to reattach to another process ends,
+        after the one holding its socket shut down, or None when it is not
+        moving (`placement.reattaching`)."""
+        if controller.connection_process_id == self.process_id or not reattaching(
+            controller, leases
+        ):
+            return None
+        return leases.move_ends(controller.connection_process_id)
+
     def _apply_connection(
         self,
         controller: AgentController | ControllerConnection,
@@ -422,9 +455,20 @@ class ControllerSignals:
                 or controller.open_process_id != self.process_id
             ):
                 self._presence.supersede(controller.id)
-        self._presence.held_elsewhere(
-            controller.id, self._held_elsewhere(controller, leases)
-        )
+        holder = self._held_elsewhere(controller, leases)
+        until = None if holder is not None else self._move_ends(controller, leases)
+        if until is not None:
+            self._presence.moving(controller.id, controller.tenant_id, until)
+        elif (
+            holder is None
+            and controller.connection_process_id != self.process_id
+            and went_with_its_process(controller)
+        ):
+            # Its process is gone, past any move, with nothing written that
+            # would have told the owner.
+            self._presence.gone_elsewhere(controller.id, controller.tenant_id)
+        else:
+            self._presence.held_elsewhere(controller.id, holder, controller.tenant_id)
         for agent_id, agent_rooms in rooms.items():
             self._presence.set_rooms(agent_id, agent_rooms)
 
@@ -494,30 +538,52 @@ class ControllerSignals:
         for remembered in (self._nudged_revision, self._nudged_operations):
             for controller_id in set(remembered) - held_ids:
                 del remembered[controller_id]
+        by_tenant: dict[str, list[HeldConnection]] = {}
         for conn in held:
+            by_tenant.setdefault(conn.tenant_id, []).append(conn)
+        for tenant_id, conns in sorted(by_tenant.items()):
+            await self._renudge_tenant(tenant_id, conns, only_new=only_new)
+
+    async def _renudge_tenant(
+        self, tenant_id: str, conns: list[HeldConnection], *, only_new: bool
+    ) -> None:
+        """`_renudge_held` for the controllers of one tenant held here: two
+        queries for every `RENUDGE_CONTROLLERS_PER_QUERY` of them."""
+        states: dict[str, HeldControllerState] = {}
+        offered: dict[str, list[AgentControllerOperation]] = {}
+        ids = sorted({conn.controller_id for conn in conns})
+        try:
+            async with tenant_session(self._session_factory, tenant_id) as session:
+                for batch in batched(ids, RENUDGE_CONTROLLERS_PER_QUERY):
+                    states.update(
+                        await self._controllers.held_states(session, tenant_id, batch)
+                    )
+                    offered.update(
+                        await self._operations.list_offered_for_controllers(
+                            session, tenant_id, batch, self._clock()
+                        )
+                    )
+        except Exception:
+            logger.error(
+                "Could not resync the controllers of tenant %s held here",
+                tenant_id,
+                exc_info=True,
+            )
+            return
+        for conn in conns:
             try:
-                async with tenant_session(
-                    self._session_factory, conn.tenant_id
-                ) as session:
-                    controller = await self._controllers.get(
-                        session, conn.tenant_id, conn.controller_id
-                    )
-                    if controller is None or controller.revoked_at is not None:
-                        self._revoke_here(conn.controller_id)
-                        continue
-                    owner_suspended = await owner_is_suspended(
-                        session, controller.owner_id
-                    )
-                    offered = await self._operations.list_offered(
-                        session, conn.tenant_id, conn.controller_id, self._clock()
-                    )
-                revision = controller.assignment_revision
+                state = states.get(conn.controller_id)
+                if state is None or state.revoked:
+                    self._revoke_here(conn.controller_id)
+                    continue
+                operations = offered.get(conn.controller_id, [])
+                revision = state.assignment_revision
                 if not only_new or revision > self._nudged_revision.get(
                     conn.controller_id, -1
                 ):
                     self._nudge_assignment(conn.controller_id, revision)
                 told = self._nudged_operations.get(conn.controller_id, set())
-                for operation in offered:
+                for operation in operations:
                     if only_new and operation.id in told:
                         continue
                     self._nudge_operation(
@@ -528,11 +594,11 @@ class ControllerSignals:
                     )
                 # Only the operations still offered need remembering.
                 self._nudged_operations[conn.controller_id] = {
-                    operation.id for operation in offered
+                    operation.id for operation in operations
                 }
                 # After the nudge, as when the suspension was made: a
                 # controller that missed being told is disconnected now.
-                if owner_suspended:
+                if state.owner_suspended:
                     self._presence.owner_suspended(conn.controller_id)
             except Exception:
                 logger.error(

@@ -1,8 +1,4 @@
-import AddOutlined from "@mui/icons-material/AddOutlined";
-import CheckOutlined from "@mui/icons-material/CheckOutlined";
-import EditOutlined from "@mui/icons-material/EditOutlined";
-import SmartToyOutlined from "@mui/icons-material/SmartToyOutlined";
-import VisibilityOutlined from "@mui/icons-material/VisibilityOutlined";
+import { Bot, Check, Eye, Pencil, Plus } from "lucide-react";
 import {
   Alert,
   Autocomplete,
@@ -26,6 +22,7 @@ import {
   type ServiceGrant,
   removeServiceGrant,
   setServiceGrant,
+  githubThroughApp,
 } from "../../data/api";
 import { GitHubGrantForm, REMOVED_NOTE, repositoryNames } from "../agents/ServiceAccessSection";
 import { grantLabel, openAgentNote } from "./connectorProfile";
@@ -52,8 +49,8 @@ function repositoryNamesIfKnown(github: GitHubConnection | null, grant: ServiceG
 /** The access badge's icon, beside the level it names: a pencil for writing,
  * an eye for reading, a tick for one handed the owner's own token. */
 function grantIcon(grant: Pick<ServiceGrant, "access">, passThrough: boolean): ReactElement {
-  if (passThrough) return <CheckOutlined />;
-  return grant.access === "write" ? <EditOutlined /> : <VisibilityOutlined />;
+  if (passThrough) return <Check size="1em" />;
+  return grant.access === "write" ? <Pencil size="1em" /> : <Eye size="1em" />;
 }
 
 interface Entry {
@@ -110,7 +107,7 @@ function AgentCard({
   onManage: (() => void) | null;
   onRemove: (() => void) | null;
 }) {
-  const repositories = connection.slug === "github" ? repositoryNamesIfKnown(github, entry.grant) : null;
+  const repositories = githubThroughApp(connection) ? repositoryNamesIfKnown(github, entry.grant) : null;
   const count = repositoryCount(entry.grant);
   const detail = [
     agentType,
@@ -145,7 +142,7 @@ function AgentCard({
           color: "var(--sw-muted-foreground)",
         }}
       >
-        <SmartToyOutlined fontSize="small" />
+        <Bot size={18} />
       </Box>
       <Box sx={{ flex: 1, minWidth: 0 }}>
         <Stack direction="row" spacing={1} sx={{ alignItems: "center" }}>
@@ -223,7 +220,7 @@ export default function ConnectorAgents({
   const [adding, setAdding] = useState(false);
   const [chosen, setChosen] = useState<ServiceAgent | null>(null);
   const [managing, setManaging] = useState<Entry | null>(null);
-  const isGitHub = connection.slug === "github";
+  const isGitHub = githubThroughApp(connection);
   const entries = entriesOf(own, workspace, meId);
   const addable = own.filter((agent) => !agent.granted && agent.grantable);
   const usable =
@@ -258,7 +255,7 @@ export default function ConnectorAgents({
           {entries.length === 1 ? "1 agent" : `${entries.length} agents`}
         </Typography>
         {usable && addable.length > 0 && (
-          <Button variant="outlined" size="small" startIcon={<AddOutlined />} onClick={() => setAdding(true)}>
+          <Button variant="outlined" size="small" startIcon={<Plus size="1em" />} onClick={() => setAdding(true)}>
             Add agent
           </Button>
         )}

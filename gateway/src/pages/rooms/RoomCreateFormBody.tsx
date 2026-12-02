@@ -22,8 +22,7 @@ import {
   TextField,
   Typography,
 } from "@mui/material";
-import AddIcon from "@mui/icons-material/Add";
-import DeleteOutline from "@mui/icons-material/DeleteOutline";
+import { Plus, Trash2 } from "lucide-react";
 import { useCallback, useEffect, useId, useMemo, useState } from "react";
 import { useNavigate } from "react-router";
 import { type RoomRoleSpec, createRoom, invitableAgents } from "../../data/api";
@@ -38,6 +37,7 @@ import {
   useRoomGroups,
 } from "../../data/hooks";
 import { useAuth } from "../../data/AuthContext";
+import { platformLabel } from "../../theme/format";
 import { flattenTree } from "./groupTree";
 import {
   ROOM_ACCESS_HELPERS,
@@ -48,7 +48,18 @@ import {
 
 type ChannelSource = "existing" | "new";
 
-export default function RoomCreateFormBody() {
+/** A messaging app with the platform it is on, which an app named after its
+ *  platform needs no second time: "Slack", not "Slack (Slack)". */
+function bridgeOptionLabel(displayName: string, bridgeType: string): string {
+  const platform = platformLabel(bridgeType);
+  return displayName === platform ? platform : `${displayName} (${platform})`;
+}
+
+export default function RoomCreateFormBody({
+  preselectedAgentId,
+}: {
+  preselectedAgentId: string | null;
+}) {
   const navigate = useNavigate();
   const { data: agents, error: agentsError } = useAgents();
   // Only the agents the server's invite rule lets the viewer put in a new room.
@@ -70,7 +81,9 @@ export default function RoomCreateFormBody() {
   // Whether the person picked the channel type on this connection themselves.
   const [channelTypeChosen, setChannelTypeChosen] = useState(false);
   const { data: myIdentities } = useMyIdentities();
-  const [agentIds, setAgentIds] = useState<string[]>([]);
+  const [agentIds, setAgentIds] = useState<string[]>(
+    preselectedAgentId !== null ? [preselectedAgentId] : [],
+  );
   // Per-agent opt-in: ids of selected agents whose subagents to also add.
   const [includeSubagentsFor, setIncludeSubagentsFor] = useState<string[]>([]);
   // Per-agent opt-in: ids of selected agents that should receive room_join and room_leave
@@ -424,7 +437,7 @@ export default function RoomCreateFormBody() {
                   aria-label={`Remove role ${role.name || idx + 1}`}
                   sx={{ height: 36 }}
                 >
-                  <DeleteOutline fontSize="small" />
+                  <Trash2 size={18} />
                 </IconButton>
               </Stack>
               <TextField
@@ -444,7 +457,7 @@ export default function RoomCreateFormBody() {
         <Button
           size="small"
           variant="outlined"
-          startIcon={<AddIcon />}
+          startIcon={<Plus size="1em" />}
           onClick={addRole}
           sx={{ alignSelf: "flex-start" }}
         >
@@ -470,7 +483,7 @@ export default function RoomCreateFormBody() {
         <MenuItem value="">None (internal only)</MenuItem>
         {(bridges ?? []).map((b) => (
           <MenuItem key={b.bridge_id} value={b.bridge_id}>
-            {b.display_name} ({b.bridge_type})
+            {bridgeOptionLabel(b.display_name, b.bridge_type)}
           </MenuItem>
         ))}
       </TextField>

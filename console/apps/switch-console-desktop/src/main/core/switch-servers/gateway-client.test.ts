@@ -1,3 +1,4 @@
+import { ownerOnlyPolicy } from '@switch-console/chat-ui/model/owner-policy';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   type LocalServerPhase,
@@ -8,7 +9,6 @@ import {
   HostUnreachableError,
   unknownHostReachability,
 } from '@shared/core/remote-hosts/reachability';
-import { ownerOnlyPolicy } from '@shared/core/switch-servers/owner-policy';
 import type { NewRoomChannel, RoomAccess } from '@shared/core/switch-servers/switch-servers';
 
 const getSessionCookie = vi.hoisted(() => vi.fn());
@@ -106,10 +106,13 @@ const {
   createRoom,
   deleteBridge,
   deleteRoom,
+  CloudBoxesFullError,
   ensureCloudMachine,
   fetchAuthConfig,
+  probeGateway,
   fetchBridges,
   fetchMe,
+  gatewayFetch,
   ownsOwnerAddressedAgent,
   recordTemplateRun,
   registerKnownAgent,
@@ -344,7 +347,7 @@ describe('gatewayFetch console attribution', () => {
   it('asks for the host to be read again when a managed server does not answer', async () => {
     fetchMock.mockRejectedValueOnce(new TypeError('fetch failed'));
 
-    await expect(fetchMe(MANAGED)).rejects.toThrow(/Could not reach/);
+    await expect(fetchMe(MANAGED)).rejects.toThrow(/Can.t reach/);
 
     expect(noteManagedServerUnanswered).toHaveBeenCalledExactlyOnceWith(MANAGED);
   });
@@ -1560,6 +1563,8 @@ describe('GitHub connection transport', () => {
         unavailable_reason: entry.unavailable_reason,
         // A server that predates them says none of these.
         unavailable_code: null,
+        sign_in_unavailable_reason: null,
+        server_setup_needed: false,
         read_only_reason: null,
         pass_through: false,
         token_lifetime: null,
@@ -1699,7 +1704,10 @@ describe('GitHub connection transport', () => {
       expect.objectContaining({
         slug: 'datadog',
         status: 'needs_reauthorization',
-        paste: [token, keys],
+        paste: [
+          { ...token, create_url: null },
+          { ...keys, create_url: null },
+        ],
         method: 'token',
         access_note: 'Reaches what your token allows.',
         reconnect_code: 'token_refused',
@@ -1755,6 +1763,8 @@ describe('GitHub connection transport', () => {
         connectable: true,
         unavailable_reason: null,
         unavailable_code: null,
+        sign_in_unavailable_reason: null,
+        server_setup_needed: false,
         read_only_reason: null,
         pass_through: false,
         token_lifetime: null,
@@ -2445,7 +2455,27 @@ describe('sign-up support', () => {
       testAccountResetEnabled: false,
       oidcLoginOptions: [],
       oidcBrowserHandoff: false,
+      deploymentKind: null,
     });
+  });
+
+  it('reads which kind of server it says it is, and nothing it does not know', async () => {
+    fetchMock.mockResolvedValueOnce(jsonResponse({ ...config, deployment_kind: 'switch_cloud' }));
+    await expect(fetchAuthConfig(SERVER)).resolves.toMatchObject({
+      deploymentKind: 'switch_cloud',
+    });
+    fetchMock.mockResolvedValueOnce(jsonResponse({ ...config, deployment_kind: 'mainframe' }));
+    await expect(fetchAuthConfig(SERVER)).resolves.toMatchObject({ deploymentKind: null });
+  });
+
+  it("says every request is Console's, to any server", async () => {
+    fetchMock.mockResolvedValueOnce(jsonResponse(config));
+    await fetchAuthConfig(SERVER);
+    const [, init] = fetchMock.mock.calls.at(-1) as unknown as [
+      string,
+      { headers: Record<string, string> },
+    ];
+    expect(init.headers['X-Switch-Client']).toBe('console');
   });
 
   it('reads the sign-in buttons and whether the browser can be used', async () => {
@@ -2490,6 +2520,139 @@ describe('sign-up support', () => {
     }
   );
 
+  it('says an address that redirects elsewhere is not a Switch server', async () => {
+    fetchMock.mockResolvedValueOnce(
+      new Response('<html><title>302 Found</title></html>', {
+        status: 302,
+        headers: { 'content-type': 'text/html', location: 'https://elsewhere.example.org/x' },
+      })
+    );
+    await expect(fetchAuthConfig(SERVER)).rejects.toMatchObject({
+      name: 'RedirectedAddressError',
+      message:
+        "switch.example.com doesn't answer as a Switch server: it redirects to " +
+        'elsewhere.example.org. Check the address.',
+    });
+  });
+
+  it('leaves a signed-in call that is redirected as a plain refusal', async () => {
+    getSessionCookie.mockResolvedValue(makeJwt(24 * 60 * 60));
+    fetchMock.mockResolvedValueOnce(
+      new Response('<html>Sign in</html>', {
+        status: 302,
+        headers: { 'content-type': 'text/html', location: 'https://login.example.org/' },
+      })
+    );
+    await expect(fetchMe(SERVER)).rejects.toMatchObject({
+      name: 'GatewayError',
+      kind: 'http',
+      status: 302,
+      message: 'Switch gateway returned 302',
+    });
+  });
+
+  it('says an address that redirects on its own host is not answering as a Switch server', async () => {
+    fetchMock.mockResolvedValueOnce(
+      new Response(null, { status: 302, headers: { location: '/login' } })
+    );
+    await expect(fetchAuthConfig(SERVER)).rejects.toMatchObject({
+      name: 'RedirectedAddressError',
+      message:
+        'switch.example.com redirects instead of answering as a Switch server. Check the address.',
+    });
+  });
+
+  it('keeps the path of the address entered in the https suggestion', async () => {
+    fetchMock.mockResolvedValueOnce(
+      new Response(null, {
+        status: 301,
+        headers: { location: 'https://example.com/switch/gateway/auth/config' },
+      })
+    );
+    await expect(
+      fetchAuthConfig({ ...(SERVER as object), url: 'http://example.com/switch' } as never)
+    ).rejects.toMatchObject({
+      message:
+        'example.com only answers over https. Enter the address as https://example.com/switch.',
+    });
+  });
+
+  it('says to use https when plain http redirects to the same host on another port', async () => {
+    fetchMock.mockResolvedValueOnce(
+      new Response(null, {
+        status: 308,
+        headers: { location: 'https://switch.example.com:8443/gateway/auth/config' },
+      })
+    );
+    await expect(
+      fetchAuthConfig({ ...(SERVER as object), url: 'http://switch.example.com:8080' } as never)
+    ).rejects.toMatchObject({
+      message:
+        'switch.example.com:8080 only answers over https. ' +
+        'Enter the address as https://switch.example.com:8443.',
+    });
+  });
+
+  it('says to use https when plain http redirects to the same host', async () => {
+    fetchMock.mockResolvedValueOnce(
+      new Response(null, {
+        status: 301,
+        headers: { location: 'https://switch.example.com/gateway/auth/config' },
+      })
+    );
+    await expect(
+      fetchAuthConfig({ ...(SERVER as object), url: 'http://switch.example.com' } as never)
+    ).rejects.toMatchObject({
+      name: 'RedirectedAddressError',
+      message:
+        'switch.example.com only answers over https. Enter the address as https://switch.example.com.',
+    });
+  });
+
+  it('gives up on a server that has not answered the reachability check in five seconds', async () => {
+    const timeout = new AbortController();
+    const timeoutSpy = vi.spyOn(AbortSignal, 'timeout').mockReturnValueOnce(timeout.signal);
+    const hangingFetch = vi.fn(
+      (_url: string, init: RequestInit) =>
+        new Promise<Response>((_resolve, reject) => {
+          init.signal?.addEventListener('abort', () => reject(init.signal?.reason));
+        })
+    );
+    vi.stubGlobal('fetch', hangingFetch);
+    try {
+      const probe = probeGateway(SERVER);
+      await vi.waitFor(() => expect(hangingFetch).toHaveBeenCalled());
+      timeout.abort(new DOMException('The operation timed out.', 'TimeoutError'));
+      await expect(probe).rejects.toMatchObject({
+        name: 'GatewayError',
+        kind: 'network',
+        message: "Can't reach switch.example.com: the server didn't answer in time.",
+      });
+      expect(timeoutSpy).toHaveBeenCalledWith(5_000);
+    } finally {
+      timeoutSpy.mockRestore();
+    }
+  });
+
+  it('counts any answer to the reachability check, a refusal included', async () => {
+    fetchMock.mockResolvedValueOnce(new Response('nope', { status: 503 }));
+    await expect(probeGateway(SERVER)).resolves.toBeUndefined();
+  });
+
+  it('does not count a redirect as an answer to the reachability check', async () => {
+    fetchMock.mockResolvedValueOnce(
+      new Response(null, { status: 302, headers: { location: 'https://elsewhere.example.org/' } })
+    );
+    await expect(probeGateway(SERVER)).rejects.toMatchObject({ name: 'RedirectedAddressError' });
+  });
+
+  it('does not count a web page in place of the API as an answer to the reachability check', async () => {
+    fetchMock.mockResolvedValueOnce(
+      new Response('<html>app</html>', { status: 200, headers: { 'content-type': 'text/html' } })
+    );
+    await expect(probeGateway(SERVER)).rejects.toMatchObject({ name: 'NoManagementApiError' });
+  });
+
   it('reports a proxy’s 502 page as the failure it is, not as a missing route', async () => {
     fetchMock.mockResolvedValueOnce(
       new Response('<html>Bad Gateway</html>', {
@@ -2500,7 +2663,38 @@ describe('sign-up support', () => {
     await expect(fetchAuthConfig(SERVER)).rejects.toMatchObject({
       name: 'GatewayError',
       status: 502,
+      message: 'Switch gateway returned 502',
+      body: '<html>Bad Gateway</html>',
     });
+  });
+
+  it('hands back a page someone uploaded from a route that serves files', async () => {
+    fetchMock.mockResolvedValueOnce(
+      new Response('<!doctype html><title>report</title>', {
+        status: 200,
+        headers: { 'content-type': 'text/html', 'content-disposition': 'attachment' },
+      })
+    );
+    const response = await gatewayFetch(SERVER, '/chats/room-1/media?uri=mxc%3A%2F%2Fx%2Fy', {
+      authenticated: true,
+      servesFiles: true,
+    });
+    expect(await response.text()).toBe('<!doctype html><title>report</title>');
+  });
+
+  it('still says a route that serves files is not routed when a proxy’s 404 page answers', async () => {
+    fetchMock.mockResolvedValueOnce(
+      new Response('<html>Not Found</html>', {
+        status: 404,
+        headers: { 'content-type': 'text/html' },
+      })
+    );
+    await expect(
+      gatewayFetch(SERVER, '/chats/room-1/media?uri=mxc%3A%2F%2Fx%2Fy', {
+        authenticated: true,
+        servesFiles: true,
+      })
+    ).rejects.toMatchObject({ name: 'NoManagementApiError' });
   });
 
   it('warms the cloud machine with an authenticated POST', async () => {
@@ -2597,6 +2791,44 @@ describe('sign-up support', () => {
     await expect(ensureCloudMachine(SERVER)).rejects.toThrow(
       new Error('Cloud machines are not offered here.')
     );
+  });
+
+  it('raises the per-person cloud box limit as its own refusal, with the server’s number', async () => {
+    const detail = 'You have a cloud box in 2 workspaces, which is the most you can have.';
+    fetchMock.mockResolvedValueOnce(
+      errorResponse(409, JSON.stringify({ detail, code: 'person_boxes_full', max: 2 }))
+    );
+    const refusal = await ensureCloudMachine(SERVER).catch((error: unknown) => error);
+    expect(refusal).toBeInstanceOf(CloudBoxesFullError);
+    expect(refusal).toMatchObject({ name: 'CloudBoxesFullError', message: detail, max: 2 });
+  });
+
+  it('leaves the limit unnumbered when the refusal carries no usable number', async () => {
+    for (const max of [undefined, 0, -1, 2.5, '8']) {
+      fetchMock.mockResolvedValueOnce(
+        errorResponse(409, JSON.stringify({ detail: 'Full.', code: 'person_boxes_full', max }))
+      );
+      await expect(ensureCloudMachine(SERVER)).rejects.toMatchObject({
+        name: 'CloudBoxesFullError',
+        max: null,
+      });
+    }
+  });
+
+  it('no longer has a refusal of its own for a box serving another workspace', async () => {
+    fetchMock.mockResolvedValueOnce(
+      errorResponse(409, JSON.stringify({ detail: 'In use.', code: 'box_one_workspace' }))
+    );
+    await expect(ensureCloudMachine(SERVER)).rejects.toThrow(new Error('In use.'));
+  });
+
+  it('raises any other coded refusal as the server’s explanation, as before', async () => {
+    fetchMock.mockResolvedValueOnce(
+      errorResponse(409, JSON.stringify({ detail: 'None free.', code: 'no_machine_free' }))
+    );
+    const refusal = await ensureCloudMachine(SERVER).catch((error: unknown) => error);
+    expect(refusal).not.toBeInstanceOf(CloudBoxesFullError);
+    expect(refusal).toEqual(new Error('None free.'));
   });
 });
 
@@ -3741,6 +3973,20 @@ describe('workspace invitations', () => {
     await expect(fetchWorkspaceCreation(SERVER)).resolves.toEqual({
       canCreate: false,
       canAddWorkspace: true,
+      oneWorkspacePerOrganization: false,
+      organizations: true,
+    });
+    fetchMock.mockResolvedValue(
+      jsonResponse({
+        can_create_workspace: false,
+        can_add_workspace: false,
+        one_workspace_per_organization: true,
+      }) as never
+    );
+    await expect(fetchWorkspaceCreation(SERVER)).resolves.toEqual({
+      canCreate: false,
+      canAddWorkspace: false,
+      oneWorkspacePerOrganization: true,
       organizations: true,
     });
 
@@ -3750,18 +3996,21 @@ describe('workspace invitations', () => {
     await expect(fetchWorkspaceCreation(SERVER)).resolves.toEqual({
       canCreate: true,
       canAddWorkspace: false,
+      oneWorkspacePerOrganization: false,
       organizations: false,
     });
     fetchMock.mockResolvedValue(jsonResponse({ state: 'ready' }) as never);
     await expect(fetchWorkspaceCreation(SERVER)).resolves.toEqual({
       canCreate: true,
       canAddWorkspace: false,
+      oneWorkspacePerOrganization: false,
       organizations: false,
     });
     fetchMock.mockResolvedValue(errorResponse(404, '{"detail":"Not Found"}') as never);
     await expect(fetchWorkspaceCreation(SERVER)).resolves.toEqual({
       canCreate: true,
       canAddWorkspace: false,
+      oneWorkspacePerOrganization: false,
       organizations: false,
     });
   });

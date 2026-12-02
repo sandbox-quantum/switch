@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
@@ -23,6 +24,7 @@ from switch_core.db.models import (
     AgentController,
     AgentControllerEnrollmentCode,
     SealedProviderLogin,
+    User,
 )
 
 
@@ -36,8 +38,19 @@ class ControllerConnection:
     connection_id: str | None
     connection_process_id: str | None
     disconnected_at: datetime | None
+    disconnect_reason: str | None
     open_connection_id: str | None
     open_process_id: str | None
+
+
+@dataclass(frozen=True)
+class HeldControllerState:
+    """What the periodic re-check tells a controller whose socket this
+    process holds (`AgentControllerStore.held_states`)."""
+
+    assignment_revision: int
+    revoked: bool
+    owner_suspended: bool
 
 
 _CONNECTION_COLUMNS = (
@@ -46,6 +59,7 @@ _CONNECTION_COLUMNS = (
     AgentController.connection_id,
     AgentController.connection_process_id,
     AgentController.disconnected_at,
+    AgentController.disconnect_reason,
     AgentController.open_connection_id,
     AgentController.open_process_id,
 )
@@ -64,6 +78,7 @@ def _connection_hash() -> ColumnElement[int]:
         func.coalesce(AgentController.connection_id, ""),
         func.coalesce(AgentController.connection_process_id, ""),
         func.coalesce(cast(AgentController.disconnected_at, Text), ""),
+        func.coalesce(AgentController.disconnect_reason, ""),
         func.coalesce(AgentController.open_connection_id, ""),
         func.coalesce(AgentController.open_process_id, ""),
     )
@@ -117,6 +132,34 @@ class AgentControllerStore:
             )
         )
         return result.scalar_one_or_none()
+
+    async def held_states(
+        self, session: AsyncSession, tenant_id: str, controller_ids: Sequence[str]
+    ) -> dict[str, HeldControllerState]:
+        """Each of the tenant's `controller_ids` that still has a row: its
+        assignment revision, whether it is revoked, and whether its owner is
+        suspended, in one query."""
+        result = await session.execute(
+            select(
+                AgentController.id,
+                AgentController.assignment_revision,
+                AgentController.revoked_at.is_not(None),
+                User.suspended_at.is_not(None),
+            )
+            .outerjoin(User, User.id == AgentController.owner_id)
+            .where(
+                AgentController.tenant_id == tenant_id,
+                AgentController.id.in_(controller_ids),
+            )
+        )
+        return {
+            controller_id: HeldControllerState(
+                assignment_revision=revision,
+                revoked=bool(revoked),
+                owner_suspended=bool(suspended),
+            )
+            for controller_id, revision, revoked, suspended in result.all()
+        }
 
     async def locked(
         self, session: AsyncSession, tenant_id: str, controller_id: str
@@ -321,6 +364,43 @@ class AgentControllerStore:
         await session.refresh(row)
         return row
 
+    async def replace_sealed_login(
+        self,
+        session: AsyncSession,
+        tenant_id: str,
+        controller_id: str,
+        provider: str,
+        sealed: dict[str, Any],
+        replaces: int,
+        sealed_by: str,
+    ) -> SealedProviderLogin | None:
+        """Store `sealed` under the next revision only while the login is still
+        at revision `replaces` and `sealed_by`'s, keeping who gave it; None when
+        it isn't (another login was given or it was withdrawn since)."""
+        result = await session.execute(
+            update(SealedProviderLogin)
+            .where(
+                SealedProviderLogin.tenant_id == tenant_id,
+                SealedProviderLogin.controller_id == controller_id,
+                SealedProviderLogin.provider == provider,
+                SealedProviderLogin.revision == replaces,
+                SealedProviderLogin.sealed_by == sealed_by,
+            )
+            .values(
+                revision=SealedProviderLogin.revision + 1,
+                sealed=sealed,
+                updated_at=func.now(),
+            )
+            .returning(SealedProviderLogin.revision)
+            .execution_options(synchronize_session=False)
+        )
+        if result.scalar_one_or_none() is None:
+            return None
+        row = await self.sealed_login(session, tenant_id, controller_id, provider)
+        if row is not None:
+            await session.refresh(row)
+        return row
+
     async def delete_sealed_logins(
         self,
         session: AsyncSession,
@@ -361,6 +441,26 @@ class AgentControllerStore:
         if revision is None:
             raise LookupError(f"No such controller: {controller_id}")
         return int(revision)
+
+    async def lock_previous_report(
+        self, session: AsyncSession, tenant_id: str, controller_id: str
+    ) -> tuple[datetime | None, dict[str, Any] | None]:
+        """When the controller's last accepted report arrived, and that report,
+        with the row locked until the caller's transaction ends, so two reports
+        racing each other can't both count from the same moment."""
+        row = (
+            await session.execute(
+                select(AgentController.last_seen_at, AgentController.status)
+                .where(
+                    AgentController.tenant_id == tenant_id,
+                    AgentController.id == controller_id,
+                )
+                .with_for_update()
+            )
+        ).one_or_none()
+        if row is None:
+            return None, None
+        return row[0], row[1]
 
     async def record_status(
         self,
@@ -619,6 +719,7 @@ class AgentControllerStore:
         tenant_id: str,
         controller_id: str,
         revoked_at: datetime,
+        revoked_by: str | None = None,
     ) -> None:
         await session.execute(
             update(AgentController)
@@ -626,7 +727,22 @@ class AgentControllerStore:
                 AgentController.tenant_id == tenant_id,
                 AgentController.id == controller_id,
             )
-            .values(revoked_at=revoked_at, api_key_id=None)
+            .values(revoked_at=revoked_at, api_key_id=None, revoked_by=revoked_by)
+            .execution_options(synchronize_session=False)
+        )
+
+    async def clear_revoked_by(
+        self, session: AsyncSession, tenant_id: str, controller_id: str
+    ) -> None:
+        """A later revoke for another reason: the hosted block is no longer why
+        it's revoked, so no lift may wake its box."""
+        await session.execute(
+            update(AgentController)
+            .where(
+                AgentController.tenant_id == tenant_id,
+                AgentController.id == controller_id,
+            )
+            .values(revoked_by=None)
             .execution_options(synchronize_session=False)
         )
 

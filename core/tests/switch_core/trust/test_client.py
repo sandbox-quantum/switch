@@ -18,8 +18,11 @@ from switch_core.db.audit import AuditAction
 from switch_core.db.models import TENANT_ZERO_ID, AuditEvent
 from switch_core.keys import UndecryptableError
 from switch_core.logging_context import log_context, structured_fields
+from switch_core.observability.catalogue import TRUST_CHECK_FAILURES
+from switch_core.observability.metrics import MetricsRegistry, install, uninstall
 from switch_core.security_events import LOGGER_NAME as SECURITY_LOGGER_NAME
 from switch_core.trust.client import (
+    TRUST_MESSAGE_TEXT_LIMIT,
     DynamicTrustClient,
     GuardrailBlockedError,
     GuardrailsCheckError,
@@ -27,6 +30,7 @@ from switch_core.trust.client import (
     HttpTrustClient,
     NullTrustClient,
     TrustCheckResult,
+    TrustDeletionError,
     TrustFinding,
     check_message,
     trust_annotation,
@@ -776,6 +780,148 @@ def test_trust_annotation_covers_errored_the_same_way_as_degraded():
     assert trust_annotation(errored) is not None
 
 
+def _posted_contents(handler_result: dict) -> tuple[list[str], Callable]:
+    posted: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        posted.append(json.loads(request.content)["messages"][0]["content"])
+        return httpx.Response(200, json=handler_result)
+
+    return posted, handler
+
+
+@pytest.mark.asyncio
+async def test_a_long_message_is_cut_before_the_check_and_says_so(
+    session_factory: async_sessionmaker[AsyncSession],
+):
+    """A message padded past the cap cannot push its check into a timeout:
+    only its start is sent, and the result says the rest went unchecked."""
+    posted, handler = _posted_contents({"outcome": "GUARDRAIL_RESULT_OUTCOME_OK"})
+    content = "a" * TRUST_MESSAGE_TEXT_LIMIT + "b" * 100_000
+
+    result = await check_message(
+        _dynamic_client(_ROW, handler),
+        session_factory,
+        tenant_id="tenant-1",
+        role="user",
+        content=content,
+        room_id="room-1",
+    )
+
+    assert posted == ["a" * TRUST_MESSAGE_TEXT_LIMIT]
+    assert result.outcome == "ok"
+    assert result.checked_part == "the first 20,000 characters"
+    annotation = trust_annotation(result)
+    assert annotation is not None
+    assert "checked only the first 20,000 characters" in annotation
+
+
+@pytest.mark.asyncio
+async def test_a_message_within_the_cap_is_checked_whole_with_no_note(
+    session_factory: async_sessionmaker[AsyncSession],
+):
+    posted, handler = _posted_contents({"outcome": "GUARDRAIL_RESULT_OUTCOME_OK"})
+    content = "a" * TRUST_MESSAGE_TEXT_LIMIT
+
+    result = await check_message(
+        _dynamic_client(_ROW, handler),
+        session_factory,
+        tenant_id="tenant-1",
+        role="user",
+        content=content,
+        room_id="room-1",
+    )
+
+    assert posted == [content]
+    assert result.checked_part is None
+    assert trust_annotation(result) is None
+
+
+@pytest.mark.asyncio
+async def test_redacting_a_cut_message_keeps_its_unchecked_rest(
+    session_factory: async_sessionmaker[AsyncSession],
+):
+    _, handler = _posted_contents(
+        {
+            "outcome": "GUARDRAIL_RESULT_OUTCOME_REDACTED",
+            "findings": [
+                {
+                    "category": "pii/email",
+                    "detector_name": "PiiDetector",
+                    "detected_string": "user@example.com",
+                }
+            ],
+        }
+    )
+    head = "user@example.com " + "a" * (TRUST_MESSAGE_TEXT_LIMIT - 17)
+
+    result = await check_message(
+        _dynamic_client(_ROW, handler),
+        session_factory,
+        tenant_id="tenant-1",
+        role="user",
+        content=head + "the rest",
+        room_id="room-1",
+    )
+
+    assert result.redacted_content == "[redacted] " + head[17:] + "the rest"
+    assert result.checked_part is not None
+
+
+def test_a_flag_on_a_message_checked_in_part_says_both():
+    annotation = trust_annotation(
+        TrustCheckResult(
+            outcome="alerted",
+            policy_id=None,
+            policy_name=None,
+            findings=(TrustFinding("pii/email", "PiiDetector", None),),
+            checked_part="the first 20,000 characters",
+        )
+    )
+    assert annotation is not None
+    assert "flagged" in annotation
+    assert "checked only the first 20,000 characters" in annotation
+
+
+@pytest.mark.asyncio
+async def test_a_timeout_is_counted_apart_from_other_failures(
+    session_factory: async_sessionmaker[AsyncSession],
+):
+    def timeout(request: httpx.Request) -> httpx.Response:
+        raise httpx.ReadTimeout("slow", request=request)
+
+    def unreachable(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("refused", request=request)
+
+    registry = MetricsRegistry()
+    install(registry)
+    try:
+        for handler in (
+            timeout,
+            timeout,
+            lambda request: httpx.Response(503, text="unavailable"),
+            unreachable,
+        ):
+            result = await check_message(
+                _dynamic_client(_ROW, handler),
+                session_factory,
+                tenant_id="tenant-1",
+                role="user",
+                content="hi",
+                room_id="room-1",
+            )
+            assert result.outcome == "errored"
+        counted = {
+            dict(point.attributes)["reason"]: point.value
+            for payload in registry.collect()
+            if payload.name == TRUST_CHECK_FAILURES.name
+            for point in payload.numbers
+        }
+    finally:
+        uninstall()
+    assert counted == {"timeout": 2, "refused": 1, "error": 1}
+
+
 def test_trust_annotation_is_none_for_ok_blocked_and_redacted():
     for outcome in ("ok", "blocked", "redacted"):
         result = TrustCheckResult(outcome=outcome, policy_id=None, policy_name=None)
@@ -807,3 +953,61 @@ async def test_trust_is_active_checks_anyway_when_settings_cannot_be_read() -> N
     # Failing towards checking: each check then fails open with its visible
     # "could not check" note, instead of the message skipping Switch Trust.
     assert await trust_is_active(_UnreadableSettingsClient(), "tenant-1") is True  # type: ignore[arg-type]
+
+
+@pytest.mark.asyncio
+async def test_deleting_a_session_sends_the_room_id_with_the_check_credentials():
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(204)
+
+    await _client(handler).delete_session("room/1")
+
+    (request,) = seen
+    assert request.method == "DELETE"
+    assert str(request.url) == "https://trust.example/guardrails/sessions/room%2F1"
+    assert request.headers["x-flintai-api-key"] == "k"
+    assert request.headers["x-guardrails-policy-id"] == "pol_123"
+    assert request.headers["x-agent-session-id"] == "room/1"
+
+
+@pytest.mark.asyncio
+async def test_a_session_trust_never_held_counts_as_deleted():
+    await _client(lambda request: httpx.Response(404)).delete_session("room-1")
+
+
+@pytest.mark.asyncio
+async def test_a_refused_deletion_raises():
+    with pytest.raises(TrustDeletionError, match="500"):
+        await _client(lambda request: httpx.Response(500, text="down")).delete_session(
+            "room-1"
+        )
+
+
+@pytest.mark.asyncio
+async def test_an_unreachable_deletion_raises():
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("refused")
+
+    with pytest.raises(TrustDeletionError):
+        await _client(handler).delete_session("room-1")
+
+
+@pytest.mark.asyncio
+async def test_the_session_eraser_follows_the_purged_organizations_own_settings():
+    store = _FakeStore(None)
+    store.rows["org-2"] = _ROW
+    client = _dynamic_client(None, _unreachable, store=store)
+    assert await client.session_eraser("org-1") is None
+    eraser = await client.session_eraser("org-2")
+    assert isinstance(eraser, HttpTrustClient)
+
+
+@pytest.mark.asyncio
+async def test_unreadable_settings_give_no_session_eraser_but_an_error():
+    store = _FakeStore(_ROW)
+    store.fail_next = True
+    with pytest.raises(GuardrailsCheckError):
+        await _dynamic_client(None, _unreachable, store=store).session_eraser("org-1")

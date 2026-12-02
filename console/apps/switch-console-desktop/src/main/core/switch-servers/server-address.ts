@@ -1,10 +1,13 @@
 import { getDomain } from 'tldts';
 import { log } from '@main/lib/logger';
+import { isUnencryptedRemoteUrl } from '@shared/core/switch-servers/loopback';
 import {
   dashboardOrigin,
   type SwitchServer,
+  urlHost,
   urlOrigin,
 } from '@shared/core/switch-servers/switch-servers';
+import { CLIENT_HEADERS } from './client-header';
 import { clearDashboardUrl, listServers, setDashboardUrl } from './servers-store';
 
 const PROBE_TIMEOUT_MS = 5000;
@@ -23,6 +26,29 @@ export class NotTheServerAddressError extends Error {
         `connect to, often the same host on port 8000.`
     );
     this.name = 'NotTheServerAddressError';
+  }
+}
+
+/** A plain http address for a server on another machine, not confirmed by the user. */
+export class UnencryptedServerAddressError extends Error {
+  constructor(url: string) {
+    super(
+      `${url} is not encrypted: a password, the session and agents' tokens sent to it would ` +
+        `cross the network in the clear. Use the server's https address, or confirm that you ` +
+        `want to connect without encryption.`
+    );
+    this.name = 'UnencryptedServerAddressError';
+  }
+}
+
+/**
+ * Refuse plain http to another machine unless the user confirmed it. http to
+ * this computer itself is fine: nothing in between can read it, and it is
+ * where a server Console runs is reached.
+ */
+export function assertEncryptedOrConfirmed(url: string, allowUnencrypted: boolean): void {
+  if (isUnencryptedRemoteUrl(url) && !allowUnencrypted) {
+    throw new UnencryptedServerAddressError(url);
   }
 }
 
@@ -45,7 +71,7 @@ export async function assertServerAddress(url: string): Promise<void> {
   let response: Response;
   try {
     response = await fetch(`${url.replace(/\/+$/, '')}/health`, {
-      headers: { Accept: 'application/json' },
+      headers: { Accept: 'application/json', ...CLIENT_HEADERS },
       signal: AbortSignal.timeout(PROBE_TIMEOUT_MS),
     });
   } catch (error) {
@@ -69,7 +95,7 @@ export async function servesDashboard(origin: string): Promise<boolean | null> {
   let response: Response;
   try {
     response = await fetch(`${origin.replace(/\/+$/, '')}/`, {
-      headers: { Accept: 'text/html' },
+      headers: { Accept: 'text/html', ...CLIENT_HEADERS },
       signal: AbortSignal.timeout(PROBE_TIMEOUT_MS),
     });
   } catch (error) {
@@ -100,6 +126,44 @@ export class NoManagementApiError extends Error {
     );
     this.name = 'NoManagementApiError';
   }
+}
+
+/**
+ * The server's address answered its management API with a redirect.
+ * switch-core never redirects an API call, so whatever answered is not it: a
+ * typo that landed on someone else's site, or plain http where the server
+ * only answers https.
+ */
+export class RedirectedAddressError extends Error {
+  constructor(url: string, location: string) {
+    super(redirectMessage(url, location));
+    this.name = 'RedirectedAddressError';
+  }
+}
+
+function bareHostname(hostname: string): string {
+  return hostname.replace(/^www\./, '');
+}
+
+function redirectMessage(url: string, location: string): string {
+  const from = urlHost(url);
+  let source: URL;
+  let target: URL;
+  try {
+    source = new URL(url.trim());
+    target = new URL(location, source);
+  } catch {
+    return `${from} doesn't answer as a Switch server: it redirects to ${location}. Check the address.`;
+  }
+  const sameSite = bareHostname(target.hostname) === bareHostname(source.hostname);
+  if (sameSite && source.protocol === 'http:' && target.protocol === 'https:') {
+    const path = source.pathname.replace(/\/+$/, '');
+    return `${from} only answers over https. Enter the address as https://${target.host}${path}.`;
+  }
+  if (target.host === source.host) {
+    return `${from} redirects instead of answering as a Switch server. Check the address.`;
+  }
+  return `${from} doesn't answer as a Switch server: it redirects to ${target.host}. Check the address.`;
 }
 
 /** A server's dashboard pages cannot be opened, because nothing serves them. */

@@ -161,7 +161,7 @@ class TestArchiving:
     async def test_an_org_admin_archives_another_workspace_and_it_is_audited(
         self, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:
-        app = _app(session_factory)
+        app = _app(session_factory, one_organization_one_workspace=False)
         archive = _with_archive(app)
         org = await _organization(session_factory, app)
 
@@ -195,7 +195,7 @@ class TestArchiving:
         self, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:
         """So a call that failed part way through is finished by repeating it."""
-        app = _app(session_factory)
+        app = _app(session_factory, one_organization_one_workspace=False)
         archive = _with_archive(app)
         org = await _organization(session_factory, app)
 
@@ -211,7 +211,7 @@ class TestArchiving:
     async def test_the_workspace_the_request_is_bound_to_is_refused(
         self, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:
-        app = _app(session_factory)
+        app = _app(session_factory, one_organization_one_workspace=False)
         archive = _with_archive(app)
         org = await _organization(session_factory, app)
 
@@ -226,7 +226,7 @@ class TestArchiving:
     async def test_the_workspace_everyone_joins_is_refused(
         self, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:
-        app = _app(session_factory)
+        app = _app(session_factory, one_organization_one_workspace=False)
         _with_archive(app)
         ada = _name("ada")
         async with session_factory() as session:
@@ -257,7 +257,7 @@ class TestArchiving:
     async def test_a_workspace_admin_who_is_no_org_admin_is_refused(
         self, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:
-        app = _app(session_factory)
+        app = _app(session_factory, one_organization_one_workspace=False)
         archive = _with_archive(app)
         org = await _organization(session_factory, app)
 
@@ -276,7 +276,7 @@ class TestArchiving:
     async def test_a_workspace_of_another_organization_is_not_found(
         self, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:
-        app = _app(session_factory)
+        app = _app(session_factory, one_organization_one_workspace=False)
         _with_archive(app)
         org = await _organization(session_factory, app)
         other = await _workspace(
@@ -294,7 +294,7 @@ class TestAnArchivedWorkspace:
     async def test_its_members_no_longer_have_it_and_are_told_why(
         self, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:
-        app = _app(session_factory)
+        app = _app(session_factory, one_organization_one_workspace=False)
         _with_archive(app)
         org = await _organization(session_factory, app)
         async with _client(app, org.ada, org.first) as client:
@@ -316,7 +316,7 @@ class TestAnArchivedWorkspace:
     async def test_a_member_switching_to_it_is_told_it_is_archived(
         self, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:
-        app = _app(session_factory)
+        app = _app(session_factory, one_organization_one_workspace=False)
         _with_archive(app)
         org = await _organization(session_factory, app)
         async with _client(app, org.ada, org.first) as client:
@@ -331,7 +331,7 @@ class TestAnArchivedWorkspace:
     async def test_its_organizations_admin_still_enters_it(
         self, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:
-        app = _app(session_factory)
+        app = _app(session_factory, one_organization_one_workspace=False)
         _with_archive(app)
         org = await _organization(session_factory, app)
         async with _client(app, org.ada, org.first) as client:
@@ -348,7 +348,7 @@ class TestAnArchivedWorkspace:
     async def test_an_invitation_to_it_is_not_accepted_and_none_is_made(
         self, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:
-        app = _app(session_factory)
+        app = _app(session_factory, one_organization_one_workspace=False)
         _with_archive(app)
         org = await _organization(session_factory, app)
         async with _client(app, org.ada, org.second) as client:
@@ -388,7 +388,7 @@ class TestAnArchivedWorkspace:
     ) -> None:
         """What a person holds is not where they may go: their membership in
         an archived workspace is still theirs to account for."""
-        app = _app(session_factory)
+        app = _app(session_factory, one_organization_one_workspace=False)
         _with_archive(app)
         org = await _organization(session_factory, app)
         async with _client(app, org.ada, org.first) as client:
@@ -406,13 +406,21 @@ class TestAnArchivedWorkspace:
     ) -> None:
         """A socket or stream opened before the workspace was archived asks
         again at each re-check, and is closed; its org admin's is not."""
-        app = _app(session_factory)
+        app = _app(session_factory, one_organization_one_workspace=False)
         _with_archive(app)
         org = await _organization(session_factory, app)
 
         async def current(user_id: str) -> bool:
+            # No identity session, so no connection is consulted.
             return await session_still_enters(
-                session_factory, UserStore(), user_id, 0, "stream-session", org.second
+                None,  # type: ignore[arg-type]
+                session_factory,
+                UserStore(),
+                user_id,
+                0,
+                "stream-session",
+                None,
+                org.second,
             )
 
         before = await current(org.bob)
@@ -428,7 +436,7 @@ class TestRestoring:
     async def test_restoring_opens_it_to_its_members_again_and_is_audited(
         self, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:
-        app = _app(session_factory)
+        app = _app(session_factory, one_organization_one_workspace=False)
         archive = _with_archive(app)
         org = await _organization(session_factory, app)
         async with _client(app, org.ada, org.first) as client:
@@ -458,7 +466,7 @@ class TestRestoring:
     ) -> None:
         """In the commit that opens it, so the scheduler never sees it open
         with them still due."""
-        app = _app(session_factory)
+        app = _app(session_factory, one_organization_one_workspace=False)
         _with_archive(app)
         org = await _organization(session_factory, app)
         missed = datetime.now(UTC) - timedelta(days=2)
@@ -494,7 +502,7 @@ class TestRestoring:
     async def test_only_an_org_admin_restores(
         self, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:
-        app = _app(session_factory)
+        app = _app(session_factory, one_organization_one_workspace=False)
         archive = _with_archive(app)
         org = await _organization(session_factory, app)
 

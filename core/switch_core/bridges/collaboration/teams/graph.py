@@ -16,6 +16,8 @@ logger = logging.getLogger(__name__)
 
 GRAPH_BASE = "https://graph.microsoft.com/v1.0"
 _GRAPH_HOST = urlsplit(GRAPH_BASE).hostname
+# What a channel-message subscription is notified of.
+SUBSCRIPTION_CHANGE_TYPES = "created,updated,deleted"
 # How old our token must be before an authorization refusal is worth re-minting
 # it for. A token issued seconds ago cannot have missed a grant.
 _TOKEN_RETRY_AGE = 30.0
@@ -79,6 +81,20 @@ def _segment(value: str) -> str:
     they are: they are legal in a path segment, and every channel id has both.
     """
     return quote(value, safe=":@")
+
+
+def _search_term(value: str) -> str:
+    """`value` for inside a double-quoted `$search` clause.
+
+    A backslash escapes the next character there, so it is escaped as well as
+    the quote: a term ending in `\\` would otherwise escape the closing quote and
+    run on into the next clause."""
+    return value.replace("\\", "\\\\").replace('"', '\\"')
+
+
+def odata_string(value: str) -> str:
+    """`value` as an OData string literal, single-quoted with `'` doubled."""
+    return "'" + value.replace("'", "''") + "'"
 
 
 @dataclass(frozen=True)
@@ -186,12 +202,17 @@ class GraphClient:
     ) -> dict[str, Any]:
         """Create a change-notification subscription with resource data.
 
+        Asks for `SUBSCRIPTION_CHANGE_TYPES`: a deleted or edited post is
+        followed in the room as well as a new one captured. Graph cannot change
+        a subscription's change types afterwards; see
+        `TeamsAdapter._adopt_existing_subscriptions`.
+
         Channel-message subscriptions must include an encryption certificate
         (Graph encrypts the message body) and, because their lifetime exceeds an
         hour's worth of renewals, a lifecycle notification URL.
         """
         body = {
-            "changeType": "created,updated",
+            "changeType": SUBSCRIPTION_CHANGE_TYPES,
             "notificationUrl": notification_url,
             "lifecycleNotificationUrl": lifecycle_notification_url,
             "resource": resource,
@@ -319,7 +340,7 @@ class GraphClient:
         Uses `$search` over the `users` collection, which needs the
         ConsistencyLevel header. Returns the raw Graph user objects.
         """
-        escaped = query.replace('"', '\\"')
+        escaped = _search_term(query)
         resp = await self._send(
             "GET",
             f"{GRAPH_BASE}/users",
@@ -461,7 +482,7 @@ class GraphClient:
             f"{GRAPH_BASE}/teams/{_segment(team_id)}/installedApps",
             params={
                 "$expand": "teamsApp",
-                "$filter": f"teamsApp/externalId eq '{external_id}'",
+                "$filter": f"teamsApp/externalId eq {odata_string(external_id)}",
             },
         )
         if resp.status_code >= 300:

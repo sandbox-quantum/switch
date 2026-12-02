@@ -35,6 +35,7 @@ from switch_core.agent_icon import (
     prepare_icon_url,
     refuse_third_party_avatar,
 )
+from switch_core.agent_replies import agent_replied
 from switch_core.aliases import check_alias_collisions, validate_alias_format
 from switch_core.attachments import parse_attachment_group
 from switch_core.authz import (
@@ -44,7 +45,6 @@ from switch_core.authz import (
 )
 from switch_core.bridges.agent.api.session_reporter import SessionReporter
 from switch_core.bridges.agent.api_key_cache import ApiKeyCache
-from switch_core.bridges.agent.mediation import MediationService
 from switch_core.bridges.agent.protocol.agent_connections import (
     AgentConnectionRegistry,
     ClientDeclaration,
@@ -92,12 +92,13 @@ from switch_core.chats.service import ChatError
 from switch_core.clients.actor import AgentActor, SystemActor
 from switch_core.clients.admin_messages import PLATFORM_MARKER as _PLATFORM_MARKER
 from switch_core.clients.admin_messages import (
+    SAID_FOR_AGENT_FLAG,
     AdminMessageType,
     platform_on_behalf_of,
     platform_replies_in_channel,
 )
-from switch_core.clients.agent_admin import AgentDeletionRequests
-from switch_core.db.audit import AuditAction, record_audit_event
+from switch_core.clients.agent_admin import AgentRequests
+from switch_core.db.audit import AuditAction, record_audit_event, request_actor
 from switch_core.db.models import (
     Agent,
     AgentRuntimeState,
@@ -133,7 +134,7 @@ from switch_core.db.stores.room_role_store import RoomRoleStore
 from switch_core.db.stores.room_schedule_store import RoomScheduleStore
 from switch_core.db.stores.room_store import visible_to_agent
 from switch_core.db.stores.user_store import UserStore
-from switch_core.db.tenant_lookup import all_tenant_ids
+from switch_core.db.tenant_lookup import tenants_with_active_runtime_states
 from switch_core.deeplinks import deeplink_for_platform
 from switch_core.events import (
     LlmCallReport as RoomLlmCallReport,
@@ -155,6 +156,8 @@ from switch_core.room_schedules import (
     ScheduleError,
     addressed_first_run,
     first_run,
+    report_schedule_created,
+    report_schedule_removed,
 )
 from switch_core.room_service import (
     RemovalMiss,
@@ -170,7 +173,13 @@ from switch_core.room_wide_mention import (
 from switch_core.security_events import SecuritySignal, log_security_event
 from switch_core.sessions.attachments import normalise_mime_type
 from switch_core.telemetry import TelemetryService, emit_after_commit, emit_safely
+from switch_core.telemetry.agent_replies import report_agent_reply
 from switch_core.telemetry.ages import age_days
+from switch_core.telemetry.attribution import current_attribution
+from switch_core.telemetry.buddies import Buddy, as_owners, find_buddy
+from switch_core.telemetry.milestones import current_template_run, reach
+from switch_core.telemetry.origins import BUDDY_TEMPLATE_ID
+from switch_core.telemetry.service import emit_safely_as
 from switch_core.telemetry.snapshot import normalise_known_agent_type
 from switch_core.tenant_context import current_tenant_id, tenant_scope
 from switch_core.transport import (
@@ -223,6 +232,27 @@ logger = logging.getLogger(__name__)
 LIST_ALL_ROOMS_MAX = 500
 
 
+# The line an agent's session host posts in the agent's name for a turn that
+# completed without the agent posting anything (`unpostedReply` in the host).
+# Switch Console's chat reads the same words, so the body is kept as written.
+HOST_NO_REPLY_LINE = "I finished without replying."
+
+
+def is_host_no_reply(content: str) -> bool:
+    """Whether a post is the host's no-reply line rather than the agent's own
+    words. It is marked as said for the agent (`SAID_FOR_AGENT_FLAG`) and not
+    metered, so it is neither a message the agent sent nor something the
+    tenant pays for, and a turn that ends with only it posted is `no_reply`.
+
+    The host posts through the agent's own `post_message`, so Switch cannot
+    tell its line from the agent writing the same words: only the exact line
+    is recognised, which carries nothing an agent could use it to post for
+    free. The line for a failed turn, which goes on to say why in free text,
+    stays the agent's message, metered as before; that turn is `error`
+    whatever it posted."""
+    return content == HOST_NO_REPLY_LINE
+
+
 def _encode_room_cursor(created_at: datetime | str, room_id: str) -> str:
     stamp = created_at.isoformat() if isinstance(created_at, datetime) else created_at
     raw = json.dumps([stamp, room_id]).encode()
@@ -249,11 +279,6 @@ VALID_AGENT_NAME_RE = _VALID_NAME_RE
 # History comes from a single indexed query now, so the only thing this guards
 # is the size of the response.
 HISTORY_MAX_LIMIT = 500
-
-# The post-invocation hooks answer in a different vocabulary from the
-# pre-invocation ones: `ok` / `blocked` / `redacted` rather than `proceed` /
-# `blocked`. Nothing currently returns anything but this.
-POST_INVOCATION_OK = "ok"
 
 
 def _epoch_ms(when: Any) -> int | None:
@@ -362,6 +387,12 @@ def _elided_root(root_id: str) -> dict[str, Any]:
     }
 
 
+class AgentClientNotRunning(ValueError):
+    """The agent's client is not running in Core yet (just after a restart):
+    a post can be sent again shortly. A ValueError, as before, for every
+    caller that already handles one."""
+
+
 class AgentExistsError(Exception):
     """Raised when registering an agent whose name is already taken and the
     caller did not opt into re-registration via ``overwrite=True``."""
@@ -442,10 +473,10 @@ class AgentCore:
     # The credential broker, set by the process wiring when service
     # connections are on; None means they are off, and nothing can be granted.
     service_broker: ServiceBroker | None = None
-    # Deletions agents have asked for, waiting for a person to confirm with
-    # `!delete-agent … confirm`. Set by the process wiring, shared with the
-    # admin client that runs that command.
-    deletion_requests: AgentDeletionRequests | None = None
+    # Deletions and changes agents have asked for, waiting for a person to
+    # confirm with `!delete-agent … confirm` or `!agent-change … confirm`. Set
+    # by the process wiring, shared with the admin client that runs those.
+    agent_requests: AgentRequests | None = None
     # The messaging apps this server registered as its own, set by the process
     # wiring; None when it registered none, the ordinary case.
     install_service: MessagingInstallService | None = None
@@ -493,7 +524,7 @@ class AgentCore:
         # Pairs session start with session end. Held here because the handler
         # that starts a session and the registry listener that ends one must
         # be the same object — an end is reported only for a start this saw.
-        self.sessions = SessionReporter(telemetry, connections)
+        self.sessions = SessionReporter(telemetry, connections, session_factory)
         self.agent_store = agent_store
         self.agent_session_store = agent_session_store
         self.agent_runtime_state_store = AgentRuntimeStateStore()
@@ -513,9 +544,6 @@ class AgentCore:
         # connection set in two.
         self.connections = connections
         self.resource_service = resource_service
-        self.mediation = MediationService(
-            session_factory=session_factory, agent_store=agent_store
-        )
         self.api_key_store = api_key_store
         # Shared with the bearer-auth middleware for the same reason as
         # `connections`: a key this service rotates must stop authenticating
@@ -546,6 +574,8 @@ class AgentCore:
         overwrite: bool = False,
         addressing_policy: AddressingPolicy | None = default_agent_policy(),
         registration_path: str = "other",
+        placement: str = "none",
+        from_template: bool = False,
     ) -> RegistrationResult:
         """Register or re-register an agent.
 
@@ -697,20 +727,29 @@ class AgentCore:
 
         if newly_registered:
             runtime = normalise_known_agent_type(metadata)
-            emit_safely(
+            buddy = await self._acting_buddy(tenant_id)
+            # An agent a switch-buddy made is its owner's, as every buddy
+            # event is (`telemetry/buddies.py`).
+            emit_safely_as(
                 self.telemetry,
                 "agent_registered",
+                as_owners(buddy.owner) if buddy is not None else current_attribution(),
                 {
                     "agent_type": agent_type,
                     "known_agent_type": runtime,
                     "registration_path": registration_path,
                     "has_parent": parent_agent_id is not None,
+                    "placement": placement,
+                    "created_by_buddy": buddy is not None,
+                    "from_template": from_template,
                 },
             )
             if self.telemetry is not None:
                 await self.telemetry.emit_milestone(
                     "first_agent_registered", known_agent_type=runtime
                 )
+            if parent_agent_id is None:
+                self._reach_own_agent_created(owner_id, buddy, from_template)
 
         async with self.session_factory() as session:
             registered = await self.agent_store.get(session, agent_id)
@@ -722,6 +761,49 @@ class AgentCore:
             api_key=api_key,
             oauth_client_id=oauth_client_id,
         )
+
+    def _reach_own_agent_created(
+        self, owner_id: str | None, buddy: Buddy | None, from_template: bool
+    ) -> None:
+        """The owner's `own_agent_created` milestone for a new agent that is
+        not a switch-buddy (nor a subagent, which its parent made): made by
+        their switch-buddy, by a template run, or by them."""
+        template = current_template_run()
+        if template is not None and template.template_id == BUDDY_TEMPLATE_ID:
+            return
+        if buddy is not None:
+            person, route = buddy.owner, "buddy"
+        else:
+            person = owner_id
+            route = "template" if template is not None or from_template else "manual"
+        reach(
+            self.telemetry,
+            self.session_factory,
+            person=person,
+            milestone="own_agent_created",
+            route=route,
+            source=current_attribution().source,
+        )
+
+    async def _acting_buddy(self, tenant_id: str) -> Buddy | None:
+        """The switch-buddy this request acts for, for telemetry, or None:
+        outside an agent's request, while telemetry is off, and when it cannot
+        be read, as that is never a reason to fail the call."""
+        if self.telemetry is None or not self.telemetry.enabled:
+            return None
+        _, acting_agent_id = request_actor()
+        if acting_agent_id is None:
+            return None
+        try:
+            async with tenant_session(self.session_factory, tenant_id) as session:
+                return await find_buddy(session, tenant_id, acting_agent_id)
+        except Exception:
+            logger.warning(
+                "Could not read whether agent %s is a switch-buddy",
+                acting_agent_id,
+                exc_info=True,
+            )
+            return None
 
     async def _create_agent(
         self,
@@ -1333,7 +1415,7 @@ class AgentCore:
             ValueError: no such agent or room.
             RuntimeError: deletion requests are not wired in this process.
         """
-        if self.deletion_requests is None:
+        if self.agent_requests is None:
             raise RuntimeError(
                 "Agent deletion requests are not available: the process wiring "
                 "did not set them up"
@@ -1376,7 +1458,7 @@ class AgentCore:
             target_label = agent_label_with_identifier(target.display_name, target.name)
             transport_room_id = room.transport_room_id
 
-        self.deletion_requests.add(room_id, target_agent_id, caller_name)
+        self.agent_requests.add(room_id, target_agent_id, caller_name)
         admin = next(
             (
                 c
@@ -1797,7 +1879,12 @@ class AgentCore:
         bridges — the resource manager isn't a bridge participant, so its own
         notices wouldn't reach Slack/Mattermost."""
         try:
-            await client.send_message(transport_room_id, body, metered=False)
+            await client.send_message(
+                transport_room_id,
+                body,
+                metered=False,
+                extra_content={SAID_FOR_AGENT_FLAG: True},
+            )
         except Exception:
             logger.exception(
                 "Failed to post agent activity notice to %s", transport_room_id
@@ -2004,11 +2091,11 @@ class AgentCore:
         return None
 
     async def _post_role_change_notice(
-        self, agent_id: str, transport_room_id: str, action: str
+        self, agent_id: str, tenant_id: str, transport_room_id: str, action: str
     ) -> None:
         """Announce a role assume/release from the acting agent's own client
         identity, so the notice reaches collaboration bridges (Slack/Mattermost)."""
-        client = self.client_lifecycle.get_by_agent_id(agent_id)
+        client = self.client_lifecycle.get_tenant_agent(agent_id, tenant_id)
         if client is None:
             return
         await self._post_agent_notice(client, transport_room_id, f"🎭 {action}.")
@@ -2040,11 +2127,16 @@ class AgentCore:
         thread_id: str | None = None,
         *,
         extra_content: dict[str, object] | None = None,
+        client_txn_id: str | None = None,
         ui: UISpec | None = None,
     ) -> SentMessage:
         """Send a message to a room. Returns its event_id and, when Switch
         Trust redacted or flagged it, what it did (`TrustFeedback`), so the
         agent learns its words changed.
+
+        `client_txn_id`, when given, makes the send idempotent for this agent:
+        a second send under the same key returns the first message's event id
+        and posts nothing.
 
         When thread_id is set the message is posted as a reply in that thread
         (the id is normalised to the thread root). `extra_content` carries
@@ -2054,6 +2146,8 @@ class AgentCore:
         agent is not a room member, the client is not running, or thread_id
         does not resolve to an event in the room.
         Raises PermissionError if auth fails (should not happen in same-process).
+        Raises `MessageRefused` for a message too long or sent faster than the
+        agent's allowance, before Switch Trust checks it (`send_limits.py`).
         Raises GuardrailBlockedError if Switch Trust blocks the content; a
         notice is posted to the room in place of it.
         """
@@ -2061,9 +2155,19 @@ class AgentCore:
             "[AGENT-MSG] agent=%s room=%s length=%d", agent_id, room_id, len(content)
         )
         room = await self.require_room_poster(agent_id, room_id)
-        client = self.client_lifecycle.get_by_agent_id(agent_id)
+        client = self.client_lifecycle.get_tenant_agent(agent_id, require_tenant_id())
         if client is None:
-            raise ValueError("Agent client not running")
+            raise AgentClientNotRunning("Agent client not running")
+        if client_txn_id is not None:
+            # A resend of a post already made is that post: answered before
+            # Trust, so it is neither judged nor alerted on a second time.
+            already = await client.sent_under(room.transport_room_id, client_txn_id)
+            if already is not None:
+                return SentMessage(event_id=already, trust=None)
+        client.admit_message(content)
+        host_line = ui is None and is_host_no_reply(content)
+        if host_line:
+            extra_content = {**(extra_content or {}), SAID_FOR_AGENT_FLAG: True}
         thread_root_id: str | None = None
         if thread_id is not None:
             thread_root_id = await self._resolve_thread_root(
@@ -2089,7 +2193,9 @@ class AgentCore:
             delivered,
             thread_root_id=thread_root_id,
             extra_content=extra_content,
-            metered=True,
+            metered=not host_line,
+            authored=content,
+            client_txn_id=client_txn_id,
         )
         if event_id is None:
             raise ValueError("Failed to send message")
@@ -2112,6 +2218,13 @@ class AgentCore:
         except Exception:
             logger.warning(
                 "Failed to clear typing indicator for room %s", room_id, exc_info=True
+            )
+        # A box start's first reply is timed from here (`agent_replies`).
+        await agent_replied(agent_id, datetime.now(UTC))
+        telemetry = getattr(self, "telemetry", None)
+        if telemetry is not None and telemetry.enabled:
+            await report_agent_reply(
+                telemetry, self.session_factory, require_tenant_id(), agent_id, content
             )
         return SentMessage(
             event_id=event_id,
@@ -2147,8 +2260,11 @@ class AgentCore:
         receivers can coalesce them into one logical message, since a media
         event carries one file.
 
-        Raises GuardrailBlockedError if Switch Trust blocks the caption or any
-        file's text; a notice is posted to the room and nothing is sent. A
+        Raises `MessageRefused` for a caption too long or a post sent faster
+        than the agent's allowance, before Switch Trust checks anything or a
+        file is stored (`send_limits.py`). Raises GuardrailBlockedError if
+        Switch Trust blocks the caption or any file's text; a notice is
+        posted to the room and nothing is sent. A
         file Switch Trust cannot read is sent with a notice saying so. When it
         redacted the caption or noted anything, the result also carries
         `trust` (`TrustFeedback.to_result`).
@@ -2169,9 +2285,10 @@ class AgentCore:
                     f"{max_bytes}-byte limit (AGENT_MEDIA_MAX_BYTES)"
                 )
         room = await self.require_room_poster(agent_id, room_id)
-        client = self.client_lifecycle.get_by_agent_id(agent_id)
+        client = self.client_lifecycle.get_tenant_agent(agent_id, require_tenant_id())
         if client is None:
             raise ValueError("Agent client not running")
+        client.admit_message(caption)
         thread_root_id: str | None = None
         if thread_id is not None:
             thread_root_id = await self._resolve_thread_root(
@@ -2273,6 +2390,9 @@ class AgentCore:
                         else None
                     ),
                     metered=True,
+                    # Held to the length limit on the agent's own caption,
+                    # without the file notes Switch added under it.
+                    authored=caption if index == 0 else None,
                 )
                 if event_id is None:
                     raise ValueError(f"Failed to send media message for '{filename}'")
@@ -2291,6 +2411,16 @@ class AgentCore:
         except Exception:
             logger.warning(
                 "Failed to clear typing indicator for room %s", room_id, exc_info=True
+            )
+        telemetry = getattr(self, "telemetry", None)
+        if telemetry is not None and telemetry.enabled:
+            await report_agent_reply(
+                telemetry,
+                self.session_factory,
+                tenant_id,
+                agent_id,
+                "",
+                check_unanswered=False,
             )
         result: dict[str, object] = {
             "event_id": posted[0]["event_id"],
@@ -2348,6 +2478,8 @@ class AgentCore:
         content: str,
         thread_id: str | None = None,
         target_roles: list[str] | None = None,
+        *,
+        client_txn_id: str | None = None,
         ui: UISpec | None = None,
     ) -> SendTargetedResult:
         """Send a message addressed to specific agents/users and/or roles.
@@ -2491,6 +2623,7 @@ class AgentCore:
             body,
             thread_id=thread_id,
             extra_content=room_wide_mention_content() if room_wide else None,
+            client_txn_id=client_txn_id,
             ui=ui,
         )
 
@@ -2625,17 +2758,25 @@ class AgentCore:
         """Send a status message to a room, and say what Switch Trust did to
         it, as `post_message` does (`_trust_feedback`).
 
+        Raises `MessageRefused` for one too long or sent faster than the
+        agent's allowance, before Switch Trust checks it (`send_limits.py`).
         Raises GuardrailBlockedError if Switch Trust blocks it.
         """
         room = await self.require_room_member(agent_id, room_id)
-        client = self.client_lifecycle.get_by_agent_id(agent_id)
+        client = self.client_lifecycle.get_tenant_agent(agent_id, require_tenant_id())
         if client is None:
             raise ValueError("Agent client not running")
+        client.admit_message(detail)
+        written = detail
         detail, pending_alert, verdict = await self._enforce_trust(
             room, detail, None, client
         )
         event_id = await client.send_message(
-            room.transport_room_id, f"*{detail}*", format="markdown", metered=True
+            room.transport_room_id,
+            f"*{detail}*",
+            format="markdown",
+            metered=True,
+            authored=written,
         )
         if event_id is None:
             if pending_alert is not None:
@@ -2723,6 +2864,7 @@ class AgentCore:
 
         await self._emit_runtime_state(
             agent_id=agent_id,
+            tenant_id=agent.tenant_id,
             agent_name=agent.name,
             transport_room_id=room.transport_room_id,
             room_id=room.id,
@@ -2740,6 +2882,7 @@ class AgentCore:
         self,
         *,
         agent_id: str,
+        tenant_id: str,
         agent_name: str,
         transport_room_id: str,
         room_id: str,
@@ -2750,7 +2893,7 @@ class AgentCore:
         detail: str | None = None,
         anchor_event_id: str | None = None,
     ) -> None:
-        client = self.client_lifecycle.get_by_agent_id(agent_id)
+        client = self.client_lifecycle.get_tenant_agent(agent_id, tenant_id)
         if client is None or client.transport is None:
             logger.debug(
                 "No live client for agent %s; skipping runtime-state emit", agent_id
@@ -2794,10 +2937,9 @@ class AgentCore:
         """
         # This sweep spans every tenant by nature — it is the one place that
         # decides whether *any* stale row anywhere needs resetting — so it
-        # asks the exemption which tenants there are (`db/tenant_lookup.py`)
-        # and reads each tenant's rows scoped to it. That is one extra round
-        # trip every five seconds, which is what the enumeration costs now
-        # that a single cross-tenant read is not available to it.
+        # asks the exemption which tenants have a row that is not idle
+        # (`db/tenant_lookup.py`) and reads each of those tenants' rows scoped
+        # to it. A pass with every row idle is that one round trip.
         #
         # Everything done *with* a row happens inside that row's own tenant,
         # including the emit at the end: the clear event goes out to a bridge,
@@ -2807,7 +2949,7 @@ class AgentCore:
         # visible half of the work back on whatever was ambient.
         rows: list[AgentRuntimeState] = []
         occupied: set[tuple[str, str]] = set()
-        for tenant_id in await all_tenant_ids(self.session_factory):
+        for tenant_id in await tenants_with_active_runtime_states(self.session_factory):
             async with tenant_session(self.session_factory, tenant_id) as session:
                 # Filtered on the row's own tenant, not left to the policy: on an
                 # owner connection no policy narrows this read, and the fan-out
@@ -2854,6 +2996,7 @@ class AgentCore:
             await session.commit()
         await self._emit_runtime_state(
             agent_id=agent.id,
+            tenant_id=agent.tenant_id,
             agent_name=agent.name,
             transport_room_id=room.transport_room_id,
             room_id=room.id,
@@ -3093,7 +3236,7 @@ class AgentCore:
         (bytes, content_type, filename).
         """
         await self.require_room_member(agent_id, room_id)
-        client = self.client_lifecycle.get_by_agent_id(agent_id)
+        client = self.client_lifecycle.get_tenant_agent(agent_id, require_tenant_id())
         if client is None:
             raise ValueError("Agent client not running")
         if client.transport is None:
@@ -3213,7 +3356,7 @@ class AgentCore:
     ) -> None:
         """Report tool call and LLM call events to a room."""
         room = await self.require_room_member(agent_id, room_id)
-        client = self.client_lifecycle.get_by_agent_id(agent_id)
+        client = self.client_lifecycle.get_tenant_agent(agent_id, require_tenant_id())
         if client is None:
             raise ValueError("Agent client not running")
         if client.transport is None:
@@ -3575,7 +3718,9 @@ class AgentCore:
                 await self._require_room_roster_change(session, agent_id, room_id)
             )
         try:
-            return await self.room_service.add_users_to_room(room_id, user_names)
+            return await self.room_service.add_users_to_room(
+                room_id, user_names, via="agent"
+            )
         except ValueError as e:
             raise ValueError(f"Failed to add users: {str(e)}") from e
 
@@ -4155,7 +4300,10 @@ class AgentCore:
             resolved_name = role.name
         if not already_held:
             await self._post_role_change_notice(
-                agent_id, room.transport_room_id, f"assumed the `{resolved_name}` role"
+                agent_id,
+                require_tenant_id(),
+                room.transport_room_id,
+                f"assumed the `{resolved_name}` role",
             )
         return result
 
@@ -4170,18 +4318,20 @@ class AgentCore:
                 session, agent_id, live_connection_ids
             )
             released_role: str | None = None
-            transport_room_id: str | None = None
+            room: Room | None = None
             if live is not None:
                 released_role = await self.room_role_store.agent_room_role(
                     session, live.room_id, agent_id, live_connection_ids
                 )
                 room = await self.room_store.get(session, live.room_id)
-                transport_room_id = room.transport_room_id if room is not None else None
             await self.room_role_store.release_lease(session, agent_id)
             await session.commit()
-        if released_role is not None and transport_room_id is not None:
+        if released_role is not None and room is not None:
             await self._post_role_change_notice(
-                agent_id, transport_room_id, f"released the `{released_role}` role"
+                agent_id,
+                room.tenant_id,
+                room.transport_room_id,
+                f"released the `{released_role}` role",
             )
 
     async def touch_role_lease(self, agent_id: str, holder: str | None) -> bool:
@@ -4460,6 +4610,7 @@ class AgentCore:
                 ),
             )
             view = await self._schedule_view(session, schedule, agent_id)
+            await report_schedule_created(session, self.telemetry, schedule)
             await session.commit()
         return view
 
@@ -4511,6 +4662,14 @@ class AgentCore:
                     )
                 except ScheduleError as e:
                     raise ValueError(str(e)) from e
+            if paused and not schedule.paused:
+                await report_schedule_removed(
+                    session,
+                    self.telemetry,
+                    schedule,
+                    change="paused",
+                    removed_by="agent",
+                )
             schedule.paused = paused
             await session.flush()
             view = await self._schedule_view(session, schedule, agent_id)
@@ -4524,6 +4683,9 @@ class AgentCore:
         async with self.session_factory() as session:
             await self._require_schedule_change(session, agent_id, room_id)
             schedule = await self._own_schedule(session, agent_id, room_id, schedule_id)
+            await report_schedule_removed(
+                session, self.telemetry, schedule, change="deleted", removed_by="agent"
+            )
             await RoomScheduleStore().delete(session, schedule)
             await session.commit()
 
@@ -4966,20 +5128,25 @@ class AgentCore:
                 connections=self.connections,
             )
 
-    async def _channel_web_url(self, room: Room) -> str | None:
+    async def channel_web_url(self, room: Room) -> str | None:
         """An https link to the room's channel on its app, or None.
 
-        Only a web address: a native scheme (`slack://`) is not something a
-        chat message can be trusted to open, so a room whose app gives only
-        that is linked through Switch Console instead.
+        Only a web address: a native scheme (`slack://`, `mattermost://`) is
+        not something a chat message can be trusted to open, so adapters that
+        use a native scheme for `channel_deeplink` expose their web address via
+        `channel_web_url`.
         """
         if not room.bridge_id or not room.external_channel_id:
             return None
         adapter = self.collab_lifecycle.get_adapter(room.bridge_id)
         if adapter is None:
             return None
+        web_url_fn = getattr(adapter, "channel_web_url", None)
         try:
-            url = await adapter.channel_deeplink(room.external_channel_id)
+            if web_url_fn is not None:
+                url = await web_url_fn(room.external_channel_id)
+            else:
+                url = await adapter.channel_deeplink(room.external_channel_id)
         except Exception:
             logger.warning(
                 "Could not build a channel link for room %s", room.id, exc_info=True
@@ -5058,7 +5225,7 @@ class AgentCore:
             id=room.id,
             name=room.name,
             description=room.description,
-            channel_url=await self._channel_web_url(room),
+            channel_url=await self.channel_web_url(room),
             channel_type=room.channel_type,
             admin_mode=room.admin_mode,
             instructions=room.instructions,
@@ -5259,58 +5426,6 @@ class AgentCore:
         await self.room_service.set_room_archived(room_id, archived)
         return await self.get_room_detail(agent_id, room_id)
 
-    async def pre_tool_call(
-        self,
-        agent_id: str,
-        room_id: str,
-        tool_name: str,
-        arguments: dict[str, Any],
-    ) -> dict[str, Any]:
-        """Whether this agent may call this tool. Verdict and reason.
-
-        `arguments` is not inspected. It is accepted because a mediation
-        decision that looks at what is being passed is the obvious next thing
-        to want.
-        """
-        await self.require_room_member(agent_id, room_id)
-        verdict = await self.mediation.tool_access(agent_id, tool_name)
-        return {"verdict": verdict.verdict, "reason": verdict.reason}
-
-    async def pre_llm_request(
-        self,
-        agent_id: str,
-        room_id: str,
-        model: str,
-        messages: list[dict[str, Any]],
-    ) -> dict[str, Any]:
-        """Whether this agent may call this model. Verdict and reason.
-
-        `messages` is not inspected, for the same reason `arguments` is not.
-        """
-        await self.require_room_member(agent_id, room_id)
-        verdict = await self.mediation.model_access(agent_id, model)
-        return {"verdict": verdict.verdict, "reason": verdict.reason}
-
-    async def post_tool_result(
-        self,
-        agent_id: str,
-        room_id: str,
-        tool_name: str,
-        result: Any,
-    ) -> dict[str, Any]:
-        """The hook point after a tool returns. Nothing is decided here yet.
-
-        It has always returned `ok` unconditionally — the verdict used to be
-        the literal string this method itself put on the wire and then read
-        back off it. Kept as the place a post-invocation check would go, and
-        as the membership check the caller is entitled to fail on.
-
-        Note the vocabulary differs from the pre-invocation hooks: these
-        answer `ok` / `blocked` / `redacted`, not `proceed` / `blocked`.
-        """
-        await self.require_room_member(agent_id, room_id)
-        return {"verdict": POST_INVOCATION_OK}
-
     async def list_room_resources(self, agent_id: str, room_id: str) -> dict[str, Any]:
         """Return the {reference_types, references, documents} payload for a
         room, as the agent is given it, acting as its owner. Used by
@@ -5372,6 +5487,7 @@ class AgentCore:
 
         await self._announce_document(
             agent_id,
+            require_tenant_id(),
             room.transport_room_id,
             f"\U0001f4c4 created room document \u201c{document_name}\u201d.",
         )
@@ -5408,6 +5524,7 @@ class AgentCore:
 
         await self._announce_document(
             agent_id,
+            require_tenant_id(),
             room.transport_room_id,
             f"\U0001f4c4 updated room document \u201c{document_name}\u201d.",
         )
@@ -5440,12 +5557,13 @@ class AgentCore:
 
         await self._announce_document(
             agent_id,
+            require_tenant_id(),
             room.transport_room_id,
             f"\U0001f5d1 deleted room document \u201c{document_name}\u201d.",
         )
 
     async def _announce_document(
-        self, agent_id: str, transport_room_id: str, body: str
+        self, agent_id: str, tenant_id: str, transport_room_id: str, body: str
     ) -> None:
         """Say in the room what the agent just did to a document.
 
@@ -5454,7 +5572,7 @@ class AgentCore:
         call that made it. A missing client is worth a line in the log — the
         room is now out of step with the database and nobody in it was told.
         """
-        client = self.client_lifecycle.get_by_agent_id(agent_id)
+        client = self.client_lifecycle.get_tenant_agent(agent_id, tenant_id)
         if client is None or client.transport is None:
             logger.warning(
                 "Agent %s has no connected client, so its document change in "
@@ -5464,21 +5582,6 @@ class AgentCore:
             )
             return
         await self._post_agent_notice(client, transport_room_id, body)
-
-    async def post_llm_response(
-        self,
-        agent_id: str,
-        room_id: str,
-        model: str,
-        response: Any,
-    ) -> dict[str, Any]:
-        """The hook point after a model answers. Nothing is decided here yet.
-
-        The counterpart to `post_tool_result`, and unconditional for the same
-        reason.
-        """
-        await self.require_room_member(agent_id, room_id)
-        return {"verdict": POST_INVOCATION_OK}
 
 
 def _check_schedule_text(text: str) -> None:

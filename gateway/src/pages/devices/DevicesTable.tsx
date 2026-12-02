@@ -1,28 +1,25 @@
-import CloudOutlined from "@mui/icons-material/CloudOutlined";
-import ComputerOutlined from "@mui/icons-material/ComputerOutlined";
-import TerminalOutlined from "@mui/icons-material/TerminalOutlined";
-import WarningAmberOutlined from "@mui/icons-material/WarningAmberOutlined";
+import { Cloud, Laptop, Terminal, TriangleAlert } from "lucide-react";
 import { Box, Chip, Stack, Tooltip, Typography } from "@mui/material";
 import { type ReactNode, useMemo } from "react";
 import DataTable, { type FilterOption, type SelectFilter, type TableColumn } from "../../components/DataTable";
 import RowActionsMenu, { type RowAction } from "../../components/RowActionsMenu";
 import type { DeviceType, WorkspaceDevice } from "../../data/management";
 import { EM_DASH, MONO_SX, absoluteTitle, formatRelative } from "../../theme/format";
-import type { CloudPresentation } from "./cloudMachine";
+import type { MachinePresentation } from "@switch-console/chat-ui/model/cloud-machine-state";
 import { connectionDetail, deviceProblems } from "./deviceHealth";
 
 /** A device as the table shows it. `cloud` is its owner's cloud machine as
  *  they see it, shown in place of online and offline; `workspace_name` is for
  *  a table across several workspaces. */
 export interface DeviceTableRow extends WorkspaceDevice {
-  cloud?: CloudPresentation;
+  cloud?: MachinePresentation;
   workspace_name?: string;
 }
 
 export const DEVICE_TYPES: Record<DeviceType, { label: string; icon: ReactNode }> = {
-  computer: { label: "Computer", icon: <ComputerOutlined fontSize="small" /> },
-  remote_ssh: { label: "Remote SSH", icon: <TerminalOutlined fontSize="small" /> },
-  cloud: { label: "Cloud", icon: <CloudOutlined fontSize="small" /> },
+  computer: { label: "Computer", icon: <Laptop size={18} /> },
+  remote_ssh: { label: "Remote SSH", icon: <Terminal size={18} /> },
+  cloud: { label: "Cloud", icon: <Cloud size={18} /> },
 };
 
 const STATES: Record<WorkspaceDevice["state"], { label: string; color: "success" | "default" }> = {
@@ -152,11 +149,7 @@ export default function DevicesTable({
               </Tooltip>
               {problems.length > 0 && (
                 <Tooltip title={`Needs attention: ${problems.join(" ")}`}>
-                  <WarningAmberOutlined
-                    fontSize="small"
-                    color="warning"
-                    titleAccess={`Needs attention: ${problems.join(" ")}`}
-                  />
+                  <TriangleAlert role="img" size={18} style={{ color: "var(--mui-palette-warning-main)" }} />
                 </Tooltip>
               )}
             </Stack>

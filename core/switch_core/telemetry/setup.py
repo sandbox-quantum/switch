@@ -9,6 +9,7 @@ every call site would have to remember to check.
 from __future__ import annotations
 
 import logging
+import secrets
 from datetime import datetime
 
 import httpx
@@ -21,6 +22,7 @@ from switch_core.telemetry.deployment import (
     record_telemetry_switch,
     settle_from_evidence,
 )
+from switch_core.telemetry.pseudonyms import Pseudonyms
 from switch_core.telemetry.reporter import read_watermark
 from switch_core.telemetry.service import TelemetryService
 from switch_core.telemetry.sink import NullSink, OtlpRelaySink, TelemetrySink
@@ -62,6 +64,8 @@ async def build_telemetry(
     config: SwitchConfig,
     session_factory: async_sessionmaker[AsyncSession],
     version: str | None,
+    *,
+    keeps_deployment_state: bool,
 ) -> tuple[TelemetryService, datetime | None, httpx.AsyncClient | None]:
     """The telemetry service, the deployment's install date, and its HTTP client.
 
@@ -70,9 +74,16 @@ async def build_telemetry(
 
     Resolved even when telemetry is off, so a deployment that opts in later
     already has the id it was assigned at install.
+
+    `keeps_deployment_state` is true for the server, which records when
+    reporting was switched on and settles milestones from evidence at boot.
+    A command run beside it reports what it does and leaves both alone: run
+    with a configuration other than the server's, it would otherwise clear or
+    restart the server's reporting start, and the server's next periods would
+    come out partial or not at all.
     """
     try:
-        generated_id, installed_at = await load_deployment_identity(session_factory)
+        identity = await load_deployment_identity(session_factory)
     except Exception:
         # Never fatal: refusing to serve over analytics is the one thing this
         # must not do. Disabled rather than given an invented id, which would
@@ -88,6 +99,9 @@ async def build_telemetry(
                 config,
                 NullSink(),
                 client_id="",
+                # Nothing is sent, so nobody's pseudonym is either; a key of
+                # this run's own keeps the service whole.
+                pseudonym_key=secrets.token_bytes(32),
                 version=version,
                 session_factory=session_factory,
                 installed_at=None,
@@ -101,31 +115,34 @@ async def build_telemetry(
     # Both streams send `switch_trust.client_id`, so a deployment reporting both must
     # be one subject downstream. The operator's value wins; the generated one
     # cannot be copied between deployments and carries the install date.
-    client_id = config.deployment_id or generated_id
+    client_id = config.deployment_id or identity.client_id
+    installed_at = identity.installed_at
 
-    try:
-        enabled_since, switched_on = await record_telemetry_switch(
-            session_factory, enabled=config.telemetry_enabled
-        )
-    except Exception:
-        # Not fatal, and not a reason to stop reporting: without it, events
-        # about the past are dated no earlier than the install alone.
-        logger.error(
-            "Could not record when product telemetry was switched on; events "
-            "about the past this run are clamped to the install date only.",
-            exc_info=True,
-        )
-        enabled_since, switched_on = None, False
-    # Before any service that reports a milestone is built.
-    await settle_from_evidence(
-        session_factory,
-        lambda: _milestones_passed(
+    enabled_since: datetime | None = None
+    if keeps_deployment_state:
+        try:
+            enabled_since, switched_on = await record_telemetry_switch(
+                session_factory, enabled=config.telemetry_enabled
+            )
+        except Exception:
+            # Not fatal, and not a reason to stop reporting: without it, events
+            # about the past are dated no earlier than the install alone.
+            logger.error(
+                "Could not record when product telemetry was switched on; events "
+                "about the past this run are clamped to the install date only.",
+                exc_info=True,
+            )
+            enabled_since, switched_on = None, False
+        # Before any service that reports a milestone is built.
+        await settle_from_evidence(
             session_factory,
-            enabled=config.telemetry_enabled,
-            enabled_since=enabled_since,
-        ),
-        switched_on=switched_on,
-    )
+            lambda: _milestones_passed(
+                session_factory,
+                enabled=config.telemetry_enabled,
+                enabled_since=enabled_since,
+            ),
+            switched_on=switched_on,
+        )
 
     if not config.telemetry_enabled:
         logger.info(
@@ -137,6 +154,7 @@ async def build_telemetry(
                 config,
                 NullSink(),
                 client_id=client_id,
+                pseudonym_key=identity.pseudonym_key,
                 version=version,
                 session_factory=session_factory,
                 installed_at=installed_at,
@@ -160,7 +178,8 @@ async def build_telemetry(
     )
     logger.info(
         "Product telemetry is ON: usage counts and timings are reported to "
-        "%s. No room, tenant, agent, user or message is identified in them — "
+        "%s. No room, tenant, agent or message is identified in them, and a "
+        "person only by a pseudonym this deployment makes — "
         "see docs/old/telemetry-events.md for exactly what is sent. Set "
         "TELEMETRY_ENABLED=false to switch it off.",
         config.telemetry_endpoint,
@@ -170,6 +189,7 @@ async def build_telemetry(
             config,
             sink,
             client_id=client_id,
+            pseudonym_key=identity.pseudonym_key,
             version=version,
             session_factory=session_factory,
             installed_at=installed_at,
@@ -202,6 +222,7 @@ def _service(
     sink: TelemetrySink,
     *,
     client_id: str,
+    pseudonym_key: bytes,
     version: str | None,
     session_factory: async_sessionmaker[AsyncSession],
     installed_at: datetime | None,
@@ -218,6 +239,7 @@ def _service(
         telemetry_environment=telemetry_environment(config, version),
         telemetry_internal=config.telemetry_internal,
         deployment_kind=config.deployment_kind,
+        pseudonyms=Pseudonyms(pseudonym_key),
         session_factory=session_factory,
         installed_at=installed_at,
         enabled_since=enabled_since,

@@ -37,6 +37,7 @@ function authState(canAdminTenant: boolean) {
       inOrganization: false,
       canDeleteWorkspace: false,
       canManageDataProtection: false,
+      membersFromDirectory: false,
       canManageConnectorApps: false,
       connectorAppsInDashboard: null,
       features: ALL_OFF,
@@ -48,8 +49,10 @@ function authState(canAdminTenant: boolean) {
     recheck: vi.fn(),
     refresh: vi.fn(async () => {}),
     login: vi.fn(async () => {}),
+    signUp: vi.fn(async () => {}),
     logout: vi.fn(async () => {}),
     logoutEverywhere: vi.fn(async () => {}),
+    finishSignOut: vi.fn(),
     switchTo: vi.fn(async () => {}),
   };
 }

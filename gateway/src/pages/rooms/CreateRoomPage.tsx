@@ -7,9 +7,9 @@ import {
   ToggleButtonGroup,
   Typography,
 } from "@mui/material";
-import ArrowBack from "@mui/icons-material/ArrowBack";
+import { ArrowLeft } from "lucide-react";
 import { useState } from "react";
-import { useNavigate } from "react-router";
+import { useNavigate, useSearchParams } from "react-router";
 import RoomCreateFormBody from "./RoomCreateFormBody";
 import RoomCreateYamlBody from "./RoomCreateYamlBody";
 
@@ -17,13 +17,15 @@ type CreateMode = "form" | "yaml";
 
 export default function CreateRoomPage() {
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
+  const preselectedAgentId = searchParams.get("agent");
   const [mode, setMode] = useState<CreateMode>("form");
 
   return (
     <Box>
       <Stack direction="row" alignItems="center" spacing={1} mb={2}>
         <IconButton onClick={() => navigate("/rooms")} size="small" aria-label="Back to rooms">
-          <ArrowBack />
+          <ArrowLeft size="1em" />
         </IconButton>
         <Typography variant="h5" sx={{ flexGrow: 1 }}>
           New room
@@ -42,7 +44,11 @@ export default function CreateRoomPage() {
       </Stack>
 
       <Paper variant="outlined" sx={{ borderRadius: 2, p: 3 }}>
-        {mode === "form" ? <RoomCreateFormBody /> : <RoomCreateYamlBody />}
+        {mode === "form" ? (
+          <RoomCreateFormBody preselectedAgentId={preselectedAgentId} />
+        ) : (
+          <RoomCreateYamlBody />
+        )}
       </Paper>
     </Box>
   );

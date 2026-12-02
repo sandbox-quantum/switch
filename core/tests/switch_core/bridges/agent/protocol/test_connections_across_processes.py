@@ -47,7 +47,11 @@ from switch_core.bridges.agent.protocol.agent_connections import (
     SupersededReattachError,
     UnknownConnectionError,
 )
-from switch_core.bridges.agent.protocol.connection_rows import SharedConnections
+from switch_core.bridges.agent.protocol.connection_rows import (
+    RELAY_KEPT,
+    SharedConnections,
+    prune_once,
+)
 from switch_core.bridges.agent.protocol.event_buffer import EventBuffer
 from switch_core.bridges.agent.protocol.positions import OWN_EVENTS
 from switch_core.bridges.agent.protocol.presence import (
@@ -61,6 +65,7 @@ from switch_core.db.models import (
     AgentConnectionRecord,
     AgentConnectionRoom,
     AgentRoomRead,
+    AgentSessionCommandRelay,
     AgentSessionPlacement,
     Client,
     Room,
@@ -86,6 +91,7 @@ from tests.routing import (
     process_on,
     said_by,
 )
+from tests.switch_core.statement_counts import StatementCounts
 
 AGENT = "agent-1"
 ROOM = "room-1"
@@ -140,6 +146,7 @@ async def _start_process(postgres_url: str, session_factory: SessionFactory) -> 
         session_factory=session_factory,
         processes=SwitchCoreProcessStore(),
         key_ids=[key.id for key in TEST_KEYRING.keys],
+        booting=False,
     )
     registry = AgentConnectionRegistry()
     shared = SharedConnections(
@@ -1248,6 +1255,7 @@ class TestStartingUp:
                 session_factory=session_factory,
                 processes=SwitchCoreProcessStore(),
                 key_ids=[key.id for key in TEST_KEYRING.keys],
+                booting=False,
             ),
         )
 
@@ -1609,3 +1617,213 @@ class TestIncarnationsDrawnAtOnce:
 
         generations = [conn.stream_generation for conn in opened]
         assert len(set(generations)) == len(agents) * 3
+
+
+class TestTheRecheck:
+    """The bus's periodic re-check compares one row per tenant before it
+    reads the tenant's connections again, and writes nothing; what it exists
+    for, a change no signal told this process of, it still finds."""
+
+    async def test_with_nothing_changed_it_reads_one_row_per_tenant(
+        self,
+        processes: tuple[Process, Process],
+        statement_counts: StatementCounts,
+    ) -> None:
+        a, b = processes
+        await _open(a)
+        await _eventually(lambda: b.registry.is_live(AGENT))
+        await b.shared.recheck_all()
+
+        with statement_counts.scope("recheck") as recheck:
+            await b.shared.recheck_all()
+
+        reads = [s for s in recheck.statements if "set_config" not in s]
+        assert len(reads) == 2, reads
+        assert "all_tenant_ids" in reads[0]
+        assert not [
+            s
+            for s in recheck.statements
+            if s.lstrip().upper().startswith(("INSERT", "UPDATE", "DELETE"))
+        ]
+        assert b.registry.is_live(AGENT)
+
+    async def test_a_lease_that_lapsed_is_caught_by_it(
+        self,
+        processes: tuple[Process, Process],
+        session_factory: SessionFactory,
+    ) -> None:
+        """Nothing about the connection's row changes when its holder's lease
+        lapses; the fingerprint carries whether each holder still holds it."""
+        a, b = processes
+        await _open(a)
+        await _eventually(lambda: b.registry.is_live(AGENT))
+        await b.shared.recheck_all()
+        a.run.cancel()  # type: ignore[union-attr]
+        async with session_factory() as session:
+            await session.execute(
+                update(SwitchCoreProcess)
+                .where(SwitchCoreProcess.id == a.lease.process_id)
+                .values(
+                    beat_at=SwitchCoreProcess.beat_at - LEASE_TTL - timedelta(seconds=1)
+                )
+            )
+            await session.commit()
+
+        await b.shared.recheck_all()
+
+        assert not b.registry.is_live(AGENT)
+
+    async def test_a_workspace_archived_with_no_signal_is_caught_by_it(
+        self,
+        processes: tuple[Process, Process],
+        session_factory: SessionFactory,
+    ) -> None:
+        a, b = processes
+        conn = await _open(a)
+        await _eventually(lambda: b.registry.is_live(AGENT))
+        await b.shared.recheck_all()
+        await _set_workspace_archived(session_factory, archived=True)
+        try:
+            await b.shared.recheck_all()
+            await _eventually(lambda: conn.closure is not None)
+        finally:
+            await _set_workspace_archived(session_factory, archived=False)
+
+        assert conn.closure == WORKSPACE_ARCHIVED
+
+    async def test_rows_long_closed_are_pruned_by_the_owned_task_not_by_it(
+        self,
+        processes: tuple[Process, Process],
+        session_factory: SessionFactory,
+    ) -> None:
+        a, b = processes
+        await _open(a)
+        async with session_factory() as session:
+            await session.execute(
+                update(AgentConnectionRecord)
+                .where(AgentConnectionRecord.id == CONN)
+                .values(closed_at=func.now() - timedelta(hours=2))
+            )
+            await session.commit()
+
+        await b.shared.recheck_all()
+        async with session_factory() as session:
+            kept = await session.scalar(
+                select(func.count()).where(AgentConnectionRecord.id == CONN)
+            )
+        await prune_once(session_factory, AgentConnectionStore())
+        async with session_factory() as session:
+            left = await session.scalar(
+                select(func.count()).where(AgentConnectionRecord.id == CONN)
+            )
+
+        assert (kept, left) == (1, 0)
+
+    async def test_a_session_command_older_than_it_is_kept_for_is_not_taken(
+        self,
+        processes: tuple[Process, Process],
+        session_factory: SessionFactory,
+    ) -> None:
+        """A command relayed to this process is taken by the next read of the
+        tenant, unless it was written more than `RELAY_KEPT` ago: the turn it
+        was meant for may have ended, and the prune deletes it instead."""
+        _, b = processes
+        async with session_factory() as session:
+            for relay_id, age in (
+                ("fresh", timedelta(0)),
+                ("stale", RELAY_KEPT + timedelta(seconds=5)),
+            ):
+                session.add(
+                    AgentSessionCommandRelay(
+                        id=relay_id,
+                        tenant_id=TENANT_ZERO_ID,
+                        agent_id=AGENT,
+                        process_id=b.shared.process_id,
+                        frame={"type": "interrupt"},
+                        created_at=func.now() - age,
+                    )
+                )
+            await session.commit()
+
+        await b.shared.recheck_all()
+
+        async with session_factory() as session:
+            left = set(await session.scalars(select(AgentSessionCommandRelay.id)))
+        assert left == {"stale"}
+
+    async def test_a_pass_that_skipped_an_agent_moved_meanwhile_keeps_no_fingerprint(
+        self,
+        processes: tuple[Process, Process],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """An agent moved here while the pass read the rows is left as it is,
+        so what this process holds is not what the fingerprint was taken of:
+        the next re-check reads the tenant in full again."""
+        a, b = processes
+        await _open(a)
+        await _eventually(lambda: b.registry.is_live(AGENT))
+        read_tenant = b.shared._store.read_tenant
+
+        async def moved_while_read(*args: Any, **kwargs: Any) -> Any:
+            found = await read_tenant(*args, **kwargs)
+            b.shared._bump(AGENT)
+            return found
+
+        monkeypatch.setattr(b.shared._store, "read_tenant", moved_while_read)
+        b.shared._fingerprints.clear()
+
+        await b.shared.recheck_all()
+
+        assert TENANT_ZERO_ID not in b.shared._fingerprints
+
+    async def test_a_pass_that_fails_part_way_keeps_no_fingerprint(
+        self,
+        processes: tuple[Process, Process],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """The fingerprint stands for rows applied here, so a pass that fails
+        before applying them leaves none, and the next re-check reads again."""
+        a, b = processes
+        await _open(a)
+        await _eventually(lambda: b.registry.is_live(AGENT))
+
+        def cannot_apply(*args: Any, **kwargs: Any) -> None:
+            raise RuntimeError("apply failed")
+
+        monkeypatch.setattr(b.shared, "_apply", cannot_apply)
+        b.shared._fingerprints.clear()
+
+        await b.shared.recheck_all()
+
+        assert TENANT_ZERO_ID not in b.shared._fingerprints
+
+    async def test_a_pass_that_took_a_session_command_keeps_no_fingerprint(
+        self,
+        processes: tuple[Process, Process],
+        session_factory: SessionFactory,
+    ) -> None:
+        """The commands a pass takes are in the fingerprint it took first but
+        no longer waiting, so a pass that took any keeps no fingerprint, and
+        the next one reads."""
+        _, b = processes
+        await b.shared.recheck_all()
+        async with session_factory() as session:
+            session.add(
+                AgentSessionCommandRelay(
+                    id="waiting",
+                    tenant_id=TENANT_ZERO_ID,
+                    agent_id=AGENT,
+                    process_id=b.shared.process_id,
+                    frame={"type": "interrupt"},
+                )
+            )
+            await session.commit()
+
+        await b.shared.recheck_all()
+
+        async with session_factory() as session:
+            left = await session.scalar(
+                select(func.count()).select_from(AgentSessionCommandRelay)
+            )
+        assert left == 0
+        assert TENANT_ZERO_ID not in b.shared._fingerprints

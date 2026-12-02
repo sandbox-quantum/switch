@@ -1,12 +1,17 @@
+import { Button } from '@switch-console/chat-ui/primitives/button';
+import { Progress } from '@switch-console/chat-ui/primitives/progress';
 import { useQueryClient } from '@tanstack/react-query';
 import { useEffect, useState } from 'react';
 import { failureText } from '@renderer/lib/errors/describe-failure';
 import { rpc } from '@renderer/lib/ipc';
-import { Button } from '@renderer/lib/ui/button';
-import { Progress } from '@renderer/lib/ui/progress';
 import type { CloudMachine } from '@shared/core/cloud-agents/cloud-agents';
 import { type MachineAction, machinePresentation } from './cloud-machine-state';
 import { CLOUD_MACHINES_KEY } from './use-cloud-agents';
+
+/** How long a box usually takes to come back, for the card's helper line. */
+const GETTING_READY_SECONDS = 30;
+/** Past this, the card says it's taking longer and offers Try again. */
+export const GETTING_READY_SLOW_MS = 2 * 60 * 1000;
 
 function gigabytes(bytes: number): string {
   return `${(bytes / 1024 ** 3).toFixed(1)} GB`;
@@ -25,6 +30,19 @@ export function CloudMachineCard({
   const [actionError, setActionError] = useState<string | null>(null);
   useEffect(() => setActionError(null), [machine.revision, machine.state]);
   const [confirmStop, setConfirmStop] = useState(false);
+  // When this card first saw the box getting ready, for the 2-minute nudge.
+  const [readySince, setReadySince] = useState<number | null>(null);
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (!shown.gettingReady) {
+      setReadySince(null);
+      return;
+    }
+    setReadySince((since) => since ?? Date.now());
+    const timer = setInterval(() => setNow(Date.now()), 5000);
+    return () => clearInterval(timer);
+  }, [shown.gettingReady]);
+  const slow = readySince !== null && now - readySince >= GETTING_READY_SLOW_MS;
   const queryClient = useQueryClient();
   const run = async (action: MachineAction) => {
     setPending(true);
@@ -54,6 +72,31 @@ export function CloudMachineCard({
         {machine.instance_type && ` · ${machine.instance_type}`} · {agentCount}{' '}
         {agentCount === 1 ? 'agent' : 'agents'}
       </div>
+      {shown.gettingReady && (
+        <div role="status" className="mt-2 text-xs">
+          {slow ? (
+            <>
+              <p>Still getting ready. This is taking longer than usual.</p>
+              <Button
+                variant="outline"
+                size="sm"
+                className="mt-1"
+                disabled={pending}
+                onClick={() => {
+                  setReadySince(Date.now());
+                  void run('start');
+                }}
+              >
+                Try again
+              </Button>
+            </>
+          ) : (
+            <p>
+              This takes about {GETTING_READY_SECONDS} seconds. You can carry on where you left off.
+            </p>
+          )}
+        </div>
+      )}
       {shown.retainUntil && (
         <p className="mt-2 text-xs">
           Its disk is deleted on {new Date(shown.retainUntil).toLocaleDateString()}. Add a cloud

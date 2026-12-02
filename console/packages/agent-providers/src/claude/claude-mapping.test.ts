@@ -1,6 +1,7 @@
 import type { SDKAssistantMessage, SDKResultMessage } from '@anthropic-ai/claude-agent-sdk';
 import { describe, expect, it } from 'vitest';
 import {
+  claudeErrorKind,
   approvalContent,
   isUsageLimitText,
   mcpToolParts,
@@ -154,5 +155,23 @@ describe('approvalContent for an MCP tool', () => {
     expect(cut.detail).toBe(
       `${json.slice(0, 1000)}… (${json.length - 1000} more characters not shown)`
     );
+  });
+});
+
+describe('claudeErrorKind', () => {
+  it.each([
+    ['authentication_failed', null, 'auth'],
+    ['billing_error', null, 'auth'],
+    ['rate_limit', null, 'rate_limited'],
+    ['overloaded', null, 'overloaded'],
+    ['server_error', null, 'overloaded'],
+    [null, 429, 'rate_limited'],
+    [null, 401, 'auth'],
+    [null, 413, 'too_large'],
+    [null, 529, 'overloaded'],
+    ['invalid_request', 400, null],
+    [null, null, null],
+  ] as const)('reads %s with status %s as %s', (flagged, status, kind) => {
+    expect(claudeErrorKind(flagged, status)).toBe(kind);
   });
 });

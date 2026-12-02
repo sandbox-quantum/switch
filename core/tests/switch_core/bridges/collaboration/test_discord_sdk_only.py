@@ -12,6 +12,7 @@ publication draws is the whole of what a channel sees of a turn.
 from __future__ import annotations
 
 import logging
+import re
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -82,8 +83,9 @@ class _Overwrite:
 
 
 class _Author:
-    def __init__(self, user_id: int) -> None:
+    def __init__(self, user_id: int, *, bot: bool = False) -> None:
         self.id = user_id
+        self.bot = bot
 
 
 class _Message:
@@ -91,6 +93,7 @@ class _Message:
         self.id = message_id
         self.channel = channel
         self.content = content
+        self.type = discord.MessageType.default
         self.author = _Author(0)
         self.webhook_id: int | None = None
         self.edited: str | None = None
@@ -110,7 +113,7 @@ class _Message:
         self.deleted = True
         self.channel.deleted_ids.append(self.id)
 
-    async def create_thread(self, *, name: str) -> Any:
+    async def create_thread(self, *, name: str, auto_archive_duration: int) -> Any:
         return self.channel.open_thread(self.id, name)
 
 
@@ -119,7 +122,7 @@ class _PartialMessage:
         self.id = message_id
         self._channel = channel
 
-    async def create_thread(self, *, name: str) -> Any:
+    async def create_thread(self, *, name: str, auto_archive_duration: int) -> Any:
         return self._channel.open_thread(self.id, name)
 
     async def delete(self) -> None:
@@ -151,6 +154,7 @@ class _Channel:
         self.messages: dict[int, _Message] = {}
         self.history_messages: list[_Message] = []
         self.history_error: Exception | None = None
+        self.history_calls: list[dict[str, Any]] = []
         self.send_error: Exception | None = None
         self.delete_error: Exception | None = None
         self.fetch_error: Exception | None = None
@@ -210,6 +214,7 @@ class _Channel:
         return webhook
 
     def history(self, **kwargs: Any) -> Any:
+        self.history_calls.append(kwargs)
         messages = list(self.history_messages)
         error = self.history_error
 
@@ -287,6 +292,9 @@ class _Client:
     def __init__(self, channels: dict[int, Any]) -> None:
         self._channels = channels
         self.user = object()
+        # Whether the Gateway socket is open and READY, rather than logged in
+        # for the API alone.
+        self.ready = True
         # What Discord says instead of answering, keyed by channel id. A thread
         # the bot cannot open answers here, not with "unknown channel".
         self.fetch_errors: dict[int, Exception] = {}
@@ -299,6 +307,9 @@ class _Client:
 
     def get_channel(self, channel_id: int) -> Any | None:
         return self._channels.get(channel_id)
+
+    def is_ready(self) -> bool:
+        return self.ready
 
     async def fetch_channel(self, channel_id: int) -> Any:
         error = self.fetch_errors.get(channel_id)
@@ -408,6 +419,27 @@ async def test_a_card_names_the_asker_and_prints_the_handle_it_answers_to() -> N
     content = webhook.sent[0]["content"]
     assert content.startswith(f"<@{ASKER_ID}>\n")
     assert "request `R7`" in content
+
+
+async def test_a_card_pings_the_asker_it_names_though_the_bridge_never_saw_them() -> (
+    None
+):
+    """The asker is mentioned by id, which Discord resolves itself, so no
+    message of theirs need have passed through the bridge for it to reach
+    them."""
+    adapter, _channel, _thread, webhook = _guild_setup()
+    assert int(ASKER_ID) not in adapter._username_to_id.values()
+
+    await adapter.post_rich(
+        str(CHANNEL_ID),
+        "my-agent",
+        await _card(notify_external_id=ASKER_ID),
+        f"{CHANNEL_ID}:{ROOT_MESSAGE_ID}",
+    )
+
+    mentions = webhook.sent[0]["allowed_mentions"].to_dict()
+    assert mentions["users"] == [int(ASKER_ID)]
+    assert mentions["parse"] == []
 
 
 async def test_a_card_nobody_can_be_notified_about_says_so_on_the_card() -> None:
@@ -536,6 +568,88 @@ async def test_a_thread_the_bot_cannot_open_never_becomes_the_whole_channel() ->
     assert webhook.sent == []
 
 
+# ── One line in the channel ──────────────────────────────────────────────────
+
+
+async def test_a_turn_asked_in_the_channel_is_one_silent_line_there() -> None:
+    """The status sits between the messages people are reading, so it says
+    only what the agent is doing and for how long, and it pings nobody: the
+    reply that follows is what notifies."""
+    adapter, _channel, _thread, webhook = _guild_setup()
+    running = _item(title="nproc && cat /proc/loadavg", status="in-progress")
+
+    await adapter.post_rich(
+        str(CHANNEL_ID),
+        "my-agent",
+        TurnActivity([running], _turn("running"), elapsed_seconds=30),
+        None,
+    )
+
+    sent = webhook.sent[0]
+    assert sent["content"] == "Running `nproc && cat /proc/loadavg` (30s)"
+    assert sent["silent"] is True
+    assert "thread" not in sent
+
+
+async def test_a_finished_turn_steps_back_into_grey_text() -> None:
+    adapter, _channel, _thread, webhook = _guild_setup()
+
+    await adapter.update_rich(
+        str(CHANNEL_ID),
+        "my-agent",
+        f"{CHANNEL_ID}:901",
+        TurnActivity([], _turn("completed"), elapsed_seconds=65),
+        None,
+    )
+
+    assert webhook.edits[0]["content"] == "-# Done (1m 5s)"
+
+
+async def test_a_long_finished_turn_writes_its_hours_out() -> None:
+    adapter, _channel, _thread, webhook = _guild_setup()
+
+    await adapter.update_rich(
+        str(CHANNEL_ID),
+        "my-agent",
+        f"{CHANNEL_ID}:901",
+        TurnActivity([], _turn("interrupted"), elapsed_seconds=5460),
+        None,
+    )
+
+    assert webhook.edits[0]["content"] == "-# Stopped (1h 31m)"
+
+
+async def test_past_an_hour_the_line_shows_when_the_turn_started() -> None:
+    """Discord limits edits to messages older than an hour, so the line stops
+    being redrawn for its clock there and shows a timestamp the client keeps
+    current by itself."""
+    adapter, _channel, _thread, webhook = _guild_setup()
+
+    await adapter.post_rich(
+        str(CHANNEL_ID),
+        "my-agent",
+        TurnActivity([], _turn("running"), elapsed_seconds=7200),
+        None,
+    )
+
+    assert re.fullmatch(r"Thinking… \(started <t:\d+:R>\)", webhook.sent[0]["content"])
+    assert adapter.clock_redraws_for_seconds == 3600
+
+
+async def test_what_somebody_has_to_act_on_still_notifies() -> None:
+    adapter, _channel, _thread, webhook = _guild_setup()
+
+    await adapter.post_rich(
+        str(CHANNEL_ID),
+        "my-agent",
+        _activity(error_summary="The agent could not complete this request."),
+        None,
+    )
+    await adapter.post_rich(str(CHANNEL_ID), "my-agent", await _card(), None)
+
+    assert [sent["silent"] for sent in webhook.sent] == [False, False]
+
+
 # ── Failure semantics ────────────────────────────────────────────────────────
 
 
@@ -547,7 +661,7 @@ async def test_a_refusal_is_reported_as_one_so_the_reservation_is_dropped() -> N
         await adapter.post_rich(str(CHANNEL_ID), "my-agent", _activity(), None)
 
     # What the channel would have shown, so a caller can say what it now cannot.
-    assert raised.value.text == "**Working…**"
+    assert raised.value.text == "Thinking…"
 
 
 async def test_an_unknown_outcome_keeps_its_reservation_by_raising_itself() -> None:
@@ -679,6 +793,24 @@ async def test_a_dm_redraw_writes_the_agent_name_back_into_the_body() -> None:
 
     assert dm.messages[501].edited is not None
     assert dm.messages[501].edited.startswith("**my-agent**: ")
+
+
+async def test_a_finished_dm_line_greys_the_name_with_it() -> None:
+    """Discord reads the subtext mark only at the start of a line, so in a DM
+    it goes before the agent's name rather than after it."""
+    dm = _DMChannel()
+    adapter = _adapter({DM_CHANNEL_ID: dm})
+
+    ref = await adapter.post_rich(str(DM_CHANNEL_ID), "my-agent", _activity(), None)
+    await adapter.update_rich(
+        str(DM_CHANNEL_ID),
+        "my-agent",
+        ref,
+        TurnActivity([], _turn("completed"), elapsed_seconds=4),
+        None,
+    )
+
+    assert dm.messages[501].edited == "-# **my-agent**: Done (4s)"
 
 
 async def test_a_dm_redraw_still_names_the_agent_after_a_restart() -> None:
@@ -1118,3 +1250,116 @@ async def test_a_thread_that_cannot_be_read_refuses_rather_than_raises(
 
     assert answered is False
     assert "not the first reply" in caplog.text
+
+
+# ── Reading back what was said while no process listened ────────────────────
+
+
+def _snowflake(when: datetime) -> int:
+    return discord.utils.time_snowflake(when)
+
+
+def _handed_on(adapter: DiscordAdapter, *, failing: str | None = None) -> list[str]:
+    """What the adapter hands on, by content, in place of the handing on
+    itself, which other tests cover."""
+    handed: list[str] = []
+
+    async def hand_on(message: Any, bot_user_id: int) -> None:
+        if message.content == failing:
+            raise RuntimeError("the bridge refused it")
+        handed.append(message.content)
+
+    adapter._hand_on = hand_on  # type: ignore[method-assign]
+    return handed
+
+
+async def test_a_read_back_hands_on_people_in_the_channel_and_its_threads() -> None:
+    since = datetime(2026, 11, 12, 12, 0, tzinfo=UTC)
+    channel = _Channel()
+    thread = _Thread(channel)
+    channel.threads = [thread]  # type: ignore[attr-defined]
+    channel.last_message_id = _snowflake(since + timedelta(seconds=3))  # type: ignore[attr-defined]
+    thread.last_message_id = _snowflake(since + timedelta(seconds=2))  # type: ignore[attr-defined]
+    person = _Message(channel, 1, "hello")
+    person.author = _Author(7)
+    bot = _Message(channel, 2, "beep")
+    bot.author = _Author(8, bot=True)
+    hooked = _Message(channel, 4, "an agent's words")
+    hooked.webhook_id = WEBHOOK_ID
+    channel.history_messages = [person, bot, hooked, _Message(channel, 6, "again")]
+    thread.history_messages = [_Message(thread, 5, "in the thread")]
+    adapter = _adapter({CHANNEL_ID: channel, ROOT_MESSAGE_ID: thread})
+    handed = _handed_on(adapter)
+
+    assert await adapter.read_back(since, [str(CHANNEL_ID)]) == 3
+
+    # One room: the thread's message goes where it was said, between the two.
+    assert handed == ["hello", "in the thread", "again"]
+    assert channel.history_calls == [
+        {"after": since, "limit": None, "oldest_first": True}
+    ]
+
+
+async def test_a_read_back_skips_idle_places_and_ones_it_cannot_open() -> None:
+    since = datetime(2026, 11, 12, 12, 0, tzinfo=UTC)
+    idle = _Channel()
+    idle.last_message_id = _snowflake(since - timedelta(minutes=1))  # type: ignore[attr-defined]
+    idle.history_error = AssertionError("a channel with nothing newer is read")
+    adapter = _adapter({CHANNEL_ID: idle})
+    handed = _handed_on(adapter)
+
+    assert await adapter.read_back(since, ["999", str(CHANNEL_ID)]) == 0
+
+    assert handed == []
+    assert idle.history_calls == []
+
+
+async def test_a_message_that_fails_to_hand_on_does_not_stop_the_rest() -> None:
+    since = datetime(2026, 11, 12, 12, 0, tzinfo=UTC)
+    channel = _Channel()
+    channel.history_messages = [
+        _Message(channel, 1, "first"),
+        _Message(channel, 2, "refused"),
+        _Message(channel, 3, "third"),
+    ]
+    adapter = _adapter({CHANNEL_ID: channel})
+    handed = _handed_on(adapter, failing="refused")
+
+    assert await adapter.read_back(since, [str(CHANNEL_ID)]) == 2
+
+    assert handed == ["first", "third"]
+
+
+def test_a_bridge_listens_once_its_gateway_socket_is_ready() -> None:
+    client = _Client({})
+    adapter = _adapter({})
+    adapter._connection._client = client  # type: ignore[union-attr,assignment]
+    client.ready = False
+    assert not adapter.listening()
+    client.ready = True
+    assert adapter.listening()
+
+
+def test_a_shared_bridge_not_attached_yet_does_not_listen() -> None:
+    adapter = _adapter({})
+    adapter._connection = None
+    assert not adapter.listening()
+
+
+async def test_a_message_heard_already_is_handed_on_again_in_its_place() -> None:
+    """It may be a live message waiting for this read-back, and a reply to
+    it read back first would lose its thread. Handed on twice, it is
+    written once."""
+    since = datetime(2026, 11, 12, 12, 0, tzinfo=UTC)
+    channel = _Channel()
+    channel.history_messages = [
+        _Message(channel, 1, "root"),
+        _Message(channel, 2, "reply"),
+    ]
+    adapter = _adapter({CHANNEL_ID: channel})
+    adapter._remember_seen(1)
+    handed = _handed_on(adapter)
+
+    assert await adapter.read_back(since, [str(CHANNEL_ID)]) == 2
+
+    assert handed == ["root", "reply"]

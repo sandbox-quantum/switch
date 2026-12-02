@@ -47,7 +47,13 @@ export type RendererTelemetryEvents = {
    * before you have any server at all is a different answer from giving up
    * adding your second, and one funnel covering both could not tell them apart.
    */
-  add_server_step: { step: AddServerStepName; choice: AddServerChoiceName; first_run: boolean };
+  add_server_step: {
+    step: AddServerStepName;
+    choice: AddServerChoiceName;
+    first_run: boolean;
+    /** A rehearsal of the first-run pages, not someone's first run (`onboardingStore.rehearsal`). */
+    rehearsal: boolean;
+  };
   /**
    * A page of the first-run flow opened. The last page an install reaches is
    * where it stopped; `path` is how it is running Switch, once chosen.
@@ -64,20 +70,77 @@ export type RendererTelemetryEvents = {
       | 'meet_buddy'
       | 'provider_setup';
     path: 'none' | 'cloud' | 'local' | 'external';
+    rehearsal: boolean;
   };
-  /** Something done on the way to switch-buddy, and with which provider. */
+  /**
+   * Something done on the way through the first run, and whether it worked:
+   * the intro, how the flow ended, choosing between signing in and signing
+   * up, the workspace list, and the wizard steps a cloud server adds. Creating
+   * and joining a workspace are reported from the main process
+   * (`workspace_created`, `workspace_joined`), with why they failed.
+   */
+  onboarding_action: {
+    action:
+      | 'intro_played'
+      | 'intro_skipped'
+      | 'intro_failed'
+      | 'finished'
+      | 'finished_with_buddy'
+      | 'finished_without_buddy'
+      | 'finished_buddy_not_offered'
+      | 'finish_later'
+      | 'back_to_app'
+      | 'buddy_open_failed'
+      | 'sign_in_chosen'
+      | 'sign_up_chosen'
+      | 'workspaces_load_failed'
+      | 'workspaces_retry'
+      | 'workspace_opened'
+      | 'workspace_opened_automatically'
+      | 'sent_to_create_workspace'
+      | 'connections_skipped'
+      | 'agent_step_closed';
+    outcome: 'success' | 'failure';
+    rehearsal: boolean;
+  };
+  /**
+   * Something done on the way to switch-buddy, and with which provider: the
+   * buttons, whether the server's offer could be read, this computer being
+   * turned on or failing, signing a provider in and how that ended, and what
+   * checking again found.
+   */
   buddy_step: {
     action:
       | 'start'
+      | 'start_queued'
+      | 'start_dropped'
       | 'skip'
+      | 'back'
       | 'setup_opened'
       | 'install'
       | 'sign_in'
+      | 'sign_in_succeeded'
+      | 'sign_in_failed'
+      | 'sign_in_cancelled'
+      | 'sign_in_code_sent'
       | 'check_again'
+      | 'check_again_found'
+      | 'check_again_none'
+      | 'check_again_failed'
       | 'create_failed'
       | 'opened_existing'
       | 'intro_opened'
-      | 'intro_dismissed';
+      | 'intro_dismissed'
+      | 'flags_failed'
+      | 'flags_retry'
+      | 'not_offered'
+      | 'computer_consent_shown'
+      | 'computer_turned_on'
+      | 'computer_cancelled'
+      | 'computer_retry'
+      | 'computer_failed'
+      | 'providers_gave_up'
+      | 'no_provider_ready';
     provider:
       | 'claude'
       | 'codex'
@@ -95,6 +158,7 @@ export type RendererTelemetryEvents = {
       | 'cline'
       | 'junie'
       | 'none';
+    rehearsal: boolean;
   };
   /**
    * Something done on a server's Home: a suggestion clicked (which one), Connect

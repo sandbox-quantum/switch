@@ -36,8 +36,13 @@ logger = logging.getLogger(__name__)
 ALLOWED_UPDATES: tuple[str, ...] = (
     "message",
     "channel_post",
+    "edited_message",
+    "edited_channel_post",
     "my_chat_member",
     "callback_query",
+    # Telegram sends these only to a bot that is an administrator of the
+    # group; elsewhere asking for them is harmless and nothing comes.
+    "message_reaction",
 )
 
 _INITIAL_RETRY_DELAY = 5.0

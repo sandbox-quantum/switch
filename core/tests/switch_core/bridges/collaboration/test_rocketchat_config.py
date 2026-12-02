@@ -121,14 +121,20 @@ def test_failures_are_classified_from_the_real_exception_types() -> None:
 
 @pytest.fixture
 def fake(monkeypatch: pytest.MonkeyPatch) -> FakeRocketChat:
-    """The fake behind `verify_credentials`, which builds a client of its own."""
+    """The fake behind `verify_credentials`."""
     server = FakeRocketChat()
-    monkeypatch.setattr(httpx, "AsyncClient", server.client)
+    monkeypatch.setattr(
+        adapter_module,
+        "guarded_async_client",
+        lambda policy, **kw: server.client(**kw),
+    )
     return server
 
 
 async def test_good_credentials_are_accepted(fake: FakeRocketChat) -> None:
-    await RocketChatAdapter.verify_credentials(_raw())
+    await RocketChatAdapter.verify_credentials(
+        _raw(), outbound_policy=OutboundPolicy.parse("")
+    )
     [call] = fake.called("me")
     assert call.headers["X-User-Id"] == BOT_ID
     assert call.headers["X-Auth-Token"] == "test-placeholder-token"
@@ -141,13 +147,17 @@ async def test_a_rejected_token_says_which_fields_to_check(
 ) -> None:
     fake.on("me", lambda _: refused(401, "You must be logged in to do this."))
     with pytest.raises(BridgeCredentialError, match="did not accept the bot user ID"):
-        await RocketChatAdapter.verify_credentials(_raw())
+        await RocketChatAdapter.verify_credentials(
+            _raw(), outbound_policy=OutboundPolicy.parse("")
+        )
 
 
 async def test_an_account_without_the_bot_role_is_refused(fake: FakeRocketChat) -> None:
     fake.on("me", lambda _: {"_id": BOT_ID, "username": "ada", "roles": ["user"]})
     with pytest.raises(BridgeCredentialError, match="ada is not a bot user"):
-        await RocketChatAdapter.verify_credentials(_raw())
+        await RocketChatAdapter.verify_credentials(
+            _raw(), outbound_policy=OutboundPolicy.parse("")
+        )
 
 
 async def test_a_deactivated_bot_is_refused(fake: FakeRocketChat) -> None:
@@ -156,29 +166,60 @@ async def test_a_deactivated_bot_is_refused(fake: FakeRocketChat) -> None:
         lambda _: {"_id": BOT_ID, "username": "b", "roles": ["bot"], "active": False},
     )
     with pytest.raises(BridgeCredentialError, match="deactivated"):
-        await RocketChatAdapter.verify_credentials(_raw())
+        await RocketChatAdapter.verify_credentials(
+            _raw(), outbound_policy=OutboundPolicy.parse("")
+        )
 
 
 async def test_something_that_is_not_rocket_chat_is_named(fake: FakeRocketChat) -> None:
     fake.on("me", lambda _: httpx.Response(502, text="<html>bad gateway</html>"))
     with pytest.raises(BridgeCredentialError, match="Check the server URL"):
-        await RocketChatAdapter.verify_credentials(_raw())
+        await RocketChatAdapter.verify_credentials(
+            _raw(), outbound_policy=OutboundPolicy.parse("")
+        )
 
 
 async def test_an_unreachable_server_is_named(monkeypatch: pytest.MonkeyPatch) -> None:
     def unreachable(request: httpx.Request) -> httpx.Response:
         raise httpx.ConnectError("connection refused", request=request)
 
-    real = httpx.AsyncClient
     monkeypatch.setattr(
-        httpx,
-        "AsyncClient",
-        lambda **kw: real(
+        adapter_module,
+        "guarded_async_client",
+        lambda policy, **kw: httpx.AsyncClient(
             transport=httpx.MockTransport(unreachable), base_url=kw["base_url"]
         ),
     )
     with pytest.raises(BridgeCredentialError, match="Could not reach Rocket.Chat"):
-        await RocketChatAdapter.verify_credentials(_raw())
+        await RocketChatAdapter.verify_credentials(
+            _raw(), outbound_policy=OutboundPolicy.parse("")
+        )
+
+
+async def test_verification_refuses_a_server_the_policy_does_not_allow() -> None:
+    """Not monkeypatched: the real guarded client refuses the address before
+    connecting, so credentials never leave."""
+    with pytest.raises(BridgeCredentialError, match="Switch may not connect"):
+        await RocketChatAdapter.verify_credentials(
+            {**_raw(), "server_url": "https://169.254.169.254"},
+            outbound_policy=OutboundPolicy.parse(""),
+        )
+
+
+async def test_verify_credentials_passes_outbound_policy(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    policies: list[OutboundPolicy] = []
+    server = FakeRocketChat()
+
+    def client(policy: OutboundPolicy, **kwargs: Any) -> httpx.AsyncClient:
+        policies.append(policy)
+        return server.client(**kwargs)
+
+    monkeypatch.setattr(adapter_module, "guarded_async_client", client)
+    policy = OutboundPolicy.parse("10.0.0.0/8")
+    await RocketChatAdapter.verify_credentials(_raw(), outbound_policy=policy)
+    assert policies == [policy]
 
 
 async def test_start_refuses_an_account_that_lost_the_bot_role_and_closes_its_client(

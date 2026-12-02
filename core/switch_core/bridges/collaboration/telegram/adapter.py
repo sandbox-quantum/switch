@@ -23,6 +23,7 @@ from telegram import (
     InputMediaDocument,
     InputMediaPhoto,
     LinkPreviewOptions,
+    ReactionTypeCustomEmoji,
     ReactionTypeEmoji,
     ReplyParameters,
     Update,
@@ -63,6 +64,7 @@ from switch_core.bridges.collaboration.models import (
     AttachmentFailure,
     BridgeConnectionConfig,
     BridgeCredentialError,
+    BridgeErrorKind,
     BridgeInstallLink,
     ChannelCreationUnsupported,
     ChannelType,
@@ -116,6 +118,7 @@ from switch_core.bridges.collaboration.telegram.install import (
 from switch_core.bridges.collaboration.telegram.ui_card import ui_spec_to_html
 from switch_core.observability.catalogue import BRIDGE_THROTTLE_HELD
 from switch_core.observability.metrics import metrics
+from switch_core.outbound import OutboundPolicy
 from switch_core.room_wide_mention import (
     CODE_AND_URLS,
     defuse_mass_mention_words_in_prose,
@@ -154,7 +157,17 @@ _MAX_DOWNLOAD_BYTES = 20 * 1024 * 1024
 _MEDIA_GROUP_MIN = 2
 _MEDIA_GROUP_MAX = 10
 
-_ALLOWED_UPDATES = ["message", "channel_post", "my_chat_member", "callback_query"]
+_ALLOWED_UPDATES = [
+    "message",
+    "channel_post",
+    "edited_message",
+    "edited_channel_post",
+    "my_chat_member",
+    "callback_query",
+    # Telegram sends these only to a bot that is an administrator of the
+    # group; elsewhere asking for them is harmless and nothing comes.
+    "message_reaction",
+]
 
 # What a press on a card's button hands back. Telegram allows 64 bytes for the
 # whole of it, so it holds the request token and the option's position on the
@@ -618,6 +631,11 @@ class TelegramAdapter(PlatformAdapter):
     group or channel, so ``supports_channel_creation`` is False and a chat's
     Switch room is provisioned when the bot is added to it or on its first
     bridged message.
+
+    An edit is followed into the room (`_handle_edit`); a deletion cannot be.
+    The Bot API delivers no update when a message or a chat is deleted, so a
+    room keeps a message deleted in Telegram, and a deleted chat's room keeps
+    its messages, until retention, erasure or deleting the room removes them.
     """
 
     display_name: ClassVar[str] = "Telegram"
@@ -634,7 +652,12 @@ class TelegramAdapter(PlatformAdapter):
     keeps_quiet_unless_listening: ClassVar[bool] = True
 
     @classmethod
-    async def verify_credentials(cls, connection_config: dict[str, object]) -> None:
+    async def verify_credentials(
+        cls,
+        connection_config: dict[str, object],
+        *,
+        outbound_policy: OutboundPolicy,
+    ) -> None:
         """Ask Telegram who the bot token belongs to (`getMe`).
 
         A bridge on the shared app bot holds no token of its own; the
@@ -670,6 +693,29 @@ class TelegramAdapter(PlatformAdapter):
             return "network"
         if isinstance(exc, TelegramError):
             return "platform_error"
+        return None
+
+    @classmethod
+    def classify_error(cls, exc: BaseException) -> BridgeErrorKind | None:
+        """Telegram answers a bot removed from a chat, or blocked by the
+        person, with 403 `Forbidden`: that one chat refused the bot, whose
+        token still works, so `forbidden`; a token Telegram rejects is
+        `InvalidToken`. A chat that no longer exists is a `BadRequest` saying
+        so, the only way it is told apart, and a group upgraded to a
+        supergroup is `ChatMigrated`: the chat addressed is gone. `BadRequest`
+        is a `NetworkError` here, so it is read first."""
+        if isinstance(exc, InvalidToken):
+            return "auth"
+        if isinstance(exc, Forbidden):
+            return "forbidden"
+        if isinstance(exc, RetryAfter):
+            return "rate_limited"
+        if isinstance(exc, ChatMigrated):
+            return "not_found"
+        if isinstance(exc, BadRequest):
+            return "not_found" if "chat not found" in str(exc).lower() else None
+        if isinstance(exc, NetworkError):
+            return "network"
         return None
 
     supports_channel_creation: ClassVar[bool] = False
@@ -2886,11 +2932,83 @@ class TelegramAdapter(PlatformAdapter):
             await self._handle_callback_query(callback)
             return
 
+        edited = getattr(update, "edited_message", None) or getattr(
+            update, "edited_channel_post", None
+        )
+        if edited is not None:
+            await self._handle_edit(edited)
+            return
+
+        reaction = getattr(update, "message_reaction", None)
+        if reaction is not None:
+            await self._handle_reaction(reaction)
+            return
+
         message = getattr(update, "message", None) or getattr(
             update, "channel_post", None
         )
         if message is not None:
             await self._handle_message(message)
+
+    async def _handle_edit(self, message: Any) -> None:
+        """A message was edited in the chat: its room copy says the new text.
+
+        Deletions are not followed. The Bot API never tells a bot that a
+        message was deleted, in any chat, so a message deleted in Telegram
+        stays in its room until retention or erasure removes it, or the room
+        is deleted."""
+        author = getattr(message, "from_user", None)
+        if author is not None and author.id == self._bot_user_id:
+            return
+        await self.report_message_edited(
+            str(message.chat.id),
+            self._ref(message),
+            str(
+                getattr(message, "text", None)
+                or getattr(message, "caption", None)
+                or ""
+            ),
+        )
+
+    async def _handle_reaction(self, update: Any) -> None:
+        """Someone changed their reactions on a message. Telegram sends the
+        whole set before and after, so each reaction added or taken off is
+        told apart here; a server's own emoji arrives as an id, not a
+        character, and is counted as custom. Telegram sends these only to a
+        bot that is an administrator of the group, and never for a bot's own
+        reactions. An anonymous admin reacts as the group itself."""
+        user = getattr(update, "user", None)
+        actor = user or getattr(update, "actor_chat", None)
+        if actor is None or (user is not None and user.id == self._bot_user_id):
+            return
+        old = self._reaction_keys(update.old_reaction)
+        new = self._reaction_keys(update.new_reaction)
+        chat_id = str(update.chat.id)
+        message_ref = f"{update.chat.id}:{update.message_id}"
+        for added, keys in ((True, new - old), (False, old - new)):
+            for custom, reaction in sorted(keys):
+                await self.report_reaction(
+                    chat_id,
+                    message_ref,
+                    sender_id=str(actor.id),
+                    reaction=reaction,
+                    custom=custom,
+                    added=added,
+                )
+
+    @staticmethod
+    def _reaction_keys(reactions: Any) -> set[tuple[bool, str]]:
+        """(custom, what to read) for each reaction: a standard emoji by its
+        character, a custom one by its id, which is never sent on. A paid
+        star reaction is not one anyone picks to say something, so it is
+        left out."""
+        keys: set[tuple[bool, str]] = set()
+        for reaction in reactions or ():
+            if isinstance(reaction, ReactionTypeEmoji):
+                keys.add((False, reaction.emoji))
+            elif isinstance(reaction, ReactionTypeCustomEmoji):
+                keys.add((True, reaction.custom_emoji_id))
+        return keys
 
     async def _handle_callback_query(self, query: Any) -> None:
         """Someone pressed a button on a card or a status this bridge posted.
@@ -3242,7 +3360,15 @@ class TelegramAdapter(PlatformAdapter):
         Enough to tell whether Telegram is delivering, without putting message
         bodies or sender names into the log — this runs server-side, where the
         desktop app's redaction does not reach."""
-        for field in ("message", "channel_post", "my_chat_member", "callback_query"):
+        for field in (
+            "message",
+            "channel_post",
+            "edited_message",
+            "edited_channel_post",
+            "my_chat_member",
+            "callback_query",
+            "message_reaction",
+        ):
             payload = getattr(update, field, None)
             if payload is None:
                 continue
@@ -3741,32 +3867,24 @@ class TelegramAdapter(PlatformAdapter):
                     size,
                     cap,
                 )
-                failures.append(
-                    AttachmentFailure(
-                        filename=filename,
-                        reason=f"{size} bytes exceeds the {cap} byte limit",
-                    )
-                )
+                failures.append(AttachmentFailure.too_large(filename, cap))
                 continue
             try:
                 bot = self._require_bot()
                 handle = await bot.get_file(file_id)
                 data = bytes(await handle.download_as_bytearray())
-            except Exception as exc:
+            except Exception:
                 logger.exception("Failed to download Telegram attachment %s", filename)
-                failures.append(
-                    AttachmentFailure(
-                        filename=filename, reason=f"download failed: {exc}"
-                    )
-                )
+                failures.append(AttachmentFailure.not_downloaded(filename, "Telegram"))
                 continue
             if len(data) > cap:
-                failures.append(
-                    AttachmentFailure(
-                        filename=filename,
-                        reason=f"{len(data)} bytes exceeds the {cap} byte limit",
-                    )
+                logger.info(
+                    "Telegram attachment %s downloaded as %d bytes, over the %d cap",
+                    filename,
+                    len(data),
+                    cap,
                 )
+                failures.append(AttachmentFailure.too_large(filename, cap))
                 continue
             attachments.append(
                 Attachment(filename=filename, mimetype=mimetype, data=data)

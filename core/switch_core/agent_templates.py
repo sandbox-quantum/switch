@@ -23,7 +23,11 @@ import yaml
 from pydantic import ValidationError
 
 from switch_core.agent_icon import InvalidIconUrl, validate_icon_url
-from switch_core.providers.registry import agent_provider, provider_ids
+from switch_core.providers.registry import (
+    agent_provider,
+    new_agent_auto_mode,
+    provider_ids,
+)
 from switch_core.rooms_yaml import (
     CONSOLE_PARAM_TYPES,
     ENTITY_PARAM_TYPES,
@@ -41,13 +45,14 @@ from switch_core.template_runs import (
     Problem,
 )
 from switch_core.template_v2 import compile_v2, is_v2, resource_types
+from switch_core.template_yaml import load_template_yaml
 
 TemplateKind = Literal["room", "group", "agent"]
 
 
 def _load(text: str) -> dict[str, Any]:
     try:
-        data = yaml.safe_load(text)
+        data = load_template_yaml(text)
     except yaml.YAMLError as e:
         raise ValueError(f"Invalid YAML: {e}") from e
     if not isinstance(data, dict):
@@ -821,12 +826,21 @@ class _Planner:
                 "invalid_isolation",
                 f"isolation '{isolation}' is not shared or isolated.",
             )
-        supports_auto_mode = (
-            agent_provider(provider).supports_auto_mode
+        # Absent, it is the provider's default for a new agent; one whose
+        # provider is not one Switch runs is refused below anyway.
+        provider_entry = (
+            agent_provider(provider)
             if provider is not None and provider in provider_ids()
-            else True
+            else None
         )
-        auto_mode = interpolate(entry.get("auto_mode", supports_auto_mode), values)
+        supports_auto_mode = provider_entry is None or provider_entry.supports_auto_mode
+        auto_mode = interpolate(
+            entry.get(
+                "auto_mode",
+                provider_entry is not None and new_agent_auto_mode(provider_entry.id),
+            ),
+            values,
+        )
         if not isinstance(auto_mode, bool):
             self.problem(slot, "invalid_auto_mode", "auto_mode is not true or false.")
         auto_approve = interpolate(
@@ -870,6 +884,28 @@ class _Planner:
         )
         display_name = entry.get("display_name")
 
+        skills_raw = entry.get("skills") or []
+        skills: list[dict[str, str]] = []
+        if not isinstance(skills_raw, list):
+            self.problem(slot, "invalid_skills", "skills is not a list.")
+        else:
+            for item in skills_raw:
+                if (
+                    not isinstance(item, dict)
+                    or not isinstance(item.get("name"), str)
+                    or not item["name"].strip()
+                    or not isinstance(item.get("content"), str)
+                ):
+                    self.problem(
+                        slot,
+                        "invalid_skills",
+                        "each skill must be a mapping with string name and content.",
+                    )
+                    break
+                skills.append(
+                    {"name": item["name"].strip(), "content": item["content"]}
+                )
+
         if len(self.problems) > before:
             return None
         assert machine is not None and provider is not None
@@ -891,11 +927,13 @@ class _Planner:
             isolation=isolation,
             auto_mode=bool(auto_mode),
             auto_approve=bool(auto_approve),
+            bypass_by_default=bool(auto_approve) and "auto_approve" not in entry,
             directory=directory,
             addressing=addressing,
             can_manage_agents=bool(can_manage_agents),
             connections=connections,
             joins=join,
+            skills=tuple(skills),
         )
 
     def connections(

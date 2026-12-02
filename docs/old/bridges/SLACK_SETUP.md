@@ -1,6 +1,6 @@
 # Slack collaboration bridge setup
 
-> Historical setup guide. The native stream renderer and `agent_sessions` setting described below have been removed. Use the [current Slack setup guide](../../official/deploy/messaging-apps/slack.md) for SDK activity and permission cards.
+> Historical setup guide. The native stream renderer and `agent_sessions` setting described below have been removed. Use the [current Slack setup guide](https://docs.switchagents.ai/switch-rooms/deploy/messaging-apps/slack) for SDK activity and permission cards.
 
 
 Connects a Slack workspace to Switch. A **single Slack app** (one bot) backs
@@ -78,6 +78,7 @@ You need one Slack app for the whole bridge. There are two ways to create it —
             { "command": "/unlink-account", "description": "List or remove the Switch users this chat account is linked to", "usage_hint": "[name]", "should_escape": true },
             { "command": "/rename-agent", "description": "Rename an agent (owner or admin)", "usage_hint": "@agent-name new-name [Display Name]", "should_escape": true },
             { "command": "/delete-agent", "description": "Delete an agent (owner or admin)", "usage_hint": "@agent-name [confirm]", "should_escape": true },
+            { "command": "/agent-change", "description": "Confirm or drop a change an agent asked to make to one of your agents", "usage_hint": "@agent-name [confirm|drop]", "should_escape": true },
             { "command": "/agents-greet", "description": "Have agents in the room introduce themselves", "should_escape": false },
             { "command": "/room-url", "description": "Show the frontend URL for this room", "should_escape": false },
             { "command": "/follow-ups", "description": "Turn follow-ups without an @ on or off for this room", "usage_hint": "on | off", "should_escape": false },
@@ -121,7 +122,13 @@ You need one Slack app for the whole bridge. There are two ways to create it —
                 "message.groups",
                 "message.im",
                 "message.mpim",
-                "subteam_updated"
+                "subteam_updated",
+                "channel_deleted",
+                "channel_archive",
+                "group_deleted",
+                "group_archive",
+                "reaction_added",
+                "reaction_removed"
             ]
         },
         "interactivity": {
@@ -404,7 +411,15 @@ Subscribe the **bot** to (no request URL is needed with Socket Mode):
   Slack, so Switch can put it back (see *Agent name autocomplete*). Optional:
   without it, the repair waits for the next bridge start.
 - `message.channels`, `message.groups`, `message.im`, `message.mpim` — inbound
-  messages in public/private channels, DMs, and group DMs.
+  messages in public/private channels, DMs, and group DMs, and their edits and
+  deletions, which the room's copy follows.
+- `channel_deleted`, `group_deleted` — a bridged channel deleted in Slack
+  deletes the room's messages.
+- `channel_archive`, `group_archive` — a bridged channel archived in Slack
+  unlinks the room and keeps its messages.
+- `reaction_added`, `reaction_removed` — counted in product telemetry (which
+  common emoji, and whether it was on an agent's message or a person's) when
+  telemetry is on; never relayed into the room. Optional.
 
 A message that tags the app itself is recognised from these `message.*` events
 (the bridge detects its own bot mention inline), so a separate `app_mention`

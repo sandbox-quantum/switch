@@ -1,85 +1,48 @@
-import AddCircleOutline from "@mui/icons-material/AddCircleOutline";
-import DeleteOutline from "@mui/icons-material/DeleteOutline";
-import EditOutlined from "@mui/icons-material/EditOutlined";
-import InfoOutlined from "@mui/icons-material/InfoOutlined";
-import LinkOffOutlined from "@mui/icons-material/LinkOffOutlined";
-import PauseCircleOutline from "@mui/icons-material/PauseCircleOutline";
-import PlayCircleOutline from "@mui/icons-material/PlayCircleOutline";
-import RefreshOutlined from "@mui/icons-material/RefreshOutlined";
-import RestartAltOutlined from "@mui/icons-material/RestartAltOutlined";
-import StopCircleOutlined from "@mui/icons-material/StopCircleOutlined";
-import {
-  Alert,
-  Box,
-  Button,
-  Card,
-  CircularProgress,
-  Stack,
-  Tooltip,
-  Typography,
-} from "@mui/material";
+import { CirclePause, CirclePlay, CirclePlus, Pencil, RotateCcw, Trash2, Unlink } from "lucide-react";
+import { Alert, Box, Button, CircularProgress, Stack, Tooltip, Typography } from "@mui/material";
 import type { GridColDef } from "@mui/x-data-grid";
-import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  type DeviceFilter,
+  DevicesGrid,
+  DevicesHeader,
+  shownFilter,
+} from "@switch-console/chat-ui/components/devices-settings";
+import type { MachineCategory } from "@switch-console/chat-ui/model/device-state";
+import { SHARED_UI_CLASS } from "@switch-console/chat-ui/model/scope";
+import { QueryClientProvider } from "@tanstack/react-query";
+import { type ReactNode, useCallback, useMemo, useState } from "react";
+import { Navigate, useSearchParams } from "react-router";
 import ConfirmDialog from "../../components/ConfirmDialog";
 import DataTable, { TableEmptyState } from "../../components/DataTable";
 import InfoTip from "../../components/InfoTip";
-import SuccessSnackbar from "../../components/SuccessSnackbar";
 import PageBanner from "../../components/PageBanner";
 import PageHeader from "../../components/PageHeader";
 import type { RowAction } from "../../components/RowActionsMenu";
+import SuccessSnackbar from "../../components/SuccessSnackbar";
 import { useAuth } from "../../data/AuthContext";
 import { deleteAgent } from "../../data/api";
+import type { Capabilities } from "../../data/capabilities";
 import { listScopeOf } from "../../data/listScope";
 import {
-  type CloudMachine,
-  type CloudMachineAction,
   type Controller,
   type ManagedAgent,
   type Operation,
-  type ProviderInfo,
-  type WorkspaceDevices,
-  cloudMachineLifecycle,
   createOperation,
-  fetchCloudMachines,
   fetchControllers,
   fetchManagedAgents,
-  fetchProviders,
-  fetchWorkspaceDevices,
-  providerLabel,
-  revokeController,
   unmanageAgent,
   updateManagedAgent,
 } from "../../data/management";
 import { absoluteTitle, formatRelative } from "../../theme/format";
+import { providersQueryClient } from "../ai-providers/DeviceProviders";
+import { NewAgentDialog } from "../agents/NewAgentDialog";
 import AddMachineDialog from "../machines/AddMachineDialog";
-import EditMachineDialog from "../machines/EditMachineDialog";
 import ManagedAgentDialog from "../machines/ManagedAgentDialog";
-import { cloudPresentation } from "./cloudMachine";
-import DeviceDetailsDialog from "./DeviceDetailsDialog";
-import DevicesTable, { type DeviceTableRow } from "./DevicesTable";
 import ManagedAgentsTable, { type ManagedAgentTableRow, managedAgentRows } from "./ManagedAgentsTable";
-
-const REFRESH_MS = 5_000;
-
-/** Switch names and removes a cloud device, so nobody else may. */
-const CLOUD_MANAGED = "Switch manages cloud devices.";
-
-const CLOUD_ACTIONS: Record<CloudMachineAction, { label: string; icon: ReactNode; done: string }> = {
-  stop: { label: "Stop", icon: <StopCircleOutlined fontSize="small" />, done: "Stopping your cloud device." },
-  start: { label: "Start", icon: <PlayCircleOutline fontSize="small" />, done: "Starting your cloud device." },
-  retry: { label: "Retry", icon: <RestartAltOutlined fontSize="small" />, done: "Retrying your cloud device." },
-};
+import { type Notice, devicePath, unreachable, useDevicesData, useWebDevicesHost } from "./webDevices";
 
 function errorMessage(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
-}
-
-/** Why a device can't be asked anything now, or null when it can. */
-function unreachable(name: string, state: string): string | null {
-  if (state === "online") return null;
-  if (state === "unknown") return `${name} has never connected.`;
-  if (state === "revoked") return `${name} was removed.`;
-  return `${name} is offline.`;
 }
 
 /** What an operation's owner needs to know of it: the failure, or that it worked. */
@@ -91,55 +54,10 @@ function operationOutcome(operation: Operation): string {
   return operation.state.charAt(0).toUpperCase() + operation.state.slice(1);
 }
 
-/** The owner's cloud machine as a device row: on the row of the controller it
- *  enrolled as here, or a row of its own until it has. */
-export function withCloud(
-  devices: readonly DeviceTableRow[],
-  clouds: readonly CloudMachine[],
-  owner: { id: string; name: string },
-  now: number,
-): DeviceTableRow[] {
-  const rows = [...devices];
-  for (const machine of clouds) {
-    const cloud = cloudPresentation(machine, now);
-    const at = rows.findIndex((row) => row.id === machine.controller_id);
-    if (at >= 0) {
-      rows[at] = { ...rows[at], cloud };
-      continue;
-    }
-    rows.push({
-      id: `cloud:${machine.machine_id}`,
-      name: "Switch cloud",
-      description: null,
-      kind: "ec2",
-      type: "cloud",
-      platform: null,
-      version: null,
-      state: "unknown",
-      last_seen_at: machine.heartbeat_at,
-      created_at: "",
-      owner_id: owner.id,
-      owner_name: owner.name,
-      providers: [],
-      agents_total: 0,
-      agents_running: 0,
-      connection: null,
-      release: null,
-      update: null,
-      updated_by_console: false,
-      provider_reports: [],
-      can_edit: false,
-      can_recheck: false,
-      can_remove: false,
-      cloud,
-    });
-  }
-  return rows;
-}
-
 /** The workspace's devices and the agents managed on them, or a member's
  *  own: everyone's to an admin, who removes any of them, and each person's
- *  own to edit and run. */
+ *  own to edit and run. The devices are Switch Console's list, each opening
+ *  its own page. */
 export default function DevicesPage() {
   const { session, capabilities } = useAuth();
   const tenant = session?.tenant;
@@ -147,93 +65,58 @@ export default function DevicesPage() {
 
   const scope = listScopeOf(capabilities);
   return (
-    <Devices
-      // A change of role changes what the lists hold; start them again.
-      key={scope}
-      showOwner={scope === "workspace"}
-      userId={session.user.id}
-      userName={session.user.name}
-      workspace={tenant.name}
-    />
+    <QueryClientProvider client={providersQueryClient}>
+      <Devices
+        // A change of role changes what the lists hold; start them again.
+        key={scope}
+        showOwner={scope === "workspace"}
+        user={{ id: session.user.id, name: session.user.name }}
+        workspace={tenant.name}
+        capabilities={capabilities}
+      />
+    </QueryClientProvider>
   );
-}
-
-interface Notice {
-  severity: "success" | "warning" | "error";
-  text: string;
 }
 
 function Devices({
   showOwner,
-  userId,
-  userName,
+  user,
   workspace,
+  capabilities,
 }: {
   showOwner: boolean;
-  userId: string;
-  userName: string;
+  user: { id: string; name: string };
   workspace: string;
+  capabilities: Capabilities;
 }) {
-  const [data, setData] = useState<WorkspaceDevices | null>(null);
-  const [loadError, setLoadError] = useState<string | null>(null);
-  const [clouds, setClouds] = useState<CloudMachine[]>([]);
-  const [cloudError, setCloudError] = useState<string | null>(null);
-  const [providers, setProviders] = useState<ProviderInfo[] | null>(null);
-  const [providersError, setProvidersError] = useState<string | null>(null);
+  const [params] = useSearchParams();
+  const data = useDevicesData(user);
   const [notice, setNotice] = useState<Notice | null>(null);
   const [addOpen, setAddOpen] = useState(false);
+  const [filter, setFilter] = useState<DeviceFilter>("all");
+  const categories: MachineCategory[] = capabilities.features.hosted_agents ? ["cloud", "computer"] : ["computer"];
   // The caller's own devices and agents, in full, read when a dialog that
-  // edits one opens: the lists above carry only what the tables show.
+  // edits an agent opens: the list carries only what the table shows.
   const [own, setOwn] = useState<{ controllers: Controller[]; agents: ManagedAgent[] } | null>(null);
-  const [editingDevice, setEditingDevice] = useState<Controller | null>(null);
-  const [editingAgent, setEditingAgent] = useState<ManagedAgent | "new" | null>(null);
+  const [editingAgent, setEditingAgent] = useState<ManagedAgent | null>(null);
+  const [newAgentOpen, setNewAgentOpen] = useState(false);
   // What each confirmation shows, kept after it closes so it fades out with
   // its words; the `…Open` flags alone open and close them.
-  const [removing, setRemoving] = useState<DeviceTableRow | null>(null);
-  const [removeOpen, setRemoveOpen] = useState(false);
-  const [detailsOf, setDetailsOf] = useState<DeviceTableRow | null>(null);
-  const [detailsOpen, setDetailsOpen] = useState(false);
   const [unmanaging, setUnmanaging] = useState<ManagedAgentTableRow | null>(null);
   const [unmanageOpen, setUnmanageOpen] = useState(false);
   const [deleting, setDeleting] = useState<ManagedAgentTableRow | null>(null);
   const [deleteOpen, setDeleteOpen] = useState(false);
-  // A cloud machine's change in flight: another sent before it answers would
-  // name the revision it had before, and be refused.
-  const [cloudBusy, setCloudBusy] = useState(false);
-  const latest = useRef(0);
-
-  const load = useCallback(async () => {
-    const mine = ++latest.current;
-    const [devices, cloud] = await Promise.allSettled([fetchWorkspaceDevices(), fetchCloudMachines()]);
-    // Two loads in flight can answer out of order; only the latest is kept.
-    if (mine !== latest.current) return;
-    if (devices.status === "fulfilled") {
-      setData(devices.value);
-      setLoadError(null);
-    } else {
-      setLoadError(errorMessage(devices.reason));
-    }
-    if (cloud.status === "fulfilled") {
-      setClouds(cloud.value);
-      setCloudError(null);
-    } else {
-      setCloudError(errorMessage(cloud.reason));
-    }
-  }, []);
-
-  useEffect(() => {
-    void load();
-    const timer = setInterval(() => void load(), REFRESH_MS);
-    return () => clearInterval(timer);
-  }, [load]);
-
-  useEffect(() => {
-    fetchProviders().then(setProviders, (err) =>
-      setProvidersError(`Couldn't load the list of agent providers, so they show by id: ${errorMessage(err)}`),
-    );
-  }, []);
-
-  const label = useCallback((provider: string) => providerLabel(providers ?? [], provider), [providers]);
+  const { refresh, label } = data;
+  const { host, dialogs } = useWebDevicesHost({
+    userId: user.id,
+    devices: data.devices,
+    label,
+    capabilities,
+    showOwner,
+    setNotice,
+    refresh,
+    onRemoved: null,
+  });
 
   const act = useCallback(
     async (done: string, action: () => Promise<unknown>) => {
@@ -243,9 +126,9 @@ function Devices({
       } catch (err) {
         setNotice({ severity: "error", text: errorMessage(err) });
       }
-      await load();
+      await refresh();
     },
-    [load],
+    [refresh],
   );
 
   /** Read the caller's own devices and agents, for a dialog that edits one. */
@@ -261,126 +144,8 @@ function Devices({
     }
   }, []);
 
-  const deviceRows = useMemo(
-    () => withCloud(data?.devices ?? [], clouds, { id: userId, name: userName }, Date.now()),
-    [data, clouds, userId, userName],
-  );
-  const machineOf = useMemo(() => {
-    const byRow = new Map<string, CloudMachine>();
-    for (const machine of clouds) {
-      const row = deviceRows.find((r) => r.id === machine.controller_id) ?? deviceRows.find((r) => r.id === `cloud:${machine.machine_id}`);
-      if (row) byRow.set(row.id, machine);
-    }
-    return byRow;
-  }, [clouds, deviceRows]);
-  const agentRows = useMemo(() => managedAgentRows(data?.managed_agents ?? []), [data]);
-
-  const deviceActions = useCallback(
-    (row: DeviceTableRow): RowAction[] => {
-      const actions: RowAction[] = [];
-      const cloudOfYours = row.type === "cloud" && row.owner_id === userId;
-      // A cloud device not yet enrolled here has reported nothing to show.
-      if (!row.id.startsWith("cloud:")) {
-        actions.push({
-          label: "Details",
-          icon: <InfoOutlined fontSize="small" />,
-          onClick: () => {
-            setDetailsOf(row);
-            setDetailsOpen(true);
-          },
-        });
-      }
-      if (row.can_recheck) {
-        actions.push({
-          label: "Refresh",
-          icon: <RefreshOutlined fontSize="small" />,
-          disabledReason:
-            unreachable(row.name, row.state) ??
-            (row.providers.length === 0 ? `${row.name} hasn't reported its agent providers yet.` : null),
-          onClick: () =>
-            void act(`Asked ${row.name} to report in.`, () =>
-              Promise.all(
-                row.providers.map((provider) =>
-                  createOperation({
-                    controller_id: row.id,
-                    agent_id: null,
-                    kind: "provider.recheck",
-                    params: { provider },
-                  }),
-                ),
-              ),
-            ),
-        });
-      }
-      if (row.can_recheck && row.type !== "cloud") {
-        // The controller process itself, for a fix only a fresh start picks
-        // up. Its agents stop and start again with it. A cloud device has
-        // its own lifecycle actions instead.
-        actions.push({
-          label: "Restart device",
-          icon: <RestartAltOutlined fontSize="small" />,
-          disabledReason: unreachable(row.name, row.state),
-          onClick: () =>
-            void act(`Asked ${row.name} to restart. Its agents come back with it.`, () =>
-              createOperation({
-                controller_id: row.id,
-                agent_id: null,
-                kind: "controller.restart",
-                params: {},
-              }),
-            ),
-        });
-      }
-      // The caller's own cloud machine only: `/hosted-machines` answers
-      // nobody else's, and nothing here should act on anyone else's.
-      const machine = cloudOfYours ? machineOf.get(row.id) : undefined;
-      if (machine && row.cloud) {
-        for (const action of row.cloud.actions) {
-          const meta = CLOUD_ACTIONS[action];
-          actions.push({
-            label: meta.label,
-            icon: meta.icon,
-            disabledReason: cloudBusy ? "Waiting for your cloud device to answer." : null,
-            onClick: async () => {
-              setCloudBusy(true);
-              try {
-                await act(meta.done, () => cloudMachineLifecycle(machine.machine_id, action, machine.revision));
-              } finally {
-                setCloudBusy(false);
-              }
-            },
-          });
-        }
-      }
-      if (row.can_edit || cloudOfYours) {
-        actions.push({
-          label: "Edit",
-          icon: <EditOutlined fontSize="small" />,
-          disabledReason: row.can_edit ? null : CLOUD_MANAGED,
-          onClick: async () => {
-            const loaded = await loadOwn();
-            const controller = loaded?.controllers.find((c) => c.id === row.id);
-            if (controller) setEditingDevice(controller);
-            else if (loaded) setNotice({ severity: "error", text: `${row.name} is no longer one of your devices.` });
-          },
-        });
-      }
-      if (row.can_remove || cloudOfYours) {
-        actions.push({
-          label: "Remove",
-          icon: <DeleteOutline fontSize="small" />,
-          destructive: true,
-          disabledReason: row.can_remove ? null : CLOUD_MANAGED,
-          onClick: () => {
-            setRemoving(row);
-            setRemoveOpen(true);
-          },
-        });
-      }
-      return actions;
-    },
-    [act, cloudBusy, loadOwn, machineOf, userId],
-  );
+  const workspaceData = data.workspace.data;
+  const agentRows = useMemo(() => managedAgentRows(workspaceData?.managed_agents ?? []), [workspaceData]);
 
   const agentActions = useCallback(
     (row: ManagedAgentTableRow): RowAction[] => {
@@ -396,7 +161,7 @@ function Devices({
         // again when it comes back. A restart is only for now.
         actions.push({
           label: running ? "Pause" : "Start",
-          icon: running ? <PauseCircleOutline fontSize="small" /> : <PlayCircleOutline fontSize="small" />,
+          icon: running ? <CirclePause size={18} /> : <CirclePlay size={18} />,
           disabledReason: notPlaced,
           onClick: () =>
             void act(
@@ -406,7 +171,7 @@ function Devices({
         });
         actions.push({
           label: "Restart",
-          icon: <RestartAltOutlined fontSize="small" />,
+          icon: <RotateCcw size={18} />,
           disabledReason: notPlaced ?? away ?? (running ? null : "It's paused. Start it instead."),
           onClick: () =>
             void act(`Asked to restart ${name}.`, () =>
@@ -420,7 +185,7 @@ function Devices({
         });
         actions.push({
           label: "Edit",
-          icon: <EditOutlined fontSize="small" />,
+          icon: <Pencil size={18} />,
           onClick: async () => {
             const loaded = await loadOwn();
             const agent = loaded?.agents.find((a) => a.agent_id === row.agent_id);
@@ -432,7 +197,7 @@ function Devices({
       if (row.can_delete) {
         actions.push({
           label: "Stop managing",
-          icon: <LinkOffOutlined fontSize="small" />,
+          icon: <Unlink size={18} />,
           onClick: () => {
             setUnmanaging(row);
             setUnmanageOpen(true);
@@ -440,7 +205,7 @@ function Devices({
         });
         actions.push({
           label: "Delete",
-          icon: <DeleteOutline fontSize="small" />,
+          icon: <Trash2 size={18} />,
           destructive: true,
           onClick: () => {
             setDeleting(row);
@@ -453,7 +218,10 @@ function Devices({
     [act, loadOwn],
   );
 
-  const deviceNames = useMemo(() => new Map(deviceRows.map((row) => [row.id, row.name])), [deviceRows]);
+  const deviceNames = useMemo(
+    () => new Map((data.devices ?? []).map((device) => [device.detail.id, device.detail.name])),
+    [data.devices],
+  );
   const agentNames = useMemo(() => new Map(agentRows.map((row) => [row.agent_id, row.display_name ?? row.name])), [agentRows]);
   const operationColumns = useMemo<GridColDef<Operation>[]>(
     () => [
@@ -500,49 +268,56 @@ function Devices({
     [agentNames, deviceNames, label],
   );
   const recentOperations = useMemo(
-    () => [...(data?.operations ?? [])].sort((a, b) => b.created_at.localeCompare(a.created_at)).slice(0, 10),
-    [data],
+    () => [...(workspaceData?.operations ?? [])].sort((a, b) => b.created_at.localeCompare(a.created_at)).slice(0, 10),
+    [workspaceData],
   );
 
-  const emptyDevices = (
-    <Card variant="outlined" sx={{ borderRadius: "16px" }}>
-      <Box sx={{ px: 3, py: 6, textAlign: "center" }}>
-        <TableEmptyState title={showOwner ? "No devices yet" : `You have no devices in ${workspace} yet`}>
-          Add one to start running agents.
-        </TableEmptyState>
-      </Box>
-    </Card>
-  );
+  const deepLink = params.get("device");
+  if (deepLink) return <Navigate to={devicePath(deepLink)} replace />;
+
   const emptyAgents = (
     <TableEmptyState title="No managed agents yet">Place one on a device to get started.</TableEmptyState>
   );
+  const loadError = data.errors.workspace;
 
   let body: ReactNode;
-  if (data === null && loadError === null) {
-    body = <CircularProgress aria-label="Loading devices" />;
-  } else if (data === null) {
-    body = (
-      <Alert
-        severity="error"
-        action={
-          <Button color="inherit" size="small" onClick={() => void load()}>
-            Retry
-          </Button>
-        }
-      >
-        Couldn't load the devices: {loadError}
-      </Alert>
-    );
+  if (data.devices === undefined || data.agents === undefined) {
+    body =
+      loadError === null ? (
+        <CircularProgress aria-label="Loading devices" />
+      ) : (
+        <Alert
+          severity="error"
+          action={
+            <Button color="inherit" size="small" onClick={() => void refresh()}>
+              Retry
+            </Button>
+          }
+        >
+          Couldn't load the devices: {loadError}
+        </Alert>
+      );
   } else {
     body = (
       <Stack spacing={4}>
-        <DevicesTable
-          rows={deviceRows}
-          showOwner={showOwner}
-          providerLabel={label}
-          actionsFor={deviceActions}
-          emptyState={emptyDevices}
-        />
+        <div className={SHARED_UI_CLASS}>
+          <DevicesGrid
+            machines={data.devices.map((device) => device.detail)}
+            managed={{ data: data.agents, isError: false }}
+            filter={shownFilter(filter, categories)}
+            notices={null}
+            emptyText={{
+              none: showOwner
+                ? `No devices in ${workspace} yet. Add one to start running agents.`
+                : `You have no devices in ${workspace} yet. Add one to start running agents.`,
+              category: (category) =>
+                category === "cloud"
+                  ? "Your Switch Cloud device shows here once you create an agent with Switch Cloud as its run location."
+                  : "A computer joins once it is enrolled with Add device.",
+            }}
+            host={host}
+          />
+        </div>
         <Box>
           <PageHeader
             sx={{ mb: 2 }}
@@ -557,10 +332,8 @@ function Devices({
             actions={
               <Button
                 variant="outlined"
-                startIcon={<AddCircleOutline />}
-                onClick={async () => {
-                  if (await loadOwn()) setEditingAgent("new");
-                }}
+                startIcon={<CirclePlus size="1em" />}
+                onClick={() => setNewAgentOpen(true)}
               >
                 New managed agent
               </Button>
@@ -594,34 +367,28 @@ function Devices({
     );
   }
 
-  const removingOthers = removing !== null && removing.owner_id !== userId;
-  const removingReach = removing ? unreachable(removing.name, removing.state) : null;
-
   return (
     <Box sx={{ display: "flex", flexDirection: "column", flexGrow: 1, minHeight: 0 }}>
-      <PageHeader
-        sx={{ mb: 3 }}
-        title={<Typography variant="h5">Devices</Typography>}
-        description={
-          <Typography variant="body2" color="text.secondary" sx={{ mt: 1 }}>
-            {showOwner
-              ? `Computers running an agents controller in ${workspace}.`
-              : `Your computers running an agents controller in ${workspace}.`}
-          </Typography>
-        }
-        actions={
-          <Button variant="contained" startIcon={<AddCircleOutline />} onClick={() => setAddOpen(true)}>
-            Add device
-          </Button>
-        }
-      />
+      <div className={SHARED_UI_CLASS}>
+        <DevicesHeader
+          description={
+            showOwner
+              ? `Devices that host agents in ${workspace}, yours and everyone else's.`
+              : `Devices that host your agents in ${workspace}.`
+          }
+          categories={categories}
+          filter={filter}
+          onFilterChange={setFilter}
+          onAddDevice={() => setAddOpen(true)}
+        />
+      </div>
 
-      <Stack spacing={2} sx={{ mb: 2, "&:empty": { display: "none" } }}>
-        {data !== null && loadError !== null && (
+      <Stack spacing={2} sx={{ my: 2, "&:empty": { display: "none" } }}>
+        {data.devices !== undefined && loadError !== null && (
           <PageBanner
             tone="warning"
             action={
-              <Button color="inherit" size="small" onClick={() => void load()}>
+              <Button color="inherit" size="small" onClick={() => void refresh()}>
                 Retry
               </Button>
             }
@@ -629,10 +396,13 @@ function Devices({
             Couldn't refresh the devices: {loadError}. This is the list as last loaded.
           </PageBanner>
         )}
-        {cloudError !== null && (
-          <PageBanner tone="warning">Couldn't read your cloud device, so it may be missing: {cloudError}</PageBanner>
+        {data.errors.controllers !== null && (
+          <PageBanner tone="warning">Couldn't read your own devices in full, so they show as the list has them: {data.errors.controllers}</PageBanner>
         )}
-        {providersError !== null && <PageBanner tone="warning">{providersError}</PageBanner>}
+        {data.errors.cloud !== null && (
+          <PageBanner tone="warning">Couldn't read your cloud device, so it may be missing: {data.errors.cloud}</PageBanner>
+        )}
+        {data.errors.providers !== null && <PageBanner tone="warning">{data.errors.providers}</PageBanner>}
         {notice && notice.severity !== "success" && (
           <Alert severity={notice.severity} onClose={() => setNotice(null)}>
             {notice.text}
@@ -644,63 +414,18 @@ function Devices({
 
       <AddMachineDialog open={addOpen} onClose={() => setAddOpen(false)} />
 
-      <EditMachineDialog
-        machine={editingDevice}
-        onClose={() => setEditingDevice(null)}
-        onSaved={(saved) => {
-          setNotice({ severity: "success", text: `Saved ${saved.name}.` });
-          void load();
-        }}
-      />
-
-      <DeviceDetailsDialog
-        open={detailsOpen}
-        // The row as it is now, so the dialog follows each refresh.
-        device={deviceRows.find((row) => row.id === detailsOf?.id) ?? detailsOf}
-        providerLabel={label}
-        onClose={() => setDetailsOpen(false)}
-      />
+      {dialogs}
 
       <ManagedAgentDialog
         open={editingAgent !== null}
-        agent={editingAgent === "new" ? null : editingAgent}
+        agent={editingAgent}
         controllers={own?.controllers ?? []}
-        providers={providers ?? []}
+        providers={data.providers ?? []}
         onClose={() => setEditingAgent(null)}
-        onSaved={() => void load()}
+        onSaved={() => void refresh()}
       />
 
-      <ConfirmDialog
-        open={removeOpen}
-        title="Remove device"
-        tone="destructive"
-        confirmLabel="Remove"
-        description={
-          removing && (
-            <>
-              {removingOthers ? `${removing.owner_name}'s device ` : ""}
-              {removing.name} stops running agents and can't reconnect to Switch.{" "}
-              {removing.agents_total === 0
-                ? "No agents are placed on it."
-                : removing.agents_total === 1
-                  ? "The agent on it stops, and runs again once it's put on another device."
-                  : `The ${removing.agents_total} agents on it stop, and run again once they're put on another device.`}{" "}
-              {removingReach && `${removingReach} It finds out when it next connects. `}
-              This can't be undone.
-            </>
-          )
-        }
-        onClose={() => setRemoveOpen(false)}
-        onConfirm={async () => {
-          if (!removing) return;
-          try {
-            await revokeController(removing.id);
-          } finally {
-            void load();
-          }
-          setNotice({ severity: "success", text: `Removed ${removing.name}.` });
-        }}
-      />
+      <NewAgentDialog open={newAgentOpen} onClose={() => setNewAgentOpen(false)} onAddOutsideAgent={null} />
 
       <ConfirmDialog
         open={unmanageOpen}
@@ -719,7 +444,7 @@ function Devices({
           try {
             await unmanageAgent(unmanaging.agent_id);
           } finally {
-            void load();
+            void refresh();
           }
           setNotice({ severity: "success", text: `Stopped managing ${unmanaging.display_name ?? unmanaging.name}.` });
         }}
@@ -744,7 +469,7 @@ function Devices({
           try {
             failures = (await deleteAgent(deleting.agent_id)).bridge_cleanup_failures;
           } finally {
-            void load();
+            void refresh();
           }
           setNotice(
             failures.length > 0

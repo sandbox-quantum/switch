@@ -1,146 +1,88 @@
-import Add from "@mui/icons-material/Add";
-import BlockOutlined from "@mui/icons-material/BlockOutlined";
-import Check from "@mui/icons-material/Check";
-import PriorityHigh from "@mui/icons-material/PriorityHigh";
-import {
-  Alert,
-  Box,
-  Chip,
-  CircularProgress,
-  IconButton,
-  Stack,
-  ToggleButton,
-  ToggleButtonGroup,
-  Tooltip,
-  Typography,
-} from "@mui/material";
-import { type ReactElement, useCallback, useEffect, useMemo, useState } from "react";
+import "@switch-console/chat-ui/theme.css";
+import { ConnectorsCatalog } from "@switch-console/chat-ui/components/connectors-catalog";
+import { LIST_PAGE_WIDTH } from "@switch-console/chat-ui/components/list-toolbar";
+import { ServerPage } from "@switch-console/chat-ui/components/server-page";
+import type { ConnectorsHost, ConnectorsTab } from "@switch-console/chat-ui/contracts/connectors";
+import { failureText } from "@switch-console/chat-ui/model/failures";
+import { SHARED_UI_CLASS } from "@switch-console/chat-ui/model/scope";
+import { Alert, AlertAction, AlertDescription } from "@switch-console/chat-ui/primitives/alert";
+import { Button } from "@switch-console/chat-ui/primitives/button";
+import { SearchInput } from "@switch-console/chat-ui/primitives/search-input";
+import { ArrowRight } from "lucide-react";
+import { type ReactNode, useCallback, useEffect, useState } from "react";
 import { useNavigate } from "react-router";
-import CatalogueGrid from "../../components/connectors/CatalogueGrid";
-import ConnectorCard from "../../components/connectors/ConnectorCard";
-import InfoTip from "../../components/InfoTip";
-import { SCREEN_READER_ONLY } from "../../components/screenReaderOnly";
+import { matchesQuery } from "../../components/connectors/CatalogueGrid";
 import SuccessSnackbar from "../../components/SuccessSnackbar";
-import { type ServiceConnection, fetchServiceConnections, fetchWorkspaceServices } from "../../data/api";
+import {
+  type ServiceConnection,
+  fetchServiceConnections,
+  fetchWorkspaceServices,
+  setWorkspaceService,
+} from "../../data/api";
 import { useAuth } from "../../data/AuthContext";
-import { brokenLine, catalogueMeta, connectWay, isConnected, offNotice } from "./connectorProfile";
+import ConnectorIcon from "./ConnectorIcon";
+import { catalogueMeta, connectWay, connectorCardView, isConnected } from "./connectorProfile";
 import KeyDialog from "./KeyDialog";
 import PasteDialog from "./PasteDialog";
 import { useLeaveToSignIn } from "./signIn";
 
-type Tab = "yours" | "all";
+/** Where to ask for a service the catalogue does not list. */
+const CONNECTOR_REQUEST_URL = "https://github.com/sandbox-quantum/switch/issues/new?template=connector_request.yml";
 
-/** The usable connectors first, then the ones not built yet; each group in
- * the catalog's own order. */
-function ordered(connections: ServiceConnection[]): ServiceConnection[] {
-  return [...connections.filter((c) => c.enabled), ...connections.filter((c) => !c.enabled)];
+/** The tab's connectors, narrowed by the search: Yours holds what the person
+ *  connected, working or not; Discover the whole catalogue. The ones that can
+ *  be connected lead the ones not built yet. */
+function inTab(connections: ServiceConnection[], tab: ConnectorsTab, query: string): ServiceConnection[] {
+  return connections
+    .filter((connection) => (tab === "discover" || isConnected(connection)) && matchesQuery(connection, query))
+    .sort((a, b) => Number(b.enabled) - Number(a.enabled));
 }
 
-/** A badge whose reason shows on hover, and is read out with the card by a
- * screen reader. It sits inside the card's button, so it can't take focus
- * itself; the connector's page says the same in full. */
-function Reason({ label, why, icon }: { label: string; why: string; icon?: ReactElement }) {
-  return (
-    <>
-      <Tooltip title={why}>
-        <Chip size="small" variant="outlined" icon={icon} label={label} />
-      </Tooltip>
-      <Box component="span" sx={SCREEN_READER_ONLY}>
-        {why}
-      </Box>
-    </>
-  );
-}
-
-/** The card's one control, top right. Not connected: a button that starts
- * connecting, where it can start from here. Connected: a status mark, not a
- * control, so pressing it opens the profile like the rest of the card,
- * where disconnecting sits beside what it costs. */
-function CardState({
-  connection,
-  leaving,
-  onConnect,
-}: {
-  connection: ServiceConnection;
-  leaving: boolean;
-  onConnect: () => void;
-}) {
-  const mark = { display: "inline-flex", alignItems: "center", justifyContent: "center", width: 36, height: 36, borderRadius: "8px", border: "1px solid" };
-  if (isConnected(connection))
-    return brokenLine(connection) ? (
-      <Box
-        role="img"
-        aria-label={`${connection.name} needs reconnecting`}
-        sx={{ ...mark, borderColor: "var(--sw-warning-border)", backgroundColor: "var(--sw-warning-muted)", color: "var(--sw-warning)" }}
-      >
-        <PriorityHigh fontSize="small" />
-      </Box>
-    ) : (
-      <Box
-        role="img"
-        aria-label={`Connected to ${connection.name}`}
-        sx={{ ...mark, borderColor: "var(--sw-success-border)", backgroundColor: "var(--sw-success-muted)", color: "var(--sw-success-text)" }}
-      >
-        <Check fontSize="small" />
-      </Box>
-    );
-  const way = connectWay(connection);
-  if (way !== "web" && way !== "key" && way !== "paste") return null;
-  return (
-    <IconButton
-      aria-label={`Connect ${connection.name}`}
-      onClick={onConnect}
-      disabled={leaving}
-      sx={{ ...mark, borderColor: "var(--sw-border)" }}
-    >
-      {leaving ? <CircularProgress size={16} /> : <Add fontSize="small" />}
-    </IconButton>
-  );
+function errorText(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
 }
 
 /**
- * Connectors: the services your agents can reach in this workspace, and
- * where you connect your own account to each. Yours and All, and a search.
- * A connector the workspace has off still shows, saying so, since hiding it
- * would make a decision look like a missing row; whether it is on is
- * Settings › Connectors' to change, never this page's. A workspace admin also
- * sees how many people here have connected each one.
+ * Connectors, as Switch Console draws them: the services your agents can
+ * reach in this workspace, and where you connect your own account to each.
+ * It opens on Discover, the whole catalogue; Yours has what you connected. A
+ * search covers both. A connector the workspace has off still shows, saying
+ * so, and a workspace admin can turn it on from its card; Settings ›
+ * Connectors has every switch. A workspace admin also sees how many people
+ * here have connected each one.
  *
  * A card's plus connects where that can start here: a sign-in that returns
  * to this browser, a key, or a token pasted in place of a sign-in that only
  * Switch Console can finish. Everything else, and every connected card, opens
- * the connector's page, which explains. One nobody can connect here (its app
- * isn't set up, say) says so on its card, as one the workspace has off does.
+ * the connector's page, which explains.
  */
 export default function ConnectorsPage() {
   const { session, capabilities } = useAuth();
   const navigate = useNavigate();
   const workspaceName = session?.tenant?.name ?? "this workspace";
   const admin = capabilities.administersWorkspace;
+  const viewer = { administers: admin, setsUpApps: capabilities.canManageConnectorApps };
 
   const [connections, setConnections] = useState<ServiceConnection[] | null>(null);
   const [people, setPeople] = useState<Map<string, number> | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [peopleError, setPeopleError] = useState<string | null>(null);
   const [connectError, setConnectError] = useState<string | null>(null);
-  const [tab, setTab] = useState<Tab | null>(null);
+  const [tab, setTab] = useState<ConnectorsTab>("discover");
   const [query, setQuery] = useState("");
   const [keyFor, setKeyFor] = useState<ServiceConnection | null>(null);
   const [pasteFor, setPasteFor] = useState<ServiceConnection | null>(null);
+  const [turningOn, setTurningOn] = useState<ReadonlySet<string>>(new Set());
   const { leaving, leave } = useLeaveToSignIn();
   const [toast, setToast] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     try {
-      const listed = ordered(await fetchServiceConnections());
-      setConnections(listed);
-      // Yours, unless there is nothing of yours yet to show; chosen on the
-      // first read only, so connecting one later doesn't switch tabs.
-      setTab((chosen) => chosen ?? (listed.some(isConnected) ? "yours" : "all"));
+      setConnections(await fetchServiceConnections());
       setError(null);
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(errorText(err));
     }
   }, []);
 
@@ -154,12 +96,11 @@ export default function ConnectorsPage() {
     if (!admin) return;
     fetchWorkspaceServices().then(
       (data) => setPeople(new Map(data.services.map((s) => [s.slug, s.connected_members ?? 0]))),
-      (err: unknown) => setPeopleError(err instanceof Error ? err.message : String(err)),
+      (err: unknown) => setPeopleError(errorText(err)),
     );
   }, [admin]);
 
-  const connected = useMemo(() => (connections ?? []).filter(isConnected), [connections]);
-  const shown: Tab = tab ?? "all";
+  const find = (slug: string) => connections?.find((connection) => connection.slug === slug);
 
   const connect = (connection: ServiceConnection) => {
     setConnectError(null);
@@ -172,104 +113,132 @@ export default function ConnectorsPage() {
       setPasteFor(connection);
       return;
     }
-    leave(connection.slug, null).catch((err: unknown) =>
-      setConnectError(err instanceof Error ? err.message : String(err)),
-    );
+    leave(connection.slug, null).catch((err: unknown) => setConnectError(errorText(err)));
   };
 
+  const turnOn = async (connection: ServiceConnection) => {
+    setTurningOn((now) => new Set(now).add(connection.slug));
+    setConnectError(null);
+    try {
+      const { warning } = await setWorkspaceService(connection.slug, true);
+      setToast(`${connection.name} is on in ${workspaceName}.`);
+      setNotice(warning);
+      await load();
+    } catch (err) {
+      setConnectError(failureText(err, `Couldn't turn ${connection.name} on in ${workspaceName}.`));
+    } finally {
+      setTurningOn((now) => {
+        const next = new Set(now);
+        next.delete(connection.slug);
+        return next;
+      });
+    }
+  };
+
+  const host: ConnectorsHost = {
+    Icon: ConnectorIcon,
+    Search: SearchInput,
+    open: (slug) => navigate(`/connectors/${slug}`),
+    setUp: (slug) => navigate(`/settings/org/connector-apps?set_up=${slug}`),
+    turnOn: (slug) => {
+      const found = find(slug);
+      if (found) void turnOn(found);
+    },
+    connect: (slug) => {
+      const found = find(slug);
+      if (found) connect(found);
+    },
+    requestConnector: () => window.open(CONNECTOR_REQUEST_URL, "_blank", "noopener,noreferrer"),
+  };
+
+  const cards = connections
+    ? inTab(connections, tab, query).map((connection) =>
+        connectorCardView(
+          connection,
+          viewer,
+          catalogueMeta(connection, admin && connection.enabled && people ? (people.get(connection.slug) ?? 0) : null),
+          leaving === connection.slug || turningOn.has(connection.slug),
+        ),
+      )
+    : undefined;
+  // From Yours, whether Discover lists anything for the search that Yours
+  // does not.
+  const more =
+    tab === "yours" && (connections ?? []).some((c) => !isConnected(c) && matchesQuery(c, query));
+
+  const dismissable = (variant: "destructive" | "info", text: ReactNode, onClose: () => void) => (
+    <Alert variant={variant}>
+      <AlertDescription>{text}</AlertDescription>
+      <AlertAction>
+        <Button size="sm" variant="ghost" onClick={onClose}>
+          Dismiss
+        </Button>
+      </AlertAction>
+    </Alert>
+  );
+
   return (
-    <Box>
-      <Typography variant="h5">Connectors</Typography>
-      <Stack direction="row" spacing={0.5} sx={{ mt: 0.5, mb: 3, alignItems: "center" }}>
-        <Typography variant="body2" color="text.secondary">
-          The services your agents can reach in {workspaceName}.
-        </Typography>
-        <InfoTip>
-          Connect your own account, then choose which of your agents may use it. Which connectors this workspace
-          allows is set in Settings › Connectors.
-        </InfoTip>
-      </Stack>
-      <Stack spacing={2}>
-        {error && <Alert severity="error">{error}</Alert>}
-        {peopleError && (
-          <Alert severity="warning">How many people have connected each one couldn&apos;t be read: {peopleError}</Alert>
-        )}
-        {connectError && (
-          <Alert severity="error" onClose={() => setConnectError(null)}>
-            {connectError}
-          </Alert>
-        )}
-        {notice && (
-          <Alert severity="info" onClose={() => setNotice(null)}>
-            {notice}
-          </Alert>
-        )}
-        {connections === null ? (
-          !error && <CircularProgress aria-label="Loading connectors" />
-        ) : (
-          <Box>
-            <CatalogueGrid
-              connectors={shown === "yours" ? connected : connections}
-              query={query}
-              onQueryChange={setQuery}
-              controls={
-                <ToggleButtonGroup
-                  size="small"
-                  exclusive
-                  value={shown}
-                  onChange={(_event, next: Tab | null) => {
-                    if (next) setTab(next);
-                  }}
-                  aria-label="Which connectors to show"
-                >
-                  <ToggleButton value="yours">Yours</ToggleButton>
-                  <ToggleButton value="all">All</ToggleButton>
-                </ToggleButtonGroup>
-              }
-              emptyMessage={
-                shown === "yours"
-                  ? query.trim()
-                    ? "You haven't connected anything that matches. The All tab lists every connector you can use here."
-                    : "You haven't connected anything yet. The All tab lists every connector you can use here."
-                  : "No connectors match that search."
-              }
-              renderCard={(connection) => {
-                const off = connection.enabled ? offNotice(connection, workspaceName) : null;
-                return (
-                  <ConnectorCard
-                    connector={connection}
-                    onOpen={() => navigate(`/connectors/${connection.slug}`)}
-                    badges={
-                      !connection.enabled ? (
-                        <Chip size="small" label="Coming soon" />
-                      ) : off ? (
-                        <Reason label="Off here" why={off.text} icon={<BlockOutlined />} />
-                      ) : (
-                        !connection.connectable && (
-                          <Reason
-                            label={connection.unavailable_code === "app_not_set_up" ? "Needs setup" : "Unavailable"}
-                            why={connection.unavailable_reason ?? "It can't be connected here."} />
-                        )
-                      )
-                    }
-                    meta={catalogueMeta(
-                      connection,
-                      admin && connection.enabled && people ? (people.get(connection.slug) ?? 0) : null,
-                    )}
-                    trailing={
-                      <CardState
-                        connection={connection}
-                        leaving={leaving === connection.slug}
-                        onConnect={() => connect(connection)}
-                      />
-                    }
-                  />
-                );
-              }}
-            />
-          </Box>
-        )}
-      </Stack>
+    <div className={SHARED_UI_CLASS}>
+      <ServerPage
+        width={LIST_PAGE_WIDTH}
+        title="Connectors"
+        term="connector"
+        description={`The services your agents can reach in ${workspaceName}. Connect your own account, then choose which of your agents may use it.`}
+        action={
+          // Turning a service on or off for everyone is in Settings; only the
+          // way there is here, for whoever may.
+          admin && (
+            <Button variant="ghost" size="sm" onClick={() => navigate("/settings/connectors")}>
+              Manage in Settings
+              <ArrowRight className="size-3.5" />
+            </Button>
+          )
+        }
+      >
+        <ConnectorsCatalog
+          cards={cards}
+          notices={
+            <>
+              {error && connections !== null && (
+                <Alert variant="warning">
+                  <AlertDescription>
+                    Couldn&apos;t refresh the connectors: {error}. These are the connectors as last loaded.
+                  </AlertDescription>
+                </Alert>
+              )}
+              {peopleError && (
+                <Alert variant="warning">
+                  <AlertDescription>
+                    How many people have connected each one couldn&apos;t be read: {peopleError}
+                  </AlertDescription>
+                </Alert>
+              )}
+              {connectError && dismissable("destructive", connectError, () => setConnectError(null))}
+              {notice && dismissable("info", notice, () => setNotice(null))}
+            </>
+          }
+          failure={
+            error &&
+            connections === null && (
+              <Alert variant="destructive">
+                <AlertDescription>Couldn&apos;t load the connectors: {error}</AlertDescription>
+                <AlertAction>
+                  <Button size="sm" variant="outline" onClick={() => void load()}>
+                    Retry
+                  </Button>
+                </AlertAction>
+              </Alert>
+            )
+          }
+          more={more}
+          tab={tab}
+          onTabChange={setTab}
+          query={query}
+          onQueryChange={setQuery}
+          emptyCatalog="Switch offers no connectors yet."
+          host={host}
+        />
+      </ServerPage>
       {keyFor && (
         <KeyDialog
           connection={keyFor}
@@ -297,6 +266,6 @@ export default function ConnectorsPage() {
         />
       )}
       <SuccessSnackbar message={toast} onClose={() => setToast(null)} />
-    </Box>
+    </div>
   );
 }

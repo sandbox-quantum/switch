@@ -20,12 +20,22 @@ vi.mock('@main/core/managed-switch-server/host/host-for-server', () => ({
       ? `remote-switch-server:${server.sshHost}:secrets`
       : 'local-switch-server:secrets',
 }));
+const registerServerPageLinkHandlers = vi.hoisted(() => vi.fn());
+vi.mock('@main/utils/externalLinks', () => ({ registerServerPageLinkHandlers }));
 vi.mock('./servers-store', () => ({ getSessionCookie, setSessionCookie }));
 vi.mock('./server-address', () => ({ keepSeparateDashboard }));
 const consoleIdentityHeaders = vi.hoisted(() =>
   vi.fn(async (): Promise<Record<string, string>> => ({}))
 );
 vi.mock('./console-identity', () => ({ consoleIdentityHeaders }));
+const { forgetServerUserId, keepServerUserIdFrom } = vi.hoisted(() => ({
+  forgetServerUserId: vi.fn(async () => {}),
+  keepServerUserIdFrom: vi.fn(async () => {}),
+}));
+vi.mock('@main/core/telemetry/server-user-ids', () => ({
+  forgetServerUserId,
+  keepServerUserIdFrom,
+}));
 vi.mock('@main/lib/logger', () => ({ log: { warn: logWarn, error: vi.fn(), info: vi.fn() } }));
 
 const {
@@ -413,6 +423,57 @@ describe('signup', () => {
   });
 });
 
+describe('the sign-in window', () => {
+  it("says its requests to the server are Console's, and leaves the identity provider's alone", async () => {
+    let addHeaders:
+      | ((
+          details: { url: string; requestHeaders: Record<string, string> },
+          callback: (answer: { requestHeaders: Record<string, string> }) => void
+        ) => void)
+      | undefined;
+    let closed: (() => void) | undefined;
+    vi.mocked(electron.session.fromPartition).mockReturnValue({
+      cookies: { get: vi.fn(async () => []) },
+      webRequest: {
+        onBeforeSendHeaders: vi.fn((listener) => {
+          addHeaders = listener;
+        }),
+      },
+    } as never);
+    vi.mocked(electron.BrowserWindow).mockImplementation(function () {
+      return {
+        loadURL: vi.fn(async () => {}),
+        webContents: { on: vi.fn() },
+        on: (event: string, listener: () => void) => {
+          if (event === 'closed') closed = listener;
+        },
+        isDestroyed: () => false,
+        destroy: vi.fn(),
+      } as never;
+    });
+    const result = oidcLogin(
+      { id: 's1', name: 'Server', url: 'https://switch.example', dashboardUrl: null } as never,
+      null,
+      false
+    );
+    const sent = (url: string) => {
+      let headers: Record<string, string> = {};
+      addHeaders?.({ url, requestHeaders: { Accept: '*/*' } }, (answer) => {
+        headers = answer.requestHeaders;
+      });
+      return headers;
+    };
+
+    expect(sent('https://switch.example/gateway/auth/oidc/callback?code=x')).toEqual({
+      Accept: '*/*',
+      'X-Switch-Client': 'console',
+    });
+    expect(sent('https://idp.example/authorize')).toEqual({ Accept: '*/*' });
+    closed?.();
+    await result;
+  });
+});
+
 describe('oidcLogin', () => {
   /** Opens the sign-in window, reports the page it loaded, and closes it. */
   async function loadedPage(server: unknown): Promise<string> {
@@ -420,6 +481,7 @@ describe('oidcLogin', () => {
     let closed: (() => void) | undefined;
     vi.mocked(electron.session.fromPartition).mockReturnValue({
       cookies: { get: vi.fn(async () => []) },
+      webRequest: { onBeforeSendHeaders: vi.fn() },
     } as never);
     vi.mocked(electron.BrowserWindow).mockImplementation(function () {
       return {
@@ -443,6 +505,12 @@ describe('oidcLogin', () => {
     // host, and the server keeps the sign-in state in a cookie on the host the
     // flow started on.
     expect(await loadedPage(EXTERNAL)).toBe('https://switch.example.com/gateway/auth/oidc/login');
+  });
+
+  it('forgets the id the last sign-in to the server was reported under', async () => {
+    // Whoever signs in now may be someone else; their own id is read after.
+    await loadedPage(EXTERNAL);
+    expect(forgetServerUserId).toHaveBeenCalledWith('srv-external');
   });
 
   it('starts on the server’s own address otherwise', async () => {
@@ -500,26 +568,25 @@ describe('oidcLogin following an older server to its callback host', () => {
     const loadURL = vi.fn(async (_url: string) => {});
     loadURL.mockImplementationOnce(() => firstLoad);
     let cookie: string | null = null;
+    const destroy = vi.fn();
+    const webContents = {
+      on: (event: string, listener: (...args: unknown[]) => void) => {
+        listeners.set(event, [...(listeners.get(event) ?? []), listener]);
+      },
+    };
     vi.mocked(electron.session.fromPartition).mockReturnValue({
       cookies: { get: vi.fn(async () => (cookie === null ? [] : [{ value: cookie }])) },
+      webRequest: { onBeforeSendHeaders: vi.fn() },
     } as never);
     vi.mocked(electron.BrowserWindow).mockImplementation(function () {
-      return {
-        loadURL,
-        webContents: {
-          on: (event: string, listener: (...args: unknown[]) => void) => {
-            listeners.set(event, [...(listeners.get(event) ?? []), listener]);
-          },
-        },
-        on: vi.fn(),
-        isDestroyed: () => false,
-        destroy: vi.fn(),
-      } as never;
+      return { loadURL, webContents, on: vi.fn(), isDestroyed: () => false, destroy } as never;
     });
     const emit = (event: string, ...args: unknown[]) =>
       (listeners.get(event) ?? []).forEach((listener) => listener(...args));
     return {
       loadURL,
+      destroy,
+      webContents,
       /** A server-side redirect of the window's main frame, or of a subframe. */
       redirect(url: string, isMainFrame = true) {
         const preventDefault = vi.fn();
@@ -610,6 +677,42 @@ describe('oidcLogin following an older server to its callback host', () => {
     win.signedIn();
 
     expect(await result).toMatchObject({ success: true });
+  });
+
+  it('keeps the server’s pages from opening windows or leaving the web', async () => {
+    const win = signInWindow();
+    const result = oidcLogin(ONE_ADDRESS, null, false);
+
+    expect(registerServerPageLinkHandlers).toHaveBeenCalledExactlyOnceWith(win.webContents);
+
+    win.signedIn();
+    await result;
+  });
+
+  it('says at once when the session cannot be kept, rather than timing out', async () => {
+    vi.useFakeTimers();
+    try {
+      setSessionCookie.mockRejectedValueOnce(
+        new Error('Secure secret storage is unavailable on this system.')
+      );
+      const win = signInWindow();
+      const result = oidcLogin(ONE_ADDRESS, null, false);
+
+      win.signedIn();
+
+      // No timer is advanced: the answer cannot be the sign-in timing out.
+      expect(await result).toEqual({
+        success: false,
+        error: {
+          kind: 'failed',
+          message:
+            'Sign-in succeeded, but Switch Console could not save the session securely: Secure secret storage is unavailable on this system. Check that the operating system keychain is available, then sign in again.',
+        },
+      });
+      expect(win.destroy).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('is signed in even when the host cannot be kept', async () => {

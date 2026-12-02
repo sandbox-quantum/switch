@@ -84,7 +84,8 @@ import {
   connectServiceWithPaste,
   disconnectGitHub,
   disconnectService,
-  setRoomAutoRoute,
+  setRoomRouting,
+  setRoomTriageAgent,
   setServiceGrant,
   setWorkspaceService,
   removeServiceGrant,
@@ -215,8 +216,8 @@ import type {
   RemoteBridgeType,
   RemoteExternalUser,
   RemoteRoomDetail,
-  RoomAutoRoute,
-  SetRoomAutoRouteParams,
+  SetRoomRoutingParams,
+  SetRoomTriageAgentParams,
   RemoteRoomGroup,
   RemoteRoomRole,
   RemoteRoomSchedule,
@@ -257,6 +258,14 @@ import {
 import { getActiveWorkspaceId, listWorkspaces, setActiveWorkspaceId } from './workspaces-store';
 
 /** A bridge result's discriminant as a code. Never the message beside it. */
+/** Connecting a messaging app that threw: a host known to be down, or anything else. */
+function bridgeErrorReason(error: unknown): TelemetryBridgeFailure {
+  return error instanceof HostUnreachableError ? 'unreachable' : 'error';
+}
+
+/** App installs already reported as connected, by workspace and connection. */
+const reportedInstalls = new Set<string>();
+
 function bridgeFailureReason(kind: string): TelemetryBridgeFailure {
   switch (kind) {
     case 'created':
@@ -374,6 +383,7 @@ function reportWithBridge(
 function reportRoomCreated(
   workspaceId: string,
   bridgeId: string | null | undefined,
+  serverId: string,
   rest: {
     server_kind: TelemetryServerKind;
     agent_count: number;
@@ -390,7 +400,8 @@ function reportRoomCreated(
         bridge_platform,
         outcome: rest.failure_reason === 'none' ? 'success' : 'failure',
       },
-      at
+      at,
+      { serverId }
     )
   );
 }
@@ -483,7 +494,8 @@ async function reportTemplateMade(
         failure_reason: 'none',
         source: 'template',
       },
-      at
+      at,
+      { serverId: server.id }
     );
   }
 
@@ -502,8 +514,10 @@ async function reportTemplateMade(
         outcome: 'success',
         failure_reason: 'none',
         entry_point: entryPointOf(agents.entryPoint),
+        server_kind: serverKind,
       },
-      at
+      at,
+      { serverId: server.id }
     );
   }
 }
@@ -611,10 +625,54 @@ export const workspacesController = createRPCController({
     ),
 
   /** Returns the platform's consent URL for the renderer to open in the browser. */
-  beginMessagingAppInstall: (params: { workspaceId: string; platform: string }): Promise<string> =>
-    withReachableWorkspaceSession(params.workspaceId, (server) =>
-      beginMessagingAppInstall(server, params.platform)
-    ),
+  beginMessagingAppInstall: async (params: {
+    workspaceId: string;
+    platform: string;
+  }): Promise<string> => {
+    try {
+      return await withReachableWorkspaceSession(params.workspaceId, (server) =>
+        beginMessagingAppInstall(server, params.platform)
+      );
+    } catch (error) {
+      trackEvent('bridge_connected', {
+        bridge_platform: bridgePlatformOfType(params.platform),
+        method: 'app_install',
+        outcome: 'failure',
+        failure_reason: bridgeErrorReason(error),
+      });
+      throw error;
+    }
+  },
+
+  /**
+   * The connection an app install made has shown up (the install finishes in
+   * the browser, so this is the first Switch Console sees of it). Reported
+   * once per connection, and only for one the server lists.
+   */
+  messagingAppInstalled: (params: { workspaceId: string; bridgeId: string }): Promise<void> =>
+    withReachableWorkspaceSession(params.workspaceId, async (server) => {
+      const key = `${params.workspaceId}\u0000${params.bridgeId}`;
+      if (reportedInstalls.has(key)) return;
+      // Claimed before the read, so a second call while it is under way stops here.
+      reportedInstalls.add(key);
+      let bridge: { type: string } | undefined;
+      try {
+        bridge = (await fetchBridges(server)).find((b) => b.id === params.bridgeId);
+      } catch (error) {
+        reportedInstalls.delete(key);
+        throw error;
+      }
+      if (!bridge) {
+        reportedInstalls.delete(key);
+        return;
+      }
+      trackEvent('bridge_connected', {
+        bridge_platform: bridgePlatformOfType(bridge.type),
+        method: 'app_install',
+        outcome: 'success',
+        failure_reason: 'none',
+      });
+    }),
 
   /** A one-time link and code that connect a chat; the chat itself is where it lands. */
   beginChatClaim: (params: { workspaceId: string; platform: string }): Promise<ChatClaim> =>
@@ -644,33 +702,38 @@ export const workspacesController = createRPCController({
    * or returned to the renderer — the server stores them. Keep it that way: do
    * not log `params` here.
    */
-  createBridge: (params: CreateBridgeParams): Promise<CreateBridgeResult> =>
-    withReachableWorkspaceSession(params.workspaceId, async (server) => {
-      const platform = bridgePlatformOfType(params.bridgeType);
-      let result: CreateBridgeResult;
-      try {
-        result = await createBridgeOnServer(server, {
+  createBridge: async (params: CreateBridgeParams): Promise<CreateBridgeResult> => {
+    const platform = bridgePlatformOfType(params.bridgeType);
+    let result: CreateBridgeResult;
+    try {
+      // An unreachable host throws before the session's work starts, and is a
+      // failed connect too.
+      result = await withReachableWorkspaceSession(params.workspaceId, (server) =>
+        createBridgeOnServer(server, {
           bridgeType: params.bridgeType,
           displayName: params.displayName,
           connectionConfig: params.connectionConfig,
           setAsDefault: params.setAsDefault,
           channelCreationEnabled: params.channelCreationEnabled,
-        });
-      } catch (error) {
-        trackEvent('bridge_connected', {
-          bridge_platform: platform,
-          outcome: 'failure',
-          failure_reason: 'error',
-        });
-        throw error;
-      }
+        })
+      );
+    } catch (error) {
       trackEvent('bridge_connected', {
         bridge_platform: platform,
-        outcome: result.kind === 'created' ? 'success' : 'failure',
-        failure_reason: bridgeFailureReason(result.kind),
+        method: 'credentials',
+        outcome: 'failure',
+        failure_reason: bridgeErrorReason(error),
       });
-      return result;
-    }),
+      throw error;
+    }
+    trackEvent('bridge_connected', {
+      bridge_platform: platform,
+      method: 'credentials',
+      outcome: result.kind === 'created' ? 'success' : 'failure',
+      failure_reason: bridgeFailureReason(result.kind),
+    });
+    return result;
+  },
 
   /**
    * Edit a bridge's operator-controlled switches — today, only whether the
@@ -820,7 +883,7 @@ export const workspacesController = createRPCController({
     // within this call's would be left addressing whichever workspace the
     // session had moved on to by the time it ran.
     const report = (failure_reason: TelemetryRoomCreateFailure) =>
-      reportRoomCreated(params.workspaceId, params.bridgeId, {
+      reportRoomCreated(params.workspaceId, params.bridgeId, known.id, {
         server_kind: serverKindOf(known),
         agent_count: params.agentIds.length,
         has_instructions: (params.instructions?.trim().length ?? 0) > 0,
@@ -1394,17 +1457,18 @@ export const workspacesController = createRPCController({
     ),
 
   /**
-   * Turn auto-route on or off in a room, or name its triage agent, through the
-   * same store `!auto-route` writes. Answers with the setting as it now stands;
-   * a refusal propagates, so the toggle never shows a state the server didn't take.
+   * Set a room's routing mode, or return it to the workspace default, through
+   * the same store `!routing` writes. Answers with the routing as it now
+   * stands; a refusal propagates, so the control never shows a mode the
+   * server didn't take.
    */
-  setRoomAutoRoute: ({
-    workspaceId,
-    roomId,
-    ...changes
-  }: SetRoomAutoRouteParams): Promise<RoomAutoRoute> =>
+  setRoomRouting: ({ workspaceId, roomId, change }: SetRoomRoutingParams) =>
+    withReachableWorkspaceSession(workspaceId, (server) => setRoomRouting(server, roomId, change)),
+
+  /** Name a room's triage agent for Auto-route, or nobody. */
+  setRoomTriageAgent: ({ workspaceId, roomId, agentId }: SetRoomTriageAgentParams) =>
     withReachableWorkspaceSession(workspaceId, (server) =>
-      setRoomAutoRoute(server, roomId, changes)
+      setRoomTriageAgent(server, roomId, agentId)
     ),
 
   /**
@@ -1475,7 +1539,11 @@ export const workspacesController = createRPCController({
   }): Promise<RetireOutcome | null> => {
     const known = await workspaceServer(params.workspaceId);
     const report = (outcome: TelemetryOutcome) =>
-      trackEvent('room_deleted', { server_kind: serverKindOf(known), outcome });
+      trackEvent(
+        'room_deleted',
+        { server_kind: serverKindOf(known), outcome },
+        { serverId: known.id }
+      );
 
     // A host that has gone down refuses the deletion as surely as the gateway
     // can, and the event has an outcome precisely so a refusal is counted.
@@ -1523,19 +1591,30 @@ export const workspacesController = createRPCController({
    * current server holds the link pending until a code is posted from the
    * account, and the result carries that code. */
   claimBridgeIdentity: async (params: ClaimIdentityParams): Promise<ClaimIdentityResult> => {
-    const result = await withReachableWorkspaceSession(params.workspaceId, (server) =>
-      claimIdentityOnServer(server, {
-        bridgeId: params.bridgeId,
-        externalUserId: params.externalUserId,
-        username: params.username,
-      })
-    );
-    const outcome: TelemetryIdentityClaimOutcome =
-      result.kind === 'claimed' ? 'success' : result.kind === 'pending' ? 'pending' : 'failure';
     // Reported after the lease, not inside it: the platform lookup takes a lease
     // of its own, and the bridge is still there to read afterwards.
-    reportWithBridge(bridgePlatformOf(params.workspaceId, params.bridgeId), (bridge_platform, at) =>
-      trackEventAt('bridge_identity_claimed', { bridge_platform, outcome }, at)
+    const report = (outcome: TelemetryIdentityClaimOutcome) =>
+      reportWithBridge(
+        bridgePlatformOf(params.workspaceId, params.bridgeId),
+        (bridge_platform, at) =>
+          trackEventAt('bridge_identity_claimed', { bridge_platform, outcome }, at)
+      );
+    let result: ClaimIdentityResult;
+    try {
+      result = await withReachableWorkspaceSession(params.workspaceId, (server) =>
+        claimIdentityOnServer(server, {
+          bridgeId: params.bridgeId,
+          externalUserId: params.externalUserId,
+          username: params.username,
+        })
+      );
+    } catch (error) {
+      // A refusal or a server error the claim throws, or a host known to be down.
+      report('failure');
+      throw error;
+    }
+    report(
+      result.kind === 'claimed' ? 'success' : result.kind === 'pending' ? 'pending' : 'failure'
     );
     return result;
   },

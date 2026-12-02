@@ -22,6 +22,11 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.orm import Session, SessionTransaction
 
 from switch_core.config import DeploymentKind
+from switch_core.telemetry.attribution import (
+    SOURCE_PROPERTY,
+    Attribution,
+    current_attribution,
+)
 from switch_core.telemetry.catalogue import (
     DEPLOYMENT_KIND_PROPERTY,
     EmittedValue,
@@ -33,7 +38,13 @@ from switch_core.telemetry.deployment import (
     settle_superseded_milestones,
     take_claim,
 )
+from switch_core.telemetry.pseudonyms import PersonIds, Pseudonyms
 from switch_core.telemetry.sink import TelemetryRecord, TelemetrySink
+from switch_core.telemetry.web_catalogue import (
+    WEB_SESSION_ID_ATTRIBUTE,
+    validate_web,
+    web_wire_name,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -58,6 +69,7 @@ class TelemetryService:
         telemetry_environment: str,
         telemetry_internal: bool,
         deployment_kind: DeploymentKind,
+        pseudonyms: Pseudonyms,
         session_factory: async_sessionmaker[AsyncSession] | None = None,
         installed_at: datetime | None = None,
         enabled_since: datetime | None = None,
@@ -65,6 +77,7 @@ class TelemetryService:
         self._sink = sink
         self._enabled = enabled
         self._deployment_kind = deployment_kind
+        self._pseudonyms = pseudonyms
         # Only the milestone path and the reporter need these. Optional so the
         # ordinary `emit` is usable from a test that has no database at all.
         self._session_factory = session_factory
@@ -110,28 +123,86 @@ class TelemetryService:
         ]
         return max(known) if known else None
 
+    def person_ids(self, person: str) -> PersonIds | None:
+        """The ids `person`'s events are reported under, or None while
+        telemetry is off: a client reporting for them (Switch Console) sends
+        the same ones, and has none to send for a deployment that reports
+        nothing."""
+        return self._pseudonyms.of(person) if self._enabled else None
+
     def emit(self, event: str, **properties: EmittedValue) -> None:
-        """Report one event. Never blocks; raises only on a malformed event."""
-        self._emit(event, time.time_ns(), properties)
+        """Report one event. Never blocks; raises only on a malformed event.
+
+        Attributed to whatever this task is doing (`telemetry/attribution.py`).
+        """
+        self._emit(event, time.time_ns(), properties, current_attribution())
+
+    def emit_as(
+        self, event: str, attribution: Attribution, **properties: EmittedValue
+    ) -> None:
+        """`emit`, attributed to `attribution` rather than to this task: for an
+        event reported away from the work that caused it, by a queue's worker
+        or once a transaction commits."""
+        self._emit(event, time.time_ns(), properties, attribution)
+
+    def emit_web(
+        self,
+        event: str,
+        attribution: Attribution,
+        session_id: int | None,
+        **properties: EmittedValue,
+    ) -> None:
+        """Report an event the web dashboard sent (`telemetry/web_catalogue.py`),
+        as `switch_web.<event>`. Raises on a malformed one, which the route
+        that takes them answers with a 400.
+
+        `session_id` is when the browser tab's visit began, in epoch
+        milliseconds, sent as `flint.session_id` as Switch Console sends its
+        own: it groups a visit's events and is derived from nothing but the
+        clock."""
+        validate_web(event, properties)
+        self._dispatch_validated(
+            web_wire_name(event),
+            time.time_ns(),
+            properties
+            if session_id is None
+            else {**properties, WEB_SESSION_ID_ATTRIBUTE: session_id},
+            attribution,
+        )
 
     def emit_at(self, event: str, at: datetime, **properties: EmittedValue) -> None:
         """`emit`, dated `at` rather than now: for an event about a time that
         has passed, which a chart must place where it happened."""
         microseconds = (at - _EPOCH) // timedelta(microseconds=1)
-        self._emit(event, microseconds * 1_000, properties)
+        self._emit(event, microseconds * 1_000, properties, current_attribution())
 
     def _emit(
-        self, event: str, timestamp_ns: int, properties: dict[str, EmittedValue]
+        self,
+        event: str,
+        timestamp_ns: int,
+        properties: dict[str, EmittedValue],
+        attribution: Attribution,
     ) -> None:
         # Validated even when disabled, so a mistake in a rarely-taken branch
         # is caught by whichever test exercises it rather than lying dormant
         # until the day a deployment switches telemetry on.
         validate(event, properties)
+        self._dispatch_validated(
+            wire_name(event), timestamp_ns, properties, attribution
+        )
+
+    def _dispatch_validated(
+        self,
+        wire: str,
+        timestamp_ns: int,
+        properties: Mapping[str, EmittedValue],
+        attribution: Attribution,
+    ) -> None:
         if not self._enabled:
             return
         self._dispatch(
             TelemetryRecord(
-                name=wire_name(event),
+                name=wire,
                 properties={
                     **{
                         name: value
@@ -139,7 +210,13 @@ class TelemetryService:
                         if value is not None
                     },
                     DEPLOYMENT_KIND_PROPERTY: self._deployment_kind,
+                    SOURCE_PROPERTY: attribution.source,
                 },
+                identity=(
+                    {}
+                    if attribution.person is None
+                    else self._pseudonyms.attributes(attribution.person)
+                ),
                 resource=dict(self._resource),
                 timestamp_ns=timestamp_ns,
             )
@@ -284,6 +361,26 @@ def emit_safely(
         )
 
 
+def emit_safely_as(
+    telemetry: TelemetryService | None,
+    event: str,
+    attribution: Attribution,
+    properties: Mapping[str, EmittedValue],
+) -> None:
+    """`emit_safely`, attributed to `attribution` rather than to this task
+    (`TelemetryService.emit_as`)."""
+    if telemetry is None:
+        return
+    try:
+        telemetry.emit_as(event, attribution, **dict(properties))
+    except Exception:
+        logger.exception(
+            "Telemetry event %s could not be reported; continuing. This is a "
+            "bug in the event, not a relay problem.",
+            event,
+        )
+
+
 def emit_safely_at(
     telemetry: TelemetryService | None,
     event: str,
@@ -318,6 +415,9 @@ def emit_after_commit(
     """
     if telemetry is None:
         return
+    # Taken now, while the request that made the change is still the task
+    # running: the commit can be a caller's further up, in a task of its own.
+    attribution = current_attribution()
     sync = session.sync_session
     committed = False
     decided = False
@@ -339,7 +439,7 @@ def emit_after_commit(
             return
         decided = True
         if committed:
-            emit_safely(telemetry, event, properties)
+            emit_safely_as(telemetry, event, attribution, properties)
 
     sa_event.listen(sync, "after_commit", on_commit)
     sa_event.listen(sync, "after_transaction_end", on_end)

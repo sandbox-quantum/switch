@@ -55,6 +55,7 @@ from switch_core.db.stores.room_group_store import RoomGroupStore
 from switch_core.db.stores.room_role_store import RoomRoleStore
 from switch_core.db.stores.room_store import RoomStore
 from switch_core.db.stores.user_store import UserStore
+from switch_core.decision.routing import RoutingMode
 from switch_core.gateway import dependencies as gw_deps
 from switch_core.gateway import rooms as rooms_module
 from switch_core.gateway.agents import router as agents_router
@@ -135,7 +136,8 @@ def _app(
             decision_routing_enabled=False,
             decision_endpoint_url=None,
             decision_api_key=None,
-            decision_bedrock_enabled=False,
+            feature_flags={"switch_cloud": False},
+            default_routing=RoutingMode.FOLLOW_UPS,
         ),
     }
     app.dependency_overrides.update(overrides)
@@ -152,6 +154,7 @@ def _client(app: Any, user: User) -> httpx.AsyncClient:
         session_version=0,
         auth_time=datetime.now(UTC),
         session_id=secrets.token_urlsafe(16),
+        identity_session=None,
     )
     return httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app),
@@ -303,6 +306,23 @@ class _Seed:
                     await session.flush()
             await session.commit()
 
+    async def directory(self, count: int) -> None:
+        """`count` more platform users on each bridge, in no room."""
+        async with self._session_factory() as session:
+            await self._bridges(session)
+            for bridge in self.bridges:
+                for _ in range(count):
+                    person = await self._client(session, "external")
+                    session.add(
+                        ExternalUser(
+                            bridge_id=bridge.id,
+                            external_user_id=f"U-{person.id}",
+                            external_username=person.display_name,
+                            client_id=person.id,
+                        )
+                    )
+            await session.commit()
+
     async def agents(self, count: int) -> None:
         """`count` agents, each with its own owner, a tool and a model."""
         async with self._session_factory() as session:
@@ -395,6 +415,29 @@ class TestRoomList:
             if not r["bridge_id"] and not r["is_console_chat"]
         )
         assert all(not r["name"].startswith("Slack: ") for r in bridged)
+
+    async def test_rows_read_do_not_grow_with_the_bridge_directory(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        statement_counts: StatementCounts,
+        pool_checkouts: PoolCheckouts,
+        adapter: _Adapter,
+    ) -> None:
+        seed = _Seed(session_factory)
+        user = await seed.admin()
+        app = _app(session_factory, statement_counts, pool_checkouts)
+
+        async with _client(app, user) as client:
+            await seed.rooms(6)
+            await _count(client, statement_counts, "/rooms")
+            before = statement_counts.last("GET /rooms").rows
+            await seed.directory(40)
+            _, rooms = await _count(client, statement_counts, "/rooms")
+            after = statement_counts.last("GET /rooms").rows
+
+        assert after == before
+        bridged = [r for r in rooms if r["bridge_id"]]
+        assert bridged and all(len(r["connected_user_names"]) == 1 for r in bridged)
 
     async def test_marks_switch_console_chats_and_no_other_room(
         self,
@@ -723,7 +766,7 @@ async def test_a_room_the_agent_has_had_a_turn_in_says_so(
             ).all()
         ]
     with tenant_scope(TENANT_ZERO_ID):
-        await AgentSessionActivityService(session_factory).report_item(
+        await AgentSessionActivityService(session_factory, None).report_item(
             subject.id,
             "session-1",
             turn_id="turn-1",

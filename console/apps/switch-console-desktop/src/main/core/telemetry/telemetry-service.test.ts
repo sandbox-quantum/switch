@@ -4,14 +4,26 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 vi.mock('@main/lib/logger', () => ({
   log: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() },
 }));
-vi.mock('@main/core/app/utils', () => ({ resolveAppVersion: vi.fn(async () => '1.2.3') }));
+vi.mock('@main/core/app/utils', () => ({
+  resolveAppVersion: vi.fn(async () => '1.2.3'),
+}));
 vi.mock('./consent', () => ({ isTelemetryAllowed: vi.fn() }));
-vi.mock('./install-id', () => ({ getInstallId: vi.fn(async () => 'install-abc') }));
+vi.mock('./install-id', () => ({
+  getInstallId: vi.fn(async () => 'install-abc'),
+  forgetInstallId: vi.fn(async () => {}),
+}));
+vi.mock('./server-user-ids', () => ({
+  serverUserIdFor: vi.fn(async () => null),
+  forgetServerUserIds: vi.fn(async () => {}),
+}));
 
 import { durationMs } from '@tooling/utils/telemetry-duration';
 import { log } from '@main/lib/logger';
 import { isTelemetryAllowed } from './consent';
-import { telemetryService, trackEvent } from './telemetry-service';
+import { forgetInstallId, getInstallId } from './install-id';
+import { coarseOsVersion } from './os-version';
+import { forgetServerUserIds, serverUserIdFor } from './server-user-ids';
+import { forgetInstallIdWithoutConsent, telemetryService, trackEvent } from './telemetry-service';
 
 const fetchMock = vi.fn();
 
@@ -90,13 +102,41 @@ describe('the consent gate', () => {
   });
 
   it('asks the gate again for every event, so revoking consent stops the next one', async () => {
-    vi.mocked(isTelemetryAllowed).mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+    vi.mocked(isTelemetryAllowed)
+      .mockResolvedValueOnce(true)
+      .mockResolvedValueOnce(true)
+      .mockResolvedValue(false);
 
     await telemetryService.track('app_launched', {
       install_kind: 'same',
       from_version: 'none',
       update_trigger: 'none',
     });
+    await telemetryService.track('app_launched', {
+      install_kind: 'same',
+      from_version: 'none',
+      update_trigger: 'none',
+    });
+
+    expect(isTelemetryAllowed).toHaveBeenCalledTimes(3);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('touches no install id when consent is off', async () => {
+    vi.mocked(isTelemetryAllowed).mockResolvedValue(false);
+
+    await telemetryService.track('app_launched', {
+      install_kind: 'same',
+      from_version: 'none',
+      update_trigger: 'none',
+    });
+
+    expect(getInstallId).not.toHaveBeenCalled();
+  });
+
+  it('asks again immediately before the request, and sends nothing if the answer changed', async () => {
+    vi.mocked(isTelemetryAllowed).mockResolvedValueOnce(true).mockResolvedValue(false);
+
     await telemetryService.track('app_launched', {
       install_kind: 'same',
       from_version: 'none',
@@ -104,6 +144,53 @@ describe('the consent gate', () => {
     });
 
     expect(isTelemetryAllowed).toHaveBeenCalledTimes(2);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('stops an event already past the first check when sharing is turned off', async () => {
+    // The event clears the gate, then waits on the install id; the user turns
+    // sharing off in that gap. Nothing may be sent, and the id the event was
+    // waiting for must not be left behind.
+    let consent = true;
+    vi.mocked(isTelemetryAllowed).mockImplementation(async () => consent);
+    let releaseId!: (id: string) => void;
+    vi.mocked(getInstallId).mockImplementationOnce(
+      () => new Promise<string>((resolve) => (releaseId = resolve))
+    );
+
+    const inFlight = telemetryService.track('app_launched', {
+      install_kind: 'same',
+      from_version: 'none',
+      update_trigger: 'none',
+    });
+    await vi.waitFor(() => expect(getInstallId).toHaveBeenCalled());
+    consent = false;
+    releaseId('install-abc');
+    await inFlight;
+
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(forgetInstallId).toHaveBeenCalledTimes(1);
+    expect(forgetServerUserIds).toHaveBeenCalledTimes(1);
+  });
+
+  it('queues nothing to send later once sharing is turned back on', async () => {
+    // Events refused while sharing was off are gone, not held: turning it
+    // back on sends only what happens from then on.
+    vi.mocked(isTelemetryAllowed).mockResolvedValue(false);
+    await telemetryService.track('app_launched', {
+      install_kind: 'same',
+      from_version: 'none',
+      update_trigger: 'none',
+    });
+    await telemetryService.track('renderer_crashed', {});
+
+    vi.mocked(isTelemetryAllowed).mockResolvedValue(true);
+    await telemetryService.track('app_launched', {
+      install_kind: 'new',
+      from_version: 'none',
+      update_trigger: 'none',
+    });
+
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
@@ -116,11 +203,32 @@ describe('the consent gate', () => {
       outcome: 'success',
       failure_reason: 'none',
       entry_point: 'sidebar',
+      server_kind: 'external',
     });
 
     expect(fetchMock).toHaveBeenCalledTimes(1);
     const [url] = fetchMock.mock.calls[0] as [string];
     expect(url).toBe('https://telemetry.switchagents.ai/v1/logs');
+  });
+});
+
+describe('forgetting the install id at boot', () => {
+  it('deletes it when sharing is off', async () => {
+    vi.mocked(isTelemetryAllowed).mockResolvedValue(false);
+
+    await forgetInstallIdWithoutConsent();
+
+    expect(forgetInstallId).toHaveBeenCalledTimes(1);
+    expect(forgetServerUserIds).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps it when sharing is on', async () => {
+    vi.mocked(isTelemetryAllowed).mockResolvedValue(true);
+
+    await forgetInstallIdWithoutConsent();
+
+    expect(forgetInstallId).not.toHaveBeenCalled();
+    expect(forgetServerUserIds).not.toHaveBeenCalled();
   });
 });
 
@@ -220,9 +328,9 @@ describe('the payload', () => {
     vi.mocked(isTelemetryAllowed).mockResolvedValue(true);
   });
 
-  it('identifies the install, and no user', async () => {
+  it('identifies the install, and no user for an event not about a server', async () => {
     // The relay reads this as Amplitude's device id. It sets a user id only
-    // for a caller that sends one, which this is not.
+    // for a record that carries one, which an event about no server never does.
     await telemetryService.track('session_started', {
       agent_type: 'claude',
       location: 'local',
@@ -232,10 +340,38 @@ describe('the payload', () => {
       start_source: 'user',
       has_initial_prompt: false,
       connected_to_room: false,
+      server_kind: 'unknown',
     });
 
     expect(sentResource()['switch_trust.client_id']).toBe('install-abc');
     expect(sentResource()).not.toHaveProperty('switch_trust.user_id');
+    expect(sentAttributes()).not.toHaveProperty('user_id');
+    expect(serverUserIdFor).not.toHaveBeenCalled();
+  });
+
+  it('sends an event about a server under the person that server reports', async () => {
+    vi.mocked(serverUserIdFor).mockResolvedValueOnce('0123456789abcdef0123456789abcdef');
+
+    await telemetryService.track(
+      'server_sign_out',
+      { server_kind: 'cloud' },
+      { serverId: 'server-1' }
+    );
+
+    expect(serverUserIdFor).toHaveBeenCalledWith('server-1');
+    expect(sentAttributes().user_id).toBe('0123456789abcdef0123456789abcdef');
+    // The server's id is only a key to look the person up by.
+    expect(JSON.stringify(sentBody())).not.toContain('server-1');
+  });
+
+  it('sends an event about a server with no person when it reports none', async () => {
+    await telemetryService.track(
+      'server_sign_out',
+      { server_kind: 'external' },
+      { serverId: 'server-2' }
+    );
+
+    expect(sentAttributes()).not.toHaveProperty('user_id');
   });
 
   it('stamps the event when it happened, not after the reads that describe it', async () => {
@@ -296,7 +432,17 @@ describe('the payload', () => {
     });
 
     expect(sentResource()['os.type']).toBe(expected ?? 'other');
-    expect(sentResource()['os.version']).toBe(release());
+    expect(sentResource()['os.version']).toBe(coarseOsVersion(process.platform, release()));
+  });
+
+  it('sends the operating system version cut down, never the full release string', async () => {
+    await telemetryService.track('app_launched', {
+      install_kind: 'same',
+      from_version: 'none',
+      update_trigger: 'none',
+    });
+
+    expect(sentResource()['os.version']).toMatch(/^(\d+(\.\d+)?|unknown)$/);
   });
 
   it('sends nothing beyond the fields this test names', async () => {
@@ -384,7 +530,11 @@ describe('the session an event is in', () => {
 
   it('is none for an occurrence nobody caused, which leaves the session to lapse', async () => {
     const start = far + 2 * 365 * 24 * 60 * 60_000;
-    const ended = { agent_type: 'claude', location: 'local', outcome: 'normal' } as const;
+    const ended = {
+      agent_type: 'claude',
+      location: 'local',
+      outcome: 'normal',
+    } as const;
 
     await telemetryService.trackAt('view_opened', VIEW, start, false);
     await telemetryService.trackAt('session_ended', ended, start + 20 * 60_000, true);
@@ -438,7 +588,11 @@ describe('failure', () => {
     fetchMock.mockResolvedValue({ ok: false, status: 500 } as Response);
 
     await telemetryService
-      .track('app_launched', { install_kind: 'same', from_version: 'none', update_trigger: 'none' })
+      .track('app_launched', {
+        install_kind: 'same',
+        from_version: 'none',
+        update_trigger: 'none',
+      })
       .catch(() => {});
 
     expect(fetchMock).toHaveBeenCalledTimes(1);

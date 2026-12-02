@@ -11,6 +11,7 @@ import type {
   PermissionResult,
   PermissionUpdate,
   Query,
+  SDKAssistantMessageError,
   SDKMessage,
   SDKResultMessage,
   SDKUserMessage,
@@ -56,6 +57,8 @@ import { CumulativeUsage, mergeUsage } from '../usage';
 import { historyFromClaudeMessages } from './claude-history';
 import {
   approvalContent,
+  claudeErrorKind,
+  claudeMcpLaunch,
   isRecord,
   itemTypeForTool,
   outcomeForResult,
@@ -67,7 +70,6 @@ import {
   resultHitUsageLimit,
   resultMessageText,
   textFromToolResultContent,
-  toMcpServerConfig,
   toolNameForItem,
   toolTitle,
   truncate,
@@ -192,6 +194,8 @@ interface ActiveTurn {
   rateLimitText: string | null;
   /** The limit the CLI last reported as rejected in this turn. */
   rejectedLimit: UsageLimit | null;
+  /** The error type the CLI last flagged on one of this turn's messages. */
+  flaggedError: SDKAssistantMessageError | null;
 }
 
 interface TextBlockState {
@@ -506,10 +510,7 @@ export class ClaudeAdapter implements ProviderAdapter {
     }
 
     const prompt = new PromptQueue();
-    const mcpServers: Record<string, McpServerConfig> = {};
-    for (const [name, spec] of Object.entries(input.mcpServers)) {
-      mcpServers[name] = toMcpServerConfig(spec, input.env);
-    }
+    const { mcpServers, env } = claudeMcpLaunch(input.mcpServers, input.env);
     const permissionMode = PERMISSION_MODE_BY_RUNTIME_MODE[input.runtimeMode];
     const effort = effortFrom(input.model);
     const executable = resolveClaudeExecutable(this.executablePath, input.env);
@@ -529,7 +530,7 @@ export class ClaudeAdapter implements ProviderAdapter {
 
     const options: Options = {
       cwd: input.cwd,
-      env: input.env,
+      env,
       permissionMode,
       strictMcpConfig: false,
       ...sessionSettings(mcpServers, input.connectorMcpServers),
@@ -654,6 +655,7 @@ export class ClaudeAdapter implements ProviderAdapter {
         usageLimitNotice: null,
         rateLimitText: null,
         rejectedLimit: null,
+        flaggedError: null,
       };
       this.emit(session, { type: 'session.state.changed', status: 'running' });
       this.emit(session, { type: 'turn.started', turnId: input.turnId });
@@ -920,6 +922,7 @@ export class ClaudeAdapter implements ProviderAdapter {
         if (turn && message.parent_tool_use_id === null) {
           turn.usageLimitNotice = usageLimitNotice(message) ?? turn.usageLimitNotice;
           turn.rateLimitText = rateLimitErrorText(message) ?? turn.rateLimitText;
+          turn.flaggedError = message.error ?? turn.flaggedError;
         }
         this.handleAssistantMessage(session, message.message, message.parent_tool_use_id);
         return;
@@ -1251,6 +1254,13 @@ export class ClaudeAdapter implements ProviderAdapter {
       ? { resetsAt: turn.rejectedLimit?.resetsAt ?? null }
       : null;
     const message = (limited ? notice : null) ?? turnStatusMessage(result, outcome);
+    const errorKind =
+      outcome === 'error' && !limited
+        ? claudeErrorKind(
+            turn.flaggedError,
+            result.subtype === 'success' ? (result.api_error_status ?? null) : null
+          )
+        : null;
     if (outcome === 'error') {
       this.emit(session, { type: 'runtime.error', message: message ?? 'Claude turn failed.' });
     }
@@ -1260,6 +1270,7 @@ export class ClaudeAdapter implements ProviderAdapter {
       outcome,
       ...(message ? { message } : {}),
       ...(usageLimit ? { usageLimit } : {}),
+      ...(errorKind ? { errorKind } : {}),
       usage: this.takeUsage(session),
       raw: { source: 'claude', payload: result },
     });

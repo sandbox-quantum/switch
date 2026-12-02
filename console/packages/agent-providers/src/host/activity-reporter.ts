@@ -4,6 +4,7 @@ import { z } from 'zod';
 import type { TokenUsage } from '../events';
 import { Journal } from './journal';
 import { roomMessageWords } from './room-prompt';
+import type { TurnErrorKind } from './turn-error-kind';
 
 /**
  * What Switch shows of a session on messaging platforms, derived from the
@@ -44,6 +45,12 @@ export type ActivityRow = {
    * takes every other row.
    */
   delivery?: 'steered' | 'queued';
+  /**
+   * Why the turn failed, on its own row once it has ended in an error (only
+   * the kind, never the provider's message). Left out otherwise, so a server
+   * that predates it takes the row.
+   */
+  error_kind?: TurnErrorKind;
 };
 
 export type UsageRow = {
@@ -124,7 +131,8 @@ export class ActivityReporter {
   reports(
     event: ServerEvent,
     originOf: (turnId: string) => Origin | null,
-    usageOf: (turnId: string) => TokenUsage[]
+    usageOf: (turnId: string) => TokenUsage[],
+    errorKindOf: (turnId: string) => TurnErrorKind | null
   ): Report[] {
     const body = event.body;
     const place = (turnId: string, itemOrigin?: Origin | null): Placement => {
@@ -140,6 +148,7 @@ export class ActivityReporter {
     switch (body.type) {
       case 'turn.upsert': {
         const usage = ENDED.has(body.status) ? usageOf(body.turnId) : [];
+        const errorKind = body.status === 'error' ? errorKindOf(body.turnId) : null;
         return [
           {
             kind: 'activity',
@@ -155,6 +164,7 @@ export class ActivityReporter {
               ...place(body.turnId),
               occurred_at: event.occurredAt,
               ...(usage.length > 0 ? { usage: usage.map(usageRow) } : {}),
+              ...(errorKind !== null ? { error_kind: errorKind } : {}),
             },
           },
         ];

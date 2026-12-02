@@ -63,11 +63,12 @@ describe('buildEnvFile', () => {
     expect(vars.GATEWAY_HOST_PORT).toBe('51000');
     expect(vars.API_HOST_PORT).toBe('51001');
     expect(vars.POSTGRES_HOST_PORT).toBe('51003');
-    expect(vars.FRONTEND_BASE_URL).toBe('http://localhost:51000');
+    expect(vars.FRONTEND_BASE_URL).toBe('http://127.0.0.1:51000');
   });
 
   it('binds the managed stack to loopback and seeds the admin account', () => {
     expect(vars.SWITCH_BIND_ADDR).toBe('127.0.0.1');
+    expect(vars.POSTGRES_BIND_ADDR).toBe('127.0.0.1');
     expect(vars.GATEWAY_COOKIE_SECURE).toBe('false');
     expect(vars.GATEWAY_ADMIN_EMAIL).toBe('admin@switch.local');
   });
@@ -97,7 +98,6 @@ describe('buildEnvFile', () => {
       'follow_the_conversation',
       'service_connections',
       'buddy_slack_handoff',
-      'gateway_v2',
     ]);
   });
 
@@ -110,7 +110,6 @@ describe('buildEnvFile', () => {
       'service_connections',
       'group_chats',
       'buddy_slack_handoff',
-      'gateway_v2',
     ]);
     expect(managedServerFeatureFlags(false, false, false)).toEqual([
       'agent_management',
@@ -128,7 +127,6 @@ describe('buildEnvFile', () => {
       managedServerFeatureFlags(true, false, false)
     );
     expect(managedServerFeatureFlags(true, false, false)).toContain('group_chats');
-    expect(managedServerFeatureFlags(true, false, false)).toContain('gateway_v2');
   });
 
   it('runs switch-core as the restricted runtime role, not the schema owner', () => {
@@ -206,6 +204,7 @@ describe('buildEnvFile', () => {
       'TEAMS_APP_PRIVACY_URL',
       'TEAMS_APP_TERMS_URL',
       'TEAMS_APP_NAME',
+      'TEAMS_APP_PARTNER_ID',
     ]);
 
     const missing = [...interpolated]
@@ -295,8 +294,8 @@ describe('buildEnvFile', () => {
     // switch-core only rewrites `switchdash://` links into clickable http ones
     // when this is set, and serves the redirect on the agent-bridge app — so
     // the gateway's own URL here would produce links that 404.
-    expect(vars.GATEWAY_PUBLIC_URL).toBe('http://localhost:51001');
-    expect(vars.FRONTEND_BASE_URL).toBe('http://localhost:51000');
+    expect(vars.GATEWAY_PUBLIC_URL).toBe('http://127.0.0.1:51001');
+    expect(vars.FRONTEND_BASE_URL).toBe('http://127.0.0.1:51000');
   });
 });
 

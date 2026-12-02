@@ -8,13 +8,13 @@ import ConnectorsPage from "./ConnectorsPage";
 
 vi.mock("../../data/AuthContext", () => ({ useAuth: vi.fn() }));
 
-function signedIn({ admin = false } = {}) {
+function signedIn({ admin = false, setsUpApps = false } = {}) {
   vi.mocked(useAuth).mockReturnValue({
     session: {
       user: { id: "me", name: "Ada", email: "ada@example.test", is_operator: false },
       tenant: { id: "t1", slug: "acme", name: "Acme", role: admin ? "admin" : "member", organization_role: null, organization_id: "o1" },
     },
-    capabilities: { administersWorkspace: admin, administersOrganization: false },
+    capabilities: { administersWorkspace: admin, administersOrganization: false, canManageConnectorApps: setsUpApps },
     isOperator: false,
   } as unknown as ReturnType<typeof useAuth>);
 }
@@ -97,33 +97,86 @@ describe("the Connectors catalogue", () => {
     Object.defineProperty(window, "location", { configurable: true, writable: true, value: originalLocation });
   });
 
-  it("opens on yours, and All lists everything with what isn't built yet last", async () => {
+  it("opens on Discover with everything, what isn't built yet last, and Yours has what is connected", async () => {
     signedIn();
     const connected: ServiceConnection = { ...atlassian, status: "active", can_revoke: true };
     answer({ "GET /service-connections": { connections: [asana, connected, datadog, google] } });
     renderPage();
 
-    expect(await screen.findByRole("img", { name: "Connected to Atlassian" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Yours" }).getAttribute("aria-pressed")).toBe("true");
-    expect(screen.queryByText("Google Workspace")).toBeNull();
-
-    fireEvent.click(screen.getByRole("button", { name: "All" }));
+    expect(await screen.findByRole("img", { name: "Atlassian connected" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Discover" }).getAttribute("aria-pressed")).toBe("true");
     const shown = screen.getAllByText(/^(Google Workspace|Atlassian|Datadog|Asana)$/).map((node) => node.textContent);
     expect(shown).toEqual(["Atlassian", "Datadog", "Google Workspace", "Asana"]);
-    expect(screen.getByText("Coming soon")).toBeTruthy();
+    expect(screen.getByRole("heading", { name: /^Supported/ })).toBeTruthy();
+    const soon = screen.getByRole("region", { name: /^Coming soon/ });
+    expect(within(soon).getByText("Asana")).toBeTruthy();
+    expect(within(soon).queryByText("Datadog")).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Yours" }));
+    expect(screen.getByText("Atlassian")).toBeTruthy();
+    expect(screen.queryByText("Google Workspace")).toBeNull();
+    expect(screen.getByRole("img", { name: "Atlassian connected" })).toBeTruthy();
   });
 
-  it("opens on All when nothing is connected yet, and says so on Yours", async () => {
+  it("searches the coming soon section too, and leaves out a section with no match", async () => {
+    signedIn();
+    answer({ "GET /service-connections": { connections: [asana, datadog, google] } });
+    renderPage();
+
+    expect(await screen.findByText("Google Workspace")).toBeTruthy();
+    fireEvent.change(screen.getByLabelText("Search connectors"), { target: { value: "asana" } });
+    expect(screen.queryByRole("heading", { name: /^Supported/ })).toBeNull();
+    expect(within(screen.getByRole("region", { name: /^Coming soon/ })).getByText("Asana")).toBeTruthy();
+    expect(screen.queryByText("Datadog")).toBeNull();
+  });
+
+  it("says on an empty Yours that nothing is connected yet, with a way back to Discover", async () => {
     signedIn();
     answer({ "GET /service-connections": { connections: [google] } });
     renderPage();
 
     expect(await screen.findByText("Google Workspace")).toBeTruthy();
-    expect(screen.getByRole("button", { name: "All" }).getAttribute("aria-pressed")).toBe("true");
+    expect(screen.getByRole("button", { name: "Discover" }).getAttribute("aria-pressed")).toBe("true");
     fireEvent.click(screen.getByRole("button", { name: "Yours" }));
-    expect(
-      screen.getByText("You haven't connected anything yet. The All tab lists every connector you can use here."),
-    ).toBeTruthy();
+    expect(screen.getByText(/You have not connected anything yet\./)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Browse all connectors" }));
+    expect(screen.getByRole("button", { name: "Discover" }).getAttribute("aria-pressed")).toBe("true");
+  });
+
+  it("ends Yours with a way to the rest of the catalogue on Discover", async () => {
+    signedIn();
+    const connected: ServiceConnection = { ...atlassian, status: "active", can_revoke: true };
+    answer({ "GET /service-connections": { connections: [asana, connected, datadog, google] } });
+    renderPage();
+
+    fireEvent.click(await screen.findByRole("button", { name: "Yours" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Browse all connectors" }));
+    expect(screen.getByRole("button", { name: "Discover" }).getAttribute("aria-pressed")).toBe("true");
+    expect(screen.getByText("Google Workspace")).toBeTruthy();
+  });
+
+  it("points a search on Yours that matches nothing connected at Discover, keeping the search", async () => {
+    signedIn();
+    const connected: ServiceConnection = { ...atlassian, status: "active", can_revoke: true };
+    answer({ "GET /service-connections": { connections: [asana, connected, datadog, google] } });
+    renderPage();
+    expect(await screen.findByText("Atlassian")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Yours" }));
+    const search = screen.getByLabelText("Search connectors");
+
+    fireEvent.change(search, { target: { value: "drive" } });
+    expect(screen.getByText(/None of your connectors match “drive”\./)).toBeTruthy();
+    fireEvent.change(search, { target: { value: "asana" } });
+    expect(screen.getByText(/None of your connectors match “asana”\./)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Search Discover for “asana”" }));
+    expect(screen.getByRole("button", { name: "Discover" }).getAttribute("aria-pressed")).toBe("true");
+    expect((search as HTMLInputElement).value).toBe("asana");
+    expect(within(screen.getByRole("region", { name: /^Coming soon/ })).getByText("Asana")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Yours" }));
+    fireEvent.change(search, { target: { value: "zzz" } });
+    expect(screen.getByText('No connector matches “zzz”.')).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /Search Discover/ })).toBeNull();
   });
 
   it("connects through the sign-in that comes back here, from the card's plus", async () => {
@@ -170,7 +223,7 @@ describe("the Connectors catalogue", () => {
     expect((screen.getByRole("button", { name: "Connect Google Workspace" }) as HTMLButtonElement).disabled).toBe(false);
   });
 
-  it("stays on All after connecting the first one", async () => {
+  it("stays on Discover after connecting the first one", async () => {
     signedIn();
     const connections = [datadog, google];
     answer({
@@ -185,9 +238,9 @@ describe("the Connectors catalogue", () => {
     connections[0] = { ...datadog, status: "active", can_revoke: true };
     fireEvent.click(within(dialog).getByRole("button", { name: "Connect" }));
 
-    expect(await screen.findByRole("img", { name: "Connected to Datadog" })).toBeTruthy();
+    expect(await screen.findByRole("img", { name: "Datadog connected" })).toBeTruthy();
     expect(screen.getByText("Connected Datadog.")).toBeTruthy();
-    expect(screen.getByRole("button", { name: "All" }).getAttribute("aria-pressed")).toBe("true");
+    expect(screen.getByRole("button", { name: "Discover" }).getAttribute("aria-pressed")).toBe("true");
     expect(screen.getByText("Google Workspace")).toBeTruthy();
   });
 
@@ -221,7 +274,7 @@ describe("the Connectors catalogue", () => {
     renderPage();
 
     fireEvent.click(await screen.findByRole("button", { name: "Connect Datadog" }));
-    const dialog = await screen.findByRole("dialog", { name: "Connect Datadog" });
+    const dialog = await screen.findByRole("dialog", { name: "Connect Datadog with a personal access token" });
     expect(within(dialog).getByRole("combobox", { name: "Datadog site" })).toBeTruthy();
     expect(within(dialog).getByLabelText("Personal access token")).toBeTruthy();
   });
@@ -235,8 +288,40 @@ describe("the Connectors catalogue", () => {
     });
     renderPage();
 
-    expect(await screen.findByText("Off here")).toBeTruthy();
+    expect(await screen.findByText("Off in this workspace")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Connect Google Workspace" })).toBeNull();
+  });
+
+  it("lists the ones that can't be used here last in their section", async () => {
+    signedIn();
+    const off = { ...google, workspace_enabled: false, decided_by: "workspace" as const };
+    const unavailable = { ...atlassian, connectable: false, unavailable_reason: "Not set up." };
+    answer({ "GET /service-connections": { connections: [off, unavailable, datadog, asana] } });
+    renderPage();
+
+    expect(await screen.findByText("Off in this workspace")).toBeTruthy();
+    const shown = screen.getAllByText(/^(Google Workspace|Atlassian|Datadog|Asana)$/).map((node) => node.textContent);
+    expect(shown).toEqual(["Datadog", "Google Workspace", "Atlassian", "Asana"]);
+  });
+
+  it("lists a connection the workspace has off last on Yours too", async () => {
+    signedIn();
+    const mine = { status: "active" as const, can_revoke: true };
+    const off = { ...google, ...mine, workspace_enabled: false, decided_by: "workspace" as const };
+    answer({ "GET /service-connections": { connections: [off, { ...datadog, ...mine }] } });
+    renderPage();
+
+    fireEvent.click(await screen.findByRole("button", { name: "Yours" }));
+    const shown = screen.getAllByText(/^(Google Workspace|Datadog)$/).map((node) => node.textContent);
+    expect(shown).toEqual(["Datadog", "Google Workspace"]);
+  });
+
+  it("says when Switch offers no connectors at all", async () => {
+    signedIn();
+    answer({ "GET /service-connections": { connections: [] } });
+    renderPage();
+
+    expect(await screen.findByText("Switch offers no connectors yet.")).toBeTruthy();
   });
 
   it("says a connector nobody can connect here is unavailable", async () => {
@@ -252,24 +337,29 @@ describe("the Connectors catalogue", () => {
     expect(screen.queryByRole("button", { name: "Connect Google Workspace" })).toBeNull();
   });
 
-  it("says a connector whose app isn't set up needs setup", async () => {
-    signedIn();
-    answer({
-      "GET /service-connections": {
-        connections: [
-          {
-            ...google,
-            connectable: false,
-            unavailable_code: "app_not_set_up",
-            unavailable_reason: "Switch's Google Workspace app isn't set up.",
-          },
-        ],
-      },
-    });
+  it("offers whoever sets up connector apps to set up one whose app isn't, and tells anyone else why not", async () => {
+    signedIn({ setsUpApps: true });
+    const notSetUp = {
+      ...google,
+      connectable: false,
+      unavailable_code: "app_not_set_up",
+      unavailable_reason: "Switch's Google Workspace app isn't set up.",
+    };
+    answer({ "GET /service-connections": { connections: [notSetUp] } });
     renderPage();
 
     expect(await screen.findByText("Needs setup")).toBeTruthy();
     expect(screen.queryByText("Unavailable")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Set up Google Workspace" }));
+    expect(screen.getByTestId("where").textContent).toBe("/settings/org/connector-apps");
+
+    cleanup();
+    signedIn();
+    answer({ "GET /service-connections": { connections: [notSetUp] } });
+    renderPage();
+    expect(await screen.findByText("Unavailable")).toBeTruthy();
+    expect(screen.getByText("Switch's Google Workspace app isn't set up.")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Set up Google Workspace" })).toBeNull();
   });
 
   it("marks a connection that needs a fresh sign-in", async () => {
@@ -279,7 +369,38 @@ describe("the Connectors catalogue", () => {
     });
     renderPage();
 
-    expect(await screen.findByRole("img", { name: "Google Workspace needs reconnecting" })).toBeTruthy();
+    expect(await screen.findByText("Reconnect needed")).toBeTruthy();
+    expect(screen.getByText("It needs a fresh sign-in before agents can use it again.")).toBeTruthy();
+    expect(screen.queryByRole("img", { name: "Google Workspace connected" })).toBeNull();
+  });
+
+  it("lets a workspace admin turn on, from its card, a connector the workspace has off", async () => {
+    signedIn({ admin: true });
+    const off = { ...google, workspace_enabled: false, decided_by: "workspace" as const };
+    const calls = answer({
+      "GET /service-connections": { connections: [off] },
+      "GET /workspace/services": { services: [] },
+      "PUT /workspace/services/google-workspace": { warning: null },
+    });
+    renderPage();
+
+    expect(await screen.findByText("Turn it on so people in this workspace can connect it.")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Turn on Google Workspace" }));
+    expect(await screen.findByText("Google Workspace is on in Acme.")).toBeTruthy();
+    expect(calls).toContainEqual({ method: "PUT", path: "/workspace/services/google-workspace" });
+    expect(screen.getByRole("button", { name: /Manage in Settings/ })).toBeTruthy();
+  });
+
+  it("tells a member who can turn on a connector the workspace has off", async () => {
+    signedIn();
+    answer({
+      "GET /service-connections": { connections: [{ ...google, workspace_enabled: false, decided_by: "workspace" }] },
+    });
+    renderPage();
+
+    expect(await screen.findByText("Ask a workspace admin to turn it on.")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Turn on Google Workspace" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /Manage in Settings/ })).toBeNull();
   });
 
   it("shows a workspace admin how many people connected each one, and a member none", async () => {
@@ -327,6 +448,23 @@ describe("the Connectors catalogue", () => {
     expect(screen.queryByText("Atlassian")).toBeNull();
   });
 
+  it("offers a connector request on Discover only", async () => {
+    signedIn();
+    const open = vi.fn();
+    vi.stubGlobal("open", open);
+    answer({ "GET /service-connections": { connections: [atlassian] } });
+    renderPage();
+
+    fireEvent.click(await screen.findByRole("button", { name: "Request a connector" }));
+    expect(open).toHaveBeenCalledWith(
+      "https://github.com/sandbox-quantum/switch/issues/new?template=connector_request.yml",
+      "_blank",
+      "noopener,noreferrer",
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Yours" }));
+    expect(screen.queryByRole("button", { name: "Request a connector" })).toBeNull();
+  });
+
   it("opens a connector's page from its card", async () => {
     signedIn();
     answer({ "GET /service-connections": { connections: [atlassian] } });
@@ -336,3 +474,4 @@ describe("the Connectors catalogue", () => {
     expect(screen.getByTestId("where").textContent).toBe("/connectors/atlassian");
   });
 });
+

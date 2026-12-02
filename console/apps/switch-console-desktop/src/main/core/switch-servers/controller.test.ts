@@ -1,13 +1,32 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as WorkspaceSession from '@main/core/workspaces/workspace-session';
 import { HostUnreachableError } from '@shared/core/remote-hosts/reachability';
+import type * as ServerAddress from './server-address';
 
 const fetchMe = vi.hoisted(() => vi.fn());
+const probeGateway = vi.hoisted(() => vi.fn());
+const resetMyTestAccount = vi.hoisted(() => vi.fn());
+const MockGatewayError = vi.hoisted(
+  () =>
+    class GatewayError extends Error {
+      constructor(
+        readonly kind: string = 'http',
+        message = '',
+        readonly status?: number
+      ) {
+        super(message);
+      }
+    }
+);
 const getServer = vi.hoisted(() => vi.fn());
 const isManagedServerRunning = vi.hoisted(() => vi.fn());
 const managedServerHostBlocked = vi.hoisted(() => vi.fn((): unknown => null));
+const managedServerStoppedPhase = vi.hoisted(() => vi.fn((): unknown => null));
+const getSessionCookie = vi.hoisted(() => vi.fn());
+const deleteSessionCookie = vi.hoisted(() => vi.fn());
 const fetchAuthConfig = vi.hoisted(() => vi.fn());
 const trackEvent = vi.hoisted(() => vi.fn());
+const trackEventAt = vi.hoisted(() => vi.fn());
 const addServer = vi.hoisted(() => vi.fn());
 const findServerByUrl = vi.hoisted(() => vi.fn());
 const findServerByWebAddress = vi.hoisted(() => vi.fn());
@@ -54,11 +73,21 @@ vi.mock('@main/core/embedded-controller/embedded-controllers', () => ({
 vi.mock('@main/core/fs/impl/ssh-fs', () => ({ SshFileSystem: vi.fn() }));
 vi.mock('@main/core/locations/location-transport', () => ({ sshConnectionIdForHost: vi.fn() }));
 vi.mock('@main/core/ssh/connect/connect-agent-ssh', () => ({ ensureSshConnected: vi.fn() }));
-vi.mock('@main/core/telemetry/telemetry-service', () => ({ trackEvent }));
+vi.mock('@main/core/telemetry/telemetry-service', () => ({ trackEvent, trackEventAt }));
+vi.mock('@main/core/telemetry/server-user-ids', () => ({
+  keepServerUserId: vi.fn(async () => {}),
+}));
+vi.mock('./server-kind', () => ({ serverKindById: vi.fn(async () => 'external') }));
+vi.mock('./server-deployment-kind', () => ({
+  deploymentKindOf: vi.fn(() => null),
+  recordServerDeploymentKind: vi.fn(),
+}));
 vi.mock('@main/core/managed-switch-server/managed-server-status', () => ({
   isManagedServerRunning,
   managedServerHostBlocked,
+  managedServerStoppedPhase,
 }));
+vi.mock('./console-identity', () => ({ consoleIdentityHeaders: async () => ({}) }));
 // Reads this install's own workspace rows, and through them the database client.
 vi.mock('@main/core/workspaces/reconcile-workspaces', () => ({
   reconcileServerWorkspaces,
@@ -113,9 +142,13 @@ vi.mock('./gateway-client', () => ({
   fetchRoomRoles: vi.fn(),
   fetchRooms: vi.fn(),
   registerKnownAgent: vi.fn(),
-  GatewayError: class GatewayError extends Error {},
+  probeGateway,
+  resetMyTestAccount,
+  GatewayError: MockGatewayError,
 }));
-vi.mock('./server-address', () => ({
+vi.mock('./server-address', async (importOriginal) => ({
+  assertEncryptedOrConfirmed: (await importOriginal<typeof ServerAddress>())
+    .assertEncryptedOrConfirmed,
   assertServerAddress,
   NotTheServerAddressError,
 }));
@@ -125,7 +158,8 @@ vi.mock('./servers-store', () => ({
   DuplicateServerUrlError,
   findServerByUrl,
   findServerByWebAddress,
-  deleteSessionCookie: vi.fn(),
+  deleteSessionCookie,
+  getSessionCookie,
   listServers: vi.fn(),
   removeServer: vi.fn(),
   renameServer: vi.fn(),
@@ -135,6 +169,7 @@ vi.mock('./servers-store', () => ({
 }));
 
 const { switchServersController } = await import('./controller');
+const { log } = await import('@main/lib/logger');
 
 const USER = { id: 'u1', name: 'Dev', email: 'dev@example.com', role: 'admin' };
 
@@ -189,6 +224,39 @@ describe('getConnectionStatus', () => {
     expect(isManagedServerRunning).not.toHaveBeenCalled();
     expect(fetchMe).toHaveBeenCalledOnce();
   });
+
+  it('reads a server the session was refused by as signed out, without asking again', async () => {
+    getServer.mockResolvedValue(server({ managed: false }));
+    fetchMe.mockRejectedValue(new MockGatewayError('unauthorized', 'expired', 401));
+
+    const status = await switchServersController.getConnectionStatus('srv');
+
+    expect(status).toEqual({ serverId: 'srv', connected: false, user: null });
+    expect(probeGateway).not.toHaveBeenCalled();
+  });
+
+  it('asks a never-signed-in server whether it answers before calling it signed out', async () => {
+    getServer.mockResolvedValue(server({ managed: false }));
+    fetchMe.mockRejectedValue(new MockGatewayError('unauthorized', 'Not signed in'));
+    probeGateway.mockResolvedValue(undefined);
+
+    const status = await switchServersController.getConnectionStatus('srv');
+
+    expect(status).toEqual({ serverId: 'srv', connected: false, user: null });
+    expect(probeGateway).toHaveBeenCalledOnce();
+  });
+
+  it('fails the status read of a never-signed-in server that does not answer', async () => {
+    getServer.mockResolvedValue(server({ managed: false }));
+    fetchMe.mockRejectedValue(new MockGatewayError('unauthorized', 'Not signed in'));
+    const unreachable = new MockGatewayError(
+      'network',
+      "Can't reach x: the address doesn't resolve."
+    );
+    probeGateway.mockRejectedValue(unreachable);
+
+    await expect(switchServersController.getConnectionStatus('srv')).rejects.toBe(unreachable);
+  });
 });
 
 describe('gateway calls on an unreachable host', () => {
@@ -238,12 +306,18 @@ describe('an action a server whose host has gone down cannot take', () => {
     ).rejects.toBeInstanceOf(HostUnreachableError);
 
     expect(passwordLogin).not.toHaveBeenCalled();
-    expect(trackEvent).toHaveBeenCalledWith('server_sign_in', {
-      auth_method: 'password',
-      server_kind: 'remote_managed',
-      outcome: 'failure',
-      failure_reason: 'unreachable',
-    });
+    expect(trackEvent).toHaveBeenCalledWith(
+      'server_sign_in',
+      {
+        auth_method: 'password',
+        server_kind: 'remote_managed',
+        outcome: 'failure',
+        failure_reason: 'unreachable',
+      },
+      {
+        serverId: expect.any(String),
+      }
+    );
   });
 
   it('still reports a sign-in by its own reason while the host is up', async () => {
@@ -256,12 +330,38 @@ describe('an action a server whose host has gone down cannot take', () => {
       password: 'hunter2',
     });
 
-    expect(trackEvent).toHaveBeenCalledWith('server_sign_in', {
-      auth_method: 'password',
-      server_kind: 'remote_managed',
-      outcome: 'failure',
-      failure_reason: 'invalid_credentials',
-    });
+    expect(trackEvent).toHaveBeenCalledWith(
+      'server_sign_in',
+      {
+        auth_method: 'password',
+        server_kind: 'remote_managed',
+        outcome: 'failure',
+        failure_reason: 'invalid_credentials',
+      },
+      {
+        serverId: expect.any(String),
+      }
+    );
+  });
+
+  it('reports a single sign-on whose sign-in settings could not be read', async () => {
+    managedServerHostBlocked.mockReturnValue(null);
+    fetchAuthConfig.mockRejectedValue(new Error('502 from the server'));
+
+    await expect(switchServersController.oidcLogin('srv', null)).rejects.toThrow('502');
+
+    expect(trackEvent).toHaveBeenCalledWith(
+      'server_sign_in',
+      {
+        auth_method: 'oidc',
+        server_kind: 'remote_managed',
+        outcome: 'failure',
+        failure_reason: 'failed',
+      },
+      {
+        serverId: expect.any(String),
+      }
+    );
   });
 
   it('reports the sign-up that never left this machine', async () => {
@@ -274,12 +374,18 @@ describe('an action a server whose host has gone down cannot take', () => {
     ).rejects.toBeInstanceOf(HostUnreachableError);
 
     expect(signup).not.toHaveBeenCalled();
-    expect(trackEvent).toHaveBeenCalledWith('server_sign_in', {
-      auth_method: 'signup',
-      server_kind: 'remote_managed',
-      outcome: 'failure',
-      failure_reason: 'unreachable',
-    });
+    expect(trackEvent).toHaveBeenCalledWith(
+      'server_sign_in',
+      {
+        auth_method: 'signup',
+        server_kind: 'remote_managed',
+        outcome: 'failure',
+        failure_reason: 'unreachable',
+      },
+      {
+        serverId: expect.any(String),
+      }
+    );
   });
 
   it('reports a sign-up by its own reason while the host is up', async () => {
@@ -295,12 +401,18 @@ describe('an action a server whose host has gone down cannot take', () => {
       password: 'hunter2',
     });
 
-    expect(trackEvent).toHaveBeenCalledWith('server_sign_in', {
-      auth_method: 'signup',
-      server_kind: 'remote_managed',
-      outcome: 'failure',
-      failure_reason: 'email_taken',
-    });
+    expect(trackEvent).toHaveBeenCalledWith(
+      'server_sign_in',
+      {
+        auth_method: 'signup',
+        server_kind: 'remote_managed',
+        outcome: 'failure',
+        failure_reason: 'email_taken',
+      },
+      {
+        serverId: expect.any(String),
+      }
+    );
   });
 
   it('reports a sign-up refused by the server’s hourly cap as rate limited', async () => {
@@ -319,12 +431,18 @@ describe('an action a server whose host has gone down cannot take', () => {
       password: 'hunter2',
     });
 
-    expect(trackEvent).toHaveBeenCalledWith('server_sign_in', {
-      auth_method: 'signup',
-      server_kind: 'remote_managed',
-      outcome: 'failure',
-      failure_reason: 'rate_limited',
-    });
+    expect(trackEvent).toHaveBeenCalledWith(
+      'server_sign_in',
+      {
+        auth_method: 'signup',
+        server_kind: 'remote_managed',
+        outcome: 'failure',
+        failure_reason: 'rate_limited',
+      },
+      {
+        serverId: expect.any(String),
+      }
+    );
   });
 
   it('reports a sign-up that worked', async () => {
@@ -340,12 +458,18 @@ describe('an action a server whose host has gone down cannot take', () => {
       password: 'hunter2',
     });
 
-    expect(trackEvent).toHaveBeenCalledWith('server_sign_in', {
-      auth_method: 'signup',
-      server_kind: 'remote_managed',
-      outcome: 'success',
-      failure_reason: 'none',
-    });
+    expect(trackEvent).toHaveBeenCalledWith(
+      'server_sign_in',
+      {
+        auth_method: 'signup',
+        server_kind: 'remote_managed',
+        outcome: 'success',
+        failure_reason: 'none',
+      },
+      {
+        serverId: expect.any(String),
+      }
+    );
   });
 });
 
@@ -521,6 +645,31 @@ describe('createWorkspace', () => {
    * happened to be there, under a name the user did not type, and report a
    * success the install has no trace of.
    */
+  it('reports a workspace the server refused to create, with why, never its name', async () => {
+    createOrganization.mockRejectedValue(
+      new MockGatewayError('http', 'Switch gateway returned 409', 409)
+    );
+
+    await expect(
+      switchServersController.createWorkspace({ serverId: 'srv', name: 'Acme' })
+    ).rejects.toThrow();
+
+    await vi.waitFor(() =>
+      expect(trackEventAt).toHaveBeenCalledWith(
+        'workspace_created',
+        {
+          kind: 'new_organization',
+          server_kind: 'external',
+          outcome: 'failure',
+          failure_reason: 'conflict',
+        },
+        expect.any(Number),
+        { serverId: 'srv' }
+      )
+    );
+    expect(JSON.stringify(trackEventAt.mock.calls)).not.toContain('Acme');
+  });
+
   it('raises when the reconcile that records the workspace fails', async () => {
     createOrganization.mockResolvedValue({ id: 't9', slug: 'acme', name: 'Acme', role: 'admin' });
     reconcileServerWorkspaces.mockRejectedValue(new Error('the gateway stopped answering'));
@@ -601,12 +750,14 @@ describe('workspaceCreation', () => {
     fetchWorkspaceCreation.mockResolvedValue({
       canCreate: true,
       canAddWorkspace: false,
+      oneWorkspacePerOrganization: true,
       organizations: true,
     });
 
     await expect(switchServersController.workspaceCreation('srv')).resolves.toEqual({
       canCreate: true,
       canAddWorkspace: false,
+      oneWorkspacePerOrganization: true,
       organizations: true,
       workspaceId: 'ws-2',
     });
@@ -702,6 +853,7 @@ describe('editing a server', () => {
       id: 'srv',
       name: 'S',
       url: 'https://switch.example.com',
+      allowUnencrypted: false,
     });
 
     expect(result.propagation.urlChanged).toBe(true);
@@ -719,6 +871,7 @@ describe('editing a server', () => {
       id: 'srv',
       name: 'Renamed',
       url: 'http://localhost:8000/',
+      allowUnencrypted: false,
     });
 
     expect(result.propagation).toEqual({ urlChanged: false, agents: [] });
@@ -736,15 +889,31 @@ describe('editing a server', () => {
         id: 'srv',
         name: 'S',
         url: 'https://switch-gateway.example.com',
+        allowUnencrypted: false,
       })
     ).rejects.toThrow('answered with a web page');
     expect(updateServer).not.toHaveBeenCalled();
     expect(propagateServerApiUrl).not.toHaveBeenCalled();
   });
+
+  it('saves nothing when the new address is plain http to another machine and not confirmed', async () => {
+    getServer.mockResolvedValue(server({ url: 'https://switch.example.com' }));
+
+    await expect(
+      switchServersController.updateServer({
+        id: 'srv',
+        name: 'S',
+        url: 'http://switch.example.com',
+        allowUnencrypted: false,
+      })
+    ).rejects.toThrow(/not encrypted/);
+    expect(updateServer).not.toHaveBeenCalled();
+    expect(assertServerAddress).not.toHaveBeenCalled();
+  });
 });
 
 describe('adding a server by URL', () => {
-  const params = { name: 'S', url: 'http://switch' };
+  const params = { name: 'S', url: 'http://switch', allowUnencrypted: true };
 
   beforeEach(() => {
     vi.clearAllMocks();
@@ -763,11 +932,36 @@ describe('adding a server by URL', () => {
 
     await expect(switchServersController.addServer(params)).resolves.toBe(added);
     expect(serverKindOf).toHaveBeenCalledWith(added);
-    expect(trackEvent).toHaveBeenCalledExactlyOnceWith('server_added', {
-      server_kind: 'cloud',
-      outcome: 'success',
-      failure_reason: 'none',
+    expect(trackEvent).toHaveBeenCalledExactlyOnceWith(
+      'server_added',
+      {
+        server_kind: 'cloud',
+        outcome: 'success',
+        failure_reason: 'none',
+      },
+      {
+        serverId: expect.any(String),
+      }
+    );
+  });
+
+  it('refuses plain http to another machine unless the user confirmed it', async () => {
+    await expect(
+      switchServersController.addServer({ ...params, allowUnencrypted: false })
+    ).rejects.toThrow(/not encrypted/);
+    expect(addServer).not.toHaveBeenCalled();
+  });
+
+  it('adds plain http to this computer without asking', async () => {
+    addServer.mockResolvedValue(server({ id: 'local' }));
+
+    await switchServersController.addServer({
+      name: 'S',
+      url: 'http://127.0.0.1:8000',
+      allowUnencrypted: false,
     });
+
+    expect(addServer).toHaveBeenCalledWith({ name: 'S', url: 'http://127.0.0.1:8000' });
   });
 
   it('describes an address that failed to register by the address itself', async () => {
@@ -859,11 +1053,17 @@ describe('connecting to Switch Cloud', () => {
       url: 'https://cloud.example.com',
     });
     expect(assertServerAddress).not.toHaveBeenCalled();
-    expect(trackEvent).toHaveBeenCalledWith('server_added', {
-      server_kind: 'cloud',
-      outcome: 'success',
-      failure_reason: 'none',
-    });
+    expect(trackEvent).toHaveBeenCalledWith(
+      'server_added',
+      {
+        server_kind: 'cloud',
+        outcome: 'success',
+        failure_reason: 'none',
+      },
+      {
+        serverId: expect.any(String),
+      }
+    );
   });
 
   it('hands back the row already registered rather than adding another', async () => {
@@ -1016,5 +1216,105 @@ describe('cloud machines', () => {
       'does not have cloud machines turned on'
     );
     expect(ensureCloudMachine).not.toHaveBeenCalled();
+  });
+  it('reports a warm-up the server does not offer, as not offered', async () => {
+    serverFlags['hosted_agents'] = false;
+    await expect(switchServersController.ensureCloudMachine('srv')).rejects.toThrow();
+
+    await vi.waitFor(() =>
+      expect(trackEventAt).toHaveBeenCalledWith(
+        'cloud_machine_action',
+        {
+          action: 'warm',
+          server_kind: 'external',
+          outcome: 'failure',
+          failure_reason: 'not_offered',
+        },
+        expect.any(Number),
+        { serverId: 'srv' }
+      )
+    );
+  });
+});
+
+describe('signing out', () => {
+  const fetchMock = vi.fn();
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.stubGlobal('fetch', fetchMock);
+    managedServerHostBlocked.mockReturnValue(null);
+    managedServerStoppedPhase.mockReturnValue(null);
+    getServer.mockResolvedValue(server({ url: 'https://switch.example.com' }));
+    getSessionCookie.mockResolvedValue('jwt-held');
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('ends the session on the server before forgetting it here', async () => {
+    fetchMock.mockResolvedValue(new Response('{"ok":true}', { status: 200 }));
+
+    await switchServersController.logout('srv');
+
+    expect(fetchMock).toHaveBeenCalledWith(
+      'https://switch.example.com/gateway/auth/logout',
+      expect.objectContaining({
+        method: 'POST',
+        headers: expect.objectContaining({ Cookie: 'switch_auth=jwt-held' }),
+      })
+    );
+    expect(deleteSessionCookie).toHaveBeenCalledWith('srv');
+    expect(fetchMock.mock.invocationCallOrder[0]).toBeLessThan(
+      deleteSessionCookie.mock.invocationCallOrder[0]!
+    );
+  });
+
+  it('still forgets the session here when the server cannot be reached', async () => {
+    fetchMock.mockRejectedValue(new TypeError('fetch failed'));
+
+    await switchServersController.logout('srv');
+
+    expect(deleteSessionCookie).toHaveBeenCalledWith('srv');
+    expect(log.warn).toHaveBeenCalledWith(
+      expect.stringMatching(/Could not reach the server/),
+      expect.objectContaining({ serverId: 'srv' })
+    );
+  });
+
+  it('calls nothing on the server without a session to end', async () => {
+    getSessionCookie.mockResolvedValue(null);
+
+    await switchServersController.logout('srv');
+
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(deleteSessionCookie).toHaveBeenCalledWith('srv');
+  });
+});
+
+describe('resetTestAccount', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    managedServerHostBlocked.mockReturnValue(null);
+    managedServerStoppedPhase.mockReturnValue(null);
+    getServer.mockResolvedValue(server({ url: 'https://switch.example.com' }));
+  });
+
+  it('forgets the session here once the reset is finished', async () => {
+    resetMyTestAccount.mockResolvedValue({ finished: true, waiting: null });
+    await expect(
+      switchServersController.resetTestAccount({ serverId: 'srv', email: 'ada@example.test' })
+    ).resolves.toEqual({ finished: true, waiting: null });
+    expect(deleteSessionCookie).toHaveBeenCalledWith('srv');
+  });
+
+  it('keeps the session while the reset waits on a cloud machine', async () => {
+    const waiting = { finished: false, waiting: 'Your cloud machine is being torn down.' };
+    resetMyTestAccount.mockResolvedValue(waiting);
+    await expect(
+      switchServersController.resetTestAccount({ serverId: 'srv', email: 'ada@example.test' })
+    ).resolves.toEqual(waiting);
+    expect(deleteSessionCookie).not.toHaveBeenCalled();
   });
 });

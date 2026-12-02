@@ -17,9 +17,12 @@ from dataclasses import dataclass
 from datetime import datetime
 from email.message import EmailMessage
 from email.utils import make_msgid
-from typing import Protocol
+from typing import TYPE_CHECKING, Protocol
 
 from switch_core.config import SwitchConfig
+
+if TYPE_CHECKING:
+    from switch_core.visibility.box_update_notice import BoxUpdateEmail
 
 _SMTP_TIMEOUT_SECONDS = 15
 
@@ -159,6 +162,39 @@ def build_admin_change_message(email: AdminChangeEmail, sender: str) -> EmailMes
     return message
 
 
+def build_box_update_message(email: BoxUpdateEmail, sender: str) -> EmailMessage:
+    when = email.stop_at.strftime("%Y-%m-%d %H:%M UTC")
+    workspace = _one_line(email.workspace_name)
+    message = EmailMessage()
+    message["Subject"] = f"Your Switch cloud machine in {workspace} restarts at {when}"
+    message["From"] = sender
+    message["To"] = email.to
+    message["Message-ID"] = make_msgid(domain=sender.rpartition("@")[2] or None)
+    message.set_content(
+        f"Your Switch cloud machine in the {workspace} workspace needs a "
+        f"{email.severity} update, and will stop at {when} to take it.\n"
+        "\n"
+        "Your agents' files are kept. The next message to one of them starts the "
+        "machine again, on the updated version, as it does after it falls asleep.\n"
+        "\n"
+        "To take the update sooner, let the machine fall asleep before then.\n"
+    )
+    e = html.escape
+    message.add_alternative(
+        "<!doctype html><html><body>"
+        f"<p>Your Switch cloud machine in the <strong>{e(workspace)}</strong> "
+        f"workspace needs a {e(email.severity)} update, and will stop at "
+        f"{e(when)} to take it.</p>"
+        "<p>Your agents' files are kept. The next message to one of them starts "
+        "the machine again, on the updated version, as it does after it falls "
+        "asleep.</p>"
+        "<p>To take the update sooner, let the machine fall asleep before then.</p>"
+        "</body></html>",
+        subtype="html",
+    )
+    return message
+
+
 class SmtpInviteMailer:
     def __init__(
         self,
@@ -195,6 +231,9 @@ class SmtpInviteMailer:
 
     async def send_admin_change(self, email: AdminChangeEmail) -> None:
         await self._deliver(build_admin_change_message(email, self._sender))
+
+    async def send_box_update(self, email: BoxUpdateEmail) -> None:
+        await self._deliver(build_box_update_message(email, self._sender))
 
     async def _deliver(self, message: EmailMessage) -> None:
         try:

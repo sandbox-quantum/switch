@@ -1,17 +1,29 @@
 import { Alert, Box, CircularProgress, Stack, Typography } from "@mui/material";
-import { useCallback, useState } from "react";
-import { ORGANIZATION_NAME_MAX, fetchCurrentOrganization, renameOrganization } from "../../data/api";
+import { useCallback, useEffect, useState } from "react";
+import {
+  ORGANIZATION_NAME_MAX,
+  fetchCurrentOrganization,
+  needsOrganizationSignIn,
+  organizationToSignInTo,
+  renameOrganization,
+} from "../../data/api";
+import { useAuth } from "../../data/AuthContext";
 import { announceOrganizationRenamed } from "../../data/organizationEvents";
+import { normalizedOrgName, orgNameProblem } from "../../data/orgName";
 import EditableField from "../../components/EditableField";
 import SuccessSnackbar from "../../components/SuccessSnackbar";
 import { useLoad } from "../workspace/useLoad";
+import { signInThenMake, takeKeptChange } from "./afterSignIn";
 import OrganizationAuditSection from "./OrganizationAuditSection";
+import { FreeBetaPanel } from "../../components/FreeBeta";
 import OrganizationConnectorsSettings from "./connectors/OrganizationConnectorsSettings";
 import OrganizationIssuesNotice from "./OrganizationIssuesNotice";
 import OrganizationDevicesSettings from "./devices/OrganizationDevicesSettings";
 import OrganizationGuardrails from "./guardrails/OrganizationGuardrails";
 import OrganizationUsersSettings from "./users/OrganizationUsersSettings";
 import OrganizationWorkspacesSettings from "./workspaces/OrganizationWorkspacesSettings";
+
+const PENDING_RENAME_KEY = "switch.pendingOrganizationRename";
 
 function useOrganization() {
   const load = useCallback(() => fetchCurrentOrganization(), []);
@@ -24,13 +36,44 @@ function useOrganization() {
 export function OrganizationGeneralPage() {
   const { data: organization, error, refetch } = useOrganization();
   const [notice, setNotice] = useState<string | null>(null);
+  const [renameError, setRenameError] = useState<string | null>(null);
+  const organizationId = organization?.id;
+  const { session } = useAuth();
+  const selfId = session?.user.id ?? "";
 
-  const rename = async (draft: string) => {
-    const { name } = await renameOrganization(draft);
-    announceOrganizationRenamed();
-    await refetch();
-    setNotice(`Organization renamed to ${name}.`);
-  };
+  // If a linked rename needs a WorkOS sign-in, redirect and retry once on return.
+  const rename = useCallback(
+    async (draft: string, replayed = false) => {
+      try {
+        const { name } = await renameOrganization(draft);
+        announceOrganizationRenamed();
+        await refetch();
+        setNotice(`Organization renamed to ${name}.`);
+      } catch (err) {
+        if (needsOrganizationSignIn(err) && !replayed && organizationId !== undefined) {
+          signInThenMake(PENDING_RENAME_KEY, draft, organizationId, selfId, organizationToSignInTo(err));
+          return;
+        }
+        throw err;
+      }
+    },
+    [organizationId, refetch, selfId],
+  );
+
+  useEffect(() => {
+    if (organizationId === undefined) return;
+    const kept = takeKeptChange<string>(PENDING_RENAME_KEY, organizationId, selfId);
+    if (kept === null) return;
+    rename(kept, true).catch((err: unknown) =>
+      setRenameError(err instanceof Error ? err.message : "The rename failed"),
+    );
+  }, [organizationId, rename, selfId]);
+
+  // True when WorkOS keeps the name and Switch has no service to rename it.
+  const keptElsewhere =
+    organization !== null &&
+    organization.members_from_directory &&
+    !organization.directory_takes_changes;
 
   return (
     <Box>
@@ -38,6 +81,11 @@ export function OrganizationGeneralPage() {
         <Typography variant="h5">General</Typography>
       </Stack>
       {error && <Alert severity="error">{error}</Alert>}
+      {renameError && (
+        <Alert severity="error" onClose={() => setRenameError(null)} sx={{ mb: 2 }}>
+          {renameError}
+        </Alert>
+      )}
       {organization === null ? (
         !error && <CircularProgress />
       ) : (
@@ -46,12 +94,19 @@ export function OrganizationGeneralPage() {
           <EditableField
             label="Organization name"
             value={organization.name}
-            canEdit={organization.administers}
-            readOnlyHelper="Only an org admin can change this."
+            canEdit={organization.administers && !keptElsewhere}
+            readOnlyHelper={
+              organization.administers
+                ? "Rename this organization in your organization's account settings."
+                : "Only an org admin can change this."
+            }
             editLabel="Rename organization"
             maxLength={ORGANIZATION_NAME_MAX}
             width={420}
-            onSave={rename}
+            onSave={(draft) =>
+              rename(organization.members_from_directory ? normalizedOrgName(draft) : draft)
+            }
+            validate={organization.members_from_directory ? orgNameProblem : undefined}
           />
         </Stack>
       )}
@@ -111,5 +166,18 @@ export function OrganizationAuditLogPage() {
       organizationName={organization.name}
       membersFromDirectory={organization.members_from_directory}
     />
+  );
+}
+
+/** What the organization's plan is: for now, the Free Beta of Switch Cloud,
+ *  shown on any server. */
+export function OrganizationBillingPage() {
+  return (
+    <Box>
+      <Typography variant="h5" sx={{ mb: 3 }}>
+        Plans & billing
+      </Typography>
+      <FreeBetaPanel />
+    </Box>
   );
 }

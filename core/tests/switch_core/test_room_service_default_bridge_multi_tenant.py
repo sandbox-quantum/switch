@@ -134,7 +134,7 @@ class _NoRunningClients:
     """No agents, no already-running system clients — keeps the test to
     exactly the bridge-resolution path the bug is in."""
 
-    def get_by_agent_id(self, agent_id: str) -> Any:
+    def get_tenant_agent(self, agent_id: str, tenant_id: str) -> Any:
         return None
 
     def get_by_type(self, client_type: str, tenant_id: str) -> list[Any]:

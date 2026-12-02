@@ -1,12 +1,14 @@
+import { buddyIntroLines } from '@switch-console/chat-ui/components/buddy-intro-lines';
+import { BuddyStartCard } from '@switch-console/chat-ui/components/buddy-start-card';
+import { MeetBuddyIntro } from '@switch-console/chat-ui/components/meet-buddy-intro';
+import { Button } from '@switch-console/chat-ui/primitives/button';
+import { TermInfo } from '@switch-console/chat-ui/primitives/term-info';
 import { observer } from 'mobx-react-lite';
-import { motion } from 'motion/react';
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { MachineConsentPrompt } from '@renderer/features/machines/turn-on-machine';
 import { useManagedAgents } from '@renderer/features/managed-agents/use-managed-agents';
 import { AgentIcon } from '@renderer/lib/components/agent-icon';
-import { TermInfo } from '@renderer/lib/components/term-info';
 import { useFeatureFlags } from '@renderer/lib/hooks/useFeatureFlags';
-import { Button } from '@renderer/lib/ui/button';
-import { Spinner } from '@renderer/lib/ui/spinner';
 import { OnboardingSurface, useWizardExit } from '@renderer/lib/ui/wizard-frame';
 import { offeredAgentProviders } from '@shared/core/providers/agent-provider-registry';
 import { BuddyAvatar } from './buddy-avatar';
@@ -14,7 +16,7 @@ import { findBuddy, firstNameOf } from './buddy-identity';
 import { buddyPerson } from './buddy-person';
 import { buddyProviders, startButtons } from './buddy-providers';
 import { reportBuddyStep } from './buddy-telemetry';
-import { MeetBuddyIntro } from './meet-buddy-intro';
+import { ComputerNote } from './provider-cards';
 import { ProviderSetup } from './provider-setup';
 import { useStartBuddy } from './use-start-buddy';
 import { useThisComputer } from './use-this-computer';
@@ -36,8 +38,11 @@ const CHECK_PATIENCE_MS = 45_000;
  * there. Someone who already has a buddy (replaying these pages) is offered
  * to open it instead.
  *
- * This computer starts running agents for the workspace as the page opens, so
- * what its providers are ready for is known by the time it has been read.
+ * A computer that does not run agents for the workspace yet says so here,
+ * with the button that turns it on once the person confirms; until then the
+ * providers Console found as onboarding opened are what the page goes by.
+ * Picking one of those while it is off asks the same confirmation, and starts
+ * the buddy with it once the computer is on.
  */
 export const MeetBuddyPage = observer(function MeetBuddyPage({
   serverId,
@@ -95,23 +100,55 @@ export const MeetBuddyPage = observer(function MeetBuddyPage({
     [firstDecided, providers]
   );
   const existing = findBuddy(useManagedAgents(serverId).data);
+  // Where the check of this computer's providers left the person, once each:
+  // it gave up waiting for the computer, or found nothing signed in to start with.
+  useEffect(() => {
+    if (outOfPatience && !machineReady) reportBuddyStep('providers_gave_up', null, serverId);
+  }, [outOfPatience, machineReady, serverId]);
+  useEffect(() => {
+    if (firstDecided !== null && firstDecided.length === 0)
+      reportBuddyStep('no_provider_ready', null, serverId);
+  }, [firstDecided, serverId]);
+  useEffect(() => {
+    if (computer.kind === 'failed') reportBuddyStep('computer_failed', null, serverId);
+  }, [computer.kind, serverId]);
   const { starting, error, start } = useStartBuddy({
     serverId,
     workspaceId,
     computer,
     onCreated,
   });
+  // A provider picked while this computer runs no managed agents: it waits
+  // on the person turning the computer on, and is forgotten if they do not.
+  const [pickedWhileOff, setPickedWhileOff] = useState<string | null>(null);
+  const asking = computer.kind === 'off' ? pickedWhileOff : null;
+  const pick = (providerId: string) => {
+    if (computer.kind === 'off') {
+      reportBuddyStep('computer_consent_shown', providerId, serverId);
+      setPickedWhileOff(providerId);
+    } else start(providerId);
+  };
+  const turnOnAndStart = (providerId: string) => {
+    reportBuddyStep('computer_turned_on', providerId, serverId);
+    setPickedWhileOff(null);
+    void thisComputer.turnOn();
+    start(providerId);
+  };
+  const retryComputer = () => {
+    reportBuddyStep('computer_retry', null, serverId);
+    thisComputer.retry();
+  };
   const firstName = firstNameOf(buddyPerson(serverId).name);
   // The opening plays once: back from setting up a provider, it is at rest.
   const introPlayed = useRef(false);
 
   const skip = () => {
-    reportBuddyStep('skip', null);
+    reportBuddyStep('skip', null, serverId);
     onSkip();
   };
 
   const openSetup = () => {
-    reportBuddyStep('setup_opened', null);
+    reportBuddyStep('setup_opened', null, serverId);
     onSetupOpened();
     setSettingUp(true);
   };
@@ -130,7 +167,13 @@ export const MeetBuddyPage = observer(function MeetBuddyPage({
         exit={exit}
         footer={
           <>
-            <Button variant="outline" onClick={() => setSettingUp(false)}>
+            <Button
+              variant="outline"
+              onClick={() => {
+                reportBuddyStep('back', null, serverId);
+                setSettingUp(false);
+              }}
+            >
               Back
             </Button>
             <Button variant="ghost" onClick={skip}>
@@ -159,7 +202,7 @@ export const MeetBuddyPage = observer(function MeetBuddyPage({
         existing ? (
           <Button
             onClick={() => {
-              reportBuddyStep('opened_existing', null);
+              reportBuddyStep('opened_existing', null, serverId);
               onCreated(existing);
             }}
           >
@@ -169,30 +212,60 @@ export const MeetBuddyPage = observer(function MeetBuddyPage({
       }
     >
       <MeetBuddyIntro
-        firstName={firstName}
+        avatar={false}
+        lastLineId={null}
+        lines={buddyIntroLines(firstName, 'Console')}
         play={!introPlayed.current}
         onPlayed={() => {
           introPlayed.current = true;
         }}
         after={
           existing ? null : (
-            <StartChoices
-              checking={computer.kind !== 'failed' && !checked}
-              ready={ready}
-              starting={starting}
-              onStart={start}
-              onSetUp={openSetup}
-              onSkip={skip}
-            />
+            <div className="flex flex-col gap-3">
+              <StartChoices
+                checking={computer.kind !== 'failed' && !checked}
+                ready={ready}
+                starting={starting}
+                onStart={pick}
+                onSetUp={openSetup}
+                onSkip={skip}
+              />
+              {asking !== null && (
+                <MachineConsentPrompt
+                  serverId={serverId}
+                  label="This computer"
+                  sshHost={null}
+                  confirmLabel="Turn on and start"
+                  onCancel={() => {
+                    reportBuddyStep('computer_cancelled', asking, serverId);
+                    setPickedWhileOff(null);
+                  }}
+                  onConfirm={() => turnOnAndStart(asking)}
+                />
+              )}
+            </div>
           )
         }
       />
+      {computer.kind === 'off' && asking === null && (
+        <div className="flex justify-center">
+          <ComputerNote
+            serverId={serverId}
+            computer={computer}
+            onRetry={retryComputer}
+            onTurnOn={() => {
+              reportBuddyStep('computer_turned_on', null, serverId);
+              void thisComputer.turnOn();
+            }}
+          />
+        </div>
+      )}
       {computer.kind === 'failed' && (
         <div className="flex flex-col items-center gap-2">
           <p role="alert" className="text-center text-sm text-destructive">
             {computer.error}
           </p>
-          <Button variant="outline" size="sm" onClick={thisComputer.retry}>
+          <Button variant="outline" size="sm" onClick={retryComputer}>
             Try again
           </Button>
         </div>
@@ -206,20 +279,8 @@ export const MeetBuddyPage = observer(function MeetBuddyPage({
   );
 });
 
-/**
- * How to start the buddy, as the chat's last turn: a card asking for an AI
- * provider. With one already signed in on this computer, each is a tile to
- * start it with, beside a link to the others; no Skip, though the flow's own
- * way out stays at the top. With none, set one up or skip.
- */
-export function StartChoices({
-  checking,
-  ready,
-  starting,
-  onStart,
-  onSetUp,
-  onSkip,
-}: {
+/** How to start the buddy, as the chat's last turn (`BuddyStartCard`), with this computer's sign-ins. */
+export function StartChoices(props: {
   checking: boolean;
   ready: { id: string; name: string }[];
   starting: string | null;
@@ -227,74 +288,13 @@ export function StartChoices({
   onSetUp: () => void;
   onSkip: () => void;
 }) {
-  const busy = starting !== null;
-  const shown = checking ? 'checking' : ready.length > 0 ? 'signed-in' : 'none';
   return (
-    <section
-      aria-labelledby="buddy-start-heading"
-      className="flex max-w-full flex-col gap-3 rounded-2xl bg-foreground/[0.04] p-3 emdark:bg-background-2/60"
-    >
-      <h2
-        id="buddy-start-heading"
-        className="flex items-center gap-1.5 px-1 text-sm font-medium text-foreground"
-      >
-        Pick an AI provider to get started
-        <TermInfo term="provider" />
-      </h2>
-      <motion.div
-        key={shown}
-        initial={{ opacity: 0, y: 6 }}
-        animate={{ opacity: 1, y: 0 }}
-        transition={{ type: 'spring', stiffness: 260, damping: 26 }}
-        className="flex flex-wrap items-center gap-3"
-      >
-        {shown === 'checking' ? (
-          <span className="flex h-9 items-center gap-1.5 px-1 text-xs text-foreground-muted">
-            <Spinner className="size-3" />
-            Checking AI providers…
-          </span>
-        ) : shown === 'signed-in' ? (
-          <>
-            {ready.map((provider) => (
-              <button
-                key={provider.id}
-                type="button"
-                onClick={() => onStart(provider.id)}
-                disabled={busy}
-                className="flex w-40 flex-col items-start gap-3 rounded-xl bg-background p-3 text-left shadow-sm transition-shadow outline-none hover:shadow-md focus-visible:ring-2 focus-visible:ring-border-primary enabled:cursor-pointer disabled:opacity-60 emdark:bg-background-1"
-              >
-                {starting === provider.id ? (
-                  <Spinner className="size-5" />
-                ) : (
-                  <AgentIcon id={provider.id} size={20} />
-                )}
-                <span className="flex flex-col">
-                  <span className="text-sm font-medium text-foreground">{provider.name}</span>
-                  <span className="text-xs text-foreground-success">Signed in locally</span>
-                </span>
-              </button>
-            ))}
-            <span className="text-sm text-foreground-muted">
-              or{' '}
-              <button
-                type="button"
-                onClick={onSetUp}
-                disabled={busy}
-                className="rounded-sm text-foreground underline underline-offset-2 outline-none hover:text-foreground-muted focus-visible:ring-2 focus-visible:ring-border-primary enabled:cursor-pointer disabled:opacity-60"
-              >
-                use other providers
-              </button>
-            </span>
-          </>
-        ) : (
-          <>
-            <Button onClick={onSetUp}>Set up AI provider</Button>
-            <Button variant="ghost" onClick={onSkip}>
-              Skip
-            </Button>
-          </>
-        )}
-      </motion.div>
-    </section>
+    <BuddyStartCard
+      {...props}
+      heading="Pick an AI provider to get started"
+      icon={(id, size) => <AgentIcon id={id} size={size} />}
+      readyTag="Signed in locally"
+      info={<TermInfo term="provider" />}
+    />
   );
 }

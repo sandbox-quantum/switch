@@ -232,7 +232,7 @@ def test_qwen_on_llama_cpp_is_the_alternative() -> None:
     assert "SYSTEMONE_URL" not in env
 
     server = by_name["model-server"]
-    assert server["image"] == "ghcr.io/ggml-org/llama.cpp:server-cuda"
+    assert server["image"].startswith("ghcr.io/ggml-org/llama.cpp:server-cuda@sha256:")
     assert env_of(server) == {
         "MODEL_PATH": "/models/Qwen3.5-4B-Q4_K_M.gguf",
         "LLAMA_API_KEY": None,
@@ -297,7 +297,7 @@ def test_bedrock_and_the_pod_role() -> None:
         *FLAGS,
     )
     objects = decision_objects(docs)
-    assert core_env(docs)["DECISION_BEDROCK_ENABLED"] == "true"
+    assert "DECISION_BEDROCK_ENABLED" not in core_env(docs)
     decision = containers(objects["Deployment"])["decision"]
     assert env_of(decision)["DECISION_BEDROCK_ENABLED"] == "1"
     assert objects["ServiceAccount"]["metadata"]["annotations"] == {
@@ -341,15 +341,19 @@ def test_an_endpoint_elsewhere() -> None:
         "--set",
         "switchCore.decision.endpointUrl=http://decider.example:8230",
         "--set",
-        "switchCore.decision.bedrockEnabled=true",
-        "--set",
         "switchCore.decision.timeoutSeconds=8",
+        "--set",
+        "switchCore.decision.breakerFailures=3",
+        "--set",
+        "switchCore.decision.breakerCooloffSeconds=120",
     )
     assert decision_objects(docs) == {}
     env = core_env(docs)
     assert env["DECISION_ENDPOINT_URL"] == "http://decider.example:8230"
-    assert env["DECISION_BEDROCK_ENABLED"] == "true"
+    assert "DECISION_BEDROCK_ENABLED" not in env
     assert env["DECISION_TIMEOUT_SECONDS"] == "8"
+    assert env["DECISION_BREAKER_FAILURES"] == "3"
+    assert env["DECISION_BREAKER_COOLOFF_S"] == "120"
     assert "DECISION_API_KEY" not in env
 
 
@@ -576,9 +580,6 @@ def test_refuses_contradictions() -> None:
         "decision.enabled=true",
         "--set",
         "switchCore.decision.endpointUrl=http://decider.example:8230",
-    )
-    assert "needs a decision service" in render_error(
-        "--set", "switchCore.decision.bedrockEnabled=true"
     )
     assert "follow_the_conversation" in render_error(
         "--set", "switchCore.featureFlags.enabled={decision_routing}"

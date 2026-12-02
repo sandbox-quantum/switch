@@ -1,5 +1,4 @@
-import ContentCopy from "@mui/icons-material/ContentCopy";
-import DoneOutline from "@mui/icons-material/DoneOutline";
+import { Check, Copy } from "lucide-react";
 import {
   Alert,
   Box,
@@ -46,7 +45,7 @@ function CopyBlock({ text, label }: { text: string; label: string }) {
       </Typography>
       <Tooltip title={copied ? "Copied!" : label}>
         <IconButton size="small" aria-label={label} onClick={copy}>
-          {copied ? <DoneOutline fontSize="small" color="success" /> : <ContentCopy fontSize="small" />}
+          {copied ? <Check size={18} style={{ color: "var(--mui-palette-success-main)" }} /> : <Copy size={18} />}
         </IconButton>
       </Tooltip>
     </Stack>
@@ -126,7 +125,7 @@ export default function AddMachineDialog({
         {error && <Alert severity="error">Could not issue an enrollment code: {error}</Alert>}
         {!error && !enrollment && <CircularProgress size={24} />}
         {refusal && <Alert severity="warning">{refusal.reason ?? NO_REMOTE_DEVICES}</Alert>}
-        {enrollment && !refused && (
+        {enrollment && (
           <Stack spacing={2}>
             <Stack spacing={2}>
               <TextField

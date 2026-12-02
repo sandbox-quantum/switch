@@ -59,6 +59,9 @@ class _FakeHumanActor:
         self.uploads: list[str] = []
         self.media: list[dict[str, Any]] = []
 
+    def admit_message(self, authored: str | None) -> None:
+        return None
+
     async def upload_media(self, data: bytes, mimetype: str, filename: str) -> str:
         self.uploads.append(filename)
         return f"mxc://s/{filename}"
@@ -87,6 +90,10 @@ class _FakeAdapter:
     def unlinkable_account_reason(self, _external_user_id: str) -> str | None:
         return None
 
+    async def answer_thread(self, channel_id: str, root_ref: str) -> str | None:
+        # A platform that threads answers to a channel message, as Slack does.
+        return root_ref
+
     async def admin_message(
         self, channel_id: str, body: str, root_or_ref: str | None, *, message_type: str
     ) -> None:
@@ -113,6 +120,11 @@ def _bridge(
     async def _record_message_map(**kwargs: str) -> None:
         recorded.append(kwargs)
 
+    async def _not_handed_in(_msg: object) -> bool:
+        # The once-only check (`_already_handed_in`): every post
+        # here is a first copy. Without a box cluster it is never asked.
+        return False
+
     bridge = SimpleNamespace(
         _bridge_id="bridge-1",
         _handle_text_answer=_none,
@@ -123,6 +135,7 @@ def _bridge(
         _is_registered_agent=_not_an_agent,
         _ensure_human_in_room=_ensure_human_in_room,
         _record_message_map=_record_message_map,
+        _already_handed_in=_not_handed_in,
         _trust_client=trust_client,
         _session_factory=session_factory,
         _room_tenant=AsyncMock(return_value="tenant-1"),

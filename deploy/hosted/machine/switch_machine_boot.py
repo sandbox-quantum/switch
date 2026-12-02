@@ -80,7 +80,8 @@ VOLUME_WAIT_SECONDS = 600
 CONTROLLER_RETRIES = 4
 CONTROLLER_RETRY_SECONDS = 30
 METADATA_WAIT_SECONDS = 300
-# Instance metadata, IMDSv2: agents cannot reach it, root can.
+# Instance metadata, IMDSv2: the agents and the controllers cannot reach it
+# (their units deny the address), root can.
 METADATA_URL = "http://169.254.169.254/latest"
 # The exit status of an instance the hosted controller did not launch, which
 # has nothing to boot from: systemd does not run it again.
@@ -658,7 +659,14 @@ def stop_controller(commands: Commands, seat: Seat) -> None:
         "not loaded" in output or "does not exist" in output
     ):
         raise BootError(f"{seat.unit} cannot be stopped: {output.strip()}")
-    commands.run(["/usr/bin/systemctl", "stop", f"switch-agent-{seat.uid}@*.service"])
+    commands.run(
+        [
+            "/usr/bin/systemctl",
+            "stop",
+            f"switch-agent-{seat.uid}@*.service",
+            f"switch-agent-{seat.uid}-codex@*.service",
+        ]
+    )
 
 
 def _ensure_root_directories(path: Path) -> None:

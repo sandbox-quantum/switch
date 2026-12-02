@@ -77,6 +77,7 @@ from switch_core.management.errors import ManagementError
 from switch_core.management.wiring import Management, build_management
 from switch_core.process_lease import ProcessLease
 from switch_core.signals import SignalBus
+from switch_core.telemetry import TelemetryService
 from switch_core.user_changes import LocalUserChanges, SignalUserChanges
 from tests.db_buffer import db_buffer_on
 from tests.switch_core.connections.fake_vendor import FakeVendor
@@ -139,7 +140,7 @@ class _FakeClientLifecycle:
     def announce(self, tenant_id: str, client_ids: object = None) -> None:
         return None
 
-    def get_by_agent_id(self, agent_id: str) -> None:
+    def get_tenant_agent(self, agent_id: str, tenant_id: str) -> None:
         """No client is ever started here."""
         return None
 
@@ -227,7 +228,10 @@ def build_harness(
     additional_agent_providers: bool = True,
     controller_release: ControllerRelease | None = None,
     signal_engine: Callable[[], Any] = _no_listening_engine,
+    workspace_allowed: Callable[[str], bool] = lambda _tenant_id: True,
+    workspace_restricted: bool = False,
     deployment_kind: DeploymentKind = "self_hosted",
+    telemetry: TelemetryService | None = None,
 ) -> Harness:
     """The controller-token cache is on, as it is by default in production,
     so every management test runs through it."""
@@ -237,6 +241,7 @@ def build_harness(
         ttl_seconds=controller_auth_ttl_seconds, max_entries=64
     )
     protocol = protocol_service(session_factory, cache)
+    protocol.telemetry = telemetry
     process_id = str(uuid.uuid4())
     signal_bus = SignalBus(session_factory, signal_engine, process_id=process_id)
     user_changes = LocalUserChanges()
@@ -259,8 +264,12 @@ def build_harness(
             session_factory=session_factory,
             processes=SwitchCoreProcessStore(),
             key_ids=[key.id for key in TEST_KEYRING.keys],
+            booting=False,
         ),
         user_changes=SignalUserChanges(local=user_changes, bus=signal_bus),
+        workspace_allowed=workspace_allowed,
+        workspace_restricted=workspace_restricted,
+        telemetry=telemetry,
     )
 
     async def _session() -> AsyncIterator[AsyncSession]:
@@ -386,6 +395,7 @@ def cookies_for(user: User, tenant_id: str = TENANT_ZERO_ID) -> dict[str, str]:
             session_version=0,
             auth_time=datetime.now(UTC),
             session_id=secrets.token_urlsafe(16),
+            identity_session=None,
         )
     }
 

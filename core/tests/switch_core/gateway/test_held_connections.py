@@ -48,6 +48,7 @@ from switch_core.db.stores.external_user_store import ExternalUserStore
 from switch_core.db.stores.room_role_store import RoomRoleStore
 from switch_core.db.stores.room_store import RoomStore
 from switch_core.db.stores.user_store import UserStore
+from switch_core.decision.routing import RoutingMode
 from switch_core.gateway import auth as gateway_auth
 from switch_core.gateway import dependencies as gw_deps
 from switch_core.gateway.agents import router as agents_router
@@ -115,7 +116,7 @@ class _RunningClients:
     def __init__(self, by_agent: dict[str, Any]) -> None:
         self._by_agent = by_agent
 
-    def get_by_agent_id(self, agent_id: str) -> Any:
+    def get_tenant_agent(self, agent_id: str, tenant_id: str) -> Any:
         return self._by_agent.get(agent_id)
 
     def get(self, client_id: str) -> Any:
@@ -282,13 +283,16 @@ def _config() -> SimpleNamespace:
         gateway_tenant_choice_enabled=False,
         gateway_password_login_enabled=True,
         gateway_signup_open=True,
+        gateway_signup_mode="default_tenant",
         gateway_signup_max_per_hour=100,
         gateway_signup_refused_header=None,
         gateway_admin_email="admin@example.invalid",
         decision_routing_enabled=False,
         decision_endpoint_url=None,
         decision_api_key=None,
-        decision_bedrock_enabled=False,
+        feature_flags={"switch_cloud": False},
+        default_routing=RoutingMode.FOLLOW_UPS,
+        hosted_pool_size=0,
         **LOGIN_LIMIT_DEFAULTS,
     )
 
@@ -343,6 +347,7 @@ def _client(app: Any, user: User) -> httpx.AsyncClient:
         session_version=0,
         auth_time=datetime.now(UTC),
         session_id=secrets.token_urlsafe(16),
+        identity_session=None,
     )
     return httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app),

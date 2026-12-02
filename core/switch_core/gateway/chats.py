@@ -16,7 +16,7 @@ import contextlib
 import json
 import logging
 import time
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator, Callable, Coroutine
 from datetime import datetime
 from functools import partial
 from typing import Annotated, Any, Literal
@@ -66,11 +66,13 @@ from switch_core.gateway.agent_sessions import ApprovalRequestView
 from switch_core.gateway.auth import (
     get_current_user,
     session_id_of,
+    session_identity,
     session_still_enters,
 )
 from switch_core.gateway.dependencies import get_config, get_user_store
 from switch_core.security_events import SecuritySignal, log_security_event
 from switch_core.session_activity.listener import Change, RoomSubscription
+from switch_core.shielded import finish_shielded
 
 logger = logging.getLogger(__name__)
 
@@ -78,7 +80,13 @@ router = APIRouter()
 
 PING_SECONDS = 20.0
 ACTIVITY_QUEUE_MAX = 256
+# How often a stream checks that the session it was opened with still
+# stands, which is how a sign-out ends it.
 RECHECK_SECONDS = 30.0
+# How often a stream re-reads every room of the caller's on its own. Changes to
+# their rooms wake it through signals and its own rooms' notifications, so
+# this only recovers one of those that was missed.
+REREAD_SECONDS = 120.0
 # The least time between two passes of one chat stream woken by its rooms. A
 # room's first message after a quiet spell is sent at once; the rows that
 # follow it within this are sent together, in one pass, rather than one pass
@@ -380,21 +388,24 @@ def _session_check(
     user: User,
     request: Request,
     tenant_id: str,
-) -> Callable[[], Awaitable[bool]]:
+) -> Callable[[], Coroutine[Any, Any, bool]]:
     """What a stream asks at each re-read: whether the session it was opened
     with still stands, and may still enter its workspace, or the account's
-    sessions have been ended, this one signed out of, or the workspace left
-    or archived since."""
+    sessions have been ended, this one signed out of, its identity-provider
+    session ended, or the workspace left or archived since."""
     session_version = user.session_version
     session_id = session_id_of(request)
+    identity_session = session_identity(request)
 
     async def still_current() -> bool:
         return await session_still_enters(
+            request,
             service.session_factory,
             user_store,
             user.id,
             session_version,
             session_id,
+            identity_session,
             tenant_id,
         )
 
@@ -418,6 +429,7 @@ async def chat_events_stream(
             parse_after(after),
             ping_seconds=PING_SECONDS,
             recheck_seconds=RECHECK_SECONDS,
+            reread_seconds=REREAD_SECONDS,
             session_current=_session_check(
                 service, user_store, user, request, tenant_id
             ),
@@ -464,6 +476,7 @@ async def chat_activity_stream(
             user,
             ping_seconds=PING_SECONDS,
             recheck_seconds=RECHECK_SECONDS,
+            reread_seconds=REREAD_SECONDS,
             queue_max=ACTIVITY_QUEUE_MAX,
             session_current=_session_check(
                 service, user_store, user, request, tenant_id
@@ -871,6 +884,13 @@ class _ChatStream:
         self.sent.pop(room_id, None)
         return _removed(room_id, reason)
 
+    async def first_pass(self) -> tuple[list[bytes], bool]:
+        """The first catch-up, once a first-pass slot is free. The wait is not
+        shielded, so a stream whose client went while it queued leaves without
+        reading; the read is, once it holds the slot."""
+        async with self.service.stream_reads.first_slot():
+            return await finish_shielded(self.refresh(None, initial=True))
+
     async def refresh(
         self, read: dict[str, float] | None, initial: bool
     ) -> tuple[list[bytes], bool]:
@@ -884,6 +904,7 @@ class _ChatStream:
         # A first catch-up is not held to the slots: it pages through every
         # room that moved, so after a deploy reconnects every Console the
         # catch-ups would take every slot and hold up the open streams' wakes.
+        # It waits for a first-pass slot instead (`first_pass`).
         slot: contextlib.AbstractAsyncContextManager[None] = (
             contextlib.nullcontext() if initial else service.stream_reads.slot()
         )
@@ -914,10 +935,31 @@ class _ChatStream:
                     _removed(room_id, "access") for room_id in self.after if initial
                 )
                 return frames, False
-            rooms = await service.readable_and_listed(session, self.user.id)
+            # Woken by its rooms alone, the stream checks those rooms: the
+            # caller's others are re-read when their chats change and on the
+            # timer.
+            checked: set[str] | None = (
+                set(read)
+                if read is not None
+                and not initial
+                and not resummarize
+                and not resummarize_rooms
+                else None
+            )
+            rooms = (
+                await service.readable_and_listed(session, self.user.id)
+                if checked is None
+                else await service.readable_and_listed_among(
+                    session, self.user.id, checked
+                )
+            )
             readable = {room.id: room for room, _ in rooms}
             listed = {room.id: room for room, is_listed in rooms if is_listed}
-            for room_id in [r for r in self.cursors if r not in readable]:
+            for room_id in [
+                r
+                for r in self.cursors
+                if r not in readable and (checked is None or r in checked)
+            ]:
                 frames.append(self._untrack(room_id, "access"))
             if initial:
                 for room_id in self.after:
@@ -1053,7 +1095,8 @@ async def chat_events(
     *,
     ping_seconds: float,
     recheck_seconds: float,
-    session_current: Callable[[], Awaitable[bool]],
+    reread_seconds: float,
+    session_current: Callable[[], Coroutine[Any, Any, bool]],
 ) -> AsyncIterator[bytes]:
     """The caller's chat events as SSE frames.
 
@@ -1061,14 +1104,15 @@ async def chat_events(
     then pushes as rooms move. A room the caller joined since is announced as
     `chat` and followed from its head; one that leaves the list is `chat.removed`.
     A change to the caller's chats wakes the stream at once, whichever process
-    made it (`chats/signals.py`). A re-read every `recheck_seconds` recovers
-    anything a missed notification or a missed signal left behind, and ends
-    the stream once the caller's session no longer `session_current`.
+    made it (`chats/signals.py`). A re-read every `reread_seconds` recovers
+    anything a missed notification or a missed signal left behind. The stream
+    ends once the caller's session no longer `session_current`, asked every
+    `recheck_seconds`.
     """
     stream = _ChatStream(service, tenant_id, user, after)
     service.watch_memberships(tenant_id, user.id, stream.on_memberships)
     try:
-        frames, alive = await stream.refresh(None, initial=True)
+        frames, alive = await stream.first_pass()
         for frame in frames:
             yield frame
         if not alive:
@@ -1077,9 +1121,12 @@ async def chat_events(
         now = time.monotonic()
         next_ping = now + ping_seconds
         next_recheck = now + recheck_seconds
+        next_reread = now + reread_seconds
         last_pass = now
         while True:
-            timeout = max(0.0, min(next_ping, next_recheck) - time.monotonic())
+            timeout = max(
+                0.0, min(next_ping, next_recheck, next_reread) - time.monotonic()
+            )
             try:
                 await asyncio.wait_for(stream.wake.wait(), timeout=timeout)
             except TimeoutError:
@@ -1088,11 +1135,13 @@ async def chat_events(
             if now >= next_ping:
                 next_ping = now + ping_seconds
                 yield b": ping\n\n"
-            read: dict[str, float] | None
             if now >= next_recheck:
-                if not await session_current():
+                if not await finish_shielded(session_current()):
                     return
                 next_recheck = now + recheck_seconds
+            read: dict[str, float] | None
+            if now >= next_reread:
+                next_reread = now + reread_seconds
                 read = None
             elif stream.wake.is_set():
                 # Whatever rings in the meantime is read in the same pass.
@@ -1100,7 +1149,7 @@ async def chat_events(
                 read = stream.take_rung()
             else:
                 continue
-            frames, alive = await stream.refresh(read, initial=False)
+            frames, alive = await finish_shielded(stream.refresh(read, initial=False))
             last_pass = time.monotonic()
             for frame in frames:
                 yield frame
@@ -1118,23 +1167,26 @@ async def chat_activity_events(
     *,
     ping_seconds: float,
     recheck_seconds: float,
+    reread_seconds: float,
     queue_max: int,
-    session_current: Callable[[], Awaitable[bool]],
+    session_current: Callable[[], Coroutine[Any, Any, bool]],
 ) -> AsyncIterator[bytes]:
     """Turn steps and approval requests of the rooms the caller may read, as SSE.
 
     Says `ready` once subscribed, so a snapshot fetched after it misses
     nothing. Only changes in the caller's rooms wake the stream; the rooms are
     re-read when the caller's chats change, on a resync and every
-    `recheck_seconds`. Readability is still checked on every change, so
+    `reread_seconds`. Readability is still checked on every change, so
     leaving a room stops its frames at once. `resync` means changes may have
     been missed (the listener reconnected, this connection fell behind, or the
     caller joined a room): reload snapshots. Each re-read first ends the
-    stream if the caller's session no longer `session_current`. The re-reads
-    after the first hold their connection in a slot shared with the chat
-    streams (`ChatService.stream_reads`). A change's own read does not: steps
-    posted quickly would queue past `queue_max` behind the chat streams' wakes,
-    and the resync that follows costs more than the reads it saved.
+    stream if the caller's session no longer `session_current`, as does the
+    check every `recheck_seconds`. The first read waits for a first-pass slot
+    and the re-reads after it hold their connection in a slot, each shared
+    with the chat streams (`ChatService.stream_reads`). A change's own read
+    does not: steps posted quickly would queue past `queue_max` behind the chat
+    streams' wakes, and the resync that follows costs more than the reads it
+    saved.
     """
     queue: asyncio.Queue[object] = asyncio.Queue(maxsize=queue_max)
     # Whether a re-read of the caller's rooms is already queued: however many
@@ -1172,8 +1224,11 @@ async def chat_activity_events(
     # Per-connection, so a turn reread on every change resends only moved steps.
     sent: dict[tuple[str, str, str, str], int] = {}
     try:
-        await service.sync_owned_rooms(tenant_id, user.id)
-        rooms = await _readable_room_ids(service, tenant_id, user)
+        # Queued for a first-pass slot unshielded, as a chat stream's first
+        # catch-up is (`_ChatStream.first_pass`).
+        async with service.stream_reads.first_slot():
+            await finish_shielded(service.sync_owned_rooms(tenant_id, user.id))
+            rooms = await finish_shielded(_readable_room_ids(service, tenant_id, user))
         if rooms is None:
             return
         subscription = service.activity_listener.subscribe_rooms(
@@ -1183,8 +1238,11 @@ async def chat_activity_events(
         now = time.monotonic()
         next_ping = now + ping_seconds
         next_recheck = now + recheck_seconds
+        next_reread = now + reread_seconds
         while True:
-            timeout = max(0.0, min(next_ping, next_recheck) - time.monotonic())
+            timeout = max(
+                0.0, min(next_ping, next_recheck, next_reread) - time.monotonic()
+            )
             item: object = None
             with contextlib.suppress(TimeoutError):
                 item = await asyncio.wait_for(queue.get(), timeout=timeout)
@@ -1194,14 +1252,16 @@ async def chat_activity_events(
             if now >= next_ping:
                 next_ping = now + ping_seconds
                 yield b": ping\n\n"
-            recheck = now >= next_recheck
-            if recheck:
-                if not await session_current():
+            if now >= next_recheck:
+                if not await finish_shielded(session_current()):
                     return
                 next_recheck = now + recheck_seconds
-            if recheck or item is _RESYNC or item is _MEMBERSHIPS:
-                current = await _readable_room_ids(
-                    service, tenant_id, user, slotted=True
+            reread = now >= next_reread
+            if reread:
+                next_reread = now + reread_seconds
+            if reread or item is _RESYNC or item is _MEMBERSHIPS:
+                current = await finish_shielded(
+                    _readable_room_ids(service, tenant_id, user, slotted=True)
                 )
                 if current is None:
                     return
@@ -1215,7 +1275,9 @@ async def chat_activity_events(
                 if len(sent) > _ACTIVITY_SENT_MAX:
                     # Forgetting only resends steps the client already holds.
                     sent.clear()
-                frames = await _activity_frames(service, tenant_id, user, item, sent)
+                frames = await finish_shielded(
+                    _activity_frames(service, tenant_id, user, item, sent)
+                )
                 if frames is None:
                     return
                 for frame in frames:

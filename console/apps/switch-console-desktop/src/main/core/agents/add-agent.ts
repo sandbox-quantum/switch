@@ -1,4 +1,8 @@
 import { randomUUID } from 'node:crypto';
+import {
+  agentAvatarUrlForNewAgent,
+  isThirdPartyAvatarUrl,
+} from '@switch-console/chat-ui/model/agent-avatar';
 import type { PluginFs, RepoAgentAttributes } from '@switch-console/core/agents/plugins';
 import { eq } from 'drizzle-orm';
 import { locationManager } from '@main/core/locations/location-manager';
@@ -7,17 +11,17 @@ import { ensureLocation, getLocationByHostDir } from '@main/core/locations/store
 import { getPlugin } from '@main/core/providers/plugin-registry';
 import { autoSessionWatcher } from '@main/core/switch-rooms/auto-session-watcher';
 import { type AvatarSettings, fetchAvatarSettings } from '@main/core/switch-servers/gateway-client';
+import { serverKindById } from '@main/core/switch-servers/server-kind';
 import { getServer } from '@main/core/switch-servers/servers-store';
 import { agentTypeOf } from '@main/core/telemetry/agent-type';
 import type { TelemetryAgentCreateFailure } from '@main/core/telemetry/events';
 import { entryPointOf } from '@main/core/telemetry/narrow';
-import { trackEvent } from '@main/core/telemetry/telemetry-service';
+import { trackEventAt } from '@main/core/telemetry/telemetry-service';
 import { withWorkspaceSession } from '@main/core/workspaces/workspace-session';
 import { requireWorkspaceForServer } from '@main/core/workspaces/workspaces-store';
 import { db } from '@main/db/client';
 import { agents as agentsTable } from '@main/db/schema';
 import { log } from '@main/lib/logger';
-import { agentAvatarUrlForNewAgent, isThirdPartyAvatarUrl } from '@shared/core/agents/agent-avatar';
 import type { AgentProviderConfig } from '@shared/core/agents/agent-provider-config';
 import type { Agent } from '@shared/core/agents/agents';
 import type { AgentProviderId } from '@shared/core/providers/agent-provider-registry';
@@ -33,7 +37,11 @@ import type { Workspace } from '@shared/core/workspaces/workspaces';
 import { basenameFromAnyPath } from '@shared/path-name';
 import { writeAgentConfigFile } from './agent-config-file';
 import type { AgentTemplateOrigin } from './agent-config-file';
-import { foreignCredentialsOwner, sameEndpointAgentId } from './agent-credentials-slot';
+import {
+  credentialsFileRefusal,
+  foreignCredentialsOwner,
+  sameEndpointAgentId,
+} from './agent-credentials-slot';
 import { agentEvents } from './agent-events';
 import { agentNameTaken } from './agent-name-taken';
 import { resolveWorkdirFsFor } from './agent-workdir-fs';
@@ -122,13 +130,22 @@ const ADD_AGENT_FAILURE_REASON: Record<
  * the user asked for.
  */
 function reportCreateFailure(params: AddAgentParams, reason: TelemetryAgentCreateFailure): void {
-  trackEvent('agent_created', {
-    agent_type: agentTypeOf(params.providerId),
-    location: params.sshHost === null ? 'local' : 'remote',
-    outcome: 'failure',
-    failure_reason: reason,
-    entry_point: entryPointOf(params.entryPoint),
-  });
+  const at = Date.now();
+  void serverKindById(params.serverId).then((server_kind) =>
+    trackEventAt(
+      'agent_created',
+      {
+        agent_type: agentTypeOf(params.providerId),
+        location: params.sshHost === null ? 'local' : 'remote',
+        outcome: 'failure',
+        failure_reason: reason,
+        entry_point: entryPointOf(params.entryPoint),
+        server_kind,
+      },
+      at,
+      { serverId: params.serverId }
+    )
+  );
 }
 
 /** The same, wrapped around a failing return so it can stay an expression. */
@@ -263,10 +280,9 @@ export async function checkNewAgent(params: AddAgentParams): Promise<NewAgentChe
     }
   }
 
-  // The last check before minting, and the only one costing a round trip to the
-  // host — hence last, so a name conflict is answered without an SSH probe. A
-  // missing directory under an existing parent passes: the first write creates
-  // it (CHOO-1416).
+  // The last read-only check before minting, and an SSH probe of the host —
+  // hence late, so a name conflict is answered without one. A missing directory
+  // under an existing parent passes: the first write creates it (CHOO-1416).
   if (params.sshHost !== null) {
     const inspection = await inspectRemoteDir(params.sshHost, params.dir);
     if (!isUsableRemoteDir(inspection)) {
@@ -277,6 +293,12 @@ export async function checkNewAgent(params: AddAgentParams): Promise<NewAgentChe
       };
     }
   }
+
+  // After the probe, because this writes: Console's gitignore goes in ahead of
+  // the token, and a credentials file git would still commit refuses the agent
+  // here rather than after its key is minted and lost.
+  const unignored = await credentialsFileRefusal(params.sshHost, params.dir, params.name);
+  if (unignored !== null) return { kind: 'error', message: unignored };
 
   return { kind: 'ok', server, workspace: targetWorkspace, slotAgentId };
 }
@@ -371,7 +393,7 @@ async function runAddAgent(params: AddAgentParams): Promise<AddAgentResult> {
     // every provider, keyed by the agent's `name` — the single key-space every
     // reader (launch path, auto-session watcher, notification poller) uses
     // (CHOO-1440).
-    await writeNeutralAgentSettingsFs(workdir.fs, {
+    await writeNeutralAgentSettingsFs(workdir, {
       slug: params.name,
       apiEndpoint: server.url,
       apiToken: registered.apiKey,

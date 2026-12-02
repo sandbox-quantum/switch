@@ -9,6 +9,19 @@
  * in the encrypted secrets store, never in plain settings.
  */
 
+import type {
+  DecisionSaveResult,
+  DecisionSettings,
+  DecisionSettingsInput,
+  DecisionTestInput,
+  DecisionTestOutcome,
+  DefaultRouting,
+} from '@switch-console/chat-ui/contracts/decision-routing';
+import type {
+  DefaultRoutingMode,
+  RoomRouting,
+  RoomRoutingChange,
+} from '@switch-console/chat-ui/contracts/room-settings';
 import { WORKSPACE_PARAM } from './dashboard-pages';
 
 /**
@@ -22,6 +35,18 @@ export function urlOrigin(url: string): string | null {
     return new URL(url.trim()).origin.toLowerCase();
   } catch {
     return null;
+  }
+}
+
+/**
+ * A server's address as a person reads it: its host and port, without the
+ * scheme or a path. The URL as given when it does not parse.
+ */
+export function urlHost(url: string): string {
+  try {
+    return new URL(url.trim()).host || url;
+  } catch {
+    return url;
   }
 }
 
@@ -207,7 +232,20 @@ export type SwitchAuthConfig = {
   signupEnabled: boolean;
   /** Whether this server allows test-account resets. False on older servers. */
   testAccountResetEnabled: boolean;
+  /**
+   * Which kind of server it says it is (`deployment_kind`): Switch Cloud, one a
+   * Switch Console runs, or one someone runs themselves. Null for a server
+   * predating the field, or a value this app does not know.
+   */
+  deploymentKind: 'switch_cloud' | 'managed_by_console' | 'self_hosted' | null;
 };
+
+/**
+ * Where resetting a test account has got to: `finished` once it is wiped and
+ * this Console signed out of it; otherwise `waiting` says what it waits on (a
+ * cloud machine still being torn down), and asking again carries on.
+ */
+export type TestAccountResetProgress = { finished: boolean; waiting: string | null };
 
 /** What a switch-core says about itself to an authenticated client (CHOO-1865).
  *
@@ -268,6 +306,14 @@ export type SwitchUser = {
    * to read an image tag, so a BYO server used to report nothing at all, ever.
    */
   server: SwitchServerDeclaration | null;
+  /**
+   * The id this server reports the person's usage under in its product
+   * telemetry (`telemetry_user_id`), which Console sends its own events about
+   * the server under too; null when the server reports nothing or does not
+   * say. A pseudonym, never the account. Absent where a user was not read
+   * from `/auth/me`.
+   */
+  telemetryUserId?: string | null;
 };
 
 /** Connection status for a server: whether Switch Console holds a valid session. */
@@ -496,9 +542,9 @@ export type RemoteRoomDetail = RemoteRoomSummary & {
   transportRoomId: string | null;
   /** When the room was archived, or null while it is in use. */
   archivedAt: string | null;
-  /** Whether untagged messages here are routed by the workspace's decision
-   * service. Undefined from a server that predates decision routing. */
-  autoRoute?: RoomAutoRoute;
+  /** What happens to a message here that tags no agent, and where that
+   * comes from. Undefined from a server that predates one routing mode per room. */
+  routing?: RoomRouting;
 };
 
 /**
@@ -514,37 +560,18 @@ export type RemoteRoomAdmin = {
   grantedAt: string;
 };
 
-/**
- * A room's auto-route setting (`!auto-route`) and whether it can take effect:
- * `available` is false when the server has the feature off or the room's
- * workspace has no decision backend, and `reason` then says what is missing
- * and who can fix it.
- */
-export type RoomAutoRoute = {
-  on: boolean;
-  available: boolean;
-  reason: string | null;
-  /** The id of the agent that gets undecided messages while the decision
-   * service is failing; null when nobody does. */
-  fallbackAgent: string | null;
-  /** That agent's name, for display; null when there is none, or from a
-   * server that predates it. */
-  fallbackAgentName: string | null;
-  /** The room's assigned agent (`!assign-agent`), which gets every message
-   * first, so auto-route can't be turned on while it is set; null when none,
-   * or from a server that predates it. */
-  assignedAgent: string | null;
-  /** That agent's name, for display. */
-  assignedAgentName: string | null;
-};
-
-/** A change to a room's auto-route setting (`PUT /rooms/{id}/auto-route`);
- * a field left out is left alone. */
-export type SetRoomAutoRouteParams = {
+/** A change to a room's routing (`PUT /rooms/{id}/routing`). */
+export type SetRoomRoutingParams = {
   workspaceId: string;
   roomId: string;
-  on?: boolean;
-  fallbackAgent?: string | null;
+  change: RoomRoutingChange;
+};
+
+/** Naming a room's triage agent for Auto-route, or nobody (`PUT /rooms/{id}/auto-route`). */
+export type SetRoomTriageAgentParams = {
+  workspaceId: string;
+  roomId: string;
+  agentId: string | null;
 };
 
 /** `public` lets every member of the workspace in; `private` only the owner and admins. */
@@ -559,13 +586,6 @@ export type RoomAccess = 'public' | 'private';
 
 export function roomAccessOf(read: RoomVisibility): RoomAccess {
   return read === 'private' ? 'private' : 'public';
-}
-
-/** What a new channel of this kind makes a room when nobody picks: the server
- * gives a room its channel's visibility. */
-export function roomAccessForChannel(channel: NewRoomChannel): RoomAccess | null {
-  if (channel.kind === 'existing') return null; // the platform says, through the server
-  return channel.private ? 'private' : 'public';
 }
 
 /** What deleting a room does to its platform channel when asked to retire it
@@ -1049,124 +1069,53 @@ export type ClearTrustSettingsResult =
   | { kind: 'forbidden' }
   | { kind: 'error'; message: string };
 
-/**
- * Who decides an untagged message in a workspace's auto-route rooms: nobody
- * (`none`), a self-hosted decision endpoint, or Haiku run inside the server's
- * decision service, through the Anthropic API or Amazon Bedrock.
- */
-export type DecisionBackend = 'none' | 'endpoint' | 'haiku_anthropic' | 'haiku_bedrock';
-
-/**
- * A workspace's decision routing settings (`GET /decision-settings`), read for
- * the workspace the session selects. A workspace with no saved choice uses the
- * server's default, from its environment; `source` says which applies and
- * `effective` what that comes to.
- *
- * The key is never returned: `hasApiKey`/`apiKeyLast4` only confirm one is
- * stored, and `apiKeyUnreadable` says the server can no longer decrypt it.
- */
-export type DecisionSettings = {
-  source: 'workspace' | 'server_default';
-  effective: {
-    backend: DecisionBackend;
-    endpoint: string | null;
-    threshold: number | null;
-    available: boolean;
-    /** Why auto-route is unavailable, in the server's words; null when it is available. */
-    reason: string | null;
-  };
-  /** Null while the workspace uses the server default. */
-  workspace: {
-    backend: DecisionBackend;
-    endpoint: string | null;
-    threshold: number | null;
-    hasApiKey: boolean;
-    apiKeyLast4: string | null;
-    apiKeyUnreadable: boolean;
-    updatedAt: string;
-  } | null;
-  serverDefault: { configured: boolean; endpoint: string | null; hasApiKey: boolean };
-  /** Which Haiku backends the server can run: both need its decision service,
-   * and Bedrock also its operator's say-so. */
-  options: { haikuAnthropic: boolean; haikuBedrock: boolean };
-};
-
-/**
- * The values a workspace admin saves or tests (`PUT /decision-settings`,
- * `POST /decision-settings/test`). `apiKey` left unset keeps whatever key is
- * stored, so re-saving the endpoint or threshold doesn't force re-entering
- * the secret; `clearApiKey` removes it.
- */
-export type DecisionSettingsInput = {
-  backend: DecisionBackend;
-  endpoint?: string | null;
-  apiKey?: string;
-  clearApiKey?: boolean;
-  threshold?: number | null;
-};
-
 /** Outcome of loading a workspace's decision settings. Its admins only, so a
  * member who isn't one gets `forbidden` rather than an empty form. */
 export type FetchDecisionSettingsResult =
   | { kind: 'loaded'; settings: DecisionSettings }
-  /** The server predates per-workspace decision settings. */
+  /** The server has no Auto-route, or predates per-workspace decision settings. */
   | { kind: 'unsupported' }
   | { kind: 'unauthenticated' }
   | { kind: 'forbidden' }
   | { kind: 'error'; message: string };
 
-export type UpdateDecisionSettingsParams = { workspaceId: string } & DecisionSettingsInput;
+export type UpdateDecisionSettingsParams = { workspaceId: string; input: DecisionSettingsInput };
 
-/** What a test runs against: unsaved values, or `default` for the server's
- * own default, tested with its own endpoint and key and never the
- * workspace's stored key. */
-export type DecisionTestInput = DecisionSettingsInput | { backend: 'default' };
-
-export type TestDecisionSettingsParams = { workspaceId: string } & DecisionTestInput;
-
-/** Outcome of saving a workspace's decision settings; `invalid` carries the
- * server's own sentence (a threshold out of range, a bad URL, Bedrock not allowed). */
+/** Outcome of saving a workspace's decision settings: saved, or refused for
+ * its values with the server's reason (an own endpoint on a server that takes
+ * none, a model named, a bad URL or threshold). */
 export type UpdateDecisionSettingsResult =
-  | { kind: 'saved'; settings: DecisionSettings }
-  | { kind: 'unauthenticated' }
-  | { kind: 'forbidden' }
-  | { kind: 'invalid'; message: string }
-  | { kind: 'error'; message: string };
-
-/** Outcome of returning a workspace to the server default (`DELETE /decision-settings`),
- * with the settings as they now stand. */
-export type ClearDecisionSettingsResult =
-  | { kind: 'cleared'; settings: DecisionSettings }
+  | DecisionSaveResult
   | { kind: 'unauthenticated' }
   | { kind: 'forbidden' }
   | { kind: 'error'; message: string };
 
-export type DecisionTestErrorCode =
-  | 'unreachable'
-  | 'timeout'
-  | 'unauthorized'
-  | 'key_refused'
-  | 'bad_answer'
-  | 'backend_unavailable'
-  | 'not_configured';
-
-/** One sample decision run against unsaved values: the pick (null for none),
- * its confidence and latency, or why it failed. */
-export type DecisionTestOutcome = {
-  ok: boolean;
-  agent: string | null;
-  modelChoice: string | null;
-  confidence: number | null;
-  latencyMs: number | null;
-  backend: string | null;
-  error: { code: DecisionTestErrorCode | string; message: string } | null;
-};
+export type TestDecisionSettingsParams = { workspaceId: string; input: DecisionTestInput };
 
 /** Outcome of asking the server to test decision settings. A failed test is
  * still `tested`, with the failure in the outcome; the other kinds are about
  * the request itself. */
 export type TestDecisionSettingsResult =
   | { kind: 'tested'; outcome: DecisionTestOutcome }
+  | { kind: 'unauthenticated' }
+  | { kind: 'forbidden' }
+  | { kind: 'invalid'; message: string }
+  | { kind: 'error'; message: string };
+
+/** Outcome of loading a workspace's default routing, its admins only. */
+export type FetchDefaultRoutingResult =
+  | { kind: 'loaded'; routing: DefaultRouting }
+  /** The server predates a workspace default. */
+  | { kind: 'unsupported' }
+  | { kind: 'unauthenticated' }
+  | { kind: 'forbidden' }
+  | { kind: 'error'; message: string };
+
+/** A workspace's new default routing: a mode, or null for the server's default. */
+export type UpdateDefaultRoutingParams = { workspaceId: string; mode: DefaultRoutingMode | null };
+
+export type UpdateDefaultRoutingResult =
+  | { kind: 'saved'; routing: DefaultRouting }
   | { kind: 'unauthenticated' }
   | { kind: 'forbidden' }
   | { kind: 'invalid'; message: string }

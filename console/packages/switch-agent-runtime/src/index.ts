@@ -50,6 +50,28 @@ export {
   type RoomDelivery,
   type RoomReservation,
 } from './room-admission';
+export {
+  agentFetch,
+  isRelayToken,
+  parseRelayAuthorization,
+  RELAY_AUTH_MAX_AGE_MS,
+  RELAY_AUTH_MAX_SKEW_MS,
+  RELAY_AUTH_SCHEME,
+  RELAY_PROOF_HEADER,
+  RELAY_REFUSAL_CODES,
+  RELAY_REFUSAL_HEADER,
+  RELAY_TOKEN_PREFIX,
+  RelayNotProvenError,
+  relayKey,
+  relayProof,
+  relayRefusalProof,
+  relayRequestValid,
+  resignable,
+  signRelayRequest,
+  type ParsedRelayAuthorization,
+  type RelayRefusalCode,
+  type SignedRelayRequest,
+} from './relay-auth';
 export type { SocketFrame } from './event-stream';
 export type {
   AgentBridgeEvent,

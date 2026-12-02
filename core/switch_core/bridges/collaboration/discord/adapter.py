@@ -2,11 +2,11 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import hashlib
 import io
 import logging
 import re
 import time
+import unicodedata
 from collections import OrderedDict
 from collections.abc import (
     Awaitable,
@@ -23,11 +23,12 @@ from typing import Any, ClassVar, Literal
 
 import aiohttp
 import discord
+from discord import app_commands
 from discord.http import Route
 from pydantic import ConfigDict, Field, model_validator
 from pydantic.json_schema import SkipJsonSchema
 
-from switch_core.bridges.agent.commands import COMMANDS_BY_NAME
+from switch_core.bridges.agent.commands import COMMANDS_BY_NAME, HELP_HEADING
 from switch_core.bridges.agent.commands import Command as InRoomCommand
 from switch_core.bridges.collaboration.adapter import (
     ActivityMark,
@@ -52,7 +53,6 @@ from switch_core.bridges.collaboration.discord.chunking import (
     chunk_message,
 )
 from switch_core.bridges.collaboration.discord.connection import (
-    NO_MASS_MENTIONS,
     DiscordConnection,
 )
 from switch_core.bridges.collaboration.discord.members import (
@@ -62,8 +62,12 @@ from switch_core.bridges.collaboration.discord.members import (
 )
 from switch_core.bridges.collaboration.discord.slash import (
     SlashArgError,
+    agent_choices,
     build_app_commands,
+    build_message_commands,
     reassemble_args,
+    slash_form,
+    slash_forms_in,
 )
 from switch_core.bridges.collaboration.discord.ui_embeds import (
     parse_card_custom_id,
@@ -75,6 +79,7 @@ from switch_core.bridges.collaboration.models import (
     AttachmentFailure,
     BridgeConnectionConfig,
     BridgeCredentialError,
+    BridgeErrorKind,
     BridgeOperationError,
     ChannelMembers,
     ChannelNotUsable,
@@ -93,6 +98,7 @@ from switch_core.bridges.collaboration.models import (
     InboundUserLeave,
     PrivateNoticeDelivery,
     RetireOutcome,
+    error_kind_for_status,
 )
 from switch_core.bridges.collaboration.session.renderers import (
     INTERRUPT_ACTION,
@@ -111,9 +117,13 @@ from switch_core.bridges.collaboration.session.renderers.neutral import (
     ACTIVITY_UNREADABLE,
     activity_log,
     render_request,
+    request_record,
+    turn_line,
     turn_status,
 )
 from switch_core.chat_account_links import ACCOUNT_COMMANDS
+from switch_core.clients.mentions import sub_outside_inline_code
+from switch_core.outbound import OutboundPolicy
 from switch_core.room_wide_mention import (
     CODE_AND_URLS,
     defuse_mass_mention_words_in_prose,
@@ -148,7 +158,12 @@ DISCORD_GATEWAY = "discord-gateway"
 DISCORD_GATEWAY_KEY = "app"
 
 # Put on the message an agent is working on for as long as its turn lasts.
-_REACTION: dict[ActivityMark, str] = {"working": "👀", "queued": "⏳"}
+_REACTION: dict[ActivityMark, str] = {
+    "working": "👀",
+    "queued": "⏳",
+    "done": "✅",
+    "stopped": "⏹️",
+}
 
 # Discord's error code for "Maximum number of guild roles reached" (250).
 _MAX_GUILD_ROLES_CODE = 30005
@@ -199,9 +214,19 @@ _ABSENCE_CHECKS_PER_PASS = 20
 # thousands of new identities at once.
 _LIVE_JOINS_MAX = 500
 
-# The one exception, for a message the server marked as a room-wide mention.
-# Discord needs both halves: `@everyone` in the text and this on the request.
-_ROOM_WIDE_MENTION = discord.AllowedMentions(everyone=True)
+# A user mention, with the `!` older clients write for a nickname, and a role
+# mention: what Discord pings from a message's raw content.
+_USER_MENTION = re.compile(r"<@!?(\d+)>")
+_ROLE_MENTION = re.compile(r"<@&(\d+)>")
+# The `<` that opens either one, for breaking a mention already in the text
+# `_render_outbound` is given.
+_MENTION_OPENING = re.compile(r"<(?=@[!&]?\d+>)")
+# Discord takes at most this many ids in each list of `allowed_mentions`.
+_ALLOWED_MENTION_IDS_MAX = 100
+
+# A typed in-room command: `!` with a command-shaped word straight after it,
+# then whatever arguments follow. "!!" or "! nice" is a message like any other.
+_TYPED_COMMAND = re.compile(r"!([A-Za-z][A-Za-z0-9_-]*)(?:\s+(.*))?", re.DOTALL)
 
 # Inserted after the `<` of anything that looks like a Discord entity. Discord
 # has no escape for `<`, so the syntax is broken rather than escaped — the same
@@ -261,6 +286,64 @@ _ACTIVITY_REFRESH_ID = f"{_ACTIVITY_PREFIX}:r"
 _INTERRUPT_PREFIX = "swstop"
 _ACTIVITY_LABEL = "View activity"
 _REFRESH_LABEL = "Refresh"
+# Where a turn's log is once its line has gone, said where people first meet
+# it: in the agent's greeting, and under the log opened from a running line.
+_APPS_MENU_HINT = "right-click your message → Apps → View activity"
+_LOG_STAYS_HINT = (
+    f"When this turn is done its line goes away; {_APPS_MENU_HINT} to see this again."
+)
+_GREETING_HINT = f"When I'm done, {_APPS_MENU_HINT} to see what I did."
+# What the Apps menu's View activity says on a message that asked no agent
+# anything and is no status of ours.
+_NO_ACTIVITY_HERE = (
+    "There's no agent activity behind this message. Use View activity on the "
+    "message you sent an agent."
+)
+
+# Discord's small grey "subtext" line, for a status that is a record now.
+_SUBTEXT = "-# "
+# How long into a turn its clock is written out and redrawn. Discord limits
+# edits to messages older than an hour, so past this a running turn's status
+# is redrawn only when the turn changes, and shows when it started as a
+# timestamp the client counts on by itself.
+_WRITTEN_CLOCK_SECONDS = 3600.0
+
+
+def _turn_clock(elapsed_seconds: float | None, *, ended: bool) -> str | None:
+    """How long a turn has run, or ran, for its status line.
+
+    Seconds while it runs, because the line is redrawn often enough for them
+    to move. Past the hour a running turn's line is no longer redrawn for the
+    clock, so it says when the turn started in a form Discord keeps current:
+    "started 2 hours ago". An ended turn's time is fixed, and written out.
+    """
+    if elapsed_seconds is None:
+        return None
+    if ended or elapsed_seconds < _WRITTEN_CLOCK_SECONDS:
+        return _duration(elapsed_seconds)
+    started = int(time.time() - elapsed_seconds)
+    return f"started <t:{started}:R>"
+
+
+def _duration(seconds: float) -> str:
+    total = max(int(seconds), 0)
+    hours, rest = divmod(total, 3600)
+    minutes, secs = divmod(rest, 60)
+    if hours:
+        return f"{hours}h {minutes}m"
+    return f"{minutes}m {secs}s" if minutes else f"{secs}s"
+
+
+def _quiet(content: RichContent) -> bool:
+    """Whether a publication goes out without a push notification.
+
+    A turn's status: it is a line in the channel that only says the agent is
+    working, and anyone set to hear every message would otherwise be pinged
+    for each one. Still unread, still visible. An attention post and a card
+    are the opposite — somebody has to act — and notify as ever.
+    """
+    return isinstance(content, TurnActivity) and not content.error_summary
+
 
 # A link prompt's buttons (CHOO-4121). The prompt is a direct message, and a
 # press in one carries no server, so each button names the server whose bridge
@@ -511,6 +594,15 @@ def _button_label(control: Control) -> str:
 
 _RECOVERY_LIMIT = 100
 
+
+def _said_after(last_message_id: int | None, since: datetime) -> bool:
+    """Whether a place whose newest message is `last_message_id` may hold one
+    newer than `since`. A place whose newest message is not known is read."""
+    return (
+        last_message_id is None or discord.utils.snowflake_time(last_message_id) > since
+    )
+
+
 # Waited when Discord says it is rate limiting but does not say for how long.
 # Its buckets are short, so this is a floor that keeps the caller's backoff in
 # the right order of magnitude rather than a figure Discord commits to.
@@ -567,17 +659,21 @@ def _as_rich_failure(
     return None
 
 
+#: Words Discord refuses anywhere in a webhook's name, in any case.
+_FORBIDDEN_NAME_WORDS = re.compile(r"discord|clyde", re.IGNORECASE)
+#: What is left between two words once a forbidden one is taken out.
+_NAME_GAP = re.compile(r"[\s_.-]{2,}")
+#: The longest name Discord takes for a webhook.
+_NAME_LIMIT = 80
+
+
 class _WebhookIdentity:
     """Keep one accepted identity across chunks and attachment retries."""
 
     def __init__(self, label: str, identifier: str) -> None:
         self._label = label
         self._identifier = identifier
-        self._fallback = (
-            identifier
-            if self._valid_name(identifier)
-            else f"Switch agent {hashlib.sha256(identifier.encode()).hexdigest()[:12]}"
-        )
+        self._fallback = self._fallback_name(label, identifier)
         self._refused = not self._valid_name(label)
         if self._refused:
             logger.warning(
@@ -590,10 +686,37 @@ class _WebhookIdentity:
     @staticmethod
     def _valid_name(name: str) -> bool:
         return (
-            1 <= len(name) <= 80
+            1 <= len(name) <= _NAME_LIMIT
             and bool(name.strip())
-            and not re.search(r"discord|clyde", name, re.IGNORECASE)
+            and not _FORBIDDEN_NAME_WORDS.search(name)
         )
+
+    @staticmethod
+    def _readable(name: str) -> str:
+        """`name` with what Discord refuses in it taken out, and cut to length."""
+        cleaned = _NAME_GAP.sub(" ", _FORBIDDEN_NAME_WORDS.sub(" ", name))
+        cleaned = cleaned.strip(" _.-")
+        if len(cleaned) > _NAME_LIMIT:
+            cleaned = cleaned[: _NAME_LIMIT - 1].rstrip() + "…"
+        return cleaned
+
+    @classmethod
+    def _fallback_name(cls, label: str, identifier: str) -> str:
+        """What to post as when Discord will not take `label`.
+
+        The identifier when Discord takes it. Otherwise the label, or failing
+        that the identifier, with the words Discord refuses taken out and cut
+        to Discord's length, so a reader still recognises the agent; and as a
+        last resort `Switch agent`. A name differing from the label only in
+        case is passed over: Discord refusing the label for a reason of its own
+        would refuse that too.
+        """
+        if cls._valid_name(identifier):
+            return identifier
+        for candidate in (cls._readable(label), cls._readable(identifier)):
+            if cls._valid_name(candidate) and candidate.casefold() != label.casefold():
+                return candidate
+        return "Switch agent"
 
     def _fallback_payload(self, payload: dict[str, Any]) -> dict[str, Any]:
         if self._fallback == self._identifier:
@@ -602,9 +725,13 @@ class _WebhookIdentity:
             raise CardRejectedError(
                 "Webhook identity disclosure requires a payload without embeds"
             )
+        named = self._label if self._label.strip() else self._identifier
         disclosure = discord.Embed()
         disclosure.set_footer(
-            text=f"Agent: {self._identifier[:512]} — Discord requires a different sender name."
+            text=(
+                f"From the agent {named[:512]}. Discord doesn't allow that name "
+                f"here, so it's shown as {self._fallback}."
+            )
         )
         return {
             **payload,
@@ -739,7 +866,12 @@ class DiscordAdapter(PlatformAdapter):
         return None
 
     @classmethod
-    async def verify_credentials(cls, connection_config: dict[str, object]) -> None:
+    async def verify_credentials(
+        cls,
+        connection_config: dict[str, object],
+        *,
+        outbound_policy: OutboundPolicy,
+    ) -> None:
         """Log in with the bot token, which fetches the bot's own user.
 
         A bridge on the distributed app holds no token of its own; the
@@ -777,6 +909,23 @@ class DiscordAdapter(PlatformAdapter):
             return "platform_error"
         return None
 
+    @classmethod
+    def classify_error(cls, exc: BaseException) -> BridgeErrorKind | None:
+        """`Forbidden`, `NotFound` and `DiscordServerError` are all
+        `HTTPException`s carrying their status, so the status decides: a 403
+        (the bot lacks a permission in that channel) is `forbidden`, a 401 a
+        token Discord no longer accepts. A 429 the library declined to sleep
+        through is `RateLimited`, which is not one."""
+        if isinstance(exc, discord.LoginFailure):
+            return "auth"
+        if isinstance(exc, discord.RateLimited):
+            return "rate_limited"
+        if isinstance(exc, discord.HTTPException):
+            return error_kind_for_status(exc.status)
+        if isinstance(exc, discord.GatewayNotFound | discord.ConnectionClosed):
+            return "network"
+        return None
+
     # Discord linkifies only http(s), so the `switchdash://` deeplink needs the
     # https redirect (`GATEWAY_PUBLIC_URL`) to be clickable here.
     renders_custom_url_schemes: ClassVar[bool] = False
@@ -792,16 +941,32 @@ class DiscordAdapter(PlatformAdapter):
     # channel root is in none of those, so a reply that names nobody reaches
     # nobody.
     notifies_only_by_mention: ClassVar[bool] = True
+
+    # A thread on Discord is a sidebar entry and a subscription for everyone
+    # in it, so one per message asked at the channel root fills the sidebar.
+    # What answers such a message stays in the channel beside it.
+    threads_answers_to_root_messages: ClassVar[bool] = False
     channel_mention: ClassVar[str | None] = "@everyone"
     #: Discord shows a bot's message to one member of a channel only in answer
     #: to an interaction, and a posted message is not one, so a notice about
     #: it goes to them as a direct message from the bot.
     private_notice_delivery: ClassVar[PrivateNoticeDelivery] = "direct_message"
 
-    # The status is the turn's one post, so the clock rides along with the next
-    # real change rather than rewriting a message somebody is reading. See the
-    # matching choice on Mattermost.
-    redraws_for_elapsed_time: ClassVar[bool] = False
+    # The status is one short line in the channel, watched for its clock, so
+    # the seconds moving is the line doing its job. Every ten seconds for the
+    # first hour; Discord limits edits to messages older than that, so past it
+    # the line shows a timestamp the client keeps current instead.
+    redraws_for_elapsed_time: ClassVar[bool] = True
+    clock_redraw_seconds: ClassVar[float] = 10.0
+    clock_redraws_for_seconds: ClassVar[float | None] = _WRITTEN_CLOCK_SECONDS
+
+    # A cleared attention post would otherwise stay as a second status line.
+    removes_cleared_attention: ClassVar[bool] = True
+
+    # A finished turn's line is only in the way between a question and its
+    # answer: it comes down, ✅ (or ⏹️) takes the place of 👀 on the question,
+    # and the activity is a right-click away (Apps → View activity).
+    removes_finished_status: ClassVar[bool] = True
 
     supports_activity_reactions: ClassVar[bool] = True
     supports_queue_reaction: ClassVar[bool] = True
@@ -822,11 +987,14 @@ class DiscordAdapter(PlatformAdapter):
     # marker carried some other way would make this True.
     carries_publication_marker: ClassVar[bool] = False
 
-    #: A webhook may delete the messages it sent, and the publication webhook
-    #: sent every card, so no Manage Messages permission is involved and none
-    #: is in the documented install. A DM card is the bot's own message, which
-    #: it may always delete.
-    removes_answered_cards: ClassVar[bool] = True
+    #: An answered, cancelled or expired card is edited down to one line saying
+    #: what became of it and who decided (`request_record`), with its buttons
+    #: taken off, rather than deleted. A deleted card left the channel with no
+    #: sign that a question had been asked and answered, and a person whose
+    #: press settled it was told nothing at all. `remove_publication` is kept
+    #: and kept honest because the flag is the whole of the decision and the
+    #: deletion is what a reversal would need.
+    removes_answered_cards: ClassVar[bool] = False
 
     @classmethod
     def claimed_workspace(cls, connection_config: dict[str, object]) -> str | None:
@@ -893,6 +1061,11 @@ class DiscordAdapter(PlatformAdapter):
         # so anything wider would risk turning a passing "@moderators" into a
         # real ping of somebody's real role.
         self._agent_role_ids: dict[str, int] = {}
+        # Every agent of the workspace, by name, with the name people see for
+        # it: what an argument naming an agent suggests (`suggest_agents`).
+        # Kept from the identity calls, which name every agent at start and
+        # each one as it changes.
+        self._agent_labels: dict[str, str] = {}
         # Account commands run as slash commands, acknowledged privately and
         # waiting on their answer (`answer_command`), by interaction id.
         self._held_commands: dict[str, discord.Interaction] = {}
@@ -967,8 +1140,21 @@ class DiscordAdapter(PlatformAdapter):
         conn.set_channel_update_handler(self.dispatch_channel_update)
         conn.set_member_change_handler(self._member_changes.add)
         conn.set_permission_change_handler(self._permission_changes.add)
+        conn.set_takeback_handlers(
+            on_message_delete=self.dispatch_message_delete,
+            on_bulk_message_delete=self.dispatch_bulk_message_delete,
+            on_message_edit=self.dispatch_message_edit,
+            on_channel_delete=self.dispatch_channel_delete,
+            on_thread_delete=self.dispatch_thread_delete,
+        )
+        conn.set_reaction_handler(self._on_own_connection_reaction)
         await conn.connect(
-            commands=build_app_commands(self._handle_slash_command, self.feature_flags),
+            commands=[
+                *build_app_commands(
+                    self._handle_slash_command, self.suggest_agents, self.feature_flags
+                ),
+                *build_message_commands(self.view_activity_of),
+            ],
         )
         logger.info(
             "Discord adapter connected as %s (guild %s)",
@@ -982,6 +1168,8 @@ class DiscordAdapter(PlatformAdapter):
         intents.guilds = True
         intents.guild_messages = True
         intents.dm_messages = True
+        intents.guild_reactions = True
+        intents.dm_reactions = True
         intents.message_content = True
         intents.members = True
         return intents
@@ -1080,6 +1268,127 @@ class DiscordAdapter(PlatformAdapter):
         self._channel_names_seen.add(after.id)
         if self._on_channel_named is not None:
             await self._on_channel_named(str(after.id), before.name, after.name)
+
+    # ── Taken back on Discord ────────────────────────────────────────────────
+    #
+    # Reported in the forms `_handle_message` gave the post: the channel is a
+    # thread's parent, since a thread is a Switch thread in its parent's room,
+    # and the ref is `<channel or thread id>:<message id>`. Posts the bridge
+    # made, and ones it never relayed, are the bridge core's to ignore.
+
+    def _not_this_guild(self, guild_id: int | None) -> bool:
+        """An event from another guild the bot token is in. A guild-less one is
+        a direct message, which only a bridge with its own connection is
+        handed."""
+        return guild_id is not None and guild_id != self._guild_id
+
+    async def _room_channel_id(self, channel_id: int) -> str:
+        """The channel a post in `channel_id` came in under: the parent of a
+        thread, the channel itself otherwise."""
+        channel = await self._get_channel(channel_id)
+        parent_id = getattr(channel, "parent_id", None)
+        return str(parent_id if parent_id is not None else channel.id)
+
+    async def dispatch_message_delete(
+        self, payload: discord.RawMessageDeleteEvent
+    ) -> None:
+        if self._not_this_guild(payload.guild_id):
+            return
+        await self.report_message_deleted(
+            await self._room_channel_id(payload.channel_id),
+            f"{payload.channel_id}:{payload.message_id}",
+        )
+
+    async def _on_own_connection_reaction(
+        self, payload: discord.RawReactionActionEvent, added: bool
+    ) -> None:
+        await self.dispatch_reaction(payload, added=added)
+
+    async def dispatch_reaction(
+        self, payload: discord.RawReactionActionEvent, *, added: bool
+    ) -> None:
+        """A reaction added to a message or taken off it. Discord names a
+        standard emoji by its character and gives a server's own emoji an id,
+        which is how a custom one is told apart. The bot's own are left out."""
+        if self._not_this_guild(payload.guild_id):
+            return
+        if payload.user_id == self._require_connection().bot_user_id:
+            return
+        emoji = payload.emoji
+        await self.report_reaction(
+            await self._room_channel_id(payload.channel_id),
+            f"{payload.channel_id}:{payload.message_id}",
+            sender_id=str(payload.user_id),
+            reaction=str(emoji.name or ""),
+            custom=emoji.id is not None,
+            added=added,
+        )
+
+    async def dispatch_bulk_message_delete(
+        self, payload: discord.RawBulkMessageDeleteEvent
+    ) -> None:
+        """A moderator's purge: each message is reported on its own, and one
+        that fails is logged and does not stop the rest."""
+        if self._not_this_guild(payload.guild_id):
+            return
+        channel_id = await self._room_channel_id(payload.channel_id)
+        for message_id in sorted(payload.message_ids):
+            message_ref = f"{payload.channel_id}:{message_id}"
+            try:
+                await self.report_message_deleted(channel_id, message_ref)
+            except Exception:
+                logger.exception(
+                    "Failed to follow the bulk deletion of Discord message %s",
+                    message_ref,
+                )
+
+    async def dispatch_message_edit(
+        self, payload: discord.RawMessageUpdateEvent
+    ) -> None:
+        """Reported only when the words changed. Discord sends an update for a
+        link preview or embed arriving too, with no edit time on a message
+        never edited, and the same words where discord.py held the old copy.
+
+        Empty words are not reported: without the message content intent
+        Discord withholds a message's words unless it mentions the bot, so an
+        edit that drops the mention would read as the author erasing them."""
+        if self._not_this_guild(payload.guild_id):
+            return
+        message = payload.message
+        if message.author.id == self._require_connection().bot_user_id:
+            return
+        webhook_id = getattr(message, "webhook_id", None)
+        if webhook_id and webhook_id in self._webhook_ids:
+            return
+        if message.edited_at is None:
+            return
+        content = str(message.content or "")
+        if not content:
+            return
+        cached = payload.cached_message
+        if cached is not None and cached.content == content:
+            return
+        await self.report_message_edited(
+            await self._room_channel_id(payload.channel_id),
+            f"{payload.channel_id}:{payload.message_id}",
+            content,
+        )
+
+    async def dispatch_channel_delete(self, channel: discord.abc.GuildChannel) -> None:
+        if self._not_this_guild(channel.guild.id):
+            return
+        await self.report_channel_removed(str(channel.id), deleted=True)
+
+    async def dispatch_thread_delete(
+        self, payload: discord.RawThreadDeleteEvent
+    ) -> None:
+        """A deleted thread is reported as a deleted channel, for a room bound
+        to the thread itself. Its posts relayed into the parent channel's room
+        stay there: Discord sends no deletion for each, and the bridge core has
+        no way yet to delete a thread of a room."""
+        if self._not_this_guild(payload.guild_id):
+            return
+        await self.report_channel_removed(str(payload.thread_id), deleted=True)
 
     async def dispatch_interaction(self, interaction: discord.Interaction) -> None:
         """Handle one press on a card's button the shared client routed here.
@@ -1476,12 +1785,14 @@ class DiscordAdapter(PlatformAdapter):
             # DM channels have no webhooks, so no per-message identity — fall
             # back to a bot post with the agent name inlined.
             label = await self.agent_label_for_body(sender_name)
+            labelled = f"**{label}**: {content}"
+            dm_mentions = self._mentions_allowed(labelled, everyone=False)
             return await self._send_chunked(
-                f"**{label}**: {content}",
+                labelled,
                 lambda part: target.send(
                     part,
                     suppress_embeds=True,
-                    allowed_mentions=NO_MASS_MENTIONS,
+                    allowed_mentions=dm_mentions,
                 ),
                 where=f"DM {channel_id}",
             )
@@ -1512,7 +1823,7 @@ class DiscordAdapter(PlatformAdapter):
         # chunk and could split one message across two different avatars.
         agent = await self.agent_rendering(sender_name)
         identity = _WebhookIdentity(agent.field_label, sender_name)
-        allowed_mentions = _ROOM_WIDE_MENTION if room_wide_mention else NO_MASS_MENTIONS
+        allowed_mentions = self._mentions_allowed(content, everyone=room_wide_mention)
         return await self._send_chunked(
             content,
             lambda part: identity.send(
@@ -1559,8 +1870,8 @@ class DiscordAdapter(PlatformAdapter):
                     f"the card's text is {len(content)} characters, over Discord's "
                     f"{MAX_MESSAGE}"
                 )
-            allowed_mentions = (
-                _ROOM_WIDE_MENTION if room_wide_mention else NO_MASS_MENTIONS
+            allowed_mentions = self._mentions_allowed(
+                content, everyone=room_wide_mention
             )
             presses = self._on_interaction is not None
             if lobby:
@@ -1754,7 +2065,7 @@ class DiscordAdapter(PlatformAdapter):
                 msg = await target.send(
                     content,
                     file=discord.File(io.BytesIO(data), filename=filename),
-                    allowed_mentions=NO_MASS_MENTIONS,
+                    allowed_mentions=self._mentions_allowed(content, everyone=False),
                 )
                 return f"{msg.channel.id}:{msg.id}"
             except discord.HTTPException:
@@ -1794,7 +2105,7 @@ class DiscordAdapter(PlatformAdapter):
                     "content": body,
                     "avatar_url": agent.icon_url,
                     "file": discord.File(io.BytesIO(data), filename=filename),
-                    "allowed_mentions": NO_MASS_MENTIONS,
+                    "allowed_mentions": self._mentions_allowed(body, everyone=False),
                     "wait": True,
                     **kwargs,
                 },
@@ -1851,8 +2162,7 @@ class DiscordAdapter(PlatformAdapter):
             return f"!{name} {argument}"
         # The shared connection is not given message text, so only the slash
         # command reaches Switch. Discord names each argument as its own field.
-        option = COMMANDS_BY_NAME[name].args_spec[0].name
-        return f"/{name} {option}:{argument.removeprefix('@')}"
+        return slash_form(name, argument)
 
     @classmethod
     def link_code_instructions(
@@ -1876,6 +2186,59 @@ class DiscordAdapter(PlatformAdapter):
         option = COMMANDS_BY_NAME["unlink-account"].args_spec[0].name
         return f"run `/unlink-account {option}:{name}` in a server channel Switch is in"
 
+    def _hears_only_mentions(self) -> bool:
+        """Whether Discord withholds a server message's text from this bridge
+        unless it mentions the bot or replies to one of the bot's own posts.
+
+        So it is for the distributed app's shared connection while it goes
+        without the message-content intent (`discord_app_message_content`).
+        A typed `!command`, a mention of an agent's role and a reply to an
+        agent's message (a webhook's post, not the bot's) then arrive with no
+        text, and what reaches Switch is a message that mentions the bot and
+        a slash command."""
+        return not self._require_connection().has_message_content_intent
+
+    def _app_mention(self) -> str:
+        return self.render_app_mention(str(self._require_connection().bot_user_id))
+
+    async def sees_only_replies_and_commands(self, channel_id: str) -> bool:
+        return self._hears_only_mentions()
+
+    async def agent_greeting(
+        self, channel_id: str, agent_name: str, greeting: str
+    ) -> str:
+        """The greeting, and where to find what the agent did once its line
+        has gone (`removes_finished_status`): the one place a channel is told
+        about the Apps menu. Where Discord shows the bridge only messages that
+        mention the bot, a mention of the agent's role alone arrives empty, so
+        the greeting says to mention the bot with it."""
+        if not self._hears_only_mentions():
+            return f"{greeting} {_GREETING_HINT}"
+        app = self._app_mention()
+        return (
+            f"Hi! Switch only sees messages here that mention {app}, so mention "
+            f"{app} and @{agent_name} together when you need me. {_GREETING_HINT}"
+        )
+
+    def replies_and_commands_hint(self) -> str:
+        app = self._app_mention()
+        return (
+            f"Switch only sees messages here that mention {app}, so once an "
+            f"agent is in the room, mention {app} together with the agent's "
+            "@name to talk to it."
+        )
+
+    def lobby_notice(self, command: str | None) -> str:
+        """Discord has no Start, and the bot writes here itself: link prompts
+        and private notices about a message. Only a bridge with its own
+        connection hears a direct message at all; the shared connection asks
+        Discord for none."""
+        return (
+            "👋 I only send notices and link prompts here: agents don't answer "
+            "direct messages. To talk to one, @-mention it in a channel of a "
+            "server Switch is in."
+        )
+
     async def answer_command(self, command: InboundCommand, text: str) -> None:
         """Answer an account command where only its sender sees it.
 
@@ -1894,11 +2257,12 @@ class DiscordAdapter(PlatformAdapter):
                     command.command,
                 )
             else:
+                answer = self.translate_outbound(text)
                 try:
                     await interaction.followup.send(
-                        self.translate_outbound(text),
+                        answer,
                         ephemeral=True,
-                        allowed_mentions=NO_MASS_MENTIONS,
+                        allowed_mentions=self._mentions_allowed(answer, everyone=False),
                     )
                     return
                 except discord.HTTPException as e:
@@ -1946,11 +2310,12 @@ class DiscordAdapter(PlatformAdapter):
         try:
             user = await client.fetch_user(int(external_user_id))
             channel = await user.create_dm()
+            body = self.translate_outbound(prompt.text)
             message = await channel.send(
-                self.translate_outbound(prompt.text),
+                body,
                 view=view,
                 suppress_embeds=True,
-                allowed_mentions=NO_MASS_MENTIONS,
+                allowed_mentions=self._mentions_allowed(body, everyone=False),
             )
         except (ValueError, discord.NotFound) as e:
             raise DirectMessageUnavailable(
@@ -1975,10 +2340,11 @@ class DiscordAdapter(PlatformAdapter):
             channel = self._require_client().get_partial_messageable(
                 int(channel_id), type=discord.ChannelType.private
             )
+            settled = self.translate_outbound(text)
             await channel.get_partial_message(int(message_id)).edit(
-                content=self.translate_outbound(text),
+                content=settled,
                 view=None,
-                allowed_mentions=NO_MASS_MENTIONS,
+                allowed_mentions=self._mentions_allowed(settled, everyone=False),
             )
         except Exception as e:
             logger.warning(
@@ -1997,6 +2363,10 @@ class DiscordAdapter(PlatformAdapter):
         message_type: str | None = None,
         drawn: str | None = None,
     ) -> str | None:
+        if content.startswith(HELP_HEADING):
+            # The commands are the same everywhere; where a turn's activity is
+            # once its line has gone is Discord's alone.
+            content = f"{content}\n\n**To see what an agent did**: {_APPS_MENU_HINT}."
         # Renders its own body: every caller of `admin_message` passes Switch
         # Markdown, so the conversion belongs here rather than at each of
         # them — one of them forgetting is how a notice reached a chat with
@@ -2021,10 +2391,16 @@ class DiscordAdapter(PlatformAdapter):
             )
             return None
 
+        if self._hears_only_mentions():
+            # A typed `!command` never reaches Switch here, so `!help` and
+            # every notice name the slash command instead.
+            content = slash_forms_in(content)
+        body = self._admin_body(self.translate_outbound(content), drawn)
+        mentions = self._mentions_allowed(body, everyone=False)
         return await self._send_chunked(
-            self._admin_body(self.translate_outbound(content), drawn),
+            body,
             lambda part: target.send(
-                part, suppress_embeds=True, allowed_mentions=NO_MASS_MENTIONS
+                part, suppress_embeds=True, allowed_mentions=mentions
             ),
             where=f"channel {channel_id}",
         )
@@ -2049,12 +2425,13 @@ class DiscordAdapter(PlatformAdapter):
             f"About your message in <#{channel_id}>:\n"
             f"{self.translate_outbound(content)}"
         )
+        mentions = self._mentions_allowed(body, everyone=False)
         try:
             for chunk in chunk_message(body):
                 await user.send(
                     chunk,
                     suppress_embeds=True,
-                    allowed_mentions=NO_MASS_MENTIONS,
+                    allowed_mentions=mentions,
                 )
         except discord.Forbidden as refused:
             raise PrivateNoticeRefused(str(refused)) from refused
@@ -2072,7 +2449,12 @@ class DiscordAdapter(PlatformAdapter):
             kwargs["thread"] = discord.Object(id=int(location_id))
         try:
             webhook = await self._get_webhook(int(channel_id))
-            await webhook.edit_message(int(message_id), content=new_content, **kwargs)
+            await webhook.edit_message(
+                int(message_id),
+                content=new_content,
+                allowed_mentions=self._mentions_allowed(new_content, everyone=False),
+                **kwargs,
+            )
             return
         except discord.NotFound:
             pass
@@ -2085,7 +2467,10 @@ class DiscordAdapter(PlatformAdapter):
         try:
             target = await self._get_channel(int(location_id or channel_id))
             msg = await target.fetch_message(int(message_id))
-            await msg.edit(content=new_content)
+            await msg.edit(
+                content=new_content,
+                allowed_mentions=self._mentions_allowed(new_content, everyone=False),
+            )
         except discord.HTTPException as e:
             logger.error("Failed to update Discord message %s: %s", message_ref, e)
 
@@ -2189,21 +2574,51 @@ class DiscordAdapter(PlatformAdapter):
             if content.notify_unreachable:
                 lines.append(self.unnotified_notice())
             tail = "".join(f"\n{line}" for line in lines)
-            body = (
-                turn_status(
+            room = max(1, limit - len(tail))
+            if content.error_summary:
+                body = turn_status(
                     content.items,
                     content.turn,
                     escape=escape,
-                    limit=max(1, limit - len(tail)),
+                    limit=room,
                     markup=markup,
                     elapsed_seconds=content.elapsed_seconds,
                     mention=mention,
                     error_summary=content.error_summary,
                     tool_detail=True,
                 )
-                + tail
+            else:
+                ended = content.turn.status in TURN_ENDED
+                line = turn_line(
+                    content.items,
+                    content.turn,
+                    markup=markup,
+                    escape=escape,
+                    limit=max(1, room - len(_SUBTEXT)),
+                    clock=_turn_clock(content.elapsed_seconds, ended=ended),
+                    awaiting=content.awaiting,
+                )
+                if ended:
+                    # A finished turn steps back into small grey text: it is
+                    # the record of the turn now, not something to watch. The
+                    # mark only works at the start of a line, so it goes
+                    # before a DM's name prefix too.
+                    return Drawn(
+                        text=f"{_SUBTEXT}{prefix}{line}{tail}", answerable=False
+                    )
+                body = line
+            return Drawn(text=f"{prefix}{body}{tail}", answerable=False)
+        if content.request.state in ("resolved", "closed"):
+            record = request_record(
+                content.request,
+                content.reference,
+                escape=escape,
+                limit=max(1, limit - len(_SUBTEXT)),
+                markup=markup,
+                responder=responder,
             )
-            return Drawn(text=f"{prefix}{body}", answerable=False)
+            # Settled, it is a record like a finished turn, in the same grey.
+            return Drawn(text=f"{_SUBTEXT}{prefix}{record}", answerable=False)
         # The mention goes on its own line rather than in front of the heading:
         # a card is a block, and a handle wedged before "**Permission needed**"
         # reads as part of the heading.
@@ -2381,11 +2796,11 @@ class DiscordAdapter(PlatformAdapter):
         """What a status message offers: the way into its tool log, and the
         way to end what it is describing.
 
-        Discord's status is three lines: where the turn got to, what it is
-        doing, and how the calls went. Slack posts the calls themselves into
-        the channel beside it; here they are a press away and private to
-        whoever presses, which is a placement decision rather than an access
-        one — the same list, read by one person instead of by a channel.
+        Discord's status is one line: what the turn is doing and for how
+        long. Slack posts the calls themselves into the channel beside it;
+        here they are a press away and private to whoever presses, which is a
+        placement decision rather than an access one — the same list, read by
+        one person instead of by a channel.
 
         The two are offered on their own terms, because they are answered by
         different halves of the bridge and either half can be missing. Reading
@@ -2501,7 +2916,8 @@ class DiscordAdapter(PlatformAdapter):
                 sent = await target.send(
                     text,
                     suppress_embeds=True,
-                    allowed_mentions=NO_MASS_MENTIONS,
+                    allowed_mentions=self._mentions_allowed(text, everyone=False),
+                    silent=_quiet(content),
                     **kwargs,
                 )
             except Exception as error:
@@ -2535,8 +2951,9 @@ class DiscordAdapter(PlatformAdapter):
                 "content": text,
                 "avatar_url": agent.icon_url,
                 "suppress_embeds": True,
-                "allowed_mentions": NO_MASS_MENTIONS,
+                "allowed_mentions": self._mentions_allowed(text, everyone=False),
                 "wait": True,
+                "silent": _quiet(content),
             }
             if thread is not None:
                 payload["thread"] = thread
@@ -2636,10 +3053,9 @@ class DiscordAdapter(PlatformAdapter):
         final state and stays where it was published — in a thread, at the
         channel root or in a DM alike — as the record that the turn ran, how
         long it took and where to open it. Deleting it at the channel root left
-        a reader scrolling back with none of that. An answered request card is
-        the one thing that does come down, through `remove_publication`: it
-        offers buttons nobody may press again, and what it decided is in the
-        session rather than in the card.
+        a reader scrolling back with none of that. A settled request card is
+        edited too, down to the one line `request_record` draws, with its
+        buttons taken off.
 
         Not `update_message`, which logs and returns. That is right for a
         status line nobody is waiting on and wrong here: a card that failed to
@@ -2724,7 +3140,9 @@ class DiscordAdapter(PlatformAdapter):
                 target = await self._get_channel(int(location_id or channel_id))
                 message = await target.fetch_message(int(message_id))
                 await message.edit(
-                    content=text, view=view, allowed_mentions=NO_MASS_MENTIONS
+                    content=text,
+                    view=view,
+                    allowed_mentions=self._mentions_allowed(text, everyone=False),
                 )
                 return
             kwargs: dict[str, Any] = {}
@@ -2735,7 +3153,7 @@ class DiscordAdapter(PlatformAdapter):
                 int(message_id),
                 content=text,
                 view=view,
-                allowed_mentions=NO_MASS_MENTIONS,
+                allowed_mentions=self._mentions_allowed(text, everyone=False),
                 **kwargs,
             )
         except Exception as error:
@@ -2896,6 +3314,73 @@ class DiscordAdapter(PlatformAdapter):
             message_ref,
             error,
         )
+
+    def listening(self) -> bool:
+        """Whether the Gateway's events reach this bridge: its connection is
+        open as the socket, not logged in for the API alone
+        (`SupportsReadBack`)."""
+        connection = self._connection
+        client = connection.client_or_none if connection is not None else None
+        return client is not None and client.is_ready()
+
+    async def read_back(self, since: datetime, channel_ids: Collection[str]) -> int:
+        """Hand on what people said in these channels, and in the threads
+        open under them, after `since`, as the gateway would have
+        (`SupportsReadBack`): Discord sends nothing again to a bot that was
+        not connected. A channel and its threads feed one room, so their
+        messages are handed on together in the order they were sent. A
+        place with nothing newer than `since` is not read, and how far back
+        `since` goes is what bounds the rest.
+
+        What was handed on already is handed on again rather than skipped:
+        it may be a live message waiting for this read-back, and a reply
+        read back before it would lose its thread. A post or a command
+        handed on twice is written once."""
+        bot_user_id = self._require_connection().bot_user_id
+        handed = 0
+        for channel_id in channel_ids:
+            said: list[Any] = []
+            for place in await self._read_back_places(int(channel_id), since):
+                try:
+                    async for message in place.history(
+                        after=since, limit=None, oldest_first=True
+                    ):
+                        if message.webhook_id is None and not message.author.bot:
+                            said.append(message)
+                except discord.HTTPException as e:
+                    logger.warning(
+                        "Could not read back Discord channel %s: %s", place.id, e
+                    )
+            for message in sorted(said, key=lambda message: message.id):
+                if message.type not in ALLOWED_MESSAGE_TYPES:
+                    continue
+                self._remember_seen(message.id)
+                try:
+                    await self._hand_on(message, bot_user_id)
+                except Exception:
+                    logger.exception(
+                        "Could not hand on Discord message %s read back from "
+                        "channel %s",
+                        message.id,
+                        channel_id,
+                    )
+                    continue
+                handed += 1
+        return handed
+
+    async def _read_back_places(self, channel_id: int, since: datetime) -> list[Any]:
+        """The channel and the threads open under it, those with a message
+        after `since`."""
+        try:
+            channel = await self._get_channel(channel_id)
+        except (discord.HTTPException, ChannelNotBindable) as e:
+            logger.warning("Could not read back Discord channel %s: %s", channel_id, e)
+            return []
+        return [
+            place
+            for place in [channel, *getattr(channel, "threads", [])]
+            if _said_after(getattr(place, "last_message_id", None), since)
+        ]
 
     async def find_request_card(
         self,
@@ -3616,6 +4101,7 @@ class DiscordAdapter(PlatformAdapter):
         completable and to arrive as a structured mention, and mentioning it
         notifies nobody.
         """
+        self._agent_labels[agent.name] = agent.display_name or agent.name
         if not self._agent_roles_available():
             return
         agent_name = agent.name
@@ -3675,6 +4161,8 @@ class DiscordAdapter(PlatformAdapter):
 
         Falls back to provisioning a fresh role when the old one cannot be
         found, as on a server where the agent never had one."""
+        self._agent_labels.pop(old_name, None)
+        self._agent_labels[agent.name] = agent.display_name or agent.name
         if not self._agent_roles_available():
             return
         if not self._listening:
@@ -3709,6 +4197,7 @@ class DiscordAdapter(PlatformAdapter):
         name may be somebody's real role. One with members is therefore left
         alone and said so, since an agent's own role never has any.
         """
+        self._agent_labels.pop(agent.name, None)
         if not self._agent_roles_available():
             return
         agent_name = agent.name
@@ -3746,6 +4235,18 @@ class DiscordAdapter(PlatformAdapter):
             )
             return
         logger.info("Deleted Discord role %s for agent %s", role.id, agent_name)
+
+    async def update_agent_identity(self, agent: AgentIdentity) -> None:
+        """The role keeps the agent's name, which is what it is found by;
+        only what an argument naming the agent suggests changes."""
+        self._agent_labels[agent.name] = agent.display_name or agent.name
+
+    async def suggest_agents(
+        self, interaction: discord.Interaction, current: str
+    ) -> list[app_commands.Choice[str]]:
+        """The workspace's agents to suggest for an argument that names one,
+        matching what has been typed so far (`agent_choices`)."""
+        return agent_choices(self._agent_labels, current)
 
     # ── Agent roles ──────────────────────────────────────────────────────────
 
@@ -3790,11 +4291,24 @@ class DiscordAdapter(PlatformAdapter):
     # ── Translation ──────────────────────────────────────────────────────────
 
     def _render_outbound(self, content: str) -> str:
-        # Discord renders markdown natively (bold, code, headers, masked
-        # links), so only @name mentions need rewriting to real Discord
-        # mentions: a resolved user, or an agent that has a role of its own so
-        # it reads as the same pill a person would have picked from the `@`
-        # menu. Unknown names stay plain text.
+        """Switch Markdown for Discord, whose only live mentions are the ones
+        this wrote.
+
+        Discord renders markdown natively (bold, code, headers, masked links),
+        so only mentions need work. A mention already in `content` came from
+        text Switch did not write — a page an agent quoted, a message pasted
+        into the room — so it is broken first, with a zero-width space after
+        its `<`, and shows as written. Then each `@name` becomes a real
+        Discord mention: a resolved user, or an agent that has a role of its
+        own so it reads as the same pill a person would have picked from the
+        `@` menu. Unknown names stay plain text. Every live mention in the
+        result is therefore one this resolved, which is what
+        `_mentions_allowed` lets notify.
+
+        The app's own mention is put back, as Slack's is: it is how a notice
+        from the bridge core names the app (`render_app_mention`), and it
+        notifies nobody."""
+
         def _replace(match: re.Match[str]) -> str:
             user_id = self._username_to_id.get(match.group(1))
             if user_id:
@@ -3802,7 +4316,45 @@ class DiscordAdapter(PlatformAdapter):
             role_id = self._agent_role_ids.get(match.group(1).casefold())
             return f"<@&{role_id}>" if role_id else match.group(0)
 
-        return re.sub(r"@([a-z0-9][a-z0-9._-]*)", _replace, content)
+        defused = _MENTION_OPENING.sub("<" + _ZERO_WIDTH_SPACE, content)
+        own = self._connection.bot_user_id if self._connection is not None else 0
+        if own:
+            defused = defused.replace(f"<{_ZERO_WIDTH_SPACE}@{own}>", f"<@{own}>")
+        return sub_outside_inline_code(r"@([a-z0-9][a-z0-9._-]*)", _replace, defused)
+
+    def _mentions_allowed(
+        self, text: str, *, everyone: bool
+    ) -> discord.AllowedMentions:
+        """Who `text` may notify: the people and agent roles this adapter
+        wrote a mention of for this message, and nobody else.
+
+        Discord pings every `<@id>` and `<@&id>` in a message's raw content
+        unless the request lists the ones that may. Text Switch did not write
+        — an agent echoing a web page, or a message pasted into the room — can
+        carry one naming anybody, a role as wide as the whole server included,
+        and an id the bridge has seen before is no safer than one it has not.
+        So no such mention reaches here live: `_render_outbound` breaks every
+        mention in the text it is given before it turns `@name`s into
+        mentions, and `escape_label_for_body` breaks any in a name. What is
+        left are the mentions this adapter wrote for this message — an
+        `@name` it resolved, or the person a card is for (`_mention`) — and
+        those are exactly the ones listed.
+
+        `everyone` is for a message the server marked as room-wide
+        (`render_room_wide_mention`), which needs `@everyone` permitted on the
+        request as well as written in the text. Nothing else sets it.
+        """
+        users = sorted({int(found) for found in _USER_MENTION.findall(text)})
+        roles = sorted({int(found) for found in _ROLE_MENTION.findall(text)})
+        return discord.AllowedMentions(
+            everyone=everyone,
+            users=[
+                discord.Object(id=user) for user in users[:_ALLOWED_MENTION_IDS_MAX]
+            ],
+            roles=[
+                discord.Object(id=role) for role in roles[:_ALLOWED_MENTION_IDS_MAX]
+            ],
+        )
 
     def defuse_mass_mentions(self, text: str) -> str:
         """Defuse the words as prose: `allowed_mentions` is Discord's guard.
@@ -3895,13 +4447,19 @@ class DiscordAdapter(PlatformAdapter):
             return
         if message.type not in ALLOWED_MESSAGE_TYPES:
             return
-
         if message.id in self._seen_ids:
             return
-        self._seen_ids[message.id] = None
+        self._remember_seen(message.id)
+        await self._hand_on(message, bot_user_id)
+
+    def _remember_seen(self, message_id: int) -> None:
+        self._seen_ids[message_id] = None
         if len(self._seen_ids) > self._seen_ids_max:
             self._seen_ids.popitem(last=False)
 
+    async def _hand_on(self, message: Any, bot_user_id: int) -> None:
+        """Hand a message on to the bridge, as a command or as a message."""
+        author = message.author
         channel = message.channel
         # A message inside a thread is bridged into the PARENT channel's room,
         # threaded under the thread's root message (thread id == root message
@@ -3924,21 +4482,21 @@ class DiscordAdapter(PlatformAdapter):
         channel_type = self._channel_type_of(channel)
         message_ref = f"{channel.id}:{message.id}"
 
-        stripped = content.strip()
-        if stripped.startswith("!") and self._on_command:
-            parts = stripped.split(None, 1)
+        typed = _TYPED_COMMAND.fullmatch(content.strip())
+        if typed is not None and self._on_command:
             # An ordinary message is translated downstream, but a command
             # branches off before that — and its arguments are exactly where a
             # mention picked from the `@` menu lands, as `<@&123>` markup the
             # dispatcher cannot match a name against.
-            args = self.translate_inbound(parts[1].strip()) if len(parts) > 1 else ""
+            raw_args = (typed.group(2) or "").strip()
+            args = self.translate_inbound(raw_args) if raw_args else ""
             await self._on_command(
                 InboundCommand(
                     channel_id=channel_id,
                     channel_type=channel_type,
                     sender_id=str(author.id),
                     sender_name=username,
-                    command=parts[0].lstrip("!"),
+                    command=typed.group(1),
                     args=args,
                     message_ref=message_ref,
                     root_id=root_id,
@@ -4148,9 +4706,36 @@ class DiscordAdapter(PlatformAdapter):
                 channel.id,
             )
             return
-        await self._show_activity(interaction, ref)
+        await self._show_activity(interaction, ref, from_status=True)
 
-    async def _show_activity(self, interaction: discord.Interaction, ref: str) -> None:
+    async def view_activity_of(
+        self, interaction: discord.Interaction, message: discord.Message
+    ) -> None:
+        """Show one reader the activity behind a message, from its Apps menu.
+
+        Used on a message somebody asked an agent something with, it opens the
+        turn that message started — which, once that turn's status has come
+        down (`removes_finished_status`), is the only way into it. Used on a status of ours while it runs,
+        it is the View activity button by another route. Answered privately
+        either way, and checked against the conversation the message is in,
+        as the button is.
+        """
+        try:
+            await interaction.response.defer(ephemeral=True, thinking=True)
+        except discord.HTTPException:
+            logger.exception(
+                "Discord would not accept the acknowledgement of View activity "
+                "on message %s, so nothing is shown.",
+                message.id,
+            )
+            return
+        await self._show_activity(
+            interaction, f"{message.channel.id}:{message.id}", from_status=False
+        )
+
+    async def _show_activity(
+        self, interaction: discord.Interaction, ref: str, *, from_status: bool
+    ) -> None:
         """Read the turn behind `ref` and put it in front of this reader alone.
 
         The reader is authorised against the conversation `ref` names, never
@@ -4220,19 +4805,29 @@ class DiscordAdapter(PlatformAdapter):
             await self._privately(interaction, ACTIVITY_FAILED, ref)
             return
         if snapshot is None:
-            await self._privately(interaction, ACTIVITY_GONE, ref)
+            missing = ACTIVITY_GONE if from_status else _NO_ACTIVITY_HERE
+            await self._privately(interaction, missing, ref)
             return
-        await self._privately(interaction, self._activity_text(snapshot), ref)
+        await self._privately(
+            interaction, self._activity_text(snapshot, from_status=from_status), ref
+        )
 
-    def _activity_text(self, snapshot: ActivitySnapshot) -> str:
+    def _activity_text(self, snapshot: ActivitySnapshot, *, from_status: bool) -> str:
         """The tool log, and when it was read.
 
         The time is Discord's own relative stamp, which the client rewrites as
         it ages: a view left open says "20 minutes ago" without anything here
         having to refresh it, so a reader can tell a stale snapshot from a
         current one before deciding whether to press.
+
+        `from_status` is a reader who opened it from a running turn's line,
+        which goes away when the turn ends well (`removes_finished_status`).
+        They are told where the log will be then, at the moment they have
+        shown they want it: the Apps menu is otherwise easy never to find.
         """
         stamp = f"Read <t:{int(snapshot.read_at.timestamp())}:R>"
+        if from_status and snapshot.turn.status not in TURN_ENDED:
+            stamp = f"{stamp}\n{_SUBTEXT}{_LOG_STAYS_HINT}"
         body = activity_log(
             snapshot.items,
             snapshot.turn,
@@ -4420,23 +5015,123 @@ class DiscordAdapter(PlatformAdapter):
         thread_ref: str | None,
         text: str,
     ) -> None:
-        """Tell one person their answer did not land, where they can see it.
+        """Tell one person something about the answer they gave a card, where
+        only they can see it.
 
         A press is told in a follow-up to the press itself: visible to them
         alone, which costs the channel nothing and reaches them without the bot
         having to be able to open a DM with them.
 
-        A typed answer has no press to follow up, so it falls back to the base:
-        said in the card's own thread, where everyone reading it sees a notice
-        addressed to someone else. That is the platform's limit rather than a
-        choice — nothing but an interaction gives a bot a private reply in a
-        channel.
+        A typed message has no press to follow up, and nothing but an
+        interaction gives a bot a reply in a channel that one member alone
+        sees, so it is told the way `private_notice_delivery` says: a direct
+        message from the bot. Someone who takes no direct messages from the
+        server's members is told beside the card instead (`_tell_beside_card`),
+        where everyone reading sees it. In a DM the card's own channel is
+        already private, so that is where it goes.
+
+        Never raises, for the base's reason: this runs on the inbound path of
+        every message, ahead of the relay.
         """
         notices = _PRESS_NOTICE.get()
         if notices is not None:
             notices.append(text)
             return
-        await super().tell_actor(channel_id, actor_ref, actor_name, thread_ref, text)
+        try:
+            target = await self._get_channel(int(channel_id))
+            lobby = self._channel_type_of(target) == "lobby"
+        except Exception:
+            logger.warning(
+                "Could not tell whether Discord channel %s is a DM; telling %s "
+                "about their answer by direct message.",
+                channel_id,
+                actor_ref,
+                exc_info=True,
+            )
+            lobby = False
+        if not lobby:
+            try:
+                await self.notify_privately(
+                    channel_id=channel_id,
+                    channel_name=None,
+                    user_id=actor_ref,
+                    content=self.escape_label_for_body(text),
+                    thread_root_id=thread_ref,
+                )
+                return
+            except PrivateNoticeRefused as refused:
+                logger.warning(
+                    "Discord would not let the bot reach %s privately (%s): "
+                    "telling them beside the card in channel %s instead, where "
+                    "everyone reading sees it",
+                    actor_ref,
+                    refused,
+                    channel_id,
+                )
+            except Exception:
+                logger.warning(
+                    "Could not tell %s privately on Discord: telling them beside "
+                    "the card in channel %s instead, where everyone reading sees it",
+                    actor_ref,
+                    channel_id,
+                    exc_info=True,
+                )
+        await self._tell_beside_card(
+            channel_id, actor_ref, actor_name, thread_ref, text
+        )
+
+    async def _tell_beside_card(
+        self,
+        channel_id: str,
+        actor_ref: str,
+        actor_name: str,
+        thread_ref: str | None,
+        text: str,
+    ) -> None:
+        """`tell_actor` in public: in the card's thread where it has one,
+        otherwise in the channel the card is in, never in a thread made for it.
+
+        `thread_ref` is the thread's root or, for a card at the channel root,
+        the card itself, and the two cannot be told apart by their shape, so
+        the question is put to Discord: is there a thread under that message.
+        Opening one under a card at the channel root to hold one notice would
+        be a sidebar entry and a subscription for everyone in the channel.
+
+        Named, because everyone reading it needs to know whose answer this is.
+        A thread Discord will not say anything about is left alone rather than
+        swapped for the channel: it may be private, and its parent is then a
+        different audience.
+        """
+        place: str | None = None
+        if thread_ref is not None:
+            try:
+                thread = await self._reachable_thread(int(channel_id), thread_ref, text)
+            except Exception as error:
+                logger.warning(
+                    "Could not tell %s in %s about their answer: Discord will not "
+                    "say what is under %s (%s). The notice was: %s",
+                    actor_ref,
+                    channel_id,
+                    thread_ref,
+                    error,
+                    text,
+                )
+                return
+            place = thread_ref if thread is not None else None
+        notice = (
+            f"{self.escape_label_for_body(actor_name)}: "
+            f"{self.escape_label_for_body(text)}"
+        )
+        try:
+            await self.admin_message(channel_id, notice, place)
+        except Exception as error:
+            logger.warning(
+                "Could not tell %s in %s about their answer: %s. The notice was: %s",
+                actor_ref,
+                channel_id,
+                error,
+                text,
+            )
 
     # ── Slash commands ───────────────────────────────────────────────────────
 
@@ -4457,10 +5152,19 @@ class DiscordAdapter(PlatformAdapter):
         must be acknowledged within ~3 seconds; and a command's result never
         comes back down this call — the admin client answers with a room message
         that reaches the channel later, outbound. So there is nothing to defer
-        *for*: the ack goes out first, before any Switch work, and the message it
-        posts doubles as the thread root the result is filed under. That mirrors
-        the Slack slash path, which posts the same visible notice because a
-        slash invocation is otherwise invisible to the channel.
+        *for*: the ack goes out first, before any Switch work.
+
+        The ack is public, as the Slack slash path's notice is, because a slash
+        invocation is otherwise invisible to the channel: it is the command's
+        own post, the one a typed `!reset @agent` would have been, and the
+        result is posted after it the way a typed command's is, in the channel
+        or in the thread the command was run in (`answer_thread`), never in a
+        thread opened for it. The ack says the command is running until it is
+        in the room, and is then left as the invocation alone: nothing reads as
+        unfinished once the result is there, and nothing claims an outcome the
+        result may contradict, since a command refused for its room is handed
+        over as well. The result cannot become the ack instead: each is a room
+        event with a post of its own.
         """
         # An option is a text field, and Discord offers its `@` autocomplete
         # inside one — so picking the agent from the menu submits the raw
@@ -4488,9 +5192,7 @@ class DiscordAdapter(PlatformAdapter):
             return
 
         try:
-            await interaction.response.send_message(
-                f"⚙️ Running `{shown}` — result will appear in this thread."
-            )
+            await interaction.response.send_message(f"⚙️ Running `{shown}`…")
         except discord.HTTPException:
             logger.exception("Failed to acknowledge Discord slash command %s", shown)
             return
@@ -4499,9 +5201,19 @@ class DiscordAdapter(PlatformAdapter):
             await self._dispatch_slash_command(
                 interaction, command.name, args, reply_ref=None
             )
-        except Exception as e:
+        except Exception:
             logger.exception("Failed to dispatch Discord slash command %s", shown)
-            await self._report_slash_failure(interaction, shown, e)
+            await self._report_slash_failure(interaction, shown)
+            return
+        try:
+            await interaction.edit_original_response(content=f"⚙️ `{shown}`")
+        except discord.HTTPException as error:
+            logger.warning(
+                "Discord would not finish the acknowledgement of the slash command "
+                "%s (%s), so it still says the command is running",
+                shown,
+                error,
+            )
 
     async def _run_account_command(
         self,
@@ -4533,11 +5245,11 @@ class DiscordAdapter(PlatformAdapter):
             await self._dispatch_slash_command(
                 interaction, command_name, args, reply_ref=reply_ref
             )
-        except Exception as e:
+        except Exception:
             logger.exception(
                 "Failed to dispatch Discord slash command /%s", command_name
             )
-            await self._report_slash_failure(interaction, shown, e)
+            await self._report_slash_failure(interaction, shown)
         finally:
             self._held_commands.pop(reply_ref, None)
 
@@ -4552,8 +5264,8 @@ class DiscordAdapter(PlatformAdapter):
         """Hand a slash command to the bridge as the command a typed one is.
 
         `reply_ref` is set for a command acknowledged privately, which has no
-        message of its own for its result to thread under; every other is
-        threaded under the "Running" notice it was acknowledged with.
+        message of its own; every other has its public acknowledgement as its
+        post, which is what its result answers.
         """
         if self._on_command is None:
             raise RuntimeError("Discord adapter is not started")
@@ -4620,17 +5332,22 @@ class DiscordAdapter(PlatformAdapter):
             logger.exception("Failed to report bad arguments for %s", shown)
 
     async def _report_slash_failure(
-        self, interaction: discord.Interaction, shown: str, error: Exception
+        self, interaction: discord.Interaction, shown: str
     ) -> None:
-        """Rewrite the posted "Running…" notice into a visible failure.
+        """Rewrite the acknowledgement into a visible failure.
 
         A slash command that appears to do nothing is worse than one that
         errors; the ack has already gone out by this point, so there is always a
-        message sitting in the channel to turn into the error.
+        message to turn into the failure. It says what happened in words for
+        the person who ran it. The exception is the caller's to log: it is
+        written for whoever reads the server's logs, and may name things the
+        channel has no business seeing.
         """
         try:
             await interaction.edit_original_response(
-                content=f"⚠️ Failed to run `{shown}`: {error}"
+                content="⚠️ Something went wrong on Switch's side while running "
+                f"`{shown}`, so it may not have gone through. Try again in a "
+                "moment, and if it keeps happening, tell whoever runs Switch here."
             )
         except discord.HTTPException:
             logger.exception("Failed to report failure of %s back to Discord", shown)
@@ -4663,28 +5380,24 @@ class DiscordAdapter(PlatformAdapter):
                     self._max_attachment_bytes,
                 )
                 failures.append(
-                    AttachmentFailure(
-                        filename=filename,
-                        reason=f"{size} bytes exceeds the {self._max_attachment_bytes} byte limit",
-                    )
+                    AttachmentFailure.too_large(filename, self._max_attachment_bytes)
                 )
                 continue
             try:
                 data = await file.read()
-            except Exception as exc:
+            except Exception:
                 logger.exception("Failed to download Discord attachment %s", filename)
-                failures.append(
-                    AttachmentFailure(
-                        filename=filename, reason=f"download failed: {exc}"
-                    )
-                )
+                failures.append(AttachmentFailure.not_downloaded(filename, "Discord"))
                 continue
             if len(data) > self._max_attachment_bytes:
+                logger.info(
+                    "Discord attachment %s downloaded as %d bytes, over the %d cap",
+                    filename,
+                    len(data),
+                    self._max_attachment_bytes,
+                )
                 failures.append(
-                    AttachmentFailure(
-                        filename=filename,
-                        reason=f"{len(data)} bytes exceeds the {self._max_attachment_bytes} byte limit",
-                    )
+                    AttachmentFailure.too_large(filename, self._max_attachment_bytes)
                 )
                 continue
             attachments.append(
@@ -4812,13 +5525,62 @@ class DiscordAdapter(PlatformAdapter):
         webhook = self._webhooks.get((channel_id, _PUBLICATION_WEBHOOK_NAME))
         return webhook is not None and webhook.id in self._owned_webhooks
 
+    async def thread_exists_under(self, channel_id: str, root_ref: str) -> bool:
+        """Whether a thread hangs from the message `root_ref`.
+
+        A Discord thread is a channel whose id is the id of the message it
+        was started from, so this looks that channel up: in the client's
+        cache, then from Discord, whose "unknown channel" is the answer that
+        there is none. A post that is itself inside a thread (its ref names a
+        channel other than this one) is in a conversation already.
+
+        Anything else Discord says is not that answer, and is taken as a
+        thread being there, with a warning: the thread may be private, and
+        posting in the channel instead would put that conversation in front
+        of everyone in it. The answer then goes the way a threaded reply
+        always has.
+        """
+        location, _ = self._parse_message_ref(root_ref)
+        if location and location != channel_id:
+            return True
+        thread_id = self._thread_channel_id(root_ref)
+        if thread_id is None:
+            logger.warning(
+                "Cannot tell whether a thread hangs from %s in Discord channel "
+                "%s: the ref names no message. Answering in its thread rather "
+                "than in the channel",
+                root_ref,
+                channel_id,
+            )
+            return True
+        try:
+            client = self._require_client()
+            if client.get_channel(thread_id) is not None:
+                return True
+            await client.fetch_channel(thread_id)
+        except discord.NotFound:
+            return False
+        except Exception as error:
+            logger.warning(
+                "Discord would not say whether a thread hangs from %s in channel "
+                "%s (%s). Answering in its thread rather than in the channel, "
+                "which may be a wider audience than that thread",
+                root_ref,
+                channel_id,
+                error,
+            )
+        return True
+
     async def _ensure_thread(self, channel_id: int, thread_root_ref: str) -> Any:
         """Resolve (creating if needed) the Discord thread rooted at the given
         external message ref, for posting a threaded reply.
 
         On Discord a thread is a channel whose id equals the id of the message
         it was created from, so an existing thread is a straight channel
-        lookup. When none exists yet, one is created from the root message.
+        lookup. When none exists yet, one is created from the root message,
+        named from its text (`_thread_title`) and archived after an hour
+        without a message, so it leaves the sidebar of everyone it was added
+        to once the exchange is over.
         """
         _, root_mid = self._parse_message_ref(thread_root_ref)
         root_message_id = int(root_mid if root_mid else thread_root_ref)
@@ -4839,9 +5601,11 @@ class DiscordAdapter(PlatformAdapter):
 
         try:
             if root_message is not None:
-                return await root_message.create_thread(name=name)
+                return await root_message.create_thread(
+                    name=name, auto_archive_duration=_THREAD_ARCHIVES_AFTER_MINUTES
+                )
             return await channel.get_partial_message(root_message_id).create_thread(
-                name=name
+                name=name, auto_archive_duration=_THREAD_ARCHIVES_AFTER_MINUTES
             )
         except discord.HTTPException:
             # A thread already exists for this message — fetch it by id.
@@ -4858,13 +5622,43 @@ class DiscordAdapter(PlatformAdapter):
         return parts[0], parts[1]
 
 
-# A user, role or channel mention as Discord writes it in a message's text.
-_MENTION_TOKEN = re.compile(r"<(?:@[!&]?|#)\d+>")
+# How long a thread Switch opens stays in the sidebar after its last message,
+# in minutes: the shortest of the durations Discord offers.
+_THREAD_ARCHIVES_AFTER_MINUTES: Literal[60] = 60
+
+# A user, role or channel mention as Discord writes it in a message's text, and
+# a custom emoji (`<:name:id>`, `<a:name:id>` when animated).
+_MENTION_TOKEN = re.compile(r"<(?:@[!&]?|#)\d+>|<a?:\w+:\d+>")
+# A masked link, `[label](url)`, which reads as its label.
+_MASKED_LINK = re.compile(r"\[([^\]]*)\]\(<?[^)\s]*>?\)")
+# Block markup at the start of a line: a heading or subtext, a quote, a list item.
+_LINE_MARKUP = re.compile(
+    r"^[ \t]*(?:#{1,3}[ \t]+|-#[ \t]+|>>>[ \t]?|>[ \t]?|[-*+][ \t]+|\d+\.[ \t]+)",
+    re.MULTILINE,
+)
+# Bold, underline, strikethrough, spoiler and code markers, which never belong
+# to a word.
+_PAIRED_MARKUP = re.compile(r"\*\*|__|~~|\|\||`+")
+# A single `*` or `_` of emphasis, at the edge of a word: the one inside
+# `snake_case` or `2*3` stays.
+_EMPHASIS = re.compile(r"(?<!\w)[*_](?=\S)|(?<=\S)[*_](?!\w)")
+# What an emoji is made of: the symbol itself, a skin tone, the variation
+# selector that asks for colour, a keycap, the joiner between parts.
+_EMOJI_CATEGORIES = frozenset({"So", "Sk", "Mn", "Me", "Cf"})
 
 
 def _thread_title(message: Any) -> str:
-    """A thread's name from the message it starts at: its text with mentions
+    """A thread's name from the message it starts at, as plain text: mentions
     as people read them (`@name`, `#channel`), any Discord could not resolve
-    dropped, at most 60 characters."""
-    text = _MENTION_TOKEN.sub("", str(message.clean_content or ""))
-    return " ".join(text.split())[:60]
+    dropped, no Markdown, no emoji in front of the first word, at most 60
+    characters."""
+    text = _LINE_MARKUP.sub("", str(message.clean_content or ""))
+    text = _MASKED_LINK.sub(r"\1", _MENTION_TOKEN.sub("", text))
+    text = _EMPHASIS.sub("", _PAIRED_MARKUP.sub("", text))
+    text = " ".join(text.split())
+    start = 0
+    while start < len(text) and (
+        text[start].isspace() or unicodedata.category(text[start]) in _EMOJI_CATEGORIES
+    ):
+        start += 1
+    return text[start:][:60].rstrip()

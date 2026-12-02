@@ -5,6 +5,7 @@
       "controller_id": "00000000-0000-4000-8000-0000000000c1",
       "assignment_revision": 3,
       "report_within_s": 60,
+      "attached_report_within_s": 600,
       "connection_id": "00000000-0000-4000-8000-0000000000e1",
       "generation": 3141592653,
       "heartbeat_interval_s": 2.0,

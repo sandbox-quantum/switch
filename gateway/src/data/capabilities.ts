@@ -1,8 +1,11 @@
 import type { CurrentTenant, Session } from "./api";
 import {
   AGENT_MANAGEMENT,
+  DECISION_ROUTING,
   type FeatureFlagKey,
   type FeatureFlags,
+  GATEWAY_CHATS,
+  GATEWAY_ONBOARDING,
   ORGANIZATION_CONNECTOR_APPS,
   SERVICE_CONNECTIONS,
 } from "./featureFlags";
@@ -29,6 +32,10 @@ export interface Capabilities {
    * retention window and erasing people's data, which take an admin
    * membership of the caller's, as deleting it does. */
   canManageDataProtection: boolean;
+  /** The current workspace's own `members_from_directory`. Its
+   * organization's members come from a directory, so its workspace and its
+   * members are not changed here. */
+  membersFromDirectory: boolean;
   /** The session's `can_manage_connector_apps`: setting up the deployment's
    * connector apps, which the operator may, and the admins of its only
    * organization while it has no other. */
@@ -53,6 +60,7 @@ export function capabilitiesOf(
     inOrganization: (session?.tenant?.organization_id ?? null) !== null,
     canDeleteWorkspace: tenant?.can_delete ?? false,
     canManageDataProtection: tenant?.can_manage_data_protection ?? false,
+    membersFromDirectory: tenant?.members_from_directory ?? false,
     canManageConnectorApps: session?.can_manage_connector_apps ?? false,
     connectorAppsInDashboard: session?.connector_apps_in_dashboard ?? null,
     features,
@@ -115,10 +123,15 @@ function feature(flag: FeatureFlagKey, what: string): Rule {
 
 export const agentManagement = feature(AGENT_MANAGEMENT, "Agent management isn't");
 export const serviceConnections = feature(SERVICE_CONNECTIONS, "Connectors aren't");
+export const gatewayChats = feature(GATEWAY_CHATS, "Chats aren't");
+export const gatewayOnboarding = feature(GATEWAY_ONBOARDING, "Getting started on the web isn't");
 export const organizationConnectorApps = feature(
   ORGANIZATION_CONNECTOR_APPS,
   "Organization connector apps aren't",
 );
+export const decisionRouting = feature(DECISION_ROUTING, "Message routing isn't");
+
+export const messageRoutingManagers = allOf(workspaceAdmins, decisionRouting);
 
 /** Allowed when any rule allows; otherwise the first rule's refusal. */
 export function anyOf(first: Rule, ...rest: Rule[]): Rule {
