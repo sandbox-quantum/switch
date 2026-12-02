@@ -282,6 +282,10 @@ class ServerAuditAction(StrEnum):
     # key), and what it had Switch Trust delete (`accounts/purge_elsewhere.py`).
     ORGANIZATION_PURGE_WORKOS = "organization.purge_workos"
     ORGANIZATION_PURGE_TRUST = "organization.purge_trust"
+    # The operator exported everything Switch holds for an organization at
+    # its owner's request (`accounts/organization_export.py`): the archive's
+    # digest and what it held. Changes nothing else.
+    ORGANIZATION_EXPORTED = "organization.exported"
     # WorkOS refused where the directory mirror had got to in its events, and
     # the mirror started again from now, with a full check of every linked
     # organization.
