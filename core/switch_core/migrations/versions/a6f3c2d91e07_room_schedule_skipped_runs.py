@@ -1,7 +1,7 @@
 """room schedule skipped runs
 
 Revision ID: a6f3c2d91e07
-Revises: b6d2e9f4a1c7
+Revises: a9c4e2f7b1d3
 Create Date: 2026-11-30 15:00:00.000000
 
 """
@@ -12,7 +12,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision: str = "a6f3c2d91e07"
-down_revision: str | None = "b6d2e9f4a1c7"
+down_revision: str | None = "a9c4e2f7b1d3"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
