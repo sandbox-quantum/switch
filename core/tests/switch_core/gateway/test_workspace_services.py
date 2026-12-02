@@ -248,6 +248,7 @@ class TestResults:
         services = _by_slug(listed)
         assert set(services) == {
             "airtable",
+            "amplitude",
             "atlassian",
             "datadog",
             "github",
