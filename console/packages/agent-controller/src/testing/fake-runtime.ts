@@ -26,6 +26,8 @@ export type RuntimeCall =
 /** An `AgentRuntime` that keeps every agent in memory and records what it was asked to do. */
 export class FakeRuntime implements AgentRuntime {
   readonly calls: RuntimeCall[] = [];
+  /** As a split box's runtime: the launcher writes the agents' skills. */
+  skillsAtLaunch = false;
   readonly agents = new Map<string, AgentObservation>();
   readonly credentials = new Map<string, RelayCredentials>();
   readiness: ProviderReadiness = { status: 'authenticated', message: 'Signed in.', models: [] };

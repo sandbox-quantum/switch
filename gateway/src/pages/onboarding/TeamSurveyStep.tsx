@@ -49,7 +49,8 @@ function Choice({
   );
 }
 
-/** "Tell us about your team": asked once, after the person has a workspace. */
+/** "Tell us about your team": asked once, of the person who set up the
+ * organization, as sign-up's last step. */
 export default function TeamSurveyStep({
   survey,
   onAnswered,
@@ -94,7 +95,7 @@ export default function TeamSurveyStep({
       subtitle="A few quick questions, so Switch can fit the way your team works."
       width="lg"
     >
-      <SignUpSteps active={2} />
+      <SignUpSteps active={3} />
       <form onSubmit={(e) => void submit(e)} className="flex flex-col gap-7">
         {error && <Alert variant="destructive">{error}</Alert>}
         <Choice

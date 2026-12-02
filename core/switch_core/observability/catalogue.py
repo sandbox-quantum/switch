@@ -434,10 +434,16 @@ BRIDGE_ERRORS = _spec(
     "switch.bridge.errors",
     "sum",
     "{error}",
-    "Bridge operations that raised, by direction.",
+    "Bridge operations that raised, by direction and `kind`: `auth` (the "
+    "credentials invalid or revoked, a 401), `forbidden` (the credentials "
+    "accepted but this chat or action refused: a 403, a bot removed from a "
+    "chat, a missing scope), `rate_limited`, `not_found` (the channel or chat "
+    "gone), `network` (unreachable, timed out), `platform_error` (a 5xx) or "
+    "`other`.",
     "bridge",
     "platform",
     "direction",
+    "kind",
 )
 BRIDGES_RUNNING = _spec(
     "switch.bridges.running",
@@ -975,6 +981,32 @@ WORKOS_WORKSPACE_SETUP_FAILED = _spec(
 )
 
 
+# ── Data retention and erasure ───────────────────────────────────────────────
+# Reported only by a process running the sweeps (`retention/service.py`,
+# `retention/erasure.py`), from when each loop starts. Every replica runs
+# them, each over every workspace, so read the age with max: the worst
+# replica's is the one that says a sweep is stuck. `job` is `messages`,
+# `media`, `leftovers`, `audit_history` or `erasure`.
+RETENTION_LAST_SUCCESS_AGE = _spec(
+    "switch.retention.last_success_age",
+    "gauge",
+    "s",
+    "Seconds since a data retention or erasure job last completed a pass with "
+    "no failure, by `job`; since the loop started if none has yet. Retention "
+    "passes run hourly and erasure every few seconds, so a reading well past "
+    "that interval is a job that keeps failing.",
+    "job",
+)
+RETENTION_FAILURES = _spec(
+    "switch.retention.failures",
+    "sum",
+    "{run}",
+    "Data retention or erasure passes that failed, by `job`: counted once per "
+    "pass, however many workspaces failed in it. The traceback is in the log.",
+    "job",
+)
+
+
 # ── Health ───────────────────────────────────────────────────────────────────
 # One series per dependency, so a dashboard shows which one broke.
 HEALTH_CHECK = _spec(
@@ -1120,7 +1152,8 @@ HOSTED_CLAIM_REFUSED = _spec(
     "sum",
     "{claim}",
     "Cloud machine claims refused at a limit. `reason` is a fixed word: "
-    "`workspace_full` (the workspace's `HOSTED_LAUNCH_CAPACITY_PER_WORKSPACE`). "
+    "`workspace_full` (the workspace's `HOSTED_LAUNCH_CAPACITY_PER_WORKSPACE`) or "
+    "`person_full` (the person's `HOSTED_BOXES_PER_PERSON`). "
     "Never which workspace or person.",
     "reason",
 )
@@ -1307,6 +1340,15 @@ HOSTED_BOXES_BY_AGENTS = _spec(
     "asleep counts by its last report; one that has never reported is left "
     "out. Never which box.",
     "agents",
+)
+HOSTED_BOXES_BY_IMAGE = _spec(
+    "switch.hosted.boxes_by_image",
+    "gauge",
+    "{box}",
+    "Hosted agents v2 boxes by the image their box container last ran, as "
+    "the digest's first 12 hex characters in `image` (`unknown` when not "
+    "reported), for following an update across boxes. Never which box.",
+    "image",
 )
 HOSTED_AGENTS_PER_BOX_MAX = _spec(
     "switch.hosted.agents_per_box_max",
@@ -1548,6 +1590,8 @@ CATALOGUE: dict[str, MetricSpec] = {
         WORKOS_FULL_CHECK_AGE,
         WORKOS_ORGANIZATION_DELETED,
         WORKOS_WORKSPACE_SETUP_FAILED,
+        RETENTION_LAST_SUCCESS_AGE,
+        RETENTION_FAILURES,
         HEALTH_CHECK,
         HOSTED_AGENTS,
         HOSTED_AGENTS_STOPPED,
@@ -1582,6 +1626,7 @@ CATALOGUE: dict[str, MetricSpec] = {
         HOSTED_DISK_USED,
         HOSTED_BOXES,
         HOSTED_BOXES_BY_AGENTS,
+        HOSTED_BOXES_BY_IMAGE,
         HOSTED_AGENTS_PER_BOX_MAX,
         HOSTED_BOX_CPU_USED,
         HOSTED_BOX_START_STEP_SECONDS,

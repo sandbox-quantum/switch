@@ -1,12 +1,5 @@
-import ForumOutlined from "@mui/icons-material/ForumOutlined";
-import HomeOutlined from "@mui/icons-material/HomeOutlined";
-import LocalLibraryOutlined from "@mui/icons-material/LocalLibraryOutlined";
-import MeetingRoomOutlined from "@mui/icons-material/MeetingRoomOutlined";
-import PowerOutlined from "@mui/icons-material/PowerOutlined";
-import SettingsOutlined from "@mui/icons-material/SettingsOutlined";
-import SmartToyOutlined from "@mui/icons-material/SmartToyOutlined";
-import ViewQuiltOutlined from "@mui/icons-material/ViewQuiltOutlined";
-import { type ComponentType, type ReactNode, Suspense, lazy } from "react";
+import { Bot, DoorOpen, FileText, House, Library, type LucideIcon, MessagesSquare, Plug, Settings } from "lucide-react";
+import { type ReactNode, Suspense, lazy } from "react";
 import { matchPath } from "react-router";
 import {
   type Access,
@@ -433,7 +426,7 @@ export function menuOf(
 export interface RailItem {
   label: string;
   to: string;
-  icon: ComponentType<{ sx?: object }>;
+  icon: LucideIcon;
   /** The paths under which the item shows as the current one. */
   activeFor: readonly string[];
   /** Kept at the foot of the rail, beside the account button: an area for
@@ -447,7 +440,7 @@ export interface RailItem {
 function railItem(
   label: string,
   to: string,
-  icon: ComponentType<{ sx?: object }>,
+  icon: LucideIcon,
   {
     activeFor = [to],
     bottom = false,
@@ -465,16 +458,16 @@ function railItem(
  * glyph is the outline of the thing the page holds. The Settings cog needs no
  * label, like the account button below it. */
 export const RAIL: readonly RailItem[] = [
-  railItem("Home", "/overview", HomeOutlined, {
+  railItem("Home", "/overview", House, {
     activeFor: ["/overview", "/ecosystem"],
   }),
-  railItem("Chats", "/chats", ForumOutlined, { activeFor: ["/chats", "/rooms"] }),
-  railItem("Agents", "/agents", SmartToyOutlined),
-  railItem("Rooms", "/rooms", MeetingRoomOutlined),
-  railItem("Templates", "/templates", ViewQuiltOutlined),
-  railItem("Connectors", "/connectors", PowerOutlined),
-  railItem("Resources", "/resources", LocalLibraryOutlined),
-  railItem("Settings", "/settings", SettingsOutlined, {
+  railItem("Chats", "/chats", MessagesSquare, { activeFor: ["/chats", "/rooms"] }),
+  railItem("Agents", "/agents", Bot),
+  railItem("Rooms", "/rooms", DoorOpen),
+  railItem("Templates", "/templates", FileText),
+  railItem("Connectors", "/connectors", Plug),
+  railItem("Resources", "/resources", Library),
+  railItem("Settings", "/settings", Settings, {
     activeFor: ["/settings", "/usage"],
     bottom: true,
     labelled: false,

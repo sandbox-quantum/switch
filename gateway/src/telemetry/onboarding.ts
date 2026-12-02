@@ -48,6 +48,14 @@ export function loginKindOf(kind: string | null | undefined): LoginKindReported 
   return isListed("buddy_step", "login_kind", named) ? named : "none";
 }
 
+/** How a login handed to setting up was given: one the device already had,
+ * the provider's own browser sign-in, or one typed or chosen here. */
+export function givenLoginKind(login: { kind: string } | "browser" | null): LoginKindReported {
+  if (login === null) return "already_signed_in";
+  if (login === "browser") return "browser";
+  return loginKindOf(login.kind);
+}
+
 /** A step on the way to switch-buddy. */
 export function reportBuddyStep(
   action: BuddyAction,

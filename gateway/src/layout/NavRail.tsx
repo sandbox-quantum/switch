@@ -1,6 +1,4 @@
-import AccountCircleOutlined from "@mui/icons-material/AccountCircleOutlined";
-import AddOutlined from "@mui/icons-material/AddOutlined";
-import LogoutOutlined from "@mui/icons-material/LogoutOutlined";
+import { CircleUser, LogOut, Plus } from "lucide-react";
 import {
   Alert,
   Box,
@@ -79,7 +77,7 @@ function RailItem({ item, active, badge }: { item: RailItemDefinition; active: b
           }),
         }}
       >
-        <item.icon sx={{ fontSize: ICON, strokeWidth: 1.5 }} />
+        <item.icon strokeWidth={1.5} style={{ width: ICON, height: ICON }} />
         {badge !== undefined && badge > 0 && (
           <Box
             sx={{
@@ -261,7 +259,7 @@ const NavRailContent = observer(function NavRailContent() {
           onClick={() => setAnchor(null)}
           sx={{ gap: 1 }}
         >
-          <AccountCircleOutlined sx={{ fontSize: 16 }} />
+          <CircleUser size={16} />
           Your account
         </MenuItem>
         {session?.can_create_workspace && !session.tenants.some((t) => t.organization_id !== null) && (
@@ -272,7 +270,7 @@ const NavRailContent = observer(function NavRailContent() {
             }}
             sx={{ gap: 1 }}
           >
-            <AddOutlined sx={{ fontSize: 16 }} />
+            <Plus size={16} />
             Create organization
           </MenuItem>
         )}
@@ -291,14 +289,14 @@ const NavRailContent = observer(function NavRailContent() {
         </Box>
         <Divider sx={{ my: 0.5 }} />
         <MenuItem onClick={() => signOut(logout, "Couldn't sign out")} sx={{ gap: 1 }}>
-          <LogoutOutlined sx={{ fontSize: 16 }} />
+          <LogOut size={16} />
           Sign out
         </MenuItem>
         <MenuItem
           onClick={() => signOut(logoutEverywhere, "Couldn't sign out of every device")}
           sx={{ gap: 1 }}
         >
-          <LogoutOutlined sx={{ fontSize: 16 }} />
+          <LogOut size={16} />
           Sign out of all devices
         </MenuItem>
       </Menu>

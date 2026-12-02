@@ -26,6 +26,21 @@ class NotConnectedError(TransportError):
     """An operation was attempted before the transport was connected."""
 
 
+class DeliveryDeferred(Exception):
+    """A handler could not act on the row it was handed yet, and wants it
+    handed over again later: the platform it posts to is throttling it, say.
+
+    The transport does not count the row as handled. It leaves the room alone
+    for `retry_after` seconds and then reads it again from that row, so the
+    rows after it in the room wait behind it rather than overtake it, and
+    progress is not recorded past it. Other rooms carry on meanwhile.
+    """
+
+    def __init__(self, retry_after: float) -> None:
+        super().__init__(f"Delivery deferred for {retry_after:.0f}s")
+        self.retry_after = retry_after
+
+
 # ── Outbound results ──────────────────────────────────────────────────────────
 
 

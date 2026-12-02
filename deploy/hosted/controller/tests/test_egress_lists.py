@@ -112,7 +112,9 @@ def test_a_bad_default_part_is_refused(tmp_path):
 
 def test_an_unsplit_box_keeps_the_provider_hosts_on_its_own_login_as_today():
     box = BoxEgress("agents-user-bo", ())
-    assert set(box.agent_hosts()) == set(PARTS["base"]) | set(PARTS["ai-providers"])
+    assert set(box.agent_hosts()) == (
+        set(PARTS["base"]) | set(PARTS["provider-clis"]) | set(PARTS["ai-providers"])
+    )
     files = box_files(box)
     assert set(files) == {"bo.conf", "bo.list"}
     assert "github.com" not in files["bo.list"]
@@ -120,7 +122,8 @@ def test_an_unsplit_box_keeps_the_provider_hosts_on_its_own_login_as_today():
 
 def test_a_split_box_moves_the_provider_hosts_to_the_controllers_login_only():
     box = BoxEgress("agents-user-ada", ("github",), split=True)
-    assert not set(box.agent_hosts()) & set(PARTS["ai-providers"])
+    # Only Google's token endpoint, which the agents' own Antigravity renews its login at too.
+    assert set(box.agent_hosts()) & set(PARTS["ai-providers"]) == {"oauth2.googleapis.com"}
     assert set(PARTS["ai-providers"]) <= set(box.ctl_hosts())
     files = box_files(box)
     assert files["ada.conf"].splitlines()[1:] == [
@@ -132,6 +135,29 @@ def test_a_split_box_moves_the_provider_hosts_to_the_controllers_login_only():
         "http_access allow CONNECT c_ada lc_ada",
     ]
     assert "aiplatform.googleapis.com" in files["ada.ctl.list"]
+    # A Codex ChatGPT sign-in: the gateway calls its backend and renews it at OpenAI's sign-in, on its own login.
+    for host in ("chatgpt.com", "auth.openai.com", "platform.claude.com"):
+        assert host in files["ada.ctl.list"].split()
+        assert host not in files["ada.list"].split()
+
+
+def test_every_box_lets_its_agents_cursor_and_antigravity_reach_their_providers():
+    """Those two CLIs keep their login on the box and call their providers themselves. Their browser sign-in runs in
+    the controller, which on a split box goes out on its own login: so both logins name their hosts."""
+    for split in (False, True):
+        box = BoxEgress("agents-user-ada", (), split=split)
+        files = box_files(box)
+        for host in (
+            "api2.cursor.sh",
+            "agentn.api5.cursor.sh",
+            "cloudcode-pa.googleapis.com",
+            "www.googleapis.com",
+        ):
+            assert host in files["ada.list"].split()
+            if split:
+                assert host in files["ada.ctl.list"].split()
+    with pytest.raises(EgressConfigError):
+        parse_egress(json.dumps({"agents-user-ada": {"parts": ["provider-clis"]}}), BOXES, ())
 
 
 def test_github_downloads_are_off_unless_asked_for_on_their_own():
@@ -939,10 +965,11 @@ def test_an_open_split_box_reaches_any_host_but_the_ai_providers_and_its_control
     assert "http_access allow b_ada" in conf
     deny = conf.index("http_access deny b_ada ai_ada")
     assert deny < conf.index("http_access allow b_ada")  # the AI providers are refused first
+    # Google's token endpoint is left to the agents: their own Antigravity renews its login there.
     assert (
-        "acl ai_ada dstdomain -n aiplatform.googleapis.com api.anthropic.com api.openai.com oauth2.googleapis.com"
-        in conf
-    )
+        "acl ai_ada dstdomain -n aiplatform.googleapis.com api.anthropic.com api.openai.com auth.openai.com "
+        "chatgpt.com platform.claude.com"
+    ) in conf
     assert "ada.list" not in files  # no list limits the agents
     assert files["ada.ctl.list"].split() == box.ctl_hosts()  # the controller's login is unchanged
     assert "http_access allow CONNECT c_ada lc_ada" in conf
@@ -1307,15 +1334,15 @@ def test_host_rules_become_squid_rules_first_match_wins() -> None:
     assert files[HOST_RULES_CONF].splitlines()[1:] == [
         "acl switch_box_login proxy_auth REQUIRED",
         f'acl switch_rule_1 dstdomain -n "{SQUID_BOXES_DIR}/_rules-1.list"',
-        "note switch_category allow:ok switch_rule_1",
+        "note switch_category allow:ok switch_box_login switch_rule_1",
         f'acl switch_rule_2 dstdomain -n "{SQUID_BOXES_DIR}/_rules-2.list"',
-        "note switch_category block:bad switch_rule_2 !switch_rule_1",
+        "note switch_category block:bad switch_box_login switch_rule_2 !switch_rule_1",
         "http_access deny switch_box_login switch_rule_2 !switch_rule_1",
         f'acl switch_rule_3 dst "{SQUID_BOXES_DIR}/_rules-3.list"',
-        "note switch_category block:bad switch_rule_3 !switch_rule_1 !switch_rule_2",
+        "note switch_category block:bad switch_box_login switch_rule_3 !switch_rule_1 !switch_rule_2",
         "http_access deny switch_box_login switch_rule_3 !switch_rule_1 !switch_rule_2",
         f'acl switch_rule_4 dstdomain -n "{SQUID_BOXES_DIR}/_rules-4.list"',
-        "note switch_category allow:ok switch_rule_4 !switch_rule_1 !switch_rule_2 !switch_rule_3",
+        "note switch_category allow:ok switch_box_login switch_rule_4 !switch_rule_1 !switch_rule_2 !switch_rule_3",
     ]
     # Repeats and what `.example.com` covers are dropped, which squid would refuse in one list.
     assert files["_rules-2.list"] == ".example.com\n"
@@ -1337,7 +1364,57 @@ def test_no_rules_no_files_and_an_unnamed_category_is_blocked() -> None:
         parse_host_rules(json.dumps({"_host_rules": [["x.example", "unnamed"]]}))
     )
     assert "http_access deny switch_box_login switch_rule_1" in files[HOST_RULES_CONF]
-    assert "note switch_category block:unnamed switch_rule_1" in files[HOST_RULES_CONF]
+    assert (
+        "note switch_category block:unnamed switch_box_login switch_rule_1"
+        in files[HOST_RULES_CONF]
+    )
+
+
+def test_a_halt_category_is_refused_like_block_and_tagged_halt() -> None:
+    """A threat list (the DNS Firewall's answers, by address) is refused as a block category is, and tagged `halt`
+    so the network reporter beside squid posts each hit to Core."""
+    from switch_hosted_controller.egress_lists import (
+        HOST_RULES_CONF,
+        host_rule_files,
+        parse_host_rules,
+    )
+
+    rules = {
+        "_host_rules": [["198.51.100.1", "malware"], ["203.0.113.9", "seen"]],
+        "_host_policy": {"malware": "halt", "seen": "watch"},
+    }
+    conf = host_rule_files(parse_host_rules(json.dumps(rules)))[HOST_RULES_CONF].splitlines()
+    assert "note switch_category halt:malware switch_box_login switch_rule_1" in conf
+    assert "http_access deny switch_box_login switch_rule_1" in conf
+    assert "note switch_category watch:seen switch_box_login switch_rule_2 !switch_rule_1" in conf
+    assert not any(
+        line.startswith("http_access deny switch_box_login switch_rule_2") for line in conf
+    )
+
+
+def test_only_a_request_with_a_box_login_is_tagged_by_a_host_rule() -> None:
+    """A request refused before its login (squid's challenge, a CONNECT to another port, a non-GET on port 80)
+    names no box: a `halt` tag on it would have the network reporter page for nothing to halt."""
+    from switch_hosted_controller.egress_lists import (
+        HOST_RULES_CONF,
+        host_rule_files,
+        parse_host_rules,
+    )
+
+    rules = {
+        "_host_rules": [
+            ["198.51.100.1", "malware"],
+            ["c2.example", "feed"],
+            ["ok.example", "fine"],
+        ],
+        "_host_policy": {"malware": "halt", "feed": "halt", "fine": "allow"},
+    }
+    conf = host_rule_files(parse_host_rules(json.dumps(rules)))[HOST_RULES_CONF].splitlines()
+    assert "acl switch_box_login proxy_auth REQUIRED" in conf
+    notes = [line for line in conf if line.startswith("note switch_category ")]
+    assert len(notes) == 3
+    for note in notes:
+        assert note.split()[3] == "switch_box_login", note
 
 
 @pytest.mark.parametrize(
@@ -1377,7 +1454,7 @@ def test_a_pass_writes_the_host_rules_beside_the_box_files() -> None:
 
 def test_the_controller_reaches_every_provider_its_gateway_forwards_and_the_agents_none_of_them():
     """Anthropic, OpenAI and Vertex: the gateway's providers are on the controller's list, and refused to a split
-    box's agents even with the open web, so their calls go through the gateway and its daily cap."""
+    box's agents even with the open web, so their calls go through the gateway, which holds the key."""
     box = BoxEgress("agents-user-ada", (), split=True, open_web=True)
     files, conf = _conf(box)
     for host in ("api.anthropic.com", "api.openai.com", "aiplatform.googleapis.com"):

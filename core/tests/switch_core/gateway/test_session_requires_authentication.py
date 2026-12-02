@@ -224,6 +224,9 @@ _ROUTES_THAT_NEVER_BIND_A_TENANT = {
     # The box cluster's egress reporter, on its own bearer (`network_session`):
     # per-box connection counts, logged and never stored.
     ("POST", "/hosted-network/report"),
+    # Its threat-list hits, on a bearer of their own (`threat_factory`): the
+    # owner suspended and the box stopped, every hit audited.
+    ("POST", "/hosted-network/threat"),
 }
 
 

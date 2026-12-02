@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
@@ -23,6 +24,7 @@ from switch_core.db.models import (
     AgentController,
     AgentControllerEnrollmentCode,
     SealedProviderLogin,
+    User,
 )
 
 
@@ -39,6 +41,16 @@ class ControllerConnection:
     disconnect_reason: str | None
     open_connection_id: str | None
     open_process_id: str | None
+
+
+@dataclass(frozen=True)
+class HeldControllerState:
+    """What the periodic re-check tells a controller whose socket this
+    process holds (`AgentControllerStore.held_states`)."""
+
+    assignment_revision: int
+    revoked: bool
+    owner_suspended: bool
 
 
 _CONNECTION_COLUMNS = (
@@ -120,6 +132,34 @@ class AgentControllerStore:
             )
         )
         return result.scalar_one_or_none()
+
+    async def held_states(
+        self, session: AsyncSession, tenant_id: str, controller_ids: Sequence[str]
+    ) -> dict[str, HeldControllerState]:
+        """Each of the tenant's `controller_ids` that still has a row: its
+        assignment revision, whether it is revoked, and whether its owner is
+        suspended, in one query."""
+        result = await session.execute(
+            select(
+                AgentController.id,
+                AgentController.assignment_revision,
+                AgentController.revoked_at.is_not(None),
+                User.suspended_at.is_not(None),
+            )
+            .outerjoin(User, User.id == AgentController.owner_id)
+            .where(
+                AgentController.tenant_id == tenant_id,
+                AgentController.id.in_(controller_ids),
+            )
+        )
+        return {
+            controller_id: HeldControllerState(
+                assignment_revision=revision,
+                revoked=bool(revoked),
+                owner_suspended=bool(suspended),
+            )
+            for controller_id, revision, revoked, suspended in result.all()
+        }
 
     async def locked(
         self, session: AsyncSession, tenant_id: str, controller_id: str
@@ -322,6 +362,43 @@ class AgentControllerStore:
                 f"The {provider} login for {controller_id} was not stored"
             )
         await session.refresh(row)
+        return row
+
+    async def replace_sealed_login(
+        self,
+        session: AsyncSession,
+        tenant_id: str,
+        controller_id: str,
+        provider: str,
+        sealed: dict[str, Any],
+        replaces: int,
+        sealed_by: str,
+    ) -> SealedProviderLogin | None:
+        """Store `sealed` under the next revision only while the login is still
+        at revision `replaces` and `sealed_by`'s, keeping who gave it; None when
+        it isn't (another login was given or it was withdrawn since)."""
+        result = await session.execute(
+            update(SealedProviderLogin)
+            .where(
+                SealedProviderLogin.tenant_id == tenant_id,
+                SealedProviderLogin.controller_id == controller_id,
+                SealedProviderLogin.provider == provider,
+                SealedProviderLogin.revision == replaces,
+                SealedProviderLogin.sealed_by == sealed_by,
+            )
+            .values(
+                revision=SealedProviderLogin.revision + 1,
+                sealed=sealed,
+                updated_at=func.now(),
+            )
+            .returning(SealedProviderLogin.revision)
+            .execution_options(synchronize_session=False)
+        )
+        if result.scalar_one_or_none() is None:
+            return None
+        row = await self.sealed_login(session, tenant_id, controller_id, provider)
+        if row is not None:
+            await session.refresh(row)
         return row
 
     async def delete_sealed_logins(

@@ -1,10 +1,4 @@
-import AddLinkOutlined from "@mui/icons-material/AddLinkOutlined";
-import AddOutlined from "@mui/icons-material/AddOutlined";
-import ContentCopyOutlined from "@mui/icons-material/ContentCopyOutlined";
-import DeleteOutline from "@mui/icons-material/DeleteOutline";
-import GroupsOutlined from "@mui/icons-material/GroupsOutlined";
-import OpenInNewOutlined from "@mui/icons-material/OpenInNewOutlined";
-import VerifiedUserOutlined from "@mui/icons-material/VerifiedUserOutlined";
+import { Copy, ExternalLink, Link, Plus, ShieldCheck, Trash2, Users } from "lucide-react";
 import {
   Alert,
   Box,
@@ -139,7 +133,7 @@ export default function MessagingAppsPage() {
         }
         actions={
           isAdmin && (
-            <Button variant="contained" startIcon={<AddOutlined />} onClick={() => setRegisterOpen(true)}>
+            <Button variant="contained" startIcon={<Plus size="1em" />} onClick={() => setRegisterOpen(true)}>
               Add messaging app
             </Button>
           )
@@ -310,14 +304,14 @@ function ConnectedApps({
       if (row.can_manage && row.team_placement_supported) {
         actions.push({
           label: "Manage Microsoft Teams…",
-          icon: <GroupsOutlined fontSize="small" />,
+          icon: <Users size={18} />,
           onClick: () => setTeamsTarget(row),
         });
       }
       if (row.can_manage && (row.install_links ?? []).length > 0) {
         actions.push({
           label: "Add to a chat…",
-          icon: <AddLinkOutlined fontSize="small" />,
+          icon: <Link size={18} />,
           onClick: () => setInstallTarget(row),
         });
       }
@@ -325,7 +319,7 @@ function ConnectedApps({
         const url = row.home_url;
         actions.push({
           label: `Open in ${platform}`,
-          icon: <OpenInNewOutlined fontSize="small" />,
+          icon: <ExternalLink size={18} />,
           onClick: () => window.open(url, "_blank", "noopener,noreferrer"),
         });
       }
@@ -333,7 +327,7 @@ function ConnectedApps({
         const url = row.webhook_url;
         actions.push({
           label: "Copy webhook address",
-          icon: <ContentCopyOutlined fontSize="small" />,
+          icon: <Copy size={18} />,
           onClick: () => url && void copyWebhook(row, url),
           disabledReason:
             url === null
@@ -346,14 +340,14 @@ function ConnectedApps({
         if ("error" in older) {
           actions.push({
             label: "Require confirmation for older links…",
-            icon: <VerifiedUserOutlined fontSize="small" />,
+            icon: <ShieldCheck size={18} />,
             onClick: () => {},
             disabledReason: `Could not check for older links: ${older.error}`,
           });
         } else if (older.links.length > 0) {
           actions.push({
             label: `Require confirmation for older links (${older.links.length})…`,
-            icon: <VerifiedUserOutlined fontSize="small" />,
+            icon: <ShieldCheck size={18} />,
             onClick: () => void reviewOlderLinks(row),
           });
         }
@@ -361,7 +355,7 @@ function ConnectedApps({
       if (row.can_delete) {
         actions.push({
           label: "Delete…",
-          icon: <DeleteOutline fontSize="small" />,
+          icon: <Trash2 size={18} />,
           destructive: true,
           onClick: () => setDeleteTarget(row),
         });

@@ -175,11 +175,12 @@ but Switch logs it at `warning`, with the WorkOS membership and organization.
 ## The mirror
 
 One switch-core process follows WorkOS's Events API, every 30 seconds, for
-changes to a linked organization's memberships, and applies them. It starts
-from when it first runs; once a day, and whenever it starts, it also compares
-every linked organization's members with WorkOS and applies the difference,
-which catches up anything from before it ran or missed since. It keeps its
-place in the database, so a restart resumes where it stopped.
+changes to a linked organization's memberships and name (see "Name"), and
+applies them. It starts from when it first runs; once a day, and whenever it
+starts, it also compares every linked organization's members with WorkOS and
+applies the difference, which catches up anything from before it ran or missed
+since. It keeps its place in the database, so a restart resumes where it
+stopped.
 
 A change that fails to apply is tried again on the next pass, up to five
 times. It is then passed over, and that organization is checked in full on
@@ -323,7 +324,19 @@ as for anyone the organization has in WorkOS, and they join each of its open
 workspaces as every member does.
 
 Invitations to one of a workspace's own links, which Switch sends itself,
-still can't add someone new to a linked organization.
+still can't add someone new to a linked organization: accepting one is
+refused with "Accept the email invitation to this organization first."
+
+In the dashboard, Organization settings › Users invites through the
+organization's account settings wherever they take changes: Invite users
+asks for the e-mail address and a role (Viewer or Org Admin; Org Admin warns
+that the person also becomes Org Admin in Switch Trust, with billing
+permissions), and the pending invitations are listed below the users, each
+to resend or revoke. What the service refuses is shown in its words. An
+admin whose sign-in to the organization has to be done again is sent to do
+it, and the invitation, resend or revoke is made on coming back, as a member
+change is. An organization whose members are Switch's own keeps its
+workspace invite links.
 
 ## Creating an organization
 
@@ -384,6 +397,35 @@ connected; or WorkOS couldn't be read (`organizations_unreadable`), with a
 or a membership made meanwhile. With several organizations, the picker says
 "Choose an organization", since each has its one workspace.
 
+## Name
+
+WorkOS holds a linked organization's name. With `MEMBERS_SERVICE_URL` set, an
+Org Admin renames it from the Organization General page. Switch sends
+`PATCH /v1/auth/tenants` with `{"name": ...}` and the admin's token, as for a
+member change, and keeps the name the service answers with. If that name breaks
+Switch's own name rules, Switch keeps the old name and answers 503. The slug does
+not change. The page checks the name as the admin types, and sends it
+NFC-normalized and trimmed, as it checked it. The service decides, and the page
+shows its 422 message unchanged. Without `MEMBERS_SERVICE_URL`, a rename is
+refused with 409 and the page says to rename the organization in its account
+settings.
+
+A rename made in WorkOS reaches Switch through the mirror, on
+`organization.updated` and in the daily check. Switch reads the WorkOS
+organization and takes a changed name, recorded in the audit log with no actor
+and `source` `directory_event` or `daily_check`. A name Switch's own rules
+refuse is logged as an error and not taken. If the organization's
+`external_id` no longer matches the customer recorded at the link, Switch takes
+no name, logs an error each time, and records one directory conflict (`kind`
+`directory_customer_changed`) for each value. The link stays. The name syncs
+again once `external_id` is corrected in WorkOS.
+
+A newly linked organization keeps its Switch name until the mirror next reads
+it: the next `organization.updated` event, or the daily check, which also runs
+when the mirror starts.
+
+An organization nobody linked keeps its name in Switch, as before.
+
 ## When a customer leaves
 
 Deleting a customer's organization in WorkOS doesn't delete anything in
@@ -408,11 +450,13 @@ waiting for something outside Switch; run the same command again later.
 
 On a linked organization's Organization page, the Members section says that
 its members and Org Admins come from the organization's account settings
-(WorkOS). With changes sent to WorkOS (above), it offers every change but
-adding someone, and says the admin may be asked to sign in again. Without, it does not offer making a member Org Admin; removing someone
-or making an Org Admin a Member is still offered: it ends their access at
-once, and the page says it lasts only until WorkOS is read again (their next
-sign-in, or the daily check) unless the same change is made there. The
+(WorkOS). With changes sent to WorkOS (above), it offers every change,
+inviting someone new included ("Inviting people"), and says the admin may be
+asked to sign in again. Without, it does not offer making a member Org Admin;
+removing someone or making an Org Admin a Member is still offered: it ends
+their access at once, and the page says it lasts only until WorkOS is read
+again (their next sign-in, or the daily check) unless the same change is made
+there. The
 platform operator, on a linked organization with no admin, is told the admin
 has to be made in WorkOS. The workspace pages and the organization's Users
 page offer no workspace changes (see Workspaces).
@@ -424,8 +468,6 @@ page offer no workspace changes (see Workspaces).
   WorkOS. Making someone Org Admin is refused too, and a removal or demotion
   changes only Switch; whatever WorkOS still grants comes back at the next
   sign-in or check.
-- The dashboard has no form for the organization invitations yet: the routes
-  are there for one.
 - Without `MEMBERS_SERVICE_URL`, a new organization created on the server,
   by an operator or by someone signing up under `open`, is Switch's own until
   it is linked.

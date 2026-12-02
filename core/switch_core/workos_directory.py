@@ -18,6 +18,9 @@ user id, which the sign-in's `sub` is.
 Changes made from Switch to a linked organization go through the members
 service (`members_service.py`), with the admin's own WorkOS token for it, not
 through this module's API key, so each product's rules apply in one place.
+Renames also go through the service, because WorkOS holds a linked
+organization's name. The mirror copies renames made in WorkOS
+(`workos_mirror.py`).
 Making someone Org Admin makes them `org_admin` in WorkOS; making an
 `org_admin` there a Member makes them `viewer`, the least a member of a shared
 organization can be. A change WorkOS doesn't need is not sent. Adding someone stays refused: nobody from Switch can add a person to
@@ -76,10 +79,19 @@ NOT_FROM_SWITCH_YET = (
     "This organization's members are managed in your organization's account "
     "settings, not here yet."
 )
+# Joining a linked organization through Switch, by a workspace invitation or
+# its domain, for someone it does not have: the organization's own
+# invitation, sent by e-mail, is how they join it.
+ACCEPT_THE_ORGANIZATION_INVITATION = (
+    "Accept the email invitation to this organization first."
+)
 NOT_IN_THE_ACCOUNT = (
     "They are not a member of your organization's account; add them there first."
 )
 SIGN_IN_FIRST = "Sign in through your organization's account to change its members."
+RENAME_IN_ACCOUNT_SETTINGS = (
+    "Rename this organization in your organization's account settings."
+)
 # The WorkOS role of a member Switch makes a Member: the least a member of a
 # shared organization can be.
 MEMBER_ROLE_IN_WORKOS = "viewer"
@@ -354,8 +366,8 @@ class WorkOSDirectory:
         return data
 
     async def organization(self, workos_organization_id: str) -> dict[str, Any]:
-        """The WorkOS organization `workos_organization_id`, for an operator
-        linking a Switch organization to it."""
+        """The WorkOS organization `workos_organization_id`, read when an
+        operator links it and when the mirror copies its name."""
         return await self._get(
             f"/organizations/{quote(workos_organization_id, safe='')}", {}
         )
@@ -501,10 +513,24 @@ class WorkOSDirectory:
             await asyncio.sleep(wait)
         return None
 
+    async def rename_organization(
+        self, organization: Organization, name: str, admin_token: AdminToken
+    ) -> str:
+        """Send a linked organization's rename to the members service, because
+        WorkOS holds the name. Refuse it when no service is configured."""
+        workos_organization_id = organization.workos_organization_id
+        if workos_organization_id is None:
+            return name
+        if self._members is None:
+            raise DirectoryRefusal(RENAME_IN_ACCOUNT_SETTINGS)
+        return await self._members.rename(
+            await admin_token(workos_organization_id), name
+        )
+
     async def join(self, organization: Organization, user_id: str, role: str) -> None:
         if organization.workos_organization_id is None:
             return None
-        raise DirectoryRefusal(NOT_FROM_SWITCH_YET)
+        raise DirectoryRefusal(ACCEPT_THE_ORGANIZATION_INVITATION)
 
     async def set_role(
         self,

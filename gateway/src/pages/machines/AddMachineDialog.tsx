@@ -1,5 +1,4 @@
-import ContentCopy from "@mui/icons-material/ContentCopy";
-import DoneOutline from "@mui/icons-material/DoneOutline";
+import { Check, Copy } from "lucide-react";
 import {
   Alert,
   Box,
@@ -46,7 +45,7 @@ function CopyBlock({ text, label }: { text: string; label: string }) {
       </Typography>
       <Tooltip title={copied ? "Copied!" : label}>
         <IconButton size="small" aria-label={label} onClick={copy}>
-          {copied ? <DoneOutline fontSize="small" color="success" /> : <ContentCopy fontSize="small" />}
+          {copied ? <Check size={18} style={{ color: "var(--mui-palette-success-main)" }} /> : <Copy size={18} />}
         </IconButton>
       </Tooltip>
     </Stack>

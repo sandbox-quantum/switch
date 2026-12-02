@@ -308,8 +308,8 @@ async def create_organization_for(
         # Where the organization is made in the shared account, nothing is
         # sent there until its creator has accepted the current license; the
         # dashboard's onboarding asks for it first. Elsewhere the web sign-up
-        # asks for it once the workspace is made, and Console asks for none, so it
-        # is not required here.
+        # asks for it first too, but Console asks for none, so it is not
+        # required here.
         if (
             config.organizations_created_in_directory
             and user.license_accepted_version != current_license().version

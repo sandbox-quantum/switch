@@ -1,4 +1,4 @@
-import OpenInNewOutlined from "@mui/icons-material/OpenInNewOutlined";
+import { ExternalLink } from "lucide-react";
 import {
   Alert,
   Button,
@@ -35,7 +35,7 @@ export default function AddToChatDialog({ bridge, onClose }: Props) {
             <Stack key={link.key} spacing={1} alignItems="flex-start">
               <Button
                 variant="contained"
-                startIcon={<OpenInNewOutlined />}
+                startIcon={<ExternalLink size="1em" />}
                 href={link.url}
                 target="_blank"
                 rel="noreferrer noopener"

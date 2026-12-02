@@ -109,7 +109,6 @@ WEB_CATALOGUE: dict[str, dict[str, PropertyType]] = {
             "sign_in",
             "sign_up",
             "password",
-            "name_workspace",
             "license_read",
             # Not signed in to a workspace yet.
             "choose_workspace",
@@ -189,6 +188,7 @@ WEB_CATALOGUE: dict[str, dict[str, PropertyType]] = {
             "auth_json",
             "this_computer",
             "vertex",
+            "browser",
             "already_signed_in",
             "none",
         ),

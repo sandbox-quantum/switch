@@ -1,11 +1,5 @@
-import AddIcon from "@mui/icons-material/Add";
+import { Archive, ArchiveRestore, ArrowLeft, BellRing, Plus, Trash2, X } from "lucide-react";
 import TransferOwnershipSection from "../../components/TransferOwnershipSection";
-import ArchiveOutlined from "@mui/icons-material/ArchiveOutlined";
-import ArrowBack from "@mui/icons-material/ArrowBack";
-import Close from "@mui/icons-material/Close";
-import DeleteOutline from "@mui/icons-material/DeleteOutline";
-import NotificationsActiveOutlined from "@mui/icons-material/NotificationsActiveOutlined";
-import UnarchiveOutlined from "@mui/icons-material/UnarchiveOutlined";
 import {
   Alert,
   Box,
@@ -124,7 +118,7 @@ export default function RoomDetailPage() {
   if (error || !room) {
     return (
       <Box>
-        <Button startIcon={<ArrowBack />} onClick={() => navigate(roomsList)}>
+        <Button startIcon={<ArrowLeft size="1em" />} onClick={() => navigate(roomsList)}>
           Back to rooms
         </Button>
         <Alert severity="error" sx={{ mt: 2 }}>
@@ -146,7 +140,7 @@ export default function RoomDetailPage() {
     <Box>
       <Stack direction="row" alignItems="center" spacing={1} mb={2}>
         <IconButton onClick={() => navigate(roomsList)} size="small" aria-label="Back to rooms">
-          <ArrowBack />
+          <ArrowLeft size="1em" />
         </IconButton>
         <Typography variant="h5" sx={{ flexGrow: 1, minWidth: 0, overflowWrap: "anywhere" }}>
           {room.name}
@@ -451,7 +445,7 @@ function RolesSection({
         <Button
           size="small"
           variant="outlined"
-          startIcon={<AddIcon />}
+          startIcon={<Plus size="1em" />}
           onClick={() => setAdding(true)}
           sx={{ alignSelf: "flex-start" }}
         >
@@ -632,7 +626,7 @@ function RoleRow({
               onClick={() => setDeleting(true)}
               aria-label={`Delete role ${role.name}`}
             >
-              <DeleteOutline fontSize="small" />
+              <Trash2 size={18} />
             </IconButton>
           )}
         </Stack>
@@ -1010,7 +1004,7 @@ function ParticipantsSection({
             <Button
               size="small"
               variant="outlined"
-              startIcon={<AddIcon />}
+              startIcon={<Plus size="1em" />}
               onClick={() => setAddAgentOpen(true)}
               sx={{ alignSelf: "flex-start" }}
             >
@@ -1079,7 +1073,7 @@ function ParticipantsSection({
               <Button
                 size="small"
                 variant="outlined"
-                startIcon={<AddIcon />}
+                startIcon={<Plus size="1em" />}
                 onClick={() => setAddUserOpen(true)}
                 sx={{ alignSelf: "flex-start" }}
               >
@@ -1242,9 +1236,7 @@ function AgentRow({
           }
           label={
             <Stack direction="row" spacing={0.5} alignItems="center">
-              <NotificationsActiveOutlined
-                sx={{ fontSize: 15, color: "text.secondary" }}
-              />
+              <BellRing size={15} style={{ color: "var(--mui-palette-text-secondary)" }} />
               <Typography variant="caption" color="text.secondary">
                 Notify on join &amp; leave
               </Typography>
@@ -1261,7 +1253,7 @@ function AgentRow({
           }}
           aria-label={`Remove ${name}`}
         >
-          <Close fontSize="small" />
+          <X size={18} />
         </IconButton>
       )}
     </Stack>
@@ -1339,7 +1331,7 @@ function ArchiveSection({
       <Box>
         <Button
           variant="outlined"
-          startIcon={room.archived ? <UnarchiveOutlined /> : <ArchiveOutlined />}
+          startIcon={room.archived ? <ArchiveRestore size="1em" /> : <Archive size="1em" />}
           onClick={room.archived ? unarchive : () => setConfirming(true)}
           disabled={saving}
         >
@@ -1405,7 +1397,7 @@ function DangerSection({
         <Button
           variant="outlined"
           color="error"
-          startIcon={<DeleteOutline />}
+          startIcon={<Trash2 size="1em" />}
           onClick={() => {
             setRetire(false);
             setOpen(true);

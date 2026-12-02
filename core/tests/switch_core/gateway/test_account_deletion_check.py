@@ -139,6 +139,7 @@ async def test_a_member_beside_another_admin_may_delete_and_nothing_changes(
     assert response.json() == {
         "refusal": None,
         "machine": None,
+        "machines": 0,
         "moved_recently": False,
     }
     async with session_factory() as session:

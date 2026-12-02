@@ -94,6 +94,9 @@
   --hair-soft: color-mix(in oklch, var(--sw-foreground) 6%, transparent);
   --menu-pill: var(--sw-card);
   --menu-faint: var(--sw-muted);
+  --menu-surface: var(--sw-popover);
+  --menu-border: var(--sw-field-border);
+  --menu-shadow: var(--sw-shadow-popover);
   --segment-track: color-mix(in oklch, var(--sw-foreground) 6%, transparent);
   /* Raised out of the track: white in light, a step lighter than a field in dark. */
   --btn-1: color-mix(in oklch, var(--sw-field) 92%, white);

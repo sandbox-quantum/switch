@@ -85,6 +85,7 @@ async def signup_app(session_factory):
         gateway_oidc_login_options=[],
         hosted_launch_capacity=2,
         hosted_launch_capacity_per_workspace=0,
+        hosted_boxes_per_person=0,
         hosted_pool_size=0,
         hosted_provisions_per_minute=5,
         hosted_box_ceiling=50,

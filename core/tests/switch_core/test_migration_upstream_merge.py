@@ -88,7 +88,7 @@ _AFTER_FIFTEENTH = (
     "c7e1a4b9d2f3",  # a box's claimed_at, for the onboarding grace
 )
 # Main's one revision after the fifteenth merge, and the sixteenth merge
-# joining it with ours: the head.
+# joining it with ours.
 _MAIN_SIXTEENTH = "8e3f1a6c2d94"  # users.organizations_created
 _SIXTEENTH_MERGE = "e4b9d1c7a2f5"
 # Ours after the sixteenth merge, in order; the last is the head.
@@ -100,6 +100,14 @@ _AFTER_SIXTEENTH = (
     "5f2c8e1a9d47",  # decision_settings: no model choice
     "c4e1a7d93b52",  # identity sessions
     "a1d7c3e9f402",  # users.created_directory_organization_id
+    "6ad4b2e3b0ea",  # lookups for the sweeps with work due
+    "6bd198b5da88",  # external_users by member client
+    "fe9cf47d119d",  # the session-activity writer announces
+    "5a3eb69967ad",  # the orphaned-file sweep's index
+    "f2c8d4a6b1e3",  # cloud_machines.tenant_id: a box per person per workspace
+    "c3e8a1f5d2b7",  # box_update_records
+    "a6d3f1c8e925",  # an operation's progress and input
+    "803c5299c92e",  # turn_status_posts.removed_at
     "b6d2e9f4a1c7",  # deployment_identity.pseudonym_key
 )
 _HEAD = _AFTER_SIXTEENTH[-1]

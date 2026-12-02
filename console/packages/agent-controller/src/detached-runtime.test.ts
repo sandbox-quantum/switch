@@ -58,7 +58,9 @@ afterEach(() => {
   for (const child of children) child.kill('SIGKILL');
   children.length = 0;
   delete process.env.FAKE_BUNDLE_FAIL;
-  rmSync(dir, { recursive: true, force: true });
+  // On Windows a just-killed child can still hold the folder for a moment
+  // (ENOTEMPTY or EBUSY), so the removal retries briefly.
+  rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 });
 
 function template(cwd = '/work/scout', provider: 'claude' | 'codex' = 'claude') {

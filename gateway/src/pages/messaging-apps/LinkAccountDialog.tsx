@@ -1,4 +1,4 @@
-import CloseOutlined from "@mui/icons-material/CloseOutlined";
+import { X } from "lucide-react";
 import { Box, Button, Dialog, DialogActions, DialogContent, DialogTitle, IconButton } from "@mui/material";
 import { useCallback, useRef, useState } from "react";
 import { SCREEN_READER_ONLY } from "../../components/screenReaderOnly";
@@ -124,7 +124,7 @@ function LinkAccountFlow({
         disabled={busy}
         sx={{ position: "absolute", top: 16, right: 16, width: 36, height: 36 }}
       >
-        <CloseOutlined sx={{ fontSize: 18 }} />
+        <X size={18} />
       </IconButton>
       <DialogContent sx={{ pb: 3 }}>
         {waiting === null ? (

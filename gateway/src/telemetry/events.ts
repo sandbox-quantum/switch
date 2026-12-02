@@ -19,7 +19,6 @@ export const WEB_EVENTS = {
       "sign_in",
       "sign_up",
       "password",
-      "name_workspace",
       "license_read",
       "choose_workspace",
       "create_workspace",
@@ -118,6 +117,7 @@ export const WEB_EVENTS = {
       "auth_json",
       "this_computer",
       "vertex",
+      "browser",
       "already_signed_in",
       "none"
     ],

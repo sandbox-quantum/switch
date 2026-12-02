@@ -12,7 +12,7 @@ import { useAuth } from "../../data/AuthContext";
 import { type LicenseAcceptance, fetchLicenseAcceptance, oidcLoginUrl } from "../../data/api";
 import OrganizationsWithoutWorkspace from "../account/OrganizationsWithoutWorkspace";
 import { inviteTokenFrom, storePendingInvite } from "../../data/sessionState";
-import { OrDivider, PRIMARY_BUTTON } from "../auth/AuthLayout";
+import { OrDivider, PRIMARY_BUTTON, SignUpSteps } from "../auth/AuthLayout";
 import CenteredCard from "./CenteredCard";
 import { AGENT_MANAGEMENT, GATEWAY_ONBOARDING } from "../../data/featureFlags";
 import { GET_STARTED } from "../get-started/paths";
@@ -63,10 +63,12 @@ function JoinWithInvite() {
   );
 }
 
-/** The license, before anything is set up in the account every Switch
- * product shares: the server creates nothing there until the current one is
- * accepted. Then `children`. */
-function LicenseFirst({ children }: { children: React.ReactNode }) {
+/** The license, before an organization is set up: in the account every
+ * Switch product shares the server creates nothing until the current one is
+ * accepted, and where the dashboard onboards people (`signingUp`, as one of
+ * sign-up's steps) it comes straight after the account. Then `children`. */
+function LicenseFirst({ signingUp, children }: { signingUp: boolean; children: React.ReactNode }) {
+  const { user } = useAuth();
   const [acceptance, setAcceptance] = useState<LicenseAcceptance | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -99,7 +101,9 @@ function LicenseFirst({ children }: { children: React.ReactNode }) {
       </div>
     );
   if (acceptance.accepted_version !== acceptance.version)
-    return <LicenseStep signingUp showSteps={false} onAccepted={setAcceptance} />;
+    return (
+      <LicenseStep signingUp showSteps={signingUp} userId={user?.id ?? "unknown"} onAccepted={setAcceptance} />
+    );
   return <>{children}</>;
 }
 
@@ -107,7 +111,7 @@ function LicenseFirst({ children }: { children: React.ReactNode }) {
  * the license first, then the organization, set up the way Switch Trust sets
  * one up, with one workspace. Someone who may not create one is told they
  * aren't in one yet, and how to get into one. */
-function DirectoryOnboarding({ landing }: { landing: string }) {
+function DirectoryOnboarding({ landing, onboarding }: { landing: string; onboarding: boolean }) {
   const { session, refresh } = useAuth();
   const canCreate = session?.can_create_workspace ?? false;
 
@@ -151,8 +155,9 @@ function DirectoryOnboarding({ landing }: { landing: string }) {
     );
   }
   return (
-    <LicenseFirst>
+    <LicenseFirst signingUp={onboarding}>
       <CenteredCard title="Welcome to Switch Rooms!" subtitle="Set up your organization to get started.">
+        {onboarding && <SignUpSteps active={2} />}
         <div className="space-y-6">
           <OrganizationsWithoutWorkspace />
           <OrganizationSetupForm landing={landing} />
@@ -164,14 +169,14 @@ function DirectoryOnboarding({ landing }: { landing: string }) {
   );
 }
 
-/** Signed in, and in no workspace yet. */
+/** Signed in, and in no workspace yet. Where the dashboard onboards people,
+ * the license comes first: sign-up goes account, license, organization, then
+ * the team questions (`SetupGate`). */
 export default function OnboardingPage() {
   const { session, capabilities } = useAuth();
+  const onboarding = capabilities.features[GATEWAY_ONBOARDING] === true;
   const landing =
-    capabilities.features[GATEWAY_ONBOARDING] === true &&
-    capabilities.features[AGENT_MANAGEMENT] === true
-      ? GET_STARTED
-      : "/";
+    onboarding && capabilities.features[AGENT_MANAGEMENT] === true ? GET_STARTED : "/";
   const canCreate = session?.can_create_workspace ?? false;
   const offers = useWorkspaceOffers();
   const [joining, setJoining] = useState(false);
@@ -180,31 +185,35 @@ export default function OnboardingPage() {
   if (session?.organizations_in_directory) {
     return (
       <div className={SHARED_UI_CLASS}>
-        <DirectoryOnboarding landing={landing} />
+        <DirectoryOnboarding landing={landing} onboarding={onboarding} />
       </div>
     );
   }
 
+  const welcome = (
+    <CenteredCard
+      title="Welcome to Switch"
+      subtitle={
+        offers.count > 0
+          ? `${pickSubtitle(0, offers.count)}${canCreate ? " Or create an organization for your team." : ""}`
+          : canCreate
+            ? "Create an organization for your team, or join a workspace you've been invited to."
+            : "You're not in a workspace yet. Ask a workspace admin for an invite link."
+      }
+    >
+      {onboarding && canCreate && <SignUpSteps active={2} />}
+      <div className="space-y-6">
+        <OrganizationsWithoutWorkspace />
+        <WorkspaceOfferRows offers={offers} landing={landing} disabled={false} onBusy={setJoining} />
+        {canCreate && !joining && <CreateWorkspaceForm landing={landing} />}
+        {canCreate && <OrDivider />}
+        <JoinWithInvite />
+      </div>
+    </CenteredCard>
+  );
   return (
     <div className={SHARED_UI_CLASS}>
-      <CenteredCard
-        title="Welcome to Switch"
-        subtitle={
-          offers.count > 0
-            ? `${pickSubtitle(0, offers.count)}${canCreate ? " Or create an organization for your team." : ""}`
-            : canCreate
-              ? "Create an organization for your team, or join a workspace you've been invited to."
-              : "You're not in a workspace yet. Ask a workspace admin for an invite link."
-        }
-      >
-        <div className="space-y-6">
-          <OrganizationsWithoutWorkspace />
-          <WorkspaceOfferRows offers={offers} landing={landing} disabled={false} onBusy={setJoining} />
-          {canCreate && !joining && <CreateWorkspaceForm landing={landing} />}
-          {canCreate && <OrDivider />}
-          <JoinWithInvite />
-        </div>
-      </CenteredCard>
+      {onboarding ? <LicenseFirst signingUp>{welcome}</LicenseFirst> : welcome}
     </div>
   );
 }

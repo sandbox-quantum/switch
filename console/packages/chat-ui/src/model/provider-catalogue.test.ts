@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
+  browserCodePrompt,
+  browserSignInKind,
   loginHint,
   machineProviderOptions,
   providerLoginKinds,
@@ -37,8 +39,14 @@ describe('providerLoginKinds on a Switch Cloud box', () => {
       ]);
   });
 
+  it('offers Cursor and Antigravity only their browser sign-in, which the box keeps', () => {
+    for (const provider of ['cursor', 'antigravity'])
+      for (const thisComputer of [true, false])
+        expect(providerLoginKinds(provider, thisComputer, true)).toEqual([]);
+  });
+
   it("leaves every other provider's logins as they are", () => {
-    for (const provider of ['claude', 'cursor', 'opencode', 'antigravity', 'pi'])
+    for (const provider of ['claude', 'opencode', 'pi'])
       for (const thisComputer of [true, false])
         expect(providerLoginKinds(provider, thisComputer, true)).toEqual(
           providerLoginKinds(provider, thisComputer)
@@ -106,5 +114,27 @@ describe('providerReportSettled', () => {
   it('is not settled while either time is unknown', () => {
     expect(providerReportSettled(null, '2026-11-26T10:05:00Z')).toBe(false);
     expect(providerReportSettled(connected, null)).toBe(false);
+  });
+});
+
+describe('browserSignInKind', () => {
+  it('signs each of the five providers in, on a machine of your own and on a cloud device', () => {
+    expect(browserSignInKind('claude', false)).toEqual({
+      value: 'browser',
+      label: 'Sign in with browser',
+    });
+    for (const provider of ['claude', 'codex', 'cursor', 'antigravity', 'opencode'])
+      for (const cloud of [false, true])
+        expect(browserSignInKind(provider, cloud)?.value).toBe('browser');
+    expect(browserSignInKind('pi', false)).toBeNull();
+    expect(browserSignInKind('pi', true)).toBeNull();
+  });
+
+  it('says what each browser sign-in asks, and what to paste back', () => {
+    expect(loginHint('opencode', 'OpenCode', 'browser', 'key')).toContain('ChatGPT');
+    expect(loginHint('cursor', 'Cursor', 'browser', 'key')).toContain('notices by itself');
+    expect(loginHint('antigravity', 'Antigravity', 'browser', 'key')).toContain('Google');
+    expect(browserCodePrompt('antigravity')).toContain('full address');
+    expect(browserCodePrompt('claude')).not.toContain('address');
   });
 });

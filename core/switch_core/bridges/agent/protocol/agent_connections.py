@@ -1477,6 +1477,15 @@ class AgentConnectionRegistry:
             if conn.tenant_id == tenant_id
         }
 
+    def tenant_of_agent(self, agent_id: str) -> str | None:
+        """The tenant this process knows the agent's connections are recorded
+        in, or None when it knows of none."""
+        for cid in self._by_agent.get(agent_id, ()):
+            conn = self._by_id.get(cid)
+            if conn is not None and conn.tenant_id is not None:
+                return conn.tenant_id
+        return self._agent_tenants.get(agent_id)
+
     def held_by_processes(self) -> set[str]:
         """Every other process this registry knows to hold an agent's or a
         controller's connection."""

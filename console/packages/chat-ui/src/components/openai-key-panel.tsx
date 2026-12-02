@@ -26,8 +26,9 @@ import { Input } from '../primitives/input';
 import { Spinner } from '../primitives/spinner';
 
 /**
- * Codex on Switch Cloud takes an OpenAI API key, never Codex's own sign-in:
- * the panel a person types it into, to connect Codex or replace its key.
+ * Codex on Switch Cloud takes an OpenAI API key, or a ChatGPT sign-in made in
+ * a browser: the panel a person types the key into, to connect Codex or
+ * replace its key.
  *
  * `connect` seals the key to the box, has the box check it with OpenAI, and
  * makes it the box's login only once that passes, so a key OpenAI turns down
@@ -42,7 +43,7 @@ export function OpenAiKeyPanel({
   onConnected,
   onCancel,
 }: {
-  /** `add` connects Codex; `replace` swaps the key it has for a new one. */
+  /** `add` connects Codex; `replace` swaps the login it has (a key or a ChatGPT sign-in) for a key. */
   mode: 'add' | 'replace';
   /** Seals the key, has the box check it, and saves it once it passes. Never rejects. */
   connect: (key: string) => Promise<Exclude<OpenAiKeyOutcome, 'looks-wrong'>>;
@@ -86,10 +87,13 @@ export function OpenAiKeyPanel({
     <form className="flex flex-col gap-3" onSubmit={(event) => void submit(event)} noValidate>
       <div className="space-y-1">
         <p className="text-sm font-medium text-foreground">
-          {mode === 'add' ? 'Connect Codex with an API key' : 'Replace your OpenAI API key'}
+          {mode === 'add'
+            ? 'Connect Codex with an API key'
+            : 'Replace Codex’s login with an API key'}
         </p>
         <p className="text-xs text-foreground-muted">
-          Codex on Switch Cloud uses an OpenAI API key. Your ChatGPT sign-in can’t be used here.
+          Give Codex on Switch Cloud an OpenAI API key. Switch Cloud checks it with OpenAI before it
+          is saved.
         </p>
       </div>
       <div className="space-y-1">
@@ -177,7 +181,10 @@ export function OpenAiKeyPanel({
   );
 }
 
-/** The Codex card's menu once its key is connected: Replace key, Remove key. */
+/**
+ * The Codex card's menu once it is connected. Switch can't tell a key from a
+ * ChatGPT sign-in (both reach it sealed), so it speaks of a login.
+ */
 export function OpenAiKeyMenu({
   onReplace,
   onRemove,
@@ -189,21 +196,21 @@ export function OpenAiKeyMenu({
     <DropdownMenu>
       <DropdownMenuTrigger
         className="flex size-6 items-center justify-center rounded-md text-foreground-tertiary-muted hover:bg-background-tertiary-2"
-        aria-label="OpenAI API key actions"
+        aria-label="Codex login actions"
       >
         <MoreHorizontal className="size-3.5" />
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end">
-        <DropdownMenuItem onClick={onReplace}>Replace key</DropdownMenuItem>
-        <DropdownMenuItem onClick={onRemove}>Remove key</DropdownMenuItem>
+        <DropdownMenuItem onClick={onReplace}>Replace login</DropdownMenuItem>
+        <DropdownMenuItem onClick={onRemove}>Remove login</DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>
   );
 }
 
 /**
- * Asks before the key is taken off the box: Codex agents there stop until a
- * key is added again, and the key itself still works at OpenAI until revoked.
+ * Asks before Codex's login is taken off the box: Codex agents there stop
+ * until it is given one again, and a key still works at OpenAI until revoked.
  */
 export function RemoveOpenAiKeyDialog({
   open,
@@ -211,7 +218,7 @@ export function RemoveOpenAiKeyDialog({
   onClose,
 }: {
   open: boolean;
-  /** Takes the key off the box. */
+  /** Takes the login off the box. */
   remove: () => Promise<void>;
   onClose: () => void;
 }) {
@@ -226,18 +233,18 @@ export function RemoveOpenAiKeyDialog({
     >
       <DialogContent>
         <DialogHeader showCloseButton={!removing}>
-          <DialogTitle>Remove your OpenAI API key?</DialogTitle>
+          <DialogTitle>Remove Codex’s login?</DialogTitle>
         </DialogHeader>
         <div className="space-y-2 px-6 pb-6">
           <DialogDescription>
-            Codex agents on your cloud box stop working until you add a key again. This doesn’t
-            delete the key at OpenAI; revoke it there if it may have leaked.
+            Codex agents on your cloud box stop working until you sign in or add a key again. This
+            doesn’t delete an API key at OpenAI; revoke it there if it may have leaked.
           </DialogDescription>
           <div aria-live="polite">
             {failed && (
               <p className="flex items-start gap-1.5 text-xs text-destructive">
                 <CircleAlert className="mt-0.5 size-3.5 shrink-0" aria-hidden />
-                <span>We couldn’t remove the key just now. Try again in a moment.</span>
+                <span>We couldn’t remove the login just now. Try again in a moment.</span>
               </p>
             )}
           </div>
@@ -265,7 +272,7 @@ export function RemoveOpenAiKeyDialog({
             }}
           >
             {removing && <Spinner className="size-3.5" />}
-            Remove key
+            Remove login
           </Button>
         </DialogFooter>
       </DialogContent>

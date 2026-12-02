@@ -59,7 +59,8 @@ def _core(
     core.session_factory = session_factory  # type: ignore[assignment]
     core.require_room_poster = _room  # type: ignore[assignment]
     core.client_lifecycle = SimpleNamespace(  # type: ignore[assignment]
-        get_by_agent_id=lambda agent_id: client
+        get_by_agent_id=lambda agent_id: client,
+        get_tenant_agent=lambda agent_id, tenant_id: client,
     )
     core.trust_client = _Passes()  # type: ignore[assignment]
     core._set_typing = _typing  # type: ignore[method-assign]

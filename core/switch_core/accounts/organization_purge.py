@@ -263,39 +263,8 @@ class OrganizationPurge:
     revoke_box_controller: RevokeController | None = None
 
     async def find(self, reference: str) -> str:
-        """The id of the organization `reference` names, by id, slug or
-        WorkOS organization id; for one an earlier run already deleted, from
-        that run's record."""
-        for organization_id in await all_organization_ids(self.session_factory):
-            async with organization_session(
-                self.session_factory, organization_id
-            ) as session:
-                organization = await session.get(Organization, organization_id)
-            if organization is not None and reference in (
-                organization.id,
-                organization.slug,
-                organization.workos_organization_id,
-            ):
-                return organization.id
-        async with self.session_factory() as session:
-            started = await session.scalar(
-                select(ServerAuditEvent.target_id)
-                .where(
-                    ServerAuditEvent.action
-                    == ServerAuditAction.ORGANIZATION_PURGE_STARTED,
-                    or_(
-                        ServerAuditEvent.target_id == reference,
-                        ServerAuditEvent.details["slug"].astext == reference,
-                        ServerAuditEvent.details["workos_organization_id"].astext
-                        == reference,
-                    ),
-                )
-                .order_by(ServerAuditEvent.occurred_at.desc())
-                .limit(1)
-            )
-        if started is None:
-            raise PurgeRefused(f"No organization here is {reference!r}.")
-        return started
+        """The id of the organization `reference` names (`find_organization`)."""
+        return await find_organization(self.session_factory, reference)
 
     async def plan(self, organization_id: str) -> PurgePlan:
         """What purging the organization would delete and keep, and why it
@@ -654,24 +623,43 @@ class OrganizationPurge:
         still serve a workspace outside it: for the operator, or with
         `account` for the person whose account it is, naming no workspace."""
         async with self.session_factory() as session:
-            rows = await session.execute(
-                select(CloudMachine.id, CloudMachine.owner_id).where(
-                    CloudMachine.state != "deleted",
-                    (CloudMachine.id.in_(serving))
-                    | (CloudMachine.owner_id.in_(deleted_accounts)),
+            rows = (
+                await session.execute(
+                    select(
+                        CloudMachine.id,
+                        CloudMachine.owner_id,
+                        CloudMachine.backend,
+                        CloudMachine.tenant_id,
+                    ).where(
+                        CloudMachine.state != "deleted",
+                        (CloudMachine.id.in_(serving))
+                        | (CloudMachine.owner_id.in_(deleted_accounts)),
+                    )
                 )
-            )
-            live = {machine_id: owner_id for machine_id, owner_id in rows}
+            ).all()
+            live = {machine_id: owner_id for machine_id, owner_id, _, _ in rows}
+            # A box serves its one workspace; any other workspace row it still
+            # has is a leftover from before a box per workspace, torn down
+            # with it rather than counted as a workspace it serves.
+            box_workspace = {
+                machine_id: tenant_id
+                for machine_id, _, backend, tenant_id in rows
+                if backend == "box" and tenant_id is not None
+            }
         torn_down = sorted(m for m, owner in live.items() if owner in deleted_accounts)
         detached = sorted(
             m for m, owner in live.items() if owner not in deleted_accounts
         )
         refusals = []
         for machine_id in torn_down:
-            outside = (
-                set(await tenants_of_cloud_machine(self.session_factory, machine_id))
-                - tenant_ids
+            served = (
+                {box_workspace[machine_id]}
+                if machine_id in box_workspace
+                else set(
+                    await tenants_of_cloud_machine(self.session_factory, machine_id)
+                )
             )
+            outside = served - tenant_ids
             if outside and account:
                 refusals.append(
                     "Your cloud box also serves a workspace you're not in, so "
@@ -774,7 +762,9 @@ class OrganizationPurge:
                     revoked = await revoke_box_controllers(
                         self.session_factory,
                         machine,
-                        await workspaces_on(self.session_factory, machine_id),
+                        await workspaces_on(
+                            self.session_factory, machine_id, every_row=True
+                        ),
                         self.revoke_box_controller,
                     )
                 except Exception as exc:
@@ -1057,6 +1047,41 @@ class OrganizationPurge:
                 await session.commit()
             return
         outcome.deleted_accounts.append(account)
+
+
+async def find_organization(
+    session_factory: async_sessionmaker[AsyncSession], reference: str
+) -> str:
+    """The id of the organization `reference` names, by id, slug or WorkOS
+    organization id; for one a purge already deleted, from that run's record.
+    Raises `PurgeRefused` when nothing here is `reference`."""
+    for organization_id in await all_organization_ids(session_factory):
+        async with organization_session(session_factory, organization_id) as session:
+            organization = await session.get(Organization, organization_id)
+        if organization is not None and reference in (
+            organization.id,
+            organization.slug,
+            organization.workos_organization_id,
+        ):
+            return organization.id
+    async with session_factory() as session:
+        started = await session.scalar(
+            select(ServerAuditEvent.target_id)
+            .where(
+                ServerAuditEvent.action == ServerAuditAction.ORGANIZATION_PURGE_STARTED,
+                or_(
+                    ServerAuditEvent.target_id == reference,
+                    ServerAuditEvent.details["slug"].astext == reference,
+                    ServerAuditEvent.details["workos_organization_id"].astext
+                    == reference,
+                ),
+            )
+            .order_by(ServerAuditEvent.occurred_at.desc())
+            .limit(1)
+        )
+    if started is None:
+        raise PurgeRefused(f"No organization here is {reference!r}.")
+    return started
 
 
 async def _refuse_newcomers(

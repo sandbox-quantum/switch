@@ -106,7 +106,7 @@ const {
   createRoom,
   deleteBridge,
   deleteRoom,
-  CloudMachineInOtherWorkspaceError,
+  CloudBoxesFullError,
   ensureCloudMachine,
   fetchAuthConfig,
   probeGateway,
@@ -2793,39 +2793,33 @@ describe('sign-up support', () => {
     );
   });
 
-  it('raises a box that serves another workspace as its own refusal, with that workspace’s name', async () => {
-    const detail =
-      "Your cloud box already serves another workspace. Each person's box can serve one workspace for now.";
+  it('raises the per-person cloud box limit as its own refusal, with the server’s number', async () => {
+    const detail = 'You have a cloud box in 2 workspaces, which is the most you can have.';
     fetchMock.mockResolvedValueOnce(
-      errorResponse(
-        409,
-        JSON.stringify({ detail, code: 'box_one_workspace', workspace_name: ' Research ' })
-      )
+      errorResponse(409, JSON.stringify({ detail, code: 'person_boxes_full', max: 2 }))
     );
     const refusal = await ensureCloudMachine(SERVER).catch((error: unknown) => error);
-    expect(refusal).toBeInstanceOf(CloudMachineInOtherWorkspaceError);
-    expect(refusal).toMatchObject({
-      name: 'CloudMachineInOtherWorkspaceError',
-      message: detail,
-      workspaceName: 'Research',
-    });
+    expect(refusal).toBeInstanceOf(CloudBoxesFullError);
+    expect(refusal).toMatchObject({ name: 'CloudBoxesFullError', message: detail, max: 2 });
   });
 
-  it('leaves the other workspace unnamed when the refusal does not name it', async () => {
+  it('leaves the limit unnumbered when the refusal carries no usable number', async () => {
+    for (const max of [undefined, 0, -1, 2.5, '8']) {
+      fetchMock.mockResolvedValueOnce(
+        errorResponse(409, JSON.stringify({ detail: 'Full.', code: 'person_boxes_full', max }))
+      );
+      await expect(ensureCloudMachine(SERVER)).rejects.toMatchObject({
+        name: 'CloudBoxesFullError',
+        max: null,
+      });
+    }
+  });
+
+  it('no longer has a refusal of its own for a box serving another workspace', async () => {
     fetchMock.mockResolvedValueOnce(
       errorResponse(409, JSON.stringify({ detail: 'In use.', code: 'box_one_workspace' }))
     );
-    await expect(ensureCloudMachine(SERVER)).rejects.toMatchObject({
-      name: 'CloudMachineInOtherWorkspaceError',
-      workspaceName: null,
-    });
-    fetchMock.mockResolvedValueOnce(
-      errorResponse(
-        409,
-        JSON.stringify({ detail: 'In use.', code: 'box_one_workspace', workspace_name: '  ' })
-      )
-    );
-    await expect(ensureCloudMachine(SERVER)).rejects.toMatchObject({ workspaceName: null });
+    await expect(ensureCloudMachine(SERVER)).rejects.toThrow(new Error('In use.'));
   });
 
   it('raises any other coded refusal as the server’s explanation, as before', async () => {
@@ -2833,7 +2827,7 @@ describe('sign-up support', () => {
       errorResponse(409, JSON.stringify({ detail: 'None free.', code: 'no_machine_free' }))
     );
     const refusal = await ensureCloudMachine(SERVER).catch((error: unknown) => error);
-    expect(refusal).not.toBeInstanceOf(CloudMachineInOtherWorkspaceError);
+    expect(refusal).not.toBeInstanceOf(CloudBoxesFullError);
     expect(refusal).toEqual(new Error('None free.'));
   });
 });

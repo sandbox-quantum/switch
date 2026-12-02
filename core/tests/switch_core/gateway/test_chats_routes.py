@@ -1041,6 +1041,7 @@ async def test_the_stream_ends_at_its_next_re_read_once_the_sessions_are_ended(
             {},
             ping_seconds=60.0,
             recheck_seconds=0.05,
+            reread_seconds=0.05,
             session_current=_session_of(chats, chats.alice),
         )
     )
@@ -1062,6 +1063,7 @@ async def test_the_activity_stream_ends_once_the_sessions_are_ended(
             chats.alice,
             ping_seconds=60.0,
             recheck_seconds=0.05,
+            reread_seconds=0.05,
             queue_max=64,
             session_current=_session_of(chats, chats.alice),
         )
@@ -1085,6 +1087,7 @@ def _stream(
             after,
             ping_seconds=60.0,
             recheck_seconds=recheck,
+            reread_seconds=recheck,
             session_current=_always_current,
         )
     )
@@ -1418,6 +1421,7 @@ def _stream_on(process: _Process, user: User) -> _Events:
             {},
             ping_seconds=60.0,
             recheck_seconds=3600.0,
+            reread_seconds=3600.0,
             session_current=_always_current,
         )
     )
@@ -1968,6 +1972,7 @@ def _activity_stream(
             user,
             ping_seconds=ping_seconds,
             recheck_seconds=recheck_seconds,
+            reread_seconds=recheck_seconds,
             queue_max=queue_max,
             session_current=_always_current,
         )
@@ -2350,6 +2355,7 @@ def _activity_stream_on(process: _Process, user: User) -> _Events:
             user,
             ping_seconds=60.0,
             recheck_seconds=3600.0,
+            reread_seconds=3600.0,
             queue_max=64,
             session_current=_always_current,
         )

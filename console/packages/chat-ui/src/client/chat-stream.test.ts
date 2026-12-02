@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { ChatMessage, ChatStreamState, ChatSummary } from '../contracts/chats';
-import { ChatStream, type ChatStreamDeps, sseFrames } from './chat-stream';
+import { ChatStream, type ChatStreamDeps, defaultBackoffMs, sseFrames } from './chat-stream';
 
 const warn = vi.hoisted(() => vi.fn());
 
@@ -189,6 +189,50 @@ describe('ChatStream', () => {
     await vi.waitFor(() => expect(h.feeds).toHaveLength(2));
     expect(h.summaries.map((each) => each.roomId)).toContain('room-b');
     expect(h.opened[1]).toContain('room-b:2');
+    stream.stop();
+  });
+
+  it('does not retry at the same moment as the other feeds dropped with it', async () => {
+    const waits: number[] = [];
+    for (let each = 0; each < 20; each++) {
+      const h = harness([[summary('room-a', 1)]]);
+      const stream = new ChatStream({ ...h.deps, backoffMs: defaultBackoffMs });
+      stream.start();
+      await vi.waitFor(() => expect(h.feeds).toHaveLength(1));
+      h.feeds[0]!.end();
+      await vi.waitFor(() => expect(h.timers.some((timer) => timer.ms < 60_000)).toBe(true));
+      waits.push(h.timers.find((timer) => timer.ms < 60_000)!.ms);
+      stream.stop();
+    }
+    expect(waits.every((ms) => ms >= 500 && ms <= 1000)).toBe(true);
+    expect(new Set(waits).size).toBeGreaterThan(1);
+  });
+
+  it('waits at least as long as the server asked when it refuses the feed', async () => {
+    const h = harness([[summary('room-a', 1)]]);
+    const refusals = [
+      new Response('Busy', { status: 503, headers: { 'Retry-After': '7' } }),
+      new Response('Busy', { status: 503, headers: { 'Retry-After': '1' } }),
+    ];
+    const stream = new ChatStream({
+      ...h.deps,
+      open: async (after) => {
+        h.opened.push(after);
+        return refusals.shift() ?? new Response('Busy', { status: 503 });
+      },
+    });
+    stream.start();
+    await vi.waitFor(() => expect(h.timers.filter((timer) => timer.ms < 60_000)).toHaveLength(1));
+    h.fireRetry();
+    await vi.waitFor(() => expect(h.timers.filter((timer) => timer.ms < 60_000)).toHaveLength(2));
+    // Asked for 7 s against a 1 s backoff, then for 1 s against a 2 s backoff.
+    expect(h.timers.filter((timer) => timer.ms < 60_000).map((timer) => timer.ms)).toEqual([
+      7000, 2000,
+    ]);
+    expect(stream.state).toEqual({
+      state: 'offline',
+      detail: 'The live feed was refused (503).',
+    });
     stream.stop();
   });
 

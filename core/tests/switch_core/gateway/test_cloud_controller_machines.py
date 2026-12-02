@@ -42,7 +42,12 @@ from switch_core.db.stores.hosted_machine_store import (
     workspace_on,
     workspaces_on,
 )
-from switch_core.gateway import cloud_controllers, hosted_controller, hosted_machines
+from switch_core.gateway import (
+    cloud_controllers,
+    hosted_controller,
+    hosted_machines,
+    hosted_sweep,
+)
 from switch_core.gateway.auth import get_current_user
 from switch_core.gateway.cloud_controllers import (
     set_cloud_enrollment,
@@ -64,6 +69,7 @@ from switch_core.providers.hosted import HostedControllerSettings
 from switch_core.tenant_context import tenant_scope
 from tests.switch_core.hosted_machine_helpers import (
     add_tenant,
+    box_takes_its_workspace,
     no_revoke,
     place_managed_agent,
 )
@@ -142,6 +148,7 @@ def _hosted_app(
         hosted_onboarding_grace_hours=0,
         hosted_launch_capacity=1,
         hosted_launch_capacity_per_workspace=0,
+        hosted_boxes_per_person=0,
         hosted_pool_size=0,
         hosted_provisions_per_minute=5,
         hosted_box_ceiling=50,
@@ -165,6 +172,17 @@ def _hosted_app(
     )
 
 
+async def _swept(
+    session_factory: async_sessionmaker[AsyncSession], hosted: httpx.AsyncClient
+) -> None:
+    """Core's own pass of the sweep (`hosted_sweep`), with the hosted app's
+    config and settings: the controller's poll itself sweeps nothing."""
+    app = hosted._transport.app  # type: ignore[attr-defined]
+    config = app.dependency_overrides[get_config]()
+    settings = app.state.hosted_controller_settings
+    assert await hosted_sweep.sweep_once(session_factory, config, lambda: settings)
+
+
 async def _claim(
     session_factory: async_sessionmaker[AsyncSession], owner: User
 ) -> CloudMachine:
@@ -181,6 +199,7 @@ async def _claim(
             now=datetime.now(UTC),
             revoke=no_revoke,
             per_workspace=0,
+            per_person=0,
             pool_pick=None,
         )
         machine = claimed.machine
@@ -226,6 +245,7 @@ async def _update(
         assert machine is not None
         for key, value in values.items():
             setattr(machine, key, value)
+        await box_takes_its_workspace(session_factory, machine)
         await session.commit()
 
 
@@ -671,6 +691,7 @@ class TestControllerMachines:
             heartbeat_at=now - heartbeat_age,
         )
         async with _hosted_app(harness.session_factory, owner) as hosted:
+            await _swept(harness.session_factory, hosted)
             listed = await hosted.get("/hosted-controller/machines", headers=HEADERS)
         assert listed.status_code == 200, listed.text
         after = await _machine(harness.session_factory, machine.id)
@@ -712,6 +733,7 @@ class TestControllerMachines:
                 heartbeat=_heartbeat(workspace.id, now, 0),
                 heartbeat_at=now,
             )
+            await _swept(harness.session_factory, hosted)
             listed = await hosted.get("/hosted-controller/machines", headers=HEADERS)
         assert listed.status_code == 200, listed.text
         after = await _machine(harness.session_factory, machine.id)

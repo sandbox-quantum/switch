@@ -2,10 +2,11 @@ import { shell, type BrowserWindow, type WebContents } from 'electron';
 import { DEEPLINK_SCHEME, handleDeeplinkUrl } from '@main/app/deeplinks';
 import { isAppRendererUrl } from '@main/app/protocol';
 import { getMainWindow } from '@main/app/window';
+import { appService } from '@main/core/app/service';
 import { events } from '@main/lib/events';
 import { log } from '@main/lib/logger';
 import { externalLinkOpenRequestedChannel } from '@shared/events/appEvents';
-import { isHttpUrl, isWebContentUrl } from './external-url-policy';
+import { isAllowedExternalUrl, isHttpUrl, isWebContentUrl } from './external-url-policy';
 
 /**
  * Ensure any external HTTP(S) links open in the user's default browser
@@ -60,11 +61,12 @@ export function registerServerPageLinkHandlers(contents: WebContents): void {
 }
 
 /**
- * Link handling for the app's own window. It never opens a window: a link to
- * a Console page or a session moves the app there, an http(s) link goes to the
- * browser through the confirmation, and anything else is dropped. A
- * navigation to a custom scheme is left to the permission policy
- * (`app/web-security.ts`), the one place an OS launch is decided.
+ * Link handling for the app's own window. It never opens a window, and every
+ * navigation away from the app is cancelled and routed here: a link to a
+ * Console page or a session moves the app there, an http(s) link goes to the
+ * browser through the confirmation, a link to a messaging app a room's channel
+ * opens in (`isAllowedExternalUrl`) goes to that app, and anything else is
+ * dropped.
  */
 export function registerExternalLinkHandlers(win: BrowserWindow) {
   const wc = win.webContents;
@@ -76,6 +78,12 @@ export function registerExternalLinkHandlers(win: BrowserWindow) {
     }
     if (isHttpUrl(url) && !isAppRendererUrl(url)) {
       requestExternalLinkOpen(url);
+      return;
+    }
+    if (isAllowedExternalUrl(url)) {
+      appService.openExternal(url).catch((error: unknown) => {
+        log.warn('Failed to open a messaging app link from the app window', { url, error });
+      });
       return;
     }
     log.warn('Blocked a link with an unsupported scheme from the app window', { url });
@@ -90,9 +98,7 @@ export function registerExternalLinkHandlers(win: BrowserWindow) {
   // Intercept navigations that would leave the app
   wc.on('will-navigate', (event, url) => {
     if (isAppRendererUrl(url)) return;
-    if (url.startsWith(`${DEEPLINK_SCHEME}://`) || isHttpUrl(url)) {
-      event.preventDefault();
-      route(url);
-    }
+    event.preventDefault();
+    route(url);
   });
 }

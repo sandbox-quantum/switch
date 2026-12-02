@@ -141,6 +141,11 @@ _ALLOWED_MODULES = {
     # holds no membership. Everything it then reads or deletes in a workspace
     # is bound to that workspace.
     "switch_core.accounts.organization_purge",
+    # The operator exporting an organization: which workspaces it has, asked
+    # with no tenant bound just before and just after its snapshot is taken,
+    # as the purge asks. Every read in the snapshot binds the workspace or
+    # organization it reads.
+    "switch_core.accounts.organization_export",
     # The operator taking an account out of every room of a workspace names
     # the workspace by id, holding no membership of it: whether that id is a
     # workspace is asked with nothing bound, and everything after is bound to
@@ -354,6 +359,10 @@ _RAW_SESSION_FACTORY_MODULES = {
     # (`rls_ddl.GLOBAL_TABLES`); every workspace and organization it touches
     # is bound.
     "switch_core.accounts.organization_purge",
+    # The operator's organization export records itself in the server's
+    # audit log (`server_audit_events`, in `rls_ddl.GLOBAL_TABLES`); every
+    # workspace and organization it reads is bound on its snapshot.
+    "switch_core.accounts.organization_export",
     # Deleting an account counts the server's other platform operators, a
     # read of `users` alone (`rls_ddl.GLOBAL_TABLES`); every workspace and
     # organization the account leaves is bound.
@@ -423,6 +432,14 @@ _RAW_SESSION_FACTORY_MODULES = {
     # tables with no tenant and no policy. Each workspace's part goes through
     # the store's lookup and `tenant_session`.
     "switch_core.visibility.hosted_migration",
+    # The box update sweep: its unbound sessions touch only
+    # `box_update_records` (what Core did about each box's update),
+    # `server_audit_events` (who was told, what was stopped) and
+    # `cloud_machines` (the boxes behind, and stopping one), all tables with
+    # no tenant and no policy (`GLOBAL_TABLES`). A box's workspace comes from
+    # the store's `workspaces_on`; the owner notice reads the person and
+    # workspace in its own module.
+    "switch_core.visibility.box_updates",
     #
     # ── Factories handed in as `factory`. The check below only
     # saw calls named `session_factory` until it was widened to bare

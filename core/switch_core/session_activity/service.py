@@ -16,7 +16,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, Literal
 
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -24,6 +24,7 @@ if TYPE_CHECKING:
     from switch_core.telemetry import TelemetryService
 
 from switch_core.addressing import allows_on_behalf_of, parse_policy
+from switch_core.announcer import Announcer
 from switch_core.box_cluster import box_cluster_on
 from switch_core.db.models import (
     APPROVAL_REQUEST_KINDS,
@@ -33,6 +34,11 @@ from switch_core.db.models import (
     ApprovalRequest,
     UsageMetric,
     require_tenant_id,
+)
+from switch_core.db.notify_ddl import SET_WRITER_ANNOUNCES
+from switch_core.db.session_activity_notify_ddl import (
+    SESSION_ACTIVITY_CHANNEL,
+    session_activity_item_announcement,
 )
 from switch_core.db.session_scope import tenant_session
 from switch_core.db.stores.agent_session_store import AgentSessionStore
@@ -66,6 +72,10 @@ from switch_core.sessions.contract import (
 )
 from switch_core.sessions.errors import SessionError
 from switch_core.telemetry.attribution import current_attribution
+
+# The trigger then leaves the steps this transaction writes to the caller,
+# which announces them after its commit (`WRITER_ANNOUNCES_SETTING`).
+_WRITER_ANNOUNCES = text(f"SELECT {SET_WRITER_ANNOUNCES}")
 
 MAX_TITLE_CHARS = 500
 MAX_TEXT_CHARS = 8000
@@ -222,6 +232,7 @@ class AgentSessionActivityService:
         subagent: bool = False,
         delivery: str | None = None,
         error_kind: str | None = None,
+        announcer: Announcer | None = None,
     ) -> bool:
         """Record one step of a turn. False when a revision at least as new is stored.
 
@@ -229,6 +240,10 @@ class AgentSessionActivityService:
         ended, carries it. `error_kind` is why a turn ended in an error, as
         its host read the provider's failure, and only that row carries it.
         The first report of a turn's end is counted (`turn_ended`).
+
+        With an `announcer`, the step is announced through it once its
+        transaction has committed, and the trigger sends nothing from inside
+        it (`announcer.py`); without one, the trigger announces it.
         """
         if kind not in SESSION_ACTIVITY_KINDS:
             raise SessionError("INVALID_EVENT", f"Unknown activity kind: {kind}")
@@ -282,6 +297,8 @@ class AgentSessionActivityService:
             )
         tenant_id = require_tenant_id()
         async with tenant_session(self._sessions, tenant_id) as db, db.begin():
+            if announcer is not None:
+                await db.execute(_WRITER_ANNOUNCES)
             if room_id is not None:
                 await self._require_member(db, agent_id, room_id)
             prior_status = (
@@ -342,6 +359,19 @@ class AgentSessionActivityService:
                     await self._meter_turn(db, tenant_id, agent_id)
                 if ended:
                     await self._meter_tokens(db, tenant_id, agent_id, usage)
+        if moved and announcer is not None:
+            announcer.announce(
+                SESSION_ACTIVITY_CHANNEL,
+                session_activity_item_announcement(
+                    tenant_id=tenant_id,
+                    agent_id=agent_id,
+                    session_id=session_id,
+                    room_id=room_id,
+                    turn_id=turn_id,
+                    item_id=item_id,
+                    revision=revision,
+                ),
+            )
         if ended:
             await report_turn_ended(
                 self._telemetry,
