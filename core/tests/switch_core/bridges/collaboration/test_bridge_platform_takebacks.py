@@ -50,6 +50,9 @@ class _Adapter:
     def unlinkable_account_reason(cls, external_user_id: str) -> str | None:
         return None
 
+    async def answer_thread(self, channel_id: str, root_ref: str) -> str | None:
+        return root_ref
+
     async def admin_message(
         self, channel_id: str, body: str, thread_root_id: str | None, **_: Any
     ) -> None:

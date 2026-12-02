@@ -437,8 +437,14 @@ async def test_files_past_the_file_limits_are_told_and_the_words_still_go(
     assert bridge.human_actor.media == []
     [message] = bridge.human_actor.messages
     assert message["content"].startswith("two files")
-    assert "cat.png — This workspace already stores" in message["content"]
-    assert "notes.md — This workspace already stores" in message["content"]
+    assert (
+        "cat.png did not come through: This workspace already stores"
+        in message["content"]
+    )
+    assert (
+        "notes.md did not come through: This workspace already stores"
+        in message["content"]
+    )
 
 
 async def test_a_post_from_an_app_is_marked_as_one(
@@ -647,9 +653,19 @@ async def test_a_file_not_downloaded_is_told_with_why(
     assert bridge._adapter.fetched == ["ok.png", "huge.png", "broken.png"]
     assert [m["filename"] for m in bridge.human_actor.media] == ["ok.png"]
     caption = bridge.human_actor.media[0]["caption"]
-    assert "reported.png — 11 bytes exceeds the 10 byte limit" in caption
-    assert "huge.png — more than 10 bytes, over the 10 byte limit" in caption
-    assert "broken.png — download failed: connection reset" in caption
+    assert (
+        "reported.png did not come through: it is larger than 10 bytes, "
+        "the size limit for files" in caption
+    )
+    assert (
+        "huge.png did not come through: it is larger than 10 bytes, "
+        "the size limit for files" in caption
+    )
+    # What went wrong is for the log; the person is told it plainly.
+    assert (
+        "broken.png did not come through: Switch couldn't download it from" in caption
+    )
+    assert "connection reset" not in caption
 
 
 async def test_a_bridge_runs_at_most_its_downloads_at_once(

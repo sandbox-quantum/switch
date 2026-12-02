@@ -206,6 +206,9 @@ async def test_a_failed_turn_says_why_and_the_reason_reaches_its_telemetry(
     app.include_router(router)
     app.add_exception_handler(SessionError, session_error_response)
     app.dependency_overrides[get_session_factory] = lambda: session_factory
+    app.dependency_overrides[get_activity_allowance] = lambda: ActivityAllowance(
+        burst=1000, per_second=100, max_rows_per_agent=1000, max_rows_per_session=1000
+    )
     app.dependency_overrides[get_agent_from_scope] = lambda: Agent(id=AGENT)
     app.dependency_overrides[get_telemetry] = lambda: telemetry
     async with httpx.AsyncClient(
