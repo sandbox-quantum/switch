@@ -971,7 +971,7 @@ def dispatch_fix(finding: dict[str, str], dry_run: bool) -> str | None:
         [
             "cm",
             "--sandbox=false",
-            "--model", "gemini-3.8-flash-cyber",
+            "--model", "gemini-4-argon-cyber-permissive",
             "fix",
             "--yes",
             "--bypass-warning",
