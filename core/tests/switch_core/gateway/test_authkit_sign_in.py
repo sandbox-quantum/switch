@@ -24,16 +24,23 @@ from starlette.middleware.sessions import SessionMiddleware
 
 import switch_core.gateway.oidc_routes as oidc_routes
 from switch_core.config import WORKOS_IDENTITY_ISSUER, SwitchConfig
+from switch_core.db.audit import OrganizationAuditAction
 from switch_core.db.models import (
+    TENANT_ZERO_ID,
     IdentitySession,
     OidcIdentity,
     Organization,
+    OrganizationAuditEvent,
     OrganizationMember,
     Tenant,
     TenantMember,
     User,
 )
 from switch_core.db.stores.identity_session_store import IdentitySessionStore
+from switch_core.db.stores.organization_store import (
+    OrganizationSlugTaken,
+    OrganizationStore,
+)
 from switch_core.db.stores.user_store import UserStore
 from switch_core.gateway import authkit_sign_in
 from switch_core.gateway import dependencies as gw_deps
@@ -42,6 +49,7 @@ from switch_core.logging_context import structured_fields
 from switch_core.observability.metrics import MetricsRegistry, install, uninstall
 from switch_core.organization_directory import (
     DirectoryMembership,
+    DirectoryOrganization,
     DirectoryUnavailable,
     LocalDirectory,
 )
@@ -565,6 +573,11 @@ class _Directory:
             raise self.memberships
         return self.memberships
 
+    async def linkable_organization(
+        self, workos_organization_id: str
+    ) -> DirectoryOrganization | None:
+        return None
+
 
 class TestBringingInOrganizations:
     """Under the WorkOS directory the person's organizations are brought into
@@ -768,6 +781,330 @@ class TestBringingInOrganizations:
                 )
             )
         assert workspaces == []
+
+
+class _LinkingDirectory(_Directory):
+    """A directory that answers `linkable_organization` from `linkable`, and
+    raises any exception found there."""
+
+    def __init__(
+        self,
+        memberships: list[DirectoryMembership],
+        linkable: dict[str, DirectoryOrganization | Exception | None],
+    ) -> None:
+        super().__init__(memberships)
+        self.linkable = linkable
+
+    async def linkable_organization(
+        self, workos_organization_id: str
+    ) -> DirectoryOrganization | None:
+        answer = self.linkable[workos_organization_id]
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+
+def _customer() -> str:
+    return f"ten_{uuid.uuid4()}"
+
+
+class TestLinkingAtSignIn:
+    """A WorkOS organization no Switch organization follows is made and
+    linked at the first sign-in of any of its members."""
+
+    def _config(self) -> SwitchConfig:
+        return _config(
+            organization_directory="workos", gateway_signup_mode="invite_only"
+        )
+
+    async def test_a_member_lands_in_the_default_of_the_organization_it_links(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        workos_id = f"org_workos_{uuid.uuid4().hex[:8]}"
+        customer = _customer()
+        directory = _LinkingDirectory(
+            [DirectoryMembership(workos_id, "member")],
+            {workos_id: DirectoryOrganization(workos_id, customer, "Acme Rockets")},
+        )
+        app = _app(session_factory, _WorkOS(), self._config(), directory)
+        async with _client(app) as client:
+            response = await _come_back(client, await _start(client))
+        user, _ = await _signed_in_as(session_factory, response)
+
+        async with session_factory() as session:
+            [organization] = await session.scalars(
+                select(Organization).where(
+                    Organization.workos_organization_id == workos_id
+                )
+            )
+            member = await session.get(OrganizationMember, (organization.id, user.id))
+            [workspace] = await session.scalars(
+                select(Tenant).where(Tenant.organization_id == organization.id)
+            )
+            [linked] = await session.scalars(
+                select(OrganizationAuditEvent).where(
+                    OrganizationAuditEvent.organization_id == organization.id,
+                    OrganizationAuditEvent.action
+                    == OrganizationAuditAction.LINKED_TO_DIRECTORY,
+                )
+            )
+            counted = await session.scalar(
+                select(User.organizations_created).where(User.id == user.id)
+            )
+        assert (organization.name, organization.customer_id) == (
+            "Acme Rockets",
+            customer,
+        )
+        assert member is not None and member.role == "member"
+        assert workspace.name == "Default"
+        claims = decode_jwt(response.cookies["switch_auth"], _config().keyring)
+        assert claims["tenant_id"] == workspace.id
+        assert linked.actor_user_id is None
+        assert linked.details == {
+            "workos_organization_id": workos_id,
+            "customer_id": customer,
+            "source": "sign_in",
+        }
+        assert counted == 0
+
+    async def _sign_in(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        directory: object,
+        config: SwitchConfig | None = None,
+    ) -> tuple[httpx.Response, list[float]]:
+        """Sign in, and return the response and what `link_failed` counted."""
+        app = _app(session_factory, _WorkOS(), config or self._config(), directory)
+        registry = MetricsRegistry()
+        install(registry)
+        try:
+            async with _client(app) as client:
+                response = await _come_back(client, await _start(client))
+            counted = [
+                number.value
+                for payload in registry.collect()
+                if payload.name == "switch.workos.link_failed"
+                for number in payload.numbers
+            ]
+        finally:
+            uninstall()
+        assert "switch_auth" in response.cookies
+        return response, counted
+
+    async def _organizations(
+        self, session_factory: async_sessionmaker[AsyncSession], workos_id: str
+    ) -> list[Organization]:
+        async with session_factory() as session:
+            return list(
+                await session.scalars(
+                    select(Organization).where(
+                        Organization.workos_organization_id == workos_id
+                    )
+                )
+            )
+
+    async def test_an_organization_that_is_not_applicable_is_not_linked_or_counted(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        workos_id = f"org_workos_{uuid.uuid4().hex[:8]}"
+        directory = _LinkingDirectory(
+            [DirectoryMembership(workos_id, "member")], {workos_id: None}
+        )
+        _, counted = await self._sign_in(session_factory, directory)
+        assert await self._organizations(session_factory, workos_id) == []
+        assert counted == []
+        [record] = [r for r in caplog.records if "not applicable" in r.message]
+        assert record.levelname == "WARNING"
+
+    async def test_workos_failing_on_the_read_is_counted_and_the_sign_in_goes_ahead(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        workos_id = f"org_workos_{uuid.uuid4().hex[:8]}"
+        directory = _LinkingDirectory(
+            [DirectoryMembership(workos_id, "member")],
+            {workos_id: DirectoryUnavailable("WorkOS answered 500.")},
+        )
+        _, counted = await self._sign_in(session_factory, directory)
+        assert await self._organizations(session_factory, workos_id) == []
+        assert counted == [1]
+
+    async def test_a_database_failure_on_the_insert_is_counted_and_the_sign_in_goes_ahead(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        async def failing(*_args: object) -> None:
+            raise OperationalError("INSERT INTO organizations", {}, Exception())
+
+        monkeypatch.setattr(OrganizationStore, "create", failing)
+        workos_id = f"org_workos_{uuid.uuid4().hex[:8]}"
+        directory = _LinkingDirectory(
+            [DirectoryMembership(workos_id, "member")],
+            {workos_id: DirectoryOrganization(workos_id, _customer(), "Acme")},
+        )
+        _, counted = await self._sign_in(session_factory, directory)
+        assert await self._organizations(session_factory, workos_id) == []
+        assert counted == [1]
+
+    async def test_every_slug_taken_is_counted_and_the_sign_in_goes_ahead(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        async def taken(_self: object, _session: object, organization: Organization):
+            raise OrganizationSlugTaken(organization.slug)
+
+        monkeypatch.setattr(OrganizationStore, "create", taken)
+        workos_id = f"org_workos_{uuid.uuid4().hex[:8]}"
+        directory = _LinkingDirectory(
+            [DirectoryMembership(workos_id, "member")],
+            {workos_id: DirectoryOrganization(workos_id, _customer(), "Acme")},
+        )
+        _, counted = await self._sign_in(session_factory, directory)
+        assert await self._organizations(session_factory, workos_id) == []
+        assert counted == [1]
+
+    async def test_a_customer_id_is_stored_in_lowercase(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        workos_id = f"org_workos_{uuid.uuid4().hex[:8]}"
+        customer = _customer()
+        directory = _LinkingDirectory(
+            [DirectoryMembership(workos_id, "member")],
+            {workos_id: DirectoryOrganization(workos_id, customer.upper(), "Acme")},
+        )
+        await self._sign_in(session_factory, directory)
+        [organization] = await self._organizations(session_factory, workos_id)
+        assert organization.customer_id == customer
+
+    async def test_an_organization_linked_meanwhile_is_joined_not_made_again(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        """Another sign-in or a create links it after this sign-in finds it
+        unfollowed. The person joins that organization and its one Default."""
+        workos_id = f"org_workos_{uuid.uuid4().hex[:8]}"
+        customer = _customer()
+
+        class _LinkedMeanwhile(_LinkingDirectory):
+            async def linkable_organization(
+                self, workos_organization_id: str
+            ) -> DirectoryOrganization | None:
+                async with session_factory() as session:
+                    session.add(
+                        Organization(
+                            id=f"org-{uuid.uuid4().hex[:8]}",
+                            slug="acme-first",
+                            name="Acme",
+                            workos_organization_id=workos_id,
+                            customer_id=customer,
+                        )
+                    )
+                    await session.commit()
+                return await super().linkable_organization(workos_organization_id)
+
+        directory = _LinkedMeanwhile(
+            [DirectoryMembership(workos_id, "member")],
+            {workos_id: DirectoryOrganization(workos_id, customer, "Acme")},
+        )
+        response, counted = await self._sign_in(session_factory, directory)
+        user, _ = await _signed_in_as(session_factory, response)
+
+        [organization] = await self._organizations(session_factory, workos_id)
+        async with session_factory() as session:
+            member = await session.get(OrganizationMember, (organization.id, user.id))
+            [workspace] = await session.scalars(
+                select(Tenant).where(Tenant.organization_id == organization.id)
+            )
+        assert organization.slug == "acme-first"
+        assert member is not None and member.role == "member"
+        assert workspace.name == "Default"
+        assert counted == []
+
+    async def test_a_customer_another_organization_holds_changes_nothing(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        workos_id = f"org_workos_{uuid.uuid4().hex[:8]}"
+        other_workos_id = f"org_workos_{uuid.uuid4().hex[:8]}"
+        customer = _customer()
+        async with session_factory() as session:
+            session.add(
+                Organization(
+                    id=f"org-{uuid.uuid4().hex[:8]}",
+                    slug="acme-other",
+                    name="Acme",
+                    workos_organization_id=other_workos_id,
+                    customer_id=customer,
+                )
+            )
+            await session.commit()
+        directory = _LinkingDirectory(
+            [DirectoryMembership(workos_id, "member")],
+            {workos_id: DirectoryOrganization(workos_id, customer, "Acme")},
+        )
+        _, counted = await self._sign_in(session_factory, directory)
+        assert await self._organizations(session_factory, workos_id) == []
+        assert counted == []
+        [record] = [r for r in caplog.records if "holds its customer" in r.message]
+        assert record.levelname == "WARNING"
+        assert workos_id in record.getMessage() and customer in record.getMessage()
+
+    async def test_a_taken_slug_gets_a_suffix(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        async with session_factory() as session:
+            session.add(
+                Organization(id=f"org-{uuid.uuid4().hex[:8]}", slug="acme", name="Acme")
+            )
+            await session.commit()
+        workos_id = f"org_workos_{uuid.uuid4().hex[:8]}"
+        directory = _LinkingDirectory(
+            [DirectoryMembership(workos_id, "member")],
+            {workos_id: DirectoryOrganization(workos_id, _customer(), "Acme")},
+        )
+        await self._sign_in(session_factory, directory)
+        [organization] = await self._organizations(session_factory, workos_id)
+        assert organization.slug.startswith("acme-")
+        assert organization.name == "Acme"
+
+    async def test_a_name_with_no_letter_or_digit_gets_the_generic_slug(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        workos_id = f"org_workos_{uuid.uuid4().hex[:8]}"
+        directory = _LinkingDirectory(
+            [DirectoryMembership(workos_id, "member")],
+            {workos_id: DirectoryOrganization(workos_id, _customer(), "株式会社")},
+        )
+        await self._sign_in(session_factory, directory)
+        [organization] = await self._organizations(session_factory, workos_id)
+        assert (organization.slug, organization.name) == ("organization", "株式会社")
+
+    async def test_the_local_directory_links_nothing(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        response, counted = await self._sign_in(
+            session_factory,
+            LocalDirectory(),
+            _config(gateway_signup_mode="invite_only"),
+        )
+        user, _ = await _signed_in_as(session_factory, response)
+        async with session_factory() as session:
+            organizations = list(
+                await session.scalars(
+                    select(Organization.id).where(Organization.id != TENANT_ZERO_ID)
+                )
+            )
+            memberships = list(
+                await session.scalars(
+                    select(OrganizationMember).where(
+                        OrganizationMember.user_id == user.id
+                    )
+                )
+            )
+        assert (organizations, memberships, counted) == ([], [], [])
 
 
 class TestHandingTheSignInBackToConsole:
