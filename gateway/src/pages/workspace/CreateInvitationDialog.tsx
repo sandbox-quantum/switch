@@ -2,7 +2,6 @@ import ChevronLeft from "@mui/icons-material/ChevronLeft";
 import CloseOutlined from "@mui/icons-material/CloseOutlined";
 import ContentCopy from "@mui/icons-material/ContentCopy";
 import LinkOutlined from "@mui/icons-material/LinkOutlined";
-import WarningAmberOutlined from "@mui/icons-material/WarningAmberOutlined";
 import {
   Alert,
   Autocomplete,
@@ -221,7 +220,6 @@ export default function CreateInvitationDialog({
     // Held open while invites are being made: closed then, their links would
     // be created with nowhere to show them, and each is shown only once.
     <Dialog open={open} onClose={submitting ? undefined : handleClose} maxWidth="sm" fullWidth>
-      <DialogTitle sx={{ pr: 8 }}>Invite users to {workspaceName}</DialogTitle>
       <IconButton
         aria-label="Close"
         onClick={handleClose}
@@ -230,13 +228,14 @@ export default function CreateInvitationDialog({
       >
         <CloseOutlined sx={{ fontSize: 18 }} />
       </IconButton>
+      <DialogTitle sx={{ pr: 8 }}>Invite users to {workspaceName}</DialogTitle>
       <DialogContent>
         {view.kind === "email" && (
           <Stack spacing={2} sx={{ pt: 1 }}>
             {error && <Alert severity="error">{error}</Alert>}
             {!emailEnabled && (
               <Alert severity="info">
-                E-mail isn't set up here, so nothing is sent: you'll get a link for each person to
+                Email isn't set up on this server, so nothing is sent: you'll get a link for each person to
                 send them yourself.
               </Alert>
             )}
@@ -283,7 +282,7 @@ export default function CreateInvitationDialog({
                   placeholder={emails.length === 0 ? "name@company.com" : "Add another email…"}
                   error={invalid.length > 0}
                   helperText={
-                    invalid.length > 0 ? `Not an e-mail address: ${invalid.join(", ")}` : undefined
+                    invalid.length > 0 ? `Not an email address: ${invalid.join(", ")}` : undefined
                   }
                 />
               )}
@@ -330,7 +329,7 @@ export default function CreateInvitationDialog({
 
         {view.kind === "linkDone" && (
           <Stack spacing={1.5} sx={{ pt: 1 }}>
-            <CopyableLink label="Invite link" link={view.link} />
+            <CopyableLink label="Invite link" link={view.link} copyIcon={false} />
             <Typography variant="body2" color="text.secondary">
               {linkSummary(view.created)}
             </Typography>
@@ -381,6 +380,16 @@ export default function CreateInvitationDialog({
             </Button>
             <CopyLinkButton link={view.link} />
           </>
+        ) : view.kind === "emailsDone" && toPassOn(view.outcomes).length > 0 ? (
+          <>
+            <Button onClick={handleClose} variant="outlined">
+              Done
+            </Button>
+            <CopyLinkButton
+              label="Copy all"
+              link={emailLinkPairs(toPassOn(view.outcomes))}
+            />
+          </>
         ) : (
           <Button onClick={handleClose} variant="contained">
             Done
@@ -397,31 +406,32 @@ const SHORT_DATE = new Intl.DateTimeFormat("en-GB", {
   year: "numeric",
 });
 
-/** What a shareable link grants, said under it: "Joins as Member. Expires
- * 9 Dec 2026. 10 uses". */
+/** What an invite grants, said under its link: "Joins as Member · Expires
+ * 9 Dec 2026 · 10 uses". Uses only for a shareable link: an e-mail invite is
+ * for one person. */
 export function linkSummary(invitation: Invitation): string {
-  const uses = invitation.uses_remaining === 1 ? "1 use" : `${invitation.uses_remaining} uses`;
-  return `Joins as ${workspaceRoleLabel(invitation.role)}. Expires ${SHORT_DATE.format(
-    new Date(invitation.expires_at),
-  )}. ${uses}`;
+  const parts = [
+    `Joins as ${workspaceRoleLabel(invitation.role)}`,
+    `Expires ${SHORT_DATE.format(new Date(invitation.expires_at))}`,
+  ];
+  if (invitation.email === null)
+    parts.push(invitation.uses_remaining === 1 ? "1 use" : `${invitation.uses_remaining} uses`);
+  return parts.join(" · ");
 }
 
 /** The server keeps only a hash of a link, so it can't be shown again. */
 export function ShownOnceNote({ several = false }: { several?: boolean }) {
   return (
-    <Stack direction="row" spacing={1} sx={{ alignItems: "center", color: "warning.main" }}>
-      <WarningAmberOutlined fontSize="small" />
-      <Typography variant="body2">
-        {several
-          ? "Shown once. Copy them before you close this."
-          : "Shown once. Copy it before you close this."}
-      </Typography>
-    </Stack>
+    <Typography variant="body2" color="text.secondary">
+      {several
+        ? "⚠️ Shown once. Copy them before you close this."
+        : "⚠️ Shown once. Copy it before you close this."}
+    </Typography>
   );
 }
 
-/** The main action once a link is made: copy it. */
-export function CopyLinkButton({ link }: { link: string }) {
+/** The main action once links are made: copy them. */
+export function CopyLinkButton({ link, label = "Copy link" }: { link: string; label?: string }) {
   const [copied, setCopied] = useState(false);
   return (
     <Button
@@ -432,12 +442,26 @@ export function CopyLinkButton({ link }: { link: string }) {
         setCopied(true);
       }}
     >
-      {copied ? "Copied" : "Copy link"}
+      {copied ? "Copied" : label}
     </Button>
   );
 }
 
-export function CopyableLink({ label, link }: { label: string; link: string }) {
+/** Each address with its link, one pair a line, to paste into a message. */
+export function emailLinkPairs(pairs: { email: string; link: string }[]): string {
+  return pairs.map((pair) => `${pair.email} - ${pair.link}`).join("\n");
+}
+
+export function CopyableLink({
+  label,
+  link,
+  copyIcon = true,
+}: {
+  label: string;
+  link: string;
+  /** Off where a "Copy link" button already copies this one link. */
+  copyIcon?: boolean;
+}) {
   const [copied, setCopied] = useState(false);
   return (
     <TextField
@@ -448,7 +472,7 @@ export function CopyableLink({ label, link }: { label: string; link: string }) {
       slotProps={{
         input: {
           readOnly: true,
-          endAdornment: (
+          endAdornment: copyIcon && (
             <InputAdornment position="end">
               <Tooltip title={copied ? "Copied" : "Copy"}>
                 <IconButton
@@ -470,39 +494,49 @@ export function CopyableLink({ label, link }: { label: string; link: string }) {
   );
 }
 
-/** After sending: who was e-mailed, whose link the admin has to pass on
- * (no mail here, or the e-mail failed), and what the server refused. */
+type Made = Extract<EmailOutcome, { created: CreatedInvitation }>;
+
+/** The invites made whose link the admin has to pass on: no mail here, or
+ * the e-mail failed. */
+function toPassOn(outcomes: EmailOutcome[]): Made[] {
+  return outcomes.filter(
+    (o): o is Made => "created" in o && o.created.email_delivery !== "sent",
+  );
+}
+
+/** After sending: who was e-mailed, whose link the admin has to pass on, laid
+ * out as a shareable link is, and what the server refused. */
 function EmailOutcomes({ outcomes }: { outcomes: EmailOutcome[] }) {
   const sent = outcomes.filter(
-    (o): o is Extract<EmailOutcome, { created: CreatedInvitation }> =>
-      "created" in o && o.created.email_delivery === "sent",
+    (o): o is Made => "created" in o && o.created.email_delivery === "sent",
   );
-  const toPassOn = outcomes.filter(
-    (o): o is Extract<EmailOutcome, { created: CreatedInvitation }> =>
-      "created" in o && o.created.email_delivery !== "sent",
-  );
+  const passOn = toPassOn(outcomes);
   const refused = outcomes.filter((o): o is Extract<EmailOutcome, { error: string }> => "error" in o);
-  const failedToSend = toPassOn.some((o) => o.created.email_delivery === "failed");
+  const failedToSend = passOn.some((o) => o.created.email_delivery === "failed");
   return (
     <Stack spacing={2} sx={{ pt: 1 }}>
       {sent.length > 0 && (
         <Alert severity="success">
           {sent.length === 1
-            ? `Invite e-mailed to ${sent[0].email}.`
-            : `Invites e-mailed to ${sent.length} people: ${sent.map((o) => o.email).join(", ")}.`}
+            ? `Invite emailed to ${sent[0].email}.`
+            : `Invites emailed to ${sent.length} people: ${sent.map((o) => o.email).join(", ")}.`}
         </Alert>
       )}
-      {toPassOn.length > 0 && (
+      {passOn.length > 0 && (
         <Stack spacing={1.5}>
-          <Alert severity={failedToSend ? "error" : "info"}>
-            {failedToSend
-              ? "Some e-mails could not be sent. Send those people their link yourself. Invitations expire in 1 week."
-              : "No e-mail was sent — e-mail isn't set up here. Send each person their link. Invitations expire in 1 week."}
-          </Alert>
-          {toPassOn.map((o) => (
+          {passOn.map((o) => (
             <CopyableLink key={o.email} label={o.email} link={o.link} />
           ))}
-          <ShownOnceNote several={toPassOn.length > 1} />
+          {/* Made together, so they share their role and expiry. */}
+          <Typography variant="body2" color="text.secondary">
+            {linkSummary(passOn[0].created)}
+          </Typography>
+          <Typography variant="body2" color={failedToSend ? "error" : "text.secondary"}>
+            {failedToSend
+              ? "Some emails couldn't be sent. Send each person their link yourself."
+              : "Email isn't set up on this server, so nothing was sent. Send each person their link yourself."}
+          </Typography>
+          <ShownOnceNote several={passOn.length > 1} />
         </Stack>
       )}
       {refused.length > 0 && (

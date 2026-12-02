@@ -29,7 +29,7 @@ import {
 } from "../../data/api";
 import { inviteUrl } from "../../data/sessionState";
 import { EM_DASH, formatDate, formatDateTime } from "../../theme/format";
-import { CopyLinkButton, CopyableLink, ShownOnceNote } from "./CreateInvitationDialog";
+import { CopyLinkButton, CopyableLink, ShownOnceNote, linkSummary } from "./CreateInvitationDialog";
 import { useInvitationCreated } from "./invitationEvents";
 import { workspaceRoleLabel } from "./roles";
 import { useLoad } from "./useLoad";
@@ -147,19 +147,19 @@ export default function InviteLinksSection({ tenantId, inOrganization, members }
         field: "email",
         headerName: "For",
         flex: 1,
-        minWidth: 200,
+        minWidth: 180,
         valueFormatter: (value) => (value as string | null) ?? "Shareable link",
       },
       {
         field: "role",
         headerName: "Role",
-        width: 160,
+        width: 130,
         valueFormatter: (value) => workspaceRoleLabel(value as Invitation["role"]),
       },
       {
         field: "status",
         headerName: "Status",
-        width: 110,
+        width: 100,
         valueGetter: (_value, row) => statusLabel(row, now),
         renderCell: ({ row }) => {
           const label = statusLabel(row, now);
@@ -173,14 +173,14 @@ export default function InviteLinksSection({ tenantId, inOrganization, members }
       {
         field: "uses_remaining",
         headerName: "Uses left",
-        width: 100,
+        width: 90,
         // An e-mail invite is for one person: its uses say nothing more.
         valueGetter: (value, row) => (row.email === null ? (value as number) : EM_DASH),
       },
       {
         field: "expires_at",
         headerName: "Expires",
-        width: 130,
+        width: 110,
         valueFormatter: (value) => formatDate(value as string),
       },
       {
@@ -188,13 +188,13 @@ export default function InviteLinksSection({ tenantId, inOrganization, members }
         // with the same role and expiry.
         field: "created_at",
         headerName: "Created",
-        width: 190,
+        width: 180,
         valueFormatter: (value) => formatDateTime(value as string),
       },
       {
         field: "created_by",
         headerName: "Created by",
-        width: 180,
+        width: 130,
         // Not known until the roster is: "no longer here" would be a guess.
         valueGetter: (value) =>
           names === null ? EM_DASH : (names.get(value as string) ?? "Someone no longer here"),
@@ -283,7 +283,7 @@ export default function InviteLinksSection({ tenantId, inOrganization, members }
         <Stack spacing={0.5}>
           <Typography variant="h6">Invitations</Typography>
           <Typography variant="body2" color="text.secondary">
-            Live invites and links, plus e-mail invites that expired in the last 30 days.
+            Live invites and links, plus email invites that expired in the last 30 days.
           </Typography>
         </Stack>
         <FormControlLabel
@@ -353,15 +353,21 @@ function ResentDialog({ created, onClose }: { created: CreatedInvitation; onClos
       <DialogContent>
         <Stack spacing={1.5} sx={{ pt: 1 }}>
           {sent ? (
-            <Alert severity="success">A new invite was e-mailed to {created.email}.</Alert>
+            <Alert severity="success">A new invite was emailed to {created.email}.</Alert>
           ) : (
             <>
-              <Alert severity={created.email_delivery === "failed" ? "error" : "info"}>
+              <CopyableLink label={created.email ?? "Invite link"} link={link} copyIcon={false} />
+              <Typography variant="body2" color="text.secondary">
+                {linkSummary(created)}
+              </Typography>
+              <Typography
+                variant="body2"
+                color={created.email_delivery === "failed" ? "error" : "text.secondary"}
+              >
                 {created.email_delivery === "failed"
-                  ? `Sending the e-mail to ${created.email} failed. Send them this link yourself. It expires in 1 week.`
-                  : `No e-mail was sent — e-mail isn't set up here. Send ${created.email} this link. It expires in 1 week.`}
-              </Alert>
-              <CopyableLink label={created.email ?? "Invite link"} link={link} />
+                  ? "The email couldn't be sent. Send them this link yourself."
+                  : "Email isn't set up on this server, so nothing was sent. Send them this link yourself."}
+              </Typography>
               <ShownOnceNote />
             </>
           )}

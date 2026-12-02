@@ -185,7 +185,7 @@ describe("InviteLinksSection", () => {
     fireEvent.click(screen.getByRole("button", { name: "Actions for the invite for bo@example.com" }));
     fireEvent.click(screen.getByText("Resend invite"));
 
-    expect(await screen.findByText("A new invite was e-mailed to bo@example.com.")).toBeTruthy();
+    expect(await screen.findByText("A new invite was emailed to bo@example.com.")).toBeTruthy();
     const post = fetchMock.mock.calls.find(([, init]) => init?.method === "POST")!;
     expect(JSON.parse(String(post[1]!.body))).toEqual({
       role: "admin",
@@ -209,7 +209,7 @@ describe("InviteLinksSection", () => {
     fireEvent.click(screen.getByRole("button", { name: "Actions for the invite for bo@example.com" }));
     fireEvent.click(screen.getByText("Resend invite"));
 
-    expect(await screen.findByText(/No e-mail was sent/)).toBeTruthy();
+    expect(await screen.findByText(/Email isn't set up on this server/)).toBeTruthy();
     expect(screen.getByDisplayValue(/\/invite#token=tok-fresh$/)).toBeTruthy();
     expect(fetchMock.mock.calls.some(([, init]) => init?.method === "DELETE")).toBe(false);
   });

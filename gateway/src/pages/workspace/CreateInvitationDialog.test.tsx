@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import CreateInvitationDialog, { splitEmails } from "./CreateInvitationDialog";
 import { useInvitationCreated } from "./invitationEvents";
@@ -107,7 +107,7 @@ describe("CreateInvitationDialog", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Send invites" }));
 
-    expect(await screen.findByText(/Invites e-mailed to 2 people: alex@acme.com, dana@acme.com/)).toBeTruthy();
+    expect(await screen.findByText(/Invites emailed to 2 people: alex@acme.com, dana@acme.com/)).toBeTruthy();
     expect(sentBodies(fetchMock)).toEqual([
       { role: "admin", email: "alex@acme.com", expires_in_hours: 168, uses_remaining: 1 },
       { role: "admin", email: "dana@acme.com", expires_in_hours: 168, uses_remaining: 1 },
@@ -127,7 +127,7 @@ describe("CreateInvitationDialog", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Send invite" }));
 
-    expect(await screen.findByText(/Invite e-mailed to bo@example.com/)).toBeTruthy();
+    expect(await screen.findByText(/Invite emailed to bo@example.com/)).toBeTruthy();
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
@@ -135,21 +135,34 @@ describe("CreateInvitationDialog", () => {
     renderDialog(true);
     typeEmails("bo@example.com, not-an-address");
 
-    expect(screen.getByText("Not an e-mail address: not-an-address")).toBeTruthy();
+    expect(screen.getByText("Not an email address: not-an-address")).toBeTruthy();
     expect((screen.getByRole("button", { name: "Send invites" }) as HTMLButtonElement).disabled).toBe(true);
   });
 
   it("says up front that a server without mail sends nothing, then gives a link per person", async () => {
     answerCreates("not_configured");
     renderDialog(false);
-    expect(screen.getByText(/E-mail isn't set up here, so nothing is sent/)).toBeTruthy();
+    expect(screen.getByText(/Email isn't set up on this server, so nothing is sent/)).toBeTruthy();
     typeEmails("alex@acme.com dana@acme.com");
 
     fireEvent.click(screen.getByRole("button", { name: "Create invites" }));
 
-    expect(await screen.findByText(/No e-mail was sent/)).toBeTruthy();
+    expect(await screen.findByText(/Email isn't set up on this server, so nothing was sent/)).toBeTruthy();
     expect(screen.getByDisplayValue(/\/invite#token=tok-alex%40acme.com$/)).toBeTruthy();
     expect(screen.getByDisplayValue(/\/invite#token=tok-dana%40acme.com$/)).toBeTruthy();
+    // Laid out as a shareable link is, without uses: an e-mail invite is for one person.
+    expect(screen.getByText("Joins as Member · Expires 1 Jan 2030")).toBeTruthy();
+    expect(screen.getByText("⚠️ Shown once. Copy them before you close this.")).toBeTruthy();
+
+    const writeText = vi.fn(async () => {});
+    Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+    fireEvent.click(screen.getByRole("button", { name: "Copy all" }));
+    await waitFor(() => expect(writeText).toHaveBeenCalled());
+    const copied = (writeText.mock.calls[0] as unknown as [string])[0];
+    expect(copied.split("\n")).toEqual([
+      expect.stringMatching(/^alex@acme.com - .*\/invite#token=tok-alex%40acme.com$/),
+      expect.stringMatching(/^dana@acme.com - .*\/invite#token=tok-dana%40acme.com$/),
+    ]);
   });
 
   it("gives the link for an e-mail that failed to send", async () => {
@@ -159,7 +172,7 @@ describe("CreateInvitationDialog", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Send invite" }));
 
-    expect(await screen.findByText(/could not be sent/)).toBeTruthy();
+    expect(await screen.findByText(/Some emails couldn't be sent/)).toBeTruthy();
     expect(screen.getByDisplayValue(/\/invite#token=tok-bo%40example.com$/)).toBeTruthy();
   });
 
@@ -170,7 +183,7 @@ describe("CreateInvitationDialog", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Send invites" }));
 
-    expect(await screen.findByText(/Invite e-mailed to alex@acme.com/)).toBeTruthy();
+    expect(await screen.findByText(/Invite emailed to alex@acme.com/)).toBeTruthy();
     expect(screen.getByText(/dana@acme.com: This workspace has sent its daily limit/)).toBeTruthy();
   });
 
@@ -187,8 +200,8 @@ describe("CreateInvitationDialog", () => {
 
     expect(await screen.findByDisplayValue(/\/invite#token=tok-anyone$/)).toBeTruthy();
     // What the link grants, as the server made it, and that it won't be shown again.
-    expect(screen.getByText("Joins as Member. Expires 1 Jan 2030. 1 use")).toBeTruthy();
-    expect(screen.getByText("Shown once. Copy it before you close this.")).toBeTruthy();
+    expect(screen.getByText("Joins as Member · Expires 1 Jan 2030 · 1 use")).toBeTruthy();
+    expect(screen.getByText("⚠️ Shown once. Copy it before you close this.")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Copy link" })).toBeTruthy();
     expect(sentBodies(fetchMock)).toEqual([
       { role: "admin", email: null, expires_in_hours: 720, uses_remaining: 25 },
