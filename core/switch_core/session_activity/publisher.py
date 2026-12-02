@@ -201,9 +201,6 @@ class _TurnDrawn:
     clock_due: datetime | None = None
     # When the platform closes the turn's message on its own, if it does.
     platform_closes_at: datetime | None = None
-    # When this process first saw the turn, for a platform that holds its
-    # status back for a moment (`status_post_delay_seconds`).
-    first_seen: datetime | None = None
     # Whether the platform has been told the agent started, which happens once.
     nudged: bool = False
     # Whether the asking message carries how the turn ended, which is added once.
@@ -1266,17 +1263,15 @@ class AgentSessionActivityPublisher:
                     view, target, asked_on
                 )
             await self._marks(key, unposted, view, target, waiting_behind=bool(unended))
-            wait = self._status_wait(view, drawn, elapsed, error_summary)
-            if wait is None:
-                post = None
-            elif wait > 0:
-                await self._nudge(view, target, unposted, drawn)
-                self._enqueue_later(key, wait, _SOON)
-                post = None
-            else:
-                post = await self._begin_turn(
+            # A turn first seen once it had already ended well gets no status
+            # where finished ones come down: its mark says how it ended.
+            post = (
+                None
+                if view.ended and self._finished_well(view)
+                else await self._begin_turn(
                     key, view, target, unposted, content, state, drawn
                 )
+            )
             if post is not None or (view.ended and unposted.mark is None):
                 self._unposted.pop(key, None)
         elif post.removed_at is None:
@@ -1478,33 +1473,6 @@ class AgentSessionActivityPublisher:
             drawn.status_state = state
             drawn.final = view.ended
         return post
-
-    def _status_wait(
-        self,
-        view: TurnView,
-        drawn: _TurnDrawn,
-        elapsed: float | None,
-        error_summary: str | None,
-    ) -> float | None:
-        """Seconds the turn's status is still held back: 0 to post it now, None
-        never to post it (see `status_post_delay_seconds`).
-
-        A turn that ends before its status was ever posted, and ends well, gets
-        none at all, however long it took: nobody saw it running, its reply is
-        already in the conversation, and a status posted now would land after
-        that reply as a line about work that is over."""
-        delay = self._adapter.status_post_delay_seconds
-        if delay <= 0 or error_summary is not None:
-            return 0.0
-        now = datetime.now(UTC)
-        if drawn.first_seen is None:
-            drawn.first_seen = now
-        age = (
-            elapsed if elapsed is not None else (now - drawn.first_seen).total_seconds()
-        )
-        if view.ended:
-            return None if view.turn.status in ("completed", "interrupted") else 0.0
-        return max(0.0, delay - age)
 
     async def _nudge(
         self, view: TurnView, target: _Target, post: TurnStatusPost, drawn: _TurnDrawn
@@ -2100,8 +2068,7 @@ class AgentSessionActivityPublisher:
         The second is for a platform that offers the activity from the asking
         message itself (Discord's Apps menu), which is the one place left to
         offer it once a finished turn's status has come down
-        (`removes_finished_status`), and the only place for a turn whose
-        status never went up at all.
+        (`removes_finished_status`).
         """
         async with tenant_session(self._sessions, self._tenant_id) as db:
             found = await self._turn_at(db, channel_id, ref)

@@ -941,10 +941,6 @@ class DiscordAdapter(PlatformAdapter):
     clock_redraw_seconds: ClassVar[float] = 10.0
     clock_redraws_for_seconds: ClassVar[float | None] = _WRITTEN_CLOCK_SECONDS
 
-    # Every status is a line in the channel itself, so a quick answer gets
-    # none: the 👀 says the agent has it and the reply says the rest.
-    status_post_delay_seconds: ClassVar[float] = 5.0
-
     # A cleared attention post would otherwise stay as a second status line.
     removes_cleared_attention: ClassVar[bool] = True
 
@@ -4672,8 +4668,7 @@ class DiscordAdapter(PlatformAdapter):
 
         Used on a message somebody asked an agent something with, it opens the
         turn that message started — which, once that turn's status has come
-        down (`removes_finished_status`), or for a quick answer that never had
-        one, is the only way into it. Used on a status of ours while it runs,
+        down (`removes_finished_status`), is the only way into it. Used on a status of ours while it runs,
         it is the View activity button by another route. Answered privately
         either way, and checked against the conversation the message is in,
         as the button is.

@@ -941,48 +941,6 @@ async def test_a_turn_asked_in_the_channel_stays_beside_its_message(
     assert platform.marks[0][1:] == ("working", True)
 
 
-async def test_a_quick_answer_gets_no_status_where_the_platform_holds_it_back(
-    service, publisher, platform, bridged, session_factory
-):
-    """The working mark says at once that the agent has it, and the reply
-    says the rest: a status for every quick answer would be a second line in
-    the conversation each time."""
-    platform.status_post_delay_seconds = 5.0
-    await _turn(service, bridged.room_id, "running", 1)
-    await platform.wait_until(lambda: platform.marks == [(ASKED_POST, "working", True)])
-
-    await _turn(service, bridged.room_id, "completed", 2)
-    await platform.wait_until(lambda: len(platform.marks) == 2)
-    await asyncio.sleep(0.3)
-
-    assert platform.marks[-1] == (ASKED_POST, "working", False)
-    assert _turns(platform) == []
-
-
-async def test_a_held_back_status_is_posted_once_the_turn_runs_on(
-    service, publisher, platform, bridged
-):
-    platform.status_post_delay_seconds = 0.4
-    await _turn(service, bridged.room_id, "running", 1)
-    await platform.wait_until(lambda: len(platform.marks) == 1)
-    assert _turns(platform) == []
-
-    await platform.wait_until(lambda: len(_turns(platform)) == 1)
-    assert _turns(platform)[0].content.turn.status == "running"
-
-
-async def test_a_quick_failure_still_gets_its_status(
-    service, publisher, platform, bridged
-):
-    platform.status_post_delay_seconds = 5.0
-    await _turn(service, bridged.room_id, "running", 1)
-    await platform.wait_until(lambda: len(platform.marks) == 1)
-
-    await _turn(service, bridged.room_id, "error", 2)
-    await platform.wait_until(lambda: len(_turns(platform)) == 1)
-    assert _turns(platform)[0].content.turn.status == "error"
-
-
 async def test_a_turn_waiting_on_a_request_says_so_until_it_settles(
     service, publisher, platform, bridged
 ):
@@ -1045,15 +1003,14 @@ async def test_a_failed_turn_keeps_its_status(service, publisher, platform, brid
     assert not any(m[1] in ("done", "stopped") for m in platform.marks)
 
 
-async def test_a_quick_answer_is_marked_done_though_it_had_no_status(
+async def test_a_turn_first_seen_finished_gets_no_status_only_its_mark(
     service, publisher, platform, bridged
 ):
+    """Where finished statuses come down, a turn that is already over when
+    the publisher first sees it is not posted just to be taken down."""
     platform.removes_finished_status = True
-    platform.status_post_delay_seconds = 5.0
-    await _turn(service, bridged.room_id, "running", 1)
-    await platform.wait_until(lambda: len(platform.marks) == 1)
+    await _turn(service, bridged.room_id, "completed", 1)
 
-    await _turn(service, bridged.room_id, "completed", 2)
     await platform.wait_until(lambda: (ASKED_POST, "done", True) in platform.marks)
     assert _turns(platform) == []
 

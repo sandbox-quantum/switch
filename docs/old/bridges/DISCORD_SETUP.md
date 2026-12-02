@@ -137,7 +137,7 @@ When a Switch Console-managed agent starts on a message, two things appear:
   the message in the channel (in the thread only when the message was in one),
   without a push notification, and redrawn as the turn changes and every ten
   seconds: "Thinking… (3s)", "Running `npm test` (30s)", "Waiting for approval
-  (12s)". A turn that is over within about five seconds gets none. When the turn
+  (12s)". When the turn
   ends well the line is deleted and ✅ (⏹️ if it was stopped) replaces 👀 on the
   message; a turn that failed keeps its line, "Failed (12s)". The turn's tool log
   stays one step away on the message itself: right-click (long-press on mobile)

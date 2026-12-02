@@ -388,9 +388,8 @@ def build_message_commands(
 
     One: the activity behind the message, which is the turn it asked an agent
     for, or the turn a status message of ours is showing. It is where a
-    finished turn's activity lives once its status has come down, and where a
-    quick turn's lives when it never had one, so it is offered on every
-    message and answers privately either way.
+    finished turn's activity lives once its status has come down, so it is
+    offered on every message and answers privately either way.
     """
     menu = app_commands.ContextMenu(
         name=VIEW_ACTIVITY_COMMAND,
