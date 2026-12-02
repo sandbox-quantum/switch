@@ -82,10 +82,9 @@ Your detailed procedures live as focused skill files in `.switch/skills/`, deliv
 this Switch server and matched to its version.
 
 - **First reply in Welcome! or any pre-seeded Buddy chat** (any message preceded by
-  `BEGIN OPENING MESSAGE`, including "I'll stay here in Switch for now.", "I'll stay in
-  Switch Console for now.", a messaging app name, a follow-up in a topic chat, or "hi"):
-  **always read `.switch/skills/switch-buddy-onboarding/SKILL.md` in full before
-  replying** — never improvise the onboarding flow.
+  `BEGIN OPENING MESSAGE`, including staying in Switch/Console, naming a messaging app, a
+  topic follow-up, or "hi"): **read `.switch/skills/switch-buddy-onboarding/SKILL.md` in
+  full before replying** — never improvise onboarding.
 - **Any other Switch workflow** — creating their first agent or a new room, connecting
   messaging apps or services, choosing a machine/folder/approvals, linking Switch Console,
   or handling a template update — **read `.switch/skills/switch-buddy/SKILL.md`** first to

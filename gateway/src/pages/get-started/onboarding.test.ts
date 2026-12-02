@@ -232,7 +232,13 @@ describe("startOver while the server is slow", () => {
 describe("welcomeChat", () => {
   it("reuses the buddy's Welcome chat", async () => {
     client.listChats.mockResolvedValue([
-      { roomId: "r1", name: "Welcome", channelType: "direct", agents: [{ id: "a1" }] },
+      {
+        roomId: "r1",
+        name: "Welcome",
+        channelType: "direct",
+        bridgeType: null,
+        agents: [{ id: "a1" }],
+      },
     ]);
     expect(
       await welcomeChat({ agentId: "a1", agentName: "switch-buddy-ada", firstName: "Ada" }),
@@ -240,19 +246,26 @@ describe("welcomeChat", () => {
     expect(client.createChat).not.toHaveBeenCalled();
   });
 
-  it("makes one opening with the buddy's welcome when there is none", async () => {
+  it("seeds the four preset chats and then makes Welcome! when there is none", async () => {
     client.listChats.mockResolvedValue([]);
-    client.createChat.mockResolvedValue({ roomId: "r2" });
+    client.createChat.mockImplementation((params: { name: string }) =>
+      Promise.resolve({ roomId: `r-${params.name}` }),
+    );
     expect(
       await welcomeChat({ agentId: "a1", agentName: "switch-buddy-ada", firstName: "Ada" }),
-    ).toBe("r2");
-    const made = client.createChat.mock.calls[0]![0] as {
-      agentIds: string[];
-      name: string;
-      greeting: string;
-    };
-    expect(made.agentIds).toEqual(["a1"]);
-    expect(made.name).toBe("Welcome");
-    expect(made.greeting).toContain("Ada");
+    ).toBe("r-Welcome!");
+    const calls = client.createChat.mock.calls.map(
+      ([arg]) => arg as { agentIds: string[]; name: string; greeting: string },
+    );
+    expect(calls.map((call) => call.name)).toEqual([
+      "Pro-tips!",
+      "Set up rooms",
+      "Onboarding agents",
+      "How to use Switch Buddy",
+      "Welcome!",
+    ]);
+    const welcome = calls.at(-1)!;
+    expect(welcome.agentIds).toEqual(["a1"]);
+    expect(welcome.greeting).toContain("Ada");
   });
 });
