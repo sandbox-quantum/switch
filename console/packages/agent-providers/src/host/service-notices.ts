@@ -73,6 +73,7 @@ export function serviceName(service: string): string {
     github: 'GitHub',
     'google-workspace': 'Google Workspace',
     notion: 'Notion',
+    salesforce: 'Salesforce',
     sentry: 'Sentry',
   };
   return names[service] ?? service;

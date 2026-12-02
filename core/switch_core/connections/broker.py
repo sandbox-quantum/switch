@@ -1702,7 +1702,6 @@ class ServiceBroker:
 
     async def _revoker(
         self,
-        session: AsyncSession,
         service: str,
         oauth_client_id: str | None,
         choices: dict[str, str],
@@ -1715,7 +1714,10 @@ class ServiceBroker:
         with what the person can do, when neither is."""
         entry = self._catalog.get(service)
         name = service if entry is None else entry.definition.name
-        here = await self._here(session, service)
+        # Read in a session of its own: callers revoke after their change has
+        # committed, and revoke_pending refuses a session left in a transaction.
+        async with tenant_session(self._session_factory, require_tenant_id()) as own:
+            here = await self._here(own, service)
         server = self._adapters.get(service)
         if here is None and server is None:
             raise ServiceUnavailableError(
@@ -2597,7 +2599,7 @@ class ServiceBroker:
         ):
             try:
                 adapter = await self._revoker(
-                    session, service, replaced.oauth_client_id, replaced.choices
+                    service, replaced.oauth_client_id, replaced.choices
                 )
                 async with asyncio.timeout(VENDOR_CALL_SECONDS):
                     revoked = await adapter.revoke_connection(
@@ -2683,7 +2685,6 @@ class ServiceBroker:
                 "that could also end a connection Switch keeps."
             )
         return await self._revoke_unkept(
-            session,
             service,
             secret,
             oauth_client_id,
@@ -2693,7 +2694,6 @@ class ServiceBroker:
 
     async def _revoke_unkept(
         self,
-        session: AsyncSession,
         service: str,
         secret: ConnectionSecret,
         oauth_client_id: str | None,
@@ -2713,7 +2713,7 @@ class ServiceBroker:
         if not beside_kept:
             unrevoked += f" Remove Switch from your {name} account's connected apps."
         try:
-            adapter = await self._revoker(session, service, oauth_client_id, choices)
+            adapter = await self._revoker(service, oauth_client_id, choices)
             async with asyncio.timeout(VENDOR_CALL_SECONDS):
                 await adapter.revoke_connection(secret, "oauth")
         except ConnectionNotRevocable as error:
@@ -3071,7 +3071,7 @@ class ServiceBroker:
             name = service if entry is None else entry.definition.name
             try:
                 adapter = await self._revoker(
-                    session, service, signed_in.oauth_client_id, signed_in.choices
+                    service, signed_in.oauth_client_id, signed_in.choices
                 )
             except ServiceUnavailableError as error:
                 logger.warning("%s sign-in not revoked: %s", service, error)

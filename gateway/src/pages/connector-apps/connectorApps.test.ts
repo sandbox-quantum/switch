@@ -17,6 +17,7 @@ import {
   notSetUpSentence,
   readOnlySentence,
   removeImpact,
+  salesforceSetupBase,
   setUpLine,
   secretSummary,
   sentBackTo,
@@ -458,5 +459,76 @@ describe("a GitHub App that lets agents read only", () => {
       "Agents can read only: the App lacks Contents write. Write grants are refused.",
     );
     expect(readOnlySentence(GITHUB)).toBeNull();
+  });
+});
+
+const SALESFORCE_CALLBACK = `${PUBLIC_URL}/gateway/service-connections/salesforce/flows/callback`;
+
+const SALESFORCE = app({
+  ...AIRTABLE,
+  slug: "salesforce",
+  name: "Salesforce",
+  configuration_variables: ["SALESFORCE_CLIENT_CONFIG_PATH"],
+  redirect_uri: SALESFORCE_CALLBACK,
+  redirect_uris: [SALESFORCE_CALLBACK],
+  needs_public_url: true,
+  scopes: ["mcp_api", "refresh_token", "openid"],
+});
+
+describe("Salesforce", () => {
+  it("walks Setup: the MCP server, the External Client App, its callback, scopes and security", () => {
+    const steps = setupInstructions(SALESFORCE, "internal", null);
+    expect(steps[0]!.text).toMatch(/activate SObject Mutations\. Leave SObject All and SObject Deletes off/);
+    expect(steps.flatMap((s) => s.copy)).toEqual([SALESFORCE_CALLBACK]);
+    expect(steps.find((s) => s.text === "Under OAuth Scopes, add exactly these:")?.items).toEqual([
+      "mcp_api",
+      "refresh_token",
+      "openid",
+    ]);
+    expect(steps.some((s) => /JWT\)-based access tokens/.test(s.text))).toBe(true);
+    expect(steps.some((s) => /Set app-specific token timeout and pick 2 Hours/.test(s.text))).toBe(true);
+    expect(new Set(steps.map((s) => s.text)).size).toBe(steps.length);
+  });
+
+  it("links its Setup steps to the org whose address is pasted", () => {
+    const base = "https://acme.lightning.force.com/lightning/setup";
+    const links = setupInstructions(SALESFORCE, "internal", null, "https://acme.my.salesforce.com/home")
+      .map((s) => s.link?.href)
+      .filter(Boolean);
+    expect(links).toEqual([
+      `${base}/McpServer/home`,
+      `${base}/ManageExternalClientApplication/create`,
+      `${base}/ManageExternalClientApplication/home`,
+    ]);
+    expect(setupInstructions(SALESFORCE, "internal", null).every((s) => s.link === null)).toBe(true);
+  });
+
+  it("reads the org from any of its addresses, and from nothing else", () => {
+    for (const address of [
+      "acme",
+      "acme.my.salesforce.com",
+      "https://acme.lightning.force.com/lightning/page/home",
+      "ACME.my.salesforce-setup.com/lightning/setup/SetupOneHome/home",
+    ])
+      expect(salesforceSetupBase(address)).toBe("https://acme.lightning.force.com");
+    expect(salesforceSetupBase("acme-dev-ed.develop.my.salesforce.com")).toBe(
+      "https://acme-dev-ed.develop.lightning.force.com"
+    );
+    expect(salesforceSetupBase("acme--uat.sandbox.lightning.force.com")).toBe(
+      "https://acme--uat.sandbox.lightning.force.com"
+    );
+    for (const address of ["", "  ", "https://evil.example.com", "acme.my.salesforce.com.evil.example", "a b", "javascript:alert(1)"])
+      expect(salesforceSetupBase(address)).toBeNull();
+  });
+
+  it("needs the public URL: sign-ins come back to the server", () => {
+    expect(changeBlocked(SALESFORCE, null)).toBe(true);
+    expect(changeBlocked(SALESFORCE, PUBLIC_URL)).toBe(false);
+  });
+
+  it("names its Helm value when moving off configuration", () => {
+    expect(moveChecklist(app({ ...SALESFORCE, source: "configuration" }))[1]!.text).toBe(
+      "Remove SALESFORCE_CLIENT_CONFIG_PATH from Switch's configuration. For Helm, that is switchCore.salesforceClientSecret."
+    );
   });
 });

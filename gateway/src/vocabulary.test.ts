@@ -42,6 +42,8 @@ const ALLOWED = [
   "--server",
   // The cloud device's route, named in test fixtures.
   "/hosted-machines",
+  // The name of a Salesforce app setting an operator has to tick.
+  "Require Secret for Web Server Flow",
 ];
 
 /** Text a person could read: JSX text, and string and template literals.
