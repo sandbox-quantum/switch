@@ -10,3 +10,9 @@ export function sentKey(userId: string, tenantId: string): string {
 export function sentToGetStarted(userId: string, tenantId: string): boolean {
   return localStorage.getItem(sentKey(userId, tenantId)) !== null;
 }
+
+/** Notes that this person is at Get started in this workspace, however they got there: the
+ * dashboard then opens where they go next without first asking whether to send them there. */
+export function noteSentToGetStarted(userId: string, tenantId: string): void {
+  if (!sentToGetStarted(userId, tenantId)) localStorage.setItem(sentKey(userId, tenantId), new Date().toISOString());
+}

@@ -1,3 +1,4 @@
+import { buddyIntroLines } from '@switch-console/chat-ui/components/buddy-intro-lines';
 import { BuddyStartCard } from '@switch-console/chat-ui/components/buddy-start-card';
 import { MeetBuddyIntro } from '@switch-console/chat-ui/components/meet-buddy-intro';
 import { Button } from '@switch-console/chat-ui/primitives/button';
@@ -211,8 +212,9 @@ export const MeetBuddyPage = observer(function MeetBuddyPage({
       }
     >
       <MeetBuddyIntro
-        firstName={firstName}
-        here="Console"
+        avatar={false}
+        lastLineId={null}
+        lines={buddyIntroLines(firstName, 'Console')}
         play={!introPlayed.current}
         onPlayed={() => {
           introPlayed.current = true;
@@ -289,6 +291,7 @@ export function StartChoices(props: {
   return (
     <BuddyStartCard
       {...props}
+      heading="Pick an AI provider to get started"
       icon={(id, size) => <AgentIcon id={id} size={size} />}
       readyTag="Signed in locally"
       info={<TermInfo term="provider" />}

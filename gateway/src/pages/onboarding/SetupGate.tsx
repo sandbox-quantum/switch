@@ -1,6 +1,5 @@
 import { Alert } from "@switch-console/chat-ui/primitives/alert";
 import { Button } from "@switch-console/chat-ui/primitives/button";
-import { Spinner } from "@switch-console/chat-ui/primitives/spinner";
 import { type ReactNode, useCallback, useEffect, useState } from "react";
 import {
   type LicenseAcceptance,
@@ -12,8 +11,10 @@ import { useAuth } from "../../data/AuthContext";
 import { GATEWAY_ONBOARDING } from "../../data/featureFlags";
 import { PRIMARY_BUTTON } from "../auth/AuthLayout";
 import CenteredCard from "./CenteredCard";
-import { LicenseStep, clearPendingAccept } from "./License";
-import TeamSurveyStep from "./TeamSurveyStep";
+import BuddyFrame, { BuddyFrameBackdrop, firstRunShown, greeting } from "./BuddyFrame";
+import { Spinner } from "@switch-console/chat-ui/primitives/spinner";
+import { LicenseStep, clearPendingAccept, licenseLines } from "./License";
+import TeamSurveyStep, { TEAM_SURVEY_LINES } from "./TeamSurveyStep";
 
 interface Steps {
   survey: TeamSurvey;
@@ -45,6 +46,10 @@ function FirstRunSteps({ children }: { children: ReactNode }) {
     );
   }, []);
   useEffect(load, [load]);
+  // Get started follows these steps: fetched now, it opens without a wait.
+  useEffect(() => {
+    void import("../get-started/GetStartedPage");
+  }, []);
   // Accepted, perhaps by a click whose answer the page never saw: nothing is pending.
   const accepted = steps !== null && steps.license.accepted_version === steps.license.version;
   useEffect(() => {
@@ -64,23 +69,35 @@ function FirstRunSteps({ children }: { children: ReactNode }) {
     );
   if (steps === null)
     return (
-      <div className="flex h-screen items-center justify-center">
-        <Spinner className="size-6" />
-      </div>
+      firstRunShown() ? (
+        // Straight on from the step before.
+        <BuddyFrameBackdrop />
+      ) : (
+        <div className="flex h-screen items-center justify-center">
+          <Spinner className="size-6" />
+        </div>
+      )
     );
-  if (steps.license.accepted_version !== steps.license.version)
-    return (
+  // Someone who has never accepted one is still signing up, even when the
+  // gate loads again (a reload, coming back): only someone who accepted an
+  // older version is told the license changed.
+  const signingUp = steps.license.accepted_version === null;
+  const step = !accepted ? (
+    <BuddyFrame carriedLineId={null} lastLineId={null} cardDelay={0} exit={null} actions={null} leaving={false}
+      step="license"
+      title="Review the license"
+      lines={signingUp ? [greeting(user?.name), ...licenseLines("first")] : licenseLines("changed")}
+    >
       <LicenseStep
         userId={user?.id ?? "unknown"}
-        // Someone who has never accepted one is still signing up, even when
-        // the gate loads again (a reload, coming back): only someone who
-        // accepted an older version is told the license changed.
-        signingUp={steps.license.accepted_version === null}
         showSteps={false}
         onAccepted={(license) => setSteps({ ...steps, license })}
       />
-    );
-  if (steps.survey.answers === null && steps.survey.asked !== false)
-    return <TeamSurveyStep survey={steps.survey} onAnswered={(survey) => setSteps({ ...steps, survey })} />;
-  return <>{children}</>;
+    </BuddyFrame>
+  ) : steps.survey.answers === null && steps.survey.asked !== false ? (
+    <BuddyFrame carriedLineId={null} lastLineId={null} cardDelay={0} exit={null} actions={null} leaving={false} step="team" title="Tell us about your team" lines={TEAM_SURVEY_LINES}>
+      <TeamSurveyStep survey={steps.survey} onAnswered={(survey) => setSteps({ ...steps, survey })} />
+    </BuddyFrame>
+  ) : null;
+  return step ?? <>{children}</>;
 }

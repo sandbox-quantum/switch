@@ -61,10 +61,12 @@ import WorkspaceConnectorsPage from "../pages/workspace/WorkspaceConnectorsPage"
 import WorkspaceGeneralPage from "../pages/workspace/WorkspaceGeneralPage";
 import WorkspaceUsersPage from "../pages/workspace/WorkspaceUsersPage";
 import MessageRoutingPage from "../pages/workspace/MessageRoutingPage";
+import { BuddyFrameBackdrop } from "../pages/onboarding/BuddyFrame";
 
 const GetStartedPage = lazy(() => import("../pages/get-started/GetStartedPage"));
+// While it loads, the first-run frame it opens in, so the step before runs straight on into it.
 const getStarted = (
-  <Suspense fallback={null}>
+  <Suspense fallback={<BuddyFrameBackdrop />}>
     <GetStartedPage />
   </Suspense>
 );

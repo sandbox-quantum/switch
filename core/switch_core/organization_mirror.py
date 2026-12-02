@@ -1,10 +1,11 @@
 """Switch's organization rows brought up to date with a directory kept
 outside Switch (`organization_directory.py`).
 
-Only organizations an operator has linked to one in the directory are
-touched (`organizations.workos_organization_id`), and only by memberships of
-exactly that one: a customer starts using Switch by having its organization
-linked, not by one of its people signing in.
+Only organizations linked to one in the directory are touched
+(`organizations.workos_organization_id`), and only by memberships of exactly
+that one. A customer starts to use Switch when one of its people signs in.
+Sign-in links each organization of theirs that Switch does not follow yet
+(`oidc_routes._bring_in_organizations`).
 
 The directory is the record, so whatever it says is applied:
 
@@ -85,19 +86,28 @@ SIGN_IN = "sign_in"
 ORGANIZATION_CREATED = "organization_created"
 
 
+@dataclass(frozen=True)
+class SignInMemberships:
+    """The linked organizations that list the person at sign-in, and the
+    directory organizations of theirs that no Switch organization follows."""
+
+    listed: list[str]
+    unfollowed: list[str]
+
+
 async def bring_in_memberships(
     session_factory: async_sessionmaker[AsyncSession],
     user_id: str,
     memberships: list[DirectoryMembership],
-) -> list[str]:
+) -> SignInMemberships:
     """At sign-in: add `user_id` to each linked organization `memberships`
     lists them in, and make them Org Admin where it lists them as one, each
-    organization committed on its own. What it would take away is logged.
-    Returns the IDs of the linked organizations that list them."""
+    organization committed on its own. What it would take away is logged."""
     roles = {
         membership.workos_organization_id: membership.role for membership in memberships
     }
     listed: list[str] = []
+    followed: set[str] = set()
     for organization_id in await directory_organizations_of_user(
         session_factory, user_id, list(roles)
     ):
@@ -105,6 +115,8 @@ async def bring_in_memberships(
             workos_organization_id, current = await _link_and_role(
                 session, organization_id, user_id
             )
+            if workos_organization_id is not None:
+                followed.add(workos_organization_id)
             wanted = (
                 roles.get(workos_organization_id) if workos_organization_id else None
             )
@@ -124,7 +136,14 @@ async def bring_in_memberships(
                     wanted or "not a member",
                     workos_organization_id,
                 )
-    return listed
+    return SignInMemberships(
+        listed=listed,
+        unfollowed=[
+            workos_organization_id
+            for workos_organization_id in roles
+            if workos_organization_id not in followed
+        ],
+    )
 
 
 async def ensure_workspace_memberships(

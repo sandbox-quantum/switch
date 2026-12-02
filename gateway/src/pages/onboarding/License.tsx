@@ -4,7 +4,6 @@ import { Spinner } from "@switch-console/chat-ui/primitives/spinner";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { type LicenseAcceptance, type LicenseText, acceptLicense, fetchLicense } from "../../data/api";
 import { PRIMARY_BUTTON, SignUpSteps } from "../auth/AuthLayout";
-import CenteredCard from "./CenteredCard";
 import { failureReason } from "../../telemetry/failure";
 import { reportDone, reportFailed, useOnboardingPage } from "../../telemetry/onboarding";
 
@@ -24,6 +23,28 @@ export function useLicenseText(): { license: LicenseText | null; error: string |
   return { license, error };
 }
 
+/** The license with the hard line breaks it was wrapped at taken out, so it
+ * wraps to the panel's width. A line broken well short of the wrapping column
+ * ends there on purpose (a heading, a list), and a paragraph indented as a
+ * whole, such as the centred title of the Apache License, keeps its lines. */
+export function reflowLicense(text: string): string {
+  return text
+    .split(/\n[ \t]*\n/)
+    .map((paragraph) => {
+      const lines = paragraph.split("\n");
+      if (lines.every((line) => /^\s{10,}/.test(line))) return paragraph;
+      return lines.reduce((joined, line, index) => {
+        if (index === 0) return line.trimEnd();
+        const wrapped = lines[index - 1].trimEnd().length >= WRAPPED_AT;
+        return `${joined}${wrapped ? " " : "\n"}${wrapped ? line.trim() : line.trimEnd()}`;
+      }, "");
+    })
+    .join("\n\n");
+}
+
+/** A line at least this long was broken only to wrap it. */
+const WRAPPED_AT = 60;
+
 export function LicensePanel({ text }: { text: string }) {
   return (
     <pre
@@ -31,7 +52,7 @@ export function LicensePanel({ text }: { text: string }) {
       aria-label="License text"
       className="max-h-[55vh] overflow-y-auto whitespace-pre-wrap rounded-xl border border-black/10 bg-white/80 p-6 font-mono text-xs leading-relaxed text-neutral-800 dark:border-white/10 dark:bg-black/30 dark:text-neutral-200"
     >
-      {text}
+      {reflowLicense(text)}
     </pre>
   );
 }
@@ -49,15 +70,22 @@ export function clearPendingAccept(userId: string): void {
   window.sessionStorage.removeItem(pendingAcceptKey(userId));
 }
 
+/** What buddy says over the license: as the first thing after signing up, or
+ * when the license has changed since it was accepted. */
+export function licenseLines(when: "first" | "changed"): string[] {
+  return when === "first"
+    ? ["First things first – the license. Have a read, then accept it to get going."]
+    : ["The license Switch is offered under has changed. Have a read, then accept it to carry on."];
+}
+
 /** Asks the signed-in person to accept the license, once per version of it.
- * `showSteps` marks it as sign-up's step after the account. */
+ * `showSteps` marks it as sign-up's step after the account. The card's
+ * content; `BuddyFrame` draws the page around it. */
 export function LicenseStep({
-  signingUp,
   showSteps,
   userId,
   onAccepted,
 }: {
-  signingUp: boolean;
   showSteps: boolean;
   /** Whose acceptance a pending click is: the signed-in person's. */
   userId: string;
@@ -130,15 +158,7 @@ export function LicenseStep({
   );
 
   return (
-    <CenteredCard
-      title="Review the license"
-      subtitle={
-        signingUp
-          ? "Switch is offered under this license. Read it, then accept it to get started."
-          : "The license Switch is offered under has changed. Read it, then accept it to carry on."
-      }
-      width="xl"
-    >
+    <>
       {showSteps && <SignUpSteps active={1} />}
       <div className="flex flex-col gap-5">
         {(error ?? acceptError) && <Alert variant="destructive">{error ?? acceptError}</Alert>}
@@ -150,6 +170,6 @@ export function LicenseStep({
           {submitting && <Spinner className="size-4" />}I have reviewed and accept the license
         </Button>
       </div>
-    </CenteredCard>
+    </>
   );
 }

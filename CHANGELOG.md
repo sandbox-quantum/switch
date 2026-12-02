@@ -149,6 +149,17 @@ version of their own to them without also giving them a release of their own.
   cannot set up the workspace still goes ahead; failures at sign-in and in the
   daily check are counted in `switch.workos.workspace_setup_failed`, by
   `stage`.
+- **A customer's organization is connected at the first sign-in of any of
+  its members.** Under `ORGANIZATION_DIRECTORY=workos`, a sign-in makes and
+  links a Switch organization for each WorkOS organization the person belongs
+  to that Switch does not follow yet, if Switch Trust made the organization.
+  The person lands in its Default workspace with their role, and the mirror
+  brings in the other members. A sign-in that cannot link still goes ahead.
+  Failures are counted in `switch.workos.link_failed`, and the no-workspace
+  page says "Switch Rooms couldn't connect your organization", with "Sign in
+  again".
+  `switch-link-workos organization` now refuses a WorkOS organization that
+  Switch Trust did not make.
 - **A linked organization's name stays the same in Switch and in its
   account settings.** An Org Admin's rename from the Organization General
   page goes to the organization's account service (`MEMBERS_SERVICE_URL`),
@@ -486,6 +497,12 @@ version of their own to them without also giving them a release of their own.
   already refuse it.
 
 #### Fixed
+- **A sign-in that fails while an earlier session still stands says why.**
+  Signing in again for a change to a WorkOS-linked organization, from a
+  browser whose session goes on, used to land on the home page with the
+  reason dropped; the dashboard now shows it, and that the earlier session
+  still stands, before going back to the page the sign-in started from. The
+  same goes for someone still setting up a workspace.
 - **A request to a host with several unreachable addresses gives up in its
   timeout.** Outbound calls gave each resolved address the whole connect
   timeout in turn, so a name with three unreachable addresses took three

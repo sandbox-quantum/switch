@@ -1,6 +1,10 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import SetupGate from "./SetupGate";
+import { preferReducedMotion } from "../../test/reducedMotion";
+
+// Before each test, since some unstub every global after theirs.
+beforeEach(() => preferReducedMotion());
 
 const api = vi.hoisted(() => ({
   fetchTeamSurvey: vi.fn(),
@@ -149,7 +153,7 @@ describe("SetupGate", () => {
     server({ answered: true, accepted: null });
     renderGate();
     expect(
-      await screen.findByText("Switch is offered under this license. Read it, then accept it to get started."),
+      await screen.findByText(/^First things first – the license/),
     ).toBeTruthy();
     expect(screen.queryByText(/has changed/)).toBeNull();
     fireEvent.click(await screen.findByRole("button", { name: "I have reviewed and accept the license" }));
