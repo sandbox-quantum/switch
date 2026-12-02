@@ -1753,6 +1753,9 @@ export interface TeamSurvey {
   choices: { [K in keyof TeamSurveyAnswers]: string[] };
   answers: TeamSurveyAnswers | null;
   answered_at: string | null;
+  /** Whether the person is asked: they created an organization. Someone who
+   * joined one is not. Absent from a server from before it said. */
+  asked?: boolean;
 }
 
 export async function fetchTeamSurvey(): Promise<TeamSurvey> {
@@ -1805,6 +1808,8 @@ export interface AccountDeletionCheck {
   refusal: string | null;
   /** The Switch Cloud the deletion removes with the account. */
   cloud: CloudKind;
+  /** How many go: a box in each workspace the person uses. */
+  cloudCount: number;
   movedRecently: boolean;
 }
 
@@ -1813,11 +1818,13 @@ export async function accountDeletionCheck(mode: "delete" | "reset"): Promise<Ac
   const check = await jsonRequest<{
     refusal: string | null;
     machine?: string | null;
+    machines?: number;
     moved_recently?: boolean;
   }>(path, "GET");
   return {
     refusal: check.refusal,
     cloud: check.machine === "box" || check.machine === "cloud_machine" ? check.machine : null,
+    cloudCount: typeof check.machines === "number" ? check.machines : 0,
     movedRecently: check.moved_recently === true,
   };
 }

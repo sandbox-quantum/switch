@@ -11,7 +11,14 @@ from urllib.parse import urlsplit
 from cryptography import x509
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
-from pydantic import AliasChoices, BaseModel, Field, field_validator, model_validator
+from pydantic import (
+    AliasChoices,
+    AwareDatetime,
+    BaseModel,
+    Field,
+    field_validator,
+    model_validator,
+)
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from switch_core.decision.routing import RoutingMode
@@ -45,6 +52,9 @@ _PG_INTERVAL_RE = re.compile(r"^\d+\s*(us|ms|s|min|h|d)?$")
 # worth catching at startup rather than at the first `GRANT`. The 63-character
 # cap matches Postgres's own `NAMEDATALEN` limit.
 _DB_ROLE_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,62}$")
+# What a multipart upload adds around one file: boundaries, part headers and
+# the caption and thread fields.
+_MULTIPART_HEADROOM_BYTES = 1024 * 1024
 # The longest short name a Teams app manifest takes.
 _TEAMS_APP_SHORT_NAME_LIMIT = 30
 # A Microsoft partner ID: digits, and a Teams manifest takes at most 10.
@@ -141,6 +151,17 @@ _RESERVED_OIDC_PARAMS = frozenset(
 # domain: a WorkOS user id is unique across WorkOS, so one fixed name keys
 # them for good.
 WORKOS_IDENTITY_ISSUER = "https://api.workos.com/user_management"
+
+
+class HostedBoxUpdate(BaseModel):
+    """The box image update now rolling out, as `HOSTED_BOX_UPDATE` (JSON):
+    the operator's target `image` (pinned by digest), how urgent it is, and
+    when it was published, which its deadline counts from
+    (`visibility/box_updates.py`). Set beside the operator's own `image`."""
+
+    image: str = Field(pattern=r"^[^\s@]+@sha256:[0-9a-f]{64}$")
+    severity: Literal["critical", "high", "medium", "low"]
+    published_at: AwareDatetime
 
 
 class OidcLoginOption(BaseModel):
@@ -449,6 +470,11 @@ class SwitchConfig(BaseSettings):
     # serving several workspaces counts in each. 0 means no per-workspace limit
     # (Core warns at start when machines can run).
     hosted_launch_capacity_per_workspace: int = Field(default=0, ge=0)
+    # How many live cloud boxes one person may have, one per workspace they use
+    # hosted agents in, so making more workspaces can't be used to get more
+    # boxes. A claim for a new box past it is refused at once (waiting won't
+    # free one). 0 means no per-person limit.
+    hosted_boxes_per_person: int = Field(default=3, ge=0, le=100)
     # The warm pool: how many boxes wait, made ahead, for the
     # next person's first start. 0 makes none (and retires any waiting). Its
     # size is the deployment's to set, with no maximum here: the box ceiling
@@ -471,6 +497,10 @@ class SwitchConfig(BaseSettings):
     # or a slow trickle can't fill the cluster.
     hosted_provisions_per_minute: int = Field(default=5, ge=1, le=60)
     hosted_box_ceiling: int = Field(default=50, ge=1, le=10_000)
+    # The box image update now rolling out (`HostedBoxUpdate`), or none. With
+    # one, boxes still awake on an older image past its deadline are flagged,
+    # and for a critical one stopped at the deadline, their owners told first.
+    hosted_box_update: HostedBoxUpdate | None = None
     # How long a record of each service token Core issued is kept: which agent,
     # on whose connection, through which controller, with what reach.
     service_token_retention_days: int = Field(default=30, ge=1)
@@ -1001,6 +1031,14 @@ class SwitchConfig(BaseSettings):
     # of being truncated or silently dropped.
     agent_media_max_bytes: int = 20 * 1024 * 1024
 
+    # The longest request body the HTTP server accepts; a longer one is
+    # answered 413 (`request_body_limit.py`). The routes that take attachments
+    # have their own, larger limit, because an agent posts several files in one
+    # request; it has to leave room for at least one file of
+    # `agent_media_max_bytes` and its multipart framing.
+    request_body_max_bytes: int = Field(default=32 * 1024 * 1024, ge=1)
+    attachment_upload_max_bytes: int = Field(default=256 * 1024 * 1024, ge=1)
+
     # The longest message, in characters, a sender may write to a room. Every
     # room row is copied to each agent in the room, so one message costs this
     # many times the agents there. A longer message is refused with a reason
@@ -1422,6 +1460,16 @@ class SwitchConfig(BaseSettings):
                     f"{self.telemetry_timeout_seconds!r}."
                 )
 
+        if (
+            self.attachment_upload_max_bytes
+            < self.agent_media_max_bytes + _MULTIPART_HEADROOM_BYTES
+        ):
+            raise ValueError(
+                "ATTACHMENT_UPLOAD_MAX_BYTES must leave room for one attachment of "
+                f"AGENT_MEDIA_MAX_BYTES ({self.agent_media_max_bytes}) and "
+                f"{_MULTIPART_HEADROOM_BYTES} bytes of multipart framing, got "
+                f"{self.attachment_upload_max_bytes}."
+            )
         if self.template_max_bytes < 1:
             raise ValueError(
                 f"TEMPLATE_MAX_BYTES must be at least 1, got {self.template_max_bytes}."

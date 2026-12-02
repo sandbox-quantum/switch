@@ -72,19 +72,44 @@ PARTS: dict[str, tuple[str, ...]] = {
     # Off and opt-in on its own: both serve files straight to a shell.
     "github-downloads": ("raw.githubusercontent.com", "objects.githubusercontent.com"),
     # The hosts the controller's provider gateway forwards to (`provider-gateway.ts`: Anthropic, OpenAI and Vertex,
-    # with Google's token host for Vertex). On a split box only the controller's login may reach them, so every AI
-    # call goes through the gateway and its daily cap. A provider the gateway doesn't forward stays off this list.
+    # with Google's token host for Vertex, and Codex's ChatGPT backend with OpenAI's sign-in, where a ChatGPT
+    # sign-in's refresh token is renewed and Codex's and OpenCode's browser sign-in runs). Claude Code's browser
+    # sign-in (`claude setup-token`) gets its token from platform.claude.com. On a split box only the controller's
+    # login may reach them, so every AI call goes through the gateway, which holds the key, so the key never reaches
+    # the agents. A provider the gateway doesn't forward stays off this list.
     "ai-providers": (
         "aiplatform.googleapis.com",
         "api.anthropic.com",
         "api.openai.com",
         "oauth2.googleapis.com",
+        "chatgpt.com",
+        "auth.openai.com",
+        "platform.claude.com",
+    ),
+    # What the agents' own Cursor and Antigravity CLIs call: those two keep their login on the box and talk to their
+    # providers directly (`kept-logins.ts` in the controller's box mode). Cursor: its API (sign-in poll, token
+    # renewal and chat) and the agent stream hosts its server names. Antigravity: Google's token endpoint, its
+    # user info, and its chat backend. On every box's agents' login, and so on the controller's, which runs their
+    # browser sign-in.
+    "provider-clis": (
+        "api2.cursor.sh",
+        "api5.cursor.sh",
+        "agent.api5.cursor.sh",
+        "agentn.api5.cursor.sh",
+        "agent.us.api5.cursor.sh",
+        "agentn.us.api5.cursor.sh",
+        "agent.global.api5.cursor.sh",
+        "agentn.global.api5.cursor.sh",
+        "oauth2.googleapis.com",
+        "www.googleapis.com",
+        "cloudcode-pa.googleapis.com",
     ),
 }
 OPTIONAL_PARTS = frozenset(PARTS) - {
     "base",
     "ai-providers",
-}  # ai-providers follows the split rule, not a choice
+    "provider-clis",
+}  # ai-providers follows the split rule, and provider-clis is on for every box, not a choice
 MAX_EXTRAS = 10
 HOST_RE = re.compile(r"(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}")
 BOX_ID_RE = re.compile(r"[a-z0-9]([a-z0-9-]{0,49}[a-z0-9])?")
@@ -133,7 +158,7 @@ class BoxEgress:
         """The box's own login's list. On an unsplit box the provider hosts stay on it, as today."""
         if self.fixed_hosts is not None:
             return sorted(self.fixed_hosts)
-        names = ["base", *self.parts] + ([] if self.split else ["ai-providers"])
+        names = ["base", "provider-clis", *self.parts] + ([] if self.split else ["ai-providers"])
         return sorted({h for n in names for h in PARTS[n]} | set(self.extras))
 
     def ctl_hosts(self) -> list[str]:
@@ -274,14 +299,15 @@ def parse_egress(
 # ---- host rules: one ordered list of hosts and addresses by category, and what each category gets ----
 
 HOST_RULES_KEY = "_host_rules"  # [[host or address, category], ...], first match wins
-HOST_POLICY_KEY = (
-    "_host_policy"  # {category: "block" | "watch" | "allow"}; a category it doesn't name is blocked
-)
+HOST_POLICY_KEY = "_host_policy"  # {category: "block" | "halt" | "watch" | "allow"}; a category it doesn't name is blocked
 HOST_RULES_CONF = (
     "_categories.conf"  # sorts before every box's file (and `_gate`, `_none`), so it applies first
 )
 CATEGORY_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,31}")
-POLICIES = ("block", "watch", "allow")
+# `halt` is `block` for a threat list: refused the same, and each hit also halts the box (the network reporter posts it
+# to Core, which suspends the box's owner as the operator and stops the box).
+POLICIES = ("block", "halt", "watch", "allow")
+REFUSING_POLICIES = ("block", "halt")
 MAX_HOST_RULES = 20_000  # squid-boxes is one ConfigMap, at most 1 MiB with every box's files
 MAX_RULE_RUNS = 64  # each run is an acl excluding every earlier one
 
@@ -318,7 +344,7 @@ def _rule_target(value: object) -> str | None:
 def parse_host_rules(text: str) -> HostRules:
     """`_host_rules` and `_host_policy` from the operator's egress settings. Repeats and overlaps are fine: a request
     takes the category of the first entry that matches it. Refused whole if an entry isn't a host or address with a
-    category, or a policy isn't block, watch or allow, like the rest of the settings."""
+    category, or a policy isn't block, halt, watch or allow, like the rest of the settings."""
     try:
         raw = json.loads(text)
     except ValueError:
@@ -374,7 +400,8 @@ def host_rule_files(rules: HostRules) -> dict[str, str]:
     consecutive entries with the same category and kind (hosts or addresses). Each run's acl excludes every
     earlier run's, so a request has the category of its first matching entry; squid tags it
     `<policy>:<category>` (`switch_category`, the last field of its box log) and refuses it where the policy
-    says block. They apply after a box's login and before any box's own rules. Nothing without rules."""
+    says block or halt. Only a request with a box's login is tagged or refused by them. They apply after a box's
+    login and before any box's own rules. Nothing without rules."""
     if not rules.entries:
         return {}
     runs: list[tuple[str, bool, list[str]]] = []
@@ -402,9 +429,11 @@ def host_rule_files(rules: HostRules) -> dict[str, str]:
         policy = rules.policy_of(category)
         conf += [
             f'acl switch_rule_{n} {kind} "{SQUID_BOXES_DIR}/{name}"',
-            f"note switch_category {policy}:{category} switch_rule_{n}{earlier}",
+            # Only a request with a box's login is tagged: one refused before it (squid's login challenge, or an
+            # earlier rule) names no box, and a `halt` tag on it would page for nothing to halt.
+            f"note switch_category {policy}:{category} switch_box_login switch_rule_{n}{earlier}",
         ]
-        if policy == "block":
+        if policy in REFUSING_POLICIES:
             conf.append(f"http_access deny switch_box_login switch_rule_{n}{earlier}")
         earlier += f" !switch_rule_{n}"
     files[HOST_RULES_CONF] = "\n".join(conf) + "\n"
@@ -522,7 +551,7 @@ def box_files(box: BoxEgress) -> dict[str, str]:
 
     Open web: the box's login may reach any host; squid's own rules before the include refuse the block list,
     every port but 443 for CONNECT, and every method but GET and HEAD on 80. On a split box the AI provider hosts
-    are refused to the agents' login (every AI call goes through the controller's gateway, under its daily cap);
+    are refused to the agents' login (every AI call goes through the controller's gateway, which holds the key);
     the controller's login keeps its list."""
     i = box.box_id
     conf = [
@@ -532,7 +561,8 @@ def box_files(box: BoxEgress) -> dict[str, str]:
     files: dict[str, str] = {}
     if box.open_web and box.fixed_hosts is None:
         if box.split:
-            ai_hosts = " ".join(sorted(PARTS["ai-providers"]))
+            # Not the hosts the agents' own CLIs need (Google's token endpoint is in both parts).
+            ai_hosts = " ".join(sorted(set(PARTS["ai-providers"]) - set(PARTS["provider-clis"])))
             conf += [f"acl ai_{i} dstdomain -n {ai_hosts}", f"http_access deny b_{i} ai_{i}"]
         conf.append(f"http_access allow b_{i}")
     else:

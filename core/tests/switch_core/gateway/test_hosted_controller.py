@@ -55,6 +55,7 @@ from switch_core.tenant_context import tenant_scope
 from tests.switch_core.hosted_machine_helpers import (
     add_tenant,
     add_workspace,
+    box_takes_its_workspace,
     link_controller,
     no_revoke,
     place_managed_agent,
@@ -177,6 +178,7 @@ async def controller_app(session_factory):
         hosted_agents_enabled=True,
         # The rest of what a claim reads, at `SwitchConfig`'s defaults.
         hosted_launch_capacity_per_workspace=0,
+        hosted_boxes_per_person=0,
         hosted_pool_size=0,
         hosted_provisions_per_minute=5,
         hosted_box_ceiling=50,
@@ -239,6 +241,7 @@ async def update_machine(factory, machine_id: str, **values) -> None:
         assert machine is not None
         for key, value in values.items():
             setattr(machine, key, value)
+        await box_takes_its_workspace(factory, machine)
         await session.commit()
 
 
@@ -1602,6 +1605,7 @@ async def _claim(factory, owner_id: str) -> CloudMachine:
             now=datetime.now(UTC),
             revoke=no_revoke,
             per_workspace=0,
+            per_person=0,
             pool_pick=None,
         )
         machine = claimed.machine

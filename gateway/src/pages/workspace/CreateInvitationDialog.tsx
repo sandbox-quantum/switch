@@ -27,7 +27,6 @@ import {
   type OrganizationRole,
   inviteToOrganization,
   needsOrganizationSignIn,
-  organizationSignInUrl,
   organizationToSignInTo,
   type TenantRole,
   createInvitation,
@@ -35,7 +34,12 @@ import {
 } from "../../data/api";
 import { inviteUrl } from "../../data/sessionState";
 import { announceInvitationCreated } from "./invitationEvents";
+import { signInThenMake } from "../organization/afterSignIn";
 import { DIRECTORY_ROLE_LABELS } from "../organization/users/directoryRoles";
+import {
+  type InvitationChange,
+  PENDING_INVITATION_KEY,
+} from "../organization/users/OrganizationInvitations";
 import { WORKSPACE_ROLES, workspaceRoleLabel } from "./roles";
 
 /** Mirrors `MAX_INVITATION_USES` in the server's invitation schema. */
@@ -84,7 +88,7 @@ function addEmails(current: string[], added: string[]): string[] {
 type EmailOutcome =
   | { email: string; created: CreatedInvitation; link: string }
   | { email: string; sentByDirectory: true }
-  | { email: string; error: string; signInTo?: string | null };
+  | { email: string; error: string };
 
 /** The roles of an organization whose members come from its account settings
  * (WorkOS), as Switch Trust names them. */
@@ -114,8 +118,13 @@ interface Props {
   /** Invite to the organization through its account settings (WorkOS)
    * rather than to a workspace: Viewer or Org Admin, e-mailed by them, and no
    * shareable link, as an invitation there is for one address. `tenantId`
-   * and `fromOrganization` are then unused. */
+   * and `fromOrganization` are then unused. Where the admin's sign-in to the
+   * organization has to be done again, they are sent to do it and the
+   * addresses not yet invited are invited on coming back
+   * (`OrganizationInvitations`), which needs `organizationId` and `selfId`. */
   throughDirectory?: boolean;
+  organizationId?: string;
+  selfId?: string;
   /** Told when at least one invitation was made. */
   onInvited?: () => void;
   onClose: () => void;
@@ -133,6 +142,8 @@ export default function CreateInvitationDialog({
   workspaceName,
   emailEnabled,
   throughDirectory = false,
+  organizationId = "",
+  selfId = "",
   onInvited,
   onClose,
 }: Props) {
@@ -146,8 +157,6 @@ export default function CreateInvitationDialog({
   const [uses, setUses] = useState(DEFAULT_LINK_USES);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  // Set when the error asks for the admin's sign-in to the organization.
-  const [signInTo, setSignInTo] = useState<string | null | undefined>(undefined);
 
   const handleClose = useCallback(() => {
     setView({ kind: "email" });
@@ -157,7 +166,6 @@ export default function CreateInvitationDialog({
     setHours(DEFAULT_EXPIRY_HOURS);
     setUses(DEFAULT_LINK_USES);
     setError(null);
-    setSignInTo(undefined);
     onClose();
   }, [onClose]);
 
@@ -177,11 +185,10 @@ export default function CreateInvitationDialog({
     if (allEmails.length === 0 || invalid.length > 0) return;
     setSubmitting(true);
     setError(null);
-    setSignInTo(undefined);
     const outcomes: EmailOutcome[] = [];
     // One at a time: the server counts each against the workspace's daily
     // e-mail limit, and the order it answers in is the order shown.
-    for (const email of allEmails) {
+    for (const [index, email] of allEmails.entries()) {
       try {
         if (throughDirectory) {
           await inviteToOrganization(email, role as OrganizationRole);
@@ -191,10 +198,18 @@ export default function CreateInvitationDialog({
           outcomes.push({ email, created, link: inviteUrl(window.location.origin, created.token) });
         }
       } catch (err) {
+        if (throughDirectory && needsOrganizationSignIn(err)) {
+          // Sent to sign in: this address and the ones after it are invited
+          // on coming back. The page is left, so nothing more happens here.
+          const change: InvitationChange = {
+            invite: { emails: allEmails.slice(index), role: role as OrganizationRole },
+          };
+          signInThenMake(PENDING_INVITATION_KEY, change, organizationId, selfId, organizationToSignInTo(err));
+          return;
+        }
         outcomes.push({
           email,
           error: err instanceof Error ? err.message : "Could not create the invitation",
-          ...(needsOrganizationSignIn(err) ? { signInTo: organizationToSignInTo(err) } : {}),
         });
       }
     }
@@ -208,13 +223,12 @@ export default function CreateInvitationDialog({
           ? refused[0].error
           : refused.map((o) => `${o.email}: ${o.error}`).join("\n"),
       );
-      setSignInTo(refused.find((o) => o.signInTo !== undefined)?.signInTo);
       return;
     }
     announceInvitationCreated();
     onInvited?.();
     setView({ kind: "emailsDone", outcomes });
-  }, [allEmails, invalid.length, create, role, throughDirectory, onInvited]);
+  }, [allEmails, invalid.length, create, role, throughDirectory, organizationId, selfId, onInvited]);
 
   const createLink = useCallback(async () => {
     setSubmitting(true);
@@ -295,21 +309,7 @@ export default function CreateInvitationDialog({
         {view.kind === "email" && (
           <Stack spacing={2} sx={{ pt: 1 }}>
             {error && (
-              <Alert
-                severity="error"
-                sx={{ whiteSpace: "pre-line" }}
-                action={
-                  signInTo !== undefined && (
-                    <Button
-                      color="inherit"
-                      size="small"
-                      href={organizationSignInUrl(window.location.pathname, signInTo)}
-                    >
-                      Sign in
-                    </Button>
-                  )
-                }
-              >
+              <Alert severity="error" sx={{ whiteSpace: "pre-line" }}>
                 {error}
               </Alert>
             )}
@@ -609,7 +609,6 @@ function EmailOutcomes({ outcomes }: { outcomes: EmailOutcome[] }) {
   );
   const passOn = toPassOn(outcomes);
   const refused = outcomes.filter((o): o is Refused => "error" in o);
-  const signInTo = refused.find((o) => o.signInTo !== undefined)?.signInTo;
   const failedToSend = passOn.some((o) => o.created.email_delivery === "failed");
   return (
     <Stack spacing={2} sx={{ pt: 1 }}>
@@ -641,20 +640,7 @@ function EmailOutcomes({ outcomes }: { outcomes: EmailOutcome[] }) {
         </Stack>
       )}
       {refused.length > 0 && (
-        <Alert
-          severity="error"
-          action={
-            signInTo !== undefined && (
-              <Button
-                color="inherit"
-                size="small"
-                href={organizationSignInUrl(window.location.pathname, signInTo)}
-              >
-                Sign in
-              </Button>
-            )
-          }
-        >
+        <Alert severity="error">
           <Box component="span" sx={{ display: "block", mb: 0.5 }}>
             {refused.length === 1 ? "This invite wasn't made:" : "These invites weren't made:"}
           </Box>

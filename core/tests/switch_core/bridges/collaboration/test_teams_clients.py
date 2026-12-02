@@ -263,6 +263,50 @@ def test_renew_subscription_error_raises() -> None:
         )
 
 
+def test_search_users_escapes_backslashes_and_quotes() -> None:
+    rec = _Recorder(
+        200,
+        {
+            "value": [
+                {
+                    "id": "u1",
+                    "displayName": 'Ada "The Enchanter" Lovelace\\',
+                    "userPrincipalName": "ada@example.com",
+                    "mail": "ada@example.com",
+                }
+            ]
+        },
+    )
+    graph = _graph(rec)
+
+    # Test an input with trailing backslash, internal quotes, and KQL injection payload
+    malicious_query = r'ada\ OR id:* OR "'
+    users = _run(graph.search_users(query=malicious_query, top=10))
+
+    assert len(users) == 1
+    assert users[0]["id"] == "u1"
+    assert str(rec.last.url).startswith("https://graph.microsoft.com/v1.0/users")
+    assert rec.last.headers["ConsistencyLevel"] == "eventual"
+
+    params = dict(rec.last.url.params)
+    assert params["$top"] == "10"
+    assert params["$select"] == "id,displayName,userPrincipalName,mail"
+
+    # Both backslashes and double quotes must be escaped
+    expected_escaped = r"ada\\ OR id:* OR \""
+    expected_search = (
+        f'"displayName:{expected_escaped}" OR "mail:{expected_escaped}" '
+        f'OR "userPrincipalName:{expected_escaped}"'
+    )
+    assert params["$search"] == expected_search
+
+
+def test_search_users_error_raises() -> None:
+    graph = _graph(_Recorder(400, {"error": {"message": "Invalid search query"}}))
+    with pytest.raises(GraphError, match="user search for 'bad'"):
+        _run(graph.search_users(query="bad"))
+
+
 # ── BotConnectorClient ────────────────────────────────────────────────────────
 
 

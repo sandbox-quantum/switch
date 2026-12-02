@@ -348,8 +348,8 @@ async def _box_workspace(harness: Harness, owner_id: str) -> str:
             desired_state="running",
             stop_reason=None,
             revision=1,
+            backend="box",
         )
-        machine.backend = "box"
         workspace = await session.scalar(
             select(MachineWorkspace).where(MachineWorkspace.machine_id == machine.id)
         )

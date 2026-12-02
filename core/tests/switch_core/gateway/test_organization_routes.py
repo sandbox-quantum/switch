@@ -163,7 +163,9 @@ def _app(
         gateway_max_workspaces_per_user=max_workspaces_per_user,
         organizations_created_in_directory=False,
         one_organization_one_workspace=one_organization_one_workspace,
+        gateway_onboarding_enabled=False,
     )
+    app.state.hosted_controller_settings = None
     return app
 
 
@@ -880,6 +882,37 @@ class TestCreatingAnOrganization:
 
         assert response.status_code == 403
         assert await _workspaces_created(session_factory, ada) == 0
+
+    async def test_starts_the_cloud_machine_in_it_once_the_license_is_accepted(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Signing up accepts the license before there is a workspace to start
+        the machine in, so creating the organization starts it."""
+        warmed: list[tuple[str, str | None]] = []
+
+        async def _warm(factory, user_id, tenant_id, config, settings) -> None:
+            warmed.append((user_id, tenant_id))
+
+        monkeypatch.setattr(organizations, "warm_after_sign_in", _warm)
+        unaccepted = await _user(session_factory, "user")
+        accepted = await _user(session_factory, "user")
+        async with session_factory() as session:
+            user = await session.get(User, accepted)
+            assert user is not None
+            await UserStore().record_license_acceptance(session, user, "v1")
+            await session.commit()
+
+        async with _client(_app(session_factory), unaccepted, None) as client:
+            first = await client.post("/organizations", json={"name": _name("Acme")})
+        assert first.status_code == 201, first.text
+        assert warmed == []
+
+        async with _client(_app(session_factory), accepted, None) as client:
+            second = await client.post("/organizations", json={"name": _name("Acme")})
+        assert second.status_code == 201, second.text
+        assert warmed == [(accepted, second.json()["workspace"]["id"])]
 
 
 class TestCreatingAWorkspace:

@@ -565,7 +565,11 @@ export default function OrganizationUsersSettings({
       )}
       {invitesThroughDirectory && (
         <Box sx={{ mt: 4 }}>
-          <OrganizationInvitations version={invitationsRead} />
+          <OrganizationInvitations
+            version={invitationsRead}
+            organizationId={organization.id}
+            selfId={selfId}
+          />
         </Box>
       )}
       {invitingToOrganization && (
@@ -574,6 +578,8 @@ export default function OrganizationUsersSettings({
           tenantId=""
           fromOrganization
           throughDirectory
+          organizationId={organization.id}
+          selfId={selfId}
           workspaceName={organization.name}
           emailEnabled
           onInvited={() => setInvitationsRead((n) => n + 1)}

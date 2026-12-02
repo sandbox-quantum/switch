@@ -15,6 +15,7 @@ import DataTable, { type TableColumn, TableEmptyState } from "../../../component
 import RowActionsMenu from "../../../components/RowActionsMenu";
 import {
   type OrganizationInvitation,
+  type OrganizationRole,
   fetchOrganizationInvitations,
   inviteToOrganization,
   needsOrganizationSignIn,
@@ -25,7 +26,23 @@ import {
 } from "../../../data/api";
 import { formatDate, formatDateTime } from "../../../theme/format";
 import { RECENTLY_EXPIRED_MS } from "../../workspace/InviteLinksSection";
+import { signInThenMake, takeKeptChange } from "../afterSignIn";
 import { DIRECTORY_ROLE_LABELS } from "./directoryRoles";
+
+/** An invitation change kept across the admin's sign-in to the organization,
+ * made once on coming back to this page (`afterSignIn.ts`): the addresses
+ * still to invite, from the invite dialog, or a resend or revoke from here. */
+export type InvitationChange =
+  | { invite: { emails: string[]; role: OrganizationRole } }
+  | { resend: { id: string; email: string } }
+  | { revoke: { id: string; email: string } };
+export const PENDING_INVITATION_KEY = "switch.pendingOrganizationInvitation";
+
+/** The addresses of a kept invite, including one kept by a page from before
+ * several could be sent at once. */
+function keptEmails(invite: { emails?: string[]; email?: string }): string[] {
+  return invite.emails ?? (invite.email !== undefined ? [invite.email] : []);
+}
 
 type Status = "Active" | "Accepted" | "Revoked" | "Expired";
 
@@ -79,8 +96,18 @@ function failure(err: unknown): Failure {
  * pending ones and those that expired in the last 30 days, the rest on
  * request. A pending one can be sent again or revoked; an expired one is
  * resent as a new invitation to the same address and role. Read again when
- * `version` changes, after invitations are sent. */
-export default function OrganizationInvitations({ version }: { version: number }) {
+ * `version` changes, after invitations are sent. A change that needs the
+ * admin's sign-in to the organization sends them to sign in and is made on
+ * coming back, as invitations kept by the invite dialog are. */
+export default function OrganizationInvitations({
+  version,
+  organizationId,
+  selfId,
+}: {
+  version: number;
+  organizationId: string;
+  selfId: string;
+}) {
   const [invitations, setInvitations] = useState<OrganizationInvitation[] | null>(null);
   const [loadError, setLoadError] = useState<Failure | null>(null);
   // Not useLoad: reading the invitations can ask for the admin's sign-in to
@@ -115,44 +142,105 @@ export default function OrganizationInvitations({ version }: { version: number }
     return () => window.clearInterval(timer);
   }, []);
 
+  // Once only: a change made again after the sign-in that still asks for one
+  // is shown as the failure it is, not sent round again.
+  const signInFor = useCallback(
+    (change: InvitationChange, err: unknown, replayed: boolean): boolean => {
+      if (replayed || !needsOrganizationSignIn(err)) return false;
+      signInThenMake(PENDING_INVITATION_KEY, change, organizationId, selfId, organizationToSignInTo(err));
+      return true;
+    },
+    [organizationId, selfId],
+  );
+
+  const invite = useCallback(
+    async (emails: string[], role: OrganizationRole, replayed = false) => {
+      setError(null);
+      setNotice(null);
+      const done: string[] = [];
+      for (const [index, email] of emails.entries()) {
+        try {
+          await inviteToOrganization(email, role);
+          done.push(email);
+        } catch (err) {
+          if (signInFor({ invite: { emails: emails.slice(index), role } }, err, replayed)) return;
+          setError(failure(err));
+          break;
+        }
+      }
+      if (done.length > 0) setNotice(`Invitation sent to ${done.join(", ")}.`);
+      await reload();
+    },
+    [reload, signInFor],
+  );
+
   const resend = useCallback(
-    async (invitation: OrganizationInvitation) => {
-      setBusy(invitation.id);
+    async ({ id, email }: { id: string; email: string }, replayed = false) => {
+      setBusy(id);
       setError(null);
       setNotice(null);
       try {
-        // The account settings resend only a pending invitation; a lapsed one
-        // is made again.
-        if (directoryInvitationStatus(invitation, Date.now()) === "Active")
-          await resendOrganizationInvitation(invitation.id);
-        else await inviteToOrganization(invitation.email, invitation.role);
-        setNotice(`Invitation sent to ${invitation.email} again.`);
+        await resendOrganizationInvitation(id);
+        setNotice(`Invitation sent to ${email} again.`);
         await reload();
       } catch (err) {
-        setError(failure(err));
+        if (!signInFor({ resend: { id, email } }, err, replayed)) setError(failure(err));
       } finally {
         setBusy(null);
       }
     },
-    [reload],
+    [reload, signInFor],
+  );
+
+  /** Resend from the list: the account settings resend only a pending
+   * invitation; a lapsed one is invited again, to the same address and role. */
+  const resendRow = useCallback(
+    async (invitation: OrganizationInvitation) => {
+      if (directoryInvitationStatus(invitation, Date.now()) === "Active") {
+        await resend({ id: invitation.id, email: invitation.email });
+        return;
+      }
+      setBusy(invitation.id);
+      try {
+        await invite([invitation.email], invitation.role);
+      } finally {
+        setBusy(null);
+      }
+    },
+    [resend, invite],
   );
 
   // Rejects on a refusal, so the confirmation shows it and stays open. A
-  // sign-in the organization asks for closes it instead: the page offers the
-  // sign-in, and nothing was revoked.
-  const revoke = async (invitation: OrganizationInvitation) => {
-    setError(null);
-    setNotice(null);
-    try {
-      await revokeOrganizationInvitation(invitation.id);
-    } catch (err) {
-      if (!needsOrganizationSignIn(err)) throw err;
-      setError(failure(err));
-      return;
-    }
-    setNotice(`Invitation to ${invitation.email} revoked.`);
-    await reload();
-  };
+  // sign-in the organization asks for sends the admin there instead, and the
+  // revoke is made on coming back.
+  const revoke = useCallback(
+    async ({ id, email }: { id: string; email: string }, replayed = false) => {
+      setError(null);
+      setNotice(null);
+      try {
+        await revokeOrganizationInvitation(id);
+      } catch (err) {
+        if (signInFor({ revoke: { id, email } }, err, replayed)) return;
+        throw err;
+      }
+      setNotice(`Invitation to ${email} revoked.`);
+      await reload();
+    },
+    [reload, signInFor],
+  );
+
+  // A change kept across the sign-in, made once on coming back.
+  const replayedKept = useRef(false);
+  useEffect(() => {
+    if (replayedKept.current) return;
+    replayedKept.current = true;
+    const kept = takeKeptChange<InvitationChange>(PENDING_INVITATION_KEY, organizationId, selfId);
+    if (kept === null) return;
+    if ("resend" in kept) void resend(kept.resend, true);
+    else if ("revoke" in kept)
+      revoke(kept.revoke, true).catch((err: unknown) => setError(failure(err)));
+    else void invite(keptEmails(kept.invite), kept.invite.role, true);
+  }, [organizationId, selfId, resend, revoke, invite]);
 
   const rows = useMemo(() => {
     const all = invitations ?? [];
@@ -214,7 +302,7 @@ export default function OrganizationInvitations({ version }: { version: number }
                         label: busy === row.id ? "Resending…" : "Resend invite",
                         icon: <Send size={18} />,
                         disabledReason: busy !== null ? "Another invite is being resent." : null,
-                        onClick: () => void resend(row),
+                        onClick: () => void resendRow(row),
                       },
                     ]
                   : []),
@@ -235,7 +323,7 @@ export default function OrganizationInvitations({ version }: { version: number }
         },
       },
     ],
-    [now, busy, resend],
+    [now, busy, resendRow],
   );
 
   const shown = error ?? loadError;
@@ -280,7 +368,7 @@ export default function OrganizationInvitations({ version }: { version: number }
         </Alert>
       )}
       {invitations === null ? (
-        loadError === null && <CircularProgress />
+        loadError === null && <CircularProgress aria-label="Reading the invitations" />
       ) : (
         <DataTable
           rows={rows}
@@ -302,7 +390,7 @@ export default function OrganizationInvitations({ version }: { version: number }
           description="Its link stops working at once. You can invite them again later."
           confirmLabel="Revoke"
           tone="destructive"
-          onConfirm={() => revoke(revoking)}
+          onConfirm={() => revoke({ id: revoking.id, email: revoking.email })}
           onClose={() => setRevoking(null)}
         />
       )}
