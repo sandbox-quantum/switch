@@ -1,7 +1,7 @@
 slug: asana
 name: Asana
 category: Project management
-description: Read and update Asana tasks and projects, as you.
+description: Read and update Asana tasks, projects and comments in one Asana workspace, as you.
 enabled: true
 publisher: Asana
 links:
@@ -11,67 +11,69 @@ links:
 adapter: oauth
 auth:
   type: oauth
-  # One refresh token serves every renewal. Measured: three refreshes with the
-  # same refresh token all succeeded, and no answer carried a new one.
+  # One refresh token serves every renewal: a refresh answer carries no new
+  # refresh token, and the same one works again (measured, three refreshes).
   refresh: reusable
   oauth:
-    # Asana's MCP server has no dynamic registration: its authorization server
-    # (app.asana.com) advertises no registration_endpoint, and the first
-    # version of the server, which did register clients, was shut down on 17
-    # November 2026 (measured: https://mcp.asana.com/mcp now answers that it
-    # is gone and names /v2/mcp). So each server's operator registers an
-    # "MCP app" in Asana's developer console and names its settings in
-    # ASANA_CLIENT_CONFIG_PATH or saves it under Connector apps. Its
-    # distribution must include the workspaces whose members will connect.
+    # Asana's V2 MCP server has no dynamic client registration ("Dynamic
+    # client registration is not supported with Asana's V2 MCP Server",
+    # developers.asana.com/docs/integrating-with-asanas-mcp-server). The
+    # first version, at /mcp, registered clients itself and was shut down in
+    # November 2026. So each server's operator registers an app of the "MCP
+    # app" type in Asana's developer console; an API app's sign-ins are not
+    # accepted by the MCP server. The app's distribution must include the
+    # workspaces whose members will connect.
     registration: static
     client_settings: ASANA
-    # Core's own callback, or Switch Console's listener on one fixed port.
-    # The operator registers both redirect URLs. Measured: Asana accepts an
-    # http://127.0.0.1 redirect URL and sends the sign-in back to it.
+    # Core's own callback, or Switch Console's listener. Asana matches a
+    # redirect URL exactly, the loopback port included (measured), so the
+    # operator registers the Core callback and one loopback URL per port.
     redirect: [core, loopback]
-    loopback_ports: [39231]
-    # Measured: asked for no scope, with resource set to the protected
-    # resource's own identifier (https://mcp.asana.com/v2/mcp), as Switch
-    # asks, Asana shows its consent page and issues a token. The token answer
-    # names the scope it granted, "default identity".
-    #
+    loopback_ports: [39231, 39232, 39233]
     # Asana's token endpoint answers invalid_grant to a made-up code whatever
-    # is wrong: measured with a wrong secret, a wrong client id and a redirect
-    # URL that was never registered. The app check cannot tell any of them
-    # from a right client.
+    # is wrong with the client (measured with a wrong secret, a wrong client
+    # id and an unregistered redirect URL), so the app check cannot tell a
+    # broken client from a working one.
     unchecked: >-
-      Switch can't check the client id, the client secret or the redirect
-      URLs: Asana refuses a made-up code the same way whatever is wrong.
-      Connect once to confirm.
+      Switch can't check the client ID, the client secret, the redirect URLs,
+      that the app is an MCP app, or that its distribution includes your
+      workspace. Connect once to confirm.
+    # Disconnecting revokes at the endpoint app.asana.com's metadata
+    # advertises. Measured: the access token then fails with Not Authorized,
+    # and revoking one sign-in also ends the other sign-ins the same person
+    # made through the same app, so a reconnect must not revoke the sign-in
+    # it replaces.
     revocation_discovered: true
-    # Measured: revoking the refresh token at the advertised endpoint answered
-    # 200, and the access token then failed with Not Authorized, so a
-    # disconnect also ends the tokens agents hold.
     revocation_ends_tokens: true
-  # An MCP app's token works only with the MCP server, and Asana's own API
-  # answers it 401; the token answer names the account, but only the MCP
-  # server's tools can be read here. get_me is read-only and takes no
-  # arguments. Measured: it returns exactly one user, as data.gid, data.email
-  # and data.name, and data.workspaces lists only the workspace the sign-in
-  # is for.
+    revocation_ends_grant: true
+  # An MCP app's token works only with the MCP server: "MCP tokens do not work
+  # with the Asana REST API" (developers.asana.com/docs/mcp-tools-reference),
+  # and /api/1.0/users/me answers it 401 (measured). The token answer names
+  # nobody. get_me is one of the reference's read tools, takes no arguments
+  # and describes only the signed-in user (measured: readOnlyHint true, no
+  # required input, one user at data.gid). A user's gid is the same in every
+  # Asana workspace, and a sign-in reaches one workspace, picked at consent.
   identity:
     mcp_tool: get_me
     account_id: data.gid
     label: data.email
-# Asana's access tokens live 3600 s, the first one and each refreshed one
-# (measured expires_in).
+# Access tokens live 3600 s, the first one and each refreshed one (measured
+# expires_in; documented as one hour).
 token: { kind: pass_through, max_lifetime: 3600 }
 mcp:
   servers:
+    # The standard V2 server only. Asana's separately licensed Command server
+    # (/v2/command/mcp) is not part of this entry.
     - { name: asana, url: "https://mcp.asana.com/v2/mcp" }
 access:
-  # Asana's MCP apps have no scopes. Documented: the app requests every tool
-  # and the person's own permissions are the limit; measured: the protected
-  # resource metadata lists only "default" (scopes_supported) and the consent
-  # page asks to create and modify tasks, projects and comments, so every
-  # connection can write. Asana says to send no scope, or "default"; Switch
-  # sends none. Not asked for or reachable: Asana's separately licensed
-  # Command server (https://mcp.asana.com/v2/command/mcp).
+  # Asana's MCP apps have no scopes: "MCP apps in Asana do not use permission
+  # scopes. When a user authorizes an MCP client, the token automatically
+  # requests full access to all available tools"
+  # (developers.asana.com/docs/mcp-tools-reference). The protected-resource
+  # metadata (mcp.asana.com/.well-known/oauth-protected-resource/v2/mcp)
+  # lists scopes_supported: ["default"] only, and the integration guide says
+  # to send `default` or no scope. Switch sends none, and every connection
+  # can write within the person's own Asana permissions.
   unscoped: true
   read: { scopes: [] }
   write: { scopes: [] }
