@@ -71,6 +71,16 @@ export function shownByDefault(inv: Invitation, now: number): boolean {
   );
 }
 
+/** Whether a newer invite went to the same address since: a lapsed invite
+ * that was resent has nothing left to do in the default view. */
+export function superseded(inv: Invitation, all: Invitation[]): boolean {
+  if (inv.email === null) return false;
+  const email = inv.email.toLowerCase();
+  return all.some(
+    (other) => other.email?.toLowerCase() === email && other.created_at > inv.created_at,
+  );
+}
+
 /** Whether the invite can be sent again: an e-mail invite, live or lapsed. A
  * revoked one was stopped on purpose, an accepted one has done its job. */
 function resendable(inv: Invitation, now: number): boolean {
@@ -126,7 +136,7 @@ export default function InviteLinksSection({ tenantId, inOrganization, members }
   const rows = useMemo(
     () =>
       (invitations ?? [])
-        .filter((inv) => showEnded || shownByDefault(inv, now))
+        .filter((inv) => showEnded || (shownByDefault(inv, now) && !superseded(inv, invitations ?? [])))
         .sort((a, b) => b.created_at.localeCompare(a.created_at)),
     [invitations, showEnded, now],
   );
@@ -178,7 +188,7 @@ export default function InviteLinksSection({ tenantId, inOrganization, members }
         // with the same role and expiry.
         field: "created_at",
         headerName: "Created",
-        width: 170,
+        width: 190,
         valueFormatter: (value) => formatDateTime(value as string),
       },
       {
@@ -273,14 +283,13 @@ export default function InviteLinksSection({ tenantId, inOrganization, members }
         <Stack spacing={0.5}>
           <Typography variant="h6">Invitations</Typography>
           <Typography variant="body2" color="text.secondary">
-            Live invites and shareable links, and e-mail invites that expired in the last 30
-            days. Resend an e-mail invite, or revoke one to stop it working.
+            Live invites and links, plus e-mail invites that expired in the last 30 days.
           </Typography>
         </Stack>
         <FormControlLabel
           control={<Switch checked={showEnded} onChange={(e) => setShowEnded(e.target.checked)} />}
           label="Show ended"
-          sx={{ mr: 0 }}
+          sx={{ mr: 0, flexShrink: 0, whiteSpace: "nowrap" }}
         />
       </Stack>
       {organization?.members_from_directory && (

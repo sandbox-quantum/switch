@@ -164,6 +164,19 @@ describe("InviteLinksSection", () => {
     expect(within(screen.getByTestId("row-lapsed")).getByText("Expired")).toBeTruthy();
   });
 
+  it("drops a lapsed invite from view once a newer one went to the same address", async () => {
+    const recently = new Date(Date.now() - 3 * 86_400_000).toISOString();
+    stubFetch([
+      invitation({ id: "lapsed", email: "Bo@example.com", expires_at: recently, created_at: "2026-11-01T00:00:00Z" }),
+      invitation({ id: "fresh", email: "bo@example.com", created_at: "2026-11-20T00:00:00Z" }),
+    ]);
+    render(<InviteLinksSection tenantId="t1" inOrganization={false} members={MEMBERS} />);
+
+    await waitFor(() => expect(shownIds()).toEqual(["fresh"]));
+    fireEvent.click(screen.getByLabelText("Show ended"));
+    expect(shownIds()).toEqual(["fresh", "lapsed"]);
+  });
+
   it("resends a live invite as a fresh one to the same address and role, and revokes the old", async () => {
     const fetchMock = stubFetch([invitation({ id: "live", email: "bo@example.com", role: "admin" })]);
     render(<InviteLinksSection tenantId="t1" inOrganization={false} members={MEMBERS} />);
