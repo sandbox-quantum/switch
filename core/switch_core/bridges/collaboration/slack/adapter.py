@@ -5147,28 +5147,24 @@ class SlackAdapter(PlatformAdapter):
                     self._max_attachment_bytes,
                 )
                 failures.append(
-                    AttachmentFailure(
-                        filename=filename,
-                        reason=f"{size} bytes exceeds the {self._max_attachment_bytes} byte limit",
-                    )
+                    AttachmentFailure.too_large(filename, self._max_attachment_bytes)
                 )
                 continue
             try:
                 data = await self._download_file(url)
-            except Exception as exc:
+            except Exception:
                 logger.exception("Failed to download Slack attachment %s", filename)
-                failures.append(
-                    AttachmentFailure(
-                        filename=filename, reason=f"download failed: {exc}"
-                    )
-                )
+                failures.append(AttachmentFailure.not_downloaded(filename, "Slack"))
                 continue
             if len(data) > self._max_attachment_bytes:
+                logger.info(
+                    "Slack attachment %s downloaded as %d bytes, over the %d cap",
+                    filename,
+                    len(data),
+                    self._max_attachment_bytes,
+                )
                 failures.append(
-                    AttachmentFailure(
-                        filename=filename,
-                        reason=f"{len(data)} bytes exceeds the {self._max_attachment_bytes} byte limit",
-                    )
+                    AttachmentFailure.too_large(filename, self._max_attachment_bytes)
                 )
                 continue
             attachments.append(

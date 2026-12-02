@@ -1837,36 +1837,20 @@ class MatrixAdapter(PlatformAdapter):
             return (
                 caption,
                 [],
-                [
-                    AttachmentFailure(
-                        filename=filename,
-                        reason=f"{size} bytes exceeds the {cap} byte limit",
-                    )
-                ],
+                [AttachmentFailure.too_large(filename, cap)],
             )
         uri = str(content.get("url") or "")
         try:
             data, served_type = await self._require_api().download(uri, max_bytes=cap)
         except MediaTooLarge as exc:
-            return (
-                caption,
-                [],
-                [
-                    AttachmentFailure(
-                        filename=filename, reason=f"{exc} ({cap} byte limit)"
-                    )
-                ],
-            )
+            logger.warning("Matrix attachment %s: %s (%d byte cap)", filename, exc, cap)
+            return (caption, [], [AttachmentFailure.too_large(filename, cap)])
         except (MatrixApiError, httpx.HTTPError, ValueError) as exc:
             logger.error("Could not download Matrix attachment %s: %s", filename, exc)
             return (
                 caption,
                 [],
-                [
-                    AttachmentFailure(
-                        filename=filename, reason=f"download failed: {exc}"
-                    )
-                ],
+                [AttachmentFailure.not_downloaded(filename, "Matrix")],
             )
         mimetype = str(
             info.get("mimetype") or served_type or "application/octet-stream"

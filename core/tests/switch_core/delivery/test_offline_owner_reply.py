@@ -143,7 +143,7 @@ class TestUnavailableReplyRouting:
             },
         )
         msg = await _reply(_client("ownerhandle"), agent)
-        assert "I don't have a session connected to this room." in msg
+        assert "I'm not running in this room right now." in msg
         assert "in Switch Console" in msg
         assert "```" not in msg
 
@@ -166,17 +166,17 @@ class TestUnavailableReplyRouting:
         )
         for kwargs in ({}, {"other_room_names": ["Hub"]}):
             msg = await _reply(_client("ownerhandle"), agent, **kwargs)
-            assert "I read room messages asynchronously" in msg
-            assert "I don't have a session" not in msg
-            # The owner is the only one who can trigger it, so they are
-            # mentioned and notified.
-            assert "@ownerhandle has to trigger me" in msg
+            assert "I don't follow this room as messages arrive" in msg
+            assert "session" not in msg
+            # The owner is the only one who can ask it to read the room, so
+            # they are mentioned and notified.
+            assert "until @ownerhandle asks me to catch up on it" in msg
 
     async def test_a_passive_agent_without_a_known_agent_names_its_owner(self) -> None:
         # Registered via `register-other`: no known-agent spec, same reply.
         msg = await _reply(_client("ownerhandle"), _agent("session_passive", {}))
-        assert "I read room messages asynchronously" in msg
-        assert "@ownerhandle has to trigger me" in msg
+        assert "I don't follow this room as messages arrive" in msg
+        assert "until @ownerhandle asks me" in msg
 
     async def test_a_session_here_that_is_not_live_points_at_switch_console(
         self,
@@ -189,8 +189,8 @@ class TestUnavailableReplyRouting:
             },
         )
         msg = await _reply(_client("ownerhandle"), agent, connected_not_live=True)
-        assert "isn't reporting as live" in msg
-        assert "@ownerhandle can restart it" in msg
+        assert "I'm set up in this room but not responding right now" in msg
+        assert "@ownerhandle can restart me" in msg
         assert "in Switch Console" in msg
         assert "```" not in msg
 
@@ -214,8 +214,8 @@ class TestUnavailableReplyRouting:
                 {"known_agent_type": agent_type, "known_agent_options": {}},
             )
             msg = await _reply(_client("ownerhandle"), agent)
-            assert "I don't have a session connected to this room." in msg, agent_type
-            assert "connected to **Some Room**" in msg, agent_type
+            assert "I'm not running in this room right now." in msg, agent_type
+            assert "start me in **Some Room**" in msg, agent_type
             assert "in Switch Console" in msg, agent_type
             assert f"`{command}`" in msg, agent_type
             assert "```" not in msg, agent_type
@@ -260,22 +260,24 @@ class TestUnavailableReplyRouting:
 
     async def test_an_unknown_connection_model_is_treated_as_passive(self) -> None:
         msg = await _reply(_client("ownerhandle"), _agent("not_a_model", {}))
-        assert "I read room messages asynchronously" in msg
+        assert "I don't follow this room as messages arrive" in msg
 
 
 class TestPassiveMessage:
     def test_names_the_owner_so_they_are_notified(self) -> None:
-        msg = _passive_message("ownerhandle", "louisa")
-        assert "@ownerhandle has to trigger me" in msg
+        assert _passive_message("ownerhandle", "louisa") == (
+            "I don't follow this room as messages arrive, so I won't see this "
+            "until @ownerhandle asks me to catch up on it."
+        )
 
     def test_the_owner_asking_is_called_you(self) -> None:
         msg = _passive_message("louisa", "louisa")
-        assert "you have to trigger me" in msg
+        assert "until you ask me" in msg
         assert "@louisa" not in msg
 
     def test_an_unlinked_owner_is_named_without_a_mention(self) -> None:
         msg = _passive_message(None, "louisa")
-        assert "my owner has to trigger me" in msg
+        assert "until my owner asks me" in msg
         assert "@" not in msg
 
 
@@ -304,8 +306,8 @@ class TestStartFromConsoleMessage:
 
     def test_no_session_names_the_owner_room_and_sign_in(self) -> None:
         assert self._msg("cmcd", "louisa") == (
-            "I don't have a session connected to this room. "
-            "@cmcd can start one connected to **Payments** by opening "
+            "I'm not running in this room right now. "
+            "@cmcd can start me in **Payments** by opening "
             "**worker.test** in Switch Console. If Switch Console says I'm "
             "signed out, sign me in first with `agent login` on the device I "
             "run on."
@@ -314,14 +316,14 @@ class TestStartFromConsoleMessage:
     def test_the_owner_asking_is_called_you(self) -> None:
         msg = self._msg("cmcd", "cmcd")
         assert (
-            "You can start one connected to **Payments** by opening "
+            "You can start me in **Payments** by opening "
             "**worker.test** in Switch Console." in msg
         )
         assert "@cmcd" not in msg
 
     def test_an_unlinked_owner_is_named_without_a_mention(self) -> None:
         msg = self._msg(None, "louisa")
-        assert "My owner can start one" in msg
+        assert "My owner can start me" in msg
         assert "@" not in msg
 
     def test_sessions_elsewhere_are_offered_first(self) -> None:
@@ -330,12 +332,44 @@ class TestStartFromConsoleMessage:
             "I'm working in **Hub**, **Ops** and **Triage**, so you can ask me there."
             in msg
         )
-        assert "Or @cmcd can start one connected to **Payments**" in msg
+        assert "Or @cmcd can start me in **Payments**" in msg
         assert "`agent login`" in msg
         assert "```" not in msg
 
     def test_a_session_here_that_is_not_live_asks_for_a_restart(self) -> None:
         msg = self._msg("cmcd", "cmcd", connected_not_live=True)
-        assert "isn't reporting as live" in msg
-        assert "You can restart it by opening **worker.test** in Switch Console." in msg
+        assert "I'm set up in this room but not responding right now" in msg
+        assert "You can restart me by opening **worker.test** in Switch Console." in msg
         assert "`agent login`" in msg
+
+
+class TestNoInternalTerms:
+    """What a room is told about an agent that cannot answer is read by
+    people who may not own it: none of Switch's own words for how an agent
+    connects belong in it."""
+
+    INTERNAL = ("session", "connector", "controller", "asynchronously", "live")
+
+    def test_the_static_replies(self) -> None:
+        for text in (*_UNAVAILABLE_MESSAGES.values(), _CONNECTED_NOT_LIVE_MESSAGE):
+            for word in self.INTERNAL:
+                assert word not in text, (word, text)
+
+    def test_the_console_replies(self) -> None:
+        for other_rooms, not_live in ((None, False), (["Hub"], False), (None, True)):
+            text = _start_from_console_message(
+                "worker.test",
+                "Payments",
+                "agent login",
+                "cmcd",
+                "louisa",
+                other_rooms,
+                not_live,
+            )
+            for word in self.INTERNAL:
+                assert word not in text, (word, text)
+
+    def test_the_passive_reply(self) -> None:
+        text = _passive_message("cmcd", "louisa")
+        for word in self.INTERNAL:
+            assert word not in text, (word, text)

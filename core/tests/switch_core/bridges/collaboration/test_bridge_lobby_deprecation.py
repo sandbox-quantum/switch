@@ -2,7 +2,14 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
-from switch_core.bridges.collaboration.collaboration_core import CollaborationCore
+import pytest
+
+from switch_core.bridges.collaboration import collaboration_core
+from switch_core.bridges.collaboration.adapter import PlatformAdapter
+from switch_core.bridges.collaboration.collaboration_core import (
+    LOBBY_NOTICE_EVERY_SECONDS,
+    CollaborationCore,
+)
 from switch_core.bridges.collaboration.models import InboundCommand, InboundMessage
 
 
@@ -21,11 +28,11 @@ async def _no_text_answer(_msg: object) -> None:
 # a generic pointer to use a channel instead and stops.
 
 
-def _msg(channel_type: str) -> InboundMessage:
+def _msg(channel_type: str, sender_id: str = "U1") -> InboundMessage:
     return InboundMessage(
         channel_id="D123",
         channel_type=channel_type,  # type: ignore[arg-type]
-        sender_id="U1",
+        sender_id=sender_id,
         sender_name="alice",
         content="hello agents",
         message_ref="D123:500.5",
@@ -45,16 +52,30 @@ def _adapter_fake(directory: bool = True) -> SimpleNamespace:
         notices.append((channel_id, content, thread_root_id))
         return "D123:999.9"
 
-    return SimpleNamespace(
+    adapter = SimpleNamespace(
         admin_message=admin_message,
         notices=notices,
         supports_directory_search=directory,
     )
+    adapter.lobby_notice = lambda command: PlatformAdapter.lobby_notice(
+        adapter,  # type: ignore[arg-type]
+        command,
+    )
+    return adapter
+
+
+def _lobby_bridge(adapter: SimpleNamespace) -> SimpleNamespace:
+    bridge = SimpleNamespace(_adapter=adapter, _lobby_notice_sent={})
+    bridge._lobby_notice_due = lambda sender_id: CollaborationCore._lobby_notice_due(
+        bridge,  # type: ignore[arg-type]
+        sender_id,
+    )
+    return bridge
 
 
 async def test_lobby_message_posts_deprecation_notice() -> None:
     adapter = _adapter_fake()
-    bridge = SimpleNamespace(_adapter=adapter)
+    bridge = _lobby_bridge(adapter)
 
     await CollaborationCore._handle_lobby_message(bridge, _msg("lobby"))
 
@@ -73,9 +94,7 @@ async def test_lobby_message_posts_deprecation_notice() -> None:
 async def test_a_hello_where_there_is_no_directory_is_answered_as_one() -> None:
     """On Telegram a direct message is how Switch comes to know someone."""
     adapter = _adapter_fake(directory=False)
-    await CollaborationCore._handle_lobby_message(
-        SimpleNamespace(_adapter=adapter), _msg("lobby")
-    )
+    await CollaborationCore._handle_lobby_message(_lobby_bridge(adapter), _msg("lobby"))
     assert "Switch has seen your account" in adapter.notices[0][1]
     # A mention alone never reaches the bot in a group with Group Privacy
     # on (BotFather's default); a reply to an agent's message does.
@@ -234,3 +253,55 @@ async def test_another_command_where_there_is_no_directory_gets_advice_that_work
     assert created == []
     assert "reply to its messages there" in notices[0][1]
     assert "@-mention" not in notices[0][1]
+
+
+async def test_a_conversation_in_the_direct_chat_is_told_once(monkeypatch) -> None:
+    """The direct chat may carry link prompts and private notices from the
+    bot, and every message written back is not answered with the same
+    pointer: once per person in the window, then again once it has passed."""
+    now = [1000.0]
+    monkeypatch.setattr(collaboration_core.time, "monotonic", lambda: now[0])
+    adapter = _adapter_fake()
+    bridge = _lobby_bridge(adapter)
+
+    await CollaborationCore._handle_lobby_message(bridge, _msg("lobby"))
+    await CollaborationCore._handle_lobby_message(bridge, _msg("lobby"))
+    assert len(adapter.notices) == 1
+
+    # Somebody else is told, whatever the first person was.
+    await CollaborationCore._handle_lobby_message(bridge, _msg("lobby", "U2"))
+    assert len(adapter.notices) == 2
+
+    now[0] += LOBBY_NOTICE_EVERY_SECONDS
+    await CollaborationCore._handle_lobby_message(bridge, _msg("lobby"))
+    assert len(adapter.notices) == 3
+
+
+@pytest.mark.parametrize("command", ["start", "invite-agent"])
+async def test_a_command_in_the_direct_chat_is_answered_every_time(
+    command: str,
+) -> None:
+    """A command was run on purpose, so the throttle on chatter does not
+    swallow its answer."""
+    adapter = _adapter_fake()
+
+    async def _remember_lobby_sender(sender_id: str, sender_name: str) -> None:
+        return None
+
+    bridge = _lobby_bridge(adapter)
+    bridge._remember_lobby_sender = _remember_lobby_sender
+    await CollaborationCore._handle_lobby_message(bridge, _msg("lobby"))
+    for _ in range(2):
+        await CollaborationCore._handle_inbound_command(
+            bridge,
+            InboundCommand(
+                channel_id="D123",
+                channel_type="lobby",
+                sender_id="U1",
+                sender_name="alice",
+                command=command,
+                args="",
+                message_ref="D123:7",
+            ),
+        )
+    assert len(adapter.notices) == 3
