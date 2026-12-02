@@ -184,3 +184,24 @@ async def test_a_directory_keeps_its_members_and_nobody_leaves_it_here(
     assert left.status_code == 409, left.text
     assert "directory" in left.json()["detail"]
     assert await _member_of(session_factory, organization_id, bob)
+
+
+async def test_an_org_admin_of_a_directory_organization_is_sent_to_the_directory(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """Not to the Users page, where removing themselves is refused too."""
+    ada, cy = _name("ada"), _name("cy")
+    tenant_id = await _workspace(
+        session_factory, {ada: ("member", "org_admin"), cy: ("member", "org_admin")}
+    )
+    organization_id = await _organization_of(session_factory, tenant_id)
+    app = _app(session_factory)
+    app.dependency_overrides[gw_deps.get_organization_directory] = _KeptInADirectory
+
+    async with _client(app, ada, tenant_id) as client:
+        left = await client.post(f"/organizations/{organization_id}/leave")
+
+    assert left.status_code == 409, left.text
+    assert "directory" in left.json()["detail"]
+    assert "Users page" not in left.json()["detail"]
+    assert await _member_of(session_factory, organization_id, ada)

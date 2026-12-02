@@ -222,6 +222,20 @@ version of their own to them without also giving them a release of their own.
   again".
   `switch-link-workos organization` now refuses a WorkOS organization that
   Switch Trust did not make.
+- **A member of a linked organization can create their own.** Where
+  organizations are created through Switch Trust (`MEMBERS_SERVICE_URL`),
+  `POST /organizations` no longer refuses someone who is already in another
+  organization there, and the account menu offers "Create organization" to
+  them. Sign-in records the organization that a person created in either
+  product. The menu then stops offering "Create organization" to them
+  while they have a workspace. Switch's own creation limits still apply.
+  Someone in no workspace who is in an organization that they didn't
+  create, and that did not link, still sees "Switch Rooms couldn't connect
+  your organization". The onboarding form checks the name with the same
+  rules as the rename. It sends the name trimmed and in NFC. An Org Admin of
+  any linked organization can no longer remove themselves (409, "Ask another Org Admin to remove you."). Switch
+  Trust refused that anyway. The leave route tells them that the directory
+  keeps their place.
 - **A linked organization's name stays the same in Switch and in its
   account settings.** An Org Admin's rename from the Organization General
   page goes to the organization's account service (`MEMBERS_SERVICE_URL`),

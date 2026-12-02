@@ -507,6 +507,56 @@ class TestChangingMembers:
         assert await _role(session_factory, organization_id, cy) == "org_admin"
 
 
+class TestNoSelfRemoval:
+    """Switch Trust refuses self-removal. In a linked organization an Org
+    Admin is not offered it, and Switch refuses it without asking."""
+
+    async def test_an_org_admin_removing_themselves_is_refused_and_nothing_is_asked(
+        self, session_factory
+    ) -> None:
+        ada, cy = _name("ada"), _name("cy")
+        tenant_id, organization_id = await _linked(
+            session_factory, {ada: ("member", "org_admin"), cy: ("member", "org_admin")}
+        )
+        isid = await _signed_in_through_workos(session_factory, ada)
+        workos = _WorkOS({f"user_{ada}": ("om_ada", "org_admin")})
+
+        async with _client_on(
+            _with(session_factory, workos), ada, tenant_id, isid
+        ) as client:
+            removed = await client.delete(f"/organizations/current/members/{ada}")
+            listed = await client.get("/organizations/current/members")
+
+        assert removed.status_code == 409, removed.text
+        assert removed.json()["detail"] == organizations.SELF_REMOVAL_REFUSAL
+        assert workos.changes == []
+        assert await _role(session_factory, organization_id, ada) == "org_admin"
+        assert listed.status_code == 200, listed.text
+        rows = {row["user_id"]: row for row in listed.json()}
+        assert (rows[ada]["can_remove"], rows[ada]["remove_blocked_reason"]) == (
+            False,
+            None,
+        )
+        assert rows[cy]["can_remove"] is True
+
+    async def test_another_org_admin_still_removes_them(self, session_factory) -> None:
+        ada, cy = _name("ada"), _name("cy")
+        tenant_id, organization_id = await _linked(
+            session_factory, {ada: ("member", "org_admin"), cy: ("member", "org_admin")}
+        )
+        isid = await _signed_in_through_workos(session_factory, cy)
+        workos = _WorkOS({f"user_{ada}": ("om_ada", "org_admin")})
+
+        async with _client_on(
+            _with(session_factory, workos), cy, tenant_id, isid
+        ) as client:
+            removed = await client.delete(f"/organizations/current/members/{ada}")
+
+        assert removed.status_code == 200, removed.text
+        assert [(m, om) for m, om, _ in workos.changes] == [("DELETE", "om_ada")]
+        assert await _role(session_factory, organization_id, ada) is None
+
+
 class TestWhenTheTokenCannotBeRenewed:
     """Asked before anything changes, so a change that can't get the admin's
     token takes nothing away on the way."""

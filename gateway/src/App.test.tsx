@@ -1171,6 +1171,16 @@ describe("the layout", () => {
       fireEvent.click(await screen.findByRole("button", { name: "Account menu" }));
       expect(await screen.findByRole("menuitem", { name: "Create organization" })).toBeTruthy();
     });
+
+    it("offers to create an organization to a member of one in the shared account, when the server allows it", async () => {
+      const routes = signedInAs("member");
+      const [, answered] = routes["/auth/session"];
+      routes["/auth/session"] = [200, { ...(answered as Session), organizations_in_directory: true }];
+      mockFetch(routes);
+      renderAt("/agents");
+      fireEvent.click(await screen.findByRole("button", { name: "Account menu" }));
+      expect(await screen.findByRole("menuitem", { name: "Create organization" })).toBeTruthy();
+    });
   });
 
   describe("in organization settings", () => {
