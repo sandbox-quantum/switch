@@ -57,6 +57,7 @@ export interface SecretField {
 const GOOGLE = 'google-workspace';
 const AIRTABLE = 'airtable';
 const GITLAB = 'gitlab';
+const ASANA = 'asana';
 
 export function vendorName(app: Pick<ConnectorApp, 'slug' | 'kind' | 'name'>): string {
   if (app.kind === 'github_app') return 'GitHub';
@@ -374,6 +375,28 @@ export function setupInstructions(
         items: [],
       },
     ];
+  if (app.slug === ASANA)
+    return [
+      {
+        text: "In Asana's developer console, create a new app and choose MCP app as its type. Asana refuses sign-ins through an API app. Use an Asana account your organization owns: deleting the app disconnects everyone.",
+        copy: [],
+        link: { label: 'Open the developer console', href: 'https://app.asana.com/0/my-apps' },
+        items: [],
+      },
+      redirectStep('Under Redirect URLs, add each of these, exactly:', redirectUris(app)),
+      {
+        text: 'Under Manage distribution, choose the workspaces whose members will connect, or Any workspace. A person outside them is refused at sign-in.',
+        copy: [],
+        link: null,
+        items: [],
+      },
+      {
+        text: "MCP apps have no scopes to choose. Copy the app's Client ID and Client secret.",
+        copy: [],
+        link: null,
+        items: [],
+      },
+    ];
   if (app.slug === GOOGLE)
     return [
       {
@@ -459,6 +482,7 @@ const HELM_VALUES: Record<string, string> = {
   [GOOGLE]: 'switchCore.googleWorkspaceClientSecret',
   [AIRTABLE]: 'switchCore.airtableClientSecret',
   [GITLAB]: 'switchCore.gitlabClientSecret',
+  [ASANA]: 'switchCore.asanaClientSecret',
 };
 
 /** Moving off configuration: copy in, remove the configuration, restart. */
@@ -485,6 +509,11 @@ export interface Confirmation {
 
 /** What the operator confirms before the check, because asking the vendor cannot show it. */
 export function confirmBeforeCheck(app: Pick<ConnectorApp, 'slug'>): Confirmation | null {
+  if (app.slug === ASANA)
+    return {
+      label: 'I chose MCP app as its type, and its distribution includes our workspaces.',
+      why: "Asana refuses a sign-in through an API app, or from a workspace the app isn't distributed to, and no check can see either.",
+    };
   if (app.slug !== AIRTABLE) return null;
   return {
     label: "I've filled in its support details in Builder Hub.",

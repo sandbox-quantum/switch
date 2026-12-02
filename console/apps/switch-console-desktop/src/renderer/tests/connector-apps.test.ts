@@ -586,3 +586,44 @@ describe("an app's details", () => {
     ]);
   });
 });
+
+const ASANA_REDIRECTS = [
+  ...[39231, 39232, 39233].map((port) => `http://127.0.0.1:${port}/switch-services/callback`),
+  `${PUBLIC_URL}/gateway/service-connections/asana/flows/callback`,
+];
+
+const ASANA = app({
+  ...AIRTABLE,
+  slug: 'asana',
+  name: 'Asana',
+  configuration_variables: ['ASANA_CLIENT_CONFIG_PATH'],
+  redirect_uri: ASANA_REDIRECTS[0]!,
+  redirect_uris: ASANA_REDIRECTS,
+  scopes: [],
+});
+
+describe('Asana', () => {
+  it("walks Asana's developer console: an MCP app, every redirect, its distribution", () => {
+    const steps = setupInstructions(ASANA, 'internal', PUBLIC_URL);
+    expect(steps[0]!.link).toEqual({
+      label: 'Open the developer console',
+      href: 'https://app.asana.com/0/my-apps',
+    });
+    expect(steps[0]!.text).toMatch(/choose MCP app as its type/);
+    expect(steps.flatMap((s) => s.copy)).toEqual(ASANA_REDIRECTS);
+    expect(steps.map((s) => s.text).join(' ')).toMatch(/Manage distribution/);
+    expect(steps.every((s) => s.items.length === 0)).toBe(true);
+  });
+
+  it('asks the operator to confirm the app type and distribution, which no check can see', () => {
+    expect(confirmBeforeCheck(ASANA)?.label).toBe(
+      'I chose MCP app as its type, and its distribution includes our workspaces.'
+    );
+  });
+
+  it("names Asana's Helm value when moving off configuration", () => {
+    expect(moveChecklist(app({ ...ASANA, source: 'configuration' }))[1]!.text).toBe(
+      "Remove ASANA_CLIENT_CONFIG_PATH from the server's configuration. For Helm, that is switchCore.asanaClientSecret."
+    );
+  });
+});
