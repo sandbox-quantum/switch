@@ -524,6 +524,7 @@ CATALOGUE: Mapping[str, Mapping[str, PropertyType]] = {
             "google_chat",
             "other",
         ),
+        "seconds_since_agent_created": optional(NUMBER),
     },
     # ── Lifecycle ────────────────────────────────────────────────────────────
     # The version is a resource attribute, so this is the upgrade curve.

@@ -3737,6 +3737,18 @@ class CollaborationCore:
         if isinstance(card.content.get(FIRST_RESULT_FEEDBACK_KEY), dict) and (
             button.id in (FIRST_RESULT_YES_ID, FIRST_RESULT_NO_ID)
         ):
+            if author.owner_id is not None and (
+                getattr(human_actor, "user_id", None) != author.owner_id
+            ):
+                async with self._session_factory() as session:
+                    await self._bridge_message_map_store.clear_card_answer(
+                        session,
+                        bridge_id=self._bridge_id,
+                        external_post_id=card_ref,
+                    )
+                    await session.commit()
+                await tell("Only this agent's owner can answer this prompt.")
+                return
             helpful = button.id == FIRST_RESULT_YES_ID
             async with self._session_factory() as session:
                 fresh_agent = await self._agent_store.get(session, author.id)

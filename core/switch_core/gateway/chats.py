@@ -816,9 +816,8 @@ async def answer_first_result_feedback(
     req: FirstResultFeedbackRequest,
     user: CurrentUser,
     service: Service,
-    request: Request,
 ) -> FirstResultFeedbackResponse:
-    """Record a person's Yes / Not quite click on a first-result prompt."""
+    """Record the agent owner's Yes / Not quite click on a first-result prompt."""
     from sqlalchemy import select as sa_select
 
     from switch_core.db.models import Agent, Message
@@ -826,9 +825,10 @@ async def answer_first_result_feedback(
         FIRST_RESULT_FEEDBACK_KEY,
         record_first_result_feedback,
     )
+    from switch_core.gateway.dependencies import current_telemetry
 
     tenant_id = require_tenant_id()
-    telemetry = getattr(request.app.state, "telemetry", None)
+    telemetry = current_telemetry()
     async with tenant_session(service.session_factory, tenant_id) as session:
         room, _ = await service.require_member(session, tenant_id, user, room_id)
         msg = (
@@ -849,6 +849,11 @@ async def answer_first_result_feedback(
         agent = await session.get(Agent, raw["agent_id"])
         if agent is None:
             raise HTTPException(status_code=404, detail="Agent not found.")
+        if agent.owner_id is not None and agent.owner_id != user.id:
+            raise HTTPException(
+                status_code=403,
+                detail="Only this agent's owner can answer this prompt.",
+            )
         _, answer = await record_first_result_feedback(
             session,
             agent,

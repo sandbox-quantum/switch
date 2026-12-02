@@ -23,6 +23,7 @@ from sqlalchemy.orm.attributes import flag_modified
 
 from switch_core.db.models import Agent
 from switch_core.telemetry import TelemetryService, emit_safely
+from switch_core.telemetry.ages import age_days
 from switch_core.ui_spec import UI_CONTENT_KEY
 
 FIRST_RESULT_FEEDBACK_KEY = "com.switch.first_result_feedback"
@@ -32,8 +33,27 @@ FIRST_RESULT_NO_ID = "first_result_no"
 BUDDY_FIRST_AGENT_META = "buddy_first_agent"
 FIRST_RESULT_PROMPTED_META = "first_result_prompted"
 FIRST_RESULT_ANSWER_META = "first_result_answer"
+FIRST_RESULT_META_KEYS = (
+    BUDDY_FIRST_AGENT_META,
+    FIRST_RESULT_PROMPTED_META,
+    FIRST_RESULT_ANSWER_META,
+)
 
 FIRST_RESULT_PROMPT_BODY = "Was this first answer useful?"
+UNANSWERED_PREFIX = "I finished without replying."
+
+# Mirrors AGENT_GREETINGS in bridges/agent/commands.py so join greetings never
+# count as a substantive first answer.
+_GREETING_TEMPLATES = (
+    "Hey there! Tag @{name} if you need me.",
+    "Hi! Mention @{name} to get my attention.",
+    "Hello! I'm ready — just tag @{name} when you need me.",
+    "Hey! Ping @{name} and I'll jump in.",
+    "Hi! I'm here to help — mention @{name} anytime.",
+    "Hello! Tag @{name} to loop me in.",
+    "Hey! I'm on standby — @{name} to get started.",
+    "Hi there! Just @{name} me when you're ready.",
+)
 
 _KNOWN_SURFACES = frozenset(
     {
@@ -125,18 +145,46 @@ def first_result_settled_label(helpful: bool, agent_name: str) -> str:
     return f"Not quite — tell {agent_name} what to adjust here, or ask switch-buddy."
 
 
-def is_substantive_first_reply(body: str | None) -> bool:
+def preserve_first_result_metadata(
+    existing_meta: dict[str, Any] | None, new_meta: dict[str, Any] | None
+) -> dict[str, Any] | None:
+    """Carry first-result tracking keys forward across agent re-registration
+    so a reinstall or credential rotation never resets or re-triggers the prompt."""
+    if not existing_meta:
+        return new_meta
+    preserved = {
+        key: existing_meta[key]
+        for key in FIRST_RESULT_META_KEYS
+        if key in existing_meta
+    }
+    if not preserved:
+        return new_meta
+    return {**(new_meta or {}), **preserved}
+
+
+def is_substantive_first_reply(
+    body: str | None, *, agent_name: str | None = None
+) -> bool:
     """Whether an agent's posted message counts as a real first answer rather
-    than a boilerplate join greeting or unposted-reply notice."""
+    than a join greeting, unanswered-turn line, or the feedback prompt itself."""
     if not body:
         return False
     text = body.strip()
     if not text:
         return False
-    if text.startswith("Hi! I'm here to help"):
+    if text == FIRST_RESULT_PROMPT_BODY:
         return False
-    if text == "I finished without replying.":
+    if text.startswith(UNANSWERED_PREFIX):
         return False
+    if agent_name:
+        greetings = {tpl.format(name=agent_name) for tpl in _GREETING_TEMPLATES}
+        if text in greetings:
+            return False
+    else:
+        for tpl in _GREETING_TEMPLATES:
+            prefix = tpl.split("@{name}", 1)[0]
+            if prefix and text.startswith(prefix):
+                return False
     return True
 
 
@@ -148,7 +196,7 @@ async def record_first_result_feedback(
     surface: str,
     telemetry: TelemetryService | None,
 ) -> tuple[bool, str]:
-    """Persist the user's answer on `agent.metadata` and emit telemetry once.
+    """Persist the user's answer on `agent.metadata_` and emit telemetry once.
 
     Returns `(newly_recorded, answer)` where `answer` is `"yes"` or `"no"`.
     """
@@ -164,9 +212,13 @@ async def record_first_result_feedback(
     await session.flush()
 
     norm_surface = normalize_feedback_surface(surface)
-    emit_safely(
-        telemetry,
-        "first_useful_result",
-        {"helpful": helpful, "surface": norm_surface},
-    )
+    days = age_days(getattr(agent, "created_at", None))
+    seconds = max(0.0, days * 86_400) if days is not None else None
+    props: dict[str, Any] = {
+        "helpful": helpful,
+        "surface": norm_surface,
+    }
+    if seconds is not None:
+        props["seconds_since_agent_created"] = seconds
+    emit_safely(telemetry, "first_useful_result", props)
     return True, answer

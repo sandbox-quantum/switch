@@ -923,6 +923,9 @@ class AgentCore:
         display_name_fields = (
             {} if display_name is None else {"display_name": display_name}
         )
+        from switch_core.first_result_feedback import preserve_first_result_metadata
+
+        merged_metadata = preserve_first_result_metadata(existing.metadata_, metadata)
         await self.agent_store.update(
             session,
             existing.id,
@@ -931,7 +934,7 @@ class AgentCore:
             agent_type=agent_type,
             connector_type=connector_type,
             integration_profile=integration_profile,
-            metadata_=metadata,
+            metadata_=merged_metadata,
             oauth_client_id=oauth_client_id,
             parent_agent_id=parent_agent_id,
             **icon_fields,
@@ -2806,6 +2809,10 @@ class AgentCore:
                 bridge_type is None
                 or self.collab_lifecycle.renders_custom_url_schemes(bridge_type),
             )
+            prev_state = await self.agent_runtime_state_store.get(
+                session, agent_id, room.id
+            )
+            was_working = prev_state is not None and prev_state.state == "working"
             await self.agent_runtime_state_store.upsert(
                 session,
                 agent_id,
@@ -2831,7 +2838,7 @@ class AgentCore:
             anchor_event_id=anchor_event_id,
         )
 
-        if state == "idle":
+        if was_working and state == "idle":
             await self._maybe_post_first_result_feedback(
                 agent_id=agent_id,
                 room_id=room.id,
@@ -2849,7 +2856,12 @@ class AgentCore:
     ) -> None:
         """Post a one-time 'Was this first answer useful?' confirmation card at
         the end of the first substantive turn of a person's first Buddy-created
-        agent."""
+        agent.
+
+        Calls `client.transport.send_message` directly with `metered=False`
+        (bypassing Switch Trust) because the body is fixed server-authored text,
+        never agent-generated content. Do not copy this pattern for agent output.
+        """
         from sqlalchemy import select as sa_select
         from sqlalchemy.orm.attributes import flag_modified
 
@@ -2884,7 +2896,10 @@ class AgentCore:
                     .limit(10)
                 )
             ).scalars()
-            if not any(is_substantive_first_reply(body) for body in recent_bodies):
+            if not any(
+                is_substantive_first_reply(body, agent_name=agent.name)
+                for body in recent_bodies
+            ):
                 return
             meta[FIRST_RESULT_PROMPTED_META] = True
             agent.metadata_ = meta
