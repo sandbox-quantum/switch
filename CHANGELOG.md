@@ -329,6 +329,10 @@ version of their own to them without also giving them a release of their own.
   limit are no longer the same series.
 
 #### Fixed
+- **A controller that hangs up before its connection is refused no longer logs
+  an unhandled error.** The refusal it would have been sent is dropped and
+  the socket handler returns quietly; it used to surface as "Exception in
+  ASGI application".
 - **Resetting a test account that waits on a cloud machine's teardown says it's
   waiting, not refused.** `POST /gateway/auth/me/reset-test-account` answers
   200 with `finished: false` and what it waits on, signing nobody out, as
