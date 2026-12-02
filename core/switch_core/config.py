@@ -678,6 +678,14 @@ class SwitchConfig(BaseSettings):
     # sign-up open anyone can create a workspace, so without this the server is
     # a relay for mail to arbitrary addresses. Operators are not limited.
     gateway_invite_emails_per_day: int = 50
+    # Where the dashboard's "Contact support" dialog sends what people write
+    # (`gateway/support.py`), on Switch Cloud only, through the relay above.
+    # Each person may send `gateway_support_requests_per_hour` an hour, and
+    # each workspace `gateway_support_requests_per_day` a day, so the
+    # dialog cannot be used to flood the inbox.
+    gateway_support_email: str = "support@switchagents.ai"
+    gateway_support_requests_per_hour: int = Field(default=5, ge=1)
+    gateway_support_requests_per_day: int = Field(default=50, ge=1)
 
     # ── Logging ──────────────────────────────────────────────────────────────
     # "text" for a terminal, "json" for a log pipeline that parses fields.

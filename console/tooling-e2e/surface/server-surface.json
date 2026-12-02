@@ -1934,6 +1934,13 @@
       ]
     },
     {
+      "route": "POST /gateway/support/requests",
+      "auth": "session",
+      "flags": [
+        "switch_cloud"
+      ]
+    },
+    {
       "route": "POST /gateway/template-runs/{root_room_id}/continue",
       "auth": "session",
       "flags": []

@@ -125,6 +125,7 @@ EXPORTED: dict[str, Scope] = {
     "tenant_usage": "workspace",
     "usage_budgets": "workspace",
     "invitations": "workspace",
+    "support_requests": "workspace",
     "workspace_service_settings": "workspace",
     "decision_settings": "workspace",
     "hidden_official_templates": "workspace",

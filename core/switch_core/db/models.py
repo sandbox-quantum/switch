@@ -1058,6 +1058,33 @@ class Invitation(TenantScoped, Base):
     )
 
 
+class SupportRequest(TenantScoped, Base):
+    """A message someone sent to Switch support from the dashboard
+    (`gateway/support.py`), kept only so that how many each person and each
+    workspace sends can be limited.
+
+    Who sent it, from which workspace, and when: never the subject or the
+    message, which go out in the e-mail and nowhere else. A row goes with its
+    workspace, and with the person who sent it.
+    """
+
+    __tablename__ = "support_requests"
+    __table_args__ = (
+        Index("ix_support_requests_tenant_id_created_at", "tenant_id", "created_at"),
+        Index("ix_support_requests_user_id_created_at", "user_id", "created_at"),
+    )
+
+    id: Mapped[str] = mapped_column(Text, primary_key=True, default=_uuid)
+    user_id: Mapped[str] = mapped_column(
+        Text,
+        ForeignKey("users.id", name="fk_support_requests_user", ondelete="CASCADE"),
+        nullable=False,
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+
+
 class TenantJoinDomain(TenantScoped, Base):
     """An e-mail domain whose people may join a tenant without an invitation.
 

@@ -232,6 +232,12 @@ ROUTES: dict[str, Case] = {
         json={"company_size": "not a choice"},
         why="Your own: refused, the answers not being among the choices.",
     ),
+    "POST /gateway/support/requests": post(
+        f"{G}/support/requests",
+        anyone(ok=422),
+        json={"subject": "", "message": "hello"},
+        why="Anyone signed in may write to support: refused, the subject being empty.",
+    ),
     "GET /gateway/auth/me/license": get(f"{G}/auth/me/license", SELF),
     "PUT /gateway/auth/me/license": put(
         f"{G}/auth/me/license",
