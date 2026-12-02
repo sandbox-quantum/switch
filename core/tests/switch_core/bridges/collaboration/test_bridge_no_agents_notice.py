@@ -14,6 +14,7 @@ from switch_core.bridges.collaboration.telegram.adapter import (
     TelegramAdapter,
     TelegramConnectionConfig,
 )
+from switch_core.invite_offers import InviteOffer
 
 # When the Switch app is invited to (or addressed in) a bridged channel that has
 # no room yet, a room is auto-created even if no agent can be associated with it
@@ -24,9 +25,16 @@ from switch_core.bridges.collaboration.telegram.adapter import (
 
 
 def _fake_bridge(  # noqa: ANN202
-    *, agent_ids: list[str], slash_hint: str | None = None, mention_only: bool = False
+    *,
+    agent_ids: list[str],
+    slash_hint: str | None = None,
+    mention_only: bool = False,
+    suggested: list[InviteOffer] | None = None,
+    owner_id: str | None = None,
 ):
     notices: list[tuple[str, str, str | None]] = []
+    invite_notices: list[tuple[str, str, list[InviteOffer]]] = []
+    asked: list[tuple[str, str | None, str | None]] = []
     room = SimpleNamespace(
         id="room-uuid", tenant_id="tenant-1", transport_room_id="!m:switch.local"
     )
@@ -52,6 +60,19 @@ def _fake_bridge(  # noqa: ANN202
             notices.append((channel_id, content, message_type))
             return "C123:999.9"
 
+        async def admin_invite_message(
+            self,
+            channel_id: str,
+            content: str,
+            thread_root_id: str | None,
+            *,
+            message_type: str | None,
+            offers: list[InviteOffer],
+        ) -> str:
+            notices.append((channel_id, content, message_type))
+            invite_notices.append((channel_id, content, list(offers)))
+            return "C123:999.9"
+
     class _RoomService:
         def __init__(self) -> None:
             self.configs: list[Any] = []
@@ -72,8 +93,14 @@ def _fake_bridge(  # noqa: ANN202
 
     async def _owner_from_platform_account(
         external_user_id: str | None, channel_id: str
-    ) -> None:
-        return None
+    ) -> str | None:
+        return owner_id
+
+    async def _suggested_invites(
+        room_id: str, added_by: str | None, owner: str | None
+    ) -> list[InviteOffer]:
+        asked.append((room_id, added_by, owner))
+        return list(suggested or [])
 
     async def _adopt_existing_room(channel_id: str) -> tuple[str, str] | None:
         return None
@@ -84,6 +111,7 @@ def _fake_bridge(  # noqa: ANN202
         _resolve_agents_for_channel=_resolve_agents_for_channel,
         _adopt_existing_room=_adopt_existing_room,
         _owner_from_platform_account=_owner_from_platform_account,
+        _suggested_invites=_suggested_invites,
         add_room_mapping=add_room_mapping,
         _provisioning_channels=set(),
         _sync_members_soon=lambda channel_ids: None,
@@ -92,13 +120,17 @@ def _fake_bridge(  # noqa: ANN202
         _bridge_display_name="Switch",
         _bridge_id="bridge-1",
         notices=notices,
+        invite_notices=invite_notices,
+        asked=asked,
         soon=[],
     )
-    bridge._post_no_agents_notice = lambda channel_id: (
-        CollaborationCore._post_no_agents_notice(bridge, channel_id)
+    bridge._post_no_agents_notice = lambda room_id, channel_id, added_by, owner: (
+        CollaborationCore._post_no_agents_notice(
+            bridge, room_id, channel_id, added_by, owner
+        )
     )
-    bridge._no_agents_notice_soon = lambda room_id, channel_id: bridge.soon.append(
-        (room_id, channel_id)
+    bridge._no_agents_notice_soon = lambda room_id, channel_id, added_by, owner: (
+        bridge.soon.append((room_id, channel_id, added_by, owner))
     )
     return bridge
 
@@ -264,7 +296,46 @@ async def test_a_channel_the_app_was_just_added_to_waits_before_saying_it_has_no
     )
 
     assert bridge.notices == []
-    assert bridge.soon == [("room-uuid", "C0BGC39BFSR")]
+    assert bridge.soon == [("room-uuid", "C0BGC39BFSR", None, None)]
+
+
+async def test_the_welcome_offers_the_agents_it_suggests_as_invite_buttons() -> None:
+    """Whoever added Switch is who the suggestions are for: the account the
+    platform named, and the Switch user who linked it."""
+    offer = InviteOffer(agent_id="agent-1", agent_label="Helper", message_id=None)
+    bridge = _fake_bridge(agent_ids=[], suggested=[offer], owner_id="user-1")
+
+    await CollaborationCore._create_room_for_channel(
+        bridge,
+        channel_id="C1",
+        channel_type="channel_public",
+        channel_name="general",
+        added_by_external_user_id="U1",
+        app_joined=True,
+    )
+    room_id, channel_id, added_by, owner = bridge.soon[0]
+    await bridge._post_no_agents_notice(room_id, channel_id, added_by, owner)
+
+    assert bridge.asked == [("room-uuid", "U1", "user-1")]
+    [(channel, content, offers)] = bridge.invite_notices
+    assert channel == "C1"
+    assert offers == [offer]
+    # The typed forms stay, for a client that shows no buttons.
+    assert "!invite-agent" in content
+
+
+async def test_the_welcome_has_no_buttons_when_nothing_is_suggested() -> None:
+    bridge = _fake_bridge(agent_ids=[], suggested=[])
+
+    await CollaborationCore._create_room_for_channel(
+        bridge,
+        channel_id="C1",
+        channel_type="channel_public",
+        channel_name="general",
+    )
+
+    assert bridge.invite_notices == []
+    assert len(bridge.notices) == 1
 
 
 async def _waited(agent_ids: list[str]) -> list[tuple[str, str, str | None]]:
@@ -284,7 +355,7 @@ async def _waited(agent_ids: list[str]) -> list[tuple[str, str, str | None]]:
     bridge._room_store = _Rooms()
     bridge._bridge_tenant_id = "tenant-1"
     bridge._session_factory = lambda: _Session()
-    await CollaborationCore._run_no_agents_notice(bridge, "room-uuid", "C1")
+    await CollaborationCore._run_no_agents_notice(bridge, "room-uuid", "C1", None, None)
     return bridge.notices
 
 

@@ -36,6 +36,7 @@ from typing import TYPE_CHECKING
 
 from switch_core.addressing import allows_on_behalf_of, can_address, parse_policy
 from switch_core.agent_display_name import agent_label_with_identifier
+from switch_core.delivery.addressing import ADDRESSING_UNCLAIMED_MESSAGE
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
@@ -44,6 +45,7 @@ if TYPE_CHECKING:
     from switch_core.db.stores.agent_store import AgentStore
     from switch_core.db.stores.external_user_store import ExternalUserStore
     from switch_core.db.stores.room_store import RoomStore
+    from switch_core.delivery.addressing import AddressingResolver
 
 
 NOT_IN_ROOM_REFUSAL = (
@@ -71,6 +73,39 @@ def not_addressable_refusal(target: Agent, *, markdown: bool = False) -> str:
         "can't bring it into a room either. Ask its owner to invite it, or to "
         "let you address it."
     )
+
+
+async def chat_invite_refusal(
+    resolver: AddressingResolver,
+    session: AsyncSession,
+    *,
+    target: Agent,
+    room_id: str,
+    sender: str,
+    markdown: bool,
+) -> str | None:
+    """Why the person posting in a bridged room as `sender` may not invite
+    `target`, or None when they may: the rule for `!invite-agent` and for a
+    notice's Invite button alike.
+
+    Whoever posts in the channel is in the room, linked chat account or not,
+    so what is left is whether they may address the agent. An unlinked poster
+    passes only an agent anyone may address, and is told how to link when
+    linking is what stands in the way. `markdown` as for
+    `not_addressable_refusal`.
+    """
+    decision = await resolver.permitted(
+        session, agent=target, room_id=room_id, sender=sender
+    )
+    if decision.allowed:
+        return None
+    refusal = not_addressable_refusal(target, markdown=markdown)
+    if decision.refusal == ADDRESSING_UNCLAIMED_MESSAGE:
+        refusal += (
+            " If it's yours, this chat account isn't linked to your "
+            "Switch user yet: link it in Switch Console and try again."
+        )
+    return refusal
 
 
 class InviteRefused(PermissionError):

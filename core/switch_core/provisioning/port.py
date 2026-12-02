@@ -80,6 +80,14 @@ class Provisioning(Protocol):
         it."""
         ...
 
+    async def hand_over(
+        self, tenant_id: str, room_id: str, message_id: str, agent_id: str
+    ) -> bool:
+        """Give an agent that has just joined a room the message in it that
+        it was brought in to answer, as if it had been a member when the
+        message was written. Returns whether the agent was handed it."""
+        ...
+
     async def delete_room(self, room_id: str) -> None:
         """Discard a room. Callers remove the other members first."""
         ...

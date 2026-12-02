@@ -1,0 +1,185 @@
+"""Invite buttons on Switch's own notices.
+
+Two of the notices Switch posts in a bridged channel are about agents a person
+may want in the room: the one posted when a channel is linked and no agent is
+in its room yet, and the one telling a sender that an agent they tagged is not
+in the room. Each can carry an offer per agent, which a platform that draws
+buttons on the app's own posts shows as an Invite button under the notice.
+
+A press is the presser typing `!invite-agent` for that agent: the same rule
+decides whether they may (`room_invites.chat_invite_refusal`), and the agent is
+added the same way. An offer on the second notice also names the message that
+tagged the agent, and the agent is handed that message once it is in, so it
+answers what it was asked rather than waiting to be asked again.
+
+The welcome's suggestions start simple: the agents whoever added Switch could
+invite themselves, their own first, each most recently active first.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from datetime import datetime
+from typing import TYPE_CHECKING
+
+from sqlalchemy import func, select
+
+from switch_core.addressing import can_address, parse_policy
+from switch_core.db.models import Agent, AgentSession
+
+if TYPE_CHECKING:
+    from sqlalchemy.ext.asyncio import AsyncSession
+
+# The action a platform's Invite button carries, with the agent's id as its
+# value. Short enough, with an id, for the tightest payload a platform allows
+# (Telegram's 64 bytes of callback data).
+INVITE_ACTION = "switch:invite-agent"
+
+# Where an admin notice's room row keeps its offers, so the bridge relaying it
+# draws them and a press can find the message an offer hands over.
+INVITE_OFFERS_KEY = "com.switch.invite_offers"
+
+# How many agents the welcome suggests. A row of buttons, not a directory.
+MAX_SUGGESTED_INVITES = 3
+
+# How many absent agents one notice offers to invite. A message tagging more
+# than this many absent agents is rare, and the notice still names them all.
+MAX_NOTICE_INVITES = 5
+
+# A button is one line on a phone; the agent's name is cut to fit.
+_MAX_BUTTON_NAME = 40
+
+
+@dataclass(frozen=True)
+class InviteOffer:
+    """One agent a notice offers to invite.
+
+    `agent_label` is how a person knows the agent: its display name, or its
+    name when it has none. `message_id` is the room message the agent is
+    handed once it is in, or None when there is none to hand (the welcome).
+    """
+
+    agent_id: str
+    agent_label: str
+    message_id: str | None
+
+    @property
+    def button_label(self) -> str:
+        name = self.agent_label
+        if len(name) > _MAX_BUTTON_NAME:
+            name = name[: _MAX_BUTTON_NAME - 1].rstrip() + "…"
+        return f"Invite {name}"
+
+
+def offer_for(agent: Agent, *, message_id: str | None) -> InviteOffer:
+    return InviteOffer(
+        agent_id=agent.id,
+        agent_label=agent.display_name or agent.name,
+        message_id=message_id,
+    )
+
+
+def invite_offers_content(offers: Sequence[InviteOffer]) -> dict[str, object]:
+    """The offers as an admin notice's room row carries them."""
+    return {
+        INVITE_OFFERS_KEY: [
+            {
+                "agent_id": offer.agent_id,
+                "agent_label": offer.agent_label,
+                "message_id": offer.message_id,
+            }
+            for offer in offers
+        ]
+    }
+
+
+def invite_offers_in(content: Mapping[str, object]) -> list[InviteOffer]:
+    """The offers a room row carries, or none. Read as strictly as written:
+    an entry missing its agent or label is not an offer."""
+    raw = content.get(INVITE_OFFERS_KEY)
+    if not isinstance(raw, list):
+        return []
+    offers: list[InviteOffer] = []
+    for entry in raw:
+        if not isinstance(entry, dict):
+            continue
+        agent_id = entry.get("agent_id")
+        label = entry.get("agent_label")
+        message_id = entry.get("message_id")
+        if not isinstance(agent_id, str) or not agent_id:
+            continue
+        if not isinstance(label, str) or not label:
+            continue
+        offers.append(
+            InviteOffer(
+                agent_id=agent_id,
+                agent_label=label,
+                message_id=message_id if isinstance(message_id, str) else None,
+            )
+        )
+    return offers
+
+
+def invite_settled_line(inviter: str, agent_label: str) -> str:
+    """What a notice says once an Invite on it worked, in place of the button."""
+    return f"✅ {inviter} added {agent_label}"
+
+
+async def suggested_invites(
+    session: AsyncSession,
+    *,
+    room_id: str,
+    external_user_id: str | None,
+    user_id: str | None,
+) -> list[InviteOffer]:
+    """The agents to suggest in a new room's welcome, at most
+    `MAX_SUGGESTED_INVITES`: the ones the person who added Switch could
+    invite themselves, so no button they press is refused.
+
+    That is the agents whose addressing policy admits that person, judged as
+    a message from their chat account (`external_user_id`) would be, with the
+    Switch user who linked it (`user_id`) when there is one. Their own agents
+    come first, then the rest, each most recently active first. With nobody
+    known it is the agents open to anyone. Subagents and suspended agents are
+    never suggested.
+
+    `session` is bound to the room's tenant.
+    """
+    last_seen = (
+        select(AgentSession.agent_id, func.max(AgentSession.last_seen_at).label("seen"))
+        .group_by(AgentSession.agent_id)
+        .subquery()
+    )
+    rows = (
+        await session.execute(
+            select(Agent, last_seen.c.seen)
+            .outerjoin(last_seen, last_seen.c.agent_id == Agent.id)
+            .where(Agent.parent_agent_id.is_(None), Agent.suspended_at.is_(None))
+        )
+    ).all()
+    candidates: list[tuple[Agent, datetime | None]] = [
+        (agent, seen)
+        for agent, seen in rows
+        if can_address(
+            parse_policy(agent.addressing_policy),
+            room_id=room_id,
+            group_id=None,
+            sender_kind="user",
+            sender_id=external_user_id or "",
+            sender_user_ids=[user_id] if user_id is not None else [],
+            sender_owner_user_id=None,
+            owner_user_id=agent.owner_id,
+        )
+    ]
+
+    def order(candidate: tuple[Agent, datetime | None]) -> tuple[bool, float, str]:
+        agent, seen = candidate
+        own = user_id is not None and agent.owner_id == user_id
+        return (not own, -seen.timestamp() if seen is not None else 0.0, agent.name)
+
+    candidates.sort(key=order)
+    return [
+        offer_for(agent, message_id=None)
+        for agent, _ in candidates[:MAX_SUGGESTED_INVITES]
+    ]

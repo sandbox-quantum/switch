@@ -2184,6 +2184,94 @@ class MessageRouter:
         if tell_room:
             await self._tell_room(tenant_id, room_id, transport_room_id)
 
+    async def hand_over(
+        self, tenant_id: str, room_id: str, message_id: str, agent_id: str
+    ) -> bool:
+        """Decide the room message `message_id` again for the agent
+        `agent_id`, which has joined the room since the message was written,
+        as it would have been decided had the agent been in the room then.
+
+        This is how an agent invited from the notice saying it was not in the
+        room picks up the message that tagged it (`invite_offers`). It gets
+        what a mention gets: its own event when its addressing policy and
+        budget let the sender through, a refusal posted when they do not, and
+        a session started or an offline notice when it has none. A message
+        that does not name the agent, or that it already has, is not handed
+        over again.
+
+        Returns whether the agent was handed the message as one of its own
+        events. False, with nothing done, when the room, the message or the
+        agent's membership is gone.
+        """
+        recipient: AgentRecipient | None = None
+        delivery: Delivery | None = None
+        stored = False
+        async with tenant_session(self.services.session_factory, tenant_id) as session:
+            reads = await self._reads_now(session, tenant_id, room_id)
+            message = await session.scalar(
+                select(Message).where(
+                    Message.room_id == room_id,
+                    Message.transport_event_id == message_id,
+                )
+            )
+            if reads is None or message is None:
+                logger.info(
+                    "Hand-over: room=%s message=%s agent=%s outcome=gone",
+                    room_id,
+                    message_id,
+                    agent_id,
+                )
+                return False
+            member = next((m for m in reads.members if m.agent.id == agent_id), None)
+            row = to_inbound(
+                message,
+                (await self._messages.attachments_for(session, [message.id])).get(
+                    message.id, []
+                ),
+                transport_room_id=reads.transport_room_id,
+            )
+            if member is None or not isinstance(row, InboundMessage):
+                logger.info(
+                    "Hand-over: room=%s message=%s agent=%s outcome=%s",
+                    room_id,
+                    message_id,
+                    agent_id,
+                    "not_a_member" if member is None else "not_a_message",
+                )
+                return False
+            recipient = self._recipient(reads, member)
+            delivery = await recipient.decide_message(session, row)
+            if delivery.own_event is not None:
+                own = delivery.own_event(row)
+                stored = (
+                    await self.services.event_buffer.store(
+                        session,
+                        tenant_id=tenant_id,
+                        agent_id=agent_id,
+                        client_id=recipient.client_id,
+                        room_id=room_id,
+                        event=own.event,
+                        room_seq=own.room_seq,
+                        message_key=own.message_key,
+                    )
+                    is not None
+                )
+            await session.commit()
+        logger.info(
+            "Hand-over: room=%s message=%s agent=%s outcome=%s",
+            room_id,
+            message_id,
+            agent_id,
+            "delivered" if stored else "not_delivered",
+        )
+        assert recipient is not None and delivery is not None
+        if stored:
+            self.services.event_buffer.ring(agent_id)
+        if delivery.after is not None:
+            await recipient.actor.connect()
+            await delivery.after(row)
+        return stored
+
     async def _tell_room(
         self, tenant_id: str, room_id: str, transport_room_id: str
     ) -> None:
