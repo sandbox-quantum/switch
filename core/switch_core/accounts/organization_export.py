@@ -12,7 +12,15 @@ organization-scoped tables and the global ones), so a table added later
 cannot be deleted by a purge and silently left out of an export. Within an
 exported table, `EXCLUDED_COLUMNS` names each column left out and why: the
 credentials Switch keeps (encrypted secrets, token and password hashes,
-sealed provider logins). Those columns are never selected.
+sealed provider logins). Those columns are never selected. Internal
+plumbing (delivery queues and cursors, leases, live connections, pending
+queues, platform display bookkeeping) is left out whole, each table with its
+reason; what people wrote, configured and decided stays in.
+
+An organization holding the server's default workspace is refused, as the
+purge refuses it: every new account starts there, so its export would hold
+other organizations' people. A self-hosted server with one organization
+overrides that (`include_default_workspace`).
 
 - Workspace tables: every row of each of the organization's workspaces.
 - Organization tables: the organization's rows, its audit log included.
@@ -73,6 +81,7 @@ from switch_core.accounts.workspace_deletion import WORKSPACE_TABLES
 from switch_core.db.audit import ServerAuditAction, record_server_audit_event
 from switch_core.db.base import Base
 from switch_core.db.models import (
+    TENANT_ZERO_ID,
     OidcIdentity,
     Organization,
     OrganizationMember,
@@ -108,7 +117,6 @@ EXPORTED: dict[str, Scope] = {
     "tenant_join_domains": "workspace",
     "tenant_retention_policies": "workspace",
     "tenant_usage": "workspace",
-    "tenant_data_moves": "workspace",
     "usage_budgets": "workspace",
     "invitations": "workspace",
     "workspace_service_settings": "workspace",
@@ -129,47 +137,25 @@ EXPORTED: dict[str, Scope] = {
     "room_packages": "workspace",
     "room_references": "workspace",
     "room_skills": "workspace",
-    "role_leases": "workspace",
     "clients": "workspace",
     "client_rooms": "workspace",
-    "delivery_cursors": "workspace",
     "messages": "workspace",
     "message_attachments": "workspace",
     "media_blobs": "workspace",
-    "pending_attachment_groups": "workspace",
-    "pending_decisions": "workspace",
     "chat_hidden": "workspace",
-    "chat_reads": "workspace",
-    "chat_operations": "workspace",
     "chat_owner_grants": "workspace",
     "tasks": "workspace",
     # Agents, their configuration and their sessions.
     "agents": "workspace",
     "agent_definitions": "workspace",
     "agent_skills": "workspace",
-    "agent_connections": "workspace",
-    "agent_connection_rooms": "workspace",
-    "agent_events": "workspace",
-    "agent_event_heads": "workspace",
-    "agent_event_drops": "workspace",
-    "agent_poll_positions": "workspace",
-    "agent_position_tickets": "workspace",
-    "agent_room_reads": "workspace",
-    "agent_runtime_states": "workspace",
     "agent_sessions": "workspace",
-    "agent_session_placements": "workspace",
-    "agent_session_command_relays": "workspace",
     "agent_controllers": "workspace",
-    "agent_controller_operations": "workspace",
-    "agent_controller_enrollment_codes": "workspace",
     "machine_workspaces": "workspace",
     "sealed_provider_logins": "workspace",
     "provider_connections": "workspace",
     "approval_requests": "workspace",
-    "approval_request_posts": "workspace",
     "session_activity_items": "workspace",
-    "steered_message_marks": "workspace",
-    "turn_status_posts": "workspace",
     "models": "workspace",
     "tools": "workspace",
     # Knowledge: documents, references, packages, skills and templates.
@@ -190,8 +176,6 @@ EXPORTED: dict[str, Scope] = {
     "service_token_issuances": "workspace",
     "collaboration_bridges": "workspace",
     "messaging_installs": "workspace",
-    "messaging_event_receipts": "workspace",
-    "bridge_message_map": "workspace",
     "external_users": "workspace",
     "external_user_claims": "workspace",
     "external_user_link_requests": "workspace",
@@ -209,6 +193,33 @@ EXPORTED: dict[str, Scope] = {
 
 # Every table the export leaves out whole, and why.
 EXCLUDED_TABLES: dict[str, str] = {
+    # Internal plumbing: queues, cursors, leases and live state, which say
+    # how Switch was delivering the organization's data, not what it is.
+    "delivery_cursors": "How far each client's delivery loop has read each room: plumbing.",
+    "agent_events": "Each agent's delivery queue: its own copy of the messages addressed to it, which are in messages. Plumbing.",
+    "agent_event_heads": "The bounds of each agent's delivery queue: plumbing.",
+    "agent_event_drops": "Where an agent's delivery queue was trimmed: plumbing.",
+    "agent_poll_positions": "Where each agent's readers have got to in its queue: plumbing.",
+    "agent_position_tickets": "Handles for positions in an agent's queue: plumbing.",
+    "agent_room_reads": "How far each agent has caught up in each room: plumbing.",
+    "agent_connections": "Agents' live connections to a server process: plumbing.",
+    "agent_connection_rooms": "Which rooms each live agent connection serves: plumbing.",
+    "agent_session_placements": "Which connection holds each agent session now: plumbing.",
+    "agent_session_command_relays": "Session commands waiting for the process that can deliver them: a queue.",
+    "agent_runtime_states": "Whether each agent is busy right now, refreshed as it works: transient state.",
+    "agent_controller_operations": "Commands queued for a device (start or stop an agent) and their results: a queue.",
+    "agent_controller_enrollment_codes": "One-time codes a device enrolls with, used or expired within minutes; the devices are in agent_controllers.",
+    "role_leases": "Which agent session holds a room role now, renewed while it runs: leases.",
+    "pending_attachment_groups": "Multi-file posts waiting for their last file before delivery: a queue; the files are in messages.",
+    "pending_decisions": "Messages waiting for the router to decide who they are for: a queue.",
+    "messaging_event_receipts": "Ids of platform events already handled, to drop repeats: plumbing.",
+    "bridge_message_map": "Which platform post each message became, to carry edits and deletions across; the platforms' copies are listed under not_included.",
+    "approval_request_posts": "The cards an approval request was posted as on a messaging platform, and their answer tokens; the requests are in approval_requests.",
+    "steered_message_marks": "Reactions marking messages an agent took mid-turn on a messaging platform: display bookkeeping.",
+    "turn_status_posts": "Status reactions and posts showing an agent's turn on a messaging platform: display bookkeeping.",
+    "chat_reads": "How far each person has read each chat: plumbing.",
+    "chat_operations": "Records of chat requests, to recognise a retry: plumbing.",
+    "tenant_data_moves": "Which one-off data migrations have run on the workspace: bookkeeping.",
     "sign_in_flows": (
         "Service sign-ins in progress, expiring within ten minutes. The id is "
         "the OAuth state, and the rest is an encrypted PKCE verifier and "
@@ -289,12 +300,6 @@ EXCLUDED_COLUMNS: dict[str, dict[str, str]] = {
         "prompt_token": (
             "The token a link prompt's buttons carry; whoever holds it can "
             "answer the prompt."
-        ),
-    },
-    "approval_request_posts": {
-        "token": (
-            "The token a posted approval card's controls carry; whoever holds "
-            "it can answer the request."
         ),
     },
     "collaboration_bridges": {
@@ -408,9 +413,6 @@ SECRET_NAME = re.compile(
 
 # Columns whose names look like a credential and are not one.
 NOT_SECRET: dict[str, dict[str, str]] = {
-    "chat_operations": {
-        "payload_hash": "A digest of a request, to recognise a retry of it.",
-    },
     "rooms": {
         "kickoff_hash": "A digest of a template run's kickoff, to recognise it.",
     },
@@ -551,11 +553,20 @@ class OrganizationExport:
     # snapshot is read on.
     engine: AsyncEngine
 
-    async def run(self, reference: str, path: Path, request: str) -> ExportReceipt:
+    async def run(
+        self,
+        reference: str,
+        path: Path,
+        request: str,
+        *,
+        include_default_workspace: bool,
+    ) -> ExportReceipt:
         """Export the organization `reference` names (by id, slug or WorkOS
         id) into a new archive at `path`, and record it in the server's audit
         log against `request`. Raises `ExportRefused`, having written
-        nothing, when it can't."""
+        nothing, when it can't: among others, for an organization holding
+        the server's default workspace, unless `include_default_workspace`
+        says the server has no other organization whose people are in it."""
         if not request.strip():
             raise ExportRefused("Say which request the export answers.")
         problems = inventory_problems()
@@ -568,6 +579,16 @@ class OrganizationExport:
             organization_id = await find_organization(self.session_factory, reference)
         except PurgeRefused as error:
             raise ExportRefused(str(error)) from error
+        before = sorted(
+            await tenants_of_organization(self.session_factory, organization_id)
+        )
+        if TENANT_ZERO_ID in before and not include_default_workspace:
+            raise ExportRefused(
+                "The organization holds the server's default workspace, where "
+                "every new account starts, so its export would hold other "
+                "organizations' people too. On a server with one organization, "
+                "add --include-default-workspace."
+            )
         try:
             archive = path.open("xb")
         except FileExistsError as error:
@@ -578,7 +599,9 @@ class OrganizationExport:
             raise ExportRefused(f"Can't create {path}: {error}") from error
         try:
             with archive:
-                receipt = await self._write(archive, path, organization_id, request)
+                receipt = await self._write(
+                    archive, path, organization_id, before, request
+                )
             receipt.sha256 = _digest(path)
             await self._record(receipt, request)
         except BaseException:
@@ -587,11 +610,13 @@ class OrganizationExport:
         return receipt
 
     async def _write(
-        self, archive: IO[bytes], path: Path, organization_id: str, request: str
+        self,
+        archive: IO[bytes],
+        path: Path,
+        organization_id: str,
+        before: list[str],
+        request: str,
     ) -> ExportReceipt:
-        before = sorted(
-            await tenants_of_organization(self.session_factory, organization_id)
-        )
         async with self.engine.connect() as plain:
             connection = await plain.execution_options(
                 isolation_level="REPEATABLE READ", postgresql_readonly=True

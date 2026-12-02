@@ -39,6 +39,7 @@ from switch_core.db.audit import AuditAction, record_audit_event
 from switch_core.db.base import Base
 from switch_core.db.encrypted_json import EncryptedJSONB
 from switch_core.db.models import (
+    TENANT_ZERO_ID,
     Agent,
     ApiKey,
     Client,
@@ -408,7 +409,9 @@ async def test_the_export_holds_the_organization_and_nothing_of_another(
     theirs = await _seed(rls_harness.owner, "theirs")
     path = tmp_path / "export.zip"
 
-    receipt = await _exporter(rls_harness).run(ours.organization_id, path, "REQ-1")
+    receipt = await _exporter(rls_harness).run(
+        ours.organization_id, path, "REQ-1", include_default_workspace=False
+    )
 
     entries = _entries(path)
     manifest = json.loads(entries["manifest.json"])
@@ -449,7 +452,9 @@ async def test_no_credential_leaves_switch(
     ours = await _seed(rls_harness.owner, "ours")
     path = tmp_path / "export.zip"
 
-    await _exporter(rls_harness).run(ours.organization_id, path, "REQ-2")
+    await _exporter(rls_harness).run(
+        ours.organization_id, path, "REQ-2", include_default_workspace=False
+    )
 
     entries = _entries(path)
     everything = b"".join(entries.values())
@@ -473,7 +478,9 @@ async def test_the_archive_round_trips(rls_harness: RLSHarness, tmp_path: Path) 
     ours = await _seed(rls_harness.owner, "ours")
     path = tmp_path / "export.zip"
 
-    receipt = await _exporter(rls_harness).run(ours.organization_id, path, "REQ-3")
+    receipt = await _exporter(rls_harness).run(
+        ours.organization_id, path, "REQ-3", include_default_workspace=False
+    )
 
     entries = _entries(path)
     manifest = json.loads(entries["manifest.json"])
@@ -506,7 +513,9 @@ async def test_nothing_changes_but_the_audit_entry(
     audit_before = await _audit(rls_harness.owner)
     path = tmp_path / "export.zip"
 
-    receipt = await _exporter(rls_harness).run(ours.organization_id, path, "REQ-4")
+    receipt = await _exporter(rls_harness).run(
+        ours.organization_id, path, "REQ-4", include_default_workspace=False
+    )
 
     after = await _database(rls_harness.owner)
     changed = {name for name in before if before[name] != after[name]}
@@ -530,7 +539,9 @@ async def test_an_existing_path_is_refused_and_left_alone(
     audit_before = await _audit(rls_harness.owner)
 
     with pytest.raises(ExportRefused, match="already exists"):
-        await _exporter(rls_harness).run(ours.organization_id, path, "REQ-5")
+        await _exporter(rls_harness).run(
+            ours.organization_id, path, "REQ-5", include_default_workspace=False
+        )
 
     assert path.read_bytes() == b"already here"
     assert await _audit(rls_harness.owner) == audit_before
@@ -542,7 +553,9 @@ async def test_an_unknown_organization_is_refused_with_nothing_written(
     path = tmp_path / "export.zip"
 
     with pytest.raises(ExportRefused, match="nobody"):
-        await _exporter(rls_harness).run("nobody", path, "REQ-6")
+        await _exporter(rls_harness).run(
+            "nobody", path, "REQ-6", include_default_workspace=False
+        )
 
     assert not path.exists()
 
@@ -553,7 +566,10 @@ async def test_the_command_exits_0_once_written_and_1_when_refused(
     ours = await _seed(rls_harness.owner, "ours")
     path = tmp_path / "export.zip"
     arguments = argparse.Namespace(
-        organization=ours.organization_id, export=str(path), request="REQ-7"
+        organization=ours.organization_id,
+        export=str(path),
+        request="REQ-7",
+        include_default_workspace=False,
     )
 
     assert (
@@ -567,3 +583,44 @@ async def test_the_command_exits_0_once_written_and_1_when_refused(
         == 1
     )
     assert "already exists" in capsys.readouterr().err
+
+
+async def test_the_default_workspace_is_refused_without_the_override(
+    rls_harness: RLSHarness, tmp_path: Path
+) -> None:
+    path = tmp_path / "export.zip"
+    audit_before = await _audit(rls_harness.owner)
+
+    with pytest.raises(ExportRefused, match="default workspace"):
+        await _exporter(rls_harness).run(
+            TENANT_ZERO_ID, path, "REQ-8", include_default_workspace=False
+        )
+
+    assert not path.exists()
+    assert await _audit(rls_harness.owner) == audit_before
+
+
+async def test_the_default_workspace_is_exported_with_the_override(
+    rls_harness: RLSHarness, tmp_path: Path
+) -> None:
+    path = tmp_path / "export.zip"
+
+    receipt = await _exporter(rls_harness).run(
+        TENANT_ZERO_ID, path, "REQ-9", include_default_workspace=True
+    )
+
+    assert [workspace.id for workspace in receipt.workspaces] == [TENANT_ZERO_ID]
+    entries = _entries(path)
+    assert [row["id"] for row in _rows(entries, "tenants")] == [TENANT_ZERO_ID]
+
+
+def test_internal_plumbing_is_listed_as_left_out() -> None:
+    for table in (
+        "delivery_cursors",
+        "agent_events",
+        "agent_connections",
+        "role_leases",
+        "pending_decisions",
+        "messaging_event_receipts",
+    ):
+        assert table in EXCLUDED_TABLES and table not in EXPORTED

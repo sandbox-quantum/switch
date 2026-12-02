@@ -347,8 +347,12 @@ REFERENCE` where switch-core runs, with its configuration
 (`accounts/organization_export.py`). It writes one zip archive to `PATH` and
 changes nothing else, except one entry in the server's audit log
 (`organization.exported`) with the request reference, the archive's SHA-256,
-the workspaces and the counts. It refuses a `PATH` that exists, and an
-organization already purged. Exit codes: `0` written, `1` refused or failed
+the workspaces and the counts. It refuses a `PATH` that exists, an
+organization already purged, and, as the purge does, an organization holding
+the server's default workspace: every new account starts there, so its export
+would hold other organizations' people. On a self-hosted server with one
+organization, `--include-default-workspace` (valid only with `--export`)
+exports it anyway. Exit codes: `0` written, `1` refused or failed
 (nothing is left at `PATH`), `2` the options don't go together. Like the purge,
 it refuses a database connection row-level security does not bind.
 
@@ -360,7 +364,8 @@ it refuses a database connection row-level security does not bind.
   each workspace (rooms and their configuration, messages with their threads
   and edits as stored, agents and their definitions, tasks, documents,
   references, templates, connectors and messaging integrations, the
-  workspace's audit log and the rest), the organization's own rows and its
+  workspace's audit log, usage counters and the rest), the organization's
+  own rows and its
   audit log, and the `users` and `oidc_identities` rows of the people who
   are members of the organization or of one of its workspaces.
 - **Credentials are left out**, column by column (`EXCLUDED_COLUMNS`):
@@ -372,6 +377,16 @@ it refuses a database connection row-level security does not bind.
   settings, credentials and bookkeeping, and the server's audit log. A test
   fails if an exported column is encrypted or named like a credential and is
   neither left out nor named as no secret.
+- **Internal plumbing is left out**, table by table, each with its reason in
+  the manifest: delivery cursors, each agent's delivery queue
+  (`agent_events` and its heads, drops, positions and read marks, a copy of
+  messages already in `messages`), live agent connections and session
+  placements, queued session and device commands, agents' busy state, room
+  role leases, the router's pending queues, platform event receipts, the
+  map from messages to platform posts, the status reactions and approval
+  cards posted on platforms, people's read marks, chat-request retry
+  records, device enrolment codes and data-migration bookkeeping. What
+  people wrote, configured and decided stays in.
 - **One snapshot.** Everything is read on one connection, in one `REPEATABLE
   READ READ ONLY` transaction, binding each workspace (or the organization
   alone) with `set_config` for the reads in it, so the policies still apply.

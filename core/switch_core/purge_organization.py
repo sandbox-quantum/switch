@@ -10,7 +10,10 @@ holds for it, when its owner asks (`accounts/organization_purge.py`).
   writes everything Switch holds for it to a new zip archive at `PATH`
   (`accounts/organization_export.py`), before or instead of a purge. It
   changes nothing but the server's audit log, which records the export and
-  `REFERENCE`, and refuses a `PATH` that exists.
+  `REFERENCE`, and refuses a `PATH` that exists. It refuses an organization
+  holding the server's default workspace, where every new account starts,
+  unless `--include-default-workspace` says the server has only the one
+  organization.
 
 `ORGANIZATION` is its id, slug or WorkOS organization id. Before it
 deletes anything it has Switch Trust delete what it holds, and once
@@ -478,7 +481,12 @@ async def export(
     try:
         receipt = await OrganizationExport(
             session_factory=session_factory, engine=engine
-        ).run(arguments.organization, Path(arguments.export), arguments.request)
+        ).run(
+            arguments.organization,
+            Path(arguments.export),
+            arguments.request,
+            include_default_workspace=arguments.include_default_workspace,
+        )
     except ExportRefused as refused:
         print(f"Refused: {refused}", file=sys.stderr)
         return 1
@@ -490,6 +498,9 @@ async def _run(config: SwitchConfig, arguments: argparse.Namespace) -> int:
     if (arguments.execute or arguments.export) and not arguments.request:
         flag = "--execute" if arguments.execute else "--export"
         print(f"{flag} needs --request REFERENCE", file=sys.stderr)
+        return 2
+    if arguments.include_default_workspace and not arguments.export:
+        print("--include-default-workspace goes with --export only", file=sys.stderr)
         return 2
     engine = create_engine_from_config(config)
     try:
@@ -623,6 +634,13 @@ def main() -> None:
         "--request",
         help="Which request this answers (a ticket or similar reference), "
         "kept in the server's audit log.",
+    )
+    parser.add_argument(
+        "--include-default-workspace",
+        action="store_true",
+        help="With --export, export an organization holding the server's "
+        "default workspace: only on a server with one organization, whose "
+        "people that workspace holds.",
     )
     arguments = parser.parse_args()
     sys.exit(asyncio.run(_run(SwitchConfig(), arguments)))
