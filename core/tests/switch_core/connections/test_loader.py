@@ -922,6 +922,58 @@ def test_loads_a_static_client_with_its_endpoints(catalog_copy):
     assert oauth.revocation_url == "https://auth.example.test/revoke"
 
 
+STATIC_ENTRY = OAUTH_ENTRY.replace(
+    "    registration: dynamic\n",
+    "    registration: static\n"
+    "    client_settings: EXAMPLE\n"
+    "    authorization_url: https://auth.example.test/authorize\n"
+    "    token_url: https://auth.example.test/token\n",
+)
+
+
+def test_a_static_client_may_be_checked_at_introspection(catalog_copy):
+    _write_example(
+        catalog_copy,
+        STATIC_ENTRY.replace(
+            "    token_url: https://auth.example.test/token\n",
+            "    token_url: https://auth.example.test/token\n"
+            "    introspection_url: https://auth.example.test/introspect\n",
+        ),
+    )
+    oauth = load_catalog(catalog_copy)["example"].definition.auth.oauth
+    assert oauth is not None
+    assert oauth.introspection_url == "https://auth.example.test/introspect"
+
+
+def test_only_a_static_client_is_checked_at_introspection(catalog_copy):
+    _write_example(
+        catalog_copy,
+        OAUTH_ENTRY.replace(
+            "    registration: dynamic\n",
+            "    registration: dynamic\n"
+            "    introspection_url: https://auth.example.test/introspect\n",
+        ),
+    )
+    with pytest.raises(CatalogError, match="introspection_url checks a static"):
+        load_catalog(catalog_copy)
+
+
+def test_an_entry_with_choices_is_not_checked_at_introspection(catalog_copy):
+    _write_example(
+        catalog_copy,
+        CHOICES_ENTRY.replace(
+            "    registration: dynamic\n",
+            "    registration: static\n"
+            "    client_settings: EXAMPLE\n"
+            "    authorization_url: https://auth.{site}/authorize\n"
+            "    token_url: https://auth.{site}/token\n"
+            "    introspection_url: https://auth.example.test/introspect\n",
+        ),
+    )
+    with pytest.raises(CatalogError, match="an entry with choices"):
+        load_catalog(catalog_copy)
+
+
 def test_rejects_revocation_ending_tokens_on_an_entry_that_passes_none_through(
     catalog_copy,
 ):
