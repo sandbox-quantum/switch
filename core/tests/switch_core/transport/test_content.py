@@ -135,7 +135,6 @@ def test_media_content() -> None:
     assert media["filename"] == "file.png"
 
 
-
 def _formatted(body: str, mentions: list[str] | None = None) -> str:
     content = message_content(
         body, sender_name="Ann", format="markdown", mentions=mentions
