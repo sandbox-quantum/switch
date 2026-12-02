@@ -18,13 +18,19 @@ from __future__ import annotations
 import logging
 
 from sqlalchemy import select
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.db.audit import AuditAction
-from switch_core.db.models import Agent, AuditEvent, TemplateInstallResource, User
+from switch_core.db.models import (
+    Agent,
+    AuditEvent,
+    TelemetryMilestone,
+    TemplateInstallResource,
+    User,
+)
 from switch_core.db.session_scope import tenant_session
 from switch_core.telemetry.ages import age_days
-from switch_core.telemetry.deployment import claim_milestone
 from switch_core.telemetry.origins import agent_origins, is_buddy
 from switch_core.telemetry.service import TelemetryService, emit_safely
 
@@ -70,9 +76,12 @@ async def _created_by_buddy(session: AsyncSession, agent_id: str) -> bool:
 
 
 async def _owners_first_agent(session: AsyncSession, agent: Agent) -> bool:
-    """Whether `agent` is its owner's first agent other than a switch-buddy:
-    no other top-level agent of theirs, Buddy aside, was created before it."""
-    if agent.owner_id is None:
+    """Whether `agent` is its owner's first top-level agent other than a
+    switch-buddy: not a buddy or subagent itself, and no other top-level agent
+    of theirs, Buddy aside, was created before it."""
+    if agent.owner_id is None or agent.parent_agent_id is not None:
+        return False
+    if await is_buddy(session, agent.id):
         return False
     earlier = list(
         await session.scalars(
@@ -117,38 +126,59 @@ async def onboarding_ages(
     )
 
 
+def _remember_seen(agent_id: str) -> None:
+    if len(_seen) >= _SEEN_LIMIT:
+        _seen.clear()
+    _seen.add(agent_id)
+
+
 async def report_agent_reply(
     telemetry: TelemetryService | None,
     session_factory: async_sessionmaker[AsyncSession],
     tenant_id: str,
     agent_id: str,
     content: str,
+    *,
+    check_unanswered: bool = True,
 ) -> None:
     """`agent_turn_unanswered` for the host's unanswered line, and
     `agent_first_reply` the first time the agent posts anything else."""
     if telemetry is None or not telemetry.enabled:
         return
     try:
-        outcome = unanswered_outcome(content)
-        if outcome is not None:
-            async with tenant_session(session_factory, tenant_id) as session:
-                origin = (await agent_origins(session, [agent_id]))[agent_id]
-            emit_safely(
-                telemetry,
-                "agent_turn_unanswered",
-                {"outcome": outcome, "agent_origin": origin},
-            )
-            return
+        if check_unanswered:
+            outcome = unanswered_outcome(content)
+            if outcome is not None:
+                async with tenant_session(session_factory, tenant_id) as session:
+                    origin = (await agent_origins(session, [agent_id]))[agent_id]
+                emit_safely(
+                    telemetry,
+                    "agent_turn_unanswered",
+                    {"outcome": outcome, "agent_origin": origin},
+                )
+                return
         if agent_id in _seen:
             return
-        if len(_seen) >= _SEEN_LIMIT:
-            _seen.clear()
-        _seen.add(agent_id)
-        if not await claim_milestone(session_factory, f"{CLAIM_PREFIX}{agent_id}"):
-            return
+        # Read the agent, take the claim, and gather properties in a single
+        # transaction so a transient failure rolls back the claim and leaves
+        # `_seen` untouched.
         async with tenant_session(session_factory, tenant_id) as session:
             agent = await session.get(Agent, agent_id)
             if agent is None:
+                return
+            days = age_days(agent.created_at)
+            if days is None:
+                return
+            claimed = (
+                await session.execute(
+                    pg_insert(TelemetryMilestone)
+                    .values(name=f"{CLAIM_PREFIX}{agent_id}")
+                    .on_conflict_do_nothing(index_elements=["name"])
+                    .returning(TelemetryMilestone.name)
+                )
+            ).scalar_one_or_none() is not None
+            if not claimed:
+                _remember_seen(agent_id)
                 return
             origin = (await agent_origins(session, [agent_id]))[agent_id]
             from_template = (
@@ -162,9 +192,8 @@ async def report_agent_reply(
             by_buddy = await _created_by_buddy(session, agent_id)
             owners_first = await _owners_first_agent(session, agent)
             since_joined, since_buddy = await onboarding_ages(session, agent.owner_id)
-        days = age_days(agent.created_at)
-        if days is None:
-            return
+            await session.commit()
+        _remember_seen(agent_id)
         emit_safely(
             telemetry,
             "agent_first_reply",

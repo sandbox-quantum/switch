@@ -269,3 +269,124 @@ class TestCreateRefused:
                 {"reason": reason, "from_template": True, "by_buddy": False},
             )
         ]
+
+
+class TestReviewRegressionFixes:
+    async def test_buddy_and_subagent_are_never_owners_first_agent(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        from switch_core.db.session_scope import tenant_session
+
+        async with tenant_session(session_factory, TENANT_ZERO) as session:
+            buddy = await _buddy(session)
+            sub = await _agent(session)
+            sub.owner_id = buddy.owner_id
+            sub.parent_agent_id = buddy.id
+            await session.commit()
+            buddy_id, sub_id = buddy.id, sub.id
+
+        agent_replies._seen.discard(buddy_id)
+        agent_replies._seen.discard(sub_id)
+        sink = _RecordingSink()
+        service = _service(sink)
+        await report_agent_reply(service, session_factory, TENANT_ZERO, buddy_id, "Hi!")
+        await report_agent_reply(
+            service, session_factory, TENANT_ZERO, sub_id, "Working on it"
+        )
+        await service.aclose()
+
+        by_origin = [
+            declared(r) for r in sink.sent if r.name == "switch_core.agent_first_reply"
+        ]
+        assert len(by_origin) == 2
+        assert all(props["owners_first_agent"] is False for props in by_origin)
+
+    async def test_transient_failure_does_not_poison_seen_or_claim(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        from switch_core.db.session_scope import tenant_session
+
+        async with tenant_session(session_factory, TENANT_ZERO) as session:
+            agent = await _agent(session)
+            await session.commit()
+            agent_id = agent.id
+
+        agent_replies._seen.discard(agent_id)
+        sink = _RecordingSink()
+        service = _service(sink)
+        with patch.object(
+            agent_replies, "agent_origins", side_effect=RuntimeError("db blip")
+        ):
+            await report_agent_reply(
+                service, session_factory, TENANT_ZERO, agent_id, "first try"
+            )
+        assert agent_id not in agent_replies._seen
+        assert sink.sent == []
+
+        await report_agent_reply(
+            service, session_factory, TENANT_ZERO, agent_id, "second try"
+        )
+        await service.aclose()
+        assert agent_id in agent_replies._seen
+        assert [r.name for r in sink.sent] == ["switch_core.agent_first_reply"]
+
+    async def test_media_reply_counts_as_first_reply_without_unanswered_check(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        from switch_core.db.session_scope import tenant_session
+
+        async with tenant_session(session_factory, TENANT_ZERO) as session:
+            agent = await _agent(session)
+            await session.commit()
+            agent_id = agent.id
+
+        agent_replies._seen.discard(agent_id)
+        sink = _RecordingSink()
+        service = _service(sink)
+        await report_agent_reply(
+            service,
+            session_factory,
+            TENANT_ZERO,
+            agent_id,
+            agent_replies.UNANSWERED_PREFIX,
+            check_unanswered=False,
+        )
+        await service.aclose()
+        assert [r.name for r in sink.sent] == ["switch_core.agent_first_reply"]
+
+    async def test_gateway_create_refusal_reports_agent_create_refused(self) -> None:
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock, MagicMock
+
+        from switch_core.management import gateway_routes
+        from switch_core.management.errors import ManagementError
+
+        sink = _RecordingSink()
+        service = _service(sink)
+        management = MagicMock()
+        management.create_managed_agent = AsyncMock(
+            side_effect=ManagementError(409, "controller_offline", "offline")
+        )
+        with (
+            patch.object(agent_operations, "current_telemetry", return_value=service),
+            patch.object(gateway_routes, "require_tenant_id", return_value=TENANT_ZERO),
+            pytest.raises(ManagementError),
+        ):
+            await gateway_routes.create_managed_agent(
+                body=MagicMock(),
+                session=MagicMock(),
+                user=SimpleNamespace(id="u-1"),  # type: ignore[arg-type]
+                management=management,
+                protocol=MagicMock(),
+            )
+        await service.aclose()
+        assert [(r.name, declared(r)) for r in sink.sent] == [
+            (
+                "switch_core.agent_create_refused",
+                {
+                    "reason": "controller_offline",
+                    "from_template": False,
+                    "by_buddy": False,
+                },
+            )
+        ]

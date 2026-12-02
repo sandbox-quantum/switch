@@ -626,6 +626,22 @@ CREATE_REFUSAL_REASONS: frozenset[str] = frozenset(
 )
 
 
+def emit_create_refused(code: str, *, from_template: bool, by_buddy: bool) -> None:
+    """Emit `agent_create_refused` with a closed reason code. Never raises."""
+    telemetry = current_telemetry()
+    if telemetry is None or not telemetry.enabled:
+        return
+    emit_safely(
+        telemetry,
+        "agent_create_refused",
+        {
+            "reason": code if code in CREATE_REFUSAL_REASONS else "other",
+            "from_template": from_template,
+            "by_buddy": by_buddy,
+        },
+    )
+
+
 async def report_create_refused(
     session_factory: async_sessionmaker[AsyncSession],
     tenant_id: str,
@@ -650,14 +666,6 @@ async def report_create_refused(
                 acting_agent_id,
                 exc_info=True,
             )
-    emit_safely(
-        telemetry,
-        "agent_create_refused",
-        {
-            "reason": refused.code
-            if refused.code in CREATE_REFUSAL_REASONS
-            else "other",
-            "from_template": spec.from_template,
-            "by_buddy": by_buddy,
-        },
+    emit_create_refused(
+        refused.code, from_template=spec.from_template, by_buddy=by_buddy
     )

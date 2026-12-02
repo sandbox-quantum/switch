@@ -2354,6 +2354,16 @@ class AgentCore:
             logger.warning(
                 "Failed to clear typing indicator for room %s", room_id, exc_info=True
             )
+        telemetry = getattr(self, "telemetry", None)
+        if telemetry is not None and telemetry.enabled:
+            await report_agent_reply(
+                telemetry,
+                self.session_factory,
+                tenant_id,
+                agent_id,
+                "",
+                check_unanswered=False,
+            )
         result: dict[str, object] = {
             "event_id": posted[0]["event_id"],
             "mxc": posted[0]["mxc"],
