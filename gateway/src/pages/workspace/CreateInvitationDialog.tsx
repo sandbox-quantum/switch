@@ -20,7 +20,6 @@ import {
   Stack,
   TextField,
   Tooltip,
-  Typography,
 } from "@mui/material";
 import { useCallback, useState } from "react";
 import {
@@ -280,9 +279,7 @@ export default function CreateInvitationDialog({
                   placeholder={emails.length === 0 ? "name@company.com" : "Add another email…"}
                   error={invalid.length > 0}
                   helperText={
-                    invalid.length > 0
-                      ? `Not an e-mail address: ${invalid.join(", ")}`
-                      : "Each person gets their own invite. It works once, for 7 days, and only for someone signed in with that address."
+                    invalid.length > 0 ? `Not an e-mail address: ${invalid.join(", ")}` : undefined
                   }
                 />
               )}
@@ -294,9 +291,6 @@ export default function CreateInvitationDialog({
         {view.kind === "link" && (
           <Stack spacing={2} sx={{ pt: 1 }}>
             {error && <Alert severity="error">{error}</Alert>}
-            <Typography variant="body2" color="text.secondary">
-              Anyone with the link can join until it expires or runs out of uses.
-            </Typography>
             {roleField}
             <Stack direction="row" spacing={2}>
               <TextField
@@ -313,7 +307,6 @@ export default function CreateInvitationDialog({
                 ))}
               </TextField>
               <TextField
-                label="Or after"
                 type="number"
                 value={uses}
                 onChange={(e) => setUses(e.target.value)}

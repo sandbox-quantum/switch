@@ -418,15 +418,13 @@ export const InvitePeopleModal = observer(function InvitePeopleModal({
                   disabled={submitting}
                 />
               </div>
-              <FieldDescription>
-                {invalid.length > 0 ? (
+              {invalid.length > 0 && (
+                <FieldDescription>
                   <span className="text-destructive">
                     Not an e-mail address: {invalid.join(', ')}
                   </span>
-                ) : (
-                  'Each person gets their own invite. It works once, for 7 days, and only for someone signed in with that address.'
-                )}
-              </FieldDescription>
+                </FieldDescription>
+              )}
             </Field>
             {roleField}
             {error && (
@@ -439,9 +437,6 @@ export const InvitePeopleModal = observer(function InvitePeopleModal({
 
         {view.kind === 'link' && (
           <FieldGroup>
-            <p className="text-sm text-foreground-muted">
-              Anyone with the link can join until it expires or runs out of uses.
-            </p>
             {roleField}
             <div className="grid grid-cols-2 gap-3">
               <Field>
@@ -466,7 +461,9 @@ export const InvitePeopleModal = observer(function InvitePeopleModal({
                 </Select>
               </Field>
               <Field>
-                <FieldLabel htmlFor="invite-people-uses">Or after</FieldLabel>
+                <FieldLabel htmlFor="invite-people-uses" className="invisible">
+                  Uses
+                </FieldLabel>
                 <div className="relative">
                   <Input
                     id="invite-people-uses"
