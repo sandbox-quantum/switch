@@ -628,6 +628,7 @@ deployments installed after this ships — see
 | `first_agent_registered` | the first agent registers | `known_agent_type` |
 | `first_agent_connected` | the first agent comes online | `known_agent_type` |
 | `first_agent_session` | a host reports the first coding-agent session (`session_started`): an agent doing work | `known_agent_type`, `start_source` |
+| `first_useful_result` | a person clicks Yes / Not quite on the confirmation prompt after their first Buddy-created agent's first answer | `helpful`, `surface` (`console`, `web`, `slack`, `discord`, `teams`, `mattermost`, `telegram`, `google_chat`), `seconds_since_agent_created` |
 
 Released servers also sent `first_session_started` for the first agent coming
 online, the moment `first_agent_connected` now reports. It is no longer sent;

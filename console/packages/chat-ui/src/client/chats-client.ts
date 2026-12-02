@@ -362,4 +362,16 @@ export class ChatsClient {
   async renameChat(roomId: string, name: string): Promise<void> {
     await this.call(`/rooms/${encodeURIComponent(roomId)}`, { method: 'PATCH', body: { name } });
   }
+
+  async answerFirstResultFeedback(
+    roomId: string,
+    messageId: string,
+    helpful: boolean,
+    surface: 'console' | 'web'
+  ): Promise<void> {
+    await this.call(`${room(roomId)}/messages/${encodeURIComponent(messageId)}/feedback`, {
+      method: 'POST',
+      body: { helpful, surface },
+    });
+  }
 }

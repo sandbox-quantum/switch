@@ -1464,6 +1464,12 @@ ROUTES.update(
             MEMBERS_OF_IT,
             json={"requestId": "{tag}-message", "body": "hello"},
         ),
+        "POST /gateway/chats/{room_id}/messages/{message_id}/feedback": post(
+            f"{CHAT}/messages/no-such-message/feedback",
+            owner(ok=404, refused=403),
+            json={"helpful": True, "surface": "console"},
+            why="The people in it; there is no such message.",
+        ),
         "POST /gateway/chats/{room_id}/controls": post(
             f"{CHAT}/controls",
             owner(ok=409, refused=403),

@@ -86,6 +86,8 @@ export const consoleChatHost: ChatHost = {
     }),
   reconnectFeed: async (serverId) => void (await rpc.chats.connect(serverId)),
   restartSession: (sessionId) => rpc.sessions.restartAgent(sessionId),
+  answerFirstResultFeedback: (serverId, roomId, messageId, helpful) =>
+    rpc.chats.answerFirstResultFeedback(serverId, roomId, messageId, helpful),
   navigate: (target) => {
     if (target === 'home') {
       navigateHome();

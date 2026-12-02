@@ -3,7 +3,7 @@ import { CornerUpLeft, Loader2, RotateCw, X } from 'lucide-react';
 import { observer } from 'mobx-react-lite';
 import { Fragment, type ReactNode, useState } from 'react';
 import type { ChatApproval } from '../contracts/activity';
-import type { ChatAgent, ChatKickoff, ChatMessage } from '../contracts/chats';
+import type { ChatAgent, ChatFeedbackPrompt, ChatKickoff, ChatMessage } from '../contracts/chats';
 import {
   chatAgentNaming,
   isSessionStartingNotice,
@@ -400,13 +400,23 @@ export const ChatTimelineView = observer(function ChatTimelineView({
           serverId,
           isOwnBuddy
         );
-        const agentRow = notice || ended !== null || message.sender.kind === 'agent';
+        const agentRow =
+          message.feedbackPrompt == null &&
+          (notice || ended !== null || message.sender.kind === 'agent');
         const head = startsBlock(agentRow ? message.sender.agentId : null);
         const kickoff = message.sender.kind === 'system' ? message.kickoff : null;
         return (
           <Fragment key={message.messageId}>
             {separator}
-            {notice ? (
+            {message.feedbackPrompt != null ? (
+              <FirstResultFeedbackBar
+                messageId={message.messageId}
+                serverId={serverId}
+                roomId={timeline.roomId}
+                prompt={message.feedbackPrompt}
+                className={spacing()}
+              />
+            ) : notice ? (
               <AgentRow
                 id={messageAnchorId(message.messageId)}
                 className={spacing(head)}
@@ -725,6 +735,89 @@ function KickoffRow({
             <ChatMarkdown>{kickoff.agentNote}</ChatMarkdown>
           </div>
         </details>
+      )}
+    </div>
+  );
+}
+
+/**
+ * Compact one-time confirmation bar posted at the end of the first turn of a
+ * person's first Buddy-created agent.
+ */
+function FirstResultFeedbackBar({
+  messageId,
+  serverId,
+  roomId,
+  prompt,
+  className,
+}: {
+  messageId: string;
+  serverId: string;
+  roomId: string;
+  prompt: ChatFeedbackPrompt;
+  className?: string;
+}) {
+  const { answerFirstResultFeedback, toast } = useChatHost();
+  const [localAnswer, setLocalAnswer] = useState<'yes' | 'no' | null>(null);
+  const [submitting, setSubmitting] = useState(false);
+  const answer = localAnswer ?? prompt.answer;
+
+  const submit = async (helpful: boolean) => {
+    if (submitting || answer !== null) return;
+    const next: 'yes' | 'no' = helpful ? 'yes' : 'no';
+    setLocalAnswer(next);
+    if (!answerFirstResultFeedback) return;
+    setSubmitting(true);
+    try {
+      await answerFirstResultFeedback(serverId, roomId, messageId, helpful);
+    } catch {
+      setLocalAnswer(null);
+      toast({ title: 'Could not save feedback', variant: 'destructive' });
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  return (
+    <div
+      id={messageAnchorId(messageId)}
+      className={cn(
+        'flex flex-wrap items-center gap-2 pl-10 text-xs text-foreground-muted',
+        className
+      )}
+    >
+      {answer === 'yes' ? (
+        <span>Glad that helped!</span>
+      ) : answer === 'no' ? (
+        <span>
+          Got it — reply here to tell{' '}
+          <span className="font-medium text-foreground">{prompt.agentName}</span> what to tweak, or
+          ask switch-buddy.
+        </span>
+      ) : (
+        <>
+          <span>Was this first answer useful?</span>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className="h-6 px-2 text-xs"
+            disabled={submitting}
+            onClick={() => void submit(true)}
+          >
+            Yes, useful
+          </Button>
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            className="h-6 px-2 text-xs"
+            disabled={submitting}
+            onClick={() => void submit(false)}
+          >
+            Not quite
+          </Button>
+        </>
       )}
     </div>
   );

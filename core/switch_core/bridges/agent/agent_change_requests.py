@@ -500,7 +500,20 @@ async def hold_new_agent(
     pinned = replace(spec, machine=placement.machine_id)
 
     async def apply() -> None:
-        await port.create_agent(tenant_id, owner.id, pinned, protocol)
+        created = await port.create_agent(tenant_id, owner.id, pinned, protocol)
+        from switch_core.first_result_feedback import (
+            mark_buddy_first_agent_if_eligible,
+        )
+
+        async with protocol.session_factory() as session:
+            marked = await mark_buddy_first_agent_if_eligible(
+                session,
+                agent_id=created["agent_id"],
+                owner_id=owner.id,
+                creator_agent_id=caller_id,
+            )
+            if marked:
+                await session.commit()
 
     result = await _hold(
         protocol,

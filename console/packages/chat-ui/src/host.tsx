@@ -83,6 +83,13 @@ export type ChatHost = {
   reconnectFeed: (serverId: string) => Promise<void>;
   /** Restart an agent's session: only for local sessions the app can reach. */
   restartSession?: (sessionId: string) => Promise<void>;
+  /** Record a Yes / Not quite click on a first-result confirmation prompt. */
+  answerFirstResultFeedback?: (
+    serverId: string,
+    roomId: string,
+    messageId: string,
+    helpful: boolean
+  ) => Promise<void>;
   /** Navigate after a chat is removed: home, or to an agent's page. */
   navigate: (target: 'home' | { agent: string; chat?: string; room?: string }) => void;
   /** Whether the given room is currently the open chat. */

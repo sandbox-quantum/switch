@@ -155,3 +155,10 @@ export const unarchiveChat = (server: SwitchServer, roomId: string) =>
 
 export const renameChat = (server: SwitchServer, roomId: string, name: string) =>
   client(server).renameChat(roomId, name);
+
+export const answerFirstResultFeedback = (
+  server: SwitchServer,
+  roomId: string,
+  messageId: string,
+  helpful: boolean
+) => client(server).answerFirstResultFeedback(roomId, messageId, helpful, 'console');
