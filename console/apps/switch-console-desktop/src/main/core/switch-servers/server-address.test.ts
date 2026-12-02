@@ -72,7 +72,9 @@ describe('assertServerAddress', () => {
     await expect(assertServerAddress('https://switch.example.com/')).resolves.toBeUndefined();
     expect(fetchMock).toHaveBeenCalledWith(
       'https://switch.example.com/health',
-      expect.objectContaining({ headers: { Accept: 'application/json' } })
+      expect.objectContaining({
+        headers: { Accept: 'application/json', 'X-Switch-Client': 'console' },
+      })
     );
   });
 
@@ -117,7 +119,7 @@ describe('servesDashboard', () => {
     expect(await servesDashboard('https://switch.example.com/')).toBe(true);
     expect(fetchMock).toHaveBeenCalledWith(
       'https://switch.example.com/',
-      expect.objectContaining({ headers: { Accept: 'text/html' } })
+      expect.objectContaining({ headers: { Accept: 'text/html', 'X-Switch-Client': 'console' } })
     );
   });
 

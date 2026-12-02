@@ -1,3 +1,4 @@
+import { agentFetch } from '@sandboxaq/switch-agent-runtime';
 import type { SwitchAgentCredentials } from './switch-credentials';
 
 /**
@@ -10,16 +11,18 @@ import type { SwitchAgentCredentials } from './switch-credentials';
  * twice with two ideas of what a failure means.
  *
  * Throws on a non-OK response. Every caller is best-effort and logs, but a
- * message the room never received must not read as one it did.
+ * message the room never received must not read as one it did. A controller's
+ * relay token is never sent as it is: `agentFetch` signs the request and checks
+ * the relay's proof.
  */
 export async function postRoomMessage(
   creds: SwitchAgentCredentials,
   roomId: string,
   content: string
 ): Promise<void> {
-  const resp = await fetch(`${creds.apiEndpoint}/agents/${creds.agentId}/message`, {
+  const resp = await agentFetch(creds, `${creds.apiEndpoint}/agents/${creds.agentId}/message`, {
     method: 'POST',
-    headers: { Authorization: `Bearer ${creds.token}`, 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ room_id: roomId, content }),
   });
   if (!resp.ok) throw new Error(`HTTP ${resp.status}: ${await resp.text()}`);

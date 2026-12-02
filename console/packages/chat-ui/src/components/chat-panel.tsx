@@ -1,6 +1,6 @@
 import { Lock, UserPlus } from 'lucide-react';
 import { observer } from 'mobx-react-lite';
-import { type ReactNode, useEffect, useRef, useState } from 'react';
+import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react';
 import { SERVER_TOO_OLD_FOR_ACTIVITY } from '../contracts/activity';
 import type { ChatMessage, ChatSummary } from '../contracts/chats';
 import { useChatHost } from '../host';
@@ -16,7 +16,7 @@ import {
   useMessageScroller,
 } from '../ui/message-scroller';
 import { ChatComposer } from './chat-composer';
-import { Entrance, useChatEntrance } from './chat-entrance';
+import { Entrance, TypedEntranceSaid, useChatEntrance } from './chat-entrance';
 import { ChatTimelineView } from './chat-timeline';
 
 /** How often the session behind each agent is looked up again while the chat is open. */
@@ -98,6 +98,15 @@ export const ChatPanel = observer(function ChatPanel({
   const [replyTo, setReplyTo] = useState<ChatMessage | null>(null);
   const lost = timeline.accessLost || chatsStore.removed.has(roomId);
   const entrance = useChatEntrance(roomId);
+  const [typedSaid, setTypedSaid] = useState(false);
+  const onTypedSaid = useCallback(() => setTypedSaid(true), []);
+  // What is under a typed first message waits for it to be said; with no
+  // first agent message loaded to type, it comes as usual.
+  const typing =
+    entrance.typed &&
+    !typedSaid &&
+    !timeline.hasMore &&
+    timeline.messages.some((message) => message.sender.kind === 'agent');
 
   useEffect(() => {
     if (!timeline.loaded && !lost && !timeline.notMember) void timeline.load();
@@ -135,6 +144,11 @@ export const ChatPanel = observer(function ChatPanel({
     const timer = setInterval(() => read(true), REASONING_MS);
     return () => clearInterval(timer);
   }, [activities, working, turnIdsKey, activeTurnsKey]);
+
+  const composerDisabled =
+    chatsStore.streamState === 'offline' && !timeline.loaded
+      ? 'Switch cannot be reached right now.'
+      : null;
 
   if (lost)
     return (
@@ -176,19 +190,22 @@ export const ChatPanel = observer(function ChatPanel({
             {!timeline.loaded && timeline.loading ? (
               <p className="text-sm text-foreground-muted">Loading the conversation…</p>
             ) : (
-              <ChatTimelineView
-                serverId={serverId}
-                timeline={timeline}
-                agents={agents}
-                people={people.known}
-                activities={activities}
-                onReply={setReplyTo}
-                entrance={entrance}
-              />
+              <TypedEntranceSaid.Provider value={onTypedSaid}>
+                <ChatTimelineView
+                  serverId={serverId}
+                  timeline={timeline}
+                  agents={agents}
+                  people={people.known}
+                  activities={activities}
+                  onReply={setReplyTo}
+                  entrance={entrance}
+                  disabled={composerDisabled !== null}
+                />
+              </TypedEntranceSaid.Provider>
             )}
             {/* Under the first message, it comes in just after it. */}
-            {timeline.loaded && (
-              <Entrance play={entrance.firstAgent} order={1}>
+            {timeline.loaded && !typing && (
+              <Entrance play={entrance.firstAgent} order={entrance.typed ? 0 : 1}>
                 {afterMessages}
               </Entrance>
             )}
@@ -218,11 +235,7 @@ export const ChatPanel = observer(function ChatPanel({
         activities={activities}
         replyTo={replyTo}
         onClearReply={() => setReplyTo(null)}
-        disabled={
-          chatsStore.streamState === 'offline' && !timeline.loaded
-            ? 'Switch cannot be reached right now.'
-            : null
-        }
+        disabled={composerDisabled}
       />
     </div>
   );

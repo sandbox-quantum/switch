@@ -41,6 +41,8 @@ import type { AgentActivity, ControlRequest } from '../stores/chat-activity-stor
 import { type ChatDraft, chatDraftKey, readChatDraft, writeChatDraft } from '../stores/chat-drafts';
 import type { ChatFile, ChatTimeline } from '../stores/chat-timeline-store';
 import {
+  PROMPT_INPUT_BAR_CLASS,
+  PROMPT_INPUT_SUBMIT_SHAPE,
   PromptInput,
   PromptInputAttachments,
   PromptInputButton,
@@ -650,7 +652,10 @@ export const ChatComposer = observer(function ChatComposer({
       >
         <PromptInput
           onSubmit={send}
-          className="rounded-[20px] border-(--composer-border) bg-background shadow-(--composer-shadow) duration-200 focus-within:border-(--composer-border-focus)"
+          className={cn(
+            PROMPT_INPUT_BAR_CLASS,
+            'duration-200 focus-within:border-(--composer-border-focus)'
+          )}
         >
           <PromptInputAttachments
             items={files.map(({ id, file }) => ({ id, name: file.name, mediaType: file.type }))}
@@ -812,7 +817,7 @@ export const ChatComposer = observer(function ChatComposer({
                 }
                 variant="ghost"
                 size="icon-sm"
-                className="h-8 min-w-8 rounded-xl border-none bg-(--composer-send-bg) text-(--composer-send-fg) hover:bg-(--composer-send-bg-hover) active:bg-(--composer-send-bg-active) disabled:opacity-50"
+                className={cn('h-8 min-w-8', PROMPT_INPUT_SUBMIT_SHAPE)}
                 disabled={
                   disabled !== null || stopActivities.some((activity) => activity.pendingControl)
                 }

@@ -3136,6 +3136,11 @@ class BridgeMessageMap(TenantScoped, Base):
 # ── Telemetry bookkeeping ────────────────────────────────────────────────────
 
 
+# 32 bytes from two `gen_random_uuid()`s (a strong random source, built in
+# since PostgreSQL 13): 244 random bits, as no core function returns raw bytes.
+PSEUDONYM_KEY_DEFAULT = "decode(replace(gen_random_uuid()::text || gen_random_uuid()::text, '-', ''), 'hex')"
+
+
 class DeploymentIdentity(Base):
     """Who this installation is to the telemetry relay, and when it began.
 
@@ -3168,6 +3173,14 @@ class DeploymentIdentity(Base):
     )
     telemetry_enabled_since: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
+    )
+    # The key a person's telemetry pseudonyms are made with
+    # (`telemetry/pseudonyms.py`): 32 random bytes, made by the database, used
+    # for nothing else.
+    pseudonym_key: Mapped[bytes] = mapped_column(
+        LargeBinary,
+        nullable=False,
+        server_default=text(PSEUDONYM_KEY_DEFAULT),
     )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False

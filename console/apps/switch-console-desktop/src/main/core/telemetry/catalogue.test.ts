@@ -30,6 +30,7 @@ const CONTEXT: TelemetryContext = {
   internal: 'false',
   timeMs: 1_700_000_000_000,
   sessionId: 1_699_999_000_000,
+  userId: null,
 };
 
 /**

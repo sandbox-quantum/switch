@@ -2,6 +2,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import { MemoryRouter, useLocation } from "react-router";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { AppRoutes } from "./App";
+import { preferReducedMotion } from "./test/reducedMotion";
 import type { Session, TenantMembership } from "./data/api";
 import { AuthProvider } from "./data/AuthContext";
 import { gatewayFetch } from "./data/gatewayFetch";
@@ -23,6 +24,9 @@ vi.mock("./pages/auth/handOff", async (importOriginal) => ({
   leaveFor: vi.fn(),
 }));
 import { OPERATOR_ELSEWHERE, keepLinkForSignIn } from "./data/workspaceLink";
+
+// Before each test, since some unstub every global after theirs.
+beforeEach(() => preferReducedMotion());
 
 const acme: TenantMembership = {
   id: "t1",
@@ -975,6 +979,18 @@ describe("the layout", () => {
       await waitFor(() => expect(screen.queryByRole("menu", { name: "Switch product" })).toBeNull());
     });
 
+    it("offers the Switch Trust the server pairs with", async () => {
+      const routes = signedInAs("member");
+      const [status, body] = routes["/auth/session"];
+      routes["/auth/session"] = [status, { ...(body as object), trust_url: "https://trust.example.test" }];
+      mockFetch(routes);
+      renderAt("/rooms");
+      fireEvent.click(await screen.findByRole("button", { name: "Rooms" }));
+      const menu = await screen.findByRole("menu", { name: "Switch product" });
+      const trust = within(menu).getByRole("menuitemradio", { name: /^Trust/ });
+      expect(trust.getAttribute("href")).toBe("https://trust.example.test");
+    });
+
     it("names only the workspace where it belongs to no organization", async () => {
       mockFetch(signedInAs("member", { inOrganization: false }));
       renderAt("/agents");
@@ -1846,6 +1862,31 @@ describe("signing in", () => {
     await landsOn("/login?next=%2Frooms");
     expect(await screen.findByRole("button", { name: "Continue with Example SSO" })).toBeTruthy();
     expect(leaveFor).not.toHaveBeenCalled();
+  });
+
+  it("says why a sign-in failed even while an earlier session still stands", async () => {
+    // Signing in again for an organization change, say, from a browser whose
+    // session goes on: the reason isn't dropped on the way to the page.
+    mockFetch(signedInAs("member"));
+    renderAt("/login?sign_in_error=account_conflict&next=%2Fsettings%2Forg%2Fgeneral");
+    expect(
+      await screen.findByText(/isn't linked to this sign-in yet[\s\S]*still signed in as before/),
+    ).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    await landsOn("/settings/org/general");
+  });
+
+  it("says why a sign-in failed to someone still setting up, then goes on", async () => {
+    // Signing in again from onboarding (to pick up an invitation, say).
+    mockFetch({
+      "/auth/session": [200, session({ state: "needs_workspace" })],
+      "/feature-flags": [200, { flags: [] }],
+    });
+    renderAt("/login?sign_in_error=cancelled");
+    expect(await screen.findByText(/Signing in was cancelled\.[\s\S]*still signed in as before/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    await landsOn("/");
+    expect(await screen.findByText("Welcome to Switch")).toBeTruthy();
   });
 
   it("names a sign-in failure it has no words for", async () => {

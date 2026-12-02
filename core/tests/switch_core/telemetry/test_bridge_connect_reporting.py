@@ -40,6 +40,7 @@ from switch_core.db.stores.client_store import ClientStore
 from switch_core.db.stores.collaboration_bridge_store import CollaborationBridgeStore
 from switch_core.db.stores.room_store import RoomStore
 from switch_core.keys import Keyring
+from switch_core.telemetry.pseudonyms import Pseudonyms
 from switch_core.telemetry.service import TelemetryService
 from switch_core.telemetry.sink import TelemetryRecord
 from tests.ownership import SoleOwner
@@ -82,6 +83,7 @@ def _service_with_telemetry(
         telemetry_environment="prod",
         telemetry_internal=False,
         deployment_kind="self_hosted",
+        pseudonyms=Pseudonyms(bytes(32)),
         session_factory=session_factory,
         installed_at=installed_at,
     )

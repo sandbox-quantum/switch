@@ -7,6 +7,7 @@ import { TriangleAlert } from 'lucide-react';
 import { observer } from 'mobx-react-lite';
 import { useEffect, useState } from 'react';
 import { cloudBoxesFull } from '@renderer/features/locations/components/add-agent-modal/cloud-boxes-full';
+import { reportOnboardingAction } from '@renderer/features/onboarding/onboarding-telemetry';
 import { failureText } from '@renderer/lib/errors/describe-failure';
 import { toast } from '@renderer/lib/hooks/use-toast';
 import { rpc } from '@renderer/lib/ipc';
@@ -178,6 +179,8 @@ export function useServerSignIn(serverId: string): ServerSignIn {
     configChecking: switchServersStore.authConfigChecking(serverId),
     mode,
     setMode: (next) => {
+      if (next !== mode)
+        reportOnboardingAction(next === 'signUp' ? 'sign_up_chosen' : 'sign_in_chosen', serverId);
       setModeState(next);
       setFieldErrors({});
       setError(null);

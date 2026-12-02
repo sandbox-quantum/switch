@@ -1,6 +1,10 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import SetupGate from "./SetupGate";
+import { preferReducedMotion } from "../../test/reducedMotion";
+
+// Before each test, since some unstub every global after theirs.
+beforeEach(() => preferReducedMotion());
 
 const api = vi.hoisted(() => ({
   fetchTeamSurvey: vi.fn(),
@@ -27,11 +31,13 @@ const choices = {
   company_size: ["1-10", "11-50", "51-200", "201-1,000", "1,000+"],
   role: ["AI / ML Engineer", "Platform / DevOps", "Other"],
   use_cases: ["Coding agents for my team", "Agents in Slack or Teams", "Internal tools"],
+  heard_from: ["Search engine", "A colleague or friend", "Other"],
 };
 const answers = {
   company_size: "51-200",
   role: "AI / ML Engineer",
   use_cases: ["Agents in Slack or Teams", "Internal tools"],
+  heard_from: null,
 };
 
 function server({
@@ -147,7 +153,7 @@ describe("SetupGate", () => {
     server({ answered: true, accepted: null });
     renderGate();
     expect(
-      await screen.findByText("Switch is offered under this license. Read it, then accept it to get started."),
+      await screen.findByText(/^First things first – the license/),
     ).toBeTruthy();
     expect(screen.queryByText(/has changed/)).toBeNull();
     fireEvent.click(await screen.findByRole("button", { name: "I have reviewed and accept the license" }));
@@ -250,5 +256,23 @@ describe("SetupGate", () => {
     expect(screen.queryByText("The dashboard")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Try again" }));
     expect(await screen.findByText("The dashboard")).toBeTruthy();
+  });
+
+  it("asks how they heard about Switch, and sends the answer when given", async () => {
+    server({ answered: false, accepted: "v2" });
+    renderGate();
+    await screen.findByRole("heading", { name: "Tell us about your team" });
+    const pick = (group: string, choice: string) =>
+      fireEvent.click(within(screen.getByRole("radiogroup", { name: group })).getByRole("radio", { name: choice }));
+    pick("Company size", "51-200");
+    pick("Your role", "AI / ML Engineer");
+    fireEvent.click(screen.getByRole("checkbox", { name: "Internal tools" }));
+    pick("How did you hear about Switch? (optional)", "A colleague or friend");
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    await waitFor(() =>
+      expect(api.answerTeamSurvey).toHaveBeenCalledWith(
+        expect.objectContaining({ heard_from: "A colleague or friend" }),
+      ),
+    );
   });
 });

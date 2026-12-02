@@ -3,7 +3,7 @@ import { connect, createServer, type Server, type Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import type { AgentBridgeEvent } from '@sandboxaq/switch-agent-runtime';
+import { type AgentBridgeEvent, signRelayRequest } from '@sandboxaq/switch-agent-runtime';
 import {
   generateSealingKeyPair,
   HUB_CLOSE,
@@ -767,7 +767,12 @@ describe('runController on a split box: refused tickets', () => {
     const { hub, token } = runtime.credentials.get('agent-1')!;
     const hello = (ticket?: string) =>
       new Promise<number | 'open'>((resolve) => {
-        const ws = new WebSocket(hub, { headers: { Authorization: `Bearer ${token}` } });
+        const ws = new WebSocket(hub, {
+          headers: {
+            Authorization: signRelayRequest(token, 'agent-1', 'GET', new URL(hub).pathname)
+              .authorization,
+          },
+        });
         ws.on('open', () =>
           ws.send(
             JSON.stringify({

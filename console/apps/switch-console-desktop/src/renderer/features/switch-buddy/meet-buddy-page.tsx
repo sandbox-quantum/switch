@@ -1,3 +1,4 @@
+import { buddyIntroLines } from '@switch-console/chat-ui/components/buddy-intro-lines';
 import { BuddyStartCard } from '@switch-console/chat-ui/components/buddy-start-card';
 import { MeetBuddyIntro } from '@switch-console/chat-ui/components/meet-buddy-intro';
 import { Button } from '@switch-console/chat-ui/primitives/button';
@@ -99,6 +100,18 @@ export const MeetBuddyPage = observer(function MeetBuddyPage({
     [firstDecided, providers]
   );
   const existing = findBuddy(useManagedAgents(serverId).data);
+  // Where the check of this computer's providers left the person, once each:
+  // it gave up waiting for the computer, or found nothing signed in to start with.
+  useEffect(() => {
+    if (outOfPatience && !machineReady) reportBuddyStep('providers_gave_up', null, serverId);
+  }, [outOfPatience, machineReady, serverId]);
+  useEffect(() => {
+    if (firstDecided !== null && firstDecided.length === 0)
+      reportBuddyStep('no_provider_ready', null, serverId);
+  }, [firstDecided, serverId]);
+  useEffect(() => {
+    if (computer.kind === 'failed') reportBuddyStep('computer_failed', null, serverId);
+  }, [computer.kind, serverId]);
   const { starting, error, start } = useStartBuddy({
     serverId,
     workspaceId,
@@ -110,25 +123,32 @@ export const MeetBuddyPage = observer(function MeetBuddyPage({
   const [pickedWhileOff, setPickedWhileOff] = useState<string | null>(null);
   const asking = computer.kind === 'off' ? pickedWhileOff : null;
   const pick = (providerId: string) => {
-    if (computer.kind === 'off') setPickedWhileOff(providerId);
-    else start(providerId);
+    if (computer.kind === 'off') {
+      reportBuddyStep('computer_consent_shown', providerId, serverId);
+      setPickedWhileOff(providerId);
+    } else start(providerId);
   };
   const turnOnAndStart = (providerId: string) => {
+    reportBuddyStep('computer_turned_on', providerId, serverId);
     setPickedWhileOff(null);
     void thisComputer.turnOn();
     start(providerId);
+  };
+  const retryComputer = () => {
+    reportBuddyStep('computer_retry', null, serverId);
+    thisComputer.retry();
   };
   const firstName = firstNameOf(buddyPerson(serverId).name);
   // The opening plays once: back from setting up a provider, it is at rest.
   const introPlayed = useRef(false);
 
   const skip = () => {
-    reportBuddyStep('skip', null);
+    reportBuddyStep('skip', null, serverId);
     onSkip();
   };
 
   const openSetup = () => {
-    reportBuddyStep('setup_opened', null);
+    reportBuddyStep('setup_opened', null, serverId);
     onSetupOpened();
     setSettingUp(true);
   };
@@ -147,7 +167,13 @@ export const MeetBuddyPage = observer(function MeetBuddyPage({
         exit={exit}
         footer={
           <>
-            <Button variant="outline" onClick={() => setSettingUp(false)}>
+            <Button
+              variant="outline"
+              onClick={() => {
+                reportBuddyStep('back', null, serverId);
+                setSettingUp(false);
+              }}
+            >
               Back
             </Button>
             <Button variant="ghost" onClick={skip}>
@@ -176,7 +202,7 @@ export const MeetBuddyPage = observer(function MeetBuddyPage({
         existing ? (
           <Button
             onClick={() => {
-              reportBuddyStep('opened_existing', null);
+              reportBuddyStep('opened_existing', null, serverId);
               onCreated(existing);
             }}
           >
@@ -186,8 +212,9 @@ export const MeetBuddyPage = observer(function MeetBuddyPage({
       }
     >
       <MeetBuddyIntro
-        firstName={firstName}
-        here="Console"
+        avatar={false}
+        lastLineId={null}
+        lines={buddyIntroLines(firstName, 'Console')}
         play={!introPlayed.current}
         onPlayed={() => {
           introPlayed.current = true;
@@ -209,7 +236,10 @@ export const MeetBuddyPage = observer(function MeetBuddyPage({
                   label="This computer"
                   sshHost={null}
                   confirmLabel="Turn on and start"
-                  onCancel={() => setPickedWhileOff(null)}
+                  onCancel={() => {
+                    reportBuddyStep('computer_cancelled', asking, serverId);
+                    setPickedWhileOff(null);
+                  }}
                   onConfirm={() => turnOnAndStart(asking)}
                 />
               )}
@@ -222,8 +252,11 @@ export const MeetBuddyPage = observer(function MeetBuddyPage({
           <ComputerNote
             serverId={serverId}
             computer={computer}
-            onRetry={thisComputer.retry}
-            onTurnOn={() => void thisComputer.turnOn()}
+            onRetry={retryComputer}
+            onTurnOn={() => {
+              reportBuddyStep('computer_turned_on', null, serverId);
+              void thisComputer.turnOn();
+            }}
           />
         </div>
       )}
@@ -232,7 +265,7 @@ export const MeetBuddyPage = observer(function MeetBuddyPage({
           <p role="alert" className="text-center text-sm text-destructive">
             {computer.error}
           </p>
-          <Button variant="outline" size="sm" onClick={thisComputer.retry}>
+          <Button variant="outline" size="sm" onClick={retryComputer}>
             Try again
           </Button>
         </div>
@@ -258,6 +291,7 @@ export function StartChoices(props: {
   return (
     <BuddyStartCard
       {...props}
+      heading="Pick an AI provider to get started"
       icon={(id, size) => <AgentIcon id={id} size={size} />}
       readyTag="Signed in locally"
       info={<TermInfo term="provider" />}

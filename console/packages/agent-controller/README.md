@@ -699,10 +699,36 @@ session hosts it launches with `process.execPath` run as Node too.
   with a token minted for that agent (`swlr_…`) as `SWITCH_API_TOKEN`. A token the
   relay did not mint is refused with `401`; while the controller is still starting,
   with `503`.
+- **The token never crosses the port.** Any local process can bind the port while
+  the controller restarts, so the agent host signs each request instead
+  (`Authorization: SwitchRelay-v1 agent=…,ts=…,nonce=…,mac=…`, an HMAC with a key
+  derived from the token over the method, path, agent, time and nonce), and the
+  relay answers with a proof over the nonce (`X-Switch-Relay-Proof`; on the hub, a
+  `relay_proof` first frame). The agent host reads no answer, and sends no hub hello,
+  without it, and keeps retrying. The relay takes each signature once, within a
+  minute, and only if it was made after the relay began listening: one made while
+  the port was free may have gone to whoever held it. If the clock steps back past
+  when the relay began listening, the relay counts as listening from then, and logs
+  it.
+- **Refusals the relay can prove carry a proof too**, bound to their status and
+  code (`X-Switch-Relay-Refusal`: `signature_invalid`, `signature_stale`,
+  `signature_reused`, `agent_not_assigned`; on the hub, a `relay_refused` frame and
+  close `4403`). The agent host takes one as final, except a stale or reused
+  signature, which it signs again once. A refusal made without the agent's key (an
+  agent the relay does not know, or `503` while it starts) carries none: the agent
+  host treats it as it treats a squatter's answer, logs it as an error, and
+  retries. An agent host that cannot connect at all only warns.
+- **An agent host from before signing sends its relay token as a bearer.** The relay
+  takes that only from an agent whose running host is on another shared-host bundle
+  than the controller's (an outdated host, restarted onto the controller's bundle
+  once none of its sessions is mid-turn), logs a warning for each such request,
+  and answers it without a proof, as that host expects. Once the host runs the
+  controller's bundle, or from any other agent, a bearer is refused with `401`
+  (`relay_signature_required`). See `relay-auth.ts` in `switch-agent-runtime`.
 - It serves no event stream and no connection bookkeeping of the agent protocol
   (`GET /agents/{id}/events`, `POST /agents/{id}/connection/…` answer `410`): the
   controller holds each agent's connection to Switch itself.
-- **The hub**, at `ws://127.0.0.1:<port>/hub` with the agent's relay token, named in
+- **The hub**, at `ws://127.0.0.1:<port>/hub` with a signed upgrade, named in
   the credentials file as `SWITCH_AGENT_HUB`. An agent host in a process of its own
   hears its events there: the hub sends each event, gap, room control and approval
   outcome as a request, and counts it handled when the agent host answers `done`, as

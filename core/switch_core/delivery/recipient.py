@@ -136,6 +136,7 @@ if TYPE_CHECKING:
     from switch_core.db.stores.room_role_store import RoomRoleStore
     from switch_core.db.stores.room_store import RoomStore
     from switch_core.delivery.conversation import ConversationDecision
+    from switch_core.telemetry import TelemetryService
     from switch_core.telemetry.messages import MessageTelemetry
 
 logger = logging.getLogger(__name__)
@@ -221,6 +222,9 @@ class RecipientServices:
     connections: AgentConnectionRegistry
     frontend_base_url: str | None
     message_telemetry: MessageTelemetry
+    # What a room command reports about itself (`session_control`); None
+    # where nothing is wired.
+    telemetry: TelemetryService | None
     # The process's announcer, through which the router announces the rows it
     # writes once they have committed (`announcer.py`). Without one, the
     # triggers announce them from inside the transaction, as they did.
@@ -673,6 +677,7 @@ class AgentRecipient:
         self._external_user_store = services.external_user_store
         self._connections = services.connections
         self._message_telemetry = services.message_telemetry
+        self.telemetry = services.telemetry
         self._frontend_base_url = (
             services.frontend_base_url.rstrip("/")
             if services.frontend_base_url
@@ -2154,11 +2159,11 @@ class AgentRecipient:
             self._message_telemetry.agent_addressed(
                 tenant_id=self.tenant_id,
                 room_id=meta.room_id,
+                agent_client_id=self.agent.client_id,
                 sender_transport_user_id=event.sender,
                 from_platform=PLATFORM_MARKER in event.content,
                 from_app=event.content.get(SENDER_IS_APP_MARKER) is True,
                 agent_metadata=self.agent.metadata_,
-                agent_client_id=self.agent.client_id,
                 agent_live=agent_live,
                 has_attachment=has_attachment,
             )

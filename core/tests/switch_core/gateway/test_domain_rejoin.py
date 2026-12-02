@@ -11,12 +11,14 @@ from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
 
+import pytest
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.db.models import TenantMember
 from switch_core.db.session_scope import tenant_session
 from switch_core.db.stores.invitation_store import InvitationStore
 from switch_core.db.stores.join_domain_store import JoinDomainStore
+from switch_core.gateway import tenants
 from tests.switch_core.gateway.test_tenant_api_routes import (
     TENANT_A,
     _app,
@@ -25,6 +27,7 @@ from tests.switch_core.gateway.test_tenant_api_routes import (
     _make_tenant,
     _token,
 )
+from tests.telemetry_records import recording_telemetry
 
 DOMAIN = "acme.test"
 
@@ -83,7 +86,10 @@ async def test_someone_an_admin_removed_is_not_let_back_in_by_their_domain(
 
 async def test_an_invitation_lets_them_back_and_leaving_on_their_own_keeps_the_domain(
     session_factory: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    service, sink = recording_telemetry()
+    monkeypatch.setattr(tenants, "current_telemetry", lambda: service)
     admin, person = await _open_workspace(session_factory)
     app = _app(session_factory)
     async with _client(app, _token(admin, f"admin@{DOMAIN}", TENANT_A)) as client:
@@ -115,3 +121,12 @@ async def test_an_invitation_lets_them_back_and_leaving_on_their_own_keeps_the_d
     assert [t["tenant_id"] for t in offered.json()] == [TENANT_A]
     assert joined.status_code == 200, joined.text
     assert await _is_member(session_factory, person)
+    # Removed, back by a link, left, back by the domain: each as it happened.
+    assert sink.events("workspace_member_removed") == [
+        {"removed_by": "admin"},
+        {"removed_by": "self"},
+    ]
+    assert sink.events("workspace_member_joined") == [
+        {"via": "invite_link", "role": "admin"},
+        {"via": "domain", "role": "member"},
+    ]

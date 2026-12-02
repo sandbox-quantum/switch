@@ -76,13 +76,17 @@ from switch_core.room_policy import (
 )
 from switch_core.telemetry import TelemetryService, emit_safely
 from switch_core.telemetry.ages import age_days
-from switch_core.telemetry.origins import is_buddy
+from switch_core.telemetry.attribution import current_attribution
+from switch_core.telemetry.buddies import Buddy, as_owners, find_buddy
+from switch_core.telemetry.milestones import reach
+from switch_core.telemetry.service import emit_safely_as
 from switch_core.telemetry.snapshot import (
     normalise_actor_kind,
     normalise_channel_type,
     normalise_platform,
     room_had_human_activity,
 )
+from switch_core.telemetry.templates import template_of_room
 from switch_core.tenant_context import tenant_scope
 
 if TYPE_CHECKING:
@@ -757,9 +761,14 @@ class RoomService:
         bridge_id: str,
         channel_type: ChannelType,
         owner_user_id: str | None,
+        *,
+        owner_optional: bool = False,
     ) -> ExternalUser | None:
         """The platform account of the person a new channel is for, to put in
         it; None when there is nobody to put in.
+
+        ``owner_optional`` is for a room an agent makes for people it names:
+        see `_private_channel_creator`.
 
         A public channel is open to anyone, so the person is added only for
         convenience: without a confirmed account, or on a platform where
@@ -773,7 +782,11 @@ class RoomService:
             accounts = await self._confirmed_accounts(bridge_id, owner_user_id)
             return accounts[0] if accounts else None
         return await self._private_channel_creator(
-            collaboration_core, bridge_id, channel_type, owner_user_id
+            collaboration_core,
+            bridge_id,
+            channel_type,
+            owner_user_id,
+            owner_optional=owner_optional,
         )
 
     async def _private_channel_creator(
@@ -782,6 +795,8 @@ class RoomService:
         bridge_id: str,
         channel_type: ChannelType,
         owner_user_id: str | None,
+        *,
+        owner_optional: bool = False,
     ) -> ExternalUser | None:
         """The platform account of the person a new private channel is for;
         None for any other kind of channel.
@@ -794,6 +809,13 @@ class RoomService:
         them its owner (Teams), is more than recognising them, so an
         unconfirmed claim is not enough. Refused before the platform is asked
         when there is no such account, so nothing is left behind.
+
+        ``owner_optional`` is set when an agent makes the room for people it
+        names: they are who gets in, and the owner's account is only a
+        fallback for when none of them can be added, so its absence is not a
+        refusal — the platform's own account (bot or admin) made the channel
+        and can let people in later. Not where the platform needs an owner
+        named as the channel is made (Teams), which still refuses.
         """
         if channel_type != "channel_private":
             return None
@@ -804,6 +826,8 @@ class RoomService:
         for candidate in candidates:
             if not needs_owner or adapter.can_own_channel(candidate.external_user_id):
                 return candidate
+        if owner_optional and not needs_owner:
+            return None
         if candidates:
             raise PrivateChannelOwnerMissing(
                 f"A private {platform} channel needs an owner, and the {platform} "
@@ -835,6 +859,7 @@ class RoomService:
         channel_type: ChannelType,
         *,
         owner_user_id: str | None,
+        owner_optional: bool = False,
     ) -> tuple[CreatedChannel, ExternalUser | None]:
         """Make a new channel for a room: the channel, and the account of the
         person it is for when they are to be put in it (`_channel_creator`).
@@ -844,7 +869,11 @@ class RoomService:
         the caller adds them, with `_add_creator_to_channel`, once the room is
         bound to the channel."""
         creator = await self._channel_creator(
-            collaboration_core, bridge_id, channel_type, owner_user_id
+            collaboration_core,
+            bridge_id,
+            channel_type,
+            owner_user_id,
+            owner_optional=owner_optional,
         )
         adapter = collaboration_core.adapter
         if (
@@ -937,6 +966,84 @@ class RoomService:
         ):
             return ChannelInUse(external_channel_id)
         return error
+
+    @classmethod
+    async def _add_people_to_new_channel(
+        cls,
+        collaboration_core: CollaborationCore,
+        room_id: str,
+        transport_room_id: str,
+        external_channel_id: str,
+        creator: ExternalUser | None,
+        channel_type: ChannelType,
+        user_names: list[str],
+        *,
+        creator_is_fallback: bool,
+    ) -> list[dict[str, Any]]:
+        """Put the people a new channel is for into it and into its room;
+        report, `failed_attachments`-shaped, whoever the platform or Switch
+        could not add.
+
+        Usually that is its creator (`_add_creator_to_channel`) and the people
+        named. With ``creator_is_fallback`` — a room an agent makes for people
+        it names — the creator, the agent's owner, is put in only when none of
+        the named people could be, so the channel is not left with only the
+        platform's own account in it. Where the creator was already made a
+        private channel's owner as it was made (Teams), they are in it either
+        way.
+        """
+        adapter = collaboration_core.adapter
+        owner_at_creation = (
+            channel_type == "channel_private" and adapter.private_channel_needs_owner
+        )
+        if not creator_is_fallback or owner_at_creation or not user_names:
+            failures = await cls._add_creator_to_channel(
+                collaboration_core,
+                room_id,
+                transport_room_id,
+                external_channel_id,
+                creator,
+                channel_type,
+            )
+            if user_names:
+                failures += await cls._add_users_to_channel(
+                    collaboration_core,
+                    external_channel_id,
+                    user_names,
+                    already_added=(
+                        {creator.external_user_id} if creator is not None else ()
+                    ),
+                )
+                await collaboration_core.ensure_users_in_room(
+                    room_id, transport_room_id, user_names
+                )
+            return failures
+
+        failures = await cls._add_users_to_channel(
+            collaboration_core, external_channel_id, user_names
+        )
+        await collaboration_core.ensure_users_in_room(
+            room_id, transport_room_id, user_names
+        )
+        missed = {failure["id"] for failure in failures}
+        if any(name not in missed for name in user_names):
+            return failures
+        logger.info(
+            "None of the %d people named for new %s %s could be added; adding "
+            "the room's owner instead",
+            len(set(user_names)),
+            channel_type,
+            external_channel_id,
+        )
+        failures += await cls._add_creator_to_channel(
+            collaboration_core,
+            room_id,
+            transport_room_id,
+            external_channel_id,
+            creator,
+            channel_type,
+        )
+        return failures
 
     @staticmethod
     async def _add_users_to_channel(
@@ -1071,6 +1178,11 @@ class RoomService:
                 if config.read_visibility == "public"
                 else "channel_private"
             )
+        # A room an agent makes for people it names is for them, not for the
+        # agent's owner: the owner stays the room's owner in Switch but is put
+        # in its channel and room only when none of the named people can be
+        # (`_add_people_to_new_channel`).
+        for_named_people = config.created_by_kind == "agent" and bool(config.user_names)
         # With no choice made, a private channel its creator cannot be put in
         # would be one nobody can open: it is made public instead, and said so.
         # Never for a template's room: a template run shows no choice before it
@@ -1089,6 +1201,7 @@ class RoomService:
                     bridge_id,  # type: ignore[arg-type]
                     channel_type,
                     config.owner_id,
+                    owner_optional=for_named_people,
                 )
             except PrivateChannelOwnerMissing:
                 platform = collaboration_core.adapter.platform_name
@@ -1174,6 +1287,7 @@ class RoomService:
                     config.description,
                     channel_type,
                     owner_user_id=config.owner_id,
+                    owner_optional=for_named_people,
                 )
                 external_channel_id = created.id
                 created_channel_name = created.name
@@ -1318,12 +1432,18 @@ class RoomService:
         # `await` there is evaluated before `emit_safely` is entered, outside
         # the guard meant to contain it.
         platform = await self._bridge_platform(bridge_id)
-        created_by_buddy = await self._made_by_buddy(config.created_by_agent_id)
+        buddy = await self._made_by_buddy(room.tenant_id, config.created_by_agent_id)
 
-        emit_safely(
+        # A room a switch-buddy made is its owner's, as every buddy event is
+        # (`telemetry/buddies.py`).
+        emit_safely_as(
             self._telemetry,
             "room_created",
+            as_owners(buddy.owner) if buddy is not None else current_attribution(),
             {
+                "template": template_of_room(
+                    config.from_template, config.template_name
+                ),
                 "channel_type": normalise_channel_type(channel_type),
                 "bridge_platform": platform,
                 "agent_count": len(agent_ids),
@@ -1332,13 +1452,14 @@ class RoomService:
                 "created_by_kind": config.created_by_kind,
                 "from_template": config.from_template,
                 "console_chat": config.chat_operation_id is not None,
-                "created_by_buddy": created_by_buddy,
+                "created_by_buddy": buddy is not None,
             },
         )
         for spec in config.roles or []:
             emit_safely(
                 self._telemetry, "room_role_defined", {"exclusive": spec.exclusive}
             )
+        self._reach_first_room(config, channel_type, buddy)
 
         # Only a room a person made counts as activation. Guarded like the
         # emit above it: this runs ahead of the invite, the agent adds and the
@@ -1382,26 +1503,16 @@ class RoomService:
             await collaboration_core.adapter.add_agents_to_channel(
                 external_channel_id, agent_names
             )
-            unreachable_users = await self._add_creator_to_channel(
+            unreachable_users = await self._add_people_to_new_channel(
                 collaboration_core,
                 room.id,
                 transport_room_id,
                 external_channel_id,
                 creator,
                 channel_type,
+                config.user_names or [],
+                creator_is_fallback=for_named_people,
             )
-            if config.user_names:
-                unreachable_users += await self._add_users_to_channel(
-                    collaboration_core,
-                    external_channel_id,
-                    config.user_names,
-                    already_added=(
-                        {creator.external_user_id} if creator is not None else ()
-                    ),
-                )
-                await collaboration_core.ensure_users_in_room(
-                    room.id, transport_room_id, config.user_names
-                )
 
         if bridge_id is None:
             creator_id = (
@@ -1997,22 +2108,48 @@ class RoomService:
             )
         return changed
 
-    async def _made_by_buddy(self, agent_id: str | None) -> bool:
-        """Whether `agent_id` is a switch-buddy, for `room_created`. False with
-        no agent, while telemetry is off, and when it cannot be read: the room
-        is already made, and a lookup must not fail its creation."""
+    async def _made_by_buddy(
+        self, tenant_id: str, agent_id: str | None
+    ) -> Buddy | None:
+        """The switch-buddy that made a room, for `room_created`, or None: with
+        no agent, while telemetry is off, and when it cannot be read, as the
+        room is already made and a lookup must not fail its creation."""
         if agent_id is None or self._telemetry is None or not self._telemetry.enabled:
-            return False
+            return None
         try:
-            async with self._session_factory() as session:
-                return await is_buddy(session, agent_id)
+            async with tenant_session(self._session_factory, tenant_id) as session:
+                return await find_buddy(session, tenant_id, agent_id)
         except Exception:
             logger.warning(
                 "Could not read whether agent %s is a switch-buddy",
                 agent_id,
                 exc_info=True,
             )
-            return False
+            return None
+
+    def _reach_first_room(
+        self, config: RoomCreateConfig, channel_type: str, buddy: Buddy | None
+    ) -> None:
+        """A person's `first_room` milestone: a room that is not a direct chat,
+        made by them, by a template they ran, or by their switch-buddy. A room
+        another agent made, or Switch adopted from a channel, is nobody's."""
+        if channel_type == "direct":
+            return
+        if buddy is not None:
+            person, route = buddy.owner, "buddy"
+        elif config.created_by_kind == "user":
+            person = config.created_by
+            route = "template" if config.from_template else "manual"
+        else:
+            return
+        reach(
+            self._telemetry,
+            self._session_factory,
+            person=person,
+            milestone="first_room",
+            route=route,
+            source=current_attribution().source,
+        )
 
     async def _bridge_platform(self, bridge_id: str | None) -> str:
         """The platform a bridge id names, as the telemetry catalogue spells it.
@@ -2059,19 +2196,34 @@ class RoomService:
             return "unknown"
         return "true" if active else "false"
 
-    async def add_users_to_room(self, room_id: str, user_names: list[str]) -> list[str]:
+    async def add_users_to_room(
+        self,
+        room_id: str,
+        user_names: list[str],
+        *,
+        via: Literal["person", "agent"],
+    ) -> list[str]:
         """Add users to a bridged room; returns the names that did not make it
         (added users are omitted from the result).
 
         Two ways to miss. The bridge may have no external user for the name —
         the person has not yet signed into that workspace — or the platform may
         refuse to add someone it does know. Both come back here, because to the
-        caller they are the same fact: that person is not in the room."""
+        caller they are the same fact: that person is not in the room.
+
+        A room no messaging app carries can gain nobody, and that refusal is
+        counted (`room_users_add_refused`), with whether a person or an agent
+        asked (`via`)."""
         async with self._session_factory() as session:
             room = await self._room_store.get(session, room_id)
             if room is None:
                 raise ValueError(f"Room not found: {room_id}")
         if not room.bridge_id or not room.external_channel_id:
+            emit_safely(
+                self._telemetry,
+                "room_users_add_refused",
+                {"reason": "not_bridged", "via": via},
+            )
             raise ValueError(f"Room {room_id} is not bridged")
         collaboration_core = self._collab_lifecycle.get(room.bridge_id)
         if collaboration_core is None:
@@ -2084,6 +2236,7 @@ class RoomService:
         )
         by_id = {resolved[name]: name for name in resolved_names}
         unresolved.extend(by_id.get(fid, fid) for fid in failed_ids)
+        people_before = await self._people_in_room(room.id)
         await collaboration_core.ensure_users_in_room(
             room.id, room.transport_room_id, resolved_names
         )
@@ -2096,10 +2249,27 @@ class RoomService:
                 room_id,
                 unresolved,
             )
-        # Resolved, not requested: an unknown name adds nobody.
-        if added := max(len(user_names) - len(unresolved), 0):
+        # Who joined, not who was named: an unknown name, or someone already
+        # in the room, adds nobody.
+        if added := max(await self._people_in_room(room.id) - people_before, 0):
             emit_safely(self._telemetry, "room_users_added", {"user_count": added})
         return unresolved
+
+    async def _people_in_room(self, room_id: str) -> int:
+        """How many people on its messaging app are members of `room_id`, for
+        `room_users_added`. 0 while telemetry is off, when nothing reads it."""
+        if self._telemetry is None or not self._telemetry.enabled:
+            return 0
+        async with self._session_factory() as session:
+            return (
+                await session.scalar(
+                    select(func.count())
+                    .select_from(ClientRoom)
+                    .join(Client, Client.id == ClientRoom.client_id)
+                    .where(ClientRoom.room_id == room_id, Client.type == "user")
+                )
+                or 0
+            )
 
     def on_people_left(
         self, listener: Callable[[str, str, list[str]], Awaitable[None]]

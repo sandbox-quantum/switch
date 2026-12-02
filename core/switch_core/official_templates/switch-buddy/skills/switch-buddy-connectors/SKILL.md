@@ -30,11 +30,14 @@ each service's direct web URL (`services[].url`).
     currently only be signed into inside Switch Console — say so up front and link
     `[Connectors](switchdash://open/connections)` instead of bouncing them through the
     gateway web UI first.
-- **Needs their choice** (such as which GitHub repositories): link the connector's own
-  page (`services[].url` from `get_my_context`, or `[Connectors](switchdash://open/connections)`)
-  and point them to **Agents → Add agent** to pick the agent and repositories (the
-  agent's own page, `switchdash://open/agent/<agent-id>?tab=connections`, does not show
-  the repo picker on the web app). Never `curl` external APIs to look up private repo IDs.
+- **Needs their choice** (such as which GitHub repositories): call
+  `list_service_resources(service)` (pass `query` if the org is large) to see what your
+  owner can reach, ask which ones to grant (and read vs write), and once they say yes,
+  grant them directly with `set_agent_service(agent_name, service, access, resources={resource_key: [...]})`
+  (for GitHub, `resources={"repositories": ["owner/name", ...]}`). If the tool reports an
+  SSO hint or missing repo, relay it plainly. Only if `list_service_resources` is
+  unavailable on an older server, link the connector's own page (`services[].url` →
+  **Agents → Add agent**). Never `curl` external APIs to look up private repo IDs.
 - **Not offered as a connector:** the machine's own access may cover it; see "Access the
   machine already has" below.
 

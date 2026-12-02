@@ -10,6 +10,7 @@ import { Spinner } from '../primitives/spinner';
  * way out stays at the top. With none, set one up or skip.
  */
 export function BuddyStartCard({
+  heading,
   checking,
   ready,
   starting,
@@ -20,6 +21,8 @@ export function BuddyStartCard({
   readyTag,
   info,
 }: {
+  /** What buddy asks for over the choices; null when buddy has asked already, as its last line. */
+  heading: string | null;
   checking: boolean;
   ready: { id: string; name: string }[];
   starting: string | null;
@@ -37,16 +40,19 @@ export function BuddyStartCard({
   const shown = checking ? 'checking' : ready.length > 0 ? 'signed-in' : 'none';
   return (
     <section
-      aria-labelledby="buddy-start-heading"
+      aria-labelledby={heading !== null ? 'buddy-start-heading' : undefined}
+      aria-label={heading === null ? 'Set up an AI provider' : undefined}
       className="flex max-w-full flex-col gap-3 rounded-2xl bg-foreground/[0.04] p-3 emdark:bg-background-2/60"
     >
-      <h2
-        id="buddy-start-heading"
-        className="flex items-center gap-1.5 px-1 text-sm font-medium text-foreground"
-      >
-        Pick an AI provider to get started
-        {info}
-      </h2>
+      {heading !== null && (
+        <h2
+          id="buddy-start-heading"
+          className="flex items-center gap-1.5 px-1 text-sm font-medium text-foreground"
+        >
+          {heading}
+          {info}
+        </h2>
+      )}
       <motion.div
         key={shown}
         initial={{ opacity: 0, y: 6 }}

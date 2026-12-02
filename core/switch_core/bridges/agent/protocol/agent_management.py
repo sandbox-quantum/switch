@@ -56,6 +56,8 @@ class NewManagedAgent:
     isolation: str
     start: bool
     skills: tuple[dict[str, str], ...] = ()
+    # Made by a template run rather than asked for one by one (telemetry).
+    from_template: bool = False
 
 
 @dataclass(frozen=True)
