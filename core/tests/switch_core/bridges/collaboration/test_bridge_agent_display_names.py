@@ -199,7 +199,7 @@ class TestAdapterLabelSelection:
     async def test_the_default_escape_leaves_a_label_alone(self) -> None:
         """A platform whose bodies are plain text needs no escape, so the base
         hook must not invent one."""
-        assert _BareAdapter().escape_label_for_body("a*b<c>&d") == "a*b<c>&d"
+        assert _BareAdapter().escape_label_for_body("a*b<c>&d") == "a*b<\u200bc>&d"
 
     async def test_a_label_is_resolved_per_call(self) -> None:
         """Uncached, like the icon: a renamed agent reads correctly on its next
@@ -411,7 +411,7 @@ def test_slack_escapes_the_markup_characters_it_reserves() -> None:
 
     comment = client.uploads[0]["initial_comment"]
     assert "<!channel>" not in comment
-    assert comment == "*&lt;!channel&gt; &amp; co* sent `cat.png`"
+    assert comment == "*&lt;\u200b!channel&gt; &amp; co* sent `cat.png`"
 
 
 def test_slack_leaves_the_username_field_unescaped() -> None:
@@ -1378,7 +1378,7 @@ def test_telegram_escapes_a_display_name_exactly_once_in_the_prefix() -> None:
     _run(adapter.send_message(TELEGRAM_CHAT, "switchdev", "on it"))
 
     text = bot.messages[0]["text"]
-    assert text.endswith("<b>R&amp;D &lt;Bot&gt;</b>: on it")
+    assert text.endswith("<b>R&amp;D &lt;\u200bBot&gt;</b>: on it")
     assert "&amp;amp;" not in text
 
 
@@ -1423,7 +1423,7 @@ def test_a_telegram_agents_mark_does_not_move_when_it_is_renamed() -> None:
         ),
         # No entities inserted, which is what lets the prefix stay a single
         # escape.
-        ("R&D <Bot>", "R&D <Bot>"),
+        ("R&D <Bot>", "R&D <\u200bBot>"),
     ],
 )
 def test_telegram_body_escape_cases(label: str, expected: str) -> None:

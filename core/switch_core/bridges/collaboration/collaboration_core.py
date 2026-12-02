@@ -26,7 +26,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.account_links import is_prompt_token
-from switch_core.agent_display_name import ZERO_WIDTH_SPACE, defuse_label_markup
+from switch_core.agent_display_name import defuse_label_markup
 from switch_core.aliases import AliasError, validate_alias_format
 from switch_core.attachments import parse_attachment_group
 from switch_core.box_cluster import box_cluster_on
@@ -426,7 +426,7 @@ def _inert(text: str) -> str:
     """Text a card's author wrote, unable to address anyone once it is a
     person's message: no `@name`, and no `<@U…>` or `<!channel>` for
     `translate_inbound` to turn into one."""
-    return defuse_label_markup(text).replace("<", "<" + ZERO_WIDTH_SPACE)
+    return defuse_label_markup(text)
 
 
 def _inbound_extra_content(
