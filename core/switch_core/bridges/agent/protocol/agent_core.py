@@ -2106,7 +2106,7 @@ class AgentCore:
             already = await client.sent_under(room.transport_room_id, client_txn_id)
             if already is not None:
                 return SentMessage(event_id=already, trust=None)
-        client.admit_message(content)
+        client.admit_message(content, room.transport_room_id)
         thread_root_id: str | None = None
         if thread_id is not None:
             thread_root_id = await self._resolve_thread_root(
@@ -2222,7 +2222,7 @@ class AgentCore:
         client = self.client_lifecycle.get_by_agent_id(agent_id)
         if client is None:
             raise ValueError("Agent client not running")
-        client.admit_message(caption)
+        client.admit_message(caption, room.transport_room_id)
         thread_root_id: str | None = None
         if thread_id is not None:
             thread_root_id = await self._resolve_thread_root(
@@ -2690,7 +2690,7 @@ class AgentCore:
         client = self.client_lifecycle.get_by_agent_id(agent_id)
         if client is None:
             raise ValueError("Agent client not running")
-        client.admit_message(detail)
+        client.admit_message(detail, room.transport_room_id)
         written = detail
         detail, pending_alert, verdict = await self._enforce_trust(
             room, detail, None, client

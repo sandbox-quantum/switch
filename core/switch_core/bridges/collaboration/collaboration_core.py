@@ -2080,7 +2080,7 @@ class CollaborationCore:
         # Before Switch Trust reads it or a file of it is stored, so a
         # message refused for its length or pace costs neither.
         try:
-            human_actor.admit_message(authored)
+            human_actor.admit_message(authored, transport_room_id)
         except MessageRefused as refused:
             await self._tell_message_refused(msg, refused, transport_room_id)
             return None

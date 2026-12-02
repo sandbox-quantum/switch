@@ -35,7 +35,7 @@ def _core(already: str | None) -> tuple[Any, list[str]]:
     async def typing(*_args: Any) -> None:
         return None
 
-    def admit_message(_authored: str | None) -> None:
+    def admit_message(_authored: str | None, _room_id: str) -> None:
         # The send limits (length and rate): a resend never reaches them.
         seen.append("admit")
 

@@ -92,7 +92,7 @@ class FakeTransport:
 
     # ── Outbound ──────────────────────────────────────────────────────────────
 
-    def admit_message(self, authored: str | None) -> None:
+    def admit_message(self, authored: str | None, room_id: str) -> None:
         self.admitted.append(authored)
 
     def _next_id(self) -> str:

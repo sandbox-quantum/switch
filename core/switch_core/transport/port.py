@@ -104,11 +104,12 @@ class MessageTransport(Protocol):
 
     # ── Outbound ──────────────────────────────────────────────────────────────
 
-    def admit_message(self, authored: str | None) -> None:
-        """Let this connection's participant send one message, of which they
-        wrote `authored` (None for files alone), or raise why not:
-        `MessageTooLong`, or `SendRateLimited` once their allowance is spent
-        (`send_limits.py`).
+    def admit_message(self, authored: str | None, room_id: str) -> None:
+        """Let this connection's participant send one message into `room_id`
+        (its transport id), of which they wrote `authored` (None for files
+        alone), or raise why not: `MessageTooLong`, or `SendRateLimited` once
+        their allowance, or the room's or the workspace's ceiling, is spent
+        (`send_limits.py`, `send_ceilings.py`).
 
         Called once per message where it enters Switch, before Switch Trust
         reads it or a file of it is stored, so a refused message costs

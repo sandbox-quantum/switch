@@ -24,7 +24,7 @@ class _FakeClient:
         self.uploads: list[tuple[bytes, str, str]] = []
         self.sends: list[dict[str, Any]] = []
 
-    def admit_message(self, authored: str | None) -> None:
+    def admit_message(self, authored: str | None, room_id: str) -> None:
         return None
 
     async def upload_media(self, data: bytes, content_type: str, filename: str) -> str:

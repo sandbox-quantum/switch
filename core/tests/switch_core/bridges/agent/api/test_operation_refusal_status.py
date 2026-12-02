@@ -5,6 +5,7 @@ from __future__ import annotations
 from switch_core.bridges.agent.api.operations import refusal_status
 from switch_core.bridges.agent.protocol.agent_core import AgentClientNotRunning
 from switch_core.bridges.collaboration.models import BridgeOperationError
+from switch_core.delivery.send_ceilings import CeilingReached
 from switch_core.delivery.send_limits import MessageTooLong, SendRateLimited
 from switch_core.room_service import MembershipFixed
 
@@ -36,3 +37,11 @@ def test_a_message_too_long_is_unprocessable_and_one_too_fast_is_429() -> None:
         )
         == 429
     )
+
+
+def test_a_room_or_workspace_past_its_ceiling_is_429() -> None:
+    for scope in ("room", "workspace"):
+        refused = CeilingReached(
+            scope=scope, retry_after=2.0, burst=60, per_minute=120.0, first=True
+        )
+        assert refusal_status(refused) == 429
