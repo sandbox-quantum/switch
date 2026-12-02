@@ -329,14 +329,18 @@ refused with "Accept the email invitation to this organization first."
 
 In the dashboard, Organization settings › Users invites through the
 organization's account settings wherever they take changes: Invite users
-asks for the e-mail address and a role (Viewer or Org Admin; Org Admin warns
-that the person also becomes Org Admin in Switch Trust, with billing
-permissions), and the pending invitations are listed below the users, each
-to resend or revoke. What the service refuses is shown in its words. An
-admin whose sign-in to the organization has to be done again is sent to do
-it, and the invitation, resend or revoke is made on coming back, as a member
-change is. An organization whose members are Switch's own keeps its
-workspace invite links.
+opens the same email dialog as a workspace's, asking for one or more email
+addresses and a role (Viewer or Org Admin; Org Admin warns that the person
+also becomes Org Admin in Switch Trust, with billing permissions), with no
+shareable link, as an invitation there is for one address. The invitations
+are listed below the users, pending ones and those that expired in the last
+30 days (the rest under "Show ended"): a pending one can be resent or
+revoked, and an expired one is resent as a new invitation to the same
+address and role. What the service refuses is shown in its words. An admin
+whose sign-in to the organization has to be done again is sent to do it,
+and the invitations still to send, the resend or the revoke are made on
+coming back, as a member change is. An organization whose members are
+Switch's own keeps its workspace invite links.
 
 ## Creating an organization
 
