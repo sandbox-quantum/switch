@@ -1,10 +1,4 @@
-import AddIcon from "@mui/icons-material/Add";
-import AccountTreeIcon from "@mui/icons-material/AccountTree";
-import ArchiveOutlined from "@mui/icons-material/ArchiveOutlined";
-import DeleteOutline from "@mui/icons-material/DeleteOutline";
-import FolderOutlined from "@mui/icons-material/FolderOutlined";
-import ForumOutlined from "@mui/icons-material/ForumOutlined";
-import UnarchiveOutlined from "@mui/icons-material/UnarchiveOutlined";
+import { Archive, ArchiveRestore, Folder, type LucideIcon, MessagesSquare, Network, Plus, Trash2 } from "lucide-react";
 import {
   Alert,
   Box,
@@ -103,7 +97,7 @@ function EmptyCard({
   children,
   action,
 }: {
-  icon: typeof ForumOutlined;
+  icon: LucideIcon;
   title: string;
   children: string;
   action?: ReactNode;
@@ -111,7 +105,7 @@ function EmptyCard({
   return (
     <Card variant="outlined" sx={{ borderRadius: "16px" }}>
       <Stack spacing={2} sx={{ alignItems: "center", px: 3, py: 8 }}>
-        <Icon aria-hidden sx={{ fontSize: 24, color: "text.secondary" }} />
+        <Icon aria-hidden size={24} style={{ color: "var(--mui-palette-text-secondary)" }} />
         <TableEmptyState title={title}>{children}</TableEmptyState>
         {action}
       </Stack>
@@ -383,16 +377,16 @@ export default function RoomsPage() {
               row.archived
                 ? {
                     label: "Unarchive",
-                    icon: <UnarchiveOutlined />,
+                    icon: <ArchiveRestore size="1em" />,
                     onClick: () => void unarchive([row]),
                   }
-                : { label: "Archive", icon: <ArchiveOutlined />, onClick: () => ask({ kind: "archive", rooms: [row] }) },
+                : { label: "Archive", icon: <Archive size="1em" />, onClick: () => ask({ kind: "archive", rooms: [row] }) },
             );
           }
           if (row.can_manage) {
             actions.push({
               label: "Delete",
-              icon: <DeleteOutline />,
+              icon: <Trash2 size="1em" />,
               destructive: true,
               onClick: () => ask({ kind: "delete", room: row }),
             });
@@ -409,7 +403,7 @@ export default function RoomsPage() {
   );
 
   const newRoom = (
-    <Button variant="contained" startIcon={<AddIcon />} onClick={() => navigate("/rooms/new")}>
+    <Button variant="contained" startIcon={<Plus size="1em" />} onClick={() => navigate("/rooms/new")}>
       New room
     </Button>
   );
@@ -420,15 +414,15 @@ export default function RoomsPage() {
   const workspaceHasRooms = (rooms.data ?? []).some((r) => !r.archived);
   const emptyCard =
     view === "archived" ? (
-      <EmptyCard icon={ArchiveOutlined} title="No archived rooms">
+      <EmptyCard icon={Archive} title="No archived rooms">
         Rooms you archive are listed here.
       </EmptyCard>
     ) : workspaceHasRooms ? (
-      <EmptyCard icon={ForumOutlined} title={`You’re not in any rooms in ${workspace} yet`} action={newRoom}>
+      <EmptyCard icon={MessagesSquare} title={`You’re not in any rooms in ${workspace} yet`} action={newRoom}>
         Create a room of your own, or ask a workspace admin to add you to one.
       </EmptyCard>
     ) : (
-      <EmptyCard icon={ForumOutlined} title={`No rooms in ${workspace} yet`} action={newRoom}>
+      <EmptyCard icon={MessagesSquare} title={`No rooms in ${workspace} yet`} action={newRoom}>
         Create a room to give people and agents somewhere to work together.
       </EmptyCard>
     );
@@ -460,7 +454,7 @@ export default function RoomsPage() {
             {selectedRooms.length > 0 && (
               <Button
                 variant="outlined"
-                startIcon={viewingArchived ? <UnarchiveOutlined /> : <ArchiveOutlined />}
+                startIcon={viewingArchived ? <ArchiveRestore size="1em" /> : <Archive size="1em" />}
                 onClick={() =>
                   viewingArchived ? void unarchive(selectedRooms) : ask({ kind: "archive", rooms: selectedRooms })
                 }
@@ -468,10 +462,10 @@ export default function RoomsPage() {
                 {viewingArchived ? "Unarchive" : "Archive"} ({selectedRooms.length})
               </Button>
             )}
-            <Button variant="outlined" startIcon={<FolderOutlined />} onClick={() => navigate("/rooms/groups")}>
+            <Button variant="outlined" startIcon={<Folder size="1em" />} onClick={() => navigate("/rooms/groups")}>
               Manage groups
             </Button>
-            <Button variant="outlined" startIcon={<AccountTreeIcon />} onClick={() => navigate("/rooms/graph")}>
+            <Button variant="outlined" startIcon={<Network size="1em" />} onClick={() => navigate("/rooms/graph")}>
               Graph view
             </Button>
             {newRoom}

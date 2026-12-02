@@ -139,7 +139,8 @@ export default function TemplatesPage() {
   const [copyError, setCopyError] = useState<string | null>(null);
 
   const meId = user?.id ?? null;
-  const templates = data ?? [];
+  // A template nobody may run here (switch-buddy, which Console sets up) is not listed.
+  const templates = (data ?? []).filter((t) => t.run_blocked_reason === null);
   const counts = scopeCounts(templates.map(catalogued), meId);
   const shown = templates.filter((t) => matchesFilter(catalogued(t), { scope, kinds, query, meId }));
   const filtering = query.trim().length > 0 || kinds.length > 0;
@@ -169,7 +170,7 @@ export default function TemplatesPage() {
       <MenuAction
         icon={<Play className="size-4" />}
         label="Use template"
-        disabledReason={template.run_blocked_reason}
+        disabledReason={null}
         destructive={false}
         onClick={() => setDialog({ kind: "use", template })}
       />

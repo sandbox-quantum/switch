@@ -1,5 +1,4 @@
-import LockOutlined from "@mui/icons-material/LockOutlined";
-import LogoutOutlined from "@mui/icons-material/LogoutOutlined";
+import { Lock, LogOut } from "lucide-react";
 import {
   Alert,
   Box,
@@ -128,7 +127,7 @@ function AccountSections({ me, onRenamed }: { me: Me; onRenamed: (me: Me) => voi
           >
             <Button
               variant="outlined"
-              startIcon={<LockOutlined />}
+              startIcon={<Lock size="1em" />}
               onClick={() => setPasswordOpen(true)}
             >
               Change password
@@ -150,7 +149,7 @@ function AccountSections({ me, onRenamed }: { me: Me; onRenamed: (me: Me) => voi
           </Button>
           <Button
             variant="outlined"
-            startIcon={<LogoutOutlined />}
+            startIcon={<LogOut size="1em" />}
             onClick={() => void signOut("here")}
             disabled={signingOut !== null}
             loading={signingOut === "here"}

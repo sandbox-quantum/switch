@@ -1,10 +1,4 @@
-import AddCircleOutline from "@mui/icons-material/AddCircleOutline";
-import DeleteOutline from "@mui/icons-material/DeleteOutline";
-import EditOutlined from "@mui/icons-material/EditOutlined";
-import LinkOffOutlined from "@mui/icons-material/LinkOffOutlined";
-import PauseCircleOutline from "@mui/icons-material/PauseCircleOutline";
-import PlayCircleOutline from "@mui/icons-material/PlayCircleOutline";
-import RestartAltOutlined from "@mui/icons-material/RestartAltOutlined";
+import { CirclePause, CirclePlay, CirclePlus, Pencil, RotateCcw, Trash2, Unlink } from "lucide-react";
 import { Alert, Box, Button, CircularProgress, Stack, Tooltip, Typography } from "@mui/material";
 import type { GridColDef } from "@mui/x-data-grid";
 import {
@@ -167,7 +161,7 @@ function Devices({
         // again when it comes back. A restart is only for now.
         actions.push({
           label: running ? "Pause" : "Start",
-          icon: running ? <PauseCircleOutline fontSize="small" /> : <PlayCircleOutline fontSize="small" />,
+          icon: running ? <CirclePause size={18} /> : <CirclePlay size={18} />,
           disabledReason: notPlaced,
           onClick: () =>
             void act(
@@ -177,7 +171,7 @@ function Devices({
         });
         actions.push({
           label: "Restart",
-          icon: <RestartAltOutlined fontSize="small" />,
+          icon: <RotateCcw size={18} />,
           disabledReason: notPlaced ?? away ?? (running ? null : "It's paused. Start it instead."),
           onClick: () =>
             void act(`Asked to restart ${name}.`, () =>
@@ -191,7 +185,7 @@ function Devices({
         });
         actions.push({
           label: "Edit",
-          icon: <EditOutlined fontSize="small" />,
+          icon: <Pencil size={18} />,
           onClick: async () => {
             const loaded = await loadOwn();
             const agent = loaded?.agents.find((a) => a.agent_id === row.agent_id);
@@ -203,7 +197,7 @@ function Devices({
       if (row.can_delete) {
         actions.push({
           label: "Stop managing",
-          icon: <LinkOffOutlined fontSize="small" />,
+          icon: <Unlink size={18} />,
           onClick: () => {
             setUnmanaging(row);
             setUnmanageOpen(true);
@@ -211,7 +205,7 @@ function Devices({
         });
         actions.push({
           label: "Delete",
-          icon: <DeleteOutline fontSize="small" />,
+          icon: <Trash2 size={18} />,
           destructive: true,
           onClick: () => {
             setDeleting(row);
@@ -338,7 +332,7 @@ function Devices({
             actions={
               <Button
                 variant="outlined"
-                startIcon={<AddCircleOutline />}
+                startIcon={<CirclePlus size="1em" />}
                 onClick={() => setNewAgentOpen(true)}
               >
                 New managed agent

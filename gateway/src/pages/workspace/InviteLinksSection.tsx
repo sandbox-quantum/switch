@@ -1,4 +1,4 @@
-import LinkOffOutlined from "@mui/icons-material/LinkOffOutlined";
+import { Unlink } from "lucide-react";
 import { Alert, Chip, CircularProgress, FormControlLabel, Stack, Switch, Typography } from "@mui/material";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import ConfirmDialog from "../../components/ConfirmDialog";
@@ -125,7 +125,7 @@ export default function InviteLinksSection({ tenantId, members }: Props) {
                 ? [
                     {
                       label: "Revoke link",
-                      icon: <LinkOffOutlined fontSize="small" />,
+                      icon: <Unlink size={18} />,
                       destructive: true,
                       onClick: () => setRevoking(row),
                     },
