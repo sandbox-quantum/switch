@@ -18,14 +18,14 @@ import TeamSurveyStep from "./TeamSurveyStep";
 interface Steps {
   survey: TeamSurvey;
   license: LicenseAcceptance;
-  // Whether the person had not answered the survey when the page loaded: this
-  // is their first time through, so the steps are shown as part of signing up.
-  firstTime: boolean;
 }
 
-/** Where the dashboard onboards people, asks each person once about their
- * team, and to accept the license once per version of it, before anything
- * else. Elsewhere, shows the dashboard as it is. */
+/** Where the dashboard onboards people, asks each person to accept the
+ * license once per version of it, and the person who set up the organization
+ * once about their team, before anything else. Signing up asks for the
+ * license before the organization is set up (`OnboardingPage`), so here it is
+ * someone who joined one, or a license that changed. Elsewhere, shows the
+ * dashboard as it is. */
 export default function SetupGate({ children }: { children: ReactNode }) {
   const { capabilities } = useAuth();
   if (capabilities.features[GATEWAY_ONBOARDING] !== true) return <>{children}</>;
@@ -40,7 +40,7 @@ function FirstRunSteps({ children }: { children: ReactNode }) {
   const load = useCallback(() => {
     setError(null);
     Promise.all([fetchTeamSurvey(), fetchLicenseAcceptance()]).then(
-      ([survey, license]) => setSteps({ survey, license, firstTime: survey.answers === null }),
+      ([survey, license]) => setSteps({ survey, license }),
       (err: unknown) => setError(err instanceof Error ? err.message : String(err)),
     );
   }, []);
@@ -68,19 +68,19 @@ function FirstRunSteps({ children }: { children: ReactNode }) {
         <Spinner className="size-6" />
       </div>
     );
-  if (steps.survey.answers === null)
-    return <TeamSurveyStep survey={steps.survey} onAnswered={(survey) => setSteps({ ...steps, survey })} />;
   if (steps.license.accepted_version !== steps.license.version)
     return (
       <LicenseStep
         userId={user?.id ?? "unknown"}
         // Someone who has never accepted one is still signing up, even when
-        // the gate loads again after the survey (a reload, coming back): only
-        // someone who accepted an older version is told the license changed.
-        signingUp={steps.firstTime || steps.license.accepted_version === null}
-        showSteps={steps.firstTime}
+        // the gate loads again (a reload, coming back): only someone who
+        // accepted an older version is told the license changed.
+        signingUp={steps.license.accepted_version === null}
+        showSteps={false}
         onAccepted={(license) => setSteps({ ...steps, license })}
       />
     );
+  if (steps.survey.answers === null && steps.survey.asked !== false)
+    return <TeamSurveyStep survey={steps.survey} onAnswered={(survey) => setSteps({ ...steps, survey })} />;
   return <>{children}</>;
 }

@@ -396,7 +396,7 @@ describe("signing up", () => {
           return json(200, { flags: flags.map((key) => ({ key, enabled: true })) });
         if (path === "/auth/me/team-survey") {
           if (method === "PUT") surveyAnswers = JSON.parse(String(init?.body));
-          return json(200, { choices: surveyChoices, answers: surveyAnswers, answered_at: null });
+          return json(200, { choices: surveyChoices, answers: surveyAnswers, answered_at: null, asked: state === "ready" });
         }
         if (path === "/license") return json(200, { version: "v1", text: "Software: Agent Switch" });
         if (path === "/auth/me/license") {
@@ -418,23 +418,51 @@ describe("signing up", () => {
     use_cases: ["Internal tools", "Other"],
   };
 
-  async function signUpWithWorkspace() {
+  /** Signs up, accepts the license where the dashboard onboards people, and
+   * names the organization; then loads the page creating it lands on, as the
+   * browser does. */
+  async function signUpWithOrganization({ license }: { license: boolean }) {
     fireEvent.click(await screen.findByRole("button", { name: "Sign up" }));
     fireEvent.change(screen.getByLabelText("First name"), { target: { value: "Ada" } });
     fireEvent.change(screen.getByLabelText("Email"), { target: { value: "ada@example.com" } });
     fireEvent.click(screen.getByRole("button", { name: "Continue" }));
     fireEvent.change(await screen.findByLabelText("Password"), { target: { value: "a long password" } });
-    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
-    fireEvent.change(await screen.findByLabelText(/Workspace name/), { target: { value: "Ada's Lab" } });
     fireEvent.click(screen.getByRole("button", { name: "Create account" }));
+    if (license) {
+      // The license straight after the account, before any organization.
+      expect(await screen.findByRole("heading", { name: "Review the license" })).toBeTruthy();
+      expect(screen.getByText("License").closest("li")?.getAttribute("aria-current")).toBe("step");
+      expect(await screen.findByText("Software: Agent Switch")).toBeTruthy();
+      expect(screen.queryByLabelText("Organization name")).toBeNull();
+      fireEvent.click(screen.getByRole("button", { name: "I have reviewed and accept the license" }));
+    }
+    const assign = vi.fn();
+    const originalLocation = window.location;
+    Object.defineProperty(window, "location", {
+      configurable: true,
+      writable: true,
+      value: { ...originalLocation, assign },
+    });
+    try {
+      fireEvent.change(await screen.findByLabelText("Organization name"), { target: { value: "Ada's Lab" } });
+      if (license)
+        expect(screen.getByText("Organization").closest("li")?.getAttribute("aria-current")).toBe("step");
+      fireEvent.click(screen.getByRole("button", { name: "Create organization" }));
+      await waitFor(() => expect(assign).toHaveBeenCalledWith("/"));
+    } finally {
+      Object.defineProperty(window, "location", { configurable: true, writable: true, value: originalLocation });
+    }
+    cleanup();
+    renderAt("/");
   }
 
-  it("asks about the team, then for the license, where the dashboard onboards people", async () => {
+  it("asks for the license, then the organization, then about the team, where the dashboard onboards people", async () => {
     openSignUp(["gateway_chats", "gateway_onboarding"]);
     renderAt("/");
-    await signUpWithWorkspace();
+    await signUpWithOrganization({ license: true });
 
     expect(await screen.findByRole("heading", { name: "Tell us about your team" })).toBeTruthy();
+    expect(screen.getByText("Team").closest("li")?.getAttribute("aria-current")).toBe("step");
     const continueButton = screen.getByRole("button", { name: "Continue" }) as HTMLButtonElement;
     expect(continueButton.disabled).toBe(true);
     fireEvent.click(within(screen.getByRole("radiogroup", { name: "Company size" })).getByRole("radio", { name: "11-50" }));
@@ -442,18 +470,15 @@ describe("signing up", () => {
     fireEvent.click(screen.getByRole("checkbox", { name: "Internal tools" }));
     fireEvent.click(continueButton);
 
-    expect(await screen.findByRole("heading", { name: "Review the license" })).toBeTruthy();
-    expect(await screen.findByText("Software: Agent Switch")).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "I have reviewed and accept the license" }));
-
     await landsOn("/overview");
     expect(await screen.findByRole("navigation", { name: "Main" })).toBeTruthy();
+    expect(screen.queryByRole("heading", { name: "Review the license" })).toBeNull();
   });
 
-  it("opens Chats in the new workspace, without a reload", async () => {
+  it("opens Chats in the new workspace", async () => {
     openSignUp();
     renderAt("/");
-    await signUpWithWorkspace();
+    await signUpWithOrganization({ license: false });
 
     await landsOn("/overview");
     const rail = await screen.findByRole("navigation", { name: "Main" });

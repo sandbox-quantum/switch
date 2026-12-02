@@ -34,9 +34,17 @@ const answers = {
   use_cases: ["Agents in Slack or Teams", "Internal tools"],
 };
 
-function server({ answered, accepted }: { answered: boolean; accepted: string | null }) {
-  api.fetchTeamSurvey.mockResolvedValue({ choices, answers: answered ? answers : null, answered_at: null });
-  api.answerTeamSurvey.mockImplementation(async (given) => ({ choices, answers: given, answered_at: "now" }));
+function server({
+  answered,
+  accepted,
+  asked = true,
+}: {
+  answered: boolean;
+  accepted: string | null;
+  asked?: boolean;
+}) {
+  api.fetchTeamSurvey.mockResolvedValue({ choices, answers: answered ? answers : null, answered_at: null, asked });
+  api.answerTeamSurvey.mockImplementation(async (given) => ({ choices, answers: given, answered_at: "now", asked }));
   api.fetchLicenseAcceptance.mockResolvedValue({ version: "v2", accepted_version: accepted, accepted_at: null });
   api.fetchLicense.mockResolvedValue({ version: "v2", text: "Software: Agent Switch\nThe terms." });
   api.acceptLicense.mockImplementation(async (version) => ({
@@ -77,8 +85,8 @@ describe("SetupGate", () => {
     expect(await screen.findByText("The dashboard")).toBeTruthy();
   });
 
-  it("asks about the team, then for the license, as steps of signing up", async () => {
-    server({ answered: false, accepted: null });
+  it("asks the person who set up the organization about the team, as sign-up's last step", async () => {
+    server({ answered: false, accepted: "v2" });
     renderGate();
     expect(await screen.findByRole("heading", { name: "Tell us about your team" })).toBeTruthy();
     expect(screen.getByText("Team").closest("li")?.getAttribute("aria-current")).toBe("step");
@@ -97,13 +105,30 @@ describe("SetupGate", () => {
     expect(submit.disabled).toBe(false);
     fireEvent.click(submit);
     await waitFor(() => expect(api.answerTeamSurvey).toHaveBeenCalledWith(answers));
+    expect(await screen.findByText("The dashboard")).toBeTruthy();
+    expect(api.acceptLicense).not.toHaveBeenCalled();
+  });
 
+  it("asks someone who joined an organization only for the license, and nothing about the team", async () => {
+    server({ answered: false, accepted: null, asked: false });
+    renderGate();
     expect(await screen.findByRole("heading", { name: "Review the license" })).toBeTruthy();
-    expect(screen.getByText("License").closest("li")?.getAttribute("aria-current")).toBe("step");
+    expect(screen.getByText(/Read it, then accept it to get started/)).toBeTruthy();
+    expect(screen.queryByRole("list", { name: "Sign-up steps" })).toBeNull();
     expect(await screen.findByText(/The terms\./)).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "I have reviewed and accept the license" }));
     await waitFor(() => expect(api.acceptLicense).toHaveBeenCalledWith("v2"));
     expect(await screen.findByText("The dashboard")).toBeTruthy();
+    expect(screen.queryByRole("heading", { name: "Tell us about your team" })).toBeNull();
+  });
+
+  it("asks for the license before the team where both are still to do", async () => {
+    server({ answered: false, accepted: null });
+    renderGate();
+    expect(await screen.findByRole("heading", { name: "Review the license" })).toBeTruthy();
+    expect(await screen.findByText(/The terms\./)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "I have reviewed and accept the license" }));
+    expect(await screen.findByRole("heading", { name: "Tell us about your team" })).toBeTruthy();
   });
 
   it("asks someone who accepted an older license to accept the new one, and nothing else", async () => {

@@ -130,8 +130,10 @@ async def accept_license(
 ) -> LicenseAcceptanceView:
     """Record that the signed-in person accepted the license they were shown,
     named by its version, which must be the current one. Where they accept in
-    a workspace (the last onboarding step), it also starts their Switch Cloud
-    machine there, which then warms while they get started."""
+    a workspace (someone who joined one, or one asked again), it also starts
+    their Switch Cloud machine there, which then warms while they get started.
+    Someone signing up accepts it before they have a workspace, and creating
+    their organization starts it instead (`organizations.create_organization`)."""
     user = await _signed_in_person(session, user_store, caller)
     version = current_license().version
     if req.version != version:

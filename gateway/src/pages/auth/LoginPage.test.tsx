@@ -2,12 +2,10 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import { MemoryRouter } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { clearPendingInvite, storePendingInvite } from "../../data/sessionState";
-import LoginPage, { PRIVACY_POLICY_URL, suggestedWorkspaceName } from "./LoginPage";
+import LoginPage, { PRIVACY_POLICY_URL } from "./LoginPage";
 
 const api = vi.hoisted(() => ({
   fetchAuthConfig: vi.fn(),
-  signUp: vi.fn(),
-  createTenant: vi.fn(),
   fetchLicense: vi.fn(),
 }));
 vi.mock("../../data/api", async (importOriginal) => ({
@@ -229,82 +227,47 @@ describe("LoginPage", () => {
     expect(await screen.findByRole("heading", { name: "Sign up for Switch Rooms" })).toBeTruthy();
   });
 
-  describe("under open sign-up, where each new account makes its own workspace", () => {
-    async function fillAccount() {
+  describe("under open sign-up, where each new account sets up its own organization", () => {
+    it("creates the account straight after the password, as sign-up's first step, naming no workspace", async () => {
+      auth.signUp.mockResolvedValue(undefined);
       api.fetchAuthConfig.mockResolvedValue(config(true, { signup_mode: "open" }));
       renderPage();
       await startSignUp();
+      // The license comes next, then the organization (OnboardingPage), then the team.
+      const steps = screen.getByRole("list", { name: "Sign-up steps" });
+      expect(within(steps).getAllByRole("listitem").map((each) => each.textContent)).toEqual([
+        "Account",
+        "License",
+        "Organization",
+        "Team",
+      ]);
+      expect(screen.getByText("Account").closest("li")?.getAttribute("aria-current")).toBe("step");
       type("Password", "a long password");
-      fireEvent.click(screen.getByRole("button", { name: "Continue" }));
-      return (await screen.findByLabelText(/Workspace name/)) as HTMLInputElement;
-    }
-
-    it("asks for the workspace's name next, suggested from the person's", async () => {
-      const field = await fillAccount();
-      expect(field.value).toBe("Ada's workspace");
-      expect(api.signUp).not.toHaveBeenCalled();
-      for (const step of ["Account", "Workspace", "Team", "License"])
-        expect(screen.getByText(step)).toBeTruthy();
-      expect(screen.getByText("Workspace").closest("li")?.getAttribute("aria-current")).toBe("step");
-    });
-
-    it("creates the account, then the workspace under the name given, then reads the session", async () => {
-      api.signUp.mockResolvedValue({});
-      api.createTenant.mockResolvedValue({});
-      auth.refresh.mockResolvedValue(undefined);
-      const field = await fillAccount();
-      fireEvent.change(field, { target: { value: "Analytical Engines" } });
       fireEvent.click(screen.getByRole("button", { name: "Create account" }));
-      await waitFor(() => expect(auth.refresh).toHaveBeenCalled());
-      expect(api.signUp).toHaveBeenCalledWith({
-        email: "ada@example.com",
-        password: "a long password",
-        display_name: "Ada Lovelace",
-      });
-      expect(api.createTenant).toHaveBeenCalledWith("Analytical Engines");
-      expect(auth.signUp).not.toHaveBeenCalled();
+      await waitFor(() =>
+        expect(auth.signUp).toHaveBeenCalledWith({
+          email: "ada@example.com",
+          password: "a long password",
+          name: "Ada Lovelace",
+        }),
+      );
+      expect(screen.queryByLabelText(/Workspace name/)).toBeNull();
     });
 
-    it("skips naming a workspace for someone signing up to accept an invitation", async () => {
+    it("shows no sign-up steps to someone signing up to accept an invitation", async () => {
       storePendingInvite("invite-token");
       try {
         auth.signUp.mockResolvedValue(undefined);
         api.fetchAuthConfig.mockResolvedValue(config(true, { signup_mode: "open" }));
         renderPage();
         await startSignUp();
+        expect(screen.queryByRole("list", { name: "Sign-up steps" })).toBeNull();
         type("Password", "a long password");
         fireEvent.click(screen.getByRole("button", { name: "Create account" }));
         await waitFor(() => expect(auth.signUp).toHaveBeenCalled());
-        expect(screen.queryByLabelText(/Workspace name/)).toBeNull();
-        expect(api.createTenant).not.toHaveBeenCalled();
       } finally {
         clearPendingInvite();
       }
-    });
-
-    it("goes back to the password with what was typed kept", async () => {
-      await fillAccount();
-      fireEvent.click(screen.getByRole("button", { name: "Back" }));
-      expect((screen.getByLabelText("Password") as HTMLInputElement).value).toBe("a long password");
-      fireEvent.click(screen.getByRole("button", { name: "Change" }));
-      expect((screen.getByLabelText("First name") as HTMLInputElement).value).toBe("Ada");
-    });
-
-    it("says the account exists when the workspace fails, and tries only the workspace again", async () => {
-      api.signUp.mockResolvedValue({});
-      api.createTenant.mockRejectedValueOnce(new Error("That name is taken")).mockResolvedValue({});
-      auth.refresh.mockResolvedValue(undefined);
-      await fillAccount();
-      fireEvent.click(screen.getByRole("button", { name: "Create account" }));
-      expect(
-        await screen.findByText("Your account was created, but not your workspace: That name is taken"),
-      ).toBeTruthy();
-      expect(auth.refresh).not.toHaveBeenCalled();
-      expect(screen.queryByRole("button", { name: "Back" })).toBeNull();
-      fireEvent.click(screen.getByRole("button", { name: "Create workspace" }));
-      await waitFor(() => expect(auth.refresh).toHaveBeenCalled());
-      expect(api.signUp).toHaveBeenCalledTimes(1);
-      expect(api.createTenant).toHaveBeenCalledTimes(2);
     });
   });
 
@@ -315,10 +278,5 @@ describe("LoginPage", () => {
     expect(link.getAttribute("href")).toBe(PRIVACY_POLICY_URL);
     fireEvent.click(await screen.findByRole("button", { name: "Sign up" }));
     expect(screen.getByRole("link", { name: "Privacy Policy" })).toBeTruthy();
-  });
-
-  it("suggests a workspace name from the first name, or a plain one with none", () => {
-    expect(suggestedWorkspaceName("  Raul Lopez ")).toBe("Raul's workspace");
-    expect(suggestedWorkspaceName("")).toBe("My workspace");
   });
 });

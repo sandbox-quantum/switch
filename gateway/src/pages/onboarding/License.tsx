@@ -48,7 +48,7 @@ export function clearPendingAccept(userId: string): void {
 }
 
 /** Asks the signed-in person to accept the license, once per version of it.
- * `showSteps` marks it as the last of sign-up's steps, where it comes last. */
+ * `showSteps` marks it as sign-up's step after the account. */
 export function LicenseStep({
   signingUp,
   showSteps,
@@ -134,7 +134,7 @@ export function LicenseStep({
       }
       width="xl"
     >
-      {showSteps && <SignUpSteps active={3} />}
+      {showSteps && <SignUpSteps active={1} />}
       <div className="flex flex-col gap-5">
         {(error ?? acceptError) && <Alert variant="destructive">{error ?? acceptError}</Alert>}
         {unanswered && !acceptError && (

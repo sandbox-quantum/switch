@@ -123,6 +123,24 @@ class TestTeamSurvey:
         assert set(body["choices"]) == {"company_size", "role", "use_cases"}
         assert "Agents in Slack or Teams" in body["choices"]["use_cases"]
 
+    async def test_asks_only_someone_who_created_an_organization(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        user_id = await _seed_user(session_factory)
+        app = _app(session_factory)
+        async with _client(app, user_id) as client:
+            joined = (await client.get("/auth/me/team-survey")).json()
+        assert joined["asked"] is False
+
+        async with session_factory() as session:
+            user = await _USER_STORE.get(session, user_id)
+            assert user is not None
+            user.organizations_created = 1
+            await session.commit()
+        async with _client(app, user_id) as client:
+            created = (await client.get("/auth/me/team-survey")).json()
+        assert created["asked"] is True
+
     async def test_keeps_the_answers_on_the_person(
         self, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:
