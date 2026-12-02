@@ -341,6 +341,30 @@ describe('reconcile', () => {
     expect(runtime.calls).toEqual([]);
   });
 
+  it('records a relative directory as invalid, and never starts it', async () => {
+    const directories = [
+      'relative',
+      'relative/dir',
+      '.',
+      '..',
+      '../../../.local/state/switch/agent-controller',
+    ];
+    await reconcile(
+      assignment(
+        ...directories.map((directory, index) =>
+          agent({ agent_id: `agent-${index}` }, { name: `scout-${index}`, directory })
+        )
+      ),
+      deps()
+    );
+    for (const [index, directory] of directories.entries())
+      expect(store.agent(`agent-${index}`)?.failure).toMatchObject({
+        reason: 'definition_invalid',
+        detail: `The working directory '${directory}' is not an absolute path.`,
+      });
+    expect(runtime.calls).toEqual([]);
+  });
+
   it('starts an agent the server gave a directory in the data directory’s old workspaces folder', async () => {
     const directory = join(dir, 'data', 'workspaces', 'scout');
     await reconcile(assignment(agent({}, { directory })), deps());
@@ -541,6 +565,24 @@ describe('the providers offered', () => {
       "This controller does not run the provider 'pi'."
     );
     expect(definitionProblem(agent(), { ...base, offered: BOX_PROVIDERS })).toBeNull();
+  });
+
+  it('refuses an agent with a non-absolute working directory', () => {
+    const base = { dataDir: join(dir, 'data'), workspaces: '/data/workspaces', policy };
+    expect(definitionProblem(agent({}, { directory: 'relative' }), base)).toBe(
+      "The working directory 'relative' is not an absolute path."
+    );
+    expect(definitionProblem(agent({}, { directory: '.' }), base)).toBe(
+      "The working directory '.' is not an absolute path."
+    );
+    expect(
+      definitionProblem(
+        agent({}, { directory: '../../../.local/state/switch/agent-controller' }),
+        base
+      )
+    ).toBe(
+      "The working directory '../../../.local/state/switch/agent-controller' is not an absolute path."
+    );
   });
 });
 
