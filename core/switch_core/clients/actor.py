@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
+from collections.abc import Sequence
 from typing import TYPE_CHECKING, ClassVar, Literal, TypedDict, Unpack, cast
 
 from pydantic import BaseModel
@@ -26,6 +27,7 @@ from switch_core.clients.admin_messages import (
 from switch_core.db.session_scope import tenant_session
 from switch_core.db.stores.agent_store import AgentStore
 from switch_core.db.stores.client_store import ClientStore
+from switch_core.invite_offers import InviteOffer, invite_offers_content
 from switch_core.transport import MessageTransport, TransportError
 
 if TYPE_CHECKING:
@@ -496,15 +498,21 @@ class SystemActor(Actor[ClientConfig]):
         message_type: AdminMessageType,
         thread_root_id: str | None,
         mentions: list[str] | None = None,
+        invite_offers: Sequence[InviteOffer] = (),
     ) -> str | None:
         """Post an admin notice. Returns its event id, or None when the
-        transport refused it (logged by `send_message`)."""
+        transport refused it (logged by `send_message`). `invite_offers` are
+        drawn as Invite buttons under it where the platform can
+        (`invite_offers`)."""
+        extra = admin_extra_content(message_type)
+        if invite_offers:
+            extra.update(invite_offers_content(invite_offers))
         return await self.send_message(
             room_id,
             body,
             format="markdown",
             mentions=mentions,
             thread_root_id=thread_root_id,
-            extra_content=admin_extra_content(message_type),
+            extra_content=extra,
             metered=False,
         )

@@ -11,6 +11,7 @@ from switch_core.bridges.collaboration.session.renderers import (
     Control,
     position_action,
 )
+from switch_core.invite_offers import INVITE_ACTION, InviteOffer
 from switch_core.ui_spec import (
     UI_ACTION_PREFIX,
     ActionsProps,
@@ -46,6 +47,10 @@ INTERRUPT_VERB = "switch/interruptTurn"
 # And what a press on a button of an agent's card (`ui_spec`) calls itself.
 CARD_BUTTON_VERB = "switch/cardButton"
 
+# And what a press on an Invite button under one of Switch's own notices
+# (`invite_offers`) calls itself.
+INVITE_VERB = "switch/inviteAgent"
+
 # Where the press carries what it is answering. Nested under one key because
 # Teams merges a card's input values into the same object, and a flat name is a
 # collision waiting for the first card here to grow an input.
@@ -58,6 +63,9 @@ _INTERRUPT_DATA = "switchInterrupt"
 
 # And where a card button carries its action id and value, nested likewise.
 _CARD_BUTTON_DATA = "switchCard"
+
+# And where an Invite button carries the agent it invites, nested likewise.
+_INVITE_DATA = "switchInvite"
 
 # The schema version a card declares once it has something to press.
 # Action.Execute — the only card action that reaches a bot with a reply the
@@ -232,6 +240,51 @@ def interrupt_action(turn_id: str) -> list[dict[str, Any]]:
     ]
 
 
+def invite_card(offers: Sequence[InviteOffer], lines: Sequence[str]) -> dict[str, Any]:
+    """The card under one of Switch's notices: an Invite button for each offer
+    still open, and under them a line for each one already taken.
+
+    The notice is not in the card. It stays the activity's own text, drawn the
+    way every notice Switch posts is, so a notice with buttons reads like one
+    without and the card holds only what a press changes. `lines` arrive
+    escaped for a TextBlock.
+
+    `Action.Execute` for the reason every Switch button here is one: a press
+    reaches the bot with a reply the presser alone sees, which is where a
+    refusal is told. `drop` for the fallback, inside an `ActionSet`, so a
+    client too old to run one keeps the notice, which says how to invite by
+    typing.
+    """
+    body: list[dict[str, Any]] = []
+    if offers:
+        body.append(
+            {
+                "type": "ActionSet",
+                "actions": [
+                    {
+                        "type": "Action.Execute",
+                        "title": offer.button_label,
+                        "verb": INVITE_VERB,
+                        "data": {_INVITE_DATA: {"agent": offer.agent_id}},
+                        "fallback": "drop",
+                    }
+                    for offer in offers
+                ],
+            }
+        )
+    body.extend(
+        {"type": "TextBlock", "text": line, "wrap": True, "isSubtle": True}
+        for line in lines
+    )
+    return {
+        "$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
+        "type": "AdaptiveCard",
+        "version": _schema_version(body),
+        "fallbackText": "\n".join([*lines, *(offer.button_label for offer in offers)]),
+        "body": body,
+    }
+
+
 def _action_title(control: Control) -> str:
     """What the button says: the option's number, and as much of it as fits.
 
@@ -377,14 +430,32 @@ def _read_card_button(value: dict[str, Any]) -> tuple[str, str] | None:
     return action_id, pressed
 
 
+def _read_invite_button(value: dict[str, Any]) -> str | None:
+    """The agent an Invite press names, or None if the press is not one.
+
+    Only shape is checked here: core looks the agent up, and the presser is
+    held to the rule `!invite-agent` is."""
+    action = value.get("action")
+    if not isinstance(action, dict) or action.get("verb") != INVITE_VERB:
+        return None
+    data = action.get("data")
+    carried = data.get(_INVITE_DATA) if isinstance(data, dict) else None
+    if not isinstance(carried, dict):
+        return None
+    agent_id = carried.get("agent")
+    if not isinstance(agent_id, str) or not agent_id:
+        return None
+    return agent_id
+
+
 def read_press(value: dict[str, Any]) -> tuple[str, str] | None:
     """The Switch action a press carries and what it names, or None if not ours.
 
-    Two kinds of button arrive here and they name different things — an
-    option's press names the card, a stop names the turn — but they leave by
-    the same door, because what happens next is the same for both: hand the
-    press to the shared inbound path and answer the invoke with whatever came
-    back.
+    The kinds of button that arrive here name different things — an option's
+    press names the card, a stop names the turn, an Invite names the agent —
+    but they leave by the same door, because what happens next is the same for
+    all of them: hand the press to the shared inbound path and answer the
+    invoke with whatever came back.
     """
     turn_id = read_interrupt_action(value)
     if turn_id is not None:
@@ -392,6 +463,9 @@ def read_press(value: dict[str, Any]) -> tuple[str, str] | None:
     button = _read_card_button(value)
     if button is not None:
         return button
+    agent_id = _read_invite_button(value)
+    if agent_id is not None:
+        return INVITE_ACTION, agent_id
     answer = read_answer_action(value)
     if answer is None:
         return None

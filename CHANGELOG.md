@@ -53,6 +53,16 @@ version of their own to them without also giving them a release of their own.
 ### [Unreleased]
 
 #### Added
+- **Switch's notices offer to invite the agents they name.** When Switch is
+  added to a channel with no agents, its welcome now has Invite buttons for
+  up to three agents. These are agents the person who added Switch could
+  invite themselves: their own first, then agents open to anyone, most
+  recently active first. The notice that a tagged agent isn't in the room has
+  an Invite button for that agent. Pressing one works like typing
+  `!invite-agent`, with the same check on who may invite. The button then
+  greys out, and an agent invited from that notice picks up the message that
+  tagged it. The buttons appear on Slack, Discord, Microsoft Teams, Telegram
+  and Mattermost (on Mattermost, where the bridge has a callback address).
 - **Product telemetry says where each event came from, and counts people.**
   Every event carries a `source`: Switch Console, the web dashboard, an agent,
   a messaging app, another API caller, or Switch's own background work. An

@@ -27,6 +27,7 @@ from switch_core.db.session_scope import tenant_session
 from switch_core.db.stores.agent_store import AgentStore
 from switch_core.db.stores.room_role_store import RoomRoleStore
 from switch_core.db.stores.room_store import RoomStore
+from switch_core.invite_offers import MAX_NOTICE_INVITES, InviteOffer, offer_for
 from switch_core.room_wide_mention import is_reserved_mention_name
 from switch_core.transport import InboundMessage, RoomRef
 
@@ -131,7 +132,8 @@ class MentionWarnings:
 
         An `@name` that resolves to a registered agent which is not in this room
         routes to nobody, so the admin posts a heads-up in the triggering
-        message's thread naming the absent agent(s). Tokens that map to a
+        message's thread naming the absent agent(s), with an Invite button for
+        each that hands it the message once it is in (`invite_offers`). Tokens that map to a
         room-role (handled by `_warn_unreachable_roles`), to a current member,
         to no agent at all (a human user or a typo), or that is a room-wide
         mention word (`@everyone` pages the room's people) are ignored.
@@ -144,6 +146,7 @@ class MentionWarnings:
         if not tokens:
             return
         absent: list[str] = []
+        offers: list[InviteOffer] = []
         async with tenant_session(self.session_factory, self.tenant_id) as session:
             if member_ids is None:
                 member_ids = set(await self._room_store.get_agent_ids(session, room_id))
@@ -160,6 +163,8 @@ class MentionWarnings:
                 absent.append(
                     agent_label_with_identifier(agent.display_name, agent.name)
                 )
+                if len(offers) < MAX_NOTICE_INVITES:
+                    offers.append(offer_for(agent, message_id=event.event_id))
         if not absent:
             return
         names = ", ".join(f"**{label}**" for label in absent)
@@ -177,6 +182,7 @@ class MentionWarnings:
             message_type=AdminMessageType.ABSENT_AGENT,
             thread_root_id=thread_id,
             mentions=[event.sender],
+            invite_offers=offers,
         )
 
     def _sender_handle(self, event: InboundMessage) -> str:

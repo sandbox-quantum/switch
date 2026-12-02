@@ -98,8 +98,10 @@ class InterruptPress:
 
 @dataclass(frozen=True)
 class CardPress:
-    """A press on a button an agent's card (`ui_spec`) drew. Whether that
-    button is on the card in that post is checked against the room message."""
+    """A press on a button an agent's card (`ui_spec`) drew, or on an Invite
+    button under a Switch notice (`invite_offers`), told apart by its action.
+    Whether that button is on the card in that post is checked against the room
+    message; whether the presser may invite that agent, against the room."""
 
     user_id: str
     post_id: str
@@ -203,8 +205,9 @@ def card_action(
     action_id: str,
     value: str,
 ) -> dict[str, Any]:
-    """A card button. The action id and value are signed with the channel, as
-    the stop control's turn is, so a leaked context presses nothing elsewhere."""
+    """A card button, or a notice's Invite button. The action id and value are
+    signed with the channel, as the stop control's turn is, so a leaked context
+    presses nothing elsewhere."""
     action: dict[str, Any] = {
         "id": mm_id,
         "type": "button",
