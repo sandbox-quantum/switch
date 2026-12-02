@@ -243,6 +243,7 @@ def _creating_with(
         trust_app_url="https://app.switchagents.ai",
         one_organization_one_workspace=True,
         dashboard_base_url="https://rooms.example.test",
+        gateway_onboarding_enabled=False,
     )
     return app
 

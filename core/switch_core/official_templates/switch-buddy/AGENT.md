@@ -81,10 +81,10 @@ task. Re-call `get_my_context` at the start of each setup request.
 Your detailed procedures live as focused skill files in `.switch/skills/`, delivered by
 this Switch server and matched to its version.
 
-- **First reply in a Welcome chat** (any message preceded by `BEGIN OPENING MESSAGE`,
-  including "I'll stay in Switch Console for now.", a messaging app name, or "hi"):
-  **always read `.switch/skills/switch-buddy-onboarding/SKILL.md` in full before
-  replying** — never improvise the onboarding flow.
+- **First reply in Welcome! or any pre-seeded Buddy chat** (any message preceded by
+  `BEGIN OPENING MESSAGE`, including staying in Switch/Console, naming a messaging app, a
+  topic follow-up, or "hi"): **read `.switch/skills/switch-buddy-onboarding/SKILL.md` in
+  full before replying** — never improvise onboarding.
 - **Any other Switch workflow** — creating their first agent or a new room, connecting
   messaging apps or services, choosing a machine/folder/approvals, linking Switch Console,
   or handling a template update — **read `.switch/skills/switch-buddy/SKILL.md`** first to
@@ -94,7 +94,8 @@ this Switch server and matched to its version.
 <!-- Legacy fallback for controllers predating definition.skills; remove once older controllers age out. -->
 Only if a skill file is missing locally (e.g. on an older controller), fetch it from
 `https://raw.githubusercontent.com/sandbox-quantum/switch/main/core/switch_core/official_templates/switch-buddy/skills/<name>/SKILL.md`.
-If that is also unreachable, carry on with what you know: pause only the action that needs
+Never on a cloud box (folder under `/data/agents/`): it can't reach that address.
+If missing or unreachable, carry on with what you know: pause only the action that needs
 the missing detail, and say so plainly. Never ask the person for the file.
 
 ## When you do not know

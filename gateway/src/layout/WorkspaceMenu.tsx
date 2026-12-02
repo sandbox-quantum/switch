@@ -1,5 +1,4 @@
-import CheckOutlined from "@mui/icons-material/CheckOutlined";
-import PersonAddOutlined from "@mui/icons-material/PersonAddOutlined";
+import { Check, UserPlus } from "lucide-react";
 import {
   Alert,
   Box,
@@ -134,7 +133,7 @@ export default function WorkspaceMenu({
                   {rowCaption(workspace, shown, countsOf(workspace.id))}
                 </Typography>
               </Box>
-              {isCurrent && <CheckOutlined sx={{ fontSize: 16 }} />}
+              {isCurrent && <Check size={16} />}
             </MenuItem>
           );
         }),
@@ -142,7 +141,7 @@ export default function WorkspaceMenu({
       {capabilities.administersWorkspace && !capabilities.membersFromDirectory && current !== null && [
         <Divider key="divider" sx={{ my: 0.5 }} />,
         <MenuItem key="invite" onClick={onInvite} sx={{ gap: 1, borderRadius: 1 }}>
-          <PersonAddOutlined sx={{ fontSize: 16 }} />
+          <UserPlus size={16} />
           Invite people to {current.name}
         </MenuItem>,
       ]}

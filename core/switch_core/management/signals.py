@@ -43,9 +43,9 @@ from __future__ import annotations
 import logging
 from collections.abc import Callable
 from datetime import datetime
+from itertools import batched
 from typing import TYPE_CHECKING, Any
 
-from switch_core.accounts.suspension import owner_is_suspended
 from switch_core.db.fingerprint import Fingerprint
 from switch_core.db.session_scope import tenant_session
 from switch_core.db.tenant_lookup import all_tenant_ids
@@ -63,15 +63,19 @@ if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
     from switch_core.bridges.agent.protocol.controller_presence import (
+        ControllerConnection as HeldConnection,
+    )
+    from switch_core.bridges.agent.protocol.controller_presence import (
         ControllerPresence,
     )
-    from switch_core.db.models import AgentController
+    from switch_core.db.models import AgentController, AgentControllerOperation
     from switch_core.db.stores.agent_controller_operation_store import (
         AgentControllerOperationStore,
     )
     from switch_core.db.stores.agent_controller_store import (
         AgentControllerStore,
         ControllerConnection,
+        HeldControllerState,
     )
     from switch_core.db.stores.agent_definition_store import AgentDefinitionStore
     from switch_core.db.stores.room_store import RoomStore
@@ -91,6 +95,9 @@ CREDENTIAL_REPLACED_SIGNAL = "controller.credential_replaced"
 OWNER_SUSPENDED_SIGNAL = "controller.owner_suspended"
 RENAMED_SIGNAL = "controller.renamed"
 CONNECTION_CHANGED_SIGNAL = "controller.connection_changed"
+
+# The most held controllers one query of the periodic re-check names.
+RENUDGE_CONTROLLERS_PER_QUERY = 1000
 
 # How many times a controller's row is read again when this process changed
 # that controller's connection while it was being read, before it is left to
@@ -531,30 +538,52 @@ class ControllerSignals:
         for remembered in (self._nudged_revision, self._nudged_operations):
             for controller_id in set(remembered) - held_ids:
                 del remembered[controller_id]
+        by_tenant: dict[str, list[HeldConnection]] = {}
         for conn in held:
+            by_tenant.setdefault(conn.tenant_id, []).append(conn)
+        for tenant_id, conns in sorted(by_tenant.items()):
+            await self._renudge_tenant(tenant_id, conns, only_new=only_new)
+
+    async def _renudge_tenant(
+        self, tenant_id: str, conns: list[HeldConnection], *, only_new: bool
+    ) -> None:
+        """`_renudge_held` for the controllers of one tenant held here: two
+        queries for every `RENUDGE_CONTROLLERS_PER_QUERY` of them."""
+        states: dict[str, HeldControllerState] = {}
+        offered: dict[str, list[AgentControllerOperation]] = {}
+        ids = sorted({conn.controller_id for conn in conns})
+        try:
+            async with tenant_session(self._session_factory, tenant_id) as session:
+                for batch in batched(ids, RENUDGE_CONTROLLERS_PER_QUERY):
+                    states.update(
+                        await self._controllers.held_states(session, tenant_id, batch)
+                    )
+                    offered.update(
+                        await self._operations.list_offered_for_controllers(
+                            session, tenant_id, batch, self._clock()
+                        )
+                    )
+        except Exception:
+            logger.error(
+                "Could not resync the controllers of tenant %s held here",
+                tenant_id,
+                exc_info=True,
+            )
+            return
+        for conn in conns:
             try:
-                async with tenant_session(
-                    self._session_factory, conn.tenant_id
-                ) as session:
-                    controller = await self._controllers.get(
-                        session, conn.tenant_id, conn.controller_id
-                    )
-                    if controller is None or controller.revoked_at is not None:
-                        self._revoke_here(conn.controller_id)
-                        continue
-                    owner_suspended = await owner_is_suspended(
-                        session, controller.owner_id
-                    )
-                    offered = await self._operations.list_offered(
-                        session, conn.tenant_id, conn.controller_id, self._clock()
-                    )
-                revision = controller.assignment_revision
+                state = states.get(conn.controller_id)
+                if state is None or state.revoked:
+                    self._revoke_here(conn.controller_id)
+                    continue
+                operations = offered.get(conn.controller_id, [])
+                revision = state.assignment_revision
                 if not only_new or revision > self._nudged_revision.get(
                     conn.controller_id, -1
                 ):
                     self._nudge_assignment(conn.controller_id, revision)
                 told = self._nudged_operations.get(conn.controller_id, set())
-                for operation in offered:
+                for operation in operations:
                     if only_new and operation.id in told:
                         continue
                     self._nudge_operation(
@@ -565,11 +594,11 @@ class ControllerSignals:
                     )
                 # Only the operations still offered need remembering.
                 self._nudged_operations[conn.controller_id] = {
-                    operation.id for operation in offered
+                    operation.id for operation in operations
                 }
                 # After the nudge, as when the suspension was made: a
                 # controller that missed being told is disconnected now.
-                if owner_suspended:
+                if state.owner_suspended:
                     self._presence.owner_suspended(conn.controller_id)
             except Exception:
                 logger.error(

@@ -1,6 +1,4 @@
-import type { ConnectionCatalogEntry } from '@shared/core/switch-servers/connection-catalog';
-import type { GitHubConnection } from '@shared/core/switch-servers/github-connection';
-import type { ServiceGrant } from '@shared/core/switch-servers/service-grants';
+import type { GrantGitHub, GrantableService, ServiceGrant } from '../contracts/service-grants';
 
 /** Whether a grant gives access: it exists, and was made for the account connected now. */
 export function grantStands(grant: ServiceGrant | null): boolean {
@@ -33,7 +31,7 @@ export function grantedRepositoryIds(resources: Record<string, unknown>): number
  * no longer can.
  */
 export function grantedRepositoryNames(
-  github: GitHubConnection | undefined,
+  github: GrantGitHub | undefined,
   resources: Record<string, unknown>
 ): string[] {
   const installation =
@@ -70,7 +68,7 @@ export const REMOVED_GRANT_NOTE =
  */
 export function onOffGrantNote(
   agentName: string,
-  service: Pick<ConnectionCatalogEntry, 'name' | 'token_lifetime' | 'key'>
+  service: Pick<GrantableService, 'name' | 'token_lifetime' | 'key'>
 ): string {
   const { name } = service;
   const off = `Turning it off stops its sessions using ${name} within a minute.`;
@@ -88,7 +86,7 @@ export function onOffGrantNote(
  * neither stops it.
  */
 export function serviceBlockedReason(
-  service: Pick<ConnectionCatalogEntry, 'name' | 'unavailable_reason' | 'workspace_enabled'>
+  service: Pick<GrantableService, 'name' | 'unavailable_reason' | 'workspace_enabled'>
 ): string | null {
   if (service.unavailable_reason !== null) return service.unavailable_reason;
   if (service.workspace_enabled === false)
@@ -103,10 +101,7 @@ export function serviceBlockedReason(
  * blocked, whatever the server or workspace says.
  */
 export function onOffGrantBlock(
-  service: Pick<
-    ConnectionCatalogEntry,
-    'name' | 'status' | 'unavailable_reason' | 'workspace_enabled'
-  >,
+  service: Pick<GrantableService, 'name' | 'status' | 'unavailable_reason' | 'workspace_enabled'>,
   granted: boolean
 ): { reason: string; blocksOn: boolean } | null {
   const blocked = serviceBlockedReason(service);

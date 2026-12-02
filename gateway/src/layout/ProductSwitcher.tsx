@@ -1,5 +1,4 @@
-import CheckOutlined from "@mui/icons-material/CheckOutlined";
-import ExpandMoreOutlined from "@mui/icons-material/ExpandMoreOutlined";
+import { Check, ChevronDown } from "lucide-react";
 import { Box, Popover, Stack, Typography } from "@mui/material";
 import type { SxProps, Theme } from "@mui/material";
 import { useRef, useState } from "react";
@@ -118,7 +117,7 @@ export default function ProductSwitcher() {
         >
           Rooms
         </Typography>
-        <ExpandMoreOutlined aria-hidden sx={{ fontSize: 16, ml: "-4px" }} />
+        <ChevronDown aria-hidden size={16} style={{ marginLeft: "-4px" }} />
       </Box>
 
       <Popover
@@ -139,11 +138,7 @@ export default function ProductSwitcher() {
               display: "flex",
               flexDirection: "column",
               gap: 2,
-              borderRadius: "16px",
-              backgroundColor: "var(--sw-popover)",
               color: "text.primary",
-              backgroundImage: "none",
-              boxShadow: "0 1px 3px rgba(0,0,0,0.06), 0 1px 12px rgba(0,0,0,0.1)",
             },
           },
         }}
@@ -166,7 +161,7 @@ export default function ProductSwitcher() {
             }}
           >
             <CardText title="Rooms" description="Put your team and any agents in one shared room" />
-            <CheckOutlined aria-hidden sx={{ fontSize: 20 }} />
+            <Check aria-hidden size={20} />
           </Box>
           <Box
             component="a"

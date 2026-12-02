@@ -1,4 +1,4 @@
-import DownloadOutlined from "@mui/icons-material/DownloadOutlined";
+import { Download } from "lucide-react";
 import {
   Alert,
   Button,
@@ -250,7 +250,7 @@ export default function TeamsPlacementDialog({ bridge, onClose, onChanged }: Pro
                         downloading ? (
                           <CircularProgress size={14} />
                         ) : (
-                          <DownloadOutlined fontSize="small" />
+                          <Download size={18} />
                         )
                       }
                       onClick={handleDownload}

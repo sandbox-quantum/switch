@@ -212,7 +212,9 @@ def _with(
         trust_app_url="https://app.switchagents.ai",
         one_organization_one_workspace=False,
         dashboard_base_url="https://rooms.example.test",
+        gateway_onboarding_enabled=False,
     )
+    app.state.hosted_controller_settings = None
     return app
 
 

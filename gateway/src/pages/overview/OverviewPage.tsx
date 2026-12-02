@@ -1,5 +1,4 @@
-import AccountTreeOutlined from "@mui/icons-material/AccountTreeOutlined";
-import ChevronRight from "@mui/icons-material/ChevronRight";
+import { ChevronRight, Network } from "lucide-react";
 import {
   Box,
   Button,
@@ -49,7 +48,7 @@ function CountCard({
           <Typography component="span" variant="subtitle1" sx={{ fontWeight: 600 }}>
             {label}
           </Typography>
-          <ChevronRight fontSize="small" sx={{ color: "text.secondary" }} />
+          <ChevronRight size={18} style={{ color: "var(--mui-palette-text-secondary)" }} />
         </Stack>
         {count.loading ? (
           <Box sx={{ py: 0.75 }}>
@@ -176,7 +175,7 @@ export default function OverviewPage() {
         sx={{ mb: 3 }}
         title={<Typography variant="h5">Home</Typography>}
         actions={
-          <Button component={RouterLink} to="/ecosystem" variant="outlined" startIcon={<AccountTreeOutlined />}>
+          <Button component={RouterLink} to="/ecosystem" variant="outlined" startIcon={<Network size="1em" />}>
             View graph
           </Button>
         }

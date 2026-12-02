@@ -26,8 +26,10 @@ import type { AgentAssignment, StatusReport } from '../schemas';
 import type { GivenLogin } from '../sealed-logins';
 import { CONTROLLER_CREDENTIAL, FileSecretStore, SEALING_KEY } from '../secrets';
 import { ControllerStore } from '../store';
+import { fakeChatgptSignIn } from '../testing/chatgpt-sign-in';
 import { FakeCore } from '../testing/fake-core';
 import { FakeLocator, FakeRuntime } from '../testing/fake-runtime';
+import { ChatgptTokenCache, ChatgptTokens } from './chatgpt-tokens';
 import { type BoxControllerDeps, frontable } from './controller-box';
 import { VertexTokenCache } from './gateway-logins';
 import { LauncherLink } from './launcher-link';
@@ -413,6 +415,37 @@ describe('runController in box mode', () => {
     expect(runtime.launches('agent-1').at(-1)!.template.start.input.env).not.toHaveProperty(
       'CLAUDE_CODE_OAUTH_TOKEN'
     );
+    stop.abort();
+    expect(await running).toBe('stopped');
+  });
+
+  it('refuses a browser sign-in for a provider the box does not carry', async () => {
+    core.setAssignment({ revision: 1, agents: [] });
+    running = runController(boxDeps(), stop.signal);
+    const refused = ['pi'];
+    for (const provider of refused) {
+      core.addOperation({
+        id: `op-${provider}`,
+        kind: 'provider.login',
+        agent_id: null,
+        params: { provider, method: 'browser' },
+        created_at: '2026-01-01T00:00:00Z',
+      });
+      core.push('operation.pending', {
+        operation_id: `op-${provider}`,
+        kind: 'provider.login',
+        agent_id: null,
+      });
+    }
+    await waitFor(
+      () => refused.every((provider) => core.results.has(`op-${provider}`)),
+      'the sign-ins answered'
+    );
+    for (const provider of refused)
+      expect(core.results.get(`op-${provider}`)).toMatchObject({
+        outcome: 'failed',
+        error: { code: 'operation_unsupported' },
+      });
     stop.abort();
     expect(await running).toBe('stopped');
   });
@@ -822,21 +855,77 @@ describe('runController on a split box with the provider gateway', () => {
       kind: 'api-key',
       credential: 'sk-ant-api03-REAL-1',
     } as never;
-    const probe = await probeEnv!('claude', login);
+    const probe = (await probeEnv!('claude', login)) as {
+      env: Record<string, string>;
+      done: () => void;
+    };
     expect(probe).not.toBeNull();
-    expect(JSON.stringify(probe!.env)).not.toContain('REAL');
-    expect(probe!.env.ANTHROPIC_API_KEY?.startsWith('swpg_')).toBe(true);
-    probe!.done();
+    expect(JSON.stringify(probe.env)).not.toContain('REAL');
+    expect(probe.env.ANTHROPIC_API_KEY?.startsWith('swpg_')).toBe(true);
+    probe.done();
+  });
+});
+
+describe('runController with the provider gateway, for agents of two people', () => {
+  it('fronts a given login only for the agents of the person who gave it', async () => {
+    const keys = generateSealingKeyPair();
+    await secrets.set(SEALING_KEY, JSON.stringify(keys));
+    core.sealedLogins.set('claude', {
+      revision: 1,
+      sealed: sealProviderLogin({
+        publicKey: keys.publicKey,
+        controllerId: core.controllerId,
+        provider: 'claude',
+        login: { kind: 'api-key', credential: 'sk-ant-api03-REAL-1' },
+      }),
+      sealed_by: 'user-ada',
+    } as never);
+    runtime.readiness = { status: 'unauthenticated', message: 'Not signed in.', models: [] };
+    runtime.loginReadiness = { status: 'authenticated', message: 'Signed in.', models: [] };
+    const errors: string[] = [];
+    const log = { ...silentLogger, error: (message: string) => void errors.push(message) };
+    const ada = agent(1, { owner_id: 'user-ada' });
+    const bo = agent(1, {
+      agent_id: 'agent-2',
+      owner_id: 'user-bo',
+      definition: { ...ada.definition, name: 'other' },
+    });
+    core.setAssignment({ revision: 1, agents: [ada, bo] });
+    running = runController({ ...boxDeps({ providerGateway: true }), log }, stop.signal);
+    await waitFor(
+      () => runtime.credentials.get('agent-1')?.gateway?.token.startsWith('swpg_') === true,
+      'Ada’s agent on the gateway'
+    );
+    await waitFor(
+      () => errors.some((message) => message.includes('another person')),
+      'Bo’s agent refused Ada’s login'
+    );
+    expect(runtime.credentials.get('agent-2')?.gateway).toBeUndefined();
+    expect(runtime.credentials.get('agent-2')?.providerLogin ?? null).toBeNull();
+    expect(JSON.stringify(runtime.launches('agent-2'))).not.toContain('REAL');
+    stop.abort();
+    expect(await running).toBe('stopped');
   });
 });
 
 describe('frontable', () => {
   it('takes as usable exactly the logins the gateway fronts', () => {
-    const gateway = { vertex: new VertexTokenCache() };
-    const codexSignIn = JSON.stringify({ tokens: { access_token: 'given-codex-sign-in' } });
+    const gateway = {
+      vertex: new VertexTokenCache(),
+      chatgpt: new ChatgptTokenCache(
+        (login) => new ChatgptTokens(login, { save: null, log: silentLogger })
+      ),
+    };
+    const notChatgpt = JSON.stringify({ tokens: { access_token: 'given-codex-sign-in' } });
     const given = (provider: 'claude' | 'codex', kind: GivenLogin['kind'], credential: string) =>
       ({ status: 'connected', provider, revision: '1', kind, credential }) as GivenLogin;
-    expect(frontable(given('codex', 'auth-json', codexSignIn), gateway)).toBe(false);
+    expect(frontable(given('codex', 'auth-json', notChatgpt), gateway)).toBe(false);
+    expect(
+      frontable(
+        given('codex', 'auth-json', fakeChatgptSignIn({ expMs: Date.now() + 3_600_000 })),
+        gateway
+      )
+    ).toBe(true);
     expect(frontable(given('codex', 'api-key', 'sk-openai'), gateway)).toBe(true);
     expect(frontable(given('claude', 'setup-token', 'sk-ant-oat'), gateway)).toBe(true);
     expect(frontable(given('claude', 'api-key', 'sk-ant-api'), gateway)).toBe(true);

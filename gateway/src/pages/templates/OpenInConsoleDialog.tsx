@@ -1,4 +1,4 @@
-import OpenInNewOutlined from "@mui/icons-material/OpenInNewOutlined";
+import { ExternalLink } from "lucide-react";
 import {
   Button,
   Dialog,
@@ -54,7 +54,7 @@ export default function OpenInConsoleDialog({
             window.location.assign(link);
             onClose();
           }}
-          endIcon={<OpenInNewOutlined />}
+          endIcon={<ExternalLink size="1em" />}
         >
           Open in Switch Console
         </Button>

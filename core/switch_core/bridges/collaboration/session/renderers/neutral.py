@@ -176,6 +176,24 @@ ACTIVITY_FAILED = (
     "the session in Switch Console."
 )
 
+# The one-line status, state by state. Words a reader can act on, in the order
+# a conversation reads them: what is happening, then for how long.
+_THINKING_LINE = "Thinking…"
+_QUEUED_LINE = "Queued: waiting for the agent to start"
+_QUEUED_BEHIND_LINE = "Queued: starts when the current turn ends"
+_AWAITING_LINE = {
+    "approval": "Waiting for approval",
+    "answer": "Waiting for an answer",
+}
+_ENDED_LINE = {
+    "completed": "Done",
+    "interrupted": "Stopped",
+    "error": "Failed",
+}
+# How much of the running call's title the line shows: enough to recognise a
+# command, short enough to stay one line on a phone.
+_LINE_TITLE = 60
+
 _OUTCOME_WORDS = {
     "in-progress": "running",
     "completed": "done",
@@ -425,6 +443,77 @@ def _doing(
     return lines
 
 
+def turn_line(
+    items: list[Item],
+    turn: TurnUpsert,
+    *,
+    markup: Markup,
+    escape: Callable[[str], str],
+    limit: int,
+    clock: str | None,
+    awaiting: str | None,
+) -> str:
+    """A turn's progress as one short line: what it is doing and for how long.
+
+    For a platform where the status sits in the conversation itself, between
+    the messages people are reading, rather than in a thread of its own. There
+    every extra line is a line of the conversation, so this says only the
+    moment's state — thinking, the call running now, waiting its turn, how it
+    ended — and leaves the steps behind it to the activity log.
+
+    Words carry the meaning and nothing hangs on a symbol: a screen reader
+    reads "x-shaped bullet" for ✗ and skips ⌗, so "Failed" says it instead.
+
+    `clock` is the elapsed time already spelled the platform's way, which may
+    be markup of its own (a timestamp the client keeps current), or None where
+    nothing measures it. A queued turn has not started and shows none.
+
+    `awaiting` is what a running turn is held up on ("approval" or "answer"),
+    which comes first: the call waiting on permission is still marked in
+    progress, and the line must not say it is running what nobody allowed yet.
+    """
+    if turn.status == "queued":
+        queued_behind = any(
+            item.kind == "user-message" and item.delivery == "queued" for item in items
+        )
+        return _truncate(_QUEUED_BEHIND_LINE if queued_behind else _QUEUED_LINE, limit)
+    timed = f" ({clock})" if clock else ""
+    if turn.status in TURN_ENDED:
+        calls = [item for item in items if is_tool_call(item)]
+        outcomes = [
+            _calls(sum(1 for item in calls if item.status == status), word)
+            for status, word in (("failed", "failed"), ("declined", "declined"))
+            if any(item.status == status for item in calls)
+        ]
+        tail = "".join(f" · {outcome}" for outcome in outcomes)
+        return _truncate(f"{_ENDED_LINE[turn.status]}{timed}{tail}", limit)
+    if awaiting is not None:
+        return _truncate(f"{_AWAITING_LINE[awaiting]}{timed}", limit)
+    running = next(
+        (
+            item
+            for item in reversed(items)
+            if item.kind == "tool-activity" and item.status == "in-progress"
+        ),
+        None,
+    )
+    if running is None:
+        return _truncate(f"{_THINKING_LINE}{timed}", limit)
+    title = " ".join(running.title.split()) or "a tool"
+    room = max(1, min(_LINE_TITLE, limit - len(timed) - len("Running subagent: ") - 4))
+    if running.subagent:
+        what = f"Running subagent: {_fit(title, room, escape=escape)}"
+    else:
+        what = (
+            f"Running {markup.code(_fit(title, room, escape=markup.literal(escape)))}"
+        )
+    return f"{what}{timed}"
+
+
+def _calls(count: int, outcome: str) -> str:
+    return f"{count} tool {'call' if count == 1 else 'calls'} {outcome}"
+
+
 def in_activity_log(item: Item) -> bool:
     """Whether this item is one of the turn's own lines in the log.
 
@@ -619,6 +708,7 @@ def render_request(
     cannot come to a different answer than the words under its own buttons.
     """
     content = request.content
+    buttons = control_label_limit is not None and bool(offered_controls(request))
     if isinstance(content, ApprovalContent):
         head, body, footer, invites_answer = _approval_form(
             request,
@@ -629,6 +719,7 @@ def render_request(
             markup=markup,
             responder=responder,
             control_label_limit=control_label_limit,
+            buttons=buttons,
         )
     else:
         head, body, footer, invites_answer = _questions_form(
@@ -639,7 +730,7 @@ def render_request(
             limit=limit,
             markup=markup,
             responder=responder,
-            buttons=control_label_limit is not None and bool(offered_controls(request)),
+            buttons=buttons,
         )
     if unavailable_reason and request.state in {"open", "submitting"}:
         body = []
@@ -657,6 +748,116 @@ def render_request(
     return Drawn(text=text, answerable=invites_answer and not cut)
 
 
+def request_record(
+    request: SnapshotRequest,
+    reference: RequestReference,
+    *,
+    escape: Callable[[str], str],
+    limit: int,
+    markup: Markup,
+    responder: str | None,
+) -> str:
+    """A settled request as one line: what became of it, who decided, and which
+    card it was.
+
+    For a platform that edits a card down once nothing on it can be pressed,
+    instead of keeping the whole form or taking the message away. The question
+    and its options have done their work by then; what a reader scrolling past
+    needs is the outcome, and an empty space where a card was tells them
+    nothing. Words lead, so the line says the same thing wherever an emoji
+    would not.
+
+    `responder` is the platform handle of whoever answered, as for
+    `render_request`. It exists only for an answer given on this very
+    platform, so it stands alone here: "from Discord" on Discord adds nothing.
+    An answer given anywhere else names the Switch identity and where it came
+    from, so a card answered in Console still reads as answered by somebody.
+
+    The handle stays on the line because the notices about a card name it, and
+    a reader told that their answer to `A3` did not land should be able to find
+    what became of `A3`.
+    """
+    if request.state not in ("resolved", "closed"):
+        raise ValueError(
+            f"Request {request.request_id} is {request.state}, so it has no "
+            "outcome to record."
+        )
+    settled = request.result
+    outcome = settled.outcome if settled else None
+    if outcome is not None and outcome in CLOSED:
+        said = CLOSED[outcome].rstrip(".")
+    elif request.state == "closed":
+        said = (
+            "Closed without being answered"
+            if outcome is None
+            else f"Closed, though the host called it {outcome}"
+        )
+    else:
+        said = _decision(request, escape=escape, limit=limit, responder=responder)
+    handle = markup.code(markup.literal(escape)(reference.handle))
+    return _truncate(f"{said} · request {handle}", limit)
+
+
+# What a resolved approval did, by the decision of the option chosen. `cancel`
+# stops the operation rather than answering it, so it is not called a refusal.
+_DECIDED = {
+    "accept": "Approved",
+    "acceptForSession": "Approved",
+    "decline": "Declined",
+    "cancel": "Stopped",
+}
+
+
+def _decision(
+    request: SnapshotRequest,
+    *,
+    escape: Callable[[str], str],
+    limit: int,
+    responder: str | None,
+) -> str:
+    """`request_record`'s words for an answered request."""
+    by = ""
+    if request.decided_by is not None:
+        who = responder or _actor(
+            request.decided_by, responder=None, limit=limit, escape=escape
+        )
+        by = f" by {who}"
+    settled = request.result
+    result = settled.result if settled else None
+    content = request.content
+    if isinstance(content, ApprovalContent):
+        outcome = _chosen(request, content, escape=escape, limit=limit)
+        if outcome is None:
+            return f"Answered{by}"
+        chosen = next(
+            (
+                option
+                for option in content.options
+                if isinstance(result, ApprovalResult)
+                and option.option_id == result.option_id
+            ),
+            None,
+        )
+        verb = _DECIDED[chosen.decision] if chosen else "Answered"
+        return f"{verb}{by} · {outcome.label}{outcome.scope}"
+    if (
+        isinstance(result, QuestionsResult)
+        and len(content.questions) == 1
+        and len(result.answers) == 1
+    ):
+        answer = result.answers[0]
+        labels = {
+            option.option_id: option.label for option in content.questions[0].options
+        }
+        chosen_labels = [labels.get(x, x) for x in answer.selected_option_ids]
+        if answer.custom_text:
+            chosen_labels.append(f"“{answer.custom_text}”")
+        if chosen_labels:
+            said = " ".join(", ".join(chosen_labels).split())
+            return f"Answered{by} · {_fit(said, _share(limit, 150, 8), escape=escape)}"
+    return f"Answered{by}"
+
+
 def _approval_form(
     request: SnapshotRequest,
     content: ApprovalContent,
@@ -667,6 +868,7 @@ def _approval_form(
     markup: Markup,
     responder: str | None,
     control_label_limit: int | None,
+    buttons: bool,
 ) -> tuple[list[str], list[str], str, bool]:
     fit = _Faithful(escape)
     literal = markup.literal(escape)
@@ -719,6 +921,7 @@ def _approval_form(
             limit=limit,
             markup=markup,
             responder=responder,
+            buttons=buttons,
         ),
         invites_answer,
     )
@@ -734,10 +937,13 @@ def _approval_footer(
     limit: int,
     markup: Markup,
     responder: str | None,
+    buttons: bool,
 ) -> str:
     if request.state == "open":
         if not content.options:
             return NO_OPTIONS
+        if buttons:
+            return _press_or_reply(handle, f"{handle} 1", markup)
         # Code spans, because the reader is meant to copy these and quote marks
         # around them are not part of the answer: `"R42 1"` parses as a handle
         # of `"R42`, which resolves to nothing and changes nothing on the card.
@@ -1007,11 +1213,9 @@ def _questions_footer(
         stuck = unanswerable(content.questions)
         if stuck is not None:
             return stuck
-        example = markup.code(_example(handle, content.questions))
         if buttons:
-            # The buttons are the answer; the typed form is for a client that
-            # does not draw them, so it is said once and briefly.
-            return f"Tap an answer, or reply {example}."
+            return _press_or_reply(handle, _example(handle, content.questions), markup)
+        example = markup.code(_example(handle, content.questions))
         start = markup.reply_with(markup.code(handle))
         if len(content.questions) > 1:
             return (
@@ -1026,6 +1230,22 @@ def _questions_footer(
             request, content, escape=escape, limit=limit, responder=responder
         )
     return _closed(request, escape=escape, limit=limit, responder=responder)
+
+
+def _press_or_reply(handle: str, example: str, markup: Markup) -> str:
+    """The instruction under a card whose options are on its buttons.
+
+    Pressing comes first because the buttons are what the reader is looking
+    at, and the options they carry are no longer printed as numbered lines. The
+    typed form is for a client that does not draw them, so it is said in terms
+    of what is on the screen: every platform that draws these buttons puts the
+    option's number on each one.
+    """
+    reply = markup.reply_with(markup.code(handle))
+    return (
+        f"Press a button, or {reply[:1].lower()}{reply[1:]} and the button's "
+        f"number, e.g. {markup.code(example)}."
+    )
 
 
 def _example(handle: str, questions: list[Question]) -> str:

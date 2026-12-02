@@ -1,4 +1,4 @@
-import Add from "@mui/icons-material/Add";
+import { Plus } from "lucide-react";
 import { Alert, Box, Button, CircularProgress, Stack, Typography } from "@mui/material";
 import { useCallback, useState } from "react";
 import PageHeader from "../../components/PageHeader";
@@ -11,7 +11,7 @@ import UsersTable from "./UsersTable";
 import { useLoad } from "./useLoad";
 
 /** Workspace settings › Users: everyone in the workspace, and for those who
- * administer it, the invite links that bring people in. A member sees the
+ * administer it, the invitations that bring people in. A member sees the
  * roster read-only. */
 export default function WorkspaceUsersPage() {
   const { session, capabilities, refresh } = useAuth();
@@ -42,7 +42,7 @@ export default function WorkspaceUsersPage() {
         }
         actions={
           invites && (
-            <Button variant="contained" startIcon={<Add />} onClick={() => setInviteOpen(true)}>
+            <Button variant="contained" startIcon={<Plus size="1em" />} onClick={() => setInviteOpen(true)}>
               Invite users
             </Button>
           )

@@ -38,6 +38,7 @@ from switch_core.bridges.agent.commands import (
     AGENT_GREETINGS,
     COMMANDS_BY_NAME,
     _addressed_by_name_or_role,
+    _dashboard_url,
     dispatch_command,
 )
 from switch_core.bridges.agent.protocol.message_events import (
@@ -245,21 +246,20 @@ class ClientNames(Protocol):
     ) -> Client | None: ...
 
 
+_OFFLINE_MESSAGE = (
+    "I'm offline right now, so I can't answer yet. I'll reply once I'm back "
+    "online. If I stay offline, my owner needs to check on me."
+)
+
 _UNAVAILABLE_MESSAGES = {
-    "always_on": (
-        "I'm currently offline — my connector isn't reporting in. "
-        "I'll respond once it reconnects."
-    ),
+    "always_on": _OFFLINE_MESSAGE,
     "session_addressable": (
-        "I'm not in an active session right now. "
-        "I'll see this when I next connect to the room."
+        "I'm not connected to this room right now. I'll see this the next time "
+        "I connect to it."
     ),
     # auto_session with no watcher reporting in: same honest "offline" story as
     # always_on — nothing is going to spin a session up right now.
-    "auto_session": (
-        "I'm currently offline — my connector isn't reporting in. "
-        "I'll respond once it reconnects."
-    ),
+    "auto_session": _OFFLINE_MESSAGE,
 }
 
 
@@ -271,8 +271,8 @@ _STARTING_SESSION_MESSAGE = "Starting a session to handle this — one moment."
 # Fallback, for an agent with no known-agent spec, when it has a session bound
 # to this room that is not reporting as live.
 _CONNECTED_NOT_LIVE_MESSAGE = (
-    "I have a session connected to this room, but it isn't reporting as live, "
-    "so I'm not receiving messages — my owner may need to restart it."
+    "I'm set up in this room but not responding right now, so I'm not getting "
+    "messages. My owner may need to restart me."
 )
 
 
@@ -327,15 +327,14 @@ def _passive_message(owner_handle: str | None, asker_handle: str) -> str:
     """The reply for a session_passive agent addressed in a room.
 
     Such an agent never receives room messages in real time, so it is not
-    told it has no session; the owner has to trigger it to read the room, and
-    is mentioned so they are notified.
+    told it has no session; the owner has to ask it to read the room, and is
+    mentioned so they are notified.
     """
     actor = _owner_actor(owner_handle, asker_handle)
-    verb = "have" if actor == "you" else "has"
+    verb = "ask" if actor == "you" else "asks"
     return (
-        f"I read room messages asynchronously, not in real time — {actor} {verb} "
-        "to trigger me to pull the latest messages, either from a session I "
-        "already have open or by starting a new one."
+        "I don't follow this room as messages arrive, so I won't see this "
+        f"until {actor} {verb} me to catch up on it."
     )
 
 
@@ -368,21 +367,21 @@ def _start_from_console_message(
     )
     if connected_not_live:
         return (
-            "I have a session connected to this room, but it isn't reporting as "
-            "live, so I'm not receiving messages. "
-            f"{sentence_actor} can restart it by {console}. {sign_in}"
+            "I'm set up in this room but not responding right now, so I'm not "
+            "getting messages. "
+            f"{sentence_actor} can restart me by {console}. {sign_in}"
         )
     if other_room_names:
         return (
-            "I don't have a session in this room right now, but I'm working in "
+            "I'm not running in this room right now, but I'm working in "
             f"{_join_room_names(other_room_names)}, so you can ask me there. "
-            f"Or {actor} can start one connected to **{room_name}** by {console}. "
+            f"Or {actor} can start me in **{room_name}** by {console}. "
             f"{sign_in}"
         )
     return (
-        "I don't have a session connected to this room. "
-        f"{sentence_actor} can start one connected to **{room_name}** by "
-        f"{console}. {sign_in}"
+        "I'm not running in this room right now. "
+        f"{sentence_actor} can start me in **{room_name}** by {console}. "
+        f"{sign_in}"
     )
 
 
@@ -573,10 +572,19 @@ def _cloud_machine_admin_stopped_message(machine: str) -> str:
     )
 
 
-def _machine_removed_message(machine: str, owner_handle: str | None) -> str:
+def _machine_removed_message(
+    machine: str, owner_handle: str | None, settings_url: str | None
+) -> str:
+    """`settings_url` is the agent's settings in the dashboard, where its
+    device is changed; None where no dashboard address is configured."""
+    move = (
+        f"[move me to another device]({settings_url})"
+        if settings_url
+        else "move me to another device"
+    )
     removed = (
         f"my device, **{machine}**, has been removed from Switch, so nothing "
-        "runs me. My owner has to move me to another device to bring me back."
+        f"runs me. My owner has to {move} to bring me back."
     )
     if owner_handle:
         return f"@{owner_handle} — {removed}"
@@ -605,9 +613,8 @@ class _GateOutcome(NamedTuple):
 def _elsewhere_message(room_names: list[str], holds_role_here: bool) -> str:
     where = ", ".join(f"**{name}**" for name in room_names)
     return (
-        f"I hold a role in this room, but the session that assumed it is "
-        f"active in {where} right now — I'll pick this up when it "
-        f"reconnects here."
+        f"I hold a role in this room, but I'm working in {where} right now. "
+        "I'll pick this up when I'm back here."
     )
 
 
@@ -1677,6 +1684,15 @@ class AgentRecipient:
             )
         return await self._unavailable_reply(session, meta, agent, asker_handle)
 
+    def _agent_settings_url(self) -> str | None:
+        """This agent's settings in the dashboard, or None with no dashboard address."""
+        if self._frontend_base_url is None:
+            return None
+        page = _dashboard_url(
+            self._frontend_base_url, self.tenant_id, f"/agents/{self.agent.id}"
+        )
+        return f"{page}&section=settings"
+
     async def _controller_unavailable_reply(
         self, session: AsyncSession, agent: Agent, meta: RoomMeta, asker_handle: str
     ) -> str | None:
@@ -1711,7 +1727,9 @@ class AgentRecipient:
                 or machine.state == "error"
                 or machine.owner_stopped
             ):
-                return _machine_removed_message(binding.controller_name, owner)
+                return _machine_removed_message(
+                    binding.controller_name, owner, self._agent_settings_url()
+                )
             return _waking_notice_once(
                 self._cloud_waking_notices, meta, machine, binding.controller_name
             )

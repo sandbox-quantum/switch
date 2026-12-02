@@ -1,4 +1,4 @@
-import OpenInNewOutlined from "@mui/icons-material/OpenInNewOutlined";
+import { ExternalLink } from "lucide-react";
 import {
   Alert,
   Chip,
@@ -118,7 +118,7 @@ export default function PasteDialog({
                   href={method.create_url}
                   target="_blank"
                   rel="noreferrer"
-                  endIcon={<OpenInNewOutlined />}
+                  endIcon={<ExternalLink size="1em" />}
                 >
                   Create a {what} in {vendor}
                 </Button>

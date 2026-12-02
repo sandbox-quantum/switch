@@ -536,7 +536,7 @@ async def test_oversized_or_unfetchable_attachments_are_reported(
     failures = [f for m in heard.messages for f in m.attachment_failures]
     assert [f.filename for f in failures] == ["big.mov", "gone.pdf"]
     assert "larger" in failures[0].reason
-    assert "gone" in failures[1].reason
+    assert failures[1].reason == "Switch couldn't download it from Signal"
 
 
 @pytest.mark.parametrize("returned", [None, "", "not base64!"])

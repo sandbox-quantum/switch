@@ -260,12 +260,17 @@ class CommandArg:
 
     `name` is what the user sees as the field label on platforms that render
     one, so it must be lowercase and match Discord's `^[-_a-z0-9]{1,32}$`.
+
+    `names_agent` marks an argument whose value is an agent's name (or may
+    be), so a platform that suggests values as they are typed offers the
+    agents. A suggestion only: whatever is typed is still taken.
     """
 
     name: str
     description: str
     required: bool
     free_text: bool = False
+    names_agent: bool = False
 
 
 @dataclass(frozen=True)
@@ -302,6 +307,13 @@ class Command:
     # (`commands_for`). Off, it is missing from `!help` and every native
     # command list, and using it gets "Unknown command".
     flag: str | None = None
+    # For the people who run the room rather than everyone in it: it changes
+    # who runs the room or is in it, acts on every agent in the room at once,
+    # or deletes an agent everywhere. A platform that can keep a native
+    # command out of ordinary members' menus (Discord's default member
+    # permissions) does. Only the menu changes: Switch decides who may run it
+    # either way, and `!help` lists it for everyone.
+    managers_only: bool = False
 
 
 # ── Handlers ──────────────────────────────────────────────────────────────────
@@ -477,10 +489,15 @@ async def _reply(
     )
 
 
+# How `!help` opens, so a platform can recognise its answer and add what is
+# true there alone (Discord's Apps menu).
+HELP_HEADING = "**Available commands:**"
+
+
 async def _cmd_help(
     client: AgentRecipient, room: RoomRef, event: CommandEvent, _is_direct: bool
 ) -> None:
-    lines = ["**Available commands:**"]
+    lines = [HELP_HEADING]
     for cmd in commands_for(cast("CommandConsumer", client).feature_flags):
         if cmd.hidden:
             continue
@@ -2925,7 +2942,12 @@ COMMANDS: list[Command] = [
         _cmd_reset,
         decide=_decide_reset,
         args_spec=(
-            CommandArg("target", "Agent name, alias, or role to reset", required=True),
+            CommandArg(
+                "target",
+                "Agent name, alias, or role to reset",
+                required=True,
+                names_agent=True,
+            ),
         ),
         # The first @token names the agent to reset (by name or held role). A
         # bare `!reset` (no target) addresses NO ONE, so it can never
@@ -2941,6 +2963,7 @@ COMMANDS: list[Command] = [
         _cmd_reset,
         decide=_decide_reset,
         addressed=_addressed_everyone,
+        managers_only=True,
     ),
     Command(
         "compact",
@@ -2951,7 +2974,10 @@ COMMANDS: list[Command] = [
         decide=_decide_compact,
         args_spec=(
             CommandArg(
-                "target", "Agent name, alias, or role to compact", required=True
+                "target",
+                "Agent name, alias, or role to compact",
+                required=True,
+                names_agent=True,
             ),
         ),
         # Require an explicit target — see `reset` — so a bare `!compact` never
@@ -2966,6 +2992,7 @@ COMMANDS: list[Command] = [
         _cmd_compact,
         decide=_decide_compact,
         addressed=_addressed_everyone,
+        managers_only=True,
     ),
     Command(
         "interrupt",
@@ -2976,7 +3003,10 @@ COMMANDS: list[Command] = [
         decide=_decide_interrupt,
         args_spec=(
             CommandArg(
-                "target", "Agent name, alias, or role to interrupt", required=True
+                "target",
+                "Agent name, alias, or role to interrupt",
+                required=True,
+                names_agent=True,
             ),
         ),
         addressed=_addressed_by_required_first_mention,
@@ -3002,6 +3032,7 @@ COMMANDS: list[Command] = [
         _cmd_interrupt,
         decide=_decide_interrupt,
         addressed=_addressed_everyone,
+        managers_only=True,
     ),
     Command(
         "list-agents",
@@ -3093,8 +3124,13 @@ COMMANDS: list[Command] = [
         "Usage: `!assign-agent @agent-name`, "
         "or `!assign-agent` to see the room's routing.",
         _cmd_assign_agent,
-        args_spec=(CommandArg("agent", "The agent to assign", required=False),),
+        args_spec=(
+            CommandArg(
+                "agent", "The agent to assign", required=False, names_agent=True
+            ),
+        ),
         admin_owned=True,
+        managers_only=True,
     ),
     Command(
         "unassign-agent",
@@ -3102,6 +3138,7 @@ COMMANDS: list[Command] = [
         "or admin only. Usage: `!unassign-agent`.",
         _cmd_unassign_agent,
         admin_owned=True,
+        managers_only=True,
     ),
     Command(
         "add-room-admin",
@@ -3113,6 +3150,7 @@ COMMANDS: list[Command] = [
             CommandArg("person", "The person in this room to make one", required=True),
         ),
         admin_owned=True,
+        managers_only=True,
     ),
     Command(
         "remove-room-admin",
@@ -3122,6 +3160,7 @@ COMMANDS: list[Command] = [
         _cmd_remove_room_admin,
         args_spec=(CommandArg("person", "The room admin to take off", required=True),),
         admin_owned=True,
+        managers_only=True,
     ),
     Command(
         "list-room-admins",
@@ -3136,7 +3175,12 @@ COMMANDS: list[Command] = [
         "agent's own owner. Usage: `!set-alias @agent-name @alias`.",
         _cmd_set_alias,
         args_spec=(
-            CommandArg("agent", "The agent to give an alias to", required=True),
+            CommandArg(
+                "agent",
+                "The agent to give an alias to",
+                required=True,
+                names_agent=True,
+            ),
             CommandArg("alias", "The alias to use for it in this room", required=True),
         ),
         admin_owned=True,
@@ -3159,7 +3203,10 @@ COMMANDS: list[Command] = [
         _cmd_invite,
         args_spec=(
             CommandArg(
-                "agent", "The registered agent to add to this room", required=True
+                "agent",
+                "The registered agent to add to this room",
+                required=True,
+                names_agent=True,
             ),
         ),
         admin_owned=True,
@@ -3170,7 +3217,12 @@ COMMANDS: list[Command] = [
         "agent's own owner. Usage: `!remove-agent @agent-name`.",
         _cmd_remove_agent,
         args_spec=(
-            CommandArg("agent", "The agent to remove from this room", required=True),
+            CommandArg(
+                "agent",
+                "The agent to remove from this room",
+                required=True,
+                names_agent=True,
+            ),
         ),
         admin_owned=True,
     ),
@@ -3185,6 +3237,7 @@ COMMANDS: list[Command] = [
             ),
         ),
         admin_owned=True,
+        managers_only=True,
     ),
     Command(
         "link-account",
@@ -3224,7 +3277,7 @@ COMMANDS: list[Command] = [
         "Usage: `!rename-agent @agent new-name [Display Name]`.",
         _cmd_rename_agent,
         args_spec=(
-            CommandArg("agent", "The agent to rename", required=True),
+            CommandArg("agent", "The agent to rename", required=True, names_agent=True),
             CommandArg(
                 "new_name", "Its new name (lowercase, no spaces)", required=True
             ),
@@ -3243,10 +3296,11 @@ COMMANDS: list[Command] = [
         "Usage: `!delete-agent @agent`, then `!delete-agent @agent confirm`.",
         _cmd_delete_agent,
         args_spec=(
-            CommandArg("agent", "The agent to delete", required=True),
+            CommandArg("agent", "The agent to delete", required=True, names_agent=True),
             CommandArg("confirm", "Type confirm to go ahead", required=False),
         ),
         admin_owned=True,
+        managers_only=True,
     ),
     Command(
         CONFIRM_COMMAND,
@@ -3255,7 +3309,12 @@ COMMANDS: list[Command] = [
         f"`!{CONFIRM_COMMAND} @agent confirm` or `!{CONFIRM_COMMAND} @agent drop`.",
         _cmd_agent_change,
         args_spec=(
-            CommandArg("agent", "The agent the change is for", required=True),
+            CommandArg(
+                "agent",
+                "The agent the change is for",
+                required=True,
+                names_agent=True,
+            ),
             CommandArg(
                 "action", "confirm, or drop (leave empty to see it)", required=False
             ),

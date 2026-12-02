@@ -1,6 +1,4 @@
-import CheckBoxOutlineBlankOutlined from "@mui/icons-material/CheckBoxOutlineBlankOutlined";
-import CheckBoxOutlined from "@mui/icons-material/CheckBoxOutlined";
-import MoreHorizOutlined from "@mui/icons-material/MoreHorizOutlined";
+import { Ellipsis, Square, SquareCheck } from "lucide-react";
 import {
   Alert,
   Box,
@@ -112,9 +110,9 @@ function ManageHereDialog({
           {items.map((item, index) => (
             <Stack key={item.text} direction="row" spacing={1} alignItems="flex-start">
               {item.done ? (
-                <CheckBoxOutlined fontSize="small" color="success" aria-label="Done" />
+                <SquareCheck role="img" aria-label="Done" size={18} style={{ color: "var(--mui-palette-success-main)" }} />
               ) : (
-                <CheckBoxOutlineBlankOutlined fontSize="small" aria-label="To do" />
+                <Square role="img" aria-label="To do" size={18} />
               )}
               <Box sx={{ flexGrow: 1 }}>
                 <Typography variant="body2">{item.text}</Typography>
@@ -303,7 +301,7 @@ export default function ConnectorAppCard({
           )}
           {actions.length > 0 && (
             <IconButton aria-label={`More for ${app.name}`} onClick={(e) => setMenu(e.currentTarget)}>
-              <MoreHorizOutlined />
+              <Ellipsis size="1em" />
             </IconButton>
           )}
         </Stack>

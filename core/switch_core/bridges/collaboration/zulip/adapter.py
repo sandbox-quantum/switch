@@ -559,12 +559,10 @@ class ZulipAdapter(PlatformAdapter):
                         download, urljoin(self._config.server_url, str(grant["url"]))
                     )
                 except (ZulipError, httpx.HTTPError, ValueError) as exc:
-                    failures.append(
-                        AttachmentFailure(
-                            filename=filename,
-                            reason=f"Zulip did not hand it over: {exc}",
-                        )
+                    logger.warning(
+                        "Could not download Zulip attachment %s: %s", filename, exc
                     )
+                    failures.append(AttachmentFailure.not_downloaded(filename, "Zulip"))
                     continue
                 if fetched is None:
                     failures.append(

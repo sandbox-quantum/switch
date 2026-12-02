@@ -18,14 +18,23 @@ from functools import cache
 from importlib.resources import files
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
 from pydantic import BaseModel
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from switch_core.config import SwitchConfig
 from switch_core.db.models import User
 from switch_core.db.stores.user_store import UserStore
 from switch_core.gateway.auth import AuthenticatedCaller, get_authenticated_caller
-from switch_core.gateway.dependencies import get_system_session, get_user_store
+from switch_core.gateway.dependencies import (
+    get_config,
+    get_session_factory,
+    get_system_session,
+    get_user_store,
+)
+from switch_core.gateway.hosted_machines import hosted_settings, warm_after_sign_in
+from switch_core.providers.hosted import HostedControllerSettings
+from switch_core.tenant_context import current_tenant_id
 
 logger = logging.getLogger(__name__)
 
@@ -109,12 +118,22 @@ async def my_license_acceptance(
 @router.put("/auth/me/license")
 async def accept_license(
     req: AcceptLicenseRequest,
+    background: BackgroundTasks,
     session: Annotated[AsyncSession, Depends(get_system_session)],
+    session_factory: Annotated[
+        async_sessionmaker[AsyncSession], Depends(get_session_factory)
+    ],
     user_store: Annotated[UserStore, Depends(get_user_store)],
+    config: Annotated[SwitchConfig, Depends(get_config)],
+    hosted: Annotated[HostedControllerSettings | None, Depends(hosted_settings)],
     caller: Annotated[AuthenticatedCaller, Depends(get_authenticated_caller)],
 ) -> LicenseAcceptanceView:
     """Record that the signed-in person accepted the license they were shown,
-    named by its version, which must be the current one."""
+    named by its version, which must be the current one. Where they accept in
+    a workspace (someone who joined one, or one asked again), it also starts
+    their Switch Cloud machine there, which then warms while they get started.
+    Someone signing up accepts it before they have a workspace, and creating
+    their organization starts it instead (`organizations.create_organization`)."""
     user = await _signed_in_person(session, user_store, caller)
     version = current_license().version
     if req.version != version:
@@ -124,4 +143,12 @@ async def accept_license(
         )
     await user_store.record_license_acceptance(session, user, version)
     await session.commit()
+    background.add_task(
+        warm_after_sign_in,
+        session_factory,
+        user.id,
+        current_tenant_id(),
+        config,
+        hosted,
+    )
     return _acceptance(user)

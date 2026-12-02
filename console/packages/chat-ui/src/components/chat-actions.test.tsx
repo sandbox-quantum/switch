@@ -129,4 +129,16 @@ describe('chat-actions', () => {
     expect(isOpenChat).toHaveBeenCalledWith('test-room');
     expect(leaveOpenChat).not.toHaveBeenCalled();
   });
+
+  it('offers no Leave room on a direct chat with the viewer’s own agent, and keeps it elsewhere', () => {
+    const host = stubChatHost({
+      chats: { userId: 'me', archived: new Map() } as unknown as ChatsStore,
+    });
+    const keys = (chat: ChatSummary) =>
+      chatActions(serverId, chat, mockContext, host).map((action) => action.key);
+
+    expect(keys({ ...mockChat, ownsAgent: true })).toEqual(['rename', 'archive', 'delete']);
+    expect(keys({ ...mockChat, ownsAgent: false })).toContain('leave');
+    expect(keys({ ...mockChat, channelType: 'group', ownsAgent: true })).toContain('leave');
+  });
 });

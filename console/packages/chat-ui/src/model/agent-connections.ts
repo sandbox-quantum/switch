@@ -1,16 +1,11 @@
-import { ownerOnlyPolicy } from '@switch-console/chat-ui/model/owner-policy';
-import { isYours } from '@renderer/features/connectors/connectors-catalog';
+import type { GrantableService, ServiceGrant, ServiceGrants } from '../contracts/service-grants';
+import { ownerOnlyPolicy } from './owner-policy';
 import {
   accountChangedNote,
   grantCardNote,
   grantStands,
   serviceBlockedReason,
-} from '@renderer/features/locations/components/settings-view/sections/service-grants';
-import {
-  type ConnectionCatalogEntry,
-  githubThroughApp,
-} from '@shared/core/switch-servers/connection-catalog';
-import type { ServiceGrant, ServiceGrants } from '@shared/core/switch-servers/service-grants';
+} from './service-grants';
 
 /**
  * One card on an agent's Connectors tab. GitHub's grant names repositories;
@@ -22,14 +17,14 @@ export type AgentConnectionCard = {
   name: string;
   kind: 'github' | 'on-off' | 'other';
   /** Its catalog entry; null for a grant whose service the catalog no longer lists. */
-  service: ConnectionCatalogEntry | null;
+  service: GrantableService | null;
   grant: ServiceGrant | null;
 };
 
 const GITHUB = 'github';
 
 /** A service this page can grant: GitHub, or one whose agents use the owner's own token. */
-function grantable(service: ConnectionCatalogEntry): boolean {
+function grantable(service: GrantableService): boolean {
   return (
     service.enabled &&
     service.status !== 'coming_soon' &&
@@ -42,7 +37,7 @@ function grantable(service: ConnectionCatalogEntry): boolean {
  * here: the server can connect it and hand it to agents, and the workspace
  * has it on. Connectors says why any other can't be.
  */
-function connectableHere(service: ConnectionCatalogEntry): boolean {
+function connectableHere(service: GrantableService): boolean {
   return service.connectable && serviceBlockedReason(service) === null;
 }
 
@@ -55,7 +50,7 @@ function connectableHere(service: ConnectionCatalogEntry): boolean {
  * left out, as connecting it would turn nothing on.
  */
 export function agentConnectionCards(
-  services: readonly ConnectionCatalogEntry[],
+  services: readonly GrantableService[],
   grants: readonly ServiceGrant[]
 ): { cards: AgentConnectionCard[]; unconnected: string[] } {
   const grantOf = (slug: string) => grants.find((grant) => grant.service === slug) ?? null;
@@ -72,7 +67,11 @@ export function agentConnectionCards(
     cards.push({
       slug: service.slug,
       name: service.name,
-      kind: !offered ? 'other' : githubThroughApp(service) ? 'github' : 'on-off',
+      kind: !offered
+        ? 'other'
+        : service.slug === GITHUB && !service.pass_through
+          ? 'github'
+          : 'on-off',
       service,
       grant,
     });
@@ -127,8 +126,10 @@ export function connectionCardDetail(card: AgentConnectionCard): string {
 }
 
 /** Whether the owner has not connected anything yet, working or not. */
-export function noConnectorsSetUp(services: readonly ConnectionCatalogEntry[]): boolean {
-  return !services.some(isYours);
+export function noConnectorsSetUp(services: readonly GrantableService[]): boolean {
+  return services.every(
+    (service) => service.status === 'not_connected' || service.status === 'coming_soon'
+  );
 }
 
 /** The note under the cards naming the services not connected yet; null when there are none. */

@@ -1,6 +1,4 @@
-import AddCircleOutline from "@mui/icons-material/AddCircleOutline";
-import DeleteOutline from "@mui/icons-material/DeleteOutline";
-import EditOutlined from "@mui/icons-material/EditOutlined";
+import { CirclePlus, Pencil, Trash2 } from "lucide-react";
 import {
   Alert,
   Box,
@@ -161,12 +159,12 @@ function BudgetsSection({ tenantId }: { tenantId: string }) {
           <>
             <Tooltip title="Edit">
               <IconButton size="small" onClick={() => openEditor(row)}>
-                <EditOutlined fontSize="small" />
+                <Pencil size={18} />
               </IconButton>
             </Tooltip>
             <Tooltip title="Remove">
               <IconButton size="small" onClick={() => setDeleteTarget(row)}>
-                <DeleteOutline fontSize="small" />
+                <Trash2 size={18} />
               </IconButton>
             </Tooltip>
           </>
@@ -193,7 +191,7 @@ function BudgetsSection({ tenantId }: { tenantId: string }) {
           </Typography>
         }
         actions={
-          <Button variant="contained" startIcon={<AddCircleOutline />} onClick={() => openEditor(null)}>
+          <Button variant="contained" startIcon={<CirclePlus size="1em" />} onClick={() => openEditor(null)}>
             Add budget
           </Button>
         }

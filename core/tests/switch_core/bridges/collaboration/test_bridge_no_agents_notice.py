@@ -4,6 +4,7 @@ from types import SimpleNamespace
 from typing import Any
 
 from switch_core.bridges.collaboration import collaboration_core
+from switch_core.bridges.collaboration.adapter import PlatformAdapter
 from switch_core.bridges.collaboration.collaboration_core import CollaborationCore
 from switch_core.bridges.collaboration.discord.adapter import (
     DiscordAdapter,
@@ -36,6 +37,9 @@ def _fake_bridge(  # noqa: ANN202
 
         async def sees_only_replies_and_commands(self, channel_id: str) -> bool:
             return mention_only
+
+        def replies_and_commands_hint(self) -> str:
+            return PlatformAdapter.replies_and_commands_hint(self)  # type: ignore[arg-type]
 
         async def admin_message(
             self,

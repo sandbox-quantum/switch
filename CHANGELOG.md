@@ -53,6 +53,13 @@ version of their own to them without also giving them a release of their own.
 ### [Unreleased]
 
 #### Added
+- **The dashboard invites people to an organization kept in WorkOS.** On
+  Organization settings › Users, Invite users asks for an e-mail address and
+  a role, Viewer or Org Admin, warning that an Org Admin also becomes Org
+  Admin in Switch Trust with billing permissions, and the pending
+  invitations are listed to resend or revoke. Accepting a workspace's own
+  invitation into such an organization, without its e-mail invitation, now
+  says to accept that first.
 - **The product switcher opens the Switch Trust this server pairs with.**
   `TRUST_APP_URL` (`switchCore.trustAppUrl` in the Helm chart) names it, and
   the session tells the dashboard (`trust_url`). Unset, it's the public app,
@@ -108,6 +115,67 @@ version of their own to them without also giving them a release of their own.
   breaker staying open and auto-route left turned off.
 
 #### Changed
+- **On Discord, what answers a channel message stays in the channel.** A turn's
+  status, a command's result, the replies Switch posts for an agent and its
+  notices no longer open a new thread under the message: they go beside it,
+  and into a thread only when the person wrote in one or a thread already
+  hangs from it. Threads Switch still opens are named in plain text and leave
+  the sidebar after an hour without a message. Slack and the other platforms
+  thread as before.
+- **A Discord turn's status is one line.** It says what the agent is doing and
+  for how long ("Thinking… (3s)", "Running `npm test` (30s)", "Waiting for
+  approval (12s)", "Queued: starts when the current turn ends"), with View
+  activity and Stop under it; a turn that failed ends as "Failed (12s)" in
+  Discord's small grey text, with any failed or declined tool calls counted.
+  It is posted as the agent starts, without a push notification, and redrawn
+  every ten seconds; past an hour it shows when the turn started as a
+  timestamp Discord keeps current, since Discord limits edits to older
+  messages. An attention post is taken down once nobody has to act.
+- **A finished Discord turn leaves no line behind.** Once a turn is done (or
+  stopped), its status is deleted and ✅ (or ⏹️) takes the place of 👀 on the
+  message that asked, so the channel reads question, answer. A turn that
+  failed keeps its line. The turn's activity is under the message's Apps menu
+  (right-click or long-press → Apps → View activity), privately, for any
+  message that asked an agent something. An agent's greeting in the channel, `!help`, and the log
+  opened from a running line each say where to find it.
+- **An answered Discord approval or question leaves a one-line record** ("Approved
+  by @kim · Allow once · request `A3`", "Expired before it was answered") in
+  place of the card, instead of disappearing. Cards whose options are on
+  buttons say to press one, or to reply with the button's number, on every
+  platform that draws them.
+- **On Discord, a notice about someone's typed answer to a card goes to them
+  alone,** by direct message, rather than to the channel with their name in
+  front; it is said beside the card, never in a new thread, only when they take
+  no direct messages.
+- **Discord servers that show Switch only messages mentioning it are taught the
+  forms that work there.** The agent greeting, the no-agents notice and the
+  self-mention guide say to mention the Switch app together with the agent,
+  and command examples in Switch's notices are written as slash commands. A
+  message that mentions the app and an agent no longer gets the self-mention
+  guide.
+- **Discord slash commands no longer open a thread.** The acknowledgement says
+  the command is running until Switch has it, then reads as the command
+  alone, and its result is posted in the channel (or the thread it was run
+  in). A failure says so in words, not as a raw error. Commands that change who
+  runs a room, act on every agent at once or delete an agent are hidden from
+  members without Manage Channels, arguments naming an agent autocomplete, and
+  commands are no longer offered in direct messages with the bot.
+- **Only `!` followed directly by a word is a command on Discord,** so "!!" or
+  "! nice" is an ordinary message rather than "Unknown command".
+- **A direct message to the Switch app is answered with where to talk to agents
+  at most once every ten minutes per person,** on every platform, and in
+  Discord's own words there; commands sent there are answered every time.
+- **The replies Switch posts for an agent, and the messages about stopping one,
+  say what's happening in plain words** ("I'm not running in this room right
+  now", "The agent had already finished that work, so nothing was stopped"),
+  without internal codes or terms like session, host and controller. An
+  attention post says the agent's owner can see what went wrong in Switch
+  Console, and an offline agent's says its request is on hold until it's back.
+- **A file that didn't come through is explained in plain words, and its sender
+  is told,** on every platform: the room's note and a private notice to the
+  person say it was too large or couldn't be downloaded, with any error kept
+  in the server log. On Discord, an agent name Discord won't accept is shown
+  with "discord" or "clyde" taken out rather than as a hex id.
 - **Without `MEMBERS_SERVICE_URL`, a linked organization can't be renamed from
   Switch.** Rename it in its account settings. Organizations nobody linked
   are unchanged.
@@ -319,7 +387,42 @@ version of their own to them without also giving them a release of their own.
   sets Auto-route (replacing One agent rather than being refused), off sets
   Follow-ups.
 
+#### Added
+- **`switch.retention.last_success_age` and `switch.retention.failures`.**
+  Data retention and erasure caught and logged their failures, so a sweep
+  failing every pass looked like one with nothing to do. Each process running
+  the sweeps now reports, by `job` (`messages`, `media`, `leftovers`,
+  `audit_history`, `erasure`), the seconds since the job last completed a pass
+  with no failure, and counts the passes that failed. Read the age with `max`.
+- **`switch.bridge.errors` has a `kind` attribute**: `auth`, `rate_limited`,
+  `not_found`, `network`, `platform_error` or `other`, read from what Slack,
+  Microsoft Teams, Discord, Mattermost and Telegram raise and from HTTP
+  statuses and transport failures on any platform. A revoked token and a rate
+  limit are no longer the same series.
+- **Request bodies have a size limit.** switch-core answers 413 to a request
+  body over `REQUEST_BODY_MAX_BYTES` (default 32 MiB). The routes that take
+  attachments, where an agent can post several files at once, are held to
+  `ATTACHMENT_UPLOAD_MAX_BYTES` instead (default 256 MiB), which has to leave
+  room for one file of `AGENT_MEDIA_MAX_BYTES` or the server will not start.
+
+#### Changed
+- **`get_my_context` shows machines only to an agent that may manage
+  agents.** An agent without "can manage agents" now gets the rest of its
+  owner's context without `machines` or each agent's `managed` entry, the same
+  machine and managed-agent data `list_machines` and `list_managed_agents`
+  already refuse it.
+
 #### Fixed
+- **A request to a host with several unreachable addresses gives up in its
+  timeout.** Outbound calls gave each resolved address the whole connect
+  timeout in turn, so a name with three unreachable addresses took three
+  times as long, outlasting the dashboard's 30 seconds on a WorkOS rename and
+  several minutes on creating an organization. The timeout now bounds the
+  whole connect, and the caller gets the "couldn't be reached" error in time.
+- **A controller that hangs up before its connection is refused no longer logs
+  an unhandled error.** The refusal it would have been sent is dropped and
+  the socket handler returns quietly; it used to surface as "Exception in
+  ASGI application".
 - **Resetting a test account that waits on a cloud machine's teardown says it's
   waiting, not refused.** `POST /gateway/auth/me/reset-test-account` answers
   200 with `finished: false` and what it waits on, signing nobody out, as
@@ -333,6 +436,14 @@ version of their own to them without also giving them a release of their own.
   sign-in gets a new box. Before, starting over brought the old box back on its
   old disk, and a reset that deleted the account left the disk in the cluster
   with nothing to remove it.
+- **Raw HTML in a markdown message is shown as text.** A message's rendered
+  HTML passed any HTML in the body through as markup; it is now escaped, and
+  a mentioned id is escaped inside its link.
+- **A markdown message's rendered HTML keeps only safe markup.** Raw HTML in
+  the body is shown as text, a link keeps its target only when it points at
+  the web, mail or Matrix (a `javascript:` link becomes its text), and an
+  image becomes its description rather than loading from wherever the writer
+  chose. A mentioned id is escaped inside its link.
 - **`switch.hosted.provider_login_problems` counts only providers an agent on
   the machine runs.** Cloud machines have every provider installed, so a login
   nobody had given for a provider no agent used kept the "AI provider logins
@@ -368,6 +479,15 @@ version of their own to them without also giving them a release of their own.
   A message's file link is fetched only when it has the shape of a Zulip
   upload (`/user_uploads/<realm>/…/<name>`); any other is reported as a file
   that could not be relayed.
+- **A Google Chat bridge calls only Google's APIs, through the outbound
+  address guard.** The connection config no longer takes `api_base_url` or
+  `pubsub_base_url`; a stored value is ignored, so the service account's token
+  cannot be sent to another host.
+- **Matrix, Mattermost and Rocket.Chat credentials are checked through the
+  outbound address guard**, as the running bridges already connect, so the
+  server's name cannot resolve to an internal or metadata address between the
+  URL check and the token or password being sent. A Mattermost check now signs
+  in over the REST API rather than through the driver.
 - **A template param's `pattern` is checked in bounded time.** A match that
   takes longer than 0.1 s is refused as a validation error naming the param,
   so a backtracking pattern cannot hold the server. Saving or updating a
@@ -5683,6 +5803,10 @@ version of their own to them without also giving them a release of their own.
 - **The app window can call only the app's own requests into the main
   process.** Its bridge passed any channel name through; it now refuses every
   channel but those the app registers for its requests.
+
+- **The app window can send and listen to only the app's own events.** Its
+  bridge passed any channel name through for events too; it now refuses every
+  channel but those of the events the app defines.
 
 - **On Windows, a command for a `.cmd` or `.bat` CLI with a line break in an
   argument is refused.** Such a CLI runs through cmd.exe, which treats a line

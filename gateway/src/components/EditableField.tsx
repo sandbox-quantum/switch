@@ -1,4 +1,4 @@
-import EditOutlined from "@mui/icons-material/EditOutlined";
+import { Pencil } from "lucide-react";
 import {
   Box,
   Button,
@@ -156,7 +156,7 @@ export default function EditableField({
           />
           {canEdit && (
             <IconButton ref={pencil} aria-label={editLabel} onClick={startEdit} color="primary">
-              <EditOutlined sx={{ fontSize: 18 }} />
+              <Pencil size={18} />
             </IconButton>
           )}
         </Stack>

@@ -70,7 +70,6 @@ from switch_core.bridges.collaboration.matrix.client import (
     MatrixApiError,
     MediaTooLarge,
     NotAMatrixAnswer,
-    open_http,
 )
 from switch_core.bridges.collaboration.matrix.formatting import (
     PERMALINK,
@@ -108,7 +107,11 @@ from switch_core.bridges.collaboration.session.renderers.neutral import (
     turn_status,
 )
 from switch_core.clients.mentions import mention_regex
-from switch_core.outbound import OutboundPolicy, guarded_async_client
+from switch_core.outbound import (
+    OutboundPolicy,
+    OutboundURLRefused,
+    guarded_async_client,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -459,7 +462,8 @@ class MatrixAdapter(PlatformAdapter):
         """
         config = MatrixConnectionConfig.model_validate(connection_config)
         api = HomeserverApi(
-            open_http(config.homeserver_url), access_token=config.access_token
+            guarded_async_client(outbound_policy, base_url=config.homeserver_url),
+            access_token=config.access_token,
         )
         try:
             who = await api.whoami()
@@ -480,6 +484,10 @@ class MatrixAdapter(PlatformAdapter):
                 f"{config.homeserver_url}: it answered {exc.status} "
                 f"({exc.errcode or 'no error code'}). Check homeserver_url is the "
                 "address clients use."
+            ) from exc
+        except OutboundURLRefused as exc:
+            raise BridgeCredentialError(
+                f"Switch may not connect to the homeserver at {config.homeserver_url}: {exc}"
             ) from exc
         except httpx.HTTPError as exc:
             raise BridgeCredentialError(
@@ -1829,36 +1837,20 @@ class MatrixAdapter(PlatformAdapter):
             return (
                 caption,
                 [],
-                [
-                    AttachmentFailure(
-                        filename=filename,
-                        reason=f"{size} bytes exceeds the {cap} byte limit",
-                    )
-                ],
+                [AttachmentFailure.too_large(filename, cap)],
             )
         uri = str(content.get("url") or "")
         try:
             data, served_type = await self._require_api().download(uri, max_bytes=cap)
         except MediaTooLarge as exc:
-            return (
-                caption,
-                [],
-                [
-                    AttachmentFailure(
-                        filename=filename, reason=f"{exc} ({cap} byte limit)"
-                    )
-                ],
-            )
+            logger.warning("Matrix attachment %s: %s (%d byte cap)", filename, exc, cap)
+            return (caption, [], [AttachmentFailure.too_large(filename, cap)])
         except (MatrixApiError, httpx.HTTPError, ValueError) as exc:
             logger.error("Could not download Matrix attachment %s: %s", filename, exc)
             return (
                 caption,
                 [],
-                [
-                    AttachmentFailure(
-                        filename=filename, reason=f"download failed: {exc}"
-                    )
-                ],
+                [AttachmentFailure.not_downloaded(filename, "Matrix")],
             )
         mimetype = str(
             info.get("mimetype") or served_type or "application/octet-stream"

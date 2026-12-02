@@ -799,6 +799,41 @@ that as `false` would misfile a lookup failure as a failed setup.
 | `registration_path` | `bootstrap` \| `personal_key` \| `gateway` \| `other` |
 | `has_parent` | boolean — a subagent rather than a top-level agent |
 | `created_by_buddy` | boolean — a switch-buddy made it for its owner (`create_agent`): the "Buddy built their first agent" step, without an event of its own. False for an agent a person or any other agent made |
+| `from_template` | boolean — a template run made it (`run_template`, or a template in Switch Console or the dashboard). With `created_by_buddy`, the route it came by: switch-buddy, a template, or by hand |
+
+**`agent_create_refused`** — a managed agent management would not create.
+`reason` is the server's own reason code: `controller_offline` \|
+`controller_revoked` \| `provider_not_installed` \| `provider_version_unsupported`
+\| `provider_login_missing` \| `provider_login_expired` \| `capacity_exceeded` \|
+`machine_starting` \| `not_found` \| `validation_error` \| `definition_invalid` \|
+`forbidden` \| `workspace_archived` \| `account_suspended`, or `other` for a code
+not listed. `from_template` (boolean) is a template run asking; `by_buddy`
+(boolean) a switch-buddy's `create_agent`. Sent once per refused attempt,
+including a template run's check before it creates anything. Where people
+stall between deciding on an agent and having one running.
+
+**`agent_first_reply`** — an agent posting for the first time, once per agent
+(claimed in `telemetry_milestones` as `agent_first_reply:<agent id>`, so a
+restart does not send it again). `seconds_since_agent_created` (number),
+`agent_origin`, `created_by_buddy` (boolean: the audit log records a
+switch-buddy creating it; a creation its owner had to confirm reads false),
+`from_template` (boolean), `owners_first_agent` (boolean: no other agent of its
+owner, switch-buddy aside, was created before it; decided on the server, since
+no event carries an owner), `seconds_since_owner_joined` (number: since the
+owner's account was created, about their first sign-in) and
+`seconds_since_buddy_created` (number: since their switch-buddy was created,
+about onboarding starting; the earliest one if they have several), each left
+out when it cannot be told. Filtered on `owners_first_agent`, its median
+`seconds_since_agent_created` is the time from a person's first own agent being
+made to its first answer, and `created_by_buddy` / `from_template` split it by
+route. Per agent rather than a once-per-deployment milestone, so it counts on
+Switch Cloud, where a milestone would fire once for everyone.
+
+**`agent_turn_unanswered`** — a turn an agent was asked to act on ended without
+it posting, so its session host posted "I finished without replying." for it.
+`outcome` (`completed` \| `failed`), `agent_origin`. Recognised by the host's
+fixed wording when the line is posted; nothing of it, or any message, is sent.
+A host that predates the line sends nothing.
 
 **`agent_connected`** — `known_agent_type`. An agent *coming online*: its
 first live connection, not a session a person began. Sessions share their
@@ -1403,6 +1438,11 @@ gateway routes under `/gateway`
 - `invitation_sent` / `invitation_accepted` — invite someone to a tenant and
   accept it. Accepting an invitation you already hold reports nothing, because
   nobody joined.
+- `agent_create_refused` — an agent's `create_agent` on a machine that is
+  offline, or with a provider it lacks.
+- `agent_first_reply` — any new agent's first post in a room.
+- `agent_turn_unanswered` — address an agent and have it end the turn without
+  posting (ask it something that needs no reply and tell it not to answer).
 - `room_schedule_created` — `POST /gateway/rooms/{id}/schedules`, or an
   agent's `create_room_schedule`. `set_by` is `agent` for the tool.
 - `room_schedule_fired` — a schedule falling due: a `run_at` a minute ahead is

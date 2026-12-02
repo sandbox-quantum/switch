@@ -1,5 +1,4 @@
-import AddIcon from "@mui/icons-material/Add";
-import DeleteOutline from "@mui/icons-material/DeleteOutline";
+import { Plus, Trash2 } from "lucide-react";
 import {
   Alert,
   Box,
@@ -104,7 +103,7 @@ export default function RoomLinkedRoomsSection({ roomId, canWrite }: Props) {
                   }}
                   aria-label={`Remove link to ${link.target_room_name}`}
                 >
-                  <DeleteOutline fontSize="small" />
+                  <Trash2 size={18} />
                 </IconButton>
               )}
             </Stack>
@@ -116,7 +115,7 @@ export default function RoomLinkedRoomsSection({ roomId, canWrite }: Props) {
           <Button
             size="small"
             variant="outlined"
-            startIcon={<AddIcon />}
+            startIcon={<Plus size="1em" />}
             onClick={() => setDialogOpen(true)}
             sx={{ alignSelf: "flex-start" }}
           >

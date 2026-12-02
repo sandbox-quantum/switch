@@ -35,7 +35,7 @@ export function ProviderChoiceCard({
   signIn: (() => void) | null;
   /** What the login button says: `Add API key` for Codex on Switch Cloud. */
   signInLabel?: string;
-  /** In the login button's place, for one already connected: its own actions (Replace key, Remove key). */
+  /** In the login button's place, for one already connected: its own actions (Replace login, Remove login). */
   menu?: ReactNode;
 }) {
   return (

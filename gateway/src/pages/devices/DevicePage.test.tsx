@@ -135,6 +135,8 @@ describe("DevicePage", () => {
     renderAt("cloud-1");
 
     expect(await screen.findByRole("heading", { name: "Switch Cloud", level: 2 })).toBeTruthy();
+    // Each workspace has its own cloud box: its page says whose.
+    expect(screen.getByText(/^This cloud box belongs to .+\. Its files stay in this workspace\.$/)).toBeTruthy();
     expect(screen.queryByRole("button", { name: /Rename/ })).toBeNull();
     fireEvent.click(await screen.findByRole("button", { name: "Stop" }));
 

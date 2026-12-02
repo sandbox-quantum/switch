@@ -42,6 +42,7 @@ from switch_core.management.schemas import (
     CreateOperationRequest,
     PatchManagedAgentRequest,
     PutManagedAgentRequest,
+    SignInCodeRequest,
     UpdateControllerRequest,
     wire_time,
 )
@@ -326,6 +327,37 @@ async def check_sealed_login(
     )
 
 
+@router.post("/controllers/{controller_id}/provider-logins/{provider}/browser")
+async def start_browser_login(
+    controller_id: str,
+    provider: str,
+    session: Session,
+    user: CurrentUser,
+    management: Management,
+) -> dict[str, Any]:
+    """Have this machine sign the provider in through a browser. Returns the
+    `provider.login` operation (`method: "browser"`), whose `progress` names
+    the page to open, and whose result says whether the provider signs in."""
+    return await management.start_browser_login(
+        session, require_tenant_id(), user.id, controller_id, provider
+    )
+
+
+@router.post("/operations/{operation_id}/sign-in-code")
+async def give_sign_in_code(
+    operation_id: str,
+    body: SignInCodeRequest,
+    session: Session,
+    user: CurrentUser,
+    management: Management,
+) -> dict[str, bool]:
+    """Send a browser sign-in on the caller's machine the code its page showed."""
+    await management.give_sign_in_code(
+        session, require_tenant_id(), user.id, operation_id, body.code
+    )
+    return {"ok": True}
+
+
 @router.delete("/controllers/{controller_id}/provider-logins/{provider}")
 async def withdraw_sealed_login(
     controller_id: str,
@@ -371,11 +403,17 @@ async def create_managed_agent(
     management: Management,
     protocol: Protocol,
 ) -> dict[str, Any]:
-    return _managed_agent(
-        await management.create_managed_agent(
+    from switch_core.management.agent_operations import emit_create_refused
+    from switch_core.management.errors import ManagementError
+
+    try:
+        created = await management.create_managed_agent(
             session, require_tenant_id(), user.id, body, protocol
         )
-    )
+    except ManagementError as exc:
+        emit_create_refused(exc.code, from_template=False, by_buddy=False)
+        raise
+    return _managed_agent(created)
 
 
 @router.put("/agents/{agent_id}")

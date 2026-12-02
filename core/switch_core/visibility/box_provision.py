@@ -218,6 +218,43 @@ async def _recorded_namespace(
     return found if isinstance(found, str) else None
 
 
+async def person_name_holder(
+    session: AsyncSession, key: KeyedIdKey, owner_id: str
+) -> str | None:
+    """The one machine the person-keyed namespace (`agents-user-<person>`)
+    belongs to, now that a person can have a box in each workspace: the
+    machine whose provisions were handed that name, if any was; otherwise the
+    person's oldest box (the one a box from before recorded names could be).
+    None when the person has no box. Every other box of theirs is box-keyed,
+    so two boxes of one person never share a name."""
+    person = namespace_for(key.keyed_id(KeyedIdKind.USER, owner_id))
+    request_id = await session.scalar(
+        select(ServerAuditEvent.details["linked_to"].astext)
+        .where(
+            ServerAuditEvent.action == ACTION,
+            ServerAuditEvent.details["step"].astext == "claimed",
+            ServerAuditEvent.details["namespace"].astext == person,
+        )
+        .order_by(ServerAuditEvent.occurred_at.desc(), ServerAuditEvent.id.desc())
+        .limit(1)
+    )
+    if isinstance(request_id, str):
+        machine_id = await session.scalar(
+            select(ServerAuditEvent.details["machine_id"].astext).where(
+                ServerAuditEvent.action == ACTION, ServerAuditEvent.id == request_id
+            )
+        )
+        if isinstance(machine_id, str):
+            return machine_id
+    oldest: str | None = await session.scalar(
+        select(CloudMachine.id)
+        .where(CloudMachine.owner_id == owner_id, CloudMachine.backend == "box")
+        .order_by(CloudMachine.created_at, CloudMachine.id)
+        .limit(1)
+    )
+    return oldest
+
+
 async def current_box_namespace(
     session: AsyncSession, key: KeyedIdKey, machine: CloudMachine
 ) -> str:
@@ -231,6 +268,13 @@ async def current_box_namespace(
     if recorded is not None:
         return recorded
     if machine.box_generation > 0:
+        return box_namespace_for(box)
+    if await person_name_holder(session, key, machine.owner_id) not in (
+        None,
+        machine.id,
+    ):
+        # Another of the person's boxes holds the person-keyed name: this one
+        # (a box in another workspace) can only ever be box-keyed.
         return box_namespace_for(box)
     return namespace_for(key.keyed_id(KeyedIdKind.USER, machine.owner_id))
 
@@ -290,6 +334,19 @@ async def _namespace_to_issue(
     if machine is not None and machine.box_generation > 0:
         # A retried move's box: named by its own keyed id, which only an
         # operator that makes box-keyed names can carry out.
+        if "box_keyed_names" in capabilities:
+            return box_namespace_for(str(request.target_id))
+        return None
+    key = process_keyed_id_key()
+    if (
+        machine is not None
+        and key is not None
+        and await person_name_holder(session, key, machine.owner_id)
+        not in (None, machine_id)
+    ):
+        # Not the person's first box (a box in another workspace): never the
+        # person-keyed name, which their first box holds. Only an operator
+        # that makes box-keyed names can make it.
         if "box_keyed_names" in capabilities:
             return box_namespace_for(str(request.target_id))
         return None

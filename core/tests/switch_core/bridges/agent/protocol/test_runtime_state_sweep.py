@@ -21,8 +21,10 @@ from __future__ import annotations
 from types import SimpleNamespace
 from typing import Any
 
+import pytest
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from switch_core.bridges.agent.protocol import agent_core
 from switch_core.bridges.agent.protocol.agent_connections import (
     PROTOCOL_VERSION,
     AgentConnectionRegistry,
@@ -34,6 +36,18 @@ from switch_core.db.models import TENANT_ZERO_ID
 
 AGENT = "agent-1"
 ROOM = "room-1"
+
+
+@pytest.fixture(autouse=True)
+def _tenant_zero_has_active_rows(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The sweep visits only the tenants the database says have a row that is
+    not idle. The rows here come from the fake store, not the table, so the
+    lookup is told the same thing the store is."""
+
+    async def tenant_zero(_session_factory: Any) -> list[str]:
+        return [TENANT_ZERO_ID]
+
+    monkeypatch.setattr(agent_core, "tenants_with_active_runtime_states", tenant_zero)
 
 
 class _RuntimeStateStore:
@@ -75,9 +89,9 @@ def _service(
     svc.agent_session_store = _SessionStore()  # type: ignore[assignment]
     svc.agent_store = SimpleNamespace(get=_an_agent)  # type: ignore[assignment]
     svc.room_store = SimpleNamespace(get=_a_room)  # type: ignore[assignment]
-    # The sweep now opens `all_tenant_ids()` and `tenant_session` against a
-    # real session, since those are real SQL — the fixture's Postgres, not a
-    # hand-rolled fake, is what makes that call answerable at all.
+    # The sweep opens `tenant_session` against a real session, since that is
+    # real SQL — the fixture's Postgres, not a hand-rolled fake, is what makes
+    # that call answerable at all.
     svc.session_factory = session_factory  # type: ignore[assignment]
     # The emit reaches Matrix and the bridge; the decision to clear is what is
     # under test, and `cleared` records it.
@@ -87,7 +101,12 @@ def _service(
 
 async def _an_agent(*_a: Any, **_kw: Any) -> Any:
     return SimpleNamespace(
-        id=AGENT, name="agent", integration_profile={}, metadata_={}, owner_id=None
+        id=AGENT,
+        tenant_id=TENANT_ZERO_ID,
+        name="agent",
+        integration_profile={},
+        metadata_={},
+        owner_id=None,
     )
 
 
@@ -117,10 +136,9 @@ def _connected(room: str | None) -> AgentConnectionRegistry:
 
 
 def _row() -> Any:
-    # Tenant zero, because that is the one tenant `all_tenant_ids()` actually
-    # finds in the fixture's database — the sweep now enumerates real tenants
-    # before it asks any store for a tenant's active rows, so the row handed
-    # back by the fake store has to name one that exists.
+    # Tenant zero, because that is the tenant the lookup is told has active
+    # rows, and one that exists in the fixture's database — the sweep binds it
+    # before it asks any store for a tenant's active rows.
     return SimpleNamespace(
         agent_id=AGENT, room_id=ROOM, state="working", tenant_id=TENANT_ZERO_ID
     )

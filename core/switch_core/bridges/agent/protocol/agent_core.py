@@ -134,7 +134,7 @@ from switch_core.db.stores.room_role_store import RoomRoleStore
 from switch_core.db.stores.room_schedule_store import RoomScheduleStore
 from switch_core.db.stores.room_store import visible_to_agent
 from switch_core.db.stores.user_store import UserStore
-from switch_core.db.tenant_lookup import all_tenant_ids
+from switch_core.db.tenant_lookup import tenants_with_active_runtime_states
 from switch_core.deeplinks import deeplink_for_platform
 from switch_core.events import (
     LlmCallReport as RoomLlmCallReport,
@@ -173,6 +173,7 @@ from switch_core.room_wide_mention import (
 from switch_core.security_events import SecuritySignal, log_security_event
 from switch_core.sessions.attachments import normalise_mime_type
 from switch_core.telemetry import TelemetryService, emit_after_commit, emit_safely
+from switch_core.telemetry.agent_replies import report_agent_reply
 from switch_core.telemetry.ages import age_days
 from switch_core.telemetry.origins import is_buddy
 from switch_core.telemetry.snapshot import normalise_known_agent_type
@@ -548,6 +549,7 @@ class AgentCore:
         overwrite: bool = False,
         addressing_policy: AddressingPolicy | None = default_agent_policy(),
         registration_path: str = "other",
+        from_template: bool = False,
     ) -> RegistrationResult:
         """Register or re-register an agent.
 
@@ -709,6 +711,7 @@ class AgentCore:
                     "registration_path": registration_path,
                     "has_parent": parent_agent_id is not None,
                     "created_by_buddy": created_by_buddy,
+                    "from_template": from_template,
                 },
             )
             if self.telemetry is not None:
@@ -2033,11 +2036,11 @@ class AgentCore:
         return None
 
     async def _post_role_change_notice(
-        self, agent_id: str, transport_room_id: str, action: str
+        self, agent_id: str, tenant_id: str, transport_room_id: str, action: str
     ) -> None:
         """Announce a role assume/release from the acting agent's own client
         identity, so the notice reaches collaboration bridges (Slack/Mattermost)."""
-        client = self.client_lifecycle.get_by_agent_id(agent_id)
+        client = self.client_lifecycle.get_tenant_agent(agent_id, tenant_id)
         if client is None:
             return
         await self._post_agent_notice(client, transport_room_id, f"🎭 {action}.")
@@ -2097,7 +2100,7 @@ class AgentCore:
             "[AGENT-MSG] agent=%s room=%s content=%s", agent_id, room_id, content[:80]
         )
         room = await self.require_room_poster(agent_id, room_id)
-        client = self.client_lifecycle.get_by_agent_id(agent_id)
+        client = self.client_lifecycle.get_tenant_agent(agent_id, require_tenant_id())
         if client is None:
             raise AgentClientNotRunning("Agent client not running")
         if client_txn_id is not None:
@@ -2160,6 +2163,11 @@ class AgentCore:
             )
         # A box start's first reply is timed from here (`agent_replies`).
         await agent_replied(agent_id, datetime.now(UTC))
+        telemetry = getattr(self, "telemetry", None)
+        if telemetry is not None and telemetry.enabled:
+            await report_agent_reply(
+                telemetry, self.session_factory, require_tenant_id(), agent_id, content
+            )
         return SentMessage(
             event_id=event_id,
             trust=_trust_feedback(
@@ -2219,7 +2227,7 @@ class AgentCore:
                     f"{max_bytes}-byte limit (AGENT_MEDIA_MAX_BYTES)"
                 )
         room = await self.require_room_poster(agent_id, room_id)
-        client = self.client_lifecycle.get_by_agent_id(agent_id)
+        client = self.client_lifecycle.get_tenant_agent(agent_id, require_tenant_id())
         if client is None:
             raise ValueError("Agent client not running")
         client.admit_message(caption)
@@ -2345,6 +2353,16 @@ class AgentCore:
         except Exception:
             logger.warning(
                 "Failed to clear typing indicator for room %s", room_id, exc_info=True
+            )
+        telemetry = getattr(self, "telemetry", None)
+        if telemetry is not None and telemetry.enabled:
+            await report_agent_reply(
+                telemetry,
+                self.session_factory,
+                tenant_id,
+                agent_id,
+                "",
+                check_unanswered=False,
             )
         result: dict[str, object] = {
             "event_id": posted[0]["event_id"],
@@ -2687,7 +2705,7 @@ class AgentCore:
         Raises GuardrailBlockedError if Switch Trust blocks it.
         """
         room = await self.require_room_member(agent_id, room_id)
-        client = self.client_lifecycle.get_by_agent_id(agent_id)
+        client = self.client_lifecycle.get_tenant_agent(agent_id, require_tenant_id())
         if client is None:
             raise ValueError("Agent client not running")
         client.admit_message(detail)
@@ -2788,6 +2806,7 @@ class AgentCore:
 
         await self._emit_runtime_state(
             agent_id=agent_id,
+            tenant_id=agent.tenant_id,
             agent_name=agent.name,
             transport_room_id=room.transport_room_id,
             room_id=room.id,
@@ -2805,6 +2824,7 @@ class AgentCore:
         self,
         *,
         agent_id: str,
+        tenant_id: str,
         agent_name: str,
         transport_room_id: str,
         room_id: str,
@@ -2815,7 +2835,7 @@ class AgentCore:
         detail: str | None = None,
         anchor_event_id: str | None = None,
     ) -> None:
-        client = self.client_lifecycle.get_by_agent_id(agent_id)
+        client = self.client_lifecycle.get_tenant_agent(agent_id, tenant_id)
         if client is None or client.transport is None:
             logger.debug(
                 "No live client for agent %s; skipping runtime-state emit", agent_id
@@ -2859,10 +2879,9 @@ class AgentCore:
         """
         # This sweep spans every tenant by nature — it is the one place that
         # decides whether *any* stale row anywhere needs resetting — so it
-        # asks the exemption which tenants there are (`db/tenant_lookup.py`)
-        # and reads each tenant's rows scoped to it. That is one extra round
-        # trip every five seconds, which is what the enumeration costs now
-        # that a single cross-tenant read is not available to it.
+        # asks the exemption which tenants have a row that is not idle
+        # (`db/tenant_lookup.py`) and reads each of those tenants' rows scoped
+        # to it. A pass with every row idle is that one round trip.
         #
         # Everything done *with* a row happens inside that row's own tenant,
         # including the emit at the end: the clear event goes out to a bridge,
@@ -2872,7 +2891,7 @@ class AgentCore:
         # visible half of the work back on whatever was ambient.
         rows: list[AgentRuntimeState] = []
         occupied: set[tuple[str, str]] = set()
-        for tenant_id in await all_tenant_ids(self.session_factory):
+        for tenant_id in await tenants_with_active_runtime_states(self.session_factory):
             async with tenant_session(self.session_factory, tenant_id) as session:
                 # Filtered on the row's own tenant, not left to the policy: on an
                 # owner connection no policy narrows this read, and the fan-out
@@ -2919,6 +2938,7 @@ class AgentCore:
             await session.commit()
         await self._emit_runtime_state(
             agent_id=agent.id,
+            tenant_id=agent.tenant_id,
             agent_name=agent.name,
             transport_room_id=room.transport_room_id,
             room_id=room.id,
@@ -3158,7 +3178,7 @@ class AgentCore:
         (bytes, content_type, filename).
         """
         await self.require_room_member(agent_id, room_id)
-        client = self.client_lifecycle.get_by_agent_id(agent_id)
+        client = self.client_lifecycle.get_tenant_agent(agent_id, require_tenant_id())
         if client is None:
             raise ValueError("Agent client not running")
         if client.transport is None:
@@ -3278,7 +3298,7 @@ class AgentCore:
     ) -> None:
         """Report tool call and LLM call events to a room."""
         room = await self.require_room_member(agent_id, room_id)
-        client = self.client_lifecycle.get_by_agent_id(agent_id)
+        client = self.client_lifecycle.get_tenant_agent(agent_id, require_tenant_id())
         if client is None:
             raise ValueError("Agent client not running")
         if client.transport is None:
@@ -4220,7 +4240,10 @@ class AgentCore:
             resolved_name = role.name
         if not already_held:
             await self._post_role_change_notice(
-                agent_id, room.transport_room_id, f"assumed the `{resolved_name}` role"
+                agent_id,
+                require_tenant_id(),
+                room.transport_room_id,
+                f"assumed the `{resolved_name}` role",
             )
         return result
 
@@ -4235,18 +4258,20 @@ class AgentCore:
                 session, agent_id, live_connection_ids
             )
             released_role: str | None = None
-            transport_room_id: str | None = None
+            room: Room | None = None
             if live is not None:
                 released_role = await self.room_role_store.agent_room_role(
                     session, live.room_id, agent_id, live_connection_ids
                 )
                 room = await self.room_store.get(session, live.room_id)
-                transport_room_id = room.transport_room_id if room is not None else None
             await self.room_role_store.release_lease(session, agent_id)
             await session.commit()
-        if released_role is not None and transport_room_id is not None:
+        if released_role is not None and room is not None:
             await self._post_role_change_notice(
-                agent_id, transport_room_id, f"released the `{released_role}` role"
+                agent_id,
+                room.tenant_id,
+                room.transport_room_id,
+                f"released the `{released_role}` role",
             )
 
     async def touch_role_lease(self, agent_id: str, holder: str | None) -> bool:
@@ -5402,6 +5427,7 @@ class AgentCore:
 
         await self._announce_document(
             agent_id,
+            require_tenant_id(),
             room.transport_room_id,
             f"\U0001f4c4 created room document \u201c{document_name}\u201d.",
         )
@@ -5438,6 +5464,7 @@ class AgentCore:
 
         await self._announce_document(
             agent_id,
+            require_tenant_id(),
             room.transport_room_id,
             f"\U0001f4c4 updated room document \u201c{document_name}\u201d.",
         )
@@ -5470,12 +5497,13 @@ class AgentCore:
 
         await self._announce_document(
             agent_id,
+            require_tenant_id(),
             room.transport_room_id,
             f"\U0001f5d1 deleted room document \u201c{document_name}\u201d.",
         )
 
     async def _announce_document(
-        self, agent_id: str, transport_room_id: str, body: str
+        self, agent_id: str, tenant_id: str, transport_room_id: str, body: str
     ) -> None:
         """Say in the room what the agent just did to a document.
 
@@ -5484,7 +5512,7 @@ class AgentCore:
         call that made it. A missing client is worth a line in the log — the
         room is now out of step with the database and nobody in it was told.
         """
-        client = self.client_lifecycle.get_by_agent_id(agent_id)
+        client = self.client_lifecycle.get_tenant_agent(agent_id, tenant_id)
         if client is None or client.transport is None:
             logger.warning(
                 "Agent %s has no connected client, so its document change in "

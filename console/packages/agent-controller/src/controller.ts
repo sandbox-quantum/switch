@@ -17,6 +17,11 @@ import {
   type OpenWebSocket,
 } from './api';
 import type { BoxController, BoxControllerDeps } from './box/controller-box';
+import {
+  BROWSER_SIGN_IN_PROGRESS_MS,
+  BROWSER_SIGN_IN_TIMEOUT_MS,
+  signInWithBrowser,
+} from './browser-login';
 import { consentNeeds, type DefinitionContext, type DevicePolicySource } from './device-policy';
 import { ConfigurationError } from './errors';
 import { HubSocket } from './hub-socket';
@@ -367,7 +372,9 @@ class SerialQueue {
  * credential is kept, and the stream asks again every
  * `streamSuspendedRetryMs`; once Switch lets it in, the assignment it pulls
  * starts them again. A full resync runs every ten minutes regardless. Status
- * goes out when something changes, and at least every `report_within_s`.
+ * goes out when something changes, and at least every `report_within_s`; while
+ * the socket is attached, at least every `attached_report_within_s` once one
+ * report taken `report_within_s` after it attached went out.
  *
  * Before any of that, the cached assignment is reconciled, so agents come back
  * after a reboot even while the server is unreachable.
@@ -457,6 +464,8 @@ export async function runController(
   let assignment: Assignment | null = cached.kind === 'saved' ? cached.assignment : null;
   let etag: string | null = cached.kind === 'saved' ? cached.etag : null;
   let reportWithinS = timing.defaultReportWithinS;
+  /** What the attached socket said, until it goes; null while none is attached or it said none. */
+  let attached: { reportWithinS: number; at: number; settled: boolean } | null = null;
   let revocation: Promise<void> | null = null;
   let reporter: StatusReporter | null = null;
 
@@ -595,6 +604,7 @@ export async function runController(
     void registerSealingKey(client, keys, log).then((registered) => {
       if (!registered) providers.disableGiven();
     });
+  boxed?.setLoginSaver(keys ? { client, keys, controllerId: identity.controllerId } : null);
   const offered = providersFor(deps.box);
   const providers = new ProviderStatuses({
     providers: offered,
@@ -727,6 +737,13 @@ export async function runController(
     });
   };
 
+  const takeUpLogin = async (provider: Provider) => {
+    const status = await providers.check(provider, { verify: true });
+    await reporter?.sendNow();
+    void reconcileLocally();
+    return { status, problem: providers.loginProblem(provider) };
+  };
+
   let operationsQueued = false;
   const runOperations = (): Promise<void> => {
     if (operationsQueued) return Promise.resolve();
@@ -767,12 +784,21 @@ export async function runController(
             return status;
           },
           checkLogin: (provider, sealed) => providers.checkCandidate(provider, sealed),
-          takeUpLogin: async (provider) => {
-            const status = await providers.check(provider, { verify: true });
-            await reporter?.sendNow();
-            void reconcileLocally();
-            return { status, problem: providers.loginProblem(provider) };
-          },
+          takeUpLogin,
+          signInWithBrowser: async (operationId, provider) =>
+            boxed?.browserSignInRefusal(provider) ??
+            signInWithBrowser(operationId, provider, {
+              client,
+              keys,
+              controllerId: identity.controllerId,
+              binaryPath: (name) => providers.binaryPath(name),
+              takeUpLogin: (name) => queue.run(() => takeUpLogin(name)),
+              signal: stop.signal,
+              timeoutMs: BROWSER_SIGN_IN_TIMEOUT_MS,
+              progressEveryMs: BROWSER_SIGN_IN_PROGRESS_MS,
+              log,
+              ...(boxed ? { box: boxed.browserSignIn() } : {}),
+            }),
           restartController: () => {
             if (!deps.supervised)
               return {
@@ -938,6 +964,14 @@ export async function runController(
     switch (frame.type) {
       case 'connection_state':
         reportWithinS = frame.data.report_within_s;
+        attached =
+          frame.data.attached_report_within_s === undefined
+            ? null
+            : {
+                reportWithinS: frame.data.attached_report_within_s,
+                at: deps.now(),
+                settled: false,
+              };
         if (assignment === null || frame.data.assignment_revision > assignment.revision)
           void sync('the stream says the assignment moved on');
         return;
@@ -1024,8 +1058,10 @@ export async function runController(
   }, timing.resyncMs);
   let lastPeriodic = deps.now();
   const poll = setInterval(() => {
-    if (deps.now() - lastPeriodic >= reportWithinS * 1000) {
+    const within = attached?.settled ? attached.reportWithinS : reportWithinS;
+    if (deps.now() - lastPeriodic >= within * 1000) {
       lastPeriodic = deps.now();
+      if (attached && lastPeriodic - attached.at >= reportWithinS * 1000) attached.settled = true;
       reporter?.request();
       return;
     }
@@ -1063,6 +1099,7 @@ export async function runController(
         void runOperations();
       },
       onDisconnected: () => {
+        attached = null;
         hub.setUpstream(false);
       },
       onFrame,

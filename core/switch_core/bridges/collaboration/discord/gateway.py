@@ -32,6 +32,7 @@ from collections.abc import Awaitable, Callable, Mapping
 from typing import TYPE_CHECKING, Any
 
 import discord
+from discord import app_commands
 
 from switch_core.bridges.agent.commands import Command as InRoomCommand
 from switch_core.bridges.collaboration.adapter import PlatformAdapter
@@ -48,7 +49,10 @@ from switch_core.bridges.collaboration.discord.members import (
     GuildMemberChange,
     PermissionChangeBatcher,
 )
-from switch_core.bridges.collaboration.discord.slash import build_app_commands
+from switch_core.bridges.collaboration.discord.slash import (
+    build_app_commands,
+    build_message_commands,
+)
 from switch_core.bridges.collaboration.install_service import (
     MessagingInstallService,
     WebhookBridgeUnavailable,
@@ -183,7 +187,12 @@ class DiscordGatewayClient:
         # Commands register globally, once for the application, and each
         # invocation is routed to a bridge by the guild it carries (decision #7).
         await self._connection.connect(
-            commands=build_app_commands(self._on_slash, self._feature_flags)
+            commands=[
+                *build_app_commands(
+                    self._on_slash, self._on_suggest, self._feature_flags
+                ),
+                *build_message_commands(self._on_view_activity),
+            ]
         )
         logger.info(
             "Discord shared Gateway connection started (message_content=%s, "
@@ -472,6 +481,35 @@ class DiscordGatewayClient:
             )
             if adapter is not None:
                 await adapter.dispatch_slash(interaction, command, values)
+
+    async def _on_view_activity(
+        self, interaction: discord.Interaction, message: discord.Message
+    ) -> None:
+        """Route one use of the Apps menu's View activity to the bridge its
+        guild resolves to, as a slash command is."""
+        with no_tenant():
+            adapter = await self._interaction_adapter(
+                interaction,
+                interaction.guild_id,
+                outside_a_server="This only works inside a server.",
+            )
+            if adapter is not None:
+                await adapter.view_activity_of(interaction, message)
+
+    async def _on_suggest(
+        self, interaction: discord.Interaction, current: str
+    ) -> list[app_commands.Choice[str]]:
+        """The agents to offer for an argument being typed, from the bridge
+        the interaction's guild resolves to, fresh and with no tenant bound
+        (G1). A guild with no install is offered none; Discord shows an empty
+        list rather than a failure for that."""
+        if interaction.guild_id is None:
+            return []
+        with no_tenant():
+            adapter = await self._guild_adapter(interaction.guild_id)
+            if adapter is None:
+                return []
+            return await adapter.suggest_agents(interaction, current)
 
     async def _on_interaction(self, interaction: discord.Interaction) -> None:
         """Route one press on a card's button to the bridge its guild resolves to.

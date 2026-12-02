@@ -1,10 +1,4 @@
-import Add from "@mui/icons-material/Add";
-import AdminPanelSettingsOutlined from "@mui/icons-material/AdminPanelSettingsOutlined";
-import GroupAddOutlined from "@mui/icons-material/GroupAddOutlined";
-import LogoutOutlined from "@mui/icons-material/LogoutOutlined";
-import ManageAccountsOutlined from "@mui/icons-material/ManageAccountsOutlined";
-import PersonOffOutlined from "@mui/icons-material/PersonOffOutlined";
-import PersonRemoveOutlined from "@mui/icons-material/PersonRemoveOutlined";
+import { LogOut, Plus, ShieldUser, UserCog, UserMinus, UserPlus, UserX } from "lucide-react";
 import {
   Alert,
   Box,
@@ -37,17 +31,15 @@ import { useLoad } from "../../workspace/useLoad";
 import UserAvatar from "../../workspace/UserAvatar";
 import { useMemberChanges } from "../memberChanges";
 import OrganizationUsersNotices from "../OrganizationUsersNotices";
+import { DIRECTORY_ROLE_LABELS } from "./directoryRoles";
 import InviteWorkspacePicker from "./InviteWorkspacePicker";
+import OrganizationInvitations from "./OrganizationInvitations";
 import RemoveFromWorkspaceDialog from "./RemoveFromWorkspaceDialog";
 import WorkspaceRoleDialog from "./WorkspaceRoleDialog";
 
 type Row = OrganizationMemberEntry & { id: string };
 
 const ROLE_LABELS = { org_admin: "Org admin", member: "Member" } as const;
-// Switch stores `member` either way. Where the members come from the
-// organization's WorkOS account, the roles are shown as Switch Trust names
-// them, so the two products use one word for each.
-const DIRECTORY_ROLE_LABELS = { org_admin: "Org Admin", member: "Viewer" } as const;
 type RoleLabels = typeof ROLE_LABELS | typeof DIRECTORY_ROLE_LABELS;
 
 /** Kept stable: a fresh array on each render rebuilds the grid's columns. */
@@ -189,6 +181,13 @@ export default function OrganizationUsersSettings({
   });
   const [pending, setPending] = useState<Pending | null>(null);
   const [inviting, setInviting] = useState<"pick" | OrganizationWorkspace | null>(null);
+  // Where the members come from the organization's account settings and
+  // changes are sent there, new people are invited there, by e-mail, rather
+  // than with a link to one workspace.
+  const invitesThroughDirectory =
+    organization.administers && organization.members_from_directory && organization.directory_takes_changes;
+  const [invitingToOrganization, setInvitingToOrganization] = useState(false);
+  const [invitationsRead, setInvitationsRead] = useState(0);
   // What a removal from a workspace did, and what it couldn't revoke, stay on
   // the page; a plain change is said in the snackbar.
   const [notice, setNotice] = useState<string | null>(null);
@@ -235,14 +234,14 @@ export default function OrganizationUsersSettings({
         if (row.role === "org_admin") {
           actions.push({
             label: self ? `Step down to ${labels.member}` : `Make ${labels.member}`,
-            icon: <ManageAccountsOutlined fontSize="small" />,
+            icon: <UserCog size={18} />,
             onClick: () => setPending({ kind: "demote", member: row }),
             disabledReason: row.change_role_blocked_reason,
           });
         } else {
           actions.push({
             label: `Make ${labels.org_admin}`,
-            icon: <AdminPanelSettingsOutlined fontSize="small" />,
+            icon: <ShieldUser size={18} />,
             onClick: () => setPending({ kind: "promote", member: row }),
             disabledReason: row.can_grant_org_admin
               ? null
@@ -263,7 +262,7 @@ export default function OrganizationUsersSettings({
         actions.push(
           {
             label: "Add to a workspace",
-            icon: <GroupAddOutlined fontSize="small" />,
+            icon: <UserPlus size={18} />,
             onClick: () => setPending({ kind: "add", member: row }),
             disabledReason:
               noOpenWorkspace ??
@@ -273,7 +272,7 @@ export default function OrganizationUsersSettings({
           },
           {
             label: "Change role in a workspace",
-            icon: <ManageAccountsOutlined fontSize="small" />,
+            icon: <UserCog size={18} />,
             onClick: () => setPending({ kind: "change", member: row }),
             disabledReason: orgAdmin
               ? ORG_ADMIN_WORKSPACE_REASON
@@ -283,7 +282,7 @@ export default function OrganizationUsersSettings({
           },
           {
             label: self ? "Leave a workspace" : "Remove from a workspace",
-            icon: self ? <LogoutOutlined fontSize="small" /> : <PersonRemoveOutlined fontSize="small" />,
+            icon: self ? <LogOut size={18} /> : <UserMinus size={18} />,
             onClick: () => setPending({ kind: "remove-workspace", member: row }),
             destructive: true,
             disabledReason: orgAdmin
@@ -298,7 +297,7 @@ export default function OrganizationUsersSettings({
         const names = row.workspaces.map((w) => w.name).join(", ");
         actions.push({
           label: self ? "Leave organization" : "Remove from organization",
-          icon: self ? <LogoutOutlined fontSize="small" /> : <PersonOffOutlined fontSize="small" />,
+          icon: self ? <LogOut size={18} /> : <UserX size={18} />,
           onClick: () => setPending({ kind: "remove-organization", member: row }),
           destructive: true,
           disabledReason:
@@ -400,20 +399,30 @@ export default function OrganizationUsersSettings({
           </Stack>
         }
         actions={
-          managesWorkspaces && (
-            <Tooltip title={noOpenWorkspace ?? ""}>
-              {/* A disabled button fires no events, so the tooltip listens on this. */}
-              <Box component="span">
-                <Button
-                  variant="contained"
-                  startIcon={<Add />}
-                  onClick={() => setInviting("pick")}
-                  disabled={noOpenWorkspace !== null}
-                >
-                  Invite users
-                </Button>
-              </Box>
-            </Tooltip>
+          invitesThroughDirectory ? (
+            <Button
+              variant="contained"
+              startIcon={<Plus size="1em" />}
+              onClick={() => setInvitingToOrganization(true)}
+            >
+              Invite users
+            </Button>
+          ) : (
+            managesWorkspaces && (
+              <Tooltip title={noOpenWorkspace ?? ""}>
+                {/* A disabled button fires no events, so the tooltip listens on this. */}
+                <Box component="span">
+                  <Button
+                    variant="contained"
+                    startIcon={<Plus size="1em" />}
+                    onClick={() => setInviting("pick")}
+                    disabled={noOpenWorkspace !== null}
+                  >
+                    Invite users
+                  </Button>
+                </Box>
+              </Tooltip>
+            )
           )
         }
       />
@@ -552,6 +561,29 @@ export default function OrganizationUsersSettings({
           selfId={selfId}
           onRemoved={removedFromWorkspace}
           onClose={close}
+        />
+      )}
+      {invitesThroughDirectory && (
+        <Box sx={{ mt: 4 }}>
+          <OrganizationInvitations
+            version={invitationsRead}
+            organizationId={organization.id}
+            selfId={selfId}
+          />
+        </Box>
+      )}
+      {invitingToOrganization && (
+        <CreateInvitationDialog
+          open
+          tenantId=""
+          fromOrganization
+          throughDirectory
+          organizationId={organization.id}
+          selfId={selfId}
+          workspaceName={organization.name}
+          emailEnabled
+          onInvited={() => setInvitationsRead((n) => n + 1)}
+          onClose={() => setInvitingToOrganization(false)}
         />
       )}
       {inviting === "pick" && (
