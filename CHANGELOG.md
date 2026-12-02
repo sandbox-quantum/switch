@@ -53,6 +53,16 @@ version of their own to them without also giving them a release of their own.
 ### [Unreleased]
 
 #### Added
+- **The Asana connection.** A person connects Asana from Switch Console, and
+  a granted agent works with tasks, projects, comments and status updates in
+  the one Asana workspace they picked at sign-in, as that person, through
+  Asana's MCP server (`https://mcp.asana.com/v2/mcp`). Asana's MCP server has
+  no dynamic registration, so each server's operator registers an MCP app in
+  Asana's developer console and saves it under Connector apps or names it in
+  `ASANA_CLIENT_CONFIG_PATH` (Helm: `switchCore.asanaClientSecret`). MCP apps
+  have no scopes, so every connection can write, within the person's own
+  Asana permissions. The account comes from the read-only `get_me` tool, as
+  Asana's REST API refuses an MCP app's token.
 - **An organization linked to WorkOS gets its workspace when a member signs
   in.** Under `ORGANIZATION_DIRECTORY=workos`, Switch makes a workspace named
   "Default" for a linked organization that has none. It counts against

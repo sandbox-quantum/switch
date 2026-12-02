@@ -1540,7 +1540,7 @@ class TestWeb:
             )
         assert listed.status_code == 200, listed.text
         by_slug = {c["slug"]: c for c in listed.json()["connections"]}
-        for slug in ("atlassian", "datadog", "asana", "github", "google-workspace"):
+        for slug in ("atlassian", "datadog", "monday", "github", "google-workspace"):
             assert by_slug[slug]["web_sign_in"] is False, slug
 
     async def test_both_ways_back_connect_on_the_web_only_where_the_server_names_core(
