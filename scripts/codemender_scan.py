@@ -307,8 +307,24 @@ def post_to_room(env: dict[str, str], room_id: str, content: str) -> str | None:
         with urllib.request.urlopen(req) as resp:
             resp.read()
         return None
-    except (urllib.error.HTTPError, urllib.error.URLError, OSError) as exc:
+    except urllib.error.HTTPError as exc:
+        return f"{exc} — {_http_error_detail(exc)}"
+    except (urllib.error.URLError, OSError) as exc:
         return str(exc)
+
+
+def _http_error_detail(exc: urllib.error.HTTPError) -> str:
+    """The server's explanation from an error response body."""
+    try:
+        body = exc.read().decode(errors="replace")
+    except OSError as read_exc:
+        return f"(could not read response body: {read_exc})"
+    try:
+        detail = json.loads(body).get("detail")
+    except (json.JSONDecodeError, AttributeError):
+        detail = None
+    text = str(detail) if detail else body.strip() or "(empty response body)"
+    return text[:300]
 
 
 @dataclass
@@ -335,11 +351,17 @@ class Notifier:
             print("[dry-run] Would post to the PR room and the log room")
             return
         err = post_to_room(self.env, self.pr_room_id, content)
-        if err:
-            self.result.errors.append(f"failed to post to PR room: {err}")
-            self.result.return_code = max(self.result.return_code, 1)
-            print(f"ERROR: failed to post to PR room: {err}", file=sys.stderr)
-        self.log(content)
+        if err is None:
+            self.log(content)
+            return
+        self.result.errors.append(f"failed to post to PR room: {err}")
+        self.result.return_code = max(self.result.return_code, 1)
+        print(f"ERROR: failed to post to PR room: {err}", file=sys.stderr)
+        self.log(
+            f"⚠️ **Could not post to the PR room** (`{self.pr_room_id}`): {err}\n"
+            "Nobody in the PR room was notified — create the PR from the link below.\n\n"
+            f"{content}"
+        )
 
 
 def run_cmd(
@@ -641,6 +663,7 @@ def report_failed_fix(notifier: Notifier, result: InvocationResult) -> None:
         else:
             outcome = "it will be retried."
         msg = f"Fix for `{fid}` failed ({count}/{MAX_FIX_FAILURES}) — {outcome}"
+        result.findings_failed += 1
         result.errors.append(msg)
         result.add_action("fix_failed", fid)
         print(msg, file=sys.stderr)
