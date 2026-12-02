@@ -55,6 +55,7 @@ export interface SecretField {
 const GOOGLE = "google-workspace";
 const AIRTABLE = "airtable";
 const GITLAB = "gitlab";
+const SALESFORCE = "salesforce";
 
 export function vendorName(app: Pick<ConnectorApp, "slug" | "kind" | "name">): string {
   if (app.kind === "github_app") return "GitHub";
@@ -261,6 +262,11 @@ export function asksWhoConnects(app: Pick<ConnectorApp, "slug">): boolean {
   return app.slug === GOOGLE;
 }
 
+/** Whether step 1 offers to turn its Setup steps into links to the person's own org. */
+export function asksForOrgAddress(app: Pick<ConnectorApp, "slug">): boolean {
+  return app.slug === SALESFORCE;
+}
+
 export function audienceText(audience: Audience): string {
   return audience === "internal"
     ? "Under Audience, choose Internal. Only people in your Google organization can connect, and Google doesn't need to review the app."
@@ -288,11 +294,42 @@ function present(value: string | null): string[] {
   return value === null ? [] : [value];
 }
 
+// A Salesforce org's own name, as its URLs carry it: "acme", or
+// "acme--uat.sandbox" and "acme-dev-ed.develop" for the other kinds of org.
+const SALESFORCE_ORG = /^[a-z0-9-]+(?:\.(?:develop|sandbox|scratch|demo|patch|trailblaze))?$/;
+const SALESFORCE_HOST =
+  /^(.+?)\.(?:my\.salesforce\.com|lightning\.force\.com|my\.salesforce-setup\.com)$/;
+
+/**
+ * The base of an org's Setup pages, read from any address of that org a
+ * person pastes (or its My Domain name alone), or null when it isn't one.
+ * Only `https://<org>.lightning.force.com` is ever built, so a pasted address
+ * never decides where a link goes beyond naming the org.
+ */
+export function salesforceSetupBase(address: string): string | null {
+  let host = address.trim().toLowerCase();
+  if (host === "") return null;
+  if (host.includes("/")) {
+    try {
+      host = new URL(host.includes("://") ? host : `https://${host}`).hostname;
+    } catch {
+      return null;
+    }
+  }
+  const org = SALESFORCE_HOST.exec(host)?.[1] ?? host;
+  return SALESFORCE_ORG.test(org) ? `https://${org}.lightning.force.com` : null;
+}
+
+function salesforceLink(base: string | null, label: string, page: string): Instruction["link"] {
+  return base === null ? null : { label, href: `${base}/lightning/setup/${page}` };
+}
+
 /** Step 1 of setting up: creating the app at the vendor, one page at a time. */
 export function setupInstructions(
   app: ConnectorApp,
   audience: Audience,
   publicUrl: string | null,
+  salesforceAddress = "",
 ): Instruction[] {
   const redirect = app.redirect_uri;
   if (app.kind === "github_app")
@@ -331,6 +368,57 @@ export function setupInstructions(
         items: [],
       },
     ];
+  if (app.slug === SALESFORCE) {
+    const setup = salesforceSetupBase(salesforceAddress);
+    return [
+      {
+        text: "This needs a Developer Edition or paid org: a trial has no SObject Mutations. In Setup, type MCP in Quick Find, open the MCP page it finds, and activate SObject Mutations. Leave SObject All and SObject Deletes off: they delete records.",
+        copy: [],
+        link: salesforceLink(setup, "Open the MCP page", "McpServer/home"),
+        items: [],
+      },
+      {
+        text: "In Setup, type external client in Quick Find, open External Client App Manager, and choose New External Client App. Connected Apps don't work with Salesforce's hosted MCP.",
+        copy: [],
+        link: salesforceLink(setup, "Open New External Client App", "ManageExternalClientApplication/create"),
+        items: [],
+      },
+      {
+        text: "Under API (Enable OAuth Settings), tick Enable OAuth.",
+        copy: [],
+        link: null,
+        items: [],
+      },
+      redirectStep(
+        "In Callback URL, enter this:",
+        app.redirect_uris,
+      ),
+      {
+        text: "Under OAuth Scopes, add exactly these:",
+        copy: [],
+        link: null,
+        items: scopeRows(app.scopes),
+      },
+      {
+        text: "Under Security, tick Require Secret for Web Server Flow and Issue JSON Web Token (JWT)-based access tokens for named users. PKCE is already on. Fill in Contact Email and create the app.",
+        copy: [],
+        link: null,
+        items: [],
+      },
+      {
+        text: "On the app's Policies tab, choose Edit. Under OAuth Policies, App Authorization, Named User JWT-Based Access Token Settings, choose Set app-specific token timeout and pick 2 Hours. Switch never hands an agent a Salesforce token that lasts longer, so a longer org default would stop agents from reaching Salesforce.",
+        copy: [],
+        link: null,
+        items: [],
+      },
+      {
+        text: "Copy the Consumer Key and Consumer Secret from the app's Settings. A new app can take a few minutes to start working: if the check fails right after you create it, wait and check again.",
+        copy: [],
+        link: salesforceLink(setup, "Open External Client App Manager", "ManageExternalClientApplication/home"),
+        items: [],
+      },
+    ];
+  }
   if (app.slug === AIRTABLE)
     return [
       {
@@ -515,6 +603,7 @@ const HELM_VALUES: Record<string, string> = {
   [GOOGLE]: "switchCore.googleWorkspaceClientSecret",
   [AIRTABLE]: "switchCore.airtableClientSecret",
   [GITLAB]: "switchCore.gitlabClientSecret",
+  [SALESFORCE]: "switchCore.salesforceClientSecret",
 };
 
 /** Moving off configuration: copy in, remove the configuration, restart. */

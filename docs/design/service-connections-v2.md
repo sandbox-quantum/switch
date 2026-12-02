@@ -801,6 +801,18 @@ an exact match, but Airtable advertises its origin for its `/mcp` server. Core
 sends the accepted value in the authorization request, the code exchange and
 every refresh.
 
+`auth.oauth.introspection_url` changes how a static client is checked when
+it is saved. The usual check sends the token endpoint a made-up code and
+reads the refusal. A vendor that gives every made-up code the same answer,
+whatever the client, names its introspection endpoint instead (Salesforce
+answers `unknown_error`). The check then asks there about a made-up token,
+with the client's id and secret. An inactive token (RFC 7662) or
+`unsupported_token_type` means the vendor took the client; `invalid_client`
+or `invalid_client_id` means it did not; any other answer fails the check.
+Nothing is mapped to success. This way does not see the redirect URI, so the
+entry's `unchecked` says to confirm it. Only a static entry without choices
+names one.
+
 `access.unscoped: true` is only for vendors that advertise and document no
 OAuth scopes. The catalog entry must cite that evidence in a YAML comment.
 Only an OAuth entry can be unscoped, and its Read and Write scope lists must
@@ -809,6 +821,14 @@ Write, never Read. The opt-in does not make the tools read-only. An unscoped
 entry has no access profiles, and no access profile can be unscoped. Entries
 without the opt-in still need non-empty scopes. Core does not enforce a
 narrower level through the listed tools.
+
+An OAuth entry may offer a `write` level and no `read` level, for a vendor
+whose scopes cannot make a sign-in read-only (Sentry and GitLab). Every
+sign-in asks for the write scopes, and one that comes back with fewer is
+refused rather than recorded as Read, so nothing calls such a connection
+read-only. Consent markers and the other adapters still need a read level, an
+access profile names the same levels as its entry, and every entry offers at
+least one.
 
 Neither feature enables a connector. Each connector supplies its own verified
 identity mapping, evidence comments, skill, tests and live acceptance.
@@ -1190,6 +1210,53 @@ Built from sign-ins against sentry.io with a test organization:
 To connect: Settings, Connections in Switch Console, then Sentry. Nothing
 needs configuring on the server. To roll back, add `sentry` to
 `DISABLED_SERVICES`, or set the entry's `enabled: false`.
+
+## Salesforce
+
+Built from two community PRs' sign-ins against Developer Edition orgs; the
+operator's setup is in [`salesforce-setup.md`](../old/salesforce-setup.md).
+
+- Hosted MCP servers take no dynamic registration and no Connected App: a
+  Salesforce admin creates an External Client App and enables the SObject
+  Mutations server, and each server's operator saves the app
+  (`registration: static`, `SALESFORCE_CLIENT_CONFIG_PATH`, Helm
+  `switchCore.salesforceClientSecret`).
+- Sign-ins return to Core's own callback (`redirect: [core]`), as Google's and
+  Airtable's do, so the server needs `GATEWAY_PUBLIC_URL`. Salesforce matches
+  the callback URL exactly.
+- The MCP server's 401 names no metadata, and `login.salesforce.com` serves
+  only OpenID configuration, so the entry names the authorization and token
+  endpoints from it.
+- One server, SObject Mutations: create, read, update and query, with no
+  delete tool. Not SObject All or SObject Deletes. `mcp_api` reaches whatever
+  the enabled server does, so no scope makes a sign-in read-only: the entry
+  offers a write level alone, labelled "Read and write".
+- Identity: `/services/oauth2/userinfo` answers the JWT issued for the MCP
+  server when the sign-in also asks for `openid`; `user_id` is the account
+  and `email` the label.
+- A named user's JWT-based token lives for the org's session timeout, two
+  hours by default but up to 24. The setup sets the External Client App's
+  timeout to 2 hours, so it does not hang on the org's default, and
+  `max_lifetime: 7200` holds back any longer token (measured: a 30-minute app
+  timeout gives `expires_in` 1800).
+- Checking the app: the token endpoint answers a made-up code with
+  `unknown_error` whatever the secret or callback URL, so the entry names
+  `introspection_url`, where a right consumer key and secret get
+  `unsupported_token_type` and anything else `invalid_client`.
+- Revoking: `login.salesforce.com` answers a revocation with a 302 to the
+  org's pod and revokes nothing; the org's own My Domain host revokes the
+  sign-in. The entry names `revocation_domain: salesforce.com`: the token
+  response's `instance_url`, held to an https host under that domain, is kept
+  with the sign-in and replaces the origin of `revocation_url`, so a token
+  response cannot send the refresh token anywhere else. A JWT access token
+  already issued works until it expires either way, so
+  `revocation_ends_tokens` stays off.
+- Sandboxes (`test.salesforce.com`, `/v1/sandbox/`) are not part of this
+  entry.
+
+To connect: Settings, Connections in Switch Console, then Salesforce. To roll
+back, add `salesforce` to `DISABLED_SERVICES`, set the entry's `enabled: false`,
+or remove its app.
 
 ## Not yet
 
