@@ -948,6 +948,39 @@ To connect: Connectors in Switch Console, then Linear. Nothing needs
 configuring on the server. To roll back, add `linear` to
 `DISABLED_SERVICES`, or set the entry's `enabled: false`.
 
+## Amplitude
+
+Amplitude's official remote MCP server, in two regions, with no new adapter
+code. From Amplitude's published MCP and OAuth metadata:
+
+- Each region is an Amplitude of its own: its own accounts, MCP server and
+  authorization server, on the MCP host itself. The person picks
+  `amplitude.com` (US) or `eu.amplitude.com` (EU) before signing in, and
+  every URL names it: `https://mcp.{region}/mcp` and the identity call.
+  Signing in at the wrong region fails or shows no projects.
+- Both regions advertise dynamic registration, PKCE S256, the
+  `refresh_token` grant and a revocation endpoint, so Core registers its
+  own public client in each region and nothing is set up on the server.
+  Revocation lists only `client_secret_post`, so whether a public client
+  can revoke is to be measured.
+- The scopes are `all:read`, `all:write` and `offline_access`. Switch asks
+  for `all:read all:write offline_access` on every connect. Amplitude's
+  role permissions Use MCP (read) and Use MCP (write) also decide what each
+  person may do, admins too, and an organization admin can turn MCP off.
+- The account is read from Amplitude's Developer API, `GET
+  https://developer-api.{region}/v1/context`: the organization and the login
+  (`data.principal.org_id`, `data.principal.login_id`), so one person in two
+  organizations is two accounts. Whether that API takes a token issued for
+  the MCP server is to be measured; if it does not, the account comes from
+  the read-only `get_amplitude_context` MCP tool instead.
+- To be measured before release: the access token's lifetime
+  (`max_lifetime` is 3600 until then), whether refresh tokens rotate, and
+  whether an `all:read` token lists only read-only tools.
+
+To connect: Connectors in Switch Console, then Amplitude. Nothing needs
+configuring on the server. To roll back, add `amplitude` to
+`DISABLED_SERVICES`.
+
 ## Airtable
 
 Built from sign-in runs against free Airtable accounts; the operator's setup
