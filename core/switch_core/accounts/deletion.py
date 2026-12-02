@@ -1454,6 +1454,16 @@ class AccountDeletion:
         await session.execute(
             delete(ServiceGrant).where(ServiceGrant.created_by == user_id)
         )
+        # A seat's unused enrollment code names it, so it goes first.
+        await session.execute(
+            delete(AgentControllerEnrollmentCode).where(
+                AgentControllerEnrollmentCode.machine_workspace_id.in_(
+                    select(MachineWorkspace.id).where(
+                        MachineWorkspace.owner_id == user_id
+                    )
+                )
+            )
+        )
         await session.execute(
             delete(MachineWorkspace).where(MachineWorkspace.owner_id == user_id)
         )
