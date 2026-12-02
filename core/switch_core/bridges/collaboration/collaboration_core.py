@@ -3750,6 +3750,8 @@ class CollaborationCore:
                 await tell("Only this agent's owner can answer this prompt.")
                 return
             helpful = button.id == FIRST_RESULT_YES_ID
+            from switch_core.gateway.dependencies import current_telemetry
+
             async with self._session_factory() as session:
                 fresh_agent = await self._agent_store.get(session, author.id)
                 if fresh_agent is not None:
@@ -3758,7 +3760,7 @@ class CollaborationCore:
                         fresh_agent,
                         helpful=helpful,
                         surface=self._bridge_type,
-                        telemetry=self._telemetry,
+                        telemetry=current_telemetry(),
                     )
                     await session.commit()
             await self._adapter.settle_card_press(
@@ -3770,6 +3772,9 @@ class CollaborationCore:
                     }
                 ),
                 first_result_settled_label(helpful, agent_name),
+                author=card.sender_name,
+                spec=spec,
+                body=card.content["body"],
             )
             return
         details = f"action: {button.id}" + (

@@ -891,6 +891,10 @@
   ],
   [
    "POST",
+   "/chats/{room_id}/messages/{message_id}/feedback"
+  ],
+  [
+   "POST",
    "/chats/{room_id}/unarchive"
   ],
   [

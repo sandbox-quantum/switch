@@ -790,7 +790,9 @@ function FirstResultFeedbackBar({
         <span>Glad that helped!</span>
       ) : answer === 'no' ? (
         <span>
-          Got it — reply here to tell <span className="font-medium text-foreground">{prompt.agentName}</span> what to tweak, or ask switch-buddy.
+          Got it — reply here to tell{' '}
+          <span className="font-medium text-foreground">{prompt.agentName}</span> what to tweak, or
+          ask switch-buddy.
         </span>
       ) : (
         <>
