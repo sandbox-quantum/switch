@@ -350,7 +350,7 @@ export function setupInstructions(
         items: [],
       },
       {
-        text: 'In Google Auth Platform, under Branding, enter an app name people will recognise and a support email. Under Audience, choose who can sign in: Internal for your organization only, or External with each person added as a test user until the app is published.',
+        text: 'In Google Auth Platform, under Branding, enter an app name people will recognise and a support email. Under Audience, choose who can sign in: Internal for your organization only, or External with each person added as a test user until the app is published. Until then, Google ends each sign-in after 7 days.',
         copy: [],
         link: { label: 'Open Branding', href: `${GOOGLE_CLOUD}/auth/branding` },
         items: [],

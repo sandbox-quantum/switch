@@ -487,6 +487,7 @@ describe("BigQuery", () => {
     ]);
     expect(steps.flatMap((s) => s.copy)).toEqual([...LOOPBACK_REDIRECTS, BIGQUERY_CALLBACK]);
     expect(steps.map((s) => s.text).join(" ")).toMatch(/type Web application/);
+    expect(steps[1]!.text).toMatch(/ends each sign-in after 7 days/);
     expect(steps.at(-1)!.text).toMatch(/BigQuery MCP Tool User, BigQuery Job User and BigQuery Data Viewer/);
   });
 
