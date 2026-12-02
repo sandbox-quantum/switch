@@ -111,7 +111,11 @@ _AFTER_SIXTEENTH = (
     "c8d9e0f1a2b3",  # claim agent_first_reply for existing agents
     "b6d2e9f4a1c7",  # deployment_identity.pseudonym_key
 )
-_HEAD = _AFTER_SIXTEENTH[-1]
+# Main's support requests, branched from `c8d9e0f1a2b3` beside the pseudonym
+# key, and the seventeenth merge joining the two; the merge is the head.
+_MAIN_SEVENTEENTH = "f3a8c1d5e7b9"
+_SEVENTEENTH_MERGE = "a9c4e2f7b1d3"
+_HEAD = _SEVENTEENTH_MERGE
 _EIGHTH_MAIN_MERGE = "97c1c62e3ca3"
 _MAIN_ARCHIVE_HEAD = "e2c7a94f1b38"
 _SEVENTH_MAIN_MERGE = "0c3b39b59766"
@@ -356,7 +360,14 @@ def _without_main_thirteenth(ran: list[str]) -> list[str]:
     """An upgrade from before the thirteenth merge ends with that merge, and
     runs main's `e223eae63078` once, somewhere after its parent `c18f5ebeef66`
     (when that runs too). Check that, and return the run without the two."""
-    # Ours after the sixteenth merge last, in order.
+    # The seventeenth merge last, and main's support requests once, somewhere
+    # after its parent.
+    assert ran[-1] == _SEVENTEENTH_MERGE
+    ran = ran[:-1]
+    assert ran.count(_MAIN_SEVENTEENTH) == 1
+    assert ran.index(_MAIN_SEVENTEENTH) > ran.index(_AFTER_SIXTEENTH[-2])
+    ran = [r for r in ran if r != _MAIN_SEVENTEENTH]
+    # Ours after the sixteenth merge, in order.
     assert ran[-len(_AFTER_SIXTEENTH) :] == list(_AFTER_SIXTEENTH)
     ran = ran[: -len(_AFTER_SIXTEENTH)]
     # The sixteenth merge last of the rest, and main's one after the fifteenth
@@ -439,6 +450,13 @@ def test_there_is_exactly_one_head_and_it_is_the_merge() -> None:
     next."""
     script = _script()
     assert script.get_heads() == [_HEAD]
+    seventeenth = script.get_revision(_SEVENTEENTH_MERGE)
+    assert seventeenth is not None
+    assert set(seventeenth._all_down_revisions) == {
+        _AFTER_SIXTEENTH[-1],
+        _MAIN_SEVENTEENTH,
+    }
+    assert script.get_revision(_MAIN_SEVENTEENTH).down_revision == _AFTER_SIXTEENTH[-2]  # type: ignore[union-attr]
     below = _SIXTEENTH_MERGE
     for revision in _AFTER_SIXTEENTH:
         after_sixteenth = script.get_revision(revision)
