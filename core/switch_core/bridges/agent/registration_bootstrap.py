@@ -24,6 +24,13 @@ account's mere existence there proves nothing about who put it there. Both
 entry points here refuse to adopt an existing account at that address unless
 it is provably genuine, and refuse an admin role on top of that as a second,
 independent check.
+
+The genuine account is never deleted (`accounts/deletion.py`,
+`accounts/organization_purge.py`). Its metadata is the only record of the
+bootstrap key values that were revoked: an account startup seeding created
+in its place would start with none, and reseed a revoked
+``AGENT_REGISTRATION_TOKEN`` as if it had never been revoked. An account at
+the address that is not genuine may be deleted like any other.
 """
 
 from __future__ import annotations
@@ -106,6 +113,13 @@ SERVICE_ACCOUNT_ADMIN_REFUSAL = (
 the agents it owns act with its role (`AgentCore._resolve_acting_identity`),
 so an admin's would hand every one of them what an admin may do."""
 
+SERVICE_ACCOUNT_DELETION_REFUSAL = (
+    "This is the agent-registration service account, which can't be deleted. "
+    "Agents added with the shared registration token belong to it, and it "
+    "keeps the record of revoked registration tokens: without it, a revoked "
+    "token would work again after the next restart."
+)
+
 
 def is_bootstrap_owner(owner: User) -> bool:
     """Whether `owner` is the account bootstrap-registered agents are owned
@@ -127,9 +141,8 @@ def _raise_unless_genuine(owner: User) -> None:
             "it was created by an earlier revision of this feature that "
             "recorded its own state on the admin's account instead of here "
             "and so left no evidence on this row to check. Either way, "
-            "there is no gateway endpoint that removes or renames a user: "
-            "this needs a direct edit to the users table before "
-            "agent-registration bootstrap can run."
+            f"delete it with `switch-accounts delete {BOOTSTRAP_OWNER_EMAIL}` "
+            "and restart, and the service account is created afresh."
         )
     if owner.role == "admin":
         raise RuntimeError(

@@ -25,8 +25,15 @@ from switch_core.accounts.deletion import (
     AccountDeletion,
     AccountDeletionIncomplete,
     Workspace,
+    delete_account_rows,
 )
 from switch_core.accounts.organization_purge import OrganizationPurge
+from switch_core.bridges.agent.registration_bootstrap import (
+    BOOTSTRAP_OWNER_EMAIL,
+    BOOTSTRAP_OWNER_MARKER_META_KEY,
+    BOOTSTRAP_OWNER_NAME,
+    SERVICE_ACCOUNT_DELETION_REFUSAL,
+)
 from switch_core.bridges.collaboration.install import MessagingInstallerRegistry
 from switch_core.bridges.resource.service import ResourceService
 from switch_core.db.audit import OrganizationAuditAction
@@ -316,6 +323,68 @@ async def test_the_servers_admin_account_is_refused(
         session.add(admin)
         await session.commit()
         assert "administrator" in (await deletion.refusal(session, admin, []) or "")
+
+
+def _service_account(*, seeded: bool) -> User:
+    """An account at the agent-registration service account's address:
+    the one startup seeding made, or with `seeded` False one something else
+    put there."""
+    return User(
+        name=BOOTSTRAP_OWNER_NAME,
+        email=BOOTSTRAP_OWNER_EMAIL,
+        role="user",
+        metadata_={BOOTSTRAP_OWNER_MARKER_META_KEY: True} if seeded else {},
+    )
+
+
+async def test_the_agent_registration_service_account_is_refused(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    deletion, _, _ = _deletion(session_factory)
+    async with session_factory() as session:
+        account = _service_account(seeded=True)
+        session.add(account)
+        await session.commit()
+        assert (
+            await deletion.refusal(session, account, [])
+            == SERVICE_ACCOUNT_DELETION_REFUSAL
+        )
+
+
+async def test_an_account_squatting_the_service_accounts_address_can_be_deleted(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """Startup seeding refuses to run while it is there, so deleting it is
+    how an operator clears the way for the real one."""
+    deletion, _, _ = _deletion(session_factory)
+    async with session_factory() as session:
+        squatter = _service_account(seeded=False)
+        session.add(squatter)
+        await session.commit()
+        squatter_id = squatter.id
+        assert await deletion.refusal(session, squatter, []) is None
+        await deletion.delete(session, squatter, [], actor_id=None)
+
+    async with session_factory() as session:
+        assert await session.get(User, squatter_id) is None
+
+
+async def test_deleting_the_service_accounts_rows_fails_without_the_refusal(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """Every account deletion ends in `delete_account_rows`, so a path that
+    never asked for the refusal still cannot delete it."""
+    async with session_factory() as session:
+        account = _service_account(seeded=True)
+        session.add(account)
+        await session.commit()
+        account_id = account.id
+        with pytest.raises(RuntimeError, match="agent-registration service account"):
+            await delete_account_rows(session_factory, session, account, ADMIN_EMAIL)
+        await session.rollback()
+
+    async with session_factory() as session:
+        assert await session.get(User, account_id) is not None
 
 
 async def test_another_operator_is_refused_only_as_the_last_one(
