@@ -172,6 +172,36 @@ describe('renameLocalAgent', () => {
     expect(h.updatedRows).toEqual([]);
   });
 
+  it('refuses an invalid or path-traversing name before changing anything', async () => {
+    const fs = fakeFs({ [agentSettingsRelativePath('notes-taker')]: OURS });
+    h.state.fs = fs;
+
+    for (const invalidName of [
+      '../../escaped_agent',
+      '../../../../tmp/compromised_creds',
+      '..\\..\\win_escaped',
+      'foo/bar',
+      '..',
+      '.hidden',
+      '',
+      'Invalid Name',
+      'UppercaseAgent',
+    ]) {
+      await expect(
+        renameLocalAgent({ agentId: 'agent-1', newName: invalidName })
+      ).rejects.toSatisfy((err) => {
+        return (
+          err instanceof RenameLocalAgentFailed &&
+          err.reason.type === 'invalid-name' &&
+          err.reason.name === invalidName
+        );
+      });
+    }
+
+    expect(h.updatedRows).toEqual([]);
+    expect(fs.files.has(agentSettingsRelativePath('notes-taker'))).toBe(true);
+  });
+
   it('says the agent is gone when it no longer exists', async () => {
     h.state.agent = null;
     h.state.fs = fakeFs();
