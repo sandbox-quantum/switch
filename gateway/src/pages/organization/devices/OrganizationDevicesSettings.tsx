@@ -1,6 +1,4 @@
-import DeleteOutline from "@mui/icons-material/DeleteOutline";
-import InfoOutlined from "@mui/icons-material/InfoOutlined";
-import LinkOffOutlined from "@mui/icons-material/LinkOffOutlined";
+import { Info, Trash2, Unlink } from "lucide-react";
 import { Alert, Box, Button, Card, CircularProgress, Stack, Typography } from "@mui/material";
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import ConfirmDialog from "../../../components/ConfirmDialog";
@@ -103,7 +101,7 @@ export default function OrganizationDevicesSettings({ organizationName }: { orga
     const actions: RowAction[] = [
       {
         label: "Details",
-        icon: <InfoOutlined fontSize="small" />,
+        icon: <Info size={18} />,
         onClick: () => {
           setDetailsOf(row as DeviceRow);
           setDetailsOpen(true);
@@ -113,7 +111,7 @@ export default function OrganizationDevicesSettings({ organizationName }: { orga
     if (row.can_remove || row.type === "cloud") {
       actions.push({
         label: "Remove",
-        icon: <DeleteOutline fontSize="small" />,
+        icon: <Trash2 size={18} />,
         destructive: true,
         disabledReason: row.can_remove ? null : CLOUD_MANAGED,
         onClick: () => {
@@ -131,7 +129,7 @@ export default function OrganizationDevicesSettings({ organizationName }: { orga
         ? [
             {
               label: "Stop managing",
-              icon: <LinkOffOutlined fontSize="small" />,
+              icon: <Unlink size={18} />,
               onClick: () => {
                 setUnmanaging(row as AgentRow);
                 setUnmanageOpen(true);

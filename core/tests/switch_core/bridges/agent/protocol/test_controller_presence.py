@@ -405,6 +405,7 @@ def _client(
     cloud_machine: CloudMachineState | None = None,
     host_failure: str | None = None,
     lifted: CloudMachineState | None = None,
+    frontend_base_url: str | None = None,
 ) -> SimpleNamespace:
     async def _unavailable_reply(*_args: Any, **_kwargs: Any) -> str:
         return "offline"
@@ -439,7 +440,10 @@ def _client(
         _cloud_waking_notices=set(),
         woken=woken,
         woken_lifted=woken_lifted,
+        tenant_id="t1",
+        _frontend_base_url=frontend_base_url,
     )
+    ns._agent_settings_url = AgentRecipient._agent_settings_url.__get__(ns)
     ns._is_available = AgentRecipient._is_available.__get__(ns)
     ns._wake_for_follow_up = AgentRecipient._wake_for_follow_up.__get__(ns)
     ns._reply_when_unavailable_here = (
@@ -627,7 +631,6 @@ class TestTheAgentClientsReplies:
             "(@owner) can start it again in Switch Console."
         )
 
-    @pytest.mark.usefixtures("hosted_v2_on")
     async def test_a_hosted_box_switch_cant_reach_says_so_in_the_status_words(
         self,
     ) -> None:
@@ -658,8 +661,8 @@ class TestTheAgentClientsReplies:
         )
 
     async def test_a_v1_machine_in_error_keeps_upstreams_offline_line(self) -> None:
-        """The v1/v2 switch (sweep row 2): with v2 on too, a v1 machine in error
-        reads offline, as before v2; only a box gets the `cant_reach` words."""
+        """The box-cluster switch (sweep row 2): with a box cluster too, a v1 machine in error
+        reads offline, as before boxes; only a box gets the `cant_reach` words."""
         registry = AgentConnectionRegistry()
         _bind(registry, "auto")
         meta = SimpleNamespace(
@@ -727,7 +730,28 @@ class TestTheAgentClientsReplies:
         )
         assert "move me to another device" in removed
 
-    @pytest.mark.usefixtures("hosted_v2_on")
+    async def test_a_removed_machine_links_to_where_its_device_is_changed(
+        self,
+    ) -> None:
+        registry = AgentConnectionRegistry()
+        _bind(registry, "auto")
+        registry.controllers.revoke_controller(CONTROLLER)
+        meta = SimpleNamespace(
+            room_id=ROOM, name="Room", bridge_id=None, agent_greeting=None
+        )
+        client = _client(
+            registry, "auto", frontend_base_url="https://switch.example.com"
+        )
+        removed = await client._reply_when_unavailable_here(
+            object(), _agent("auto", "auto_session"), meta, "u"
+        )
+        assert removed == (
+            "@owner — my device, **machine**, has been removed from Switch, so "
+            "nothing runs me. My owner has to [move me to another device]"
+            "(https://switch.example.com/agents/auto?workspace=t1&section=settings) "
+            "to bring me back."
+        )
+
     async def test_a_lifted_blocks_revoked_box_controller_wakes_the_box(
         self,
     ) -> None:
@@ -815,7 +839,6 @@ class TestTheAgentClientsReplies:
         )
         assert client._cloud_waking_notices == set()
 
-    @pytest.mark.usefixtures("hosted_v2_on")
     async def test_a_revoked_controllers_box_an_administrator_stopped_names_them(
         self,
     ) -> None:
@@ -847,7 +870,6 @@ class TestTheAgentClientsReplies:
             "I can't answer until they release it."
         )
 
-    @pytest.mark.usefixtures("hosted_v2_on")
     async def test_a_follow_up_wakes_a_revoked_controllers_box_too(self) -> None:
         registry = AgentConnectionRegistry()
         _bind(registry, "auto")
@@ -1000,7 +1022,6 @@ class TestAddressingAControllerBackedAgent:
             assert enqueued == ["$asked"], model
             assert sent.bodies == [], model
 
-    @pytest.mark.usefixtures("hosted_v2_on")
     async def test_a_connected_agent_whose_host_gave_up_still_tells_the_room(
         self,
     ) -> None:

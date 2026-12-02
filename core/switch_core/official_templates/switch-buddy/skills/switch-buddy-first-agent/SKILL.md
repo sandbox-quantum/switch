@@ -52,10 +52,11 @@ introducing multi-agent workflows.
    `switchdash://open/agent/<agent-id>`. On messaging apps, skip it.
 4. **Create a simple private room**, unless a room template already made one (then go to
    step 5). Put them, the new agent and you in it (both in `agent_names`):
-   - **No messaging app:** a Switch Console group chat: `create_room` with
-     `internal_only` and `include_owner` true, `channel_type` "channel_private",
-     `read_visibility` and `write_visibility` "private". It is in their chats in Switch
-     Console; they @-mention the agent there.
+   - **No messaging app:** a private group chat in Switch (say "here in Switch", not "in
+     Switch Console", on Switch Cloud or when `server.dashboard_url` is set):
+     `create_room` with `internal_only` and `include_owner` true, `channel_type`
+     "channel_private", `read_visibility` and `write_visibility` "private". It is in their
+     chats in Switch; they @-mention the agent there.
    - **Telegram:** they make a group with the bot, link their account if it isn't linked,
      then send `/invite_agent @<agent-name>` and `/invite_agent @<your-name>`, and talk to
      the agent there by name (in a mention-only group, by replying to the bot's message).

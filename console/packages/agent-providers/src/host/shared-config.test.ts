@@ -90,6 +90,45 @@ it('inherits Path whatever its case on Windows', async () => {
   }
 });
 
+it('never inherits Switch or Electron variables whatever their case on Windows', async () => {
+  const platform = process.platform;
+  Object.defineProperty(process, 'platform', { value: 'win32', configurable: true });
+  vi.stubEnv('switch_api_token', 'secret-token');
+  vi.stubEnv('SWITCH_API_ENDPOINT', 'https://switch.test');
+  vi.stubEnv('Switch_Agent_Id', 'agent-id');
+  vi.stubEnv('electron_run_as_node', '1');
+  vi.stubEnv('ELECTRON_NO_ATTACH_CONSOLE', '1');
+  vi.stubEnv('Electron_Custom', 'custom');
+  vi.stubEnv('Path', 'C:\\Windows\\System32');
+  try {
+    const env = await executionEnvironment(process.cwd(), {}, undefined, [
+      'PATH',
+      'switch_api_token',
+      'SWITCH_API_ENDPOINT',
+      'Switch_Agent_Id',
+      'electron_run_as_node',
+      'ELECTRON_NO_ATTACH_CONSOLE',
+      'Electron_Custom',
+    ]);
+    expect(env.switch_api_token).toBeUndefined();
+    expect(env.SWITCH_API_TOKEN).toBeUndefined();
+    expect(env.SWITCH_API_ENDPOINT).toBeUndefined();
+    expect(env.Switch_Agent_Id).toBeUndefined();
+    expect(env.SWITCH_AGENT_ID).toBeUndefined();
+    expect(env.electron_run_as_node).toBeUndefined();
+    expect(env.ELECTRON_RUN_AS_NODE).toBeUndefined();
+    expect(env.ELECTRON_NO_ATTACH_CONSOLE).toBeUndefined();
+    expect(env.Electron_Custom).toBeUndefined();
+    expect(env.ELECTRON_CUSTOM).toBeUndefined();
+    const key = Object.keys(env).find(
+      (name) => name.toUpperCase() === 'PATH' && env[name] === 'C:\\Windows\\System32'
+    );
+    expect(key).toBeDefined();
+  } finally {
+    Object.defineProperty(process, 'platform', { value: platform, configurable: true });
+  }
+});
+
 it('gives the provider the host’s own MCP server and no Switch identity', async () => {
   const root = await mkdtemp(join(tmpdir(), 'shared-config-test-'));
   try {

@@ -42,6 +42,7 @@ from switch_core.management.schemas import (
     CreateOperationRequest,
     PatchManagedAgentRequest,
     PutManagedAgentRequest,
+    SignInCodeRequest,
     UpdateControllerRequest,
     wire_time,
 )
@@ -50,6 +51,10 @@ from switch_core.management.service import ManagementService, placement_from
 from switch_core.management.workspace_devices import workspace_devices
 
 router = APIRouter(route_class=ManagementRoute, tags=["agent management"])
+# The routes only a box serves. `mount_gateway_routes` puts the box cluster
+# gate ahead of everything else on them, authentication included, so without a
+# box cluster they answer as routes that don't exist.
+box_router = APIRouter(route_class=ManagementRoute, tags=["agent management"])
 
 Management = Annotated[ManagementService, Depends(get_management)]
 Session = Annotated[AsyncSession, Depends(get_session)]
@@ -302,6 +307,55 @@ async def give_sealed_login(
     return await management.give_sealed_login(
         session, require_tenant_id(), user.id, controller_id, provider, body.sealed
     )
+
+
+@box_router.post("/controllers/{controller_id}/provider-logins/{provider}/check")
+async def check_sealed_login(
+    controller_id: str,
+    provider: str,
+    body: PutSealedLoginRequest,
+    session: Session,
+    user: CurrentUser,
+    management: Management,
+) -> dict[str, Any]:
+    """Have this machine check a provider login sealed to it, without giving it
+    the login. Returns the `provider.check_login` operation, whose result is
+    the machine's verdict: succeeded when the provider accepts the login,
+    failed with `login_rejected` when it refuses it."""
+    return await management.check_sealed_login(
+        session, require_tenant_id(), user.id, controller_id, provider, body.sealed
+    )
+
+
+@router.post("/controllers/{controller_id}/provider-logins/{provider}/browser")
+async def start_browser_login(
+    controller_id: str,
+    provider: str,
+    session: Session,
+    user: CurrentUser,
+    management: Management,
+) -> dict[str, Any]:
+    """Have this machine sign the provider in through a browser. Returns the
+    `provider.login` operation (`method: "browser"`), whose `progress` names
+    the page to open, and whose result says whether the provider signs in."""
+    return await management.start_browser_login(
+        session, require_tenant_id(), user.id, controller_id, provider
+    )
+
+
+@router.post("/operations/{operation_id}/sign-in-code")
+async def give_sign_in_code(
+    operation_id: str,
+    body: SignInCodeRequest,
+    session: Session,
+    user: CurrentUser,
+    management: Management,
+) -> dict[str, bool]:
+    """Send a browser sign-in on the caller's machine the code its page showed."""
+    await management.give_sign_in_code(
+        session, require_tenant_id(), user.id, operation_id, body.code
+    )
+    return {"ok": True}
 
 
 @router.delete("/controllers/{controller_id}/provider-logins/{provider}")

@@ -1,13 +1,14 @@
-import CheckOutlined from "@mui/icons-material/CheckOutlined";
-import CloseOutlined from "@mui/icons-material/CloseOutlined";
+import { Check, X } from "lucide-react";
 import { Box, Dialog, IconButton, Stack, Typography } from "@mui/material";
 import type { SxProps, Theme } from "@mui/material";
-import { useId, useState } from "react";
+import { useEffect, useId, useState } from "react";
+import { useAuth } from "../data/AuthContext";
+import { SWITCH_CLOUD } from "../data/featureFlags";
 
 const PERKS = [
   "A free cloud device to host your agents",
   "Unlimited rooms",
-  "Free until 18 Feb 2027",
+  "Free until 9 Mar 2027",
   "Self-hosting version is open source",
 ];
 
@@ -145,7 +146,7 @@ function FreeBetaContent({ titleId }: { titleId: string }) {
         <Stack component="ul" sx={{ gap: 2, m: 0, p: 0, listStyle: "none" }}>
           {PERKS.map((perk) => (
             <Box component="li" key={perk} sx={{ display: "flex", alignItems: "center", gap: 1 }}>
-              <CheckOutlined aria-hidden sx={{ fontSize: 16, color: "var(--sw-success)" }} />
+              <Check aria-hidden size={16} style={{ color: "var(--sw-success)" }} />
               <Typography component="span" sx={TEXT}>
                 {perk}
               </Typography>
@@ -167,10 +168,32 @@ export function FreeBetaPanel() {
   );
 }
 
-/** The top bar's "Free Beta" pill, which opens what the beta offers. */
+/** Remembers, per person and workspace, that the Free Beta already opened by itself once. */
+export function freeBetaShownKey(userId: string, tenantId: string): string {
+  return `switch.free-beta.shown:${userId}:${tenantId}`;
+}
+
+/**
+ * The top bar's "Free Beta" pill, which opens what the beta offers. On Switch
+ * Cloud it also opens by itself the first time a person reaches the dashboard
+ * in a workspace: the top bar only shows once sign-up's steps are done and
+ * outside Get started, so that is after onboarding.
+ */
 export function FreeBetaButton() {
   const titleId = useId();
   const [open, setOpen] = useState(false);
+  const { user, session, capabilities } = useAuth();
+  const userId = user?.id ?? null;
+  const tenantId = session?.tenant?.id ?? null;
+  const cloud = capabilities.features[SWITCH_CLOUD] === true;
+
+  useEffect(() => {
+    if (!cloud || userId === null || tenantId === null) return;
+    const key = freeBetaShownKey(userId, tenantId);
+    if (localStorage.getItem(key) !== null) return;
+    localStorage.setItem(key, new Date().toISOString());
+    setOpen(true);
+  }, [cloud, userId, tenantId]);
   return (
     <>
       <Box
@@ -208,7 +231,7 @@ export function FreeBetaButton() {
             "&:hover": { backgroundColor: "var(--sw-card)" },
           }}
         >
-          <CloseOutlined sx={{ fontSize: 18 }} />
+          <X size={18} />
         </IconButton>
       </Dialog>
     </>

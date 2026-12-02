@@ -52,7 +52,7 @@ describe("InviteLinksSection", () => {
 
   it("lists the active links, newest first, with who made each", async () => {
     stubFetch(LINKS);
-    render(<InviteLinksSection tenantId="t1" inOrganization={false} members={MEMBERS} />);
+    render(<InviteLinksSection tenantId="t1" members={MEMBERS} />);
 
     await waitFor(() => expect(shownIds()).toEqual(["new", "old"]));
     const newest = screen.getByTestId("row-new");
@@ -65,7 +65,7 @@ describe("InviteLinksSection", () => {
 
   it("doesn't guess who made a link before the roster has loaded", async () => {
     stubFetch(LINKS);
-    render(<InviteLinksSection tenantId="t1" inOrganization={false} members={null} />);
+    render(<InviteLinksSection tenantId="t1" members={null} />);
 
     await waitFor(() => expect(shownIds()).toEqual(["new", "old"]));
     expect(screen.queryByText("Someone no longer here")).toBeNull();
@@ -75,7 +75,7 @@ describe("InviteLinksSection", () => {
 
   it("shows the ended links on request, and offers to revoke only active ones", async () => {
     stubFetch(LINKS);
-    render(<InviteLinksSection tenantId="t1" inOrganization={false} members={MEMBERS} />);
+    render(<InviteLinksSection tenantId="t1" members={MEMBERS} />);
     await waitFor(() => expect(shownIds()).toHaveLength(2));
 
     fireEvent.click(screen.getByLabelText("Show ended links"));
@@ -92,7 +92,7 @@ describe("InviteLinksSection", () => {
 
   it("revokes a link after a confirm, then reads the list again", async () => {
     const fetchMock = stubFetch(LINKS);
-    render(<InviteLinksSection tenantId="t1" inOrganization={false} members={MEMBERS} />);
+    render(<InviteLinksSection tenantId="t1" members={MEMBERS} />);
     await waitFor(() => expect(shownIds()).toHaveLength(2));
 
     fireEvent.click(screen.getByRole("button", { name: "Actions for the link for old@example.com" }));
@@ -109,7 +109,7 @@ describe("InviteLinksSection", () => {
 
   it("reads the list again when a link is made elsewhere on the page", async () => {
     const fetchMock = stubFetch([]);
-    render(<InviteLinksSection tenantId="t1" inOrganization={false} members={MEMBERS} />);
+    render(<InviteLinksSection tenantId="t1" members={MEMBERS} />);
     expect(await screen.findByText("No active invite links")).toBeTruthy();
 
     act(() => announceInvitationCreated());

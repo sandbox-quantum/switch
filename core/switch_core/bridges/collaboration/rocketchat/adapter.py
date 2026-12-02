@@ -54,7 +54,11 @@ from switch_core.bridges.collaboration.rocketchat.rest import (
     RocketChatApiError,
     RocketChatRest,
 )
-from switch_core.outbound import OutboundPolicy, guarded_async_client
+from switch_core.outbound import (
+    OutboundPolicy,
+    OutboundURLRefused,
+    guarded_async_client,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -254,11 +258,11 @@ class RocketChatAdapter(PlatformAdapter):
         where Switch may connect.
         """
         config = RocketChatConnectionConfig.model_validate(connection_config)
-        async with httpx.AsyncClient(
+        async with guarded_async_client(
+            outbound_policy,
             base_url=config.server_url,
             verify=config.verify_tls,
             timeout=_REQUEST_TIMEOUT_SECONDS,
-            trust_env=False,
         ) as client:
             rest = RocketChatRest(
                 client, user_id=config.bot_user_id, token=config.personal_access_token
@@ -275,6 +279,10 @@ class RocketChatAdapter(PlatformAdapter):
                 raise BridgeCredentialError(
                     f"Rocket.Chat at {config.server_url} answered the "
                     f"credential check with an error: {exc}. Check the server URL."
+                ) from exc
+            except OutboundURLRefused as exc:
+                raise BridgeCredentialError(
+                    f"Switch may not connect to Rocket.Chat at {config.server_url}: {exc}"
                 ) from exc
             except httpx.HTTPError as exc:
                 raise BridgeCredentialError(

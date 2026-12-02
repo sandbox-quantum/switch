@@ -52,6 +52,57 @@ version of their own to them without also giving them a release of their own.
 
 ### [Unreleased]
 
+#### Added
+- **An organization linked to WorkOS gets its workspace when a member signs
+  in.** Under `ORGANIZATION_DIRECTORY=workos`, Switch makes a workspace named
+  "Default" for a linked organization that has none. It counts against
+  nobody's workspace allowance and has no admin membership, because the
+  organization's Org Admins administer it. Every member of a linked
+  organization is added to its workspaces at sign-in, when the WorkOS mirror
+  adds them, and at the daily check. Removing someone from a linked
+  organization in Switch now removes them from its workspaces in the same
+  step, asking WorkOS first so a refusal there changes nothing. A sign-in that
+  cannot set up the workspace still goes ahead; failures at sign-in and in the
+  daily check are counted in `switch.workos.workspace_setup_failed`, by
+  `stage`.
+- **A linked organization's name stays the same in Switch and in its
+  account settings.** An Org Admin's rename from the Organization General
+  page goes to the organization's account service (`MEMBERS_SERVICE_URL`),
+  and Switch keeps the name the service stored. The page checks the name as
+  it is typed, and shows the service's reason if it refuses it. A rename made
+  in WorkOS is taken by the mirror, from `organization.updated` and the daily
+  check, and recorded in the audit log. Organizations nobody linked are
+  unchanged.
+- **The operator can turn auto-route off for the whole server, without a
+  restart.** `switch-auto-route off [--reason TEXT]`, `on` and `status`, run
+  where switch-core runs. Every replica follows at once over the signal bus,
+  and within 10 seconds if it missed the signal; a replica starting while it is
+  off starts off. While it is off, auto-route rooms behave as Follow-ups rooms
+  and no decision service is asked; rooms' settings are untouched, so turning
+  it back on restores them. Meanwhile each auto-route room says so: `!routing`,
+  the room's routing in the API (`available: false` with the reason, the
+  operator's included), and the room settings in Console and the gateway. Each
+  change is recorded in the server's audit log
+  (`auto_route.turned_off`, `auto_route.turned_on`). Stored in a new
+  `server_settings` table (migration `b3e7d1a9c4f2`).
+- **A breaker in front of the decision service.** After 5 decisions in a row
+  get no usable answer from the server's decision service
+  (`DECISION_BREAKER_FAILURES`), each process stops asking for 300 s
+  (`DECISION_BREAKER_COOLOFF_S`): auto-route rooms follow the follow-up rules at
+  once, with no "Auto-route is unavailable" notices, then one decision is tried
+  and an answer closes it. A workspace's own endpoint failing does not count.
+  The Helm chart sets both with `switchCore.decision.breakerFailures` and
+  `breakerCooloffSeconds`.
+- **Metrics for auto-route dashboards.** `switch.decision.requests` now carries
+  the decision service's fallback outcome and the backend that answered
+  (`fallback`, `answered_by`); `switch.decision.untagged{outcome}` counts every
+  person's untagged message by what happened to it;
+  `switch.decision.breaker_open` and `switch.decision.killswitch_off` show what
+  holds auto-route back; `switch.rooms.routing{mode,source}` counts rooms by
+  routing mode. The `decision_made` product event carries `fallback`. The
+  dashboard's decision routing section draws them, and two monitors watch the
+  breaker staying open and auto-route left turned off.
+
 #### Changed
 - **On Discord, what answers a channel message stays in the channel.** A turn's
   status, a command's result, the replies Switch posts for an agent and its
@@ -114,6 +165,181 @@ version of their own to them without also giving them a release of their own.
   person say it was too large or couldn't be downloaded, with any error kept
   in the server log. On Discord, an agent name Discord won't accept is shown
   with "discord" or "clyde" taken out rather than as a hex id.
+- **Without `MEMBERS_SERVICE_URL`, a linked organization can't be renamed from
+  Switch.** Rename it in its account settings. Organizations nobody linked
+  are unchanged.
+- **Each room has one routing mode: Auto-route, Follow-ups, Mentions only or
+  One agent.** It replaces the separate auto-route, follow-ups and
+  assigned-agent switches, and decides what a person's message that tags
+  nobody does. Follow-ups now includes the one-to-one rule (a room with one
+  agent and one person); Mentions only delivers nothing untagged; One agent
+  sends every such message to the named agent and nothing else; Auto-route
+  works as before, and as Follow-ups wherever auto-route can't act (no
+  decision service, or the operator's kill switch or the breaker holding it
+  back). Set it
+  with `!routing auto|follow-ups|mentions|one-agent @agent|default`, or
+  `GET/PUT /gateway/rooms/{id}/routing`; a room's detail carries `routing`
+  (mode, agent, where it comes from, the default it would follow, whether
+  Auto-route can act). `!auto-route on|off`, `!follow-ups on|off`,
+  `!assign-agent` and `!unassign-agent` keep working as aliases and reply
+  with the new mode; Slack, Discord and Telegram menus list `!routing`.
+- **A workspace default routing mode**, which every room that has not chosen
+  its own follows, including when it changes: `GET/PUT
+  /gateway/decision-settings/default-routing` (workspace admins). Without
+  one, rooms follow the server's `DECISION_DEFAULT_ROUTING` (`auto_route` by
+  default; Helm `switchCore.decision.defaultRouting`).
+- **Upgrading maps every room's settings to the mode that behaves the same**
+  (migration `3f7ef60b3c12`): an assigned agent becomes One agent, auto-route
+  on Auto-route, off Follow-ups (Mentions only where follow-ups were off), and
+  a room that never chose follows the defaults. The older keys stay readable
+  for this release. `python -m switch_core.routing_migration_dryrun` prints
+  each room's before and after without changing anything.
+- **The model behind auto-route is chosen by whoever runs Switch, not by a
+  workspace.** Settings → Message routing and `GET/PUT
+  /gateway/decision-settings` no longer offer a list of models (the decision
+  service's self-hosted model, Gemini, Claude Haiku on Bedrock or with a
+  workspace's Anthropic key): every workspace uses the server's decision
+  service, and the page names its model. On a self-hosted server a workspace
+  admin can still point the workspace at its own decision endpoint and test
+  it; with the `switch_cloud` flag on that is neither shown nor accepted, and
+  an endpoint saved earlier is not used. `GET /gateway/decision-settings` now
+  answers `{backend, endpoint, has_key, threshold, endpoint_allowed,
+  server_default: {label, model}, available, reason}`; `PUT` takes `backend`
+  `server_default` or `endpoint`, refusing any other with 422 (`detail.code`
+  `backend_not_offered`) and an endpoint on Switch Cloud with 422 (`detail.code`
+  `endpoint_not_allowed`). switch-core no longer sends `X-Decision-Backend` or
+  `X-Decision-Anthropic-Key`, and no longer reads `DECISION_BEDROCK_ENABLED`.
+  Migration `5f2c8e1a9d47` (not expand only) rewrites each saved model choice
+  to the server default, keeping its threshold and dropping a stored Anthropic
+  key, turns a saved "None" into the server default with the workspace's
+  default routing set to Follow-ups, and narrows the check on
+  `decision_settings.backend` to `endpoint`: the server default is stored as
+  no backend.
+- **The web dashboard's room page and Settings → Message routing match
+  Switch Console's.** A room's page shows its routing (the workspace default
+  or one of Auto-route, Follow-ups, Mentions only and One agent) with the
+  same control as Console's room panel, through `PUT /gateway/rooms/{id}/routing`.
+  Message routing sets the workspace's default routing and shows the model the
+  server uses, with no model list; a self-hosted server still offers the
+  workspace's own endpoint.
+- **A post with files and a caption is decided like a text message in an
+  auto-route room.** The agent the decision service picks gets the whole post,
+  its caption and every file, as one message, and a post of several files is
+  decided once they have all arrived (or the wait for the rest is over). The
+  decision request names the files the message carries, and those of earlier
+  messages in its context, as `attachments: [{name, kind}]`, sent only when
+  there are any; a decision record counts them (`attachments`,
+  `attachments_in_context`). A post with no caption is not sent to the
+  decision service, and is logged as `skipped_file_without_text`. Migration
+  `7b4d2e9c1a30` (expand only) adds `group_id` and `from_seq` to
+  `pending_decisions`.
+- **switch-core waits 7 s for a decision, not 5.** `DECISION_TIMEOUT_SECONDS`
+  defaults to 7: the decision service's own 6-second deadline plus about a
+  second for the queue and the network, so an answer the service gives at 5 to
+  6 s, or its fallback's, is no longer lost to an "Auto-route is unavailable"
+  notice. A deployment that sets it explicitly keeps its value; keep it above
+  the decision service's deadline.
+- **The "decisions are slow" monitor can go critical.** Its critical threshold
+  was 120 s, past any timeout, so it never could; it is now 3 s (p95 for 30
+  minutes), with the 1.5 s warning kept.
+- **The decision service has a deadline over each whole decision.**
+  `DECISION_DEADLINE_S` (default 6 s) bounds the call, or the race with its
+  fallback; when it passes, the service answers 502 with `error_kind:
+  "model_server_timeout"` and `"deadline_exceeded": true` instead of working
+  on for up to 30 s after switch-core has given up. It must stay below
+  switch-core's decision timeout, and `DECISION_FALLBACK_AFTER_S` must be
+  below it (the service refuses to start otherwise). `/health` reports it as
+  `deadline_s`.
+- **Rooms of up to 25 agents can be decided by Qwen and llama.cpp.** Agents
+  are lettered with every letter but N, which stays "none". Rooms of 13 or
+  fewer agents get exactly the request they got before; above 25 the
+  backend fails with a message naming the limit, so its fallback answers.
+- **Keep-warm for Qwen on Bedrock.** With `DECISION_BACKEND=bedrock_openai`,
+  the service sends Qwen a minimal call after 90 s without one, so the first
+  decision after a quiet spell is not slow. `DECISION_KEEPWARM_S` changes the
+  interval (at least 10 s), turns it on for another backend, or turns it off
+  with `0`. It writes no decide line, counts as no decision, and a failure is
+  at most one warning a minute. `/health` reports it as `keepwarm_s`.
+- **The decision prompt keeps the whole thread.** A prompt now keeps the
+  thread's latest 30 messages (`DECISION_THREAD_HISTORY_LIMIT`), while the
+  room's stays at 8 (`DECISION_HISTORY_LIMIT`); on a week of real decisions
+  this added a point of accuracy at no cost in latency. Threads of 8 messages
+  or fewer are asked exactly as before. `/health` shows both limits.
+- **Fewer messages between people handed to an agent.** When the latest
+  message is part of an exchange between people (the sender's last message
+  was to a person, the message before it is a person's and not to an agent,
+  or the sender is going back and forth with a person), every backend's
+  prompt now states those facts, plus how long ago an agent last spoke and
+  whether someone told an agent to stop answering, with a rule that such a
+  message is for nobody unless it names an agent. On 477 labelled real
+  decisions with Qwen, wrong deliveries fell from 4.6 % to 1.4 % and right
+  answers rose from 93.5 % to 96.8 %. The decide log line's `context` field
+  can now also be `people` or `exchange+people`. Requests with none of these
+  facts are unchanged.
+- **Decision requests can say a message carries files.** `message`,
+  `thread[]` and `recent[]` items take `attachments` (`name`, `kind`: image
+  or file); the prompt shows them as `(attached: image screenshot.png)`, and
+  a message of file names alone as its attachments. Requests without them are
+  unchanged.
+- **The decision service reports how each decision went.** `/decide` answers
+  also carry `fallback` (`not_needed`, `won`, `lost`, `primary_failed`, or
+  null without a fallback), `answered_by`, `prompt_tokens` and
+  `output_tokens`. With `OTLP_ENDPOINT` set, the service sends metrics to the
+  collector it ships logs to (`decision.calls`, `decision.fallback`,
+  `decision.deadline_exceeded`, `decision.backend_errors`, `decision.retries`,
+  `decision.tokens`, `decision.keepwarm`), every 15 s; `OTLP_METRICS_ENABLED=false`
+  turns them off. `DEPLOYMENT_ID` is now required whenever `OTLP_ENDPOINT` is
+  set and metrics or logs are on.
+- **The decision service keeps more Bedrock calls in flight.** Each Bedrock
+  client's connection pool and a thread pool of its own for Bedrock calls are
+  sized by `DECISION_AWS_MAX_POOL` (default 50, up from botocore's 10
+  connections and the event loop's shared CPUs + 4 threads), which a load of
+  1,000 decisions a minute filled.
+- **Throttling is its own decision error kind.** Bedrock's
+  `ThrottlingException` and `ServiceQuotaExceededException`, and any `429`,
+  are `error_kind: "throttled"` instead of `backend_refused`, which now means
+  refused credentials, access or content only. switch-core counts it as
+  `switch.decision.backend_errors{kind:throttled}` rather than `unknown`.
+
+- **Codex on Switch Cloud asks for an OpenAI API key up front, and checks it
+  before anything is saved.** Getting started on the web no longer offers
+  Codex's own sign-in for a cloud box, which can't work there: the Codex card
+  reads "Add API key" and opens a panel for the key, with Replace key and
+  Remove key once it is connected. The key is sealed in the browser to the
+  box's own key, and a new owner-only route,
+  `POST /gateway/management/controllers/{id}/provider-logins/{provider}/check`,
+  has the box check it with OpenAI (a `provider.check_login` operation) before
+  it is given, so a key OpenAI turns down is never saved and never replaces one
+  that works. Core never holds the plain key: the sealed copy rides in the
+  operation only until the box answers, or for at most 15 minutes, is never in
+  the owner's view of the operation or a log, and a box checks at most 10
+  logins an hour (`rate_limited` after that). The "Start over" confirmation on
+  a test server now says it can't be undone.
+
+#### Changed
+- **Deleting an account removes its cloud box and files.** Self-deletion and
+  `switch-accounts delete` no longer refuse an account with a cloud machine:
+  they tear it down first, through the same step the test-account reset uses,
+  and delete the account only once the machine is gone and a box's disk is
+  confirmed removed. Until then the deletion waits, having deleted nothing
+  else, and asking again finishes it; meanwhile nothing claims a box for the
+  account. A move to a box under way, or a box also serving a workspace the
+  person isn't in, is refused with what to do. Someone who was moved from a
+  v1 machine can now be deleted or reset (the move's record blocked it), and
+  what the move left outside Switch is handed to the operator.
+- **The hosted agents Datadog board is titled "Switch — Hosted agents"**, not
+  "…v1": it covers boxes and v1 machines alike. Hosted agents v1 stays frozen,
+  and its code is removed once its last machine has moved to a box.
+- **Helm chart: the warm pool is 0 unless a server sets `hostedPoolSize`,** and
+  it's passed whenever `hostedControllerSecret` is set. `hostedBoxProvisioning`
+  is no longer read (values that set it still render). A server that relied on
+  the old default of 10 with `hostedBoxProvisioning: true` must set
+  `hostedPoolSize` itself before upgrading.
+- **A WorkOS-linked organization's workspace and its members can no longer be
+  changed in Switch.** The routes give 409, the operator included, and the
+  dashboard hides them (see `docs/old/workos-directory.md`, "Workspaces"). Org
+  Admins can erase people, set message deletion and delete a workspace. The
+  last open workspace can't be deleted. Unlinked organizations are unchanged.
 - **Hosted agents v1 is frozen: every new cloud machine is a box.** There's no
   longer a setting to choose between v1 and boxes. A person who already has a
   v1 cloud machine (an EC2 VM the hosted controller runs) keeps it: it is
@@ -131,12 +357,56 @@ version of their own to them without also giving them a release of their own.
   is told to remove it from one of them to add it here.** This applies to v1
   machines and boxes alike, and no longer tells them to contact their server
   administrator.
+#### Changed
+- **A hosted agents v2 box serves one workspace, for now.** A box runs one
+  agent controller, so a second workspace's claim used to wait for a
+  reconnect that never came. It's now refused at once with a 409, code
+  `box_one_workspace`, and the first workspace's name (`workspace_name`) for
+  its own member. A box whose owner has left every workspace it served is
+  retired rather than handed to another workspace, and a deleted box is
+  brought back only in the workspace it served; otherwise the owner gets a new
+  box. v1 machines are unchanged.
+
+#### Deprecated
+- **`DECISION_AUTO_ROUTE_DEFAULT_ON`**, replaced by `DECISION_DEFAULT_ROUTING`.
+  `false` still reads as `follow_ups`, with a warning at startup; Helm's
+  `switchCore.decision.autoRouteDefaultOn` likewise sets `defaultRouting`.
+- **`PUT /gateway/rooms/{id}/auto-route` and the room detail's `auto_route`**
+  are kept for one release, mapped onto routing modes: turning auto-route on
+  sets Auto-route (replacing One agent rather than being refused), off sets
+  Follow-ups.
+
+#### Added
+- **`switch.retention.last_success_age` and `switch.retention.failures`.**
+  Data retention and erasure caught and logged their failures, so a sweep
+  failing every pass looked like one with nothing to do. Each process running
+  the sweeps now reports, by `job` (`messages`, `media`, `leftovers`,
+  `audit_history`, `erasure`), the seconds since the job last completed a pass
+  with no failure, and counts the passes that failed. Read the age with `max`.
+- **`switch.bridge.errors` has a `kind` attribute**: `auth`, `rate_limited`,
+  `not_found`, `network`, `platform_error` or `other`, read from what Slack,
+  Microsoft Teams, Discord, Mattermost and Telegram raise and from HTTP
+  statuses and transport failures on any platform. A revoked token and a rate
+  limit are no longer the same series.
 
 #### Fixed
+- **A controller that hangs up before its connection is refused no longer logs
+  an unhandled error.** The refusal it would have been sent is dropped and
+  the socket handler returns quietly; it used to surface as "Exception in
+  ASGI application".
 - **Resetting a test account that waits on a cloud machine's teardown says it's
   waiting, not refused.** `POST /gateway/auth/me/reset-test-account` answers
   200 with `finished: false` and what it waits on, signing nobody out, as
   `start-over` does; asking again finishes it. A real refusal is still a 409.
+- **A management request refused as invalid (422) is logged,** with its route
+  and which field failed and how, never the value sent, at most once per route
+  and failure every ten minutes, with a count of the rest. A client repeating a
+  bad body could not be told from a real refusal before.
+- **Resetting a test account, or starting over, removes the person's cloud box
+  for good.** It waits until the box's disk is confirmed removed, and the next
+  sign-in gets a new box. Before, starting over brought the old box back on its
+  old disk, and a reset that deleted the account left the disk in the cluster
+  with nothing to remove it.
 - **`switch.hosted.provider_login_problems` counts only providers an agent on
   the machine runs.** Cloud machines have every provider installed, so a login
   nobody had given for a provider no agent used kept the "AI provider logins
@@ -463,6 +733,31 @@ version of their own to them without also giving them a release of their own.
   threshold of its own (`DECISION_FALLBACK_CONFIDENCE_THRESHOLD`, for Haiku's
   coarser confidences); a workspace's own threshold still holds for both. A
   workspace that chose its backend gets that backend alone. Off unless set.
+- **Sign in through WorkOS AuthKit, sharing the sign-in with the WorkOS
+  environment's other applications.** `GATEWAY_SIGN_IN_PROVIDER=workos`, with
+  the AuthKit application in `WORKOS_CLIENT_ID` and its API key in
+  `WORKOS_API_KEY`, sends the dashboard's sign-in to AuthKit's own page and
+  keeps the person's AuthKit session. Someone signed in to another
+  application in the environment signs in to Switch without signing in again.
+  Signing out of Switch, or out of every device, ends that session at WorkOS
+  too. A session ended at WorkOS ends the Switch session on it within about
+  five minutes, and the browser sessions Switch Console opened from it.
+  Signing out elsewhere, a revoke, a password reset and the environment's
+  session policy all count. `switch-accounts sign-out` and `delete` end the
+  account's AuthKit sign-ins too. An impersonated sign-in is refused.
+  Signing out in a browser Switch Console opened leaves Console signed in,
+  but a dashboard signed in in the same browser Console signed in through
+  shares Console's AuthKit session, so signing out of either signs out both.
+  The routes are unchanged, so Switch Console signs in as before. In the Helm
+  chart, `switchCore.signIn.provider: workos` with `switchCore.oidc.enabled`.
+  The AuthKit application's setup, its session policy and moving from a WorkOS
+  Connect application are in `docs/old/GATEWAY_OIDC_SETUP.md`.
+- **`switch-link-workos` can move a server between sign-ins and
+  environments.** `accounts --from-issuer <issuer>` links each account that
+  signs in under the earlier sign-in to the same WorkOS user, copying the
+  identity so the old sign-in keeps working until the move is deployed.
+  `organization --replace` re-links an organization to another WorkOS
+  organization, for a move to another WorkOS environment.
 - **Messages have a length limit and a pace limit.** A message is at most
   65,536 characters by default (`MAX_MESSAGE_CHARS`), and one sender, person
   or agent, gets 30 messages at once and then 2 a second
@@ -486,6 +781,53 @@ version of their own to them without also giving them a release of their own.
   the new `switch.messages.refused` metric, which the core dashboard shows.
 
 #### Changed
+- **Organizations kept in WorkOS sign in only through WorkOS.** Under
+  `ORGANIZATION_DIRECTORY=workos` the server needs `GATEWAY_SIGN_IN_PROVIDER=workos`
+  and refuses to start with a WorkOS Connect application or any other
+  sign-in, so every account is a WorkOS user that the other products in the
+  environment share. The password form is off there unless
+  `GATEWAY_PASSWORD_LOGIN_ENABLED=true` turns it on, which starts with a
+  warning; the Helm chart's `switchCore.oidc.passwordLoginEnabled` now
+  follows the same default when unset. `switch-accounts create` is refused
+  there: a person joins an organization by its invitation. Wherever password
+  login is off, `GATEWAY_ADMIN_PASSWORD` is no longer stored on the admin
+  account.
+- **Admins change a linked organization's members with their own sign-in.**
+  Switch keeps each AuthKit sign-in's refresh token, encrypted with the
+  record of its session, and renews from it a token for the organization
+  only when a change has to reach WorkOS, so admins no longer sign in to the
+  organization a second time. When WorkOS won't renew it (the session ended,
+  or the organization wants its own single sign-on or MFA), the dashboard
+  sends the admin through the sign-in again, to that organization, and makes
+  the change on their return. `WORKOS_REDIRECT_URL` and the
+  `/gateway/auth/workos/...` routes are gone: the Helm chart refuses
+  `switchCore.organizationDirectory.workosRedirectUrl`, and its callback can
+  come off the AuthKit application.
+- **Organizations created in Switch are created in WorkOS too, with one
+  workspace.** With `MEMBERS_SERVICE_URL` set, creating an organization goes
+  through the members service with the creator's own token, and Switch links
+  the WorkOS organization it makes at once, so the account exists in every
+  product sharing the environment. Someone already in an organization in
+  WorkOS who created none of theirs is refused, and the session doesn't offer
+  it to them or to the operator; someone who created theirs in Trust connects
+  it this way. The creator joins with the role WorkOS gives them, and the
+  workspace, `Default`, has no admin rows: the organization's Org Admins
+  administer it. It can't be deleted, and adding another is refused.
+  Organizations linked earlier keep the workspaces they have.
+- **Org Admins invite people to a linked organization through WorkOS.**
+  `/organizations/current/invitations` creates, lists, resends and revokes
+  invitations through the members service with the admin's own token, and
+  WorkOS sends them; each is in the organization's audit log. Someone who
+  accepts joins the organization's workspaces as every member does.
+- **Onboarding sets up an organization the way Switch Trust does.** Where
+  organizations are created in WorkOS, someone in none yet is asked to accept
+  the license, then what the organization is called, under Trust's name
+  rules; nothing is created in WorkOS until the license is accepted, and
+  creating one there (from Console too) is refused until it is, saying where
+  to accept it. Someone who may not create one is told why (in no
+  organization yet, in one Switch doesn't follow yet, or WorkOS couldn't be
+  read) and offered to sign in again or try again. With several, the picker
+  chooses an organization.
 - **A message in a busy chat no longer costs every member's Console stream a
   database pass of its own at the same instant.** Chat stream passes hold at
   most a quarter of the process's database pool at once, and a pass over that
@@ -533,6 +875,44 @@ version of their own to them without also giving them a release of their own.
   organization the lower organization role is shown as Viewer, the name
   Switch Trust uses, and Org admin as Org Admin; the stored role is unchanged.
   Organizations kept in Switch are unaffected.
+- **The dashboard's sign-in and first screens share one look.** Signing in,
+  accepting an invitation, choosing a workspace, creating an organization,
+  the page Switch Console's sign-in link opens, and the screens shown while
+  the session loads or when it cannot be read now sit on one card with the
+  Switch mark. The flows themselves are unchanged.
+- **One sign-in button for each configured way of signing in.** Where
+  `GATEWAY_OIDC_LOGIN_OPTIONS` lists several (Google and Microsoft, say), the
+  dashboard's sign-in page now offers a button for each, going straight to that
+  provider and carrying its mark for Google, Microsoft and GitHub, as Switch
+  Console already does. Without any, it keeps the single button. When the page
+  cannot read how sign-in is set up, it says so above the password form instead
+  of quietly offering only that.
+- **The workspace picker lists workspaces by organization.** Someone in
+  workspaces of more than one organization sees them under each organization's
+  name, in the same order as the top bar's workspace switcher.
+- **Sign-in goes straight to the identity provider when it is the only way
+  in.** With password login off and a single sign-in button, the dashboard
+  hands off to the provider's own sign-in page without showing its own first.
+  After someone signs out on purpose it waits for them to ask instead, since the
+  provider's session outlives Switch's and would sign them straight back in;
+  and if they come back from the provider still signed out, it stops and says
+  signing in didn't finish rather than sending them round again.
+- **The dashboard's sign-in says why a sign-in failed.** A sign-in through
+  the identity provider that does not finish comes back to the sign-in page
+  saying why (cancelled, refused, expired, an unverified address, an
+  impersonated sign-in, the provider unreachable, or sign-in set up wrongly)
+  rather than to an error from the server, and the page waits to be asked
+  rather than handing off again.
+- **Signing in comes back to the page you asked for.** Opening a dashboard
+  page while signed out signs you in and lands you on that page, through the
+  identity provider or with a password, instead of on the home page.
+- **Signing out of every device signs this browser out even when some
+  sign-ins at WorkOS could not be ended.** Every Switch session has ended by
+  then, so the dashboard signs out and says how many WorkOS sign-ins are
+  left, rather than claiming the sign-out failed.
+- **`WORKOS_CLIENT_ID` on its own is valid**, for sign-in through AuthKit.
+  In the Helm chart, `switchCore.organizationDirectory.workosClientId` may be
+  left empty when `switchCore.signIn.workosClientId` names the application.
 
 #### Removed
 - **The server-side connectors' table, and the keys they left behind.**
@@ -5336,6 +5716,9 @@ version of their own to them without also giving them a release of their own.
 
 #### Added
 
+- **A Switch Cloud machine is never offered Codex's own sign-in.** Giving
+  Codex a login on a cloud machine offers only an OpenAI API key, since Codex's
+  sign-in can't work there; a machine of your own keeps both.
 - **Antigravity agents can be steered mid-turn.** A message sent while an
   Antigravity agent works now reaches its running turn, as on Claude Code, Codex
   and OpenCode, where the machine runs Google's `agy` CLI (1.5.0 or later, which
@@ -5343,17 +5726,20 @@ version of their own to them without also giving them a release of their own.
   `antigravity-acp` runtime queues the message as before. Any other ACP
   provider can opt in with the new `steersRunningTurn` hook.
 
-- **Settings → Message routing names the server default and each choice by
-  its model, and offers the server's self-hosted model and Gemini.** The
-  server default reads, for instance, "Server default: Qwen3 235B (Bedrock)";
-  the choices are the server's self-hosted model, Gemini (with the model it
-  falls back to when slow, and after how long), Claude Haiku on Bedrock,
-  Claude Haiku with your Anthropic key, your own endpoint and none, each
-  offered where the server's decision service runs it. Each choice shows its
-  model and the confidence threshold it uses by default, and the threshold
-  field shows the one that applies when left blank. When the server can't
-  read its decision service, the page says so and keeps the saved choice.
-  "Self-hosted endpoint" is now "Your own endpoint".
+- **Each room has one routing setting, shown and set the same way in Console
+  and the web dashboard.** A room's settings offer "Workspace default
+  (currently …)" and four modes for a message that tags no agent: Auto-route,
+  Follow-ups, Mentions only and One agent, which asks for its agent before
+  anything is saved. The page says whether the room follows the workspace
+  default or has its own choice, and the triage agent stays with Auto-route.
+  It replaces the room's auto-route switch, and writes what `!routing` does.
+- **Settings → Message routing sets the workspace's default routing, and no
+  longer offers a list of models.** Rooms that haven't chosen their own
+  routing follow the default chosen there, or the server's. The model
+  Auto-route uses is named, and chosen by the server. On a self-hosted server
+  a workspace can still use its own decision endpoint, with its key and a
+  test; on Switch Cloud there is no endpoint to set. A save the server refuses
+  says why in plain words.
 
 #### Security
 
@@ -5394,6 +5780,15 @@ version of their own to them without also giving them a release of their own.
   it should ask.
 
 #### Changed
+
+- **The Switch skill and room prompt describe rooms' routing modes.**
+  Agents are told a room has one mode (Auto-route, Follow-ups, Mentions only or
+  One agent), set with `!routing` or a default, with the older commands as
+  aliases; a message delivered because the room is set to One agent says so.
+- **A cloud agent in a second workspace is refused up front.** For now each
+  person's cloud box serves one workspace. Picking Switch Cloud in another
+  workspace says where the box is set up and points to This computer or
+  another machine.
 
 - **The usage-data identifier changes every 30 days and is deleted when you
   stop sharing.** Usage data is tagged with a random identifier that is now
@@ -5436,6 +5831,10 @@ version of their own to them without also giving them a release of their own.
   A Console older than this release, used against a newer test server, may
   sign you out before the reset finishes; signing in and resetting again
   completes it.
+- **Agent migration asks a server whether it takes this Console's controller
+  far less often.** A yes is kept for six hours per server and controller
+  protocol instead of being asked again before every heal, about every five
+  minutes per machine; a no is still asked again each time.
 
 - **Connecting a messaging app through its own install is counted.**
   `bridge_connected` gains `method` (`credentials` or `app_install`): an
@@ -8357,6 +8756,14 @@ tags; see RELEASING.md.
   `workspace-write`, so Codex's own review still sees requests.
 
 #### Added
+- **A box checks a Codex API key with OpenAI, and can check a login before it
+  is given.** A Codex API key given to a box is tried against OpenAI
+  (`GET /v1/models`, which costs nothing) through the box's proxy before it is
+  used, as a Vertex AI login is with Google. A new `provider.check_login`
+  operation opens a login sent only to be checked, keeps nothing of it, and
+  answers with the verdict alone (`login_rejected`, `login_not_checked`), never
+  anything OpenAI said. The words for a login a box can't use say "Switch
+  Cloud" rather than "cloud machine".
 - **Says which machine, OS account and data folder it runs from.**
   Enrolling, and every status report, carry `device_id`: a SHA-256 of the
   platform's machine id (a Mac's hardware UUID, Windows's MachineGuid,
@@ -8581,6 +8988,11 @@ The Switch protocol client and MCP runtime
 (`console/packages/switch-agent-runtime/`). Version lives in its `package.json`.
 
 ### [Unreleased]
+
+#### Changed
+- **Hosted sessions are told about rooms' routing modes**: a room set to One
+  agent sends every untagged message to that agent, and Auto-route is named as
+  a mode (`!routing auto`) rather than only `!auto-route on`.
 
 #### Added
 - **`send_attachment` tells the agent what Switch Trust did.** When Switch

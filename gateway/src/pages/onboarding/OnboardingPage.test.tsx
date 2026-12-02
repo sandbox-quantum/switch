@@ -155,3 +155,260 @@ describe("OnboardingPage", () => {
     expect(asked.filter((key) => key === "GET /invitations/mine")).toHaveLength(2);
   });
 });
+
+describe("OnboardingPage where the dashboard onboards people", () => {
+  it("asks a new person for the license, then the organization's name, as sign-up's steps", async () => {
+    const asked = answer({
+      "GET /organizations/without-workspace": NONE_LEFT,
+      ...NO_OFFERS,
+      "GET /auth/me/license": [200, { version: "v2", accepted_version: null, accepted_at: null }],
+      "GET /license": [200, { version: "v2", text: "The Switch license." }],
+      "PUT /auth/me/license": [
+        200,
+        { version: "v2", accepted_version: "v2", accepted_at: "2026-11-30T00:00:00Z" },
+      ],
+    });
+    vi.mocked(useAuth).mockReturnValue({
+      session: {
+        user: { id: "u1", name: "Ada", email: "ada@example.com", is_operator: false },
+        tenant: null,
+        tenants: [],
+        state: "needs_workspace",
+        can_create_workspace: true,
+      },
+      refresh: vi.fn(),
+      capabilities: { features: { gateway_onboarding: true } },
+    } as unknown as ReturnType<typeof useAuth>);
+    render(<OnboardingPage />);
+
+    expect(await screen.findByRole("heading", { name: "Review the license" })).toBeTruthy();
+    expect(screen.getByText("License").closest("li")?.getAttribute("aria-current")).toBe("step");
+    expect(screen.queryByLabelText("Organization name")).toBeNull();
+    expect(await screen.findByText("The Switch license.")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "I have reviewed and accept the license" }));
+
+    expect(await screen.findByLabelText("Organization name")).toBeTruthy();
+    expect(screen.getByText("Organization").closest("li")?.getAttribute("aria-current")).toBe("step");
+    expect(asked).toContain("PUT /auth/me/license");
+  });
+
+  it("goes straight to the organization for someone who accepted the license before", async () => {
+    answer({
+      "GET /organizations/without-workspace": NONE_LEFT,
+      ...NO_OFFERS,
+      "GET /auth/me/license": [200, { version: "v2", accepted_version: "v2", accepted_at: null }],
+    });
+    vi.mocked(useAuth).mockReturnValue({
+      session: {
+        user: { id: "u1", name: "Ada", email: "ada@example.com", is_operator: false },
+        tenant: null,
+        tenants: [],
+        state: "needs_workspace",
+        can_create_workspace: true,
+      },
+      refresh: vi.fn(),
+      capabilities: { features: { gateway_onboarding: true } },
+    } as unknown as ReturnType<typeof useAuth>);
+    render(<OnboardingPage />);
+
+    expect(await screen.findByLabelText("Organization name")).toBeTruthy();
+    expect(screen.queryByRole("heading", { name: "Review the license" })).toBeNull();
+  });
+});
+
+describe("OnboardingPage where organizations are kept in the shared account", () => {
+  const ACCEPTED = {
+    "GET /auth/me/license": [
+      200,
+      { version: "v2", accepted_version: "v2", accepted_at: "2026-11-30T00:00:00Z" },
+    ] as Answer,
+  };
+
+  function signedInHere(canCreate: boolean) {
+    vi.mocked(useAuth).mockReturnValue({
+      session: {
+        user: { id: "u1", name: "Ada", email: "ada@example.com", is_operator: false },
+        tenant: null,
+        tenants: [],
+        state: "needs_workspace",
+        can_create_workspace: canCreate,
+        organizations_in_directory: true,
+      },
+      refresh: vi.fn(),
+      capabilities: { features: {} },
+    } as unknown as ReturnType<typeof useAuth>);
+  }
+
+  it("asks for the license first, then sets up the organization", async () => {
+    const asked = answer({
+      "GET /organizations/without-workspace": NONE_LEFT,
+      ...NO_OFFERS,
+      "GET /auth/me/license": [200, { version: "v2", accepted_version: null, accepted_at: null }],
+      "GET /license": [200, { version: "v2", text: "The Switch license." }],
+      "PUT /auth/me/license": [
+        200,
+        { version: "v2", accepted_version: "v2", accepted_at: "2026-11-30T00:00:00Z" },
+      ],
+    });
+    signedInHere(true);
+    render(<OnboardingPage />);
+
+    expect(await screen.findByRole("heading", { name: "Review the license" })).toBeTruthy();
+    expect(screen.queryByLabelText(/What's your organization called/)).toBeNull();
+    // Where the dashboard doesn't onboard people nothing follows the
+    // organization, so there are no sign-up steps.
+    expect(screen.queryByLabelText("Sign-up steps")).toBeNull();
+    fireEvent.click(
+      await screen.findByRole("button", { name: "I have reviewed and accept the license" }),
+    );
+
+    expect(await screen.findByRole("heading", { name: "Welcome to Switch Rooms!" })).toBeTruthy();
+    expect(asked).toContain("PUT /auth/me/license");
+  });
+
+  it("sets up the organization by its name, as Switch Trust asks it", async () => {
+    const bodies: unknown[] = [];
+    answer({ "GET /organizations/without-workspace": NONE_LEFT, ...NO_OFFERS, ...ACCEPTED });
+    const fetchMock = vi.mocked(fetch);
+    const answerOthers = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation(async (input, init) => {
+      if (String(input).endsWith("/organizations") && init?.method === "POST") {
+        bodies.push(JSON.parse(String(init.body)));
+        return new Response(
+          JSON.stringify({
+            detail:
+              "You've already created an organization, Acme, and each person creates one. Nothing was changed.",
+          }),
+          { status: 409 },
+        );
+      }
+      return answerOthers(input, init);
+    });
+    signedInHere(true);
+    render(<OnboardingPage />);
+
+    expect(await screen.findByRole("heading", { name: "Welcome to Switch Rooms!" })).toBeTruthy();
+    fireEvent.change(screen.getByLabelText(/What's your organization called/), {
+      target: { value: "  Acme  " },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Get started" }));
+
+    expect(await screen.findByText(/already created an organization, Acme/)).toBeTruthy();
+    expect(bodies).toEqual([{ name: "Acme" }]);
+  });
+
+  it("refuses a name the account would refuse before asking it", async () => {
+    answer({ "GET /organizations/without-workspace": NONE_LEFT, ...NO_OFFERS, ...ACCEPTED });
+    signedInHere(true);
+    render(<OnboardingPage />);
+
+    fireEvent.change(await screen.findByLabelText(/What's your organization called/), {
+      target: { value: 'Acme "Labs"' },
+    });
+
+    expect(screen.getByText(/Leave out double quotes/)).toBeTruthy();
+    expect((screen.getByRole("button", { name: "Get started" }) as HTMLButtonElement).disabled).toBe(
+      true,
+    );
+  });
+
+  it("offers a fresh sign-in when creating asks for one", async () => {
+    answer({
+      "GET /organizations/without-workspace": NONE_LEFT,
+      ...NO_OFFERS,
+      ...ACCEPTED,
+      "POST /organizations": [
+        403,
+        {
+          detail: {
+            error: "directory_sign_in_required",
+            message: "Your sign-in has ended. Sign in again to create an organization.",
+            access_ended: false,
+            organization_id: null,
+          },
+        },
+      ],
+    });
+    signedInHere(true);
+    render(<OnboardingPage />);
+
+    fireEvent.change(await screen.findByLabelText(/What's your organization called/), {
+      target: { value: "Acme" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Get started" }));
+
+    const again = await screen.findByRole("button", { name: "Sign in again" });
+    const location = captureNavigation();
+    fireEvent.click(again);
+    expect(location.assign).toHaveBeenCalledWith("/gateway/auth/oidc/login?next=%2F");
+  });
+
+  it("tells someone who may not create one that they aren't in one yet", async () => {
+    answer({ "GET /organizations/without-workspace": NONE_LEFT, ...NO_OFFERS });
+    signedInHere(false);
+    render(<OnboardingPage />);
+
+    expect(
+      await screen.findByRole("heading", { name: "You're not in an organization yet" }),
+    ).toBeTruthy();
+    const location = captureNavigation();
+    fireEvent.click(screen.getByRole("button", { name: "Sign in again" }));
+    expect(location.assign).toHaveBeenCalledWith("/gateway/auth/oidc/login?next=%2F");
+    expect(screen.queryByLabelText(/What's your organization called/)).toBeNull();
+  });
+});
+
+describe("OnboardingPage when the shared account's organizations can't be read", () => {
+  it("offers to try again rather than creating one", async () => {
+    answer({ "GET /organizations/without-workspace": NONE_LEFT, ...NO_OFFERS });
+    const refresh = vi.fn();
+    vi.mocked(useAuth).mockReturnValue({
+      session: {
+        user: { id: "u1", name: "Ada", email: "ada@example.com", is_operator: false },
+        tenant: null,
+        tenants: [],
+        state: "needs_workspace",
+        can_create_workspace: false,
+        organizations_in_directory: true,
+        organizations_unreadable: true,
+      },
+      refresh,
+      capabilities: { features: {} },
+    } as unknown as ReturnType<typeof useAuth>);
+    render(<OnboardingPage />);
+
+    expect(
+      await screen.findByRole("heading", { name: "Couldn't check your organizations" }),
+    ).toBeTruthy();
+    expect(screen.queryByLabelText(/What's your organization called/)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(refresh).toHaveBeenCalled();
+  });
+});
+
+describe("OnboardingPage for someone in an organization Switch doesn't follow yet", () => {
+  it("says so rather than offering to create one", async () => {
+    answer({ "GET /organizations/without-workspace": NONE_LEFT, ...NO_OFFERS });
+    vi.mocked(useAuth).mockReturnValue({
+      session: {
+        user: { id: "u1", name: "Ada", email: "ada@example.com", is_operator: false },
+        tenant: null,
+        tenants: [],
+        state: "needs_workspace",
+        can_create_workspace: false,
+        organizations_in_directory: true,
+        organizations_unreadable: false,
+        in_unfollowed_organization: true,
+      },
+      refresh: vi.fn(),
+      capabilities: { features: {} },
+    } as unknown as ReturnType<typeof useAuth>);
+    render(<OnboardingPage />);
+
+    expect(
+      await screen.findByRole("heading", { name: "Your organization isn't on Switch Rooms yet" }),
+    ).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Sign in again" })).toBeTruthy();
+    expect(screen.queryByLabelText(/What's your organization called/)).toBeNull();
+  });
+});

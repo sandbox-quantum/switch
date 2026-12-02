@@ -113,7 +113,7 @@ BACKUPS_NOTE = (
 )
 
 
-async def _installers(config: SwitchConfig) -> MessagingInstallerRegistry:
+async def messaging_installers(config: SwitchConfig) -> MessagingInstallerRegistry:
     """An installer for each platform this deployment has an app for, as the
     server registers them, able to revoke and release but serving nothing."""
     installers = MessagingInstallerRegistry()
@@ -487,12 +487,12 @@ async def _run(config: SwitchConfig, arguments: argparse.Namespace) -> int:
                     http=http,
                     registration=registration,
                 ),
-                installers=await _installers(config),
+                installers=await messaging_installers(config),
                 keyring=config.keyring,
                 signals=signals,
                 controller_removed=controller_removal_publisher(signals),
                 admin_email=config.gateway_admin_email,
-                sign_in_issuer=config.gateway_oidc_issuer_url,
+                sign_in_issuer=config.identity_issuer,
             )
             try:
                 plan = await purge.plan(await purge.find(arguments.organization))
@@ -507,7 +507,7 @@ async def _run(config: SwitchConfig, arguments: argparse.Namespace) -> int:
                     if config.workos_api_key
                     else None,
                     trust=await trust_client.session_eraser(plan.organization_id),
-                    sign_in_issuer=config.gateway_oidc_issuer_url,
+                    sign_in_issuer=config.identity_issuer,
                 )
                 if not arguments.execute:
                     await _print_dry_run_elsewhere(

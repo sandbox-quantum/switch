@@ -7,13 +7,18 @@ import {
   TextField,
   CircularProgress,
   Alert,
+  FormLabel,
+  MenuItem,
   Stack,
+  ToggleButton,
+  ToggleButtonGroup,
 } from "@mui/material";
 import { useState, useEffect } from "react";
 import { useNavigate } from "react-router";
 import { createTemplatesClient } from "@switch-console/chat-ui/client/templates-client";
 import { gatewayFetch } from "../../data/gatewayFetch";
 import { fetchTemplateContent } from "../../data/api";
+import { useBridges } from "../../data/hooks";
 
 const templatesClient = createTemplatesClient({
   call: async (path, request) => {
@@ -31,7 +36,21 @@ export interface TemplateRunDialogProps {
   onClose: () => void;
 }
 
-type ParamDef = { name: string; required: boolean };
+type ParamDef = {
+  name: string;
+  required: boolean;
+  type: string | null;
+  label: string | null;
+  default: string | null;
+};
+
+/** The `bridge` value that puts the room in Switch rather than on a messaging
+ * app, with the person running the template in it: core's `CONSOLE_ROOM`. */
+const SWITCH_ROOMS = "Switch Console";
+
+function labelOf(param: ParamDef): string {
+  return param.label ?? param.name;
+}
 
 function parseTemplateParams(yaml: string): ParamDef[] {
   const params: ParamDef[] = [];
@@ -51,10 +70,15 @@ function parseTemplateParams(yaml: string): ParamDef[] {
       const paramMatch = line.match(/^\s{2}(\w+):\s*$/);
       if (paramMatch) {
         currentParam = paramMatch[1];
-        params.push({ name: currentParam, required: false });
+        params.push({ name: currentParam, required: false, type: null, label: null, default: null });
         continue;
       }
       if (currentParam) {
+        const field = line.match(/^\s{4}(type|label|default):\s*(.+?)\s*$/);
+        if (field) {
+          const param = params[params.length - 1];
+          param[field[1] as "type" | "label" | "default"] = field[2].replace(/^(["'])(.*)\1$/, "$2");
+        }
         const requiredMatch = line.match(/^\s{4}required:\s*(true|false)/);
         if (requiredMatch && requiredMatch[1] === 'true') {
           const param = params.find(p => p.name === currentParam);
@@ -77,7 +101,9 @@ export default function TemplateRunDialog({
   const [error, setError] = useState<string | null>(null);
   const [templateContent, setTemplateContent] = useState("");
   const [params, setParams] = useState<ParamDef[]>([]);
-  const [inputs, setInputs] = useState<Record<string, string>>({});
+  const [inputs, setInputs] = useState<Record<string, string | boolean>>({});
+  const bridges = useBridges();
+  const messagingApps = (bridges.data ?? []).filter((b) => b.status === "active");
 
   useEffect(() => {
     fetchTemplateContent(templateId)
@@ -93,15 +119,22 @@ export default function TemplateRunDialog({
       });
   }, [templateId]);
 
+  const booleanValue = (param: ParamDef): boolean =>
+    typeof inputs[param.name] === "boolean" ? (inputs[param.name] as boolean) : param.default === "true";
+
   const handleRun = async () => {
-    const trimmedInputs: Record<string, string> = {};
+    const trimmedInputs: Record<string, string | boolean> = {};
     for (const [key, value] of Object.entries(inputs)) {
-      trimmedInputs[key] = value.trim();
+      trimmedInputs[key] = typeof value === "string" ? value.trim() : value;
+    }
+    for (const param of params) {
+      if (param.type === "boolean") trimmedInputs[param.name] = booleanValue(param);
+      if (param.type === "bridge") trimmedInputs[param.name] ??= SWITCH_ROOMS;
     }
 
     for (const param of params) {
-      if (param.required && (!trimmedInputs[param.name] || trimmedInputs[param.name] === '')) {
-        setError(`${param.name} is required`);
+      if (param.required && (trimmedInputs[param.name] ?? '') === '') {
+        setError(`${labelOf(param)} is required`);
         return;
       }
     }
@@ -160,17 +193,56 @@ export default function TemplateRunDialog({
                 disabled
                 size="small"
               />
-              {params.map((param) => (
-                <TextField
-                  key={param.name}
-                  label={param.name}
-                  required={param.required}
-                  value={inputs[param.name] || ''}
-                  onChange={(e) => setInputs({ ...inputs, [param.name]: e.target.value })}
-                  size="small"
-                  disabled={running}
-                />
-              ))}
+              {params.map((param) =>
+                param.type === "boolean" ? (
+                  <Stack key={param.name} spacing={0.5}>
+                    <FormLabel id={`param-${param.name}`}>{labelOf(param)}</FormLabel>
+                    <ToggleButtonGroup
+                      size="small"
+                      exclusive
+                      aria-labelledby={`param-${param.name}`}
+                      value={booleanValue(param)}
+                      onChange={(_, value: boolean | null) => {
+                        if (value !== null) setInputs({ ...inputs, [param.name]: value });
+                      }}
+                      disabled={running}
+                    >
+                      <ToggleButton value={true}>Yes</ToggleButton>
+                      <ToggleButton value={false}>No</ToggleButton>
+                    </ToggleButtonGroup>
+                  </Stack>
+                ) : param.type === "bridge" ? (
+                  <TextField
+                    key={param.name}
+                    select
+                    label={param.label ?? "Messaging app"}
+                    required={param.required}
+                    value={inputs[param.name] ?? SWITCH_ROOMS}
+                    onChange={(e) => setInputs({ ...inputs, [param.name]: e.target.value })}
+                    helperText={bridges.error ? `Could not load messaging apps: ${bridges.error}` : undefined}
+                    error={bridges.error !== null}
+                    size="small"
+                    disabled={running}
+                  >
+                    {messagingApps.map((app) => (
+                      <MenuItem key={app.bridge_id} value={app.display_name}>
+                        {app.display_name}
+                      </MenuItem>
+                    ))}
+                    <MenuItem value={SWITCH_ROOMS}>Switch Rooms (Here)</MenuItem>
+                  </TextField>
+                ) : (
+                  <TextField
+                    key={param.name}
+                    label={labelOf(param)}
+                    required={param.required}
+                    value={inputs[param.name] || ''}
+                    onChange={(e) => setInputs({ ...inputs, [param.name]: e.target.value })}
+                    size="small"
+                    disabled={running}
+                  />
+                ),
+              )}
             </Stack>
           </>
         )}

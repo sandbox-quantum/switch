@@ -132,7 +132,9 @@ ORGANIZATION_POLICY_NAME = "organization_isolation"
 # so widening it fails the suite until someone changes the test too.
 #
 # A person is not a tenant member (`users`), nor is the record of how they
-# prove who they are (`oidc_identities`). Alembic's `alembic_version` needs no
+# prove who they are (`oidc_identities`), nor their session at the identity
+# provider (`identity_sessions`), which one sign-in makes for every workspace
+# they are in. Alembic's `alembic_version` needs no
 # entry: Alembic owns that table and never registers it on this metadata.
 #
 # The three telemetry tables are global because each records a fact about the
@@ -202,20 +204,31 @@ ORGANIZATION_POLICY_NAME = "organization_isolation"
 # workspace a row names is only the claim the new session selects, re-checked
 # against a membership on every request.
 #
-# `hosted_pool_boxes` is the hosted agents v2 warm pool: boxes made before
+# `hosted_pool_boxes` is the warm pool: boxes made before
 # anyone asked, which belong to no person and no workspace until a claim
 # turns one into a person's `cloud_machines` row. A row holds only the box's
 # id, state, times and the operator's template revision.
+# `box_update_records` is what Core did about a box's pending image update
+# (told its owner, stopped it), one row per box and image, as global as the
+# `cloud_machines` row it belongs to.
 # `hosted_operator_reports` is the box operator's last word about itself (its
 # template revision and what it can do), one row for the whole deployment.
+#
+# `server_settings` holds what the operator turns on or off for the whole
+# server while it runs, such as auto-route (`switch-auto-route`): one row per
+# setting, naming no workspace. A setting a workspace chose would be a new
+# scoped table.
 GLOBAL_TABLES = frozenset(
     {
+        "server_settings",
         "cloud_machines",
+        "box_update_records",
         "hosted_migrations",
         "hosted_operator_reports",
         "hosted_pool_boxes",
         "users",
         "oidc_identities",
+        "identity_sessions",
         "deployment_identity",
         "telemetry_milestones",
         "telemetry_snapshot_watermark",

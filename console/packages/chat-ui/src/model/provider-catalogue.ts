@@ -6,7 +6,13 @@
  */
 
 /** A way a machine can be given a provider's login. */
-export type LoginKind = 'setup-token' | 'api-key' | 'auth-json' | 'this-computer' | 'vertex';
+export type LoginKind =
+  | 'browser'
+  | 'setup-token'
+  | 'api-key'
+  | 'auth-json'
+  | 'this-computer'
+  | 'vertex';
 export type LoginKindOption = { value: LoginKind; label: string };
 
 type LoginWay = 'setup-token' | 'api-key' | 'vertex' | 'sign-in-file';
@@ -25,6 +31,19 @@ const LOGIN_WAYS: Record<string, readonly LoginWay[]> = {
   antigravity: ['sign-in-file', 'vertex'],
 };
 
+/**
+ * Where a Switch Cloud box takes fewer logins than other machines: only those
+ * its provider gateway fronts (`agent-controller`'s `gatewayPlanFor`) beside
+ * the browser sign-in. Codex's ChatGPT sign-in is given through the browser,
+ * and Cursor and Antigravity take only theirs, which the box keeps where its
+ * agents read it: their API key, sign-in file and Vertex AI login are not fronted.
+ */
+const CLOUD_LOGIN_WAYS: Record<string, readonly LoginWay[]> = {
+  codex: ['api-key'],
+  cursor: [],
+  antigravity: [],
+};
+
 /** How to get each provider's sign-in file, for a browser that picks it. */
 const SIGN_IN_FILES: Record<string, string> = {
   codex:
@@ -38,10 +57,16 @@ const SIGN_IN_FILES: Record<string, string> = {
 /**
  * The logins a machine can be given for `provider` from this app. A sign-in
  * file is read from this computer where the app runs on one (`thisComputer`,
- * Console), and picked by the person in a browser.
+ * Console), and picked by the person in a browser. A Switch Cloud box
+ * (`cloud`) is offered only the logins it can use.
  */
-export function providerLoginKinds(provider: string, thisComputer: boolean): LoginKindOption[] {
-  return (LOGIN_WAYS[provider] ?? []).map((way) => {
+export function providerLoginKinds(
+  provider: string,
+  thisComputer: boolean,
+  cloud = false
+): LoginKindOption[] {
+  const ways = (cloud ? CLOUD_LOGIN_WAYS[provider] : undefined) ?? LOGIN_WAYS[provider] ?? [];
+  return ways.map((way) => {
     if (way === 'setup-token') return { value: 'setup-token', label: 'Setup token' };
     if (way === 'api-key') return { value: 'api-key', label: 'API key' };
     if (way === 'vertex') return { value: 'vertex', label: 'Vertex AI' };
@@ -49,6 +74,44 @@ export function providerLoginKinds(provider: string, thisComputer: boolean): Log
       ? { value: 'this-computer', label: "This computer's sign-in" }
       : { value: 'auth-json', label: 'Sign-in file' };
   });
+}
+
+/** The providers a machine's controller signs in through a browser. */
+const BROWSER_SIGN_IN = new Set(['claude', 'codex', 'cursor', 'antigravity', 'opencode']);
+/**
+ * Those a Switch Cloud device signs in through a browser: all five it carries.
+ * The provider gateway holds Claude Code's setup token and Codex's and
+ * OpenCode's ChatGPT sign-in, so its agents' CLIs never do. Cursor and
+ * Antigravity read a login only from their own files, so theirs is kept on
+ * the device, where its agents read it.
+ */
+const CLOUD_BROWSER_SIGN_IN = new Set(['claude', 'codex', 'cursor', 'antigravity', 'opencode']);
+
+/** What a browser sign-in asks of the person, by provider, once the machine shows its page. */
+const BROWSER_HINTS: Record<string, string> = {
+  claude:
+    'Sign in with your Claude account on a page that opens in a new tab, then paste back the code it shows.',
+  codex:
+    'Sign in with your ChatGPT account on a page that opens in a new tab, and type in the code shown here.',
+  opencode:
+    'Sign in with your ChatGPT account on a page that opens in a new tab, and type in the code shown here. OpenCode then uses your ChatGPT subscription.',
+  cursor:
+    'Sign in with your Cursor account on a page that opens in a new tab; the machine notices by itself. The sign-in stays on the machine, where its agents use it.',
+  antigravity:
+    'Sign in with your Google account on a page that opens in a new tab, then paste back the code the page shows. The sign-in stays on the machine, where its agents use it.',
+};
+
+/** What to paste back into a browser sign-in waiting for the code its page shows. */
+export function browserCodePrompt(provider: string): string {
+  return provider === 'antigravity'
+    ? 'Once you have signed in, paste the code the page shows, or the full address of the page you landed on:'
+    : 'Paste the code the page shows once you have signed in:';
+}
+
+/** Signing in through a browser, offered first where a machine can: null where it can't. */
+export function browserSignInKind(provider: string, cloud: boolean): LoginKindOption | null {
+  if (!(cloud ? CLOUD_BROWSER_SIGN_IN : BROWSER_SIGN_IN).has(provider)) return null;
+  return { value: 'browser', label: 'Sign in with browser' };
 }
 
 /** What to give for a login of `kind`, for the provider called `name`. */
@@ -62,12 +125,18 @@ export function loginHint(
     return vertexFrom === 'key'
       ? `${name} signs in to Google Vertex AI with a service account key. Make one for a service account that can use only Vertex AI (roles/aiplatform.user), and paste its JSON or pick its file.`
       : `${name} signs in to Google Vertex AI as you, with the sign-in \`gcloud auth application-default login\` made on this computer.`;
+  if (kind === 'browser')
+    return (
+      BROWSER_HINTS[provider] ??
+      `Sign in with your ${name} account on a page that opens in a new tab.`
+    );
   if (kind === 'setup-token')
-    return 'Run `claude setup-token` on any computer signed in to Claude, and paste the token it prints.';
+    return 'Run `claude setup-token` in a terminal where you’re signed in to Claude, then paste the token here.';
   if (kind === 'auth-json')
     return SIGN_IN_FILES[provider] ?? `Pick the sign-in file ${name} writes when you sign in.`;
   if (kind === 'this-computer')
     return `The ${name} sign-in on this computer is sent, sealed for the machine.`;
+  if (provider === 'codex') return 'Paste an OpenAI API key.';
   return `Paste a ${name} API key.`;
 }
 

@@ -28,8 +28,6 @@ from datetime import datetime
 from typing import TYPE_CHECKING, Protocol
 from uuid import uuid4
 
-import aiohttp
-import httpx
 from sqlalchemy import exc as sa_exc
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -37,6 +35,7 @@ from switch_core import messaging_platforms
 from switch_core.archived_workspace import is_archived
 from switch_core.bridges.collaboration.adapter import PlatformAdapter
 from switch_core.bridges.collaboration.collaboration_core import CollaborationCore
+from switch_core.bridges.collaboration.error_kind import NETWORK_EXCEPTIONS
 from switch_core.bridges.collaboration.ingress import CallbackEndpoint, CallbackIngress
 from switch_core.bridges.collaboration.models import (
     BridgeConnectionConfig,
@@ -179,28 +178,6 @@ def _started_from(bridge: CollaborationBridge) -> str:
     ).hexdigest()
 
 
-# Reaching the platform failed outright, in the transports Switch itself
-# depends on: aiohttp (Slack's Socket Mode, Teams' inbound listener) and httpx
-# (Teams' token exchange and Graph calls). A platform whose SDK has a transport
-# of its own names those exceptions in its adapter's `classify_failure`.
-#
-# Each library's own base class for "the transport failed", not the individual
-# leaves. A timeout is the case that makes this worth stating: `ConnectTimeout`
-# is a `TimeoutException` rather than a `ConnectError` in httpx, and
-# `ServerTimeoutError` is not a `ClientOSError` in aiohttp — so a list of
-# leaves classifies a refusal as `network` and the timeout beside it as
-# `unknown`, which are the two outcomes an operator most needs to tell apart.
-_NETWORK_EXCEPTIONS = (
-    aiohttp.ClientConnectionError,
-    httpx.TransportError,
-    # The two builtins, for a failure that reaches here without a library's
-    # name on it: `asyncio.wait_for` raises the first, and a raw socket
-    # connect the second.
-    TimeoutError,
-    ConnectionError,
-)
-
-
 # Waits before each try at a bridge that crashed on a passing failure: doubling
 # from the first, then the last one for as long as it keeps failing.
 CRASH_RETRY_DELAYS = (5.0, 15.0, 60.0, 300.0)
@@ -260,7 +237,7 @@ def _failure_reason(
         if claimed is not None:
             return claimed
 
-    if isinstance(exc, _NETWORK_EXCEPTIONS):
+    if isinstance(exc, NETWORK_EXCEPTIONS):
         return "network"
 
     if isinstance(exc, BridgeOperationError):
@@ -1550,6 +1527,7 @@ class CollaborationBridgeLifecycleService:
 
         Called from inside the adapter's own task, which binds nothing, so the
         bridge's tenant is carried here explicitly rather than inherited."""
+        await self._config.outbound_policy.check_url(service_url)
         async with tenant_session(self._session_factory, tenant_id) as session:
             await self._bridge_store.set_service_url(session, bridge_id, service_url)
             await session.commit()
@@ -1631,15 +1609,13 @@ class CollaborationBridgeLifecycleService:
         bridge carries change while it is stopped.
         """
         async with tenant_session(self._session_factory, tenant_id) as session:
-            rooms = await self._room_store.get_by_bridge(session, bridge_id)
-            added = 0
-            for room in rooms:
-                members = await self._room_store.get_client_ids(session, room.id)
-                if client_id in members:
-                    continue
-                await self._room_store.add_client(session, client_id, room.id)
-                added += 1
+            missing = await self._room_store.bridge_rooms_without_client(
+                session, bridge_id, client_id
+            )
+            for room_id in missing:
+                await self._room_store.add_client(session, client_id, room_id)
             await session.commit()
+        added = len(missing)
         if added:
             logger.info(
                 "Recorded bridge %s as a member of %d room(s) it carries",
@@ -2300,6 +2276,23 @@ class CollaborationBridgeLifecycleService:
                     exc_info=True,
                 )
 
+    async def recheck_all_rooms(self) -> None:
+        """The periodic re-check of every bridge running here: each maps its
+        rooms again only when they read differently from its last mapping."""
+        for bridge_id in sorted(self._bridges):
+            bridge = self._bridges.get(bridge_id)
+            if bridge is None:
+                continue
+            try:
+                await bridge.recheck_channel_map()
+            except Exception:
+                logger.warning(
+                    "Could not map collaboration bridge %s's rooms again; "
+                    "retrying at the next re-check",
+                    bridge_id,
+                    exc_info=True,
+                )
+
     def agents_changed(
         self, tenant_id: str, client_ids: frozenset[str] | None = None
     ) -> None:
@@ -2325,6 +2318,21 @@ class CollaborationBridgeLifecycleService:
         dependents go before the clients or the foreign keys refuse. The
         clients are stopped before it opens; see `delete_record` for why.
         """
+        tenant_id = await tenant_of_collaboration_bridge(
+            self._session_factory, bridge_id
+        )
+        if tenant_id is None:
+            raise ValueError(f"Bridge not found: {bridge_id}")
+        bound = current_tenant_id()
+        if bound is not None and bound != tenant_id:
+            logger.warning(
+                "Refused to remove bridge %s from tenant %s: it belongs to tenant %s",
+                bridge_id,
+                bound,
+                tenant_id,
+            )
+            raise ValueError(f"Bridge not found: {bridge_id}")
+
         # The durable record, not `self._connected`: that is empty until a
         # connect succeeds *in this process*, so a connector that worked for
         # months and was down at removal would report "never connected".
@@ -2352,7 +2360,7 @@ class CollaborationBridgeLifecycleService:
         # quiet copy waiting to start finds it no longer wanted.
         await self._owned.drop(bridge_id)
         await self.stop(bridge_id)
-        async with self._session_factory() as session:
+        async with tenant_session(self._session_factory, tenant_id) as session:
             bridge = await self._bridge_store.get(session, bridge_id)
             human_actors = await self._external_user_store.get_by_bridge(
                 session, bridge_id
@@ -2364,7 +2372,7 @@ class CollaborationBridgeLifecycleService:
         for client_id in removed:
             await self._client_lifecycle.stop(client_id)
 
-        async with self._session_factory() as session:
+        async with tenant_session(self._session_factory, tenant_id) as session:
             dependent_rooms = await self._room_store.get_by_bridge(session, bridge_id)
             room_count = len(dependent_rooms)
             if dependent_rooms:

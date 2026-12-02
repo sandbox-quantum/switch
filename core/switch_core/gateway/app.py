@@ -57,6 +57,7 @@ from switch_core.gateway.feature_flags import router as feature_flags_router
 from switch_core.gateway.github_connections import router as github_connections_router
 from switch_core.gateway.hosted_controller import router as hosted_controller_router
 from switch_core.gateway.hosted_machines import router as hosted_machines_router
+from switch_core.gateway.hosted_network import router as hosted_network_router
 from switch_core.gateway.hosted_provisioner import router as hosted_provisioner_router
 from switch_core.gateway.invite_mail import InviteMailer
 from switch_core.gateway.license_acceptance import router as license_router
@@ -93,6 +94,7 @@ from switch_core.gateway.room_links import router as room_links_router
 from switch_core.gateway.room_schedules import router as room_schedules_router
 from switch_core.gateway.rooms import auto_route_router as room_auto_route_router
 from switch_core.gateway.rooms import router as rooms_router
+from switch_core.gateway.routing import router as routing_router
 from switch_core.gateway.service_connections import (
     router as service_connections_router,
 )
@@ -105,9 +107,6 @@ from switch_core.gateway.template_runs import router as template_runs_router
 from switch_core.gateway.templates import router as templates_router
 from switch_core.gateway.tenants import router as tenants_router
 from switch_core.gateway.trust_settings import router as trust_settings_router
-from switch_core.gateway.workos_sign_in_routes import (
-    router as workos_sign_in_router,
-)
 from switch_core.gateway.workspace_guardrails import (
     router as workspace_guardrails_router,
 )
@@ -256,6 +255,9 @@ def create_gateway_app(
     app.include_router(
         hosted_provisioner_router, tags=["hosted-provisioner"], dependencies=box_only
     )
+    app.include_router(
+        hosted_network_router, tags=["hosted-network"], dependencies=box_only
+    )
     # The operator's overview and "Show name". They answer 503 until a
     # keyed-id key is set.
     app.include_router(
@@ -272,9 +274,6 @@ def create_gateway_app(
     # Sign-ins under way, GitHub's and the catalog's, in Postgres so that any
     # switch-core process can take any step of one.
     app.state.sign_in_flows = SignInFlows(session_factory, config.keyring)
-    # Set by the server when changes to linked organizations' members are
-    # sent to WorkOS (`workos_sign_in.py`).
-    app.state.workos_sign_in = None
     app.state.service_flows = ServiceFlows(
         config.gateway_public_url,
         config.service_sign_in_redirect,
@@ -342,7 +341,6 @@ def create_gateway_app(
     app.include_router(auth_router, tags=["auth"])
     app.include_router(browser_handoff_router, tags=["auth"])
     app.include_router(oidc_router, tags=["auth"])
-    app.include_router(workos_sign_in_router, tags=["auth"])
     app.include_router(team_survey_router, tags=["auth"])
     app.include_router(license_router, tags=["auth"])
     app.include_router(tenants_router, tags=["tenants"])
@@ -351,6 +349,8 @@ def create_gateway_app(
     app.include_router(rooms_router, prefix="/rooms", tags=["rooms"])
     if config.decision_routing_enabled:
         app.include_router(room_auto_route_router, prefix="/rooms", tags=["rooms"])
+    if config.follow_the_conversation_enabled:
+        app.include_router(routing_router, tags=["routing"])
     app.include_router(moderation_router, tags=["moderation"])
     app.include_router(changes_router, tags=["changes"])
     app.include_router(chats_router, prefix="/chats", tags=["chats"])

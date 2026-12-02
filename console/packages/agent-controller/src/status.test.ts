@@ -609,13 +609,13 @@ describe('ProviderStatuses with logins given to the machine', () => {
       !(login.provider === 'codex' && login.kind === 'auth-json');
     const codexSignIn = JSON.stringify({ tokens: { access_token: 'given-codex-sign-in' } });
 
-    it("refuses Codex's 'This computer's sign-in' at once, saying why and what to give instead", async () => {
+    it('refuses a Codex sign-in file holding no ChatGPT sign-in at once, saying why and what to give instead', async () => {
       const runtime = new FakeRuntime();
       runtime.readiness = { status: 'unauthenticated', message: 'Not signed in.', models: [] };
       answer = sealedAnswer(codexSignIn, 2, 'auth-json', 'codex');
       const statuses = buildBox(runtime, undefined, gatewayOnly);
       const message =
-        "This cloud machine can't use Codex's 'This computer's sign-in'. Give it an OpenAI API key instead.";
+        'Switch Cloud uses a Codex sign-in file only when it holds a ChatGPT sign-in (from `codex login`). Sign Codex in with the browser, or add an OpenAI API key.';
       expect(await statuses.check('codex', { verify: true })).toMatchObject({
         auth: 'missing',
         auth_source: 'sealed',
@@ -666,7 +666,10 @@ describe('ProviderStatuses with logins given to the machine', () => {
       const statuses = buildBox(runtime, undefined, gatewayOnly, log);
       const status = await statuses.check('codex', { verify: true });
       const problem = statuses.loginProblem('codex');
-      expect(problem?.message).toContain("Codex's 'This computer's sign-in'");
+      expect(problem?.message).toContain(
+        'a Codex sign-in file only when it holds a ChatGPT sign-in'
+      );
+      expect(problem?.message).not.toContain('cloud machine');
       expect(JSON.stringify(status)).not.toContain(marker);
       expect(JSON.stringify(problem)).not.toContain(marker);
       expect(lines.join('\n')).not.toContain(marker);
@@ -695,8 +698,114 @@ describe('ProviderStatuses with logins given to the machine', () => {
         /can't use Vertex AI in this login's region/
       );
       expect(unusableLoginMessage({ provider: 'codex', kind: 'auth-json' })).toMatch(
-        /OpenAI API key instead/
+        /add an OpenAI API key/
       );
+      expect(unusableLoginMessage({ provider: 'opencode', kind: 'auth-json' })).toMatch(
+        /holds a ChatGPT sign-in\. Sign OpenCode in with the browser/
+      );
+      // On v2 the product is Switch Cloud: "cloud machine" means a v1 machine.
+      for (const kind of ['auth-json', 'vertex', 'setup-token'] as const)
+        for (const provider of ['codex', 'claude', 'cursor'] as const)
+          expect(unusableLoginMessage({ provider, kind })).not.toMatch(/cloud machine/i);
+    });
+  });
+
+  describe('a login sent only to be checked (provider.check_login)', () => {
+    const gatewayOnly = (login: GivenLogin) =>
+      !(login.provider === 'codex' && login.kind === 'auth-json');
+    const verdictOf =
+      (verdict: 'ok' | 'rejected' | 'unreachable', seen: GivenLogin[] = []): LoginCheck =>
+      async (login) => {
+        seen.push(login);
+        return verdict;
+      };
+
+    it.each(['ok', 'rejected', 'unreachable'] as const)(
+      "answers the check's verdict (%s), and keeps nothing of the login",
+      async (verdict) => {
+        const runtime = new FakeRuntime();
+        const seen: GivenLogin[] = [];
+        const statuses = buildBox(runtime, verdictOf(verdict, seen), gatewayOnly);
+        const candidate = sealedAnswer('sk-candidate-key-0001', 9, 'api-key', 'codex');
+        expect(await statuses.checkCandidate('codex', candidate.sealed)).toEqual({ verdict });
+        expect(seen.map((login) => [login.provider, login.kind, login.credential])).toEqual([
+          ['codex', 'api-key', 'sk-candidate-key-0001'],
+        ]);
+        // Not the machine's login: nothing given, nothing in use, no CLI run with it.
+        expect(await statuses.givenLogin('codex')).toBeNull();
+        expect(runtime.loginProbes).toEqual([]);
+      }
+    );
+
+    it('a thrown check is not checked, never ok', async () => {
+      const statuses = buildBox(
+        new FakeRuntime(),
+        async () => {
+          throw new Error('boom');
+        },
+        gatewayOnly
+      );
+      const candidate = sealedAnswer('sk-candidate-key-0001', 9, 'api-key', 'codex');
+      expect(await statuses.checkCandidate('codex', candidate.sealed)).toEqual({
+        verdict: 'unreachable',
+      });
+    });
+
+    it("refuses a login this machine can't use without checking it, saying what to give", async () => {
+      const seen: GivenLogin[] = [];
+      const statuses = buildBox(new FakeRuntime(), verdictOf('ok', seen), gatewayOnly);
+      const candidate = sealedAnswer('{"tokens":{}}', 9, 'auth-json', 'codex');
+      expect(await statuses.checkCandidate('codex', candidate.sealed)).toEqual({
+        problem: {
+          code: 'provider_login_missing',
+          message:
+            'Switch Cloud uses a Codex sign-in file only when it holds a ChatGPT sign-in (from `codex login`). Sign Codex in with the browser, or add an OpenAI API key.',
+        },
+      });
+      expect(seen).toEqual([]);
+    });
+
+    it('refuses what it cannot open, naming nothing of it', async () => {
+      const statuses = buildBox(new FakeRuntime(), verdictOf('ok'), gatewayOnly);
+      const result = await statuses.checkCandidate('codex', { alg: 'nope', MARKER: 'x' });
+      expect(result).toEqual({
+        problem: {
+          code: 'validation_error',
+          message: 'The codex login sent to be checked could not be opened.',
+        },
+      });
+    });
+
+    it('is not offered outside box mode, or with no check of its own', async () => {
+      const candidate = sealedAnswer('sk-candidate-key-0001', 9, 'api-key', 'codex');
+      for (const statuses of [
+        build(new FakeRuntime(), verdictOf('ok')),
+        buildBox(new FakeRuntime()),
+      ])
+        expect(await statuses.checkCandidate('codex', candidate.sealed)).toMatchObject({
+          problem: { code: 'operation_unsupported' },
+        });
+    });
+
+    it('logs only the provider and the verdict, never the key', async () => {
+      const marker = 'sk-MARKER-7f3a-never-shown';
+      const lines: string[] = [];
+      const capture = (level: string) => (message: string, fields?: LogFields) =>
+        lines.push(`${level} ${message} ${JSON.stringify(fields ?? {})}`);
+      const log: Logger = {
+        debug: capture('debug'),
+        info: capture('info'),
+        warn: capture('warn'),
+        error: capture('error'),
+      };
+      const statuses = buildBox(new FakeRuntime(), verdictOf('rejected'), gatewayOnly, log);
+      const result = await statuses.checkCandidate(
+        'codex',
+        sealedAnswer(marker, 9, 'api-key', 'codex').sealed
+      );
+      expect(JSON.stringify(result)).not.toContain(marker);
+      expect(lines.join('\n')).not.toContain(marker);
+      expect(lines.join('\n')).toContain('rejected');
     });
   });
 
@@ -1312,6 +1421,48 @@ describe('StatusCollector', () => {
     expect(statusFingerprint(read)).toBe(statusFingerprint(none));
   });
 
+  it("reports the box's CPU share when there is one, and leaves it out when not", async () => {
+    const runtime = new FakeRuntime();
+    const providers = new ProviderStatuses({
+      providers: REGISTERED_PROVIDERS,
+      box: true,
+      locator: new FakeLocator(),
+      runtime,
+      sealed: null,
+      probeCwd: dir,
+      now: () => NOW,
+      log: silentLogger,
+      onChange: () => {},
+    });
+    const collectorWith = (cpuPercent: () => Promise<number | null>) =>
+      new StatusCollector({
+        context: () => ({ dataDir: dir, workspaces: join(dir, 'workspaces'), policy: null }),
+        box: true,
+        store,
+        runtime,
+        providers,
+        tools: async () => [],
+        attached: () => true,
+        dataDir: dir,
+        workspacesDir: join(dir, 'workspaces'),
+        deviceId: null,
+        version: '0.1.0',
+        updatedBy: 'self',
+        now: () => NOW,
+        cpuPercent,
+      });
+    const assignment = { revision: 1, agents: [] };
+    const read = await collectorWith(async () => 37.5).collect(assignment);
+    expect(read.machine.cpu_used_percent).toBe(37.5);
+    expect(statusReportSchema.safeParse({ ...read, seq: 1 }).success).toBe(true);
+    const none = await collectorWith(async () => null).collect(assignment);
+    expect(none.machine).not.toHaveProperty('cpu_used_percent');
+    // A new reading alone does not count as a change worth reporting early.
+    expect(statusFingerprint(read)).toBe(statusFingerprint(none));
+    const tooHigh = { ...read, seq: 1, machine: { ...read.machine, cpu_used_percent: 100.5 } };
+    expect(statusReportSchema.safeParse(tooHigh).success).toBe(false);
+  });
+
   it('builds a report the protocol accepts, keeping since across reports', async () => {
     let clock = NOW;
     const runtime = new FakeRuntime();
@@ -1624,6 +1775,10 @@ describe('StatusCollector', () => {
       meminfo: async () => {
         called.push('meminfo');
         return { anon: 1, cached: 2 };
+      },
+      cpuPercent: async () => {
+        called.push('cpuPercent');
+        return 50;
       },
       dataDir: dir,
       workspacesDir: join(dir, 'workspaces'),

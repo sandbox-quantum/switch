@@ -30,11 +30,13 @@ from switch_core.box_cluster import (
 )
 from switch_core.bridges.agent.app import create_agent_bridge_app
 from switch_core.bridges.agent.protocol.event_buffer import EventBuffer
+from switch_core.gateway.auth import get_current_user
 from switch_core.gateway.hosted_controller import (
     box_controller_session,
     controller_session,
 )
 from switch_core.gateway.hosted_machines import controller_settings
+from switch_core.gateway.hosted_network import network_session
 from switch_core.gateway.hosted_operator_bearer import require_operator_bearer
 from switch_core.gateway.hosted_provisioner import (
     provisioner_session,
@@ -75,10 +77,21 @@ NEW_ROUTES = {
         "POST",
         "/v1/management/controllers/{controller_id}/agents/{agent_id}/restart-notice",
     ),
+    (
+        "agent_bridge",
+        "PUT",
+        "/v1/management/controllers/{controller_id}/provider-credentials/{provider}",
+    ),
     ("gateway", "GET", "/hosted-controller/actions"),
+    (
+        "gateway",
+        "POST",
+        "/management/controllers/{controller_id}/provider-logins/{provider}/check",
+    ),
     ("gateway", "POST", "/hosted-controller/actions/{action_id}/steps"),
     ("gateway", "POST", "/hosted-controller/cluster"),
     ("gateway", "GET", "/hosted-controller/pool"),
+    ("gateway", "POST", "/hosted-network/report"),
     ("gateway", "GET", "/hosted-provisioner/actions/{action_id}"),
     ("gateway", "POST", "/hosted-provisioner/actions/{action_id}/result"),
     ("gateway", "POST", "/hosted-provisioner/actions/{action_id}/steps"),
@@ -98,6 +111,18 @@ NEW_ROUTES = {
     ("gateway", "POST", "/shared-cloud/users/{user_keyed_id}/pause"),
     ("gateway", "POST", "/shared-cloud/users/{user_keyed_id}/resume"),
     ("gateway", "PUT", "/tenants/{tenant_id}/hosted-people/{user_id}"),
+}
+# Routes upstream lacks that are not box routes: the browser sign-in on a
+# machine. A person's own machine signs in through a browser with no box
+# cluster too, so these carry no gate.
+NOT_BOX_ROUTES = {
+    ("agent_bridge", "PUT", "/v1/management/operations/{operation_id}/provider-login"),
+    (
+        "gateway",
+        "POST",
+        "/management/controllers/{controller_id}/provider-logins/{provider}/browser",
+    ),
+    ("gateway", "POST", "/management/operations/{operation_id}/sign-in-code"),
 }
 
 
@@ -169,8 +194,9 @@ def _new_routes() -> list[tuple[str, str, str, Any]]:
 
 
 def _box_routes() -> list[tuple[str, str, str, Any]]:
-    """Every route behind the box cluster gate: the new ones."""
-    return _new_routes()
+    """Every route behind the box cluster gate: the new ones that aren't
+    `NOT_BOX_ROUTES`."""
+    return [r for r in _new_routes() if r[:3] not in NOT_BOX_ROUTES]
 
 
 def _shared_routes() -> list[tuple[str, str, str, Any]]:
@@ -183,7 +209,13 @@ def _shared_routes() -> list[tuple[str, str, str, Any]]:
 
 
 def test_every_box_route_carries_the_box_cluster_gate() -> None:
-    assert {(n, m, p) for n, m, p, _ in _new_routes()} == NEW_ROUTES
+    new = _new_routes()
+    assert {(n, m, p) for n, m, p, _ in new} == NEW_ROUTES | NOT_BOX_ROUTES
+    assert [
+        (n, m, p)
+        for n, m, p, r in new
+        if (n, m, p) in NOT_BOX_ROUTES and _gated(getattr(r, "dependant", None))
+    ] == []
     box = _box_routes()
     ungated = [
         (name, method, path)
@@ -240,12 +272,15 @@ WORKER_AUTH = {
     ("POST", "/hosted-provisioner/pool/{pool_box_id}/gone"): reaper_session,
     ("POST", "/hosted-provisioner/removals/listed"): remover_session,
     ("GET", "/hosted-provisioner/removals/{machine_id}"): remover_session,
+    ("POST", "/hosted-network/report"): network_session,
 }
 WORKER_SESSIONS = set(WORKER_AUTH.values())
 PREFIX_AUTH = [
     ("/v1/management/controllers/", get_controller_principal),
     ("/shared-cloud/", require_operator),
     ("/tenants/", require_workspace_admin),
+    # Agent management's box-only routes: the owner's own session.
+    ("/management/controllers/", get_current_user),
 ]
 
 
@@ -313,6 +348,7 @@ def _settings_values() -> dict[str, Any]:
         "operator_token": "o" * 32,
         "reaper_token": "r" * 32,
         "remover_token": "m" * 32,
+        "network_report_token": "n" * 32,
         "agent_api_endpoint": "https://agents.example.test",
     }
 

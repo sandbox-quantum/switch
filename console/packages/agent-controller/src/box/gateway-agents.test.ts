@@ -5,8 +5,11 @@ import { ensureRelayCredentials } from '../controller';
 import { silentLogger } from '../log';
 import type { LocalRelay } from '../relay';
 import type { GivenLogin } from '../sealed-logins';
+import { fakeAccessToken, fakeChatgptSignIn, fakeOpenCodeSignIn } from '../testing/chatgpt-sign-in';
 import { FakeRuntime } from '../testing/fake-runtime';
+import { ChatgptTokenCache, ChatgptTokens } from './chatgpt-tokens';
 import {
+  foreignLogin,
   type GatewayDeps,
   gatewayEnvironment,
   gatewayProbe,
@@ -60,7 +63,25 @@ async function startGateway(): Promise<GatewayDeps> {
   const gateway = new ProviderGateway({ log: silentLogger, send: standInSend(() => upstreamUrl) });
   await gateway.start();
   gateway.setReady();
-  return { gateway, vertex: new VertexTokenCache() };
+  return { gateway, vertex: new VertexTokenCache(), chatgpt: chatgptCache() };
+}
+
+/** What OpenAI's token endpoint answers in these tests; it is never really called. */
+let tokenAnswer: { status: number; body: unknown };
+let refreshes: number;
+
+function chatgptCache(): ChatgptTokenCache {
+  return new ChatgptTokenCache(
+    (login) =>
+      new ChatgptTokens(login, {
+        save: null,
+        log: silentLogger,
+        post: async () => {
+          refreshes += 1;
+          return tokenAnswer;
+        },
+      })
+  );
 }
 
 /** Calls the gateway as the agent's CLI would; resolves with the status. */
@@ -81,6 +102,8 @@ function callAs(gw: GatewayDeps, token: string): Promise<number> {
 
 beforeEach(async () => {
   seen = [];
+  refreshes = 0;
+  tokenAnswer = { status: 400, body: { error: 'invalid_grant' } };
   upstream = createServer((req, res) => {
     seen.push(req.headers);
     req.resume();
@@ -103,13 +126,34 @@ afterEach(async () => {
 });
 
 /** In box mode with the gateway on, as the box controller passes it (`BoxController.frontLogin`). */
-const ensure = (login: GivenLogin | null, gw: GatewayDeps = deps) =>
-  ensureRelayCredentials(AGENT, login, {
+const ensure = (
+  login: GivenLogin | null,
+  gw: GatewayDeps = deps,
+  agentId = AGENT,
+  owner?: string
+) =>
+  ensureRelayCredentials(agentId, login, {
     runtime,
     relay,
     log: silentLogger,
-    box: { front: (agentId, current, saved) => resolveGateway(agentId, current, saved, gw) },
+    box: { front: (id, current, saved) => resolveGateway(id, owner, current, saved, gw) },
   });
+
+/** Calls the ChatGPT backend through the gateway as Codex would; resolves with the status. */
+function callCodexAs(gw: GatewayDeps, token: string): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const req = request(`${gw.gateway.endpoint}/backend-api/codex/responses`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+    });
+    req.on('response', (res) => {
+      res.resume();
+      res.on('end', () => resolve(res.statusCode ?? 0));
+    });
+    req.on('error', reject);
+    req.end('{}');
+  });
+}
 
 describe('a gateway-backed login', () => {
   it('is never written to the credentials file: only the opaque token is', async () => {
@@ -194,7 +238,8 @@ describe('the CLI environment', () => {
   it('names the gateway and the saved token, never the login', async () => {
     await ensure(given('1'));
     const record = runtime.credentials.get(AGENT)!.gateway!;
-    const env = gatewayEnvironment(given('1'), record, deps)!;
+    const { env, codexConfig } = gatewayEnvironment(given('1'), record, deps)!;
+    expect(codexConfig).toBeNull();
     expect(env).toMatchObject({
       ANTHROPIC_BASE_URL: deps.gateway.endpoint,
       ANTHROPIC_API_KEY: record.token,
@@ -208,11 +253,114 @@ describe('the CLI environment', () => {
     expect(gatewayEnvironment(given('1', { kind: 'setup-token' }), record, deps)).toBeNull();
     expect(gatewayEnvironment(given('1'), null, deps)).toBeNull();
   });
+
+  it('gives Codex the gateway in its configuration, and only the token in its environment', async () => {
+    const signIn = given('1', {
+      provider: 'codex',
+      kind: 'auth-json',
+      credential: fakeChatgptSignIn({ expMs: Date.now() + 3_600_000, refresh: 'rt-REAL' }),
+    });
+    await ensure(signIn);
+    const record = runtime.credentials.get(AGENT)!.gateway!;
+    const { env, codexConfig } = gatewayEnvironment(signIn, record, deps)!;
+    expect(env).toEqual({ OPENAI_API_KEY: record.token, CODEX_API_KEY: '' });
+    expect(codexConfig).toContain(`base_url = "${deps.gateway.endpoint}/backend-api/codex"`);
+    expect(codexConfig).toContain('env_key = "OPENAI_API_KEY"');
+    expect(`${JSON.stringify(env)}${codexConfig}`).not.toContain('REAL');
+  });
+});
+
+describe('a renewed Codex ChatGPT sign-in', () => {
+  it('kept by Switch under a new revision, swaps nothing and restarts nothing', async () => {
+    const first = given('1', {
+      provider: 'codex',
+      kind: 'auth-json',
+      credential: fakeChatgptSignIn({ expMs: Date.now() + 3_600_000, refresh: 'rt-1' }),
+    });
+    await ensure(null);
+    expect(await ensure(first)).toBe('login');
+    const tokens = deps.chatgpt.for(first);
+    // What Switch gives back after a save: the same sign-in, as an older or the same rotation.
+    const kept = { ...first, revision: '2' };
+    expect(await ensure(kept)).toBe(false);
+    expect(deps.chatgpt.for(kept)).toBe(tokens);
+    // A sign-in made afresh is another one.
+    const fresh = given('3', {
+      provider: 'codex',
+      kind: 'auth-json',
+      credential: fakeChatgptSignIn({ expMs: Date.now() + 3_600_000, refresh: 'rt-other' }),
+    });
+    await ensure(fresh);
+    expect(deps.chatgpt.for(fresh)).not.toBe(tokens);
+  });
+});
+
+describe('two people’s agents on one box', () => {
+  const ADA = 'user-ada';
+  const BO = 'user-bo';
+  const signIn = (owner: string, marker: string, revision: string): GivenLogin =>
+    given(revision, {
+      provider: 'codex',
+      kind: 'auth-json',
+      owner,
+      credential: fakeChatgptSignIn({
+        expMs: Date.now() + 3_600_000,
+        refresh: `rt-${marker}`,
+        marker,
+      }),
+    });
+  const adaLogin = signIn(ADA, 'ada', '1');
+  const boLogin = signIn(BO, 'bo', '5');
+  const tokenOf = (agentId: string) => runtime.credentials.get(agentId)!.gateway!.token;
+
+  it('each get their own token, and each call carries their own person’s bearer', async () => {
+    await ensure(adaLogin, deps, 'agent-ada', ADA);
+    await ensure(boLogin, deps, 'agent-bo', BO);
+    expect(tokenOf('agent-ada')).not.toBe(tokenOf('agent-bo'));
+    expect(deps.chatgpt.for(adaLogin)).not.toBe(deps.chatgpt.for(boLogin));
+    expect(await callCodexAs(deps, tokenOf('agent-ada'))).toBe(200);
+    expect(await callCodexAs(deps, tokenOf('agent-bo'))).toBe(200);
+    expect(seen.map((headers) => headers.authorization)).toEqual([
+      `Bearer ${JSON.parse(adaLogin.credential).tokens.access_token}`,
+      `Bearer ${JSON.parse(boLogin.credential).tokens.access_token}`,
+    ]);
+  });
+
+  it('never fronts one person’s sign-in for another’s agent, and leaves the owner’s alone', async () => {
+    await ensure(adaLogin, deps, 'agent-ada', ADA);
+    const adaTokens = deps.chatgpt.for(adaLogin);
+    // Bo's agent, never given a login of its own, is refused Ada's: no token at all.
+    expect(await ensure(adaLogin, deps, 'agent-bo', BO)).toBe('relay');
+    expect(runtime.credentials.get('agent-bo')!.gateway).toBeUndefined();
+    expect(deps.gateway.has('agent-bo')).toBe(false);
+    // Bo's agent holding a token for Bo's sign-in, then handed Ada's: its token stops working.
+    await ensure(boLogin, deps, 'agent-bo', BO);
+    const boToken = tokenOf('agent-bo');
+    expect(await ensure(adaLogin, deps, 'agent-bo', BO)).toBe('withdrawn');
+    expect(runtime.credentials.get('agent-bo')!.gateway).toBeUndefined();
+    expect(await callCodexAs(deps, boToken)).toBe(401);
+    // Ada's agent and sign-in carry on untouched.
+    expect(deps.chatgpt.for(adaLogin)).toBe(adaTokens);
+    expect(await callCodexAs(deps, tokenOf('agent-ada'))).toBe(200);
+    expect(seen.map((headers) => headers.authorization)).toEqual([
+      `Bearer ${JSON.parse(adaLogin.credential).tokens.access_token}`,
+    ]);
+  });
+
+  it('only tells owners apart when the server names both', () => {
+    expect(foreignLogin(BO, adaLogin)).toBe(true);
+    expect(foreignLogin(ADA, adaLogin)).toBe(false);
+    expect(foreignLogin(undefined, adaLogin)).toBe(false);
+    expect(foreignLogin(BO, { ...adaLogin, owner: undefined })).toBe(false);
+  });
 });
 
 describe('a probe of a login', () => {
   it('runs through the gateway with a short-lived token, never the login, and stops when done', async () => {
-    const probe = gatewayProbe('probe-1', given('1'), deps)!;
+    const probe = (await gatewayProbe('probe-1', given('1'), deps)) as {
+      env: Record<string, string>;
+      done: () => void;
+    };
     expect(JSON.stringify(probe.env)).not.toContain('REAL');
     const token = probe.env.ANTHROPIC_API_KEY!;
     expect(token.startsWith('swpg_')).toBe(true);
@@ -227,9 +375,56 @@ describe('a probe of a login', () => {
     expect(deps.gateway.probes()).toBe(0);
   });
 
-  it('is null for a login the gateway can’t front', () => {
+  it('is null for a login the gateway can’t front', async () => {
     const cursor = given('1', { provider: 'cursor', kind: 'api-key', credential: 'cursor-key' });
-    expect(gatewayProbe('probe-2', cursor, deps)).toBeNull();
+    expect(await gatewayProbe('probe-2', cursor, deps)).toBeNull();
+    expect(deps.gateway.probes()).toBe(0);
+  });
+
+  it('answers for an OpenCode ChatGPT sign-in itself, as for Codex', async () => {
+    const live = given('1', {
+      provider: 'opencode',
+      kind: 'auth-json',
+      credential: fakeOpenCodeSignIn({ expMs: Date.now() + 3_600_000 }),
+    });
+    expect(await gatewayProbe('probe-oc', live, deps)).toEqual({
+      readiness: expect.objectContaining({ status: 'authenticated' }),
+    });
+    expect(deps.gateway.probes()).toBe(0);
+  });
+
+  it('answers for Codex itself, which reaches the gateway only through configuration', async () => {
+    const live = given('1', {
+      provider: 'codex',
+      kind: 'auth-json',
+      credential: fakeChatgptSignIn({ expMs: Date.now() + 3_600_000 }),
+    });
+    expect(await gatewayProbe('probe-3', live, deps)).toEqual({
+      readiness: expect.objectContaining({ status: 'authenticated' }),
+    });
+    expect(refreshes).toBe(0);
+    // Expired, and OpenAI refuses the refresh token: signed out, saying so.
+    const stale = given('2', {
+      provider: 'codex',
+      kind: 'auth-json',
+      credential: fakeChatgptSignIn({ expMs: Date.now() - 1000, refresh: 'rt-used' }),
+    });
+    expect(await gatewayProbe('probe-4', stale, deps)).toEqual({
+      readiness: expect.objectContaining({
+        status: 'unauthenticated',
+        message: expect.stringContaining('Sign in again'),
+      }),
+    });
+    // Expired, and renewed: signed in.
+    tokenAnswer = { status: 200, body: { access_token: fakeAccessToken(Date.now() + 3_600_000) } };
+    const renewed = given('3', {
+      provider: 'codex',
+      kind: 'auth-json',
+      credential: fakeChatgptSignIn({ expMs: Date.now() - 1000, refresh: 'rt-fresh' }),
+    });
+    expect(await gatewayProbe('probe-5', renewed, deps)).toEqual({
+      readiness: expect.objectContaining({ status: 'authenticated' }),
+    });
     expect(deps.gateway.probes()).toBe(0);
   });
 });
@@ -266,15 +461,17 @@ describe('a withdrawn Vertex login', () => {
       log: silentLogger,
       send: standInSend(() => 'http://127.0.0.1:1'),
     });
-    const vertexDeps: GatewayDeps = { gateway: gw, vertex };
+    const vertexDeps: GatewayDeps = { gateway: gw, vertex, chatgpt: chatgptCache() };
     const login = given('1', { kind: 'vertex', credential: VERTEX });
-    const first = resolveGateway(AGENT, login, null, vertexDeps);
+    const first = resolveGateway(AGENT, undefined, login, null, vertexDeps);
     expect(made).toBe(1);
     // The same revision again reuses the cache.
-    resolveGateway(AGENT, login, first.record, vertexDeps);
+    resolveGateway(AGENT, undefined, login, first.record, vertexDeps);
     expect(made).toBe(1);
     // Withdrawn: the agent's route goes, and so do the cached tokens holding the opened login.
-    expect(resolveGateway(AGENT, null, first.record, vertexDeps).change).toBe('withdrawn');
+    expect(resolveGateway(AGENT, undefined, null, first.record, vertexDeps).change).toBe(
+      'withdrawn'
+    );
     vertex.for(login);
     expect(made).toBe(2);
   });

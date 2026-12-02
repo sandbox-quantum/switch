@@ -15,6 +15,8 @@ import { MANAGED_AGENTS_KEY } from './use-managed-agents-key';
 type Feed = {
   watchers: number;
   live: boolean;
+  /** What the server sends notices for while live, as it said when it opened. */
+  kinds: string[];
   onLive: Set<(live: boolean) => void>;
   stop: () => void;
 };
@@ -22,8 +24,9 @@ type Feed = {
 const feeds = new Map<string, Feed>();
 
 function startFeed(queryClient: QueryClient, serverId: string, workspaceId: string | null): Feed {
-  const feed: Feed = { watchers: 0, live: false, onLive: new Set(), stop: () => {} };
+  const feed: Feed = { watchers: 0, live: false, kinds: [], onLive: new Set(), stop: () => {} };
   const setLive = (live: boolean) => {
+    if (!live) feed.kinds = [];
     if (feed.live === live) return;
     feed.live = live;
     for (const notify of feed.onLive) notify(live);
@@ -34,6 +37,7 @@ function startFeed(queryClient: QueryClient, serverId: string, workspaceId: stri
   const off = events.on(userChangesChannel, (event) => {
     if (event.serverId !== serverId || event.workspaceId !== workspaceId) return;
     if (event.type === 'live') {
+      feed.kinds = event.kinds;
       setLive(true);
       refresh();
     } else if (event.type === 'down') {
@@ -42,8 +46,9 @@ function startFeed(queryClient: QueryClient, serverId: string, workspaceId: stri
       refresh();
     }
   });
-  void rpc.userChanges.watch(serverId, workspaceId).then((isLive) => {
-    if (stopped || !isLive) return;
+  void rpc.userChanges.watch(serverId, workspaceId).then((kinds) => {
+    if (stopped || kinds === null) return;
+    feed.kinds = kinds;
     setLive(true);
     // Live from here on, the lists are polled only rarely: read them once now, as
     // the `live` notice does, so one read before the feed was up does not stay.
@@ -57,6 +62,19 @@ function startFeed(queryClient: QueryClient, serverId: string, workspaceId: stri
   };
   return feed;
 }
+
+/**
+ * Whether the server is pushing notices of `kind` for this workspace right
+ * now, through a socket something in this window keeps open. False when
+ * nothing watches it, so a caller that is told false keeps polling.
+ */
+export function pushesChanges(serverId: string, workspaceId: string | null, kind: string): boolean {
+  const feed = feeds.get(feedKey(serverId, workspaceId));
+  return feed !== undefined && feed.live && feed.kinds.includes(kind);
+}
+
+const feedKey = (serverId: string, workspaceId: string | null) =>
+  `${serverId}\u0000${workspaceId ?? ''}`;
 
 /**
  * Keep the change socket for this server and its workspace in scope open
@@ -75,7 +93,7 @@ export function useUserChangesLive(serverId: string | null): boolean {
   const workspaceId = workspacesStore.idOnServerInScope(serverId);
   useEffect(() => {
     if (serverId === null) return;
-    const key = `${serverId}\u0000${workspaceId ?? ''}`;
+    const key = feedKey(serverId, workspaceId);
     let feed = feeds.get(key);
     if (!feed) {
       feed = startFeed(queryClient, serverId, workspaceId);

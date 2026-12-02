@@ -84,6 +84,7 @@ from switch_core.gateway.auth import (
     create_jwt,
     decode_jwt,
 )
+from switch_core.gateway.identity_sessions import IdentitySessions
 from switch_core.gateway.invite_mail import (
     InviteEmail,
     InviteEmailFailed,
@@ -199,6 +200,7 @@ def _app(
         client_lifecycle or _FakeClientLifecycle(session_factory)
     )
     app.state.sign_in_flows = SignInFlows(session_factory, _KEYRING)
+    app.state.identity_sessions = IdentitySessions(session_factory, None, _KEYRING)
     app.state.service_broker = ServiceBroker(
         session_factory=session_factory,
         keyring=_KEYRING,
@@ -218,6 +220,7 @@ def _app(
         gateway_cookie_secure=False,
         gateway_tenant_choice_enabled=False,
         gateway_max_workspaces_per_user=max_workspaces_per_user,
+        organizations_created_in_directory=False,
         one_organization_one_workspace=one_organization_one_workspace,
         gateway_signup_mode=signup_mode,
         gateway_invite_emails_per_day=invite_emails_per_day,
@@ -276,6 +279,7 @@ def _token(user_id: str, email: str, tenant_id: str | None) -> str:
         session_version=0,
         auth_time=datetime.now(UTC),
         session_id=secrets.token_urlsafe(16),
+        identity_session=None,
     )
 
 
@@ -496,6 +500,7 @@ class TestCreateTenant:
             session_version=0,
             auth_time=datetime.now(UTC),
             session_id=secrets.token_urlsafe(16),
+            identity_session=None,
         )
 
         app = _app(session_factory, signup_mode="invite_only")
@@ -522,6 +527,7 @@ class TestCreateTenant:
             session_version=0,
             auth_time=datetime.now(UTC),
             session_id=secrets.token_urlsafe(16),
+            identity_session=None,
         )
         lifecycle = ClientLifecycleService(
             provisioning=MagicMock(),
@@ -830,6 +836,7 @@ class TestWorkspaceCreationLimit:
             session_version=0,
             auth_time=datetime.now(UTC),
             session_id=secrets.token_urlsafe(16),
+            identity_session=None,
         )
 
         async with _client(
@@ -1943,8 +1950,9 @@ class TestCurrentTenantRoute:
         statement_counts: StatementCounts,
     ) -> None:
         """Checking a member's role reads their membership row, and the
-        organization only when that row does not answer, so a workspace in an
-        organization costs a member no more statements than one without."""
+        organization's members only when that row does not answer. The
+        organization row is read once more, to say whether it takes its
+        members from a directory."""
         tenant_id = f"tenant-{uuid.uuid4().hex[:8]}"
         organization_id = f"org-{uuid.uuid4().hex[:8]}"
         async with session_factory() as session:
@@ -1984,7 +1992,7 @@ class TestCurrentTenantRoute:
         assert response.status_code == 200, response.text
         statements = statement_counts.scopes[-1].statements
         assert sum("organization_members" in s for s in statements) == 1
-        assert len(statements) <= 8, statements
+        assert len(statements) <= 9, statements
 
     async def test_a_member_is_told_the_workspace_they_are_bound_to(
         self, session_factory: async_sessionmaker[AsyncSession]
@@ -2014,6 +2022,7 @@ class TestCurrentTenantRoute:
             "administers": False,
             "can_delete": False,
             "can_manage_data_protection": False,
+            "members_from_directory": False,
         }
 
     @pytest.mark.parametrize(
@@ -2108,6 +2117,7 @@ class TestOrganizationAdmins:
             # membership of their own.
             "can_delete": False,
             "can_manage_data_protection": False,
+            "members_from_directory": False,
         }
 
     async def test_an_org_admin_is_offered_and_may_switch_to_every_workspace_of_it(
@@ -2160,6 +2170,7 @@ class TestOrganizationAdmins:
             session_version=0,
             auth_time=datetime.now(UTC),
             session_id=secrets.token_urlsafe(16),
+            identity_session=None,
         )
         claims = decode_jwt(token, _KEYRING)
         claims["auth_time"] = int(signed_in.timestamp())
@@ -3178,7 +3189,6 @@ class TestBudgetRoutes:
                 )
             )
 
-    @pytest.mark.usefixtures("hosted_v2_on")
     async def test_each_budget_change_is_recorded_with_before_and_after(
         self, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:
@@ -3228,7 +3238,6 @@ class TestBudgetRoutes:
         assert rows[1].details == {"before": terms, "after": after}
         assert rows[2].details == {"before": after}
 
-    @pytest.mark.usefixtures("hosted_v2_on")
     async def test_a_budget_change_that_fails_records_nothing(
         self, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:
@@ -3253,7 +3262,6 @@ class TestBudgetRoutes:
         rows = await self._budget_audit(session_factory)
         assert [r.action for r in rows] == ["budget.created"]
 
-    @pytest.mark.usefixtures("hosted_v2_on")
     async def test_a_daily_ai_cap_can_t_be_set_but_an_old_one_still_reads(
         self, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:
@@ -3297,7 +3305,7 @@ class TestBudgetRoutes:
         session_factory: async_sessionmaker[AsyncSession],
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        """The v1/v2 switch: with hosted agents v2 on, each entry carries the
+        """The box-cluster switch: with a box cluster, each entry carries the
         member names over HTTP, not just in the handler's return value."""
         from switch_core import box_cluster
         from switch_core.db.audit import AuditAction, record_audit_event
@@ -3846,6 +3854,7 @@ class TestRetentionRoutes:
             session_version=0,
             auth_time=datetime.now(UTC),
             session_id=secrets.token_urlsafe(16),
+            identity_session=None,
         )
 
         async with _client(_app(session_factory), operator) as client:
@@ -3882,6 +3891,7 @@ class TestRetentionRoutes:
             session_version=0,
             auth_time=datetime.now(UTC),
             session_id=secrets.token_urlsafe(16),
+            identity_session=None,
         )
         async with _client(_app(session_factory), admin) as client:
             set_by_admin = await client.put(
@@ -4342,6 +4352,7 @@ class TestErasureRoutes:
             session_version=0,
             auth_time=datetime.now(UTC),
             session_id=secrets.token_urlsafe(16),
+            identity_session=None,
         )
         person_id = await self._person(session_factory, "ana")
 

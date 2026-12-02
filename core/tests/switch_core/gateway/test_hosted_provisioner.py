@@ -74,8 +74,8 @@ async def _owner_and_machine(factory, *, email: str, state: str = "provisioning"
             desired_state="running",
             stop_reason=None,
             revision=1,
+            backend="box",
         )
-        machine.backend = "box"  # box provisioning made it
         await session.commit()
         return owner, machine.id
 
@@ -111,7 +111,7 @@ async def provisioner_app(session_factory):
     owner, machine_id = await _owner_and_machine(session_factory, email="p@example.com")
     settings = HostedControllerSettings(
         allowed_tenant_ids=[require_tenant_id()],
-        # The config below runs box provisioning, hosted agents v2's: every
+        # The config below runs box provisioning: every
         # account is said with "*".
         allowed_user_ids=["*"],
         token=TOKEN,
@@ -122,8 +122,11 @@ async def provisioner_app(session_factory):
         keyring=TEST_KEYRING,
         hosted_idle_stop_minutes=0,
         hosted_disk_retention_days=7,
+        # No onboarding grace unless a test asks: today's rules.
+        hosted_onboarding_grace_hours=0,
         hosted_launch_capacity=5,
         hosted_launch_capacity_per_workspace=0,
+        hosted_boxes_per_person=0,
         hosted_pool_size=0,
         hosted_agents_enabled=True,
         hosted_provisions_per_minute=5,
@@ -691,7 +694,6 @@ async def test_a_node_type_is_never_sent_as_a_box_size(provisioner_app) -> None:
     assert (await _claim(app))["size"] is None
 
 
-@pytest.mark.usefixtures("hosted_v2_on")
 async def test_a_v1_machine_is_never_asked_for(provisioner_app) -> None:
     """Core's half: a `vm` row is `serve`'s, so box provisioning never asks
     the provisioner for it, while the `box` row beside it is asked for."""
@@ -760,12 +762,11 @@ async def test_a_claim_with_hosted_agents_switched_off_is_blocked(
     assert (await _entries(app.factory))[-1].details["step"] == "blocked"
 
 
-@pytest.mark.usefixtures("hosted_v2_on")
 @pytest.mark.parametrize("unset", ["allowed_tenant_ids", "allowed_user_ids"])
 async def test_an_unset_list_asks_for_no_box_and_blocks_a_claim(
     provisioner_app, unset: str
 ) -> None:
-    """With hosted agents v2 on, an unset list admits nobody: no box is asked
+    """With a box cluster, an unset list admits nobody: no box is asked
     for, and a request already written is blocked at its claim. `"*"` admits
     everyone again."""
     app = provisioner_app

@@ -13,7 +13,12 @@ from switch_core.authz import Principal, can_delete_api_key, owns
 from switch_core.bridges.agent.registration_bootstrap import RETIRED_KEY_TYPE
 from switch_core.config import SwitchConfig
 from switch_core.db.audit import AuditAction, record_audit_event
-from switch_core.db.models import HASH_ONLY_KEY_TYPES, ApiKey, User
+from switch_core.db.models import (
+    HASH_ONLY_KEY_TYPES,
+    ApiKey,
+    User,
+    require_tenant_id,
+)
 from switch_core.db.stores.agent_store import AgentStore
 from switch_core.db.stores.api_key_store import ApiKeyStore
 from switch_core.db.stores.user_store import UserStore
@@ -200,7 +205,11 @@ async def reveal_api_key(
     config: Annotated[SwitchConfig, Depends(get_config)],
 ) -> RevealKeyResponse:
     key = await api_key_store.get(session, key_id)
-    if key is None or key.type in HASH_ONLY_KEY_TYPES:
+    if (
+        key is None
+        or key.tenant_id != require_tenant_id()
+        or key.type in HASH_ONLY_KEY_TYPES
+    ):
         raise HTTPException(status_code=404, detail="API key not found")
     if key.user_id != user.id:
         raise HTTPException(status_code=403, detail="Not authorized to reveal this key")
@@ -235,7 +244,11 @@ async def delete_api_key(
     is_admin: Annotated[bool, Depends(get_tenant_is_admin)],
 ) -> dict[str, bool]:
     key = await api_key_store.get(session, key_id)
-    if key is None or key.type in HASH_ONLY_KEY_TYPES:
+    if (
+        key is None
+        or key.tenant_id != require_tenant_id()
+        or key.type in HASH_ONLY_KEY_TYPES
+    ):
         raise HTTPException(status_code=404, detail="API key not found")
     if not can_delete_api_key(
         Principal(user.id, is_admin),

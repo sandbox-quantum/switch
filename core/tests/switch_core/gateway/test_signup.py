@@ -54,8 +54,8 @@ def _hosted_settings(tenants: list[str] | None) -> HostedControllerSettings:
     """The real settings model, not a stand-in, so a field added to it (the
     account list, say) is there with its default rather than missing."""
     return HostedControllerSettings(
-        # None here means every workspace, said explicitly ("*"): with hosted
-        # agents v2 on, an unset list is nobody.
+        # None here means every workspace, said explicitly ("*"): with a box
+        # cluster, an unset list is nobody.
         allowed_tenant_ids=(["*"] if box_cluster_on() else None)
         if tenants is None
         else tenants,
@@ -78,11 +78,12 @@ async def signup_app(session_factory):
         gateway_signup_max_per_hour=20,
         gateway_signup_refused_header=None,
         gateway_password_login_enabled=True,
-        gateway_oidc_enabled=False,
+        gateway_sso_enabled=False,
         gateway_oidc_provider_label=None,
         gateway_oidc_login_options=[],
         hosted_launch_capacity=2,
         hosted_launch_capacity_per_workspace=0,
+        hosted_boxes_per_person=0,
         hosted_pool_size=0,
         hosted_provisions_per_minute=5,
         hosted_box_ceiling=50,
@@ -269,6 +270,7 @@ async def test_open_signup_signs_in_an_account_in_no_workspace_that_then_creates
         gateway_signup_mode="open",
         gateway_max_workspaces_per_user=3,
         one_organization_one_workspace=True,
+        organizations_created_in_directory=False,
     )
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=workspaces),
@@ -293,7 +295,7 @@ async def test_disabled_signup_is_refused(signup_app):
 
 
 async def test_with_a_warm_pool_a_signup_makes_no_box(signup_app) -> None:
-    """With v2's box provisioning on and a warm pool, a box is taken from
+    """With a box cluster and a warm pool, a box is taken from
     the pool, or made, at the person's first start, never at sign-up: the
     answer still says nothing is wrong."""
     app = signup_app
@@ -308,7 +310,7 @@ async def test_with_a_warm_pool_a_signup_makes_no_box(signup_app) -> None:
 async def test_with_no_warm_pool_a_v2_signup_still_warms_a_machine(
     signup_app, monkeypatch
 ) -> None:
-    """With v2 on and no pool, a sign-up asks for the person's machine as it
+    """With a box cluster and no pool, a sign-up asks for the person's machine as it
     did before the pool."""
     from switch_core.gateway import auth_routes
     from switch_core.gateway.schemas import SignupMachine
@@ -909,7 +911,7 @@ async def test_a_sign_in_warms_the_machine_where_getting_started_on_the_web_is_o
 
 
 async def test_with_a_warm_pool_a_sign_in_takes_no_box(signup_app) -> None:
-    """With v2's box provisioning on and a warm pool, a sign-in where getting
+    """With a box cluster and a warm pool, a sign-in where getting
     started on the web is on starts nothing, as a sign-up doesn't: pool boxes
     go to people when they first start."""
     app = signup_app

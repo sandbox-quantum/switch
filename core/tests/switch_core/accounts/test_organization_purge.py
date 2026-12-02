@@ -526,7 +526,7 @@ async def test_a_failed_account_is_recorded_and_retried_after_the_organization_w
 async def test_tearing_down_a_box_machine_revokes_its_controller(
     session_factory: async_sessionmaker[AsyncSession], backend: str, revoked: bool
 ) -> None:
-    """A hosted agents v2 box keeps its disk, which holds its controller
+    """A box keeps its disk, which holds its controller
     credential: tearing its machine down revokes the controller at once, and
     every process is told. A v1 machine is torn down as before."""
     import dataclasses
@@ -596,8 +596,8 @@ async def test_a_box_revoke_that_fails_never_stops_a_purge(
             desired_state="running",
             stop_reason=None,
             revision=3,
+            backend="box",
         )
-        machine.backend = "box"
         await link_controller(session, machine)
         await session.commit()
         machine_id = machine.id

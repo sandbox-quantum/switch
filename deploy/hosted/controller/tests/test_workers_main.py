@@ -5,6 +5,7 @@ from __future__ import annotations
 import io
 import json
 import logging
+import re
 import threading
 from pathlib import Path
 from types import SimpleNamespace
@@ -14,9 +15,12 @@ import pytest
 
 from switch_hosted_controller import box_scaler, restart_actions, workers_main
 from switch_hosted_controller.workers_main import (
+    SLOW_CALL_S,
+    SLOW_ROUND_S,
     FreshCore,
     InClusterKubeApi,
     InClusterRestartKubeApi,
+    Timed,
     Workers,
     WorkersConfigError,
     build,
@@ -521,7 +525,7 @@ def test_it_starts_and_stops_on_the_in_cluster_account(
     monkeypatch.setattr(restart_actions.ssl, "create_default_context", lambda cafile=None: None)
     env, sa = _mounts(tmp_path)
     workers, interval = build(env, sa)
-    assert interval == 10.0 and isinstance(workers.kube, InClusterKubeApi)
+    assert interval == 10.0 and isinstance(workers.kube.inner, InClusterKubeApi)
     assert workers.restart is not None and workers.cluster is not None
     assert "kubeconfig" not in Path(workers_main.__file__).read_text().lower()
     stop = threading.Event()
@@ -565,12 +569,109 @@ def test_one_info_line_a_round_with_counts_only(
     workers = _workers(tmp_path, SCALER_AND_EVICTIONS, {M1: NS1, M2: NS2}, kube=kube)
     with caplog.at_level(logging.INFO, logger="switch_hosted_controller.workers_main"):
         workers.run_round()
-    rounds = [r.getMessage() for r in caplog.records if r.getMessage().startswith("Round:")]
-    assert rounds == [
-        "Round: boxes=2 legacy_names=0 scaled=1 evicted=0 box_map=ok scaler=ok evictions=ok"
-        " box_facts=off cluster_report=off restart=off"
-    ]
-    assert NS1 not in rounds[0] and M1 not in rounds[0]
+    rounds = [r for r in caplog.records if r.getMessage().startswith("Round:")]
+    assert [r.levelno for r in rounds] == [logging.INFO]
+    [line] = [r.getMessage() for r in rounds]
+    # Counts, fixed words and each step's time: never a box's name or id.
+    assert re.fullmatch(
+        r"Round: boxes=2 legacy_names=0 scaled=1 evicted=0 box_map=ok scaler=ok evictions=ok"
+        r" box_facts=off cluster_report=off restart=off took=\d+\.\ds"
+        r" \(box_map=\d+\.\ds scaler=\d+\.\ds eviction_watch=\d+\.\ds\)",
+        line,
+    ), line
+    assert NS1 not in line and M1 not in line
+
+
+def test_a_slow_call_is_named_by_its_client_and_method_only(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    class Client:
+        _private = "passes through"
+
+        def prepare(self, machine_id: str) -> dict:
+            return {"code": CODE_IN_ANSWER}
+
+    ticks = iter([0.0, SLOW_CALL_S + 1, 100.0, 100.5])
+    timed = Timed(Client(), "core", clock=lambda: next(ticks))
+    with caplog.at_level(logging.INFO, logger="switch_hosted_controller.workers_main"):
+        assert timed.prepare(M1) == {"code": CODE_IN_ANSWER}  # slow
+        timed.prepare(M1)  # quick: nothing said
+    said = [r.getMessage() for r in caplog.records]
+    assert said == [f"Slow call: core.prepare took {SLOW_CALL_S + 1:.1f}s."]
+    assert timed._private == "passes through"
+    assert isinstance(timed.inner, Client)
+
+
+CODE_IN_ANSWER = "ANSWER-CANARY-never-logged"
+
+
+def test_a_slow_round_is_a_warning_naming_each_steps_time(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A round over `SLOW_ROUND_S` is logged as a warning, with the time each
+    step took, so the next slow round says where it waited."""
+    clock = [0.0]
+
+    def monotonic() -> float:
+        clock[0] += SLOW_ROUND_S / 4
+        return clock[0]
+
+    workers = _workers(tmp_path, SCALER_AND_EVICTIONS, {M1: NS1, M2: NS2})
+    monkeypatch.setattr(workers_main.time, "monotonic", monotonic)
+    with caplog.at_level(logging.INFO, logger="switch_hosted_controller.workers_main"):
+        workers.run_round()
+    [line] = [r for r in caplog.records if r.getMessage().startswith("Round:")]
+    assert line.levelno == logging.WARNING
+    assert "took=" in line.getMessage() and "scaler=" in line.getMessage()
+    assert NS1 not in line.getMessage() and M1 not in line.getMessage()
+
+
+def test_a_round_with_every_slow_call_hanging_still_finishes_quickly(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """metrics-server and the box events both hang until their timeouts, on
+    every call, with ten nodes and four boxes: the round still finishes in
+    seconds, each failure is a warning, and the round moves on."""
+    clock = [0.0]
+    monkeypatch.setattr(workers_main.time, "monotonic", lambda: clock[0])
+
+    class Hung(FakeKube):
+        def __init__(self) -> None:
+            super().__init__()
+            self.metrics_asked = 0
+            self.events_asked = 0
+
+        def events(self, namespace: str) -> list[dict[str, Any]]:
+            self.events_asked += 1
+            clock[0] += box_scaler.KUBE_CALL_TIMEOUT_S
+            raise TimeoutError("timed out")
+
+        def _call(self, method: str, path: str, body: Any = None, timeout: float = 20) -> dict:
+            if path.startswith("/api/v1/nodes"):
+                return {"items": [{"metadata": {"name": f"node-{n}"}} for n in range(10)]}
+            if path.startswith("/apis/metrics.k8s.io/"):
+                self.metrics_asked += 1
+                clock[0] += timeout
+                raise TimeoutError("timed out")
+            return super()._call(method, path, body, timeout)
+
+    kube = Hung()
+    boxes = {M1: NS1, M2: NS2, M3: NS3, M4: NS4}
+    workers = _workers(tmp_path, ALL_ON, boxes, kube=kube)
+    with caplog.at_level(logging.INFO):
+        outcome = workers.run_round()
+    assert clock[0] <= 15
+    assert kube.metrics_asked == 1 and kube.events_asked == 1
+    assert outcome["cluster_report"] == "ok" and outcome["evictions"] == "ok"
+    said = [r.getMessage() for r in caplog.records]
+    assert any("Node memory unreadable" in m for m in said)
+    assert any("Box events unreadable (TimeoutError)" in m for m in said)
+
+
+M3 = "33333333-3333-3333-3333-333333333333"
+M4 = "44444444-4444-4444-4444-444444444444"
+NS3 = "agents-user-k1-1111111111111111"
+NS4 = "agents-user-k1-2222222222222222"
 
 
 # ── Registration codes, with the scaler ──────────────────────────────────────
@@ -842,7 +943,7 @@ def test_the_mount_setting_is_no_longer_needed(
     assert callable(workers._box_map) and "no longer read" in caplog.text
     env.pop("SWITCH_HOSTED_WORKERS_BOX_MAP")
     workers, _ = build(env, sa)
-    assert workers._box_map == workers.kube.box_map
+    assert workers._box_map == workers.kube.inner.box_map
 
 
 # ── The fast passes between full rounds ─────────────────────────────────
@@ -1449,3 +1550,50 @@ def test_the_removals_list_is_read_by_name_and_a_missing_one_is_empty() -> None:
 
     answers.append(HTTPError("u", 404, "x", None, None))  # type: ignore[arg-type]
     assert api.box_removals() == {}
+
+
+# ── A full round reports only what changed ───────────────────────────────────
+
+
+def test_a_full_round_with_nothing_changed_reports_no_box(tmp_path: Path) -> None:
+    """One report a box per round was one call to Core a box every round, for every box, changed or not."""
+    core, kube = FakeCore([_running(M1), _running(M2)]), FakeKube()
+    workers = _workers(tmp_path, SCALER, {M1: NS1, M2: NS2}, core=core, kube=kube)
+    workers.run_round()
+    assert sorted(machine for machine, _ in core.observed) == [M1, M2]
+    for _ in range(3):
+        workers.run_round()
+    assert len(core.observed) == 2
+
+
+def test_a_box_is_reported_again_when_core_moves_its_revision_or_state(tmp_path: Path) -> None:
+    """Core needs `running` at a new revision, or it times the start out; and a state Core changed on its own (an
+    error it timed out) is told what the box is doing, as before."""
+    core, kube = FakeCore([_running(M1)]), FakeKube()
+    workers = _workers(tmp_path, SCALER, {M1: NS1}, core=core, kube=kube)
+    workers.run_round()
+    core.listed = [{**_running(M1), "revision": 4}]
+    workers.run_round()
+    core.listed = [{**_running(M1), "revision": 4, "state": "error"}]
+    workers.run_round()
+    workers.run_round()
+    assert core.observed == [(M1, {"state": "running"})] * 3
+
+
+def test_a_report_core_did_not_take_is_sent_again_next_round(tmp_path: Path) -> None:
+    class OnceRefused(FakeCore):
+        refused = False
+
+        def observe(self, machine_id: str, state: str, revision: int, error=None, **extra) -> None:  # type: ignore[no-untyped-def]
+            if not self.refused:
+                self.refused = True
+                raise RuntimeError("Core call failed")
+            super().observe(machine_id, state, revision, error, **extra)
+
+    core, kube = OnceRefused([_running(M1)]), FakeKube()
+    workers = _workers(tmp_path, SCALER, {M1: NS1}, core=core, kube=kube)
+    workers.run_round()
+    assert core.observed == []
+    workers.run_round()
+    workers.run_round()
+    assert core.observed == [(M1, {"state": "running"})]

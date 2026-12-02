@@ -10,11 +10,11 @@ from switch_core.db.models import (
     User,
 )
 from switch_core.db.stores.hosted_machine_store import (
-    BOX_WORKSPACES_FULL,
     MACHINE_BEING_REMOVED,
     MACHINE_NEEDS_ADMIN,
     MACHINE_NEEDS_ATTENTION,
     MACHINE_STOPPED_BY_ADMIN,
+    MACHINE_WORKSPACES_FULL,
     MACHINES_FULL,
     MAX_MACHINE_WORKSPACES,
     CloudMachineConflict,
@@ -82,6 +82,7 @@ async def claim_both(factory, owner_id, capacity=2):
             now=datetime.now(UTC),
             revoke=_no_revoke,
             per_workspace=0,
+            per_person=0,
             pool_pick=None,
         )
         await session.commit()
@@ -106,6 +107,7 @@ async def claimed_change(factory, owner_id, tenant_id=TENANT_ZERO_ID):
                 now=datetime.now(UTC),
                 revoke=_no_revoke,
                 per_workspace=0,
+                per_person=0,
                 pool_pick=None,
             )
             await session.commit()
@@ -143,12 +145,20 @@ async def test_a_claim_says_what_it_changed(factory):
         row.stop_reason = "owner"
         await session.commit()
     assert await claimed_change(factory, "owner-a") == "restarted"
-    async with factory() as session:
-        row = await CloudMachineStore().get(session, machine.id)
-        row.desired_state = "retained"
-        await session.commit()
-    assert await claimed_change(factory, "owner-a", TENANT_B) == "joined_workspace"
+    # Another workspace gets a box of its own: new there, never a join.
+    assert await claimed_change(factory, "owner-a", TENANT_B) == "new"
     assert await claimed_change(factory, "owner-a", TENANT_B) is None
+    # A v1 machine still joins a second workspace.
+    await seed(
+        factory,
+        owner_id="owner-b",
+        state="ready",
+        desired_state="retained",
+        stop_reason=None,
+        revision=1,
+    )
+    assert await claimed_change(factory, "owner-b", TENANT_B) == "joined_workspace"
+    assert await claimed_change(factory, "owner-b", TENANT_B) is None
 
 
 async def test_claim_creates_a_queued_machine(factory):
@@ -651,6 +661,15 @@ async def test_a_machine_is_its_owner_s_in_every_workspace(factory):
 
 
 async def test_joining_from_another_workspace_reuses_the_machine(factory):
+    """A v1 machine: a box serves one workspace, so only a v1 machine joins."""
+    await seed(
+        factory,
+        owner_id="owner-a",
+        state="queued",
+        desired_state="running",
+        stop_reason=None,
+        revision=1,
+    )
     first, here = await claim_both(factory, "owner-a")
     observed = datetime.now(UTC)
     async with factory() as session:
@@ -730,13 +749,29 @@ async def test_capacity_counts_machines_in_every_workspace(factory):
     with pytest.raises(CloudMachineConflict) as raised:
         await claim_in(factory, TENANT_B, "owner-b", capacity=1)
     assert str(raised.value) == MACHINES_FULL
-    # Joining takes no machine of its own.
-    machine, _workspace = await claim_in(factory, TENANT_B, "owner-a", capacity=1)
-    assert machine.owner_id == "owner-a"
+    # Joining takes no machine of its own (a v1 machine: a box joins nothing).
+    await seed(
+        factory,
+        owner_id="owner-c",
+        state="ready",
+        desired_state="running",
+        stop_reason=None,
+        revision=1,
+    )
+    machine, _workspace = await claim_in(factory, TENANT_B, "owner-c", capacity=1)
+    assert machine.owner_id == "owner-c"
 
 
 async def test_a_machine_serves_at_most_eight_workspaces(factory):
-    machine = await claim(factory, "owner-a")
+    """A v1 machine: a box serves one workspace, so only a v1 machine joins more."""
+    machine = await seed(
+        factory,
+        owner_id="owner-a",
+        state="ready",
+        desired_state="running",
+        stop_reason=None,
+        revision=1,
+    )
     joined, refused = OTHER_WORKSPACES[:-1], OTHER_WORKSPACES[-1]
     for tenant_id in joined:
         await claim_in(factory, tenant_id, "owner-a")
@@ -745,8 +780,7 @@ async def test_a_machine_serves_at_most_eight_workspaces(factory):
     )
     with pytest.raises(CloudMachineConflict) as raised:
         await claim_in(factory, refused, "owner-a")
-    # A claim makes a box, so it reads as the person's cloud box.
-    assert str(raised.value) == BOX_WORKSPACES_FULL
+    assert str(raised.value) == MACHINE_WORKSPACES_FULL
     assert refused not in await tenants_of_cloud_machine(factory, machine.id)
     # A workspace it already serves still has it.
     again, _workspace = await claim_in(factory, joined[0], "owner-a")

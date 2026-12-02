@@ -51,11 +51,15 @@ def _app(session_factory: async_sessionmaker[AsyncSession]) -> FastAPI:
     app.include_router(team_survey_router)
     app.include_router(license_router)
     app.dependency_overrides[gw_deps.get_session] = _session_dep
+    app.dependency_overrides[gw_deps.get_system_session] = _session_dep
     app.dependency_overrides[gw_deps.get_session_factory] = lambda: session_factory
     app.dependency_overrides[gw_deps.get_user_store] = lambda: _USER_STORE
     app.dependency_overrides[gw_deps.get_config] = lambda: SimpleNamespace(
-        keyring=_KEYRING, gateway_tenant_choice_enabled=False
+        keyring=_KEYRING,
+        gateway_tenant_choice_enabled=False,
+        gateway_onboarding_enabled=False,
     )
+    app.state.hosted_controller_settings = None
     return app
 
 
@@ -90,6 +94,7 @@ def _client(app: FastAPI, user_id: str | None) -> httpx.AsyncClient:
             session_version=0,
             auth_time=datetime.now(UTC),
             session_id=secrets.token_urlsafe(16),
+            identity_session=None,
         )
     return httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url="http://test", cookies=cookies
@@ -117,6 +122,24 @@ class TestTeamSurvey:
         assert "Security / Compliance" in body["choices"]["role"]
         assert set(body["choices"]) == {"company_size", "role", "use_cases"}
         assert "Agents in Slack or Teams" in body["choices"]["use_cases"]
+
+    async def test_asks_only_someone_who_created_an_organization(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        user_id = await _seed_user(session_factory)
+        app = _app(session_factory)
+        async with _client(app, user_id) as client:
+            joined = (await client.get("/auth/me/team-survey")).json()
+        assert joined["asked"] is False
+
+        async with session_factory() as session:
+            user = await _USER_STORE.get(session, user_id)
+            assert user is not None
+            user.organizations_created = 1
+            await session.commit()
+        async with _client(app, user_id) as client:
+            created = (await client.get("/auth/me/team-survey")).json()
+        assert created["asked"] is True
 
     async def test_keeps_the_answers_on_the_person(
         self, session_factory: async_sessionmaker[AsyncSession]
@@ -217,6 +240,27 @@ class TestLicense:
             after = (await client.get("/auth/me/license")).json()
         assert after["accepted_version"] == version
         assert after["accepted_at"] is not None
+
+    async def test_accepting_starts_the_persons_cloud_machine(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        warmed: list[tuple[str, str | None]] = []
+
+        async def _warm(factory, user_id, tenant_id, config, settings) -> None:
+            warmed.append((user_id, tenant_id))
+
+        monkeypatch.setattr(license_acceptance, "warm_after_sign_in", _warm)
+        user_id = await _seed_user(session_factory)
+        async with _client(_app(session_factory), user_id) as client:
+            version = (await client.get("/license")).json()["version"]
+            refused = await client.put("/auth/me/license", json={"version": "older"})
+            assert refused.status_code == 409
+            assert warmed == []
+            accepted = await client.put("/auth/me/license", json={"version": version})
+        assert accepted.status_code == 200, accepted.text
+        assert [each[0] for each in warmed] == [user_id]
 
     async def test_refuses_a_version_that_is_not_the_current_one(
         self, session_factory: async_sessionmaker[AsyncSession]

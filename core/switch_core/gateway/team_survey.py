@@ -1,5 +1,7 @@
-"""The "Tell us about your team" questions, which each person answers once
-where the dashboard onboards people (`gateway_onboarding`).
+"""The "Tell us about your team" questions, which each person who set up an
+organization answers once where the dashboard onboards people
+(`gateway_onboarding`), right after setting it up. Someone who joined an
+organization, by invitation or otherwise, is not asked.
 
 The choices live here and nowhere else: the dashboard draws the questions from
 `GET /auth/me/team-survey`, and an answer that is not one of them is refused.
@@ -75,6 +77,8 @@ class TeamSurveyView(BaseModel):
     choices: TeamSurveyChoices
     answers: TeamSurveyAnswers | None
     answered_at: datetime | None
+    # Whether the dashboard asks this person: they created an organization.
+    asked: bool
 
 
 def _view(user: User) -> TeamSurveyView:
@@ -89,6 +93,7 @@ def _view(user: User) -> TeamSurveyView:
         if user.team_survey is None
         else TeamSurveyAnswers.model_construct(**user.team_survey),
         answered_at=user.team_survey_answered_at,
+        asked=user.organizations_created > 0,
     )
 
 

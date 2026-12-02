@@ -495,16 +495,16 @@ async def test_a_v1_machine_gone_before_the_claim_leaves_only_the_box_rules(
     app.settings.allowed_user_ids = None
     await _make_vm(app, state="stopped", desired_state="stopped", stop_reason="idle")
     looks: list[int] = []
-    real = CloudMachineStore.live_for_owner
+    real = CloudMachineStore.live_for
 
-    async def gone_after_first_look(self, session, owner_id):  # type: ignore[no-untyped-def]
-        found = await real(self, session, owner_id)
+    async def gone_after_first_look(self, session, owner_id, tenant_id):  # type: ignore[no-untyped-def]
+        found = await real(self, session, owner_id, tenant_id)
         looks.append(1)
         if len(looks) == 1:
             await _no_machine(app)
         return found
 
-    monkeypatch.setattr(CloudMachineStore, "live_for_owner", gone_after_first_look)
+    monkeypatch.setattr(CloudMachineStore, "live_for", gone_after_first_look)
     answered = await app.client.post("/hosted-machines/ensure")
     assert answered.status_code == 503, answered.text
     assert answered.json()["detail"] == MACHINES_DISABLED

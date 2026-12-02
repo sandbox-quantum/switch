@@ -486,6 +486,14 @@
         "verb": "get"
       },
       {
+        "group": "metrics.k8s.io",
+        "name": "box-0",
+        "namespace": "(box)",
+        "resource": "pods",
+        "subresource": "",
+        "verb": "get"
+      },
+      {
         "group": "",
         "name": "",
         "namespace": "(box)",
@@ -500,6 +508,14 @@
         "resource": "nodes",
         "subresource": "",
         "verb": "list"
+      },
+      {
+        "group": "",
+        "name": "box-0",
+        "namespace": "(box)",
+        "resource": "pods",
+        "subresource": "",
+        "verb": "patch"
       },
       {
         "group": "",
@@ -531,6 +547,14 @@
         "group": "",
         "name": "",
         "namespace": "(box)",
+        "resource": "configmaps",
+        "subresource": "",
+        "verb": "create"
+      },
+      {
+        "group": "",
+        "name": "",
+        "namespace": "switch-hosted",
         "resource": "configmaps",
         "subresource": "",
         "verb": "create"
@@ -611,6 +635,14 @@
         "group": "",
         "name": "switch-ca",
         "namespace": "(box)",
+        "resource": "configmaps",
+        "subresource": "",
+        "verb": "get"
+      },
+      {
+        "group": "",
+        "name": "box-rollout",
+        "namespace": "switch-hosted",
         "resource": "configmaps",
         "subresource": "",
         "verb": "get"
@@ -736,6 +768,22 @@
         "verb": "list"
       },
       {
+        "group": "apps",
+        "name": "box",
+        "namespace": "(box)",
+        "resource": "statefulsets",
+        "subresource": "",
+        "verb": "patch"
+      },
+      {
+        "group": "",
+        "name": "box-rollout",
+        "namespace": "switch-hosted",
+        "resource": "configmaps",
+        "subresource": "",
+        "verb": "update"
+      },
+      {
         "group": "",
         "name": "box-map",
         "namespace": "switch-hosted",
@@ -764,6 +812,14 @@
         "name": "pool-map",
         "namespace": "switch-hosted",
         "resource": "secrets",
+        "subresource": "",
+        "verb": "update"
+      },
+      {
+        "group": "networking.k8s.io",
+        "name": "agent-egress",
+        "namespace": "(box)",
+        "resource": "networkpolicies",
         "subresource": "",
         "verb": "update"
       }

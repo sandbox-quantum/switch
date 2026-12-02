@@ -155,8 +155,9 @@ export function GiveMachineLogin({
       machineName={machine.name}
       provider={provider}
       providerName={providerDisplayName(provider) ?? provider}
-      kinds={providerLoginKinds(provider, true)}
+      kinds={providerLoginKinds(provider, true, machine.cloud)}
       thisComputer
+      browser={null}
       queryKey={[MANAGED_AGENTS_KEY, serverId]}
       give={async (login) => {
         if (sealTo === null) throw new Error(`There is no key to seal ${machine.name}’s login to.`);

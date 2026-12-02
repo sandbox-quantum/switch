@@ -866,6 +866,41 @@ describe('the release Switch names', () => {
     expect(installed).toEqual(['0.2.0']);
   });
 
+  it('reports at the attached floor once a report taken after the socket attached went out', async () => {
+    let clock = Date.now();
+    const step = async (ms: number) => {
+      clock += ms;
+      await delay(200);
+    };
+    core.reportWithinS = 1;
+    core.attachedReportWithinS = 5;
+    core.setAssignment({ revision: 1, agents: [] });
+    running = runController({ ...deps(), now: () => clock }, stop.signal);
+    await waitFor(() => core.streamCount === 1 && core.statusReports.length >= 1, 'attached');
+    await delay(200);
+
+    let sent = core.statusReports.length;
+    await step(1_100);
+    expect(core.statusReports.length).toBe(sent + 1);
+    sent = core.statusReports.length;
+    // Past `report_within_s`, short of `attached_report_within_s`.
+    await step(1_100);
+    await step(1_100);
+    expect(core.statusReports.length).toBe(sent);
+    await step(3_000);
+    expect(core.statusReports.length).toBe(sent + 1);
+
+    // A new socket starts over at `report_within_s`.
+    core.closeStreams();
+    await waitFor(() => core.streamCount === 1, 'attached again');
+    await delay(200);
+    sent = core.statusReports.length;
+    await step(1_100);
+    expect(core.statusReports.length).toBe(sent + 1);
+    stop.abort();
+    expect(await running).toBe('stopped');
+  });
+
   it('is left alone by a controller that does not update itself', async () => {
     core.setAssignment({ revision: 1, agents: [agent(1)] });
     core.controllerRelease = release;

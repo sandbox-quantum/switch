@@ -207,6 +207,8 @@ function CloudMachinePanel({
   refresh: () => Promise<void>;
 }) {
   const [busy, setBusy] = useState(false);
+  const { session } = useAuth();
+  const workspace = session?.tenant?.name ?? null;
   const shown = machinePresentation(machine, Date.now());
   const act = async (action: MachineAction) => {
     setBusy(true);
@@ -230,6 +232,12 @@ function CloudMachinePanel({
             title={shown.problem ?? undefined}
           />
           {shown.problem && <p className="text-foreground-warning">{shown.problem}</p>}
+          {/* Each workspace has its own cloud box: say whose this one is. */}
+          {workspace && (
+            <p className="text-[var(--fg-dim)]">
+              This cloud box belongs to {workspace}. Its files stay in this workspace.
+            </p>
+          )}
           {shown.disk && (
             <p className="text-[var(--fg-dim)]">
               Disk {shown.disk.usedPercent}% used{shown.disk.low ? ", running low" : ""}
