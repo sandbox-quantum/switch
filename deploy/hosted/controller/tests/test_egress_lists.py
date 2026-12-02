@@ -1334,15 +1334,15 @@ def test_host_rules_become_squid_rules_first_match_wins() -> None:
     assert files[HOST_RULES_CONF].splitlines()[1:] == [
         "acl switch_box_login proxy_auth REQUIRED",
         f'acl switch_rule_1 dstdomain -n "{SQUID_BOXES_DIR}/_rules-1.list"',
-        "note switch_category allow:ok switch_rule_1",
+        "note switch_category allow:ok switch_box_login switch_rule_1",
         f'acl switch_rule_2 dstdomain -n "{SQUID_BOXES_DIR}/_rules-2.list"',
-        "note switch_category block:bad switch_rule_2 !switch_rule_1",
+        "note switch_category block:bad switch_box_login switch_rule_2 !switch_rule_1",
         "http_access deny switch_box_login switch_rule_2 !switch_rule_1",
         f'acl switch_rule_3 dst "{SQUID_BOXES_DIR}/_rules-3.list"',
-        "note switch_category block:bad switch_rule_3 !switch_rule_1 !switch_rule_2",
+        "note switch_category block:bad switch_box_login switch_rule_3 !switch_rule_1 !switch_rule_2",
         "http_access deny switch_box_login switch_rule_3 !switch_rule_1 !switch_rule_2",
         f'acl switch_rule_4 dstdomain -n "{SQUID_BOXES_DIR}/_rules-4.list"',
-        "note switch_category allow:ok switch_rule_4 !switch_rule_1 !switch_rule_2 !switch_rule_3",
+        "note switch_category allow:ok switch_box_login switch_rule_4 !switch_rule_1 !switch_rule_2 !switch_rule_3",
     ]
     # Repeats and what `.example.com` covers are dropped, which squid would refuse in one list.
     assert files["_rules-2.list"] == ".example.com\n"
@@ -1364,7 +1364,10 @@ def test_no_rules_no_files_and_an_unnamed_category_is_blocked() -> None:
         parse_host_rules(json.dumps({"_host_rules": [["x.example", "unnamed"]]}))
     )
     assert "http_access deny switch_box_login switch_rule_1" in files[HOST_RULES_CONF]
-    assert "note switch_category block:unnamed switch_rule_1" in files[HOST_RULES_CONF]
+    assert (
+        "note switch_category block:unnamed switch_box_login switch_rule_1"
+        in files[HOST_RULES_CONF]
+    )
 
 
 def test_a_halt_category_is_refused_like_block_and_tagged_halt() -> None:
@@ -1381,12 +1384,37 @@ def test_a_halt_category_is_refused_like_block_and_tagged_halt() -> None:
         "_host_policy": {"malware": "halt", "seen": "watch"},
     }
     conf = host_rule_files(parse_host_rules(json.dumps(rules)))[HOST_RULES_CONF].splitlines()
-    assert "note switch_category halt:malware switch_rule_1" in conf
+    assert "note switch_category halt:malware switch_box_login switch_rule_1" in conf
     assert "http_access deny switch_box_login switch_rule_1" in conf
-    assert "note switch_category watch:seen switch_rule_2 !switch_rule_1" in conf
+    assert "note switch_category watch:seen switch_box_login switch_rule_2 !switch_rule_1" in conf
     assert not any(
         line.startswith("http_access deny switch_box_login switch_rule_2") for line in conf
     )
+
+
+def test_only_a_request_with_a_box_login_is_tagged_by_a_host_rule() -> None:
+    """A request refused before its login (squid's challenge, a CONNECT to another port, a non-GET on port 80)
+    names no box: a `halt` tag on it would have the network reporter page for nothing to halt."""
+    from switch_hosted_controller.egress_lists import (
+        HOST_RULES_CONF,
+        host_rule_files,
+        parse_host_rules,
+    )
+
+    rules = {
+        "_host_rules": [
+            ["198.51.100.1", "malware"],
+            ["c2.example", "feed"],
+            ["ok.example", "fine"],
+        ],
+        "_host_policy": {"malware": "halt", "feed": "halt", "fine": "allow"},
+    }
+    conf = host_rule_files(parse_host_rules(json.dumps(rules)))[HOST_RULES_CONF].splitlines()
+    assert "acl switch_box_login proxy_auth REQUIRED" in conf
+    notes = [line for line in conf if line.startswith("note switch_category ")]
+    assert len(notes) == 3
+    for note in notes:
+        assert note.split()[3] == "switch_box_login", note
 
 
 @pytest.mark.parametrize(

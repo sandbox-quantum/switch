@@ -400,7 +400,8 @@ def host_rule_files(rules: HostRules) -> dict[str, str]:
     consecutive entries with the same category and kind (hosts or addresses). Each run's acl excludes every
     earlier run's, so a request has the category of its first matching entry; squid tags it
     `<policy>:<category>` (`switch_category`, the last field of its box log) and refuses it where the policy
-    says block or halt. They apply after a box's login and before any box's own rules. Nothing without rules."""
+    says block or halt. Only a request with a box's login is tagged or refused by them. They apply after a box's
+    login and before any box's own rules. Nothing without rules."""
     if not rules.entries:
         return {}
     runs: list[tuple[str, bool, list[str]]] = []
@@ -428,7 +429,9 @@ def host_rule_files(rules: HostRules) -> dict[str, str]:
         policy = rules.policy_of(category)
         conf += [
             f'acl switch_rule_{n} {kind} "{SQUID_BOXES_DIR}/{name}"',
-            f"note switch_category {policy}:{category} switch_rule_{n}{earlier}",
+            # Only a request with a box's login is tagged: one refused before it (squid's login challenge, or an
+            # earlier rule) names no box, and a `halt` tag on it would page for nothing to halt.
+            f"note switch_category {policy}:{category} switch_box_login switch_rule_{n}{earlier}",
         ]
         if policy in REFUSING_POLICIES:
             conf.append(f"http_access deny switch_box_login switch_rule_{n}{earlier}")
