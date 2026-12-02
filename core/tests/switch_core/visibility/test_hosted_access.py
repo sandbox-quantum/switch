@@ -70,13 +70,15 @@ async def _no_sleep(_seconds: float) -> None:
     return None
 
 
-def _access(rls_harness: RLSHarness, revoker: FakeRevoker) -> HostedAccess:
+def _access(
+    rls_harness: RLSHarness, revoker: FakeRevoker, sleep=_no_sleep
+) -> HostedAccess:
     ticks = iter(range(10_000))
     return HostedAccess(
         session_factory=rls_harness.restricted,
         revoker=revoker,
         key=KEY,
-        sleep=_no_sleep,
+        sleep=sleep,
         monotonic=lambda: float(next(ticks)),
         revoke_wait_s=3.0,
         stop_wait_s=3.0,
@@ -176,7 +178,15 @@ async def test_pause_audits_first_marks_the_box_revokes_every_controller_and_rec
     user_id, operator_id, tenants = await _world(rls_harness, workspaces=2)
     machine_id, controllers = await _box(rls_harness, user_id, tenants)
     revoker = FakeRevoker()
-    access = _access(rls_harness, revoker)
+    # The pause's own task waits for the scaler to stop the box, which this
+    # test does below: each wait holds until then, so a slow run can't use up
+    # the stop wait first and record a failure.
+    box_stopped = asyncio.Event()
+
+    async def until_stopped(_seconds: float) -> None:
+        await asyncio.wait_for(box_stopped.wait(), timeout=30)
+
+    access = _access(rls_harness, revoker, sleep=until_stopped)
 
     request = await access.pause(
         actor_id=operator_id, user_id=user_id, reason="Misuse, ticket 7"
@@ -189,6 +199,7 @@ async def test_pause_audits_first_marks_the_box_revokes_every_controller_and_rec
     assert sorted(revoker.announced) == sorted(c for _, c in controllers)
     # The scaler stops the box; then the steps and the result follow.
     await _set_state(rls_harness, machine_id, "stopped")
+    box_stopped.set()
     for task in list(access.pending):
         await task
     entries = await _server_entries(rls_harness)
