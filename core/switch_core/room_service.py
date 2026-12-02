@@ -2136,6 +2136,7 @@ class RoomService:
         )
         by_id = {resolved[name]: name for name in resolved_names}
         unresolved.extend(by_id.get(fid, fid) for fid in failed_ids)
+        people_before = await self._people_in_room(room.id)
         await collaboration_core.ensure_users_in_room(
             room.id, room.transport_room_id, resolved_names
         )
@@ -2148,10 +2149,27 @@ class RoomService:
                 room_id,
                 unresolved,
             )
-        # Resolved, not requested: an unknown name adds nobody.
-        if added := max(len(user_names) - len(unresolved), 0):
+        # Who joined, not who was named: an unknown name, or someone already
+        # in the room, adds nobody.
+        if added := max(await self._people_in_room(room.id) - people_before, 0):
             emit_safely(self._telemetry, "room_users_added", {"user_count": added})
         return unresolved
+
+    async def _people_in_room(self, room_id: str) -> int:
+        """How many people on its messaging app are members of `room_id`, for
+        `room_users_added`. 0 while telemetry is off, when nothing reads it."""
+        if self._telemetry is None or not self._telemetry.enabled:
+            return 0
+        async with self._session_factory() as session:
+            return (
+                await session.scalar(
+                    select(func.count())
+                    .select_from(ClientRoom)
+                    .join(Client, Client.id == ClientRoom.client_id)
+                    .where(ClientRoom.room_id == room_id, Client.type == "user")
+                )
+                or 0
+            )
 
     def on_people_left(
         self, listener: Callable[[str, str, list[str]], Awaitable[None]]

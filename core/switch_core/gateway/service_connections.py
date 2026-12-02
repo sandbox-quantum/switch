@@ -52,6 +52,7 @@ from switch_core.gateway.auth import get_current_user, require_tenant_admin
 from switch_core.gateway.dependencies import current_telemetry, get_session
 from switch_core.gateway.known_agents import known_agent_for
 from switch_core.telemetry import emit_safely
+from switch_core.telemetry.ages import age_days
 from switch_core.telemetry.people import report_service_connected, service_of
 
 router = APIRouter()
@@ -637,6 +638,13 @@ async def disconnect_service(
     broker: Annotated[ServiceBroker, Depends(get_service_broker)],
 ) -> dict[str, Any] | JSONResponse:
     """Disconnect: the grants on it go with it, and what was issued is revoked."""
+    # Read before it goes, for how long it was connected.
+    connected_at = await session.scalar(
+        select(ServiceConnection.created_at).where(
+            ServiceConnection.user_id == user.id,
+            ServiceConnection.service == service,
+        )
+    )
     try:
         warning = await broker.disconnect(session, user.id, service)
     except ServiceError as error:
@@ -644,7 +652,7 @@ async def disconnect_service(
     emit_safely(
         current_telemetry(),
         "service_disconnected",
-        {"service": service_of(service), "age_days": None},
+        {"service": service_of(service), "age_days": age_days(connected_at)},
     )
     return {"warning": warning}
 

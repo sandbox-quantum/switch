@@ -75,7 +75,7 @@ from switch_core.organization_access import (
     remove_membership,
 )
 from switch_core.organization_directory import DirectoryMembership
-from switch_core.telemetry.people import report_workspace_join
+from switch_core.telemetry.people import report_workspace_join, report_workspace_leave
 from switch_core.tenant_context import no_tenant
 
 logger = logging.getLogger(__name__)
@@ -381,6 +381,9 @@ async def _take_away_workspace_access(
                     actor_id=None,
                     details=details,
                     keep_agent_keys=True,
+                )
+                report_workspace_leave(
+                    session, current_telemetry(), removed_by="directory", person=user_id
                 )
                 await session.commit()
                 warning = await revocation.finish(session, user_id, removal.revoked)

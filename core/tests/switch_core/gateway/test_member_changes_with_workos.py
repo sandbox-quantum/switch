@@ -55,6 +55,7 @@ from tests.switch_core.gateway.test_organization_routes import (
     _operator,
     _workspace,
 )
+from tests.telemetry_records import recording_telemetry
 
 ISSUER = "https://sign-in.example.test"
 API = "https://api.workos.example.test"
@@ -370,6 +371,30 @@ class TestChangingMembers:
         assert removed.status_code == 200, removed.text
         assert [(m, om) for m, om, _ in workos.changes] == [("DELETE", "om_dee")]
         assert await _role(session_factory, organization_id, dee) is None
+
+    async def test_a_removal_is_reported_per_workspace_as_the_person_removed(
+        self, session_factory, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        telemetry, sink = recording_telemetry()
+        monkeypatch.setattr(organizations, "current_telemetry", lambda: telemetry)
+        ada, dee = _name("ada"), _name("dee")
+        tenant_id, organization_id = await _linked(
+            session_factory, {ada: ("admin", "org_admin"), dee: ("member", "member")}
+        )
+        isid = await _signed_in_through_workos(session_factory, ada)
+        workos = _WorkOS({f"user_{dee}": ("om_dee", "viewer")})
+
+        async with _client_on(
+            _with(session_factory, workos), ada, tenant_id, isid
+        ) as client:
+            removed = await client.delete(f"/organizations/current/members/{dee}")
+
+        assert removed.status_code == 200, removed.text
+        assert sink.events("workspace_member_removed") == [{"removed_by": "admin"}]
+        (record,) = [
+            r for r in sink.sent if r.name == "switch_core.workspace_member_removed"
+        ]
+        assert record.identity["user_id"] == telemetry.person_ids(dee).user_id  # type: ignore[union-attr]
 
     async def test_a_change_workos_does_not_need_renews_nothing(
         self, session_factory

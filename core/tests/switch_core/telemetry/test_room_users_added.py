@@ -10,7 +10,7 @@ from unittest.mock import AsyncMock
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from switch_core.db.models import Client, CollaborationBridge, Room
+from switch_core.db.models import Client, ClientRoom, CollaborationBridge, Room
 from switch_core.db.stores.room_store import RoomStore
 from switch_core.room_service import RoomService
 from tests.telemetry_records import recording_telemetry
@@ -44,14 +44,40 @@ async def _bridged_room(session_factory: async_sessionmaker[AsyncSession]) -> st
         return room.id
 
 
+async def _join(
+    session_factory: async_sessionmaker[AsyncSession], room_id: str, name: str
+) -> None:
+    """A person's client joining the room, as the bridge joins one."""
+    async with session_factory() as session:
+        person = Client(
+            transport_user_id=f"@{name}-{uuid.uuid4().hex[:6]}:test",
+            display_name=name,
+            type="user",
+        )
+        session.add(person)
+        await session.flush()
+        session.add(ClientRoom(client_id=person.id, room_id=room_id))
+        await session.commit()
+
+
 def _service(
-    session_factory: async_sessionmaker[AsyncSession], resolved: dict[str, str]
+    session_factory: async_sessionmaker[AsyncSession],
+    resolved: dict[str, str],
+    already_in: frozenset[str] = frozenset(),
 ):  # type: ignore[no-untyped-def]
     telemetry, sink = recording_telemetry()
+
+    async def ensure_users_in_room(
+        room_id: str, transport_room_id: str, names: list[str]
+    ) -> None:
+        for name in names:
+            if name not in already_in:
+                await _join(session_factory, room_id, name)
+
     core = SimpleNamespace(
         resolve_external_user_id_map=AsyncMock(return_value=resolved),
         adapter=SimpleNamespace(add_users_to_channel=AsyncMock(return_value=[])),
-        ensure_users_in_room=AsyncMock(),
+        ensure_users_in_room=ensure_users_in_room,
     )
     service = object.__new__(RoomService)
     service._session_factory = session_factory  # type: ignore[assignment]
@@ -107,4 +133,18 @@ async def test_a_room_no_messaging_app_carries_is_refused_and_counted(
     assert sink.events("room_users_add_refused") == [
         {"reason": "not_bridged", "via": "agent"}
     ]
+    assert sink.events("room_users_added") == []
+
+
+async def test_someone_already_in_the_room_is_not_added_again(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    room_id = await _bridged_room(session_factory)
+    await _join(session_factory, room_id, "ann")
+    service, sink = _service(
+        session_factory, resolved={"ann": "U1"}, already_in=frozenset({"ann"})
+    )
+
+    assert await service.add_users_to_room(room_id, ["ann"], via="person") == []
+
     assert sink.events("room_users_added") == []

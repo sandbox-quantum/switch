@@ -152,6 +152,7 @@ export default function LoginPage() {
 
   useEffect(() => {
     if (handOffTo === null) return;
+    reportDone("oidc_started");
     noteHandOff(Date.now());
     leaveFor(handOffTo);
   }, [handOffTo]);

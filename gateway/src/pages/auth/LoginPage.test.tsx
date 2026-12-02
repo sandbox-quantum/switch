@@ -288,6 +288,26 @@ describe("LoginPage", () => {
 describe("what the sign-in page reports", () => {
   const reported = () => vi.mocked(report).mock.calls.map(([name, properties]) => ({ name, ...properties }));
 
+  it("a sign-in handed straight to the only identity provider, as started", async () => {
+    sessionStorage.clear();
+    api.fetchAuthConfig.mockResolvedValue(
+      config(false, { password_login_enabled: false, oidc_enabled: true, oidc_provider_label: "Okta" }),
+    );
+    const replaced: string[] = [];
+    Object.defineProperty(window, "location", {
+      value: { href: "", search: "", replace: (url: string) => replaced.push(url) },
+      configurable: true,
+    });
+    renderPage();
+    await waitFor(() => expect(replaced).toHaveLength(1));
+    expect(reported()).toContainEqual({
+      name: "onboarding_action",
+      action: "oidc_started",
+      outcome: "success",
+      failure_reason: "none",
+    });
+  });
+
   async function signIn(password: string) {
     renderPage();
     type("Email", "ada@example.com");

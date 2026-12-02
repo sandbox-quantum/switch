@@ -227,7 +227,11 @@ from switch_core.private_channel_rooms import PrivateChannelRooms, notice_poster
 from switch_core.room_service import RoomService
 from switch_core.telemetry import emit_after_commit, emit_safely
 from switch_core.telemetry.ages import age_days, age_hours
-from switch_core.telemetry.people import report_workspace_join, workspace_role
+from switch_core.telemetry.people import (
+    report_workspace_join,
+    report_workspace_leave,
+    workspace_role,
+)
 from switch_core.tenant_context import current_tenant_id
 from switch_core.visibility.activity_names import member_names, names_for
 from switch_core.visibility.keyed_id import KeyedIdKey
@@ -2979,11 +2983,11 @@ async def remove_member_from_workspace(
         details={},
         keep_agent_keys=False,
     )
-    emit_after_commit(
+    report_workspace_leave(
         session,
         current_telemetry(),
-        "workspace_member_removed",
-        {"removed_by": "self" if actor_id == user_id else "admin"},
+        removed_by="self" if actor_id == user_id else "admin",
+        person=user_id,
     )
     tenant = await session.get(Tenant, tenant_id)
     if tenant is not None and tenant.organization_id is not None:

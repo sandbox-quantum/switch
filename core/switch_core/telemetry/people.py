@@ -46,6 +46,24 @@ def hours_since(at: object) -> float | None:
     return max(0.0, round((datetime.now(UTC) - when).total_seconds() / 3600, 1))
 
 
+def report_workspace_leave(
+    session: AsyncSession,
+    telemetry: TelemetryService | None,
+    *,
+    removed_by: Literal["self", "admin", "directory"],
+    person: str,
+) -> None:
+    """`workspace_member_removed` once `session` commits, as the person who
+    left, whoever's request or which directory change took them out."""
+    with as_person(person):
+        emit_after_commit(
+            session,
+            telemetry,
+            "workspace_member_removed",
+            {"removed_by": removed_by},
+        )
+
+
 def workspace_role(role: str) -> str:
     """A workspace role as telemetry names it: `admin`, or `member` for
     anything else a membership holds."""

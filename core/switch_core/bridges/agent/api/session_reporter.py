@@ -33,7 +33,11 @@ from switch_core.bridges.agent.protocol.agent_connections import (
 from switch_core.db.models import Agent
 from switch_core.telemetry import TelemetryService
 from switch_core.telemetry.agents import describe_agent
-from switch_core.telemetry.attribution import Attribution, current_attribution
+from switch_core.telemetry.attribution import (
+    Attribution,
+    attributed,
+    current_attribution,
+)
 from switch_core.telemetry.service import emit_safely_as, emit_safely_at
 from switch_core.telemetry.snapshot import normalise_known_agent_type
 
@@ -67,11 +71,16 @@ def end_reason(closure: Closure | None) -> str:
 
 
 class _Session:
-    __slots__ = ("started_at", "runtime", "ending")
+    __slots__ = ("started_at", "runtime", "attribution", "ending")
 
-    def __init__(self, started_at: float, runtime: str) -> None:
+    def __init__(
+        self, started_at: float, runtime: str, attribution: Attribution
+    ) -> None:
         self.started_at = started_at
         self.runtime = runtime
+        # Whose the session is, for its end as for its start: the end is
+        # reported from the grace task, which no request is bound to.
+        self.attribution = attribution
         # The task waiting out the grace period, if the agent currently holds
         # no connection. Cancelled by a reconnect.
         self.ending: asyncio.Task[None] | None = None
@@ -112,7 +121,13 @@ class SessionReporter:
             return
 
         runtime = normalise_known_agent_type(agent.metadata_)
-        self._sessions[conn.agent_id] = _Session(time.monotonic(), runtime)
+        # The agent's owner's: their agent coming online is them using Switch
+        # through it, whoever started it.
+        attribution = Attribution(
+            source=current_attribution().source,
+            person=getattr(agent, "owner_id", None),
+        )
+        self._sessions[conn.agent_id] = _Session(time.monotonic(), runtime, attribution)
         placement = (
             await describe_agent(self._session_factory, agent)
             if self._session_factory is not None
@@ -120,15 +135,10 @@ class SessionReporter:
             and self._telemetry.enabled
             else "unknown"
         )
-        # The agent's owner's: their agent coming online is them using Switch
-        # through it, whoever started it.
         emit_safely_as(
             self._telemetry,
             "agent_connected",
-            Attribution(
-                source=current_attribution().source,
-                person=getattr(agent, "owner_id", None),
-            ),
+            attribution,
             {"known_agent_type": runtime, "placement": placement},
         )
         if self._telemetry is not None:
@@ -184,15 +194,16 @@ class SessionReporter:
         session = self._sessions.pop(agent_id, None)
         if session is None:
             return
-        emit_safely_at(
-            self._telemetry,
-            "agent_disconnected",
-            closed_at,
-            {
-                "duration_seconds": max(closed - session.started_at, 0.0),
-                "reason": reason,
-            },
-        )
+        with attributed(session.attribution.source, person=session.attribution.person):
+            emit_safely_at(
+                self._telemetry,
+                "agent_disconnected",
+                closed_at,
+                {
+                    "duration_seconds": max(closed - session.started_at, 0.0),
+                    "reason": reason,
+                },
+            )
 
     async def aclose(self) -> None:
         """Cancel any pending ends at shutdown, without reporting them: every

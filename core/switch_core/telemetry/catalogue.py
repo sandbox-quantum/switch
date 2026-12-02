@@ -646,7 +646,7 @@ CATALOGUE: Mapping[str, Mapping[str, PropertyType]] = {
     },
     # Someone taken out of a workspace: leaving it themselves (`self`), or
     # removed by an admin (`admin`).
-    "workspace_member_removed": {"removed_by": one_of("self", "admin")},
+    "workspace_member_removed": {"removed_by": one_of("self", "admin", "directory")},
     "workspace_deleted": {
         "age_days": optional(NUMBER),
         "member_count": NUMBER,

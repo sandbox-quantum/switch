@@ -110,7 +110,12 @@ version of their own to them without also giving them a release of their own.
   single sign-on or AuthKit sign-in), and the web's team survey asks how
   people heard of Switch. Sign-ins and new accounts through AuthKit report
   as `authkit`, and joining a workspace through an organization the account
-  directory keeps reports as `organization`. Only counts and fixed values are sent, never what anyone wrote.
+  directory keeps reports as `organization`. Leaving a workspace is reported
+  as the person who left, once per workspace, including removal from a whole
+  organization and the account directory's own removals (`directory`); an
+  agent going offline is its owner's, like it coming online; disconnecting a
+  service says how long it was connected; and adding people to a room counts
+  only those who were not already in it. Only counts and fixed values are sent, never what anyone wrote.
   The exact "I finished without replying." note a session host posts for an
   agent is now Switch's, like its other notices: it is not metered, and not
   counted as the agent's message. The longer note for a failed turn is
