@@ -604,7 +604,7 @@ describe('Salesforce', () => {
   it('walks Setup: the MCP server, the External Client App, its callback, scopes and security', () => {
     const steps = setupInstructions(SALESFORCE, 'internal', null);
     expect(steps[0]!.text).toMatch(
-      /enable SObject Mutations\. Leave SObject All and SObject Deletes off/
+      /activate SObject Mutations\. Leave SObject All and SObject Deletes off/
     );
     expect(steps.flatMap((s) => s.copy)).toEqual([SALESFORCE_CALLBACK]);
     expect(steps.find((s) => s.text === 'Under OAuth Scopes, add exactly these:')?.items).toEqual([
@@ -613,7 +613,7 @@ describe('Salesforce', () => {
       'openid',
     ]);
     expect(steps.some((s) => /JWT\)-based access tokens/.test(s.text))).toBe(true);
-    expect(steps.some((s) => /Set app-specific token timeout and pick 30 Minutes/.test(s.text))).toBe(true);
+    expect(steps.some((s) => /token timeout/.test(s.text))).toBe(false);
     expect(new Set(steps.map((s) => s.text)).size).toBe(steps.length);
   });
 

@@ -335,7 +335,7 @@ export function setupInstructions(
   if (app.slug === SALESFORCE)
     return [
       {
-        text: "In Salesforce Setup, type MCP in Quick Find, open the MCP page it finds, and enable SObject Mutations. Leave SObject All and SObject Deletes off: they delete records.",
+        text: "This needs a Developer Edition or paid org: a trial has no SObject Mutations. In Setup, type MCP in Quick Find, open the MCP page it finds, and activate SObject Mutations. Leave SObject All and SObject Deletes off: they delete records.",
         copy: [],
         link: null,
         items: [],
@@ -369,13 +369,7 @@ export function setupInstructions(
         items: [],
       },
       {
-        text: "On the app's Policies tab, choose Edit. Under OAuth Policies, App Authorization, Named User JWT-Based Access Token Settings, choose Set app-specific token timeout and pick 30 Minutes. Switch never hands an agent a Salesforce token that lasts longer.",
-        copy: [],
-        link: null,
-        items: [],
-      },
-      {
-        text: "Copy the Consumer Key and Consumer Secret from the app's Settings. A new app can take 30 minutes to start working.",
+        text: "Copy the Consumer Key and Consumer Secret from the app's Settings. A new app can take a few minutes to start working: if the check fails right after you create it, wait and check again.",
         copy: [],
         link: null,
         items: [],

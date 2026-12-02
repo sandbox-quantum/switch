@@ -46,16 +46,18 @@ Connected Apps don't work with hosted MCP servers. In Setup, type
    JSON Web Token (JWT)-based access tokens for named users**. A new app has
    PKCE, refresh token rotation and a 30-day idle refresh-token limit on
    already.
-6. Create the app. On its **Policies** tab, choose **Edit**. Under **OAuth
-   Policies**, **App Authorization**, **Named User JWT-Based Access Token
-   Settings**, choose **Set app-specific token timeout** and pick **30
-   Minutes**. Switch never hands an agent a Salesforce token that lasts longer:
-   with a longer timeout, such as the default of 1 hour, agents get no
-   Salesforce token at all.
-7. From the app's **Settings**, copy the **Consumer Key** and **Consumer
-   Secret**.
+6. Create the app, and from its **Settings** copy the **Consumer Key** and
+   **Consumer Secret**.
 
-Salesforce says a new app can take 30 minutes to start working.
+A new app can take a few minutes to start working (Salesforce says up to 30):
+if the check below fails right after you create it, wait and check again.
+
+An agent keeps a Salesforce token it was handed until the token expires, two
+hours with the org's default session timeout, even after its grant is turned
+off. To shorten that, on the app's **Policies** tab choose **Edit**, and under
+**OAuth Policies**, **App Authorization**, **Named User JWT-Based Access Token
+Settings**, choose **Set app-specific token timeout**. Switch holds back a
+token that lasts longer than two hours.
 
 ## Give Switch the app
 
@@ -68,7 +70,7 @@ Secret** as the client secret, and choose **Check and save**.
 
 Switch checks the consumer key and secret at Salesforce's introspection
 endpoint, and refuses a pair Salesforce does not accept. That check cannot see
-the callback URL, the token timeout, or whether SObject Mutations is enabled:
+the callback URL or whether SObject Mutations is enabled:
 connect once and use a Salesforce tool from a session to confirm them. The secret is stored encrypted, like every other stored
 credential (see [key rotation](key-rotation.md)), and is in use at once.
 
@@ -107,7 +109,7 @@ With the Helm chart, put `client.json` in a Secret and name it in
    person opens their Salesforce settings, then **Advanced User Details**, and
    under **OAuth Apps** revokes the row named after the External Client App.
    Until then its refresh token stays valid at Salesforce. A token already
-   handed to an agent keeps working until it expires, at most 30 minutes, even
+   handed to an agent keeps working until it expires, at most two hours, even
    after a revocation.
 
 ## Switching it off
@@ -126,6 +128,6 @@ next token requests:
   does. It cannot delete records.
 - A granted agent's token is its owner's own; turning an agent off stops its
   sessions using Salesforce within a minute, and a token already handed out stays
-  valid at Salesforce until it expires, up to 30 minutes.
+  valid at Salesforce until it expires, up to two hours.
 - Hosted MCP calls may count against the org's Flex Credits, depending on its
   licences.

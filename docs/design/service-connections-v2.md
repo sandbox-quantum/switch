@@ -1198,17 +1198,18 @@ operator's setup is in [`salesforce-setup.md`](../old/salesforce-setup.md).
   server when the sign-in also asks for `openid`; `user_id` is the account
   and `email` the label.
 - A named user's JWT-based token lives for the org's session timeout, two
-  hours by default. The setup sets the External Client App's timeout to 30
-  minutes, and `max_lifetime: 1800` holds back any longer token.
+  hours by default, and `max_lifetime: 7200` holds back any longer token. An
+  admin can shorten it in the External Client App's OAuth policies (measured:
+  30 minutes gives `expires_in` 1800); the setup does not ask for it.
 - Checking the app: the token endpoint answers a made-up code with
   `unknown_error` whatever the secret or callback URL, so the entry names
   `introspection_url`, where a right consumer key and secret get
   `unsupported_token_type` and anything else `invalid_client`.
 - Disconnecting does not revoke yet. `login.salesforce.com` answers a
-  revocation with a 302 to the org's own instance, and the measurements so far
-  disagree on whether that ends the sign-in. Until a live test settles it, the
-  entry's `remove_access` tells the person where to revoke Switch in
-  Salesforce.
+  revocation with a 302 to the org's pod and revokes nothing; the org's own
+  My Domain host revokes the sign-in, but Switch does not keep that host, and
+  a JWT access token already issued works until it expires either way. The
+  entry's `remove_access` tells the person where to revoke it in Salesforce.
 - Sandboxes (`test.salesforce.com`, `/v1/sandbox/`) are not part of this
   entry.
 

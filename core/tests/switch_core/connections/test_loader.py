@@ -378,7 +378,7 @@ def test_the_shipped_salesforce_entry_signs_in_through_an_external_client_app():
     assert definition.token is not None
     assert (definition.token.kind, definition.token.max_lifetime) == (
         "pass_through",
-        1800,
+        7200,
     )
 
 

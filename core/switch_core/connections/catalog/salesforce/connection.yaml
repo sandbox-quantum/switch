@@ -19,7 +19,7 @@ auth:
     # Hosted MCP servers take no dynamic registration and no Connected App:
     # a Salesforce admin creates an External Client App (OAuth on, PKCE,
     # Require Secret for Web Server Flow, JWT-based access tokens for named
-    # users, a 30-minute token timeout) and activates the SObject Mutations
+    # users) and activates the SObject Mutations
     # server. Each server's operator saves the app under Connector apps, or
     # names it in SALESFORCE_CLIENT_CONFIG_PATH.
     registration: static
@@ -40,7 +40,7 @@ auth:
     introspection_url: https://login.salesforce.com/services/oauth2/introspect
     unchecked: >-
       Switch can't check the callback URL, the JWT-based access tokens
-      setting, the 30-minute token timeout, that SObject Mutations is active,
+      setting, that SObject Mutations is active,
       or that the app has finished activating, which Salesforce says can take
       30 minutes. Connect once and use a Salesforce tool from a session to
       confirm.
@@ -63,13 +63,13 @@ auth:
     url: https://login.salesforce.com/services/oauth2/userinfo
     account_id: user_id
     label: email
-# A named user's JWT-based token lives for the org's session timeout unless
-# the External Client App sets its own, under its OAuth policies' Named User
-# JWT-Based Access Token Settings (1 hour in a new app). The setup asks for
-# 30 minutes (measured: expires_in 1800 at sign-in and on every refresh), so
-# a token handed to an agent outlives its grant by no more than that. A token
-# issued for longer is held back, not handed out.
-token: { kind: pass_through, max_lifetime: 1800 }
+# A named user's JWT-based token lives for the org's session timeout, two
+# hours in a new org (measured: expires_in 7200), unless the External Client
+# App sets a shorter one under its OAuth policies' Named User JWT-Based Access
+# Token Settings (measured: expires_in 1800 with 30 minutes set). A token
+# handed to an agent outlives its grant by no more than its lifetime; one
+# issued for longer than two hours is held back, not handed out.
+token: { kind: pass_through, max_lifetime: 7200 }
 mcp:
   servers:
     # SObject Mutations only, as approved on the issue. Its nine tools (from
