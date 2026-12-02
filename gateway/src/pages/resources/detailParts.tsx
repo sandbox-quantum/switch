@@ -1,5 +1,4 @@
-import ArrowBack from "@mui/icons-material/ArrowBack";
-import DeleteOutline from "@mui/icons-material/DeleteOutline";
+import { ArrowLeft, Trash2 } from "lucide-react";
 import { Alert, Box, Button, Chip, CircularProgress, Stack, Typography } from "@mui/material";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router";
@@ -130,7 +129,7 @@ export function DetailLoadFailed({
   const elsewhere = mayBeInAnotherWorkspace(errorStatus);
   return (
     <Box>
-      <Button startIcon={<ArrowBack />} onClick={() => navigate(listPath)}>
+      <Button startIcon={<ArrowLeft size="1em" />} onClick={() => navigate(listPath)}>
         Back to {what}s
       </Button>
       <Alert
@@ -241,7 +240,7 @@ export function DangerSection({ what, onDelete }: { what: string; onDelete: () =
       <Button
         variant="outlined"
         color="error"
-        startIcon={<DeleteOutline />}
+        startIcon={<Trash2 size="1em" />}
         onClick={onDelete}
         sx={{ alignSelf: "flex-start" }}
       >

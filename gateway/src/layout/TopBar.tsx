@@ -1,8 +1,5 @@
-import ChevronLeftOutlined from "@mui/icons-material/ChevronLeftOutlined";
-import ExpandMoreOutlined from "@mui/icons-material/ExpandMoreOutlined";
-import HelpOutlineOutlined from "@mui/icons-material/HelpOutlineOutlined";
-import MenuBookOutlined from "@mui/icons-material/MenuBookOutlined";
-import { Alert, Box, Button, IconButton, Snackbar, Stack, Tooltip, Typography } from "@mui/material";
+import { BookOpen, ChevronDown, ChevronLeft, CircleHelp } from "lucide-react";
+import { Alert, Box, Button, IconButton, Snackbar, Stack, Tooltip } from "@mui/material";
 import { useCallback, useEffect, useState } from "react";
 import type { MouseEvent, ReactNode } from "react";
 import { Link as RouterLink, useLocation, useNavigate } from "react-router";
@@ -17,24 +14,11 @@ import {
   switcherWorkspaces,
 } from "../data/workspaceSwitcher";
 import CreateInvitationDialog from "../pages/workspace/CreateInvitationDialog";
-import { areaOf, outsideWorkspace, underAreaOutsideWorkspace } from "../routes/routeTable";
+import { areaOf, outsideWorkspace } from "../routes/routeTable";
 import { DevRoleSlot } from "./DevRoleSlot";
 import ProductSwitcher from "./ProductSwitcher";
 import { useWayBackToWorkspace } from "./wayBack";
 import WorkspaceMenu from "./WorkspaceMenu";
-
-const SECTION_LABELS: [prefix: string, label: string][] = [
-  ["/overview", "Home"],
-  ["/ecosystem", "Ecosystem"],
-  ["/agents", "Agents"],
-  ["/rooms", "Rooms"],
-  ["/templates", "Templates"],
-  ["/connectors", "Connectors"],
-  ["/resources", "Resources"],
-  ["/usage", "Usage & budget"],
-  ["/settings/org", "Organization settings"],
-  ["/settings", "Settings"],
-];
 
 const DOCS_URL = "https://docs.switchagents.ai/switch-rooms/getting-started";
 const HELP_URL = "https://docs.switchagents.ai/switch-rooms/resources/troubleshooting";
@@ -49,30 +33,16 @@ function Separator() {
   );
 }
 
-function PageLabel({ label }: { label: string | undefined }) {
-  if (label === undefined) return null;
-  return (
-    <>
-      <Separator />
-      <Box component="span" sx={{ fontWeight: 700 }}>
-        {label}
-      </Box>
-    </>
-  );
-}
-
 /** The breadcrumb: "Organization / Workspace", or the organization alone
  * where the workspace goes by its name (`goesByOrganization`), which opens
- * the workspace switcher, then the page. In organization settings, an area
+ * the workspace switcher. In organization settings, an area
  * outside the workspace, the way back to it instead: back to the page it was
  * entered from, or, when it was opened directly, to workspace settings. */
 function WorkspaceCrumbs({
-  section,
   outside,
   wayBack,
   fallback,
 }: {
-  section: string | undefined;
   outside: boolean;
   wayBack: { href: string; delta: number } | null;
   fallback: string;
@@ -135,7 +105,7 @@ function WorkspaceCrumbs({
           void navigate(wayBack.delta);
         }}
         color="inherit"
-        startIcon={<ChevronLeftOutlined sx={{ fontSize: 18 }} />}
+        startIcon={<ChevronLeft size={18} />}
         sx={{ ...CRUMB_TEXT, px: 1 }}
       >
         Back to workspace
@@ -149,7 +119,7 @@ function WorkspaceCrumbs({
         aria-expanded={anchor !== null}
         data-testid="workspace-switcher"
         onClick={(e: MouseEvent<HTMLElement>) => setAnchor(e.currentTarget)}
-        endIcon={<ExpandMoreOutlined sx={{ fontSize: 18 }} />}
+        endIcon={<ChevronDown size={18} />}
         sx={{ ...CRUMB_TEXT, px: 1, textTransform: "none", minWidth: 0 }}
       >
         {organization !== null && !alone && (
@@ -168,9 +138,6 @@ function WorkspaceCrumbs({
   return (
     <Stack direction="row" sx={{ alignItems: "center", px: 1, minWidth: 0 }}>
       {crumbs}
-      <Typography component="span" sx={CRUMB_TEXT}>
-        <PageLabel label={section} />
-      </Typography>
 
       <WorkspaceMenu
         anchor={anchor}
@@ -220,13 +187,6 @@ export default function TopBar() {
   const { pathname } = useLocation();
   const { capabilities } = useAuth();
   const outside = outsideWorkspace(pathname, capabilities);
-  // A refused page or a missing one under an area outside the workspace is
-  // shown in the workspace's chrome, where the area's name would read as if
-  // it had been entered.
-  const section =
-    !outside && underAreaOutsideWorkspace(pathname)
-      ? undefined
-      : SECTION_LABELS.find(([prefix]) => pathname.startsWith(prefix))?.[1];
   const fallback = areaOf(pathname) === "organization" ? "/settings" : "/";
   const wayBack = useWayBackToWorkspace();
 
@@ -239,22 +199,24 @@ export default function TopBar() {
         justifyContent: "space-between",
         flexShrink: 0,
         color: "text.primary",
-        pl: "var(--surface-gutter)",
+        // The badge's mark sits on the rail's centre line, above the nav icons:
+        // half the rail, less the badge's 10px padding and half its 24px slot.
+        pl: "calc(var(--nav-rail-width) / 2 - 22px)",
         pr: "calc(var(--surface-gutter) + 8px)",
       }}
     >
       <Stack direction="row" sx={{ alignItems: "center", gap: 1, minWidth: 0 }}>
         <ProductSwitcher />
-        <WorkspaceCrumbs section={section} outside={outside} wayBack={wayBack} fallback={fallback} />
+        <WorkspaceCrumbs outside={outside} wayBack={wayBack} fallback={fallback} />
       </Stack>
 
       <Stack direction="row" sx={{ alignItems: "center", gap: 1 }}>
         <DevRoleSlot />
         <FreeBetaButton />
-        <LinkButton href={HELP_URL} icon={<HelpOutlineOutlined sx={{ fontSize: 20 }} />} label="Help" />
+        <LinkButton href={HELP_URL} icon={<CircleHelp size={20} />} label="Help" />
         <LinkButton
           href={DOCS_URL}
-          icon={<MenuBookOutlined sx={{ fontSize: 20 }} />}
+          icon={<BookOpen size={20} />}
           label="Documentation"
         />
       </Stack>

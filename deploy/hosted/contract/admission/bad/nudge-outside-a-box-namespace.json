@@ -3,15 +3,13 @@
   "expect": "refuse",
   "from_good": "good/scaler-a-waiting-box-nudged-patch-pod-box-0.json",
   "group": "",
-  "message": "the scaler may nudge only box-0 in a box namespace",
+  "message": "",
   "name": "box-0",
   "namespace": "contract-plain",
   "object": null,
   "operation": "UPDATE",
-  "policies": [
-    "switch-scaler-nudge-only"
-  ],
-  "refused_by": "admission",
+  "policies": [],
+  "refused_by": "rbac",
   "request": {
     "body": {
       "metadata": {

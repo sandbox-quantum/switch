@@ -1,4 +1,4 @@
-import ArrowBack from "@mui/icons-material/ArrowBack";
+import { ArrowLeft } from "lucide-react";
 import {
   Alert,
   Box,
@@ -65,7 +65,7 @@ export default function DocumentDetailPage() {
           size="small"
           aria-label="Back to resources"
         >
-          <ArrowBack />
+          <ArrowLeft size="1em" />
         </IconButton>
         <Typography variant="h5" sx={{ flexGrow: 1 }}>
           {doc.name || "Document"}

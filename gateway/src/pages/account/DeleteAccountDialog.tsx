@@ -1,4 +1,4 @@
-import CloseOutlined from "@mui/icons-material/CloseOutlined";
+import { X } from "lucide-react";
 import {
   Alert,
   AlertTitle,
@@ -42,7 +42,7 @@ interface Props {
 type Check =
   | { state: "checking" }
   | { state: "refused"; reason: string }
-  | { state: "clear"; cloud: CloudKind; movedRecently: boolean }
+  | { state: "clear"; cloud: CloudKind; cloudCount: number; movedRecently: boolean }
   // The check itself failed: the deletion still refuses whatever it would
   // have, so the form stays, saying the check didn't happen.
   | { state: "unchecked"; error: string };
@@ -54,7 +54,9 @@ type Run =
   | { state: "waiting"; slow: boolean }
   // Asked for too long without finishing: nothing more was deleted.
   | { state: "stopped" }
-  | { state: "done" };
+  // Gone; `endSessionUrl` is where the browser goes for WorkOS to end the
+  // AuthKit session it stood on.
+  | { state: "done"; endSessionUrl: string | null };
 
 function messageOf(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
@@ -82,7 +84,7 @@ function cloudWord(cloud: CloudKind): string | null {
  * sign-out. */
 export default function DeleteAccountDialog({ open, email, mode, onClose }: Props) {
   const reset = mode === "reset";
-  const { logout } = useAuth();
+  const { finishSignOut } = useAuth();
   const descriptionId = useId();
   const closeRef = useRef<HTMLButtonElement>(null);
   const [check, setCheck] = useState<Check>({ state: "checking" });
@@ -110,7 +112,12 @@ export default function DeleteAccountDialog({ open, email, mode, onClose }: Prop
         if (!current) return;
         setCheck(
           found.refusal === null
-            ? { state: "clear", cloud: found.cloud, movedRecently: found.movedRecently }
+            ? {
+                state: "clear",
+                cloud: found.cloud,
+                cloudCount: found.cloudCount,
+                movedRecently: found.movedRecently,
+              }
             : { state: "refused", reason: found.refusal },
         );
       })
@@ -123,6 +130,8 @@ export default function DeleteAccountDialog({ open, email, mode, onClose }: Prop
   }, [open, mode]);
 
   const machine = check.state === "clear" ? cloudWord(check.cloud) : null;
+  // A box in each workspace they use: then the copy speaks of all of them.
+  const several = check.state === "clear" && check.cloud === "box" && check.cloudCount > 1;
   const busy = sendingNow || run.state === "waiting";
   const matches = typed.trim().toLowerCase() === email.toLowerCase();
   const canConfirm =
@@ -141,7 +150,10 @@ export default function DeleteAccountDialog({ open, email, mode, onClose }: Prop
         const progress = reset
           ? await resetTestAccount(confirmed)
           : await deleteMyAccount(confirmed);
-        if (progress.finished) break;
+        if (progress.finished) {
+          setRun({ state: "done", endSessionUrl: progress.endSessionUrl });
+          return;
+        }
         const waited = Date.now() - started;
         if (waited >= WAIT_LIMIT_MS) {
           setRun({ state: "stopped" });
@@ -152,7 +164,6 @@ export default function DeleteAccountDialog({ open, email, mode, onClose }: Prop
         await new Promise((resolve) => setTimeout(resolve, WAIT_POLL_MS));
         if (!stillOpen.current) return;
       }
-      setRun({ state: "done" });
     } catch (err) {
       // A refusal, something that changed since the dialog opened, takes the
       // form's place as the check's would; anything else shows under it.
@@ -176,12 +187,9 @@ export default function DeleteAccountDialog({ open, email, mode, onClose }: Prop
   const close = () => {
     if (busy) return;
     if (run.state === "done") {
-      // The account and its cookie are already gone, so a sign-out call that
-      // fails changes nothing: loading the app again lands signed out too.
-      logout().catch((err) => {
-        console.warn("Signing out after deleting the account failed; reloading", err);
-        window.location.assign("/");
-      });
+      // The account and its cookie are already gone: only what the browser
+      // holds is left to clear, and the AuthKit session to end at WorkOS.
+      finishSignOut({ endSessionUrl: run.endSessionUrl, notice: null });
       return;
     }
     onClose();
@@ -203,7 +211,7 @@ export default function DeleteAccountDialog({ open, email, mode, onClose }: Prop
           : reset
             ? "Reset your test account"
             : "Delete your account?";
-  const yourMachine = machine ?? "Switch Cloud";
+  const yourMachine = several ? "cloud boxes" : (machine ?? "Switch Cloud");
 
   return (
     <Dialog
@@ -233,14 +241,14 @@ export default function DeleteAccountDialog({ open, email, mode, onClose }: Prop
         disabled={busy}
         sx={{ position: "absolute", top: 16, right: 16, width: 36, height: 36 }}
       >
-        <CloseOutlined sx={{ fontSize: 18 }} />
+        <X size={18} />
       </IconButton>
       <DialogContent sx={{ pb: 3 }}>
         {run.state === "done" ? (
           <DialogContentText id={descriptionId} sx={{ fontSize: "0.875rem", lineHeight: "20px" }}>
             {reset
               ? `${email} no longer has an account. Closing this signs you out.`
-              : `${machine ? `Your ${machine} and files have been removed. ` : ""}Thanks for using Switch. Closing this signs you out.`}
+              : `${machine ? `Your ${several ? "cloud boxes" : machine} and files have been removed. ` : ""}Thanks for using Switch. Closing this signs you out.`}
           </DialogContentText>
         ) : run.state === "waiting" ? (
           <Box
@@ -251,13 +259,13 @@ export default function DeleteAccountDialog({ open, email, mode, onClose }: Prop
             <CircularProgress size={18} sx={{ flexShrink: 0, mt: 0.25 }} />
             <Typography variant="body2" color="text.secondary">
               {run.slow
-                ? `Still removing your ${yourMachine}. This can take a few minutes. Nothing else is deleted until it's gone.`
+                ? `Still removing your ${yourMachine}. This can take a few minutes. Nothing else is deleted until ${several ? "they're" : "it's"} gone.`
                 : `Removing your ${yourMachine} and files first. This usually takes about a minute. You can keep this window open.`}
             </Typography>
           </Box>
         ) : run.state === "stopped" ? (
           <DialogContentText id={descriptionId} sx={{ fontSize: "0.875rem", lineHeight: "20px" }}>
-            {`Your account hasn't been ${reset ? "reset" : "deleted"} yet, because your ${yourMachine} isn't fully removed. Try again to finish. If it keeps happening, contact support.`}
+            {`Your account hasn't been ${reset ? "reset" : "deleted"} yet, because your ${yourMachine} ${several ? "aren't" : "isn't"} fully removed. Try again to finish. If it keeps happening, contact support.`}
           </DialogContentText>
         ) : check.state === "checking" ? (
           <Box
@@ -290,8 +298,12 @@ export default function DeleteAccountDialog({ open, email, mode, onClose }: Prop
                   {machine ? (
                     <>
                       <DialogContentText sx={{ fontSize: "0.875rem", lineHeight: "20px", mt: 1.5 }}>
-                        <strong>Your {machine} and all its files will be removed,</strong> along
-                        with your agents and their AI sign-ins. This can't be undone.
+                        <strong>
+                          {several
+                            ? "Your cloud boxes in all your workspaces, and all their files, will be removed,"
+                            : `Your ${machine} and all its files will be removed,`}
+                        </strong>{" "}
+                        along with your agents and their AI sign-ins. This can't be undone.
                       </DialogContentText>
                       {check.state === "clear" && check.movedRecently && (
                         <DialogContentText

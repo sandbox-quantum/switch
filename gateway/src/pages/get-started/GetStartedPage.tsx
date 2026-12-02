@@ -204,6 +204,7 @@ export default function GetStartedPage() {
           snapshot={snapshot}
           localDevice={useLocal ? local : null}
           readError={error ?? providersError}
+          limited={!useLocal && cloud.limited}
           providers={providers}
           existing={buddy ? { agentId: buddy.agent_id, name: buddy.name } : null}
           onOpen={openChat}
@@ -213,13 +214,18 @@ export default function GetStartedPage() {
           testServer={testServer}
           onStartOver={async () => {
             if (!user) return;
-            await startOver({
+            const endSessionUrl = await startOver({
               buddyId: buddy?.agent_id ?? null,
               controller: snapshot?.controller ?? null,
               email: user.email,
             });
             // Signed out by the server: signing in again starts from the beginning.
             if (tenantId) forgetGetStartedVisit(user.id, tenantId);
+            if (endSessionUrl !== null) {
+              // WorkOS ends the AuthKit session too, then sends the browser back to sign-in.
+              window.location.assign(endSessionUrl);
+              return;
+            }
             await refreshSession();
           }}
         />
@@ -344,6 +350,7 @@ function MeetPage({
   snapshot,
   localDevice,
   readError,
+  limited,
   providers,
   existing,
   onOpen,
@@ -358,6 +365,8 @@ function MeetPage({
   snapshot: CloudSnapshot | null;
   localDevice: ReturnType<typeof useLocalDevice> | null;
   readError: string | null;
+  /** `readError` is the per-person cloud box limit: said under its own title. */
+  limited: boolean;
   /** The providers Switch runs; null while they load. */
   providers: ProviderInfo[] | null;
   existing: { agentId: string; name: string } | null;
@@ -537,7 +546,16 @@ function MeetPage({
           {resetError && <Alert>{resetError}</Alert>}
         </div>
       )}
-      {readError && <Alert>{readError}</Alert>}
+      {readError &&
+        (limited ? (
+          // A limit, not a failure: nothing here to retry or wait for.
+          <p role="status" className="mx-auto max-w-[540px] text-center text-sm text-foreground">
+            <strong className="block">You’ve reached your cloud box limit</strong>
+            {readError}
+          </p>
+        ) : (
+          <Alert>{readError}</Alert>
+        ))}
       {openError && <Alert>{openError}</Alert>}
       {addingDevice && (
         <AddMachineDialog
@@ -706,6 +724,11 @@ function ProviderPage({
             ? "Your Switch Cloud starts with no AI logins. Pick an AI provider to power switch-buddy and sign in to it:"
             : "Pick an AI provider to power switch-buddy:"}
         </p>
+        {localDevice === null && snapshot?.boxElsewhere && (
+          <p className="text-sm text-foreground-muted">
+            Each workspace has its own cloud box, so sign in to your AI provider once here.
+          </p>
+        )}
         <ul className="grid gap-3 sm:grid-cols-3">
           {shown.map((card) => (
             <ProviderChoiceCard

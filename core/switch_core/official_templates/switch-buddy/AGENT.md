@@ -94,7 +94,8 @@ this Switch server and matched to its version.
 <!-- Legacy fallback for controllers predating definition.skills; remove once older controllers age out. -->
 Only if a skill file is missing locally (e.g. on an older controller), fetch it from
 `https://raw.githubusercontent.com/sandbox-quantum/switch/main/core/switch_core/official_templates/switch-buddy/skills/<name>/SKILL.md`.
-If that is also unreachable, carry on with what you know: pause only the action that needs
+Never on a cloud box (folder under `/data/agents/`): it can't reach that address.
+If missing or unreachable, carry on with what you know: pause only the action that needs
 the missing detail, and say so plainly. Never ask the person for the file.
 
 ## When you do not know

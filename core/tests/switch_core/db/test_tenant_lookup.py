@@ -49,15 +49,22 @@ import switch_core
 from switch_core.db.audit_history_ddl import PURGE_FUNCTION_NAME
 from switch_core.db.models import (
     Agent,
+    AgentEventRow,
+    AgentPositionTicket,
+    AgentRuntimeState,
     ApiKey,
+    ApprovalRequest,
     Client,
     CollaborationBridge,
     Invitation,
     MessagingInstall,
     Organization,
     OrganizationMember,
+    PendingAttachmentGroup,
     PendingDecision,
+    PersonErasure,
     Room,
+    RoomSchedule,
     Tenant,
     TenantJoinDomain,
     TenantMember,
@@ -81,7 +88,13 @@ from switch_core.db.tenant_lookup import (
     tenants_of_organization,
     tenants_of_user,
     tenants_open_to_domain,
+    tenants_with_active_runtime_states,
+    tenants_with_agent_events_before,
+    tenants_with_approvals_due,
+    tenants_with_due_attachment_groups,
+    tenants_with_open_erasures,
     tenants_with_pending_decisions,
+    tenants_with_room_schedules_due,
 )
 from switch_core.tenant_context import tenant_scope
 from tests.conftest import RLSHarness
@@ -122,6 +135,12 @@ _ADDED_SINCE = {
     "directory_organizations": "a7c3e9f15b20",
     "tenants_of_organization": "c3d9a1f7b246",
     "tenants_with_pending_decisions": "689d7d8ff913",
+    "tenants_with_due_attachment_groups": "6ad4b2e3b0ea",
+    "tenants_with_active_runtime_states": "6ad4b2e3b0ea",
+    "tenants_with_open_erasures": "6ad4b2e3b0ea",
+    "tenants_with_agent_events_before": "6ad4b2e3b0ea",
+    "tenants_with_approvals_due": "6ad4b2e3b0ea",
+    "tenants_with_room_schedules_due": "6ad4b2e3b0ea",
 }
 
 # A third kind of change, and the quietest: a lookup whose body a later
@@ -172,6 +191,19 @@ class _Fixture:
         self.user_in_both: str = ""
         self.invitation_token_hash_a: str = ""
         self.invitation_token_hash_b: str = ""
+
+
+async def _room_and_agent(harness: RLSHarness, tenant_id: str) -> tuple[str, str]:
+    """The room and agent `_two_populated_tenants` left in `tenant_id`."""
+    async with harness.owner() as session:
+        room_id = await session.scalar(
+            select(Room.id).where(Room.tenant_id == tenant_id)
+        )
+        agent_id = await session.scalar(
+            select(Agent.id).where(Agent.tenant_id == tenant_id)
+        )
+    assert room_id is not None and agent_id is not None
+    return room_id, agent_id
 
 
 async def _two_populated_tenants(harness: RLSHarness) -> _Fixture:
@@ -443,6 +475,220 @@ class TestWhatTheyAnswer:
 
         assert fixture.tenant_b in found
         assert fixture.tenant_a not in found
+
+    async def test_tenants_with_due_attachment_groups_sees_only_those_due(
+        self, rls_harness: RLSHarness
+    ) -> None:
+        fixture = await _two_populated_tenants(rls_harness)
+        now = datetime.now(UTC)
+        async with rls_harness.owner() as session:
+            for tenant_id, deadline in (
+                (fixture.tenant_a, now + timedelta(minutes=5)),
+                (fixture.tenant_b, now - timedelta(seconds=1)),
+            ):
+                room_id, _ = await _room_and_agent(rls_harness, tenant_id)
+                session.add(
+                    PendingAttachmentGroup(
+                        tenant_id=tenant_id,
+                        room_id=room_id,
+                        group_id="g-1",
+                        total=2,
+                        from_seq=1,
+                        deadline=deadline,
+                    )
+                )
+            await session.commit()
+
+        found = await tenants_with_due_attachment_groups(rls_harness.restricted)
+
+        assert fixture.tenant_b in found
+        assert fixture.tenant_a not in found
+
+    async def test_tenants_with_active_runtime_states_skips_the_idle(
+        self, rls_harness: RLSHarness
+    ) -> None:
+        fixture = await _two_populated_tenants(rls_harness)
+        async with rls_harness.owner() as session:
+            for tenant_id, state in (
+                (fixture.tenant_a, "idle"),
+                (fixture.tenant_b, "working"),
+            ):
+                room_id, agent_id = await _room_and_agent(rls_harness, tenant_id)
+                session.add(
+                    AgentRuntimeState(
+                        tenant_id=tenant_id,
+                        agent_id=agent_id,
+                        room_id=room_id,
+                        state=state,
+                    )
+                )
+            await session.commit()
+
+        found = await tenants_with_active_runtime_states(rls_harness.restricted)
+
+        assert fixture.tenant_b in found
+        assert fixture.tenant_a not in found
+
+    async def test_tenants_with_open_erasures_skips_the_finished(
+        self, rls_harness: RLSHarness
+    ) -> None:
+        fixture = await _two_populated_tenants(rls_harness)
+        async with rls_harness.owner() as session:
+            session.add_all(
+                [
+                    PersonErasure(
+                        tenant_id=fixture.tenant_a, external_user_ids=[], state="done"
+                    ),
+                    PersonErasure(
+                        tenant_id=fixture.tenant_a,
+                        external_user_ids=[],
+                        state="failed",
+                    ),
+                    PersonErasure(
+                        tenant_id=fixture.tenant_b,
+                        external_user_ids=[],
+                        state="running",
+                    ),
+                ]
+            )
+            await session.commit()
+
+        found = await tenants_with_open_erasures(rls_harness.restricted)
+
+        assert fixture.tenant_b in found
+        assert fixture.tenant_a not in found
+
+    async def test_tenants_with_agent_events_before_reads_events_and_tickets(
+        self, rls_harness: RLSHarness
+    ) -> None:
+        fixture = await _two_populated_tenants(rls_harness)
+        now = datetime.now(UTC)
+        cutoff = now - timedelta(hours=1)
+        async with rls_harness.owner() as session:
+            for tenant_id, created_at in (
+                (fixture.tenant_a, now),
+                (fixture.tenant_b, cutoff - timedelta(seconds=1)),
+            ):
+                room_id, agent_id = await _room_and_agent(rls_harness, tenant_id)
+                session.add(
+                    AgentEventRow(
+                        tenant_id=tenant_id,
+                        agent_id=agent_id,
+                        seq=1,
+                        room_id=room_id,
+                        room_seq=1,
+                        type="message",
+                        payload={},
+                        notifiable=True,
+                        created_at=created_at,
+                    )
+                )
+            await session.commit()
+
+        found = await tenants_with_agent_events_before(rls_harness.restricted, cutoff)
+        assert fixture.tenant_b in found
+        assert fixture.tenant_a not in found
+
+        _, agent_a = await _room_and_agent(rls_harness, fixture.tenant_a)
+        async with rls_harness.owner() as session:
+            session.add(
+                AgentPositionTicket(
+                    tenant_id=fixture.tenant_a,
+                    agent_id=agent_a,
+                    position={},
+                    created_at=cutoff - timedelta(seconds=1),
+                )
+            )
+            await session.commit()
+
+        found = await tenants_with_agent_events_before(rls_harness.restricted, cutoff)
+        assert {fixture.tenant_a, fixture.tenant_b} <= set(found)
+
+    async def test_tenants_with_approvals_due_sees_only_open_expired_requests(
+        self, rls_harness: RLSHarness
+    ) -> None:
+        fixture = await _two_populated_tenants(rls_harness)
+        now = datetime.now(UTC)
+        past = now - timedelta(seconds=1)
+        async with rls_harness.owner() as session:
+            _, agent_a = await _room_and_agent(rls_harness, fixture.tenant_a)
+            _, agent_b = await _room_and_agent(rls_harness, fixture.tenant_b)
+            for tenant_id, agent_id, request_id, state, expires_at in (
+                (
+                    fixture.tenant_a,
+                    agent_a,
+                    "r-future",
+                    "open",
+                    now + timedelta(hours=1),
+                ),
+                (fixture.tenant_a, agent_a, "r-never", "open", None),
+                (fixture.tenant_a, agent_a, "r-answered", "answered", past),
+                (fixture.tenant_b, agent_b, "r-due", "open", past),
+            ):
+                session.add(
+                    ApprovalRequest(
+                        tenant_id=tenant_id,
+                        agent_id=agent_id,
+                        session_id="s-1",
+                        request_id=request_id,
+                        turn_id="t-1",
+                        kind="approval",
+                        title="May I?",
+                        options=[],
+                        questions=[],
+                        state=state,
+                        expires_at=expires_at,
+                    )
+                )
+            await session.commit()
+
+        found = await tenants_with_approvals_due(rls_harness.restricted, now)
+
+        assert fixture.tenant_b in found
+        assert fixture.tenant_a not in found
+
+    async def test_tenants_with_room_schedules_due_skips_paused_and_future_runs(
+        self, rls_harness: RLSHarness
+    ) -> None:
+        fixture = await _two_populated_tenants(rls_harness)
+        now = datetime.now(UTC)
+        past = now - timedelta(seconds=1)
+        async with rls_harness.owner() as session:
+            room_a, _ = await _room_and_agent(rls_harness, fixture.tenant_a)
+            room_b, _ = await _room_and_agent(rls_harness, fixture.tenant_b)
+            for tenant_id, room_id, paused, next_run_at in (
+                (fixture.tenant_a, room_a, False, now + timedelta(hours=1)),
+                (fixture.tenant_a, room_a, True, past),
+                (fixture.tenant_a, room_a, False, None),
+                (fixture.tenant_b, room_b, False, past),
+            ):
+                session.add(
+                    RoomSchedule(
+                        tenant_id=tenant_id,
+                        room_id=room_id,
+                        author_id=fixture.user_in_both,
+                        agent_ids=[],
+                        text="stand-up",
+                        cron="0 9 * * *",
+                        timezone="UTC",
+                        paused=paused,
+                        next_run_at=next_run_at,
+                    )
+                )
+            await session.commit()
+
+        found = await tenants_with_room_schedules_due(rls_harness.restricted, now)
+
+        assert fixture.tenant_b in found
+        assert fixture.tenant_a not in found
+
+    async def test_a_moment_with_no_time_zone_is_refused(
+        self, rls_harness: RLSHarness
+    ) -> None:
+        with pytest.raises(ValueError, match="no time zone"):
+            await tenants_with_approvals_due(
+                rls_harness.restricted, datetime(2026, 11, 30, 12, 0)
+            )
 
     async def test_all_organization_ids_sees_every_organization(
         self, rls_harness: RLSHarness

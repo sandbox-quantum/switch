@@ -2,6 +2,8 @@ import { DeviceDetails } from '@switch-console/chat-ui/components/device-details
 import { CloudMachineCard } from '@renderer/features/cloud-agents/cloud-machine-card';
 import { useCloudMachines } from '@renderer/features/cloud-agents/use-cloud-agents';
 import { switchServersStore } from '@renderer/features/switch-servers/switch-servers-store';
+import { workspaceDisplayName } from '@renderer/features/workspaces/workspace-title';
+import { workspacesStore } from '@renderer/features/workspaces/workspaces-store';
 import { failureText } from '@renderer/lib/errors/describe-failure';
 import type { MachineDetail, ManagedAgentView } from '@shared/core/managed-agents/managed-agents';
 import { DevicePermissionsCard } from './device-permissions-card';
@@ -60,5 +62,18 @@ function CloudMachineSection({ serverId, machine }: { serverId: string; machine:
       </p>
     );
   if (!hosted) return null;
-  return <CloudMachineCard machine={hosted} serverId={serverId} />;
+  // Each workspace has its own cloud box: say whose this one is.
+  const active = workspacesStore.active;
+  const server = active ? switchServersStore.serverById(active.serverId) : null;
+  const workspace = active && server ? workspaceDisplayName(active, server) : null;
+  return (
+    <>
+      <CloudMachineCard machine={hosted} serverId={serverId} />
+      {workspace && (
+        <p className="text-xs text-foreground-muted">
+          This cloud box belongs to {workspace}. Its files stay in this workspace.
+        </p>
+      )}
+    </>
+  );
 }

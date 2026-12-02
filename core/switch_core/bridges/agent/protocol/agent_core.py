@@ -35,6 +35,7 @@ from switch_core.agent_icon import (
     prepare_icon_url,
     refuse_third_party_avatar,
 )
+from switch_core.agent_replies import agent_replied
 from switch_core.aliases import check_alias_collisions, validate_alias_format
 from switch_core.attachments import parse_attachment_group
 from switch_core.authz import (
@@ -133,7 +134,7 @@ from switch_core.db.stores.room_role_store import RoomRoleStore
 from switch_core.db.stores.room_schedule_store import RoomScheduleStore
 from switch_core.db.stores.room_store import visible_to_agent
 from switch_core.db.stores.user_store import UserStore
-from switch_core.db.tenant_lookup import all_tenant_ids
+from switch_core.db.tenant_lookup import tenants_with_active_runtime_states
 from switch_core.deeplinks import deeplink_for_platform
 from switch_core.events import (
     LlmCallReport as RoomLlmCallReport,
@@ -2157,6 +2158,8 @@ class AgentCore:
             logger.warning(
                 "Failed to clear typing indicator for room %s", room_id, exc_info=True
             )
+        # A box start's first reply is timed from here (`agent_replies`).
+        await agent_replied(agent_id, datetime.now(UTC))
         return SentMessage(
             event_id=event_id,
             trust=_trust_feedback(
@@ -2856,10 +2859,9 @@ class AgentCore:
         """
         # This sweep spans every tenant by nature — it is the one place that
         # decides whether *any* stale row anywhere needs resetting — so it
-        # asks the exemption which tenants there are (`db/tenant_lookup.py`)
-        # and reads each tenant's rows scoped to it. That is one extra round
-        # trip every five seconds, which is what the enumeration costs now
-        # that a single cross-tenant read is not available to it.
+        # asks the exemption which tenants have a row that is not idle
+        # (`db/tenant_lookup.py`) and reads each of those tenants' rows scoped
+        # to it. A pass with every row idle is that one round trip.
         #
         # Everything done *with* a row happens inside that row's own tenant,
         # including the emit at the end: the clear event goes out to a bridge,
@@ -2869,7 +2871,7 @@ class AgentCore:
         # visible half of the work back on whatever was ambient.
         rows: list[AgentRuntimeState] = []
         occupied: set[tuple[str, str]] = set()
-        for tenant_id in await all_tenant_ids(self.session_factory):
+        for tenant_id in await tenants_with_active_runtime_states(self.session_factory):
             async with tenant_session(self.session_factory, tenant_id) as session:
                 # Filtered on the row's own tenant, not left to the policy: on an
                 # owner connection no policy narrows this read, and the fan-out

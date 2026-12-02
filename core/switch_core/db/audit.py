@@ -219,8 +219,15 @@ class OrganizationAuditAction(StrEnum):
     DIRECTORY_CONFLICT = "organization.directory_conflict"
     # An operator made the organization follow one in the directory.
     LINKED_TO_DIRECTORY = "organization.linked_to_directory"
-    # Someone finished signing in to the organization's directory to act as
-    # one of its admins (`gateway/workos_sign_in_routes.py`).
+    # One of its admins invited someone to it through the directory, which
+    # sends the invitation, or resent or revoked one
+    # (`gateway/organizations.py`).
+    DIRECTORY_INVITATION_SENT = "organization.directory_invitation_sent"
+    DIRECTORY_INVITATION_RESENT = "organization.directory_invitation_resent"
+    DIRECTORY_INVITATION_REVOKED = "organization.directory_invitation_revoked"
+    # Someone finished a second sign-in to the organization's directory to
+    # act as one of its admins. No longer recorded: kept so the events
+    # recorded before can still be read.
     DIRECTORY_SIGN_IN = "organization.directory_sign_in"
 
 
@@ -318,6 +325,11 @@ class ServerAuditAction(StrEnum):
     # A deleted account's v1 machine, disk and snapshot, left outside Core for
     # the operator to destroy.
     HOSTED_MIGRATION_LEFTOVERS = "hosted.migration_leftovers"
+    # A box still awake on an older image past a critical update's notice
+    # time: its owner was told (once per box and image), and then stopped at
+    # the deadline (`visibility/box_updates.py`). Machine, image and times only.
+    HOSTED_BOX_UPDATE_NOTIFIED = "hosted.box_update_notified"
+    HOSTED_BOX_UPDATE_STOPPED = "hosted.box_update_stopped"
     # The operator destroyed those leftovers, and read each back as gone.
     HOSTED_MIGRATION_LEFTOVERS_DESTROYED = "hosted.migration_leftovers_destroyed"
     # The warm pool: a pool box given to its person (the claim), and one the

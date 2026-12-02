@@ -36,6 +36,24 @@
   {
     "pages": true,
     "service": "switch-hosted-provisioner",
+    "source": "box_image_rollout.py",
+    "words": "Box operator ALERT: a box didn't come ready on its new image"
+  },
+  {
+    "pages": true,
+    "service": "switch-hosted-provisioner",
+    "source": "box_image_rollout.py",
+    "words": "Box operator ALERT: the box image rollout stage is stalled"
+  },
+  {
+    "pages": true,
+    "service": "switch-hosted-provisioner",
+    "source": "box_operator.py",
+    "words": "Box operator ALERT: the box image rollout's progress"
+  },
+  {
+    "pages": true,
+    "service": "switch-hosted-provisioner",
     "source": "box_operator.py",
     "words": "Box operator ALERT: the cluster refused bringing a box's agent-egress up to date"
   },

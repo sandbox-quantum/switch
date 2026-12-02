@@ -68,7 +68,7 @@ class BridgeSignals:
         bus.on_resync(lifecycle.reconcile_all)
         bus.on_recheck(lifecycle.reconcile_all)
         bus.on_resync(lifecycle.reload_all_rooms)
-        bus.on_recheck(lifecycle.reload_all_rooms)
+        bus.on_recheck(lifecycle.recheck_all_rooms)
         lifecycle.use_signals(self)
 
     def changed(self, bridge_id: str) -> None:

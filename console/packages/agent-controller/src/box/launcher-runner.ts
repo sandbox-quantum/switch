@@ -154,6 +154,7 @@ export class LauncherRunner implements AgentRunner {
       },
       // Made there when inside the workspaces folder, as a host here would have it made.
       directory: template.start.input.cwd,
+      skills: [...(options.skills ?? [])],
       restart: options.restart,
       replaceIdentity: options.replaceIdentity,
       clearTakenOver: options.clearTakenOver,

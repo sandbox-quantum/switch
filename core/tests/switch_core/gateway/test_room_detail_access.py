@@ -19,7 +19,6 @@ from switch_core.db.stores.agent_store import AgentStore
 from switch_core.db.stores.collaboration_bridge_store import CollaborationBridgeStore
 from switch_core.db.stores.decision_settings_store import DecisionSettingsStore
 from switch_core.db.stores.document_store import DocumentStore
-from switch_core.db.stores.external_user_store import ExternalUserStore
 from switch_core.db.stores.package_store import PackageStore
 from switch_core.db.stores.reference_store import ReferenceStore
 from switch_core.db.stores.reference_type_store import ReferenceTypeStore
@@ -143,7 +142,6 @@ class TestDetailMatchesList:
             _ROOM_STORE,
             RoomGroupStore(),
             CollaborationBridgeStore(),
-            ExternalUserStore(),
             _USER_STORE,
             viewer,
             is_admin,

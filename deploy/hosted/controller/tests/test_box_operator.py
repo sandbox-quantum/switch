@@ -133,6 +133,19 @@ class FakeKube:
     def box_map(self):  # type: ignore[no-untyped-def]
         return dict(self.boxes), str(self.version)
 
+    # The update pass's saved progress (`box-rollout`), as the real client keeps it: text at a version.
+    def rollout_state(self):  # type: ignore[no-untyped-def]
+        saved = self.__dict__.get("rollout_saved")
+        return (None, None) if saved is None else saved
+
+    def write_rollout_state(self, state, resource_version):  # type: ignore[no-untyped-def]
+        current = self.__dict__.get("rollout_saved")
+        if (current[1] if current else None) != resource_version:
+            raise BoxMapConflict()
+        version = str(int(resource_version or 0) + 1)
+        self.rollout_saved = (state, version)
+        return version
+
     # The two add-only lists (`pool-map`, `box-owners`) and a namespace read, as the real client has them.
     def read_list(self, name):  # type: ignore[no-untyped-def]
         lists = self.__dict__.setdefault(

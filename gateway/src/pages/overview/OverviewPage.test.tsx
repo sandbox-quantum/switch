@@ -65,6 +65,7 @@ function signedInAs(role: Role, flags: FeatureFlags = ALL_OFF) {
         administers: role !== "member",
         can_delete: false,
         can_manage_data_protection: false,
+        members_from_directory: false,
       },
       flags,
     ),

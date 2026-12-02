@@ -1,4 +1,4 @@
-import LinkOffOutlined from "@mui/icons-material/LinkOffOutlined";
+import { Unlink } from "lucide-react";
 import { Alert, Chip, CircularProgress, FormControlLabel, Stack, Switch, Typography } from "@mui/material";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import ConfirmDialog from "../../components/ConfirmDialog";
@@ -7,7 +7,6 @@ import RowActionsMenu from "../../components/RowActionsMenu";
 import {
   type Invitation,
   type Member,
-  fetchCurrentOrganization,
   fetchInvitations,
   revokeInvitation,
 } from "../../data/api";
@@ -29,7 +28,6 @@ const PINNED_ACTIONS = ["actions"];
 
 interface Props {
   tenantId: string;
-  inOrganization: boolean;
   /** The roster, to name who made each link; null until it has loaded, or
    * when it could not be. */
   members: Member[] | null;
@@ -39,17 +37,10 @@ interface Props {
  * revocable; the ended ones on request. A link's token is shown once, when it
  * is made, so nothing here can show it again. Only an active link can be
  * revoked: the server refuses one that has already ended. */
-export default function InviteLinksSection({ tenantId, inOrganization, members }: Props) {
+export default function InviteLinksSection({ tenantId, members }: Props) {
   const load = useCallback(() => fetchInvitations(tenantId), [tenantId]);
   const { data: invitations, error, loading, refetch } = useLoad(load);
   useInvitationCreated(refetch);
-  // Whether only people already in the organization can accept: where its
-  // members come from its account settings, Switch can't add anyone new.
-  const loadOrganization = useCallback(
-    () => (inOrganization ? fetchCurrentOrganization() : Promise.resolve(null)),
-    [inOrganization],
-  );
-  const { data: organization, error: organizationError } = useLoad(loadOrganization);
   const [showEnded, setShowEnded] = useState(false);
   const [revoking, setRevoking] = useState<Invitation | null>(null);
   // Re-evaluated on a timer so a link that expires while the page is open
@@ -134,7 +125,7 @@ export default function InviteLinksSection({ tenantId, inOrganization, members }
                 ? [
                     {
                       label: "Revoke link",
-                      icon: <LinkOffOutlined fontSize="small" />,
+                      icon: <Unlink size={18} />,
                       destructive: true,
                       onClick: () => setRevoking(row),
                     },
@@ -170,18 +161,6 @@ export default function InviteLinksSection({ tenantId, inOrganization, members }
           sx={{ mr: 0 }}
         />
       </Stack>
-      {organization?.members_from_directory && (
-        <Alert severity="info">
-          This organization's users come from your organization's account settings, so only
-          people already in the organization can accept an invitation. Add anyone new there
-          first.
-        </Alert>
-      )}
-      {organizationError && (
-        <Alert severity="warning">
-          Could not check who can accept an invitation here: {organizationError}
-        </Alert>
-      )}
       {error && <Alert severity="error">{error}</Alert>}
       {loading ? (
         <CircularProgress />

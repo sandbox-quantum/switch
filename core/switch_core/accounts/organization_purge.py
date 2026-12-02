@@ -654,24 +654,43 @@ class OrganizationPurge:
         still serve a workspace outside it: for the operator, or with
         `account` for the person whose account it is, naming no workspace."""
         async with self.session_factory() as session:
-            rows = await session.execute(
-                select(CloudMachine.id, CloudMachine.owner_id).where(
-                    CloudMachine.state != "deleted",
-                    (CloudMachine.id.in_(serving))
-                    | (CloudMachine.owner_id.in_(deleted_accounts)),
+            rows = (
+                await session.execute(
+                    select(
+                        CloudMachine.id,
+                        CloudMachine.owner_id,
+                        CloudMachine.backend,
+                        CloudMachine.tenant_id,
+                    ).where(
+                        CloudMachine.state != "deleted",
+                        (CloudMachine.id.in_(serving))
+                        | (CloudMachine.owner_id.in_(deleted_accounts)),
+                    )
                 )
-            )
-            live = {machine_id: owner_id for machine_id, owner_id in rows}
+            ).all()
+            live = {machine_id: owner_id for machine_id, owner_id, _, _ in rows}
+            # A box serves its one workspace; any other workspace row it still
+            # has is a leftover from before a box per workspace, torn down
+            # with it rather than counted as a workspace it serves.
+            box_workspace = {
+                machine_id: tenant_id
+                for machine_id, _, backend, tenant_id in rows
+                if backend == "box" and tenant_id is not None
+            }
         torn_down = sorted(m for m, owner in live.items() if owner in deleted_accounts)
         detached = sorted(
             m for m, owner in live.items() if owner not in deleted_accounts
         )
         refusals = []
         for machine_id in torn_down:
-            outside = (
-                set(await tenants_of_cloud_machine(self.session_factory, machine_id))
-                - tenant_ids
+            served = (
+                {box_workspace[machine_id]}
+                if machine_id in box_workspace
+                else set(
+                    await tenants_of_cloud_machine(self.session_factory, machine_id)
+                )
             )
+            outside = served - tenant_ids
             if outside and account:
                 refusals.append(
                     "Your cloud box also serves a workspace you're not in, so "
@@ -774,7 +793,9 @@ class OrganizationPurge:
                     revoked = await revoke_box_controllers(
                         self.session_factory,
                         machine,
-                        await workspaces_on(self.session_factory, machine_id),
+                        await workspaces_on(
+                            self.session_factory, machine_id, every_row=True
+                        ),
                         self.revoke_box_controller,
                     )
                 except Exception as exc:

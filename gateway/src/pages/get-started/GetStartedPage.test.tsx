@@ -30,6 +30,8 @@ const device = vi.hoisted(() => ({
   snapshot: null as CloudSnapshot | null,
   listeners: new Set<() => void>(),
   refresh: vi.fn(),
+  error: null as string | null,
+  limited: false,
 }));
 vi.mock("./useCloudDevice", async (importOriginal) => {
   const { useSyncExternalStore } = await import("react");
@@ -43,7 +45,8 @@ vi.mock("./useCloudDevice", async (importOriginal) => {
         },
         () => device.snapshot,
       ),
-      error: null,
+      error: device.error,
+      limited: device.limited,
       refresh: device.refresh,
     }),
   };
@@ -175,6 +178,7 @@ function snapshot(overrides: Partial<CloudSnapshot> = {}): CloudSnapshot {
     machine: machine(),
     controller: controller("missing"),
     agents: [],
+    boxElsewhere: false,
     ...overrides,
   };
 }
@@ -210,6 +214,8 @@ async function pickClaudeWithToken(token: string) {
 }
 
 beforeEach(() => {
+  device.error = null;
+  device.limited = false;
   device.snapshot = snapshot();
   management.fetchControllers.mockResolvedValue([]);
   management.fetchProviders.mockResolvedValue(SERVER_PROVIDERS);
@@ -716,7 +722,7 @@ describe("GetStartedPage", () => {
     api.fetchAuthConfig.mockResolvedValue({ test_account_reset_enabled: true });
     const ctrl = controller("ok");
     device.snapshot = snapshot({ agents: [buddy], controller: ctrl });
-    onboarding.startOver.mockResolvedValue(undefined);
+    onboarding.startOver.mockResolvedValue(null);
     localStorage.setItem("switch.get-started.sent:me:t1", "2026-01-01");
     renderPage();
     fireEvent.click(await screen.findByRole("button", { name: "Start over" }));
@@ -733,6 +739,24 @@ describe("GetStartedPage", () => {
     await waitFor(() => expect(auth.refresh).toHaveBeenCalled());
     // The next sign-in opens Get started again, as a first visit does.
     expect(localStorage.getItem("switch.get-started.sent:me:t1")).toBeNull();
+  });
+
+  it("leaves for WorkOS to end the sign-in when starting over stood on one", async () => {
+    api.fetchAuthConfig.mockResolvedValue({ test_account_reset_enabled: true });
+    device.snapshot = snapshot({ agents: [buddy], controller: controller("ok") });
+    onboarding.startOver.mockResolvedValue("https://auth.example.test/logout");
+    renderPage();
+    fireEvent.click(await screen.findByRole("button", { name: "Start over" }));
+    const assign = vi.fn();
+    const realLocation = window.location;
+    Object.defineProperty(window, "location", { value: { assign }, configurable: true });
+    try {
+      fireEvent.click(screen.getByRole("button", { name: "Yes, start over" }));
+      await waitFor(() => expect(assign).toHaveBeenCalledWith("https://auth.example.test/logout"));
+      expect(auth.refresh).not.toHaveBeenCalled();
+    } finally {
+      Object.defineProperty(window, "location", { value: realLocation, configurable: true });
+    }
   });
 
   it("offers no start over outside test servers", async () => {
@@ -896,4 +920,46 @@ describe("GetStartedPage", () => {
       { timeout: 6000 }
     );
   }, 15000);
+});
+
+describe("A cloud box in another workspace", () => {
+  it("says each workspace signs in once, only to someone with a box elsewhere", async () => {
+    device.snapshot = snapshot({ controller: reporting(["claude", "codex"]), boxElsewhere: true });
+    renderPage();
+    fireEvent.click(await screen.findByRole("button", { name: "Set up AI provider" }));
+    expect(
+      screen.getByText(
+        "Each workspace has its own cloud box, so sign in to your AI provider once here.",
+      ),
+    ).toBeTruthy();
+    cleanup();
+    device.snapshot = snapshot({ controller: reporting(["claude", "codex"]) });
+    renderPage();
+    fireEvent.click(await screen.findByRole("button", { name: "Set up AI provider" }));
+    expect(screen.queryByText(/Each workspace has its own cloud box/)).toBeNull();
+  });
+});
+
+
+describe("The per-person cloud box limit", () => {
+  it("says it under its own title, as Console does, and not as an error", async () => {
+    const body =
+      "You have a cloud box in 2 workspaces, which is the most you can have. To use Switch Cloud here, leave a workspace you no longer need, or contact us to raise your limit.";
+    device.error = body;
+    device.limited = true;
+    device.snapshot = snapshot({ machine: null, controller: null });
+    renderPage();
+    const status = await screen.findByText("You’ve reached your cloud box limit");
+    expect(status.parentElement?.textContent).toContain(body);
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("shows any other failure as before", async () => {
+    device.error = "Switch Cloud could not be reached.";
+    renderPage();
+    expect((await screen.findByRole("alert")).textContent).toContain(
+      "Switch Cloud could not be reached.",
+    );
+    expect(screen.queryByText("You’ve reached your cloud box limit")).toBeNull();
+  });
 });

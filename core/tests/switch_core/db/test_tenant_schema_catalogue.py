@@ -105,11 +105,15 @@ class TestEveryTableIsScopedUnlessItIsNamedGlobal:
         """
         assert set(GLOBAL_TABLES) == {
             "cloud_machines",
+            # What Core did about one box's pending image update: told its
+            # owner, stopped it. Belongs to the box's machine row, as global.
+            "box_update_records",
             # A person's move from their v1 machine to a v2 box: one row per
             # person, of that same one machine, naming no workspace.
             "hosted_migrations",
             "users",
             "oidc_identities",
+            "identity_sessions",
             # Facts about the installation, not about anything in it: which
             # deployment this is to the analytics relay and when it was
             # installed, which once-ever milestones it has reported, and when

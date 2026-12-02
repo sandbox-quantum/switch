@@ -484,7 +484,7 @@ export function GitHubGrantForm({
 }: {
   github: GitHubConnection | null;
   githubError: string | null;
-  current: ServiceGrant | null;
+  current: Pick<ServiceGrant, "access" | "resources"> | null;
   /** Why the server's App lets agents read only; null where pushing can be granted. */
   readOnlyReason: string | null;
   busy: boolean;

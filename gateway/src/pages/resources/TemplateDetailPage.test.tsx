@@ -64,7 +64,9 @@ function showWith(template: TemplateDetail | { id: string; answer: Answer }, rou
         routes[key] ??
         (key === `GET /templates/${template.id}`
           ? found
-          : key === `DELETE /templates/${template.id}`
+          : key === "GET /collaborations"
+            ? { status: 200, body: [] }
+            : key === `DELETE /templates/${template.id}`
             ? { status: 200, body: { deleted_id: template.id } }
             : { status: 200, body: { ok: true, blocked: false, errors: [], warnings: [] } });
       const body = typeof answer.body === "string" ? answer.body : JSON.stringify(answer.body);

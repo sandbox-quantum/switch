@@ -433,6 +433,7 @@
        reading as more sidebar. Text steps down from the names it lists, so
        those are what the eye lands on. */
     --menu-surface: #ffffff;
+    --menu-border: var(--hair);
     --menu-field: #f6f6f5;
     --menu-shadow: 0 20px 44px rgb(0 0 0 / 0.12);
     --composer-shadow:
@@ -776,6 +777,7 @@
     --fg-passive: #8d8d8d;
 
     --menu-surface: #262626;
+    --menu-border: var(--hair);
     --menu-field: #1e1e1e;
     --menu-shadow: 0 20px 44px rgb(0 0 0 / 0.28);
     --composer-shadow: 0 1px 1px rgb(0 0 0 / 0.2), 0 2px 4px rgb(0 0 0 / 0.18);

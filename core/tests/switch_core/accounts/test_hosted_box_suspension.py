@@ -175,6 +175,7 @@ async def test_while_suspended_nothing_starts_wakes_or_enrols_the_box(
                     now=datetime.now(UTC),
                     revoke=no_revoke,
                     per_workspace=0,
+                    per_person=0,
                     pool_pick=None,
                 )
             assert str(refused.value) == MACHINE_SUSPENDED

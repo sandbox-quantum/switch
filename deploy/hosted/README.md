@@ -87,10 +87,13 @@ to set it (with `HOSTED_LAUNCH_CAPACITY` left at 0, nothing else changes).
 `HOSTED_LAUNCH_CAPACITY` is how many machines may exist at once across the
 server, one per user, 0–100; 0
 means the server cannot run them. **With hosted agents v2 on,**
-`HOSTED_LAUNCH_CAPACITY_PER_WORKSPACE` (0–100) caps the live machines serving
+`HOSTED_LAUNCH_CAPACITY_PER_WORKSPACE` (0 or more) caps the live machines serving
 any one workspace under that, so one workspace can't take them all; a box
 serving several workspaces counts in each. 0 means no per-workspace limit, and
-Core warns at start. Choose it, with the allow-lists, before v2 serves more
+Core warns at start. A person has one box in each workspace they use hosted
+agents in, and `HOSTED_BOXES_PER_PERSON` (0–100, default 3, 0 for no limit)
+caps how many they may have across workspaces, so making more workspaces can't
+get them more boxes; a new box past it is refused at once. Choose it, with the allow-lists, before v2 serves more
 than one workspace. With v2 off it's ignored. Keep it no higher than the hosted controller's
 `max_machines`. The backend chart exposes
 `switchCore.hostedControllerSecret` (file `controller.json`),
@@ -337,7 +340,7 @@ its controllers stop reporting for the minute or two the reboot takes.
 
 | Setting | Default | Meaning |
 |---|---|---|
-| `HOSTED_LAUNCH_CAPACITY` | 0 | Boxes at once, at most 100. 0 disables. v1 machines are not counted. |
+| `HOSTED_LAUNCH_CAPACITY` | 0 | Boxes at once. 0 disables. v1 machines are not counted. |
 | `HOSTED_IDLE_STOP_MINUTES` | 30 | Idle minutes before a machine sleeps. 0 disables. At most 1440. |
 | `HOSTED_DISK_RETENTION_DAYS` | 7 | Days a disk is kept after its last agent leaves. 1–90. |
 

@@ -47,6 +47,7 @@ from urllib.error import HTTPError
 from urllib.parse import urlsplit
 
 from . import (
+    box_image_update,
     box_operator,
     box_scaler,
     cluster_watch,
@@ -83,6 +84,8 @@ IMAGE = {
     "egress_lists": "registry.example/switch-hosted-controller@" + _digest("e"),
     "pause": "registry.example/pause@" + _digest("f"),
 }
+#: The digest a box update moves boxes to: listed in the update fence's allowed digests, as the pin bump fills them.
+IMAGE_NEXT = "registry.example/hosted-agents-box@" + _digest("9")
 #: Core's host name and the range its private endpoint's addresses sit in: a documentation name and range.
 SERVER_HOST = "switch-core.example.net"
 SERVER_CIDRS = ("192.0.2.0/28",)
@@ -782,10 +785,41 @@ def run_services() -> Cluster:
     with cluster.acting(ACCOUNT["controller"], "restart worker: a box's pod restarted"):
         restart.delete_box_pod(base, "00000000-0000-4000-8000-00000000000b")
 
+    # A box moved to the next image (the update pass, while it's asleep): only its containers' images change. Late,
+    # so no earlier sample's setup carries the new image.
+    with cluster.acting(ACCOUNT["provisioner"], "provisioner: a box moved to the next image"):
+        box_image_update.BoxImageKubeApi(
+            lambda method, path, body=None, **_: cluster.call(method, path, body)
+        ).update_image(boxes[list(boxes)[-1]], IMAGE_NEXT)
+
     _migration_copy(cluster, 6, box_keyed=False)
     _migration_copy(cluster, 7, box_keyed=True)
-    # Last: it adds entries to the home lists, which every later sample's setup would carry.
+    # Last, as these add entries to the home lists, which every later sample's setup would carry.
     _retry_takes_over_box_map(cluster, core, op)
+    # The same person's box in another workspace: a second machine, box-keyed (never their person-keyed name), with
+    # its own box-map entry and a second `box-owners` entry naming the same person.
+    second = {
+        "action_id": "contract-second-workspace",
+        "machine_id": _machine(11),
+        "user_keyed_id": _keyed(1),
+        "size": "base",
+        "claim_token": TOKEN,
+        "box_keyed_id": _keyed(11 + 32),
+        "namespace": box_namespace(_keyed(11 + 32)),
+    }
+    with cluster.acting(
+        ACCOUNT["provisioner"], "provisioner: the same person's box in another workspace"
+    ):
+        op.provision(box_operator.ProvisionAction.parse(second))
+
+    # After it, so no sample's setup carries it: the update pass's progress, kept in the home namespace so a
+    # restarted operator carries on: read back (none yet), saved the first time, then replaced at the version read.
+    with cluster.acting(ACCOUNT["provisioner"], "provisioner: the update pass's progress saved"):
+        _, version = kube.rollout_state()
+        version = kube.write_rollout_state('{"image":""}', version)
+        kube.rollout_state()
+        kube.write_rollout_state('{"image":""}', version)
+
     return cluster
 
 
@@ -1301,6 +1335,7 @@ ENROL_CODE = G + "scaler-a-box-s-enrolment-code-set-patch-secret-switch-enrol.js
 SCALE = G + "scaler-a-box-started-patch-statefulset-scale-box.json"
 RESTART = G + "restart-worker-a-box-s-pod-restarted-delete-pod-box-0.json"
 NUDGE = G + "scaler-a-waiting-box-nudged-patch-pod-box-0.json"
+NEXT_IMAGE = G + "provisioner-a-box-moved-to-the-next-image-patch-statefulset-box.json"
 LOGIN = G + "egress-lists-a-box-s-proxy-login-written-patch-secret-switch-proxy-login.json"
 CORDON = G + "drain-worker-an-agents-node-cordoned-patch-node-contract-agents-node-1.json"
 EVICT = G + "drain-worker-a-box-evicted-post-pod-eviction-box-0.json"
@@ -1358,6 +1393,12 @@ GVISOR, CORDON_ONLY = "switch-gvisor-class-scope", "switch-operator-cordon-only"
 EVICT_ONLY, PLACEHOLDER = "switch-operator-evict-boxes-only", "switch-operator-placeholder-shape"
 # The scaler's nudge (`starter_nudge.py`): on box-0, in a box namespace, one annotation set to a time, nothing else.
 NUDGE_ONLY = "switch-scaler-nudge-only"
+# The box update (`box_image_update.py`): on the box StatefulSet in a box namespace, only its containers' images, only
+# to a digest the policy itself lists.
+IMAGE_ONLY = "switch-operator-box-image-only"
+_IMAGE_FIELDS = "the operator may change only the box's container images"
+_IMAGE_LISTED = "a box image must be a digest the policy lists"
+_IMAGE_WHERE = "the operator may update only the box StatefulSet in a box namespace"
 
 
 def _window(value: str) -> Callable[[dict], None]:
@@ -1606,6 +1647,45 @@ def _evict_outside_a_box_namespace(s: dict) -> None:
     _to(s, "POST", "/api/v1/namespaces/contract-plain/pods/box-0/eviction", body)
 
 
+def _patch_tmpl(s: dict) -> dict:
+    return _body(s)["spec"]["template"]["spec"]
+
+
+def _patch_container(s: dict, index: int = 0) -> dict:
+    return _patch_tmpl(s)["containers"][index]
+
+
+def _mount_existing_volume_again(s: dict) -> None:
+    """A mount of one of the box's own volumes at a new path: valid Kubernetes, but not an image change."""
+    container = _patch_container(s)
+    existing = container["volumeMounts"][0]["name"]
+    container["volumeMounts"].append({"name": existing, "mountPath": "/extra"})
+
+
+def _add_a_volume(s: dict) -> None:
+    """The box's volumes, kept, plus one more: a merge patch replaces the list whole, so it carries them all."""
+    box = _setup(s, "/statefulsets/box")
+    volumes = copy.deepcopy(box["spec"]["template"]["spec"]["volumes"])
+    _patch_tmpl(s)["volumes"] = [*volumes, {"name": "extra", "emptyDir": {}}]
+
+
+def _image_everywhere(image: str) -> Callable[[dict], None]:
+    def apply(s: dict) -> None:
+        for key in ("containers", "initContainers"):
+            for container in _patch_tmpl(s).get(key) or []:
+                container["image"] = image
+
+    return apply
+
+
+def _update_another_statefulset(s: dict) -> None:
+    ns = parse_path(s["request"]["path"]).namespace
+    sts = copy.deepcopy(_setup(s, f"/namespaces/{ns}/statefulsets/box"))
+    sts["metadata"]["name"] = "other"
+    s["setup"].append({"path": f"/apis/apps/v1/namespaces/{ns}/statefulsets/other", "object": sts})
+    s["request"]["path"] = s["request"]["path"].replace("/statefulsets/box", "/statefulsets/other")
+
+
 def _nudge_annotation(key: str, value: str) -> Callable[[dict], None]:
     return lambda s: _body(s)["metadata"]["annotations"].__setitem__(key, value)
 
@@ -1618,9 +1698,28 @@ def _nudge_other_pod(s: dict) -> None:
     s["request"]["path"] = s["request"]["path"].replace("/pods/box-0", "/pods/box-1")
 
 
+def _ephemeral_container(s: dict) -> None:
+    """The controller's identity asking for an ephemeral container on box-0: a debug shell into a person's box. Its
+    nudge right is a patch on the pod itself, never on the `ephemeralcontainers` subresource, so RBAC refuses it."""
+    ns = parse_path(s["request"]["path"]).namespace
+    _to(
+        s,
+        "PATCH",
+        f"/api/v1/namespaces/{ns}/pods/box-0/ephemeralcontainers",
+        {
+            "spec": {
+                "ephemeralContainers": [
+                    {"name": "debug", "image": IMAGE["pause"], "targetContainerName": "agents"}
+                ]
+            }
+        },
+    )
+
+
 def _nudge_outside_a_box_namespace(s: dict) -> None:
-    """The scaler's nudge, aimed at a pod named box-0 in a namespace that isn't a box's: only the fence refuses it,
-    if the grant reaches past the box namespaces."""
+    """The scaler's nudge, aimed at a pod named box-0 in a namespace that isn't a box's. The nudge right exists only
+    through each box namespace's own RoleBinding, so RBAC refuses it before admission; the fence's namespace rule
+    stays as a second line should a wider grant ever appear."""
     pod = {
         "apiVersion": "v1",
         "kind": "Pod",
@@ -1779,12 +1878,35 @@ BAD: list[Bad] = [
     Bad("evict-another-pod", EVICT, _evict_other_pod, rbac=True),  # the eviction grant names box-0 only
     Bad("evict-outside-a-box-namespace", EVICT, _evict_outside_a_box_namespace, (EVICT_ONLY,), "the operator may only evict box-0 in a box namespace"),
     # The scaler's nudge: one annotation on box-0, set to a time, and nothing else.
+    # The box update: only the containers' images, to a listed digest, on the box StatefulSet in a box namespace.
+    Bad("image-update-replicas", NEXT_IMAGE, lambda s: _body(s)["spec"].__setitem__("replicas", 1), (IMAGE_ONLY,), _IMAGE_FIELDS),
+    Bad("image-update-a-template-label", NEXT_IMAGE, lambda s: _body(s)["spec"]["template"].__setitem__("metadata", {"labels": {"example.com/extra": "x"}}), (IMAGE_ONLY,), _IMAGE_FIELDS),
+    Bad("image-update-a-template-annotation", NEXT_IMAGE, lambda s: _body(s)["spec"]["template"].__setitem__("metadata", {"annotations": {"example.com/extra": "x"}}), (IMAGE_ONLY,), _IMAGE_FIELDS),
+    Bad("image-update-a-command", NEXT_IMAGE, lambda s: _patch_container(s).__setitem__("command", ["/bin/sh"]), (IMAGE_ONLY,), _IMAGE_FIELDS),
+    Bad("image-update-args", NEXT_IMAGE, lambda s: _patch_container(s).__setitem__("args", ["--extra"]), (IMAGE_ONLY,), _IMAGE_FIELDS),
+    Bad("image-update-env", NEXT_IMAGE, lambda s: _patch_container(s).setdefault("env", []).append({"name": "EXTRA", "value": "x"}), (IMAGE_ONLY,), _IMAGE_FIELDS),
+    Bad("image-update-resources", NEXT_IMAGE, lambda s: _patch_container(s).__setitem__("resources", {"limits": {"memory": "64Gi"}}), (IMAGE_ONLY,), _IMAGE_FIELDS),
+    Bad("image-update-security-context", NEXT_IMAGE, lambda s: _patch_container(s).__setitem__("securityContext", {"privileged": True, "allowPrivilegeEscalation": True}), (IMAGE_ONLY,), _IMAGE_FIELDS),
+    Bad("image-update-a-volume-mount", NEXT_IMAGE, _mount_existing_volume_again, (IMAGE_ONLY,), _IMAGE_FIELDS),
+    Bad("image-update-an-extra-container", NEXT_IMAGE, lambda s: _patch_tmpl(s)["containers"].append({**copy.deepcopy(_patch_container(s)), "name": "extra"}), (IMAGE_ONLY,), _IMAGE_FIELDS),
+    Bad("image-update-the-init-containers-dropped", NEXT_IMAGE, lambda s: _patch_tmpl(s).__setitem__("initContainers", []), (IMAGE_ONLY,), _IMAGE_FIELDS),
+    Bad("image-update-volumes", NEXT_IMAGE, _add_a_volume, (IMAGE_ONLY,), _IMAGE_FIELDS),
+    Bad("image-update-node-selector", NEXT_IMAGE, lambda s: _patch_tmpl(s).__setitem__("nodeSelector", {"example.com/pool": "other"}), (IMAGE_ONLY,), _IMAGE_FIELDS),
+    Bad("image-update-runtime-class", NEXT_IMAGE, lambda s: _patch_tmpl(s).__setitem__("runtimeClassName", "runc"), (IMAGE_ONLY,), _IMAGE_FIELDS),
+    Bad("image-update-service-account", NEXT_IMAGE, lambda s: _patch_tmpl(s).__setitem__("serviceAccountName", "default"), (IMAGE_ONLY,), _IMAGE_FIELDS),
+    Bad("image-update-host-network", NEXT_IMAGE, lambda s: _patch_tmpl(s).__setitem__("hostNetwork", True), (IMAGE_ONLY,), _IMAGE_FIELDS),
+    Bad("image-update-a-digest-not-listed", NEXT_IMAGE, _image_everywhere("registry.example/hosted-agents-box@sha256:" + "7" * 64), (IMAGE_ONLY,), _IMAGE_LISTED),
+    Bad("image-update-a-tag", NEXT_IMAGE, _image_everywhere("registry.example/hosted-agents-box:latest"), (IMAGE_ONLY,), _IMAGE_LISTED),
+    Bad("image-update-another-image-for-one-container", NEXT_IMAGE, lambda s: _patch_container(s).__setitem__("image", IMAGE["pause"]), (IMAGE_ONLY,), _IMAGE_LISTED),
+    Bad("image-update-another-statefulset", NEXT_IMAGE, _update_another_statefulset, rbac=True),  # the grant names the box StatefulSet only
+    Bad("image-update-outside-a-box-namespace", NEXT_IMAGE, _scale_elsewhere, (IMAGE_ONLY,), _IMAGE_WHERE),
     Bad("nudge-another-annotation", NUDGE, _nudge_annotation("example.com/extra", "x"), (NUDGE_ONLY,), "the scaler may change only the switch.dev/nudge annotation on box-0"),
     Bad("nudge-a-label", NUDGE, lambda s: _body(s)["metadata"].__setitem__("labels", {"app": "other"}), (NUDGE_ONLY,), "the scaler may change only the switch.dev/nudge annotation on box-0"),
     Bad("nudge-the-spec", NUDGE, lambda s: _body(s).__setitem__("spec", {"activeDeadlineSeconds": 1}), (NUDGE_ONLY,), "the scaler may change only the switch.dev/nudge annotation on box-0"),
     Bad("nudge-a-value-not-a-time", NUDGE, _nudge_annotation("switch.dev/nudge", "contract-enrolment-code"), (NUDGE_ONLY,), "the nudge is a time in whole seconds"),
     Bad("nudge-another-pod", NUDGE, _nudge_other_pod, rbac=True),  # the grant names box-0 only
-    Bad("nudge-outside-a-box-namespace", NUDGE, _nudge_outside_a_box_namespace, (NUDGE_ONLY,), "the scaler may nudge only box-0 in a box namespace"),
+    Bad("nudge-outside-a-box-namespace", NUDGE, _nudge_outside_a_box_namespace, rbac=True),
+    Bad("ephemeral-container-on-a-box", NUDGE, _ephemeral_container, rbac=True),  # no right to the subresource  # the grant is per box namespace
     Bad("placeholder-elsewhere", ROOM, lambda s: _to(s, "POST", f"/api/v1/namespaces/{HOME}/pods", _body(s)), rbac=True),
     Bad("placeholder-a-long-name", ROOM, _set(("metadata", "name"), "drain-room-" + "a" * 21), (PLACEHOLDER,), "a placeholder is named drain-room-<id>"),
     Bad("placeholder-with-env", ROOM, _room_container("env", [{"name": "X", "value": "y"}]), (PLACEHOLDER,), "a placeholder is one pause container"),
@@ -1866,6 +1988,12 @@ LOG_LINES: list[dict[str, Any]] = [
     {"service": "switch-hosted-provisioner", "words": "Box operator ALERT: a pool box being bound already has another owner",
      "source": "box_operator.py", "pages": True},
     {"service": "switch-hosted-provisioner", "words": "Box operator ALERT: an existing box runs an image that isn't pinned or allowed",
+     "source": "box_operator.py", "pages": True},
+    {"service": "switch-hosted-provisioner", "words": "Box operator ALERT: a box didn't come ready on its new image",
+     "source": "box_image_rollout.py", "pages": True},
+    {"service": "switch-hosted-provisioner", "words": "Box operator ALERT: the box image rollout stage is stalled",
+     "source": "box_image_rollout.py", "pages": True},
+    {"service": "switch-hosted-provisioner", "words": "Box operator ALERT: the box image rollout's progress",
      "source": "box_operator.py", "pages": True},
     {"service": "switch-hosted-provisioner", "words": "Box operator ALERT: the cluster refused bringing a box's agent-egress up to date",
      "source": "box_operator.py", "pages": True},

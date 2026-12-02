@@ -1,4 +1,4 @@
-import CloseOutlined from "@mui/icons-material/CloseOutlined";
+import { X } from "lucide-react";
 import {
   Alert,
   Box,
@@ -191,7 +191,7 @@ export default function AppsTab({
                 </Typography>
               </Box>
               <IconButton aria-label={`Close ${opened.name}`} onClick={() => onOpenApp(null)}>
-                <CloseOutlined fontSize="small" />
+                <X size={18} />
               </IconButton>
             </Stack>
             <ConnectorAppCard
