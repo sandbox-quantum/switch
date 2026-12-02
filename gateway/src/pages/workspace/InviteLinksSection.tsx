@@ -11,7 +11,7 @@ import {
   fetchInvitations,
   revokeInvitation,
 } from "../../data/api";
-import { EM_DASH, formatDate } from "../../theme/format";
+import { EM_DASH, formatDate, formatDateTime } from "../../theme/format";
 import { useInvitationCreated } from "./invitationEvents";
 import { workspaceRoleLabel } from "./roles";
 import { useLoad } from "./useLoad";
@@ -130,6 +130,14 @@ export default function InviteLinksSection({ tenantId, inOrganization, members }
         headerName: "Expires",
         width: 130,
         valueFormatter: (value) => formatDate(value as string),
+      },
+      {
+        // To the minute: it is how one shareable link is told from another
+        // with the same role and expiry.
+        field: "created_at",
+        headerName: "Created",
+        width: 170,
+        valueFormatter: (value) => formatDateTime(value as string),
       },
       {
         field: "created_by",

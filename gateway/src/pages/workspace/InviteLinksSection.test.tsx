@@ -1,6 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Invitation, Member } from "../../data/api";
+import { formatDateTime } from "../../theme/format";
 import InviteLinksSection from "./InviteLinksSection";
 import { announceInvitationCreated } from "./invitationEvents";
 
@@ -61,6 +62,8 @@ describe("InviteLinksSection", () => {
     expect(within(newest).getByText("Someone no longer here")).toBeTruthy();
     expect(within(screen.getByTestId("row-old")).getByText("Ann")).toBeTruthy();
     expect(screen.queryByText("Status")).toBeNull();
+    // When each was made, to tell links with the same role and expiry apart.
+    expect(within(newest).getByText(formatDateTime("2026-11-05T00:00:00Z"))).toBeTruthy();
   });
 
   it("doesn't guess who made a link before the roster has loaded", async () => {
