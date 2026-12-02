@@ -900,12 +900,11 @@ describe("the layout", () => {
       return screen.findByRole("menu", { name: "Workspaces" });
     }
 
-    it("names the organization alone, and the page, where its one workspace goes by it", async () => {
+    it("names the organization alone, and not the page, where its one workspace goes by it", async () => {
       mockFetch(signedInAs("member"));
       renderAt("/agents");
       const crumb = await screen.findByRole("button", { name: "Acme Group" });
-      // In the top bar, not the page's own title.
-      expect(within(crumb.parentElement!).getByText("Agents", { selector: "span" })).toBeTruthy();
+      expect(crumb.parentElement!.textContent).toBe("Acme Group");
     });
 
     it("names the organization and the workspace where it has several here", async () => {

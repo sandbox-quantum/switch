@@ -405,6 +405,7 @@ def _client(
     cloud_machine: CloudMachineState | None = None,
     host_failure: str | None = None,
     lifted: CloudMachineState | None = None,
+    frontend_base_url: str | None = None,
 ) -> SimpleNamespace:
     async def _unavailable_reply(*_args: Any, **_kwargs: Any) -> str:
         return "offline"
@@ -439,7 +440,10 @@ def _client(
         _cloud_waking_notices=set(),
         woken=woken,
         woken_lifted=woken_lifted,
+        tenant_id="t1",
+        _frontend_base_url=frontend_base_url,
     )
+    ns._agent_settings_url = AgentRecipient._agent_settings_url.__get__(ns)
     ns._is_available = AgentRecipient._is_available.__get__(ns)
     ns._wake_for_follow_up = AgentRecipient._wake_for_follow_up.__get__(ns)
     ns._reply_when_unavailable_here = (
@@ -725,6 +729,28 @@ class TestTheAgentClientsReplies:
             "@owner — my device, **machine**, has been removed from Switch"
         )
         assert "move me to another device" in removed
+
+    async def test_a_removed_machine_links_to_where_its_device_is_changed(
+        self,
+    ) -> None:
+        registry = AgentConnectionRegistry()
+        _bind(registry, "auto")
+        registry.controllers.revoke_controller(CONTROLLER)
+        meta = SimpleNamespace(
+            room_id=ROOM, name="Room", bridge_id=None, agent_greeting=None
+        )
+        client = _client(
+            registry, "auto", frontend_base_url="https://switch.example.com"
+        )
+        removed = await client._reply_when_unavailable_here(
+            object(), _agent("auto", "auto_session"), meta, "u"
+        )
+        assert removed == (
+            "@owner — my device, **machine**, has been removed from Switch, so "
+            "nothing runs me. My owner has to [move me to another device]"
+            "(https://switch.example.com/agents/auto?workspace=t1&section=settings) "
+            "to bring me back."
+        )
 
     async def test_a_lifted_blocks_revoked_box_controller_wakes_the_box(
         self,

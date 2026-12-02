@@ -262,13 +262,12 @@ describe("TemplatesPage", () => {
     expect(within(dialog).getByRole("button", { name: "Run template" })).toBeTruthy();
   });
 
-  it("greys Use template where a person should not run it, saying why", async () => {
+  it("does not list a template a person should not run", async () => {
     const reason = "Switch Console sets up your switch-buddy for you.";
-    showWith([official("switch-buddy", { kind: "agent", run_blocked_reason: reason })]);
+    showWith([MINE, official("switch-buddy", { kind: "agent", run_blocked_reason: reason })]);
 
-    const use = within(await menuOf("switch-buddy")).getByRole("menuitem", { name: /Use template/ });
-    expect(use.getAttribute("aria-disabled")).toBe("true");
-    expect(use.textContent).toBe(`Use template${reason}`);
+    expect(await screen.findByText("Standup")).toBeTruthy();
+    expect(screen.queryByText("switch-buddy")).toBeNull();
   });
 
   it("deletes a template after asking", async () => {

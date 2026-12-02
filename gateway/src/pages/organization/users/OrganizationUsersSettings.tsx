@@ -1,10 +1,4 @@
-import Add from "@mui/icons-material/Add";
-import AdminPanelSettingsOutlined from "@mui/icons-material/AdminPanelSettingsOutlined";
-import GroupAddOutlined from "@mui/icons-material/GroupAddOutlined";
-import LogoutOutlined from "@mui/icons-material/LogoutOutlined";
-import ManageAccountsOutlined from "@mui/icons-material/ManageAccountsOutlined";
-import PersonOffOutlined from "@mui/icons-material/PersonOffOutlined";
-import PersonRemoveOutlined from "@mui/icons-material/PersonRemoveOutlined";
+import { LogOut, Plus, ShieldUser, UserCog, UserMinus, UserPlus, UserX } from "lucide-react";
 import {
   Alert,
   Box,
@@ -235,14 +229,14 @@ export default function OrganizationUsersSettings({
         if (row.role === "org_admin") {
           actions.push({
             label: self ? `Step down to ${labels.member}` : `Make ${labels.member}`,
-            icon: <ManageAccountsOutlined fontSize="small" />,
+            icon: <UserCog size={18} />,
             onClick: () => setPending({ kind: "demote", member: row }),
             disabledReason: row.change_role_blocked_reason,
           });
         } else {
           actions.push({
             label: `Make ${labels.org_admin}`,
-            icon: <AdminPanelSettingsOutlined fontSize="small" />,
+            icon: <ShieldUser size={18} />,
             onClick: () => setPending({ kind: "promote", member: row }),
             disabledReason: row.can_grant_org_admin
               ? null
@@ -263,7 +257,7 @@ export default function OrganizationUsersSettings({
         actions.push(
           {
             label: "Add to a workspace",
-            icon: <GroupAddOutlined fontSize="small" />,
+            icon: <UserPlus size={18} />,
             onClick: () => setPending({ kind: "add", member: row }),
             disabledReason:
               noOpenWorkspace ??
@@ -273,7 +267,7 @@ export default function OrganizationUsersSettings({
           },
           {
             label: "Change role in a workspace",
-            icon: <ManageAccountsOutlined fontSize="small" />,
+            icon: <UserCog size={18} />,
             onClick: () => setPending({ kind: "change", member: row }),
             disabledReason: orgAdmin
               ? ORG_ADMIN_WORKSPACE_REASON
@@ -283,7 +277,7 @@ export default function OrganizationUsersSettings({
           },
           {
             label: self ? "Leave a workspace" : "Remove from a workspace",
-            icon: self ? <LogoutOutlined fontSize="small" /> : <PersonRemoveOutlined fontSize="small" />,
+            icon: self ? <LogOut size={18} /> : <UserMinus size={18} />,
             onClick: () => setPending({ kind: "remove-workspace", member: row }),
             destructive: true,
             disabledReason: orgAdmin
@@ -298,7 +292,7 @@ export default function OrganizationUsersSettings({
         const names = row.workspaces.map((w) => w.name).join(", ");
         actions.push({
           label: self ? "Leave organization" : "Remove from organization",
-          icon: self ? <LogoutOutlined fontSize="small" /> : <PersonOffOutlined fontSize="small" />,
+          icon: self ? <LogOut size={18} /> : <UserX size={18} />,
           onClick: () => setPending({ kind: "remove-organization", member: row }),
           destructive: true,
           disabledReason:
@@ -406,7 +400,7 @@ export default function OrganizationUsersSettings({
               <Box component="span">
                 <Button
                   variant="contained"
-                  startIcon={<Add />}
+                  startIcon={<Plus size="1em" />}
                   onClick={() => setInviting("pick")}
                   disabled={noOpenWorkspace !== null}
                 >

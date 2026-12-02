@@ -78,7 +78,7 @@ export function loginHint(
       ? `${name} signs in to Google Vertex AI with a service account key. Make one for a service account that can use only Vertex AI (roles/aiplatform.user), and paste its JSON or pick its file.`
       : `${name} signs in to Google Vertex AI as you, with the sign-in \`gcloud auth application-default login\` made on this computer.`;
   if (kind === 'setup-token')
-    return 'Run `claude setup-token` on any computer signed in to Claude, and paste the token it prints.';
+    return 'Run `claude setup-token` in a terminal where you’re signed in to Claude, then paste the token here.';
   if (kind === 'auth-json')
     return SIGN_IN_FILES[provider] ?? `Pick the sign-in file ${name} writes when you sign in.`;
   if (kind === 'this-computer')

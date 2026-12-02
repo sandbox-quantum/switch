@@ -1,13 +1,10 @@
-import DarkModeOutlined from "@mui/icons-material/DarkModeOutlined";
-import LightModeOutlined from "@mui/icons-material/LightModeOutlined";
-import MonitorOutlined from "@mui/icons-material/MonitorOutlined";
+import { type LucideIcon, Monitor, Moon, Sun } from "lucide-react";
 import { Box, Tooltip, useColorScheme } from "@mui/material";
-import type { ComponentType } from "react";
 
-const OPTIONS: { value: "light" | "dark" | "system"; label: string; icon: ComponentType<{ sx?: object }> }[] = [
-  { value: "light", label: "Light", icon: LightModeOutlined },
-  { value: "dark", label: "Dark", icon: DarkModeOutlined },
-  { value: "system", label: "System", icon: MonitorOutlined },
+const OPTIONS: { value: "light" | "dark" | "system"; label: string; icon: LucideIcon }[] = [
+  { value: "light", label: "Light", icon: Sun },
+  { value: "dark", label: "Dark", icon: Moon },
+  { value: "system", label: "System", icon: Monitor },
 ];
 
 export default function ThemeModeToggle() {
@@ -53,7 +50,7 @@ export default function ThemeModeToggle() {
                 "&:focus-visible": { outline: "2px solid var(--sw-ring)", outlineOffset: 1 },
               }}
             >
-              <option.icon sx={{ fontSize: 14 }} />
+              <option.icon size={14} />
             </Box>
           </Tooltip>
         );

@@ -1,4 +1,4 @@
-import Add from "@mui/icons-material/Add";
+import { Plus } from "lucide-react";
 import { Alert, Box, Button, CircularProgress, Stack, Typography } from "@mui/material";
 import { useCallback, useState } from "react";
 import PageHeader from "../../components/PageHeader";
@@ -42,7 +42,7 @@ export default function WorkspaceUsersPage() {
         }
         actions={
           invites && (
-            <Button variant="contained" startIcon={<Add />} onClick={() => setInviteOpen(true)}>
+            <Button variant="contained" startIcon={<Plus size="1em" />} onClick={() => setInviteOpen(true)}>
               Invite users
             </Button>
           )

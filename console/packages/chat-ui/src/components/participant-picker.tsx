@@ -2,6 +2,7 @@ import { Loader2, X } from 'lucide-react';
 import { type ComponentType, useEffect, useRef, useState } from 'react';
 import { agentInitials } from '../model/agent-avatar';
 import { cn } from '../model/cn';
+import { MENU_SURFACE_CLASS } from '../model/menu-surface';
 import { type Participant, pickerKey, searchParticipants } from '../model/participant-search';
 import { personColour } from '../model/person-colour';
 
@@ -307,8 +308,9 @@ export function ParticipantPicker({
           id={`${inputId}-results`}
           role="listbox"
           className={cn(
-            'mt-1 max-h-60 overflow-y-auto rounded-[10px] border border-border bg-background p-1',
-            overlay ? 'absolute inset-x-0 top-full z-20 shadow-lg' : 'shadow-sm'
+            'mt-1 max-h-60 overflow-y-auto p-1',
+            MENU_SURFACE_CLASS,
+            overlay && 'absolute inset-x-0 top-full z-20'
           )}
         >
           {loading ? (

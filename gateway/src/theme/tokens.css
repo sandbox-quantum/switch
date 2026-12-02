@@ -174,6 +174,7 @@
   --sw-field-border-focus: var(--sw-foreground);
   --sw-field-ring: color-mix(in oklch, var(--sw-brand-black) 14%, transparent);
   --sw-field-shadow: 0 1px 2px color-mix(in oklch, var(--sw-brand-black) 6%, transparent);
+  --sw-shadow-popover: 0 2px 6px 0 rgb(0 0 0 / 0.08), 0 10px 28px 0 rgb(0 0 0 / 0.14);
   --sw-field-readonly: var(--sw-surface);
   --sw-field-disabled: var(--sw-muted);
   --sw-field-disabled-foreground: oklch(0.58 0.01 286);
@@ -267,6 +268,8 @@
   --sw-field-border-focus: oklch(1 0 0 / 70%);
   --sw-field-ring: oklch(1 0 0 / 18%);
   --sw-field-shadow: 0 1px 2px oklch(0 0 0 / 40%);
+  /* On a near-black page a soft shadow vanishes, so a menu's is deeper. */
+  --sw-shadow-popover: 0 2px 6px 0 rgb(0 0 0 / 0.4), 0 10px 28px 0 rgb(0 0 0 / 0.6);
   --sw-field-readonly: oklch(0.235 0.008 78);
   --sw-field-disabled: oklch(0.24 0.004 286.033);
   --sw-field-disabled-foreground: oklch(0.6 0.012 286.067);
@@ -459,9 +462,8 @@
   --sw-canvas: var(--sw-background);
 
   /* Elevation as the gateway's layout reads it. The surface is upstream's
-     elevation step; a floating panel has none. */
+     elevation step; a floating panel's shadow is per scheme, beside the field's. */
   --sw-shadow-surface: var(--sw-elevation-2);
-  --sw-shadow-popover: 0 2px 6px 0 rgb(0 0 0 / 0.08), 0 10px 28px 0 rgb(0 0 0 / 0.14);
 
   /* Red as text. Upstream's red is one value for both schemes, which is
      under 4.5:1 for small text on the dark card (and only just on the light
