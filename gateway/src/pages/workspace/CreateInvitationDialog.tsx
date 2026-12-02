@@ -374,22 +374,17 @@ export default function CreateInvitationDialog({
             </Button>
           </>
         ) : view.kind === "linkDone" ? (
-          <>
-            <Button onClick={handleClose} variant="outlined">
-              Done
-            </Button>
-            <CopyLinkButton link={view.link} />
-          </>
+          <CopyThenDone text={view.link} onDone={handleClose} />
         ) : view.kind === "emailsDone" && toPassOn(view.outcomes).length > 0 ? (
-          <>
-            <Button onClick={handleClose} variant="outlined">
-              Done
-            </Button>
-            <CopyLinkButton
-              label="Copy all"
-              link={emailLinkPairs(toPassOn(view.outcomes))}
-            />
-          </>
+          <CopyThenDone
+            label={toPassOn(view.outcomes).length > 1 ? "Copy all" : "Copy link"}
+            text={
+              toPassOn(view.outcomes).length > 1
+                ? emailLinkPairs(toPassOn(view.outcomes))
+                : toPassOn(view.outcomes)[0].link
+            }
+            onDone={handleClose}
+          />
         ) : (
           <Button onClick={handleClose} variant="contained">
             Done
@@ -408,10 +403,10 @@ const SHORT_DATE = new Intl.DateTimeFormat("en-GB", {
 
 /** What an invite grants, said under its link: "Joins as Member · Expires
  * 9 Dec 2026 · 10 uses". Uses only for a shareable link: an e-mail invite is
- * for one person. */
-export function linkSummary(invitation: Invitation): string {
+ * for one person. Said of several invites at once, "Join as". */
+export function linkSummary(invitation: Invitation, several = false): string {
   const parts = [
-    `Joins as ${workspaceRoleLabel(invitation.role)}`,
+    `${several ? "Join" : "Joins"} as ${workspaceRoleLabel(invitation.role)}`,
     `Expires ${SHORT_DATE.format(new Date(invitation.expires_at))}`,
   ];
   if (invitation.email === null)
@@ -424,26 +419,40 @@ export function ShownOnceNote({ several = false }: { several?: boolean }) {
   return (
     <Typography variant="body2" color="text.secondary">
       {several
-        ? "⚠️ Shown once. Copy them before you close this."
-        : "⚠️ Shown once. Copy it before you close this."}
+        ? "Shown once. Copy them before you close this."
+        : "Shown once. Copy it before you close this."}
     </Typography>
   );
 }
 
-/** The main action once links are made: copy them. */
-export function CopyLinkButton({ link, label = "Copy link" }: { link: string; label?: string }) {
+/** The buttons once links are made: copying them is the main action until
+ * it is done, then "Done" is. */
+export function CopyThenDone({
+  text,
+  label = "Copy link",
+  onDone,
+}: {
+  text: string;
+  label?: string;
+  onDone: () => void;
+}) {
   const [copied, setCopied] = useState(false);
   return (
-    <Button
-      variant="contained"
-      startIcon={<ContentCopy />}
-      onClick={async () => {
-        await navigator.clipboard.writeText(link);
-        setCopied(true);
-      }}
-    >
-      {copied ? "Copied" : label}
-    </Button>
+    <>
+      <Button onClick={onDone} variant={copied ? "contained" : "outlined"}>
+        Done
+      </Button>
+      <Button
+        variant={copied ? "outlined" : "contained"}
+        startIcon={<ContentCopy />}
+        onClick={async () => {
+          await navigator.clipboard.writeText(text);
+          setCopied(true);
+        }}
+      >
+        {copied ? "Copied" : label}
+      </Button>
+    </>
   );
 }
 
@@ -529,14 +538,17 @@ function EmailOutcomes({ outcomes }: { outcomes: EmailOutcome[] }) {
           ))}
           {/* Made together, so they share their role and expiry. */}
           <Typography variant="body2" color="text.secondary">
-            {linkSummary(passOn[0].created)}
+            {linkSummary(passOn[0].created, passOn.length > 1)}
           </Typography>
           <Typography variant="body2" color={failedToSend ? "error" : "text.secondary"}>
             {failedToSend
-              ? "Some emails couldn't be sent. Send each person their link yourself."
-              : "Email isn't set up on this server, so nothing was sent. Send each person their link yourself."}
+              ? passOn.length > 1
+                ? "Some emails couldn't be sent. Send each person their link yourself; they're only shown here once."
+                : "The email couldn't be sent. Send them their link yourself; it's only shown here once."
+              : passOn.length > 1
+                ? "Email isn't set up on this server, so nothing was sent. Send each person their link yourself; they're only shown here once."
+                : "Email isn't set up on this server, so nothing was sent. Send them their link yourself; it's only shown here once."}
           </Typography>
-          <ShownOnceNote several={passOn.length > 1} />
         </Stack>
       )}
       {refused.length > 0 && (

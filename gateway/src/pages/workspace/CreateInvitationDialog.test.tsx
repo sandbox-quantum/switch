@@ -151,14 +151,16 @@ describe("CreateInvitationDialog", () => {
     expect(screen.getByDisplayValue(/\/invite#token=tok-alex%40acme.com$/)).toBeTruthy();
     expect(screen.getByDisplayValue(/\/invite#token=tok-dana%40acme.com$/)).toBeTruthy();
     // Laid out as a shareable link is, without uses: an e-mail invite is for one person.
-    expect(screen.getByText("Joins as Member · Expires 1 Jan 2030")).toBeTruthy();
-    expect(screen.getByText("⚠️ Shown once. Copy them before you close this.")).toBeTruthy();
+    expect(screen.getByText("Join as Member · Expires 1 Jan 2030")).toBeTruthy();
+    expect(screen.getByText(/Send each person their link yourself; they're only shown here once\./)).toBeTruthy();
 
     const writeText = vi.fn(async () => {});
     Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
     fireEvent.click(screen.getByRole("button", { name: "Copy all" }));
     await waitFor(() => expect(writeText).toHaveBeenCalled());
     const copied = (writeText.mock.calls[0] as unknown as [string])[0];
+    // Copied, "Done" becomes the main button.
+    expect(screen.getByRole("button", { name: "Done" }).className).toContain("MuiButton-contained");
     expect(copied.split("\n")).toEqual([
       expect.stringMatching(/^alex@acme.com - .*\/invite#token=tok-alex%40acme.com$/),
       expect.stringMatching(/^dana@acme.com - .*\/invite#token=tok-dana%40acme.com$/),
@@ -172,7 +174,7 @@ describe("CreateInvitationDialog", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Send invite" }));
 
-    expect(await screen.findByText(/Some emails couldn't be sent/)).toBeTruthy();
+    expect(await screen.findByText(/The email couldn.t be sent/)).toBeTruthy();
     expect(screen.getByDisplayValue(/\/invite#token=tok-bo%40example.com$/)).toBeTruthy();
   });
 
@@ -201,7 +203,7 @@ describe("CreateInvitationDialog", () => {
     expect(await screen.findByDisplayValue(/\/invite#token=tok-anyone$/)).toBeTruthy();
     // What the link grants, as the server made it, and that it won't be shown again.
     expect(screen.getByText("Joins as Member · Expires 1 Jan 2030 · 1 use")).toBeTruthy();
-    expect(screen.getByText("⚠️ Shown once. Copy it before you close this.")).toBeTruthy();
+    expect(screen.getByText("Shown once. Copy it before you close this.")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Copy link" })).toBeTruthy();
     expect(sentBodies(fetchMock)).toEqual([
       { role: "admin", email: null, expires_in_hours: 720, uses_remaining: 25 },

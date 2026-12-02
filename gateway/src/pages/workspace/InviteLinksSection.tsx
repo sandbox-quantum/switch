@@ -29,7 +29,7 @@ import {
 } from "../../data/api";
 import { inviteUrl } from "../../data/sessionState";
 import { EM_DASH, formatDate, formatDateTime } from "../../theme/format";
-import { CopyLinkButton, CopyableLink, ShownOnceNote, linkSummary } from "./CreateInvitationDialog";
+import { CopyThenDone, CopyableLink, linkSummary } from "./CreateInvitationDialog";
 import { useInvitationCreated } from "./invitationEvents";
 import { workspaceRoleLabel } from "./roles";
 import { useLoad } from "./useLoad";
@@ -365,10 +365,9 @@ function ResentDialog({ created, onClose }: { created: CreatedInvitation; onClos
                 color={created.email_delivery === "failed" ? "error" : "text.secondary"}
               >
                 {created.email_delivery === "failed"
-                  ? "The email couldn't be sent. Send them this link yourself."
-                  : "Email isn't set up on this server, so nothing was sent. Send them this link yourself."}
+                  ? "The email couldn't be sent. Send them their link yourself; it's only shown here once."
+                  : "Email isn't set up on this server, so nothing was sent. Send them their link yourself; it's only shown here once."}
               </Typography>
-              <ShownOnceNote />
             </>
           )}
         </Stack>
@@ -379,12 +378,7 @@ function ResentDialog({ created, onClose }: { created: CreatedInvitation; onClos
             Done
           </Button>
         ) : (
-          <>
-            <Button onClick={onClose} variant="outlined">
-              Done
-            </Button>
-            <CopyLinkButton link={link} />
-          </>
+          <CopyThenDone text={link} onDone={onClose} />
         )}
       </DialogActions>
     </Dialog>

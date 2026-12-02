@@ -266,7 +266,11 @@ describe('the invite-people modal', () => {
 
     const writeText = vi.fn(async () => {});
     Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
+    expect(el.textContent).toContain('Join as Member · Expires');
+    expect(el.textContent).toContain('they’re only shown here once');
     await act(async () => button(el, 'Copy all').click());
+    await settle();
+    expect(button(el, 'Copied')).toBeDefined();
     expect(writeText).toHaveBeenCalledWith(
       'ada@example.com - https://switch.example.com/invite#token=tok-ada@example.com\n' +
         'bo@example.com - https://switch.example.com/invite#token=tok-bo@example.com'
@@ -316,7 +320,7 @@ describe('the invite-people modal', () => {
     });
     expect(el.textContent).toContain('Joins as Member · Expires');
     expect(el.textContent).toContain('25 uses');
-    expect(el.textContent).toContain('⚠️ Shown once. Copy it before you close this.');
+    expect(el.textContent).toContain('Shown once. Copy it before you close this.');
     expect(button(el, 'Copy link')).toBeDefined();
     expect(el.querySelector<HTMLInputElement>('#invite-people-link')!.value).toContain('tok-2');
   });
