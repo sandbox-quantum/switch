@@ -395,14 +395,14 @@ describe('ChatTimelineView first messages on a hand-off', () => {
   }
 
   it('starts the agent’s first message hidden below its place, and only that one', () => {
-    const html = render(conversation(), { firstAgent: true, firstOwn: false });
+    const html = render(conversation(), { firstAgent: true, firstOwn: false, typed: false });
     expect(html.match(HIDDEN)).toHaveLength(1);
     expect(html.indexOf('opacity:0')).toBeGreaterThan(html.indexOf('body 1'));
     expect(html.indexOf('opacity:0')).toBeLessThan(html.indexOf('agent says 2'));
   });
 
   it('brings in your first message too when you sent it from Home', () => {
-    const html = render(conversation(), { firstAgent: true, firstOwn: true });
+    const html = render(conversation(), { firstAgent: true, firstOwn: true, typed: false });
     expect(html.match(HIDDEN)).toHaveLength(2);
     expect(html.indexOf('opacity:0')).toBeLessThan(html.indexOf('body 1'));
   });
@@ -421,7 +421,7 @@ describe('ChatTimelineView first messages on a hand-off', () => {
       files: [],
       requestId: null,
     });
-    const html = render(timeline, { firstAgent: true, firstOwn: true });
+    const html = render(timeline, { firstAgent: true, firstOwn: true, typed: false });
     expect(html.match(HIDDEN)).toHaveLength(1);
     expect(html.indexOf('opacity:0')).toBeLessThan(html.indexOf('from Home'));
   });

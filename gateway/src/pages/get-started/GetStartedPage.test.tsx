@@ -227,7 +227,7 @@ beforeEach(() => {
   device.snapshot = snapshot();
   management.fetchControllers.mockResolvedValue([]);
   management.fetchProviders.mockResolvedValue(SERVER_PROVIDERS);
-  onboarding.welcomeChat.mockResolvedValue("r1");
+  onboarding.welcomeChat.mockResolvedValue({ roomId: "r1", created: true });
   api.fetchAuthConfig.mockResolvedValue({ test_account_reset_enabled: false });
 });
 
@@ -320,7 +320,6 @@ describe("GetStartedPage", () => {
     expect(onboarding.welcomeChat).toHaveBeenCalledWith({
       agentId: "a1",
       agentName: buddy.name,
-      firstName: "Ada",
     });
   });
 

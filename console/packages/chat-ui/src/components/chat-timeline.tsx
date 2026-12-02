@@ -50,6 +50,7 @@ import { requestAsker } from './chat-approval-card';
 import { ChatAttachments } from './chat-attachments';
 import { type ChatEntrance, Entrance } from './chat-entrance';
 import { MentionMark } from './mention-mark';
+import { TypedMessage } from './typed-message';
 
 /**
  * An agent as a row names it (`chatAgentNaming`). One the chat does not list
@@ -509,7 +510,11 @@ export const ChatTimelineView = observer(function ChatTimelineView({
                   <div className="flex flex-col gap-1">
                     {chip && <ThreadChipButton chip={chip} />}
                     <div className="text-sm leading-relaxed">
-                      <ChatMarkdown>{messageText(message)}</ChatMarkdown>
+                      {entrance.typed && message.messageId === enteringId ? (
+                        <TypedMessage text={messageText(message)} />
+                      ) : (
+                        <ChatMarkdown>{messageText(message)}</ChatMarkdown>
+                      )}
                     </div>
                     <ChatAttachments
                       serverId={serverId}

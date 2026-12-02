@@ -2,6 +2,7 @@ import "@switch-console/chat-ui/theme.css";
 import { BrowserSignInPanel } from "@switch-console/chat-ui/components/browser-sign-in";
 import { BuddyStartCard } from "@switch-console/chat-ui/components/buddy-start-card";
 import { buddyIntroLines } from "@switch-console/chat-ui/components/buddy-intro-lines";
+import { introduceChat } from "@switch-console/chat-ui/components/chat-entrance";
 import type { WizardExit } from "@switch-console/chat-ui/components/onboarding-surface";
 import {
   ProviderActionPanel,
@@ -205,16 +206,18 @@ export default function GetStartedPage() {
   // Opens buddy's Welcome chat, once `shown` (what the page says before it goes) is over.
   const openChat = useCallback(
     async (agent: { agentId: string; name: string }, shown: Promise<void>) => {
-      const [roomId] = await Promise.all([
-        welcomeChat({ agentId: agent.agentId, agentName: agent.name, firstName }),
+      const [{ roomId, created }] = await Promise.all([
+        welcomeChat({ agentId: agent.agentId, agentName: agent.name }),
         shown,
       ]);
+      // A Welcome chat made just now brings buddy's welcome in a line at a time.
+      if (created) introduceChat(roomId, "agent-typed");
       navigate(
         `/chats/agents/${encodeURIComponent(agent.agentId)}?chat=${encodeURIComponent(roomId)}`,
       );
       report("onboarding_page", { page: "welcome_chat", path });
     },
-    [firstName, navigate, path],
+    [navigate, path],
   );
   const refused = useCallback((reason: string) => setPage({ kind: "provider", error: reason }), []);
   const person = useMemo(
