@@ -2267,7 +2267,11 @@ class MessageRouter:
         assert recipient is not None and delivery is not None
         if stored:
             self.services.event_buffer.ring(agent_id)
-        if delivery.after is not None:
+        # A message the agent has already been handed, or one it left the
+        # room before taking, owes nothing more: only a stored event or a
+        # refusal does.
+        owes = stored or delivery.own_event is None
+        if owes and delivery.after is not None:
             await recipient.actor.connect()
             await delivery.after(row)
         return stored
