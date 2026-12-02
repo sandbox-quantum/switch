@@ -368,6 +368,9 @@ async def check_oauth_client(
         ).endpoints(choices)
     except ServiceAdapterError as refused:
         raise VendorUnreachableError(str(refused)) from None
+    # The client authenticates the way the token endpoint takes it, at the
+    # introspection endpoint too: discovery's introspection auth methods are
+    # not read.
     identifying, headers = client_fields(endpoints, client)
     if oauth.introspection_url is None:
         url = endpoints.token
