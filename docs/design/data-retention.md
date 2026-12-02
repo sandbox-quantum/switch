@@ -173,6 +173,11 @@ nothing else.
 - **A live workspace's audit log** (`audit_events`). It is append-only by
   design, and the runtime database role cannot delete from it. Only a deleted
   workspace's history is purged, two years after the deletion. See below.
+- **Support request records** (`support_requests`). One row per message sent
+  from the dashboard's Contact support dialog (Switch Cloud): who, which
+  workspace, when, never what they wrote. Only the last day's rows are read,
+  for the rate limits, and the limits keep the table small, so nothing prunes
+  it. Rows go with their workspace or their sender.
 - **Usage records** (`tenant_usage`). They are billing and quota data, hold no
   message content, and are aggregated per hour.
 - **Copies on chat platforms.** A message bridged to Slack, Mattermost, Discord,
@@ -195,6 +200,7 @@ below, in the order it is likely to be needed.
 | Switch accounts | `users`, `oidc_identities`, `identity_sessions`, `tenant_members` | Name, email, IdP subject, IdP session id |
 | Chat-platform identities | `external_users`, `external_user_claims` | Platform user id and username |
 | Invitations | `invitations` | Invitee email |
+| Support requests | `support_requests` | Sender user id and when they wrote. The message itself is only e-mailed. |
 | Audit log | `audit_events` | Actor user id, target ids, details |
 | Session activity | `session_activity_items`, `approval_requests` | Who answered what. Prompt and tool text. Already pruned after 7 days (activity) or 30 days once settled (approvals). |
 | Logs and backups | outside the database | Whatever the deployment's log and backup policy keeps |

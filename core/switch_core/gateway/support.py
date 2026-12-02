@@ -16,19 +16,21 @@ the limits count those rows. The count and the new row are taken under a
 transaction-scoped advisory lock on the workspace, so requests sent in
 parallel queue and are counted exactly. The row is committed before the
 e-mail goes out, so no lock is held across the relay, and deleted again if the
-relay refuses it: a message that never went out does not count. A refusal is
-429 with `Retry-After`, saying when the next one may be sent.
+relay refuses it, or it cannot be built: a message that never went out does
+not count. A refusal is 429 with `Retry-After`, saying when the next one may
+be sent.
 """
 
 from __future__ import annotations
 
 import logging
 import math
+import re
 from datetime import UTC, datetime, timedelta
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel, Field, StringConstraints
+from pydantic import BaseModel, Field, StringConstraints, field_validator
 from sqlalchemy import delete, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -49,6 +51,10 @@ from switch_core.gateway.invite_mail import (
 logger = logging.getLogger(__name__)
 
 router = APIRouter()
+
+# A URL path: a slash, then no white space, control character, query or
+# fragment.
+_PATH = re.compile(r"/[^\s?#\x00-\x1f\x7f]*")
 
 _HOUR = timedelta(hours=1)
 _DAY = timedelta(days=1)
@@ -71,8 +77,18 @@ class SupportRequestBody(BaseModel):
             strip_whitespace=True, min_length=1, max_length=MESSAGE_MAX_CHARS
         ),
     ]
-    # The dashboard page it was sent from, for context.
+    # The dashboard page it was sent from, for context: a path, which the
+    # browser reports and nothing checks against the dashboard's routes.
+    # Anything else (a full URL, a query, white space) is dropped rather than
+    # passed on, and the message still goes.
     page: str | None = Field(default=None, max_length=PAGE_MAX_CHARS)
+
+    @field_validator("page")
+    @classmethod
+    def _path_or_nothing(cls, page: str | None) -> str | None:
+        if page is None or _PATH.fullmatch(page) is None:
+            return None
+        return page
 
 
 class SupportRequestSent(BaseModel):
@@ -197,9 +213,17 @@ async def send_support_request(
                 server=config.dashboard_base_url,
             )
         )
-    except InviteEmailFailed as err:
-        logger.warning("Could not send a support request: %s", err)
-        # It never went out, so it does not count.
+    except Exception as err:
+        if isinstance(err, InviteEmailFailed):
+            logger.warning("Could not send a support request: %s", err)
+        else:
+            # Building the message failed (an address the e-mail library
+            # will not take, say): not the relay's doing, so worth a trace.
+            logger.exception("Could not send a support request")
+        # It never went out, so it does not count. Until this commits, a
+        # request sent in parallel still counts it and may be refused one
+        # short of the limit; the refusal says when to try again, and by then
+        # the row is gone.
         await session.execute(
             delete(SupportRequest).where(SupportRequest.id == request_id)
         )

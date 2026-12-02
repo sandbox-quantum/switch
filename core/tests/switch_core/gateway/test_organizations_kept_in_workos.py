@@ -728,6 +728,7 @@ def _session_with(
         trust_app_url="https://app.switchagents.ai",
         one_organization_one_workspace=False,
         invite_email_enabled=False,
+        deployment_kind="self_hosted",
     )
     return app
 

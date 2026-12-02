@@ -17,9 +17,15 @@ import { useEffect, useId, useState } from "react";
 import { ApiError, sendSupportRequest } from "../data/api";
 import { useAuth } from "../data/AuthContext";
 
-/** Where to write when the dialog can't send: the server's default
- * `GATEWAY_SUPPORT_EMAIL`. */
+/** Where to write when the dialog can't send, when the session does not say
+ * (`support_email`, the server's `GATEWAY_SUPPORT_EMAIL`): its default. */
 export const SUPPORT_EMAIL = "support@switchagents.ai";
+
+/** Past about 2,000 characters some mail handlers (Windows' default among
+ * them) cut a mailto link off or refuse it, so the fallback stays under. */
+export const MAILTO_MAX = 1_800;
+const SHORTENED =
+  "\n\n[Shortened to fit. Please paste the rest of your message here.]";
 export const DOCS_URL =
   "https://docs.switchagents.ai/switch-rooms/getting-started";
 
@@ -35,12 +41,64 @@ type Phase =
 
 const EDITING: Phase = { kind: "editing", error: null, cannotSend: false };
 
+function encodeMailto(to: string, subject: string, body: string): string {
+  // Line breaks in a mailto body are CRLF (RFC 6068); URLSearchParams would
+  // also write spaces as "+", which mail apps show literally.
+  const params = new URLSearchParams({
+    subject,
+    body: body.replace(/\r?\n/g, "\r\n"),
+  });
+  return `mailto:${to}?${params.toString().replace(/\+/g, "%20")}`;
+}
+
 /** A link that opens the person's own mail app with what they wrote, for
- * when the server cannot send it. */
-export function mailtoLink(subject: string, message: string): string {
-  const params = new URLSearchParams({ subject, body: message });
-  // URLSearchParams writes spaces as "+", which mail apps show literally.
-  return `mailto:${SUPPORT_EMAIL}?${params.toString().replace(/\+/g, "%20")}`;
+ * when the server cannot send it, kept under `MAILTO_MAX`: a long message is
+ * cut, with a note saying so, and `shortened` says it was. */
+export function mailtoLink(
+  to: string,
+  subject: string,
+  message: string,
+): { href: string; shortened: boolean } {
+  const whole = encodeMailto(to, subject, message);
+  if (whole.length <= MAILTO_MAX) return { href: whole, shortened: false };
+  // The longest start of the message that fits, with the note.
+  let low = 0;
+  let high = message.length;
+  while (low < high) {
+    const mid = Math.ceil((low + high) / 2);
+    if (
+      encodeMailto(to, subject, message.slice(0, mid) + SHORTENED).length <=
+      MAILTO_MAX
+    ) {
+      low = mid;
+    } else {
+      high = mid - 1;
+    }
+  }
+  return {
+    href: encodeMailto(to, subject, message.slice(0, low) + SHORTENED),
+    shortened: true,
+  };
+}
+
+function MailtoFallback({
+  to,
+  subject,
+  message,
+}: {
+  to: string;
+  subject: string;
+  message: string;
+}) {
+  const { href, shortened } = mailtoLink(to, subject, message);
+  return (
+    <>
+      {" "}
+      <Link href={href}>Open in your e-mail app</Link>
+      {shortened &&
+        " (your message is long, so it opens with the start of it: paste the rest)"}
+    </>
+  );
 }
 
 /**
@@ -62,23 +120,27 @@ export default function ContactSupportDialog({
   const [message, setMessage] = useState("");
   const [phase, setPhase] = useState<Phase>(EDITING);
 
-  // Each opening starts afresh once the last message was sent; an unsent
-  // draft is kept, so closing by accident loses nothing.
+  // Each opening starts afresh once the last message was sent. An unsent
+  // draft is kept, so closing by accident loses nothing, but not the error
+  // it was refused with: "try again in 12 minutes" is stale by then.
   useEffect(() => {
     if (!open) return;
     setPhase((current) => {
-      if (current.kind !== "sent") return current;
-      setSubject("");
-      setMessage("");
-      return EDITING;
+      if (current.kind === "sent") {
+        setSubject("");
+        setMessage("");
+      }
+      return current.kind === "sending" ? current : EDITING;
     });
   }, [open]);
 
   const busy = phase.kind === "sending";
   const ready = subject.trim() !== "" && message.trim() !== "" && !busy;
   const workspace = session?.tenant?.name ?? null;
+  const supportEmail = session?.support_email ?? SUPPORT_EMAIL;
 
   async function send() {
+    if (!ready) return;
     setPhase({ kind: "sending" });
     try {
       await sendSupportRequest({
@@ -89,13 +151,16 @@ export default function ContactSupportDialog({
       });
       setPhase({ kind: "sent" });
     } catch (err) {
-      const cannotSend =
-        err instanceof ApiError && (err.status === 503 || err.status === 502);
+      // The server said it can't send (503) or couldn't (502), or it was
+      // never reached at all (offline, timed out): the person's own mail app
+      // is the way left. A refusal (429, 422) is for them to act on instead.
+      const reached = err instanceof ApiError;
       setPhase({
         kind: "editing",
-        error:
-          err instanceof Error ? err.message : "Your message couldn't be sent.",
-        cannotSend,
+        error: reached
+          ? err.message
+          : `Your message couldn't be sent. Check you are online and try again, or write to ${supportEmail}.`,
+        cannotSend: !reached || err.status === 503 || err.status === 502,
       });
     }
   }
@@ -107,6 +172,15 @@ export default function ContactSupportDialog({
       aria-labelledby={titleId}
       fullWidth
       maxWidth="sm"
+      slotProps={{
+        paper: {
+          component: "form",
+          onSubmit: (event: React.FormEvent) => {
+            event.preventDefault();
+            void send();
+          },
+        },
+      }}
     >
       <DialogTitle id={titleId}>Contact support</DialogTitle>
       {phase.kind === "sent" ? (
@@ -135,12 +209,11 @@ export default function ContactSupportDialog({
                 <Alert severity="error">
                   {phase.error}
                   {phase.cannotSend && (
-                    <>
-                      {" "}
-                      <Link href={mailtoLink(subject.trim(), message.trim())}>
-                        Open in your e-mail app
-                      </Link>
-                    </>
+                    <MailtoFallback
+                      to={supportEmail}
+                      subject={subject.trim()}
+                      message={message.trim()}
+                    />
                   )}
                 </Alert>
               )}
@@ -173,6 +246,16 @@ export default function ContactSupportDialog({
                 minRows={5}
                 maxRows={14}
                 placeholder="What happened, what you expected, and any steps to reproduce it."
+                onKeyDown={(event) => {
+                  // Enter is a new line here; Ctrl or Cmd with it sends.
+                  if (
+                    event.key === "Enter" &&
+                    (event.metaKey || event.ctrlKey)
+                  ) {
+                    event.preventDefault();
+                    void send();
+                  }
+                }}
                 slotProps={{ htmlInput: { maxLength: MESSAGE_MAX } }}
               />
               <Typography variant="caption" color="text.secondary">
@@ -193,12 +276,12 @@ export default function ContactSupportDialog({
               Browse the docs instead <ExternalLink size={14} />
             </Link>
             <Box sx={{ display: "flex", gap: 1 }}>
-              <Button onClick={onClose} disabled={busy}>
+              <Button type="button" onClick={onClose} disabled={busy}>
                 Cancel
               </Button>
               <Button
+                type="submit"
                 variant="contained"
-                onClick={() => void send()}
                 disabled={!ready}
                 startIcon={
                   busy ? (

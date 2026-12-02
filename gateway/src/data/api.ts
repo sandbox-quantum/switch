@@ -2049,6 +2049,9 @@ export interface Session {
   // Switch Trust's web app, which the product switcher opens. Absent from a
   // server from before it said.
   trust_url?: string;
+  // Where the Contact support dialog sends messages (Switch Cloud only); its
+  // fallback names it. Absent elsewhere, and from a server from before it said.
+  support_email?: string | null;
   // Whether the caller's organizations in that account couldn't be read just
   // now, so creating one isn't offered until they can. Absent from a server
   // from before it said.

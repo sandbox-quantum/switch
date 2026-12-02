@@ -45,11 +45,11 @@ REQUEST = {
 class FakeMailer:
     def __init__(self) -> None:
         self.sent: list[SupportRequestEmail] = []
-        self.fail = False
+        self.fail: Exception | None = None
 
     async def send_support_request(self, email: SupportRequestEmail) -> None:
-        if self.fail:
-            raise InviteEmailFailed("relay said no")
+        if self.fail is not None:
+            raise self.fail
         self.sent.append(email)
 
 
@@ -187,12 +187,51 @@ class TestSending:
     ) -> None:
         user_id = await _seed_user(session_factory)
         mailer = FakeMailer()
-        mailer.fail = True
+        mailer.fail = InviteEmailFailed("relay said no")
         async with _client(_app(session_factory, mailer, _config()), user_id) as client:
             response = await client.post("/support/requests", json=REQUEST)
         assert response.status_code == 502
         assert SUPPORT in response.json()["detail"]
         assert await _rows(session_factory) == 0
+
+    async def test_a_message_that_could_not_be_built_does_not_count(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        user_id = await _seed_user(session_factory)
+        mailer = FakeMailer()
+        # What `email.headerregistry.Address` raises for an address it won't take.
+        mailer.fail = ValueError("invalid address")
+        async with _client(_app(session_factory, mailer, _config()), user_id) as client:
+            response = await client.post("/support/requests", json=REQUEST)
+        assert response.status_code == 502
+        assert await _rows(session_factory) == 0
+
+    @pytest.mark.parametrize(
+        ("page", "passed_on"),
+        [
+            ("/rooms/abc", "/rooms/abc"),
+            ("/", "/"),
+            ("https://evil.example/x", None),
+            ("/rooms?token=secret", None),
+            ("/rooms#token=secret", None),
+            ("/rooms\nBcc: someone@example.test", None),
+            ("rooms", None),
+        ],
+    )
+    async def test_passes_on_a_path_and_nothing_else(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        page: str,
+        passed_on: str | None,
+    ) -> None:
+        user_id = await _seed_user(session_factory)
+        mailer = FakeMailer()
+        async with _client(_app(session_factory, mailer, _config()), user_id) as client:
+            response = await client.post(
+                "/support/requests", json={**REQUEST, "page": page}
+            )
+        assert response.status_code == 200, response.text
+        assert mailer.sent[0].page == passed_on
 
 
 class TestLimits:

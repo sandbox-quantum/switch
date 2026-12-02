@@ -8,6 +8,7 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiError } from "../data/api";
 import ContactSupportDialog, {
+  MAILTO_MAX,
   SUPPORT_EMAIL,
   mailtoLink,
 } from "./ContactSupportDialog";
@@ -29,7 +30,10 @@ vi.mock("../data/api", async (importOriginal) => ({
 vi.mock("../data/AuthContext", () => ({
   useAuth: () => ({
     user: { id: "u1", name: "Ada", email: "ada@example.com" },
-    session: { tenant: { id: "t1", name: "Acme" } },
+    session: {
+      tenant: { id: "t1", name: "Acme" },
+      support_email: "help@example.test",
+    },
   }),
 }));
 
@@ -67,7 +71,9 @@ describe("ContactSupportDialog", () => {
     fill("  Agent stops replying ", " It went quiet. ");
     fireEvent.click(send());
     const thanks = await screen.findByText(/Thank you for getting in touch/);
-    expect(thanks.textContent).toContain("We'll look into this and get back to you.");
+    expect(thanks.textContent).toContain(
+      "We'll look into this and get back to you.",
+    );
     // Nothing about how it travels: no address, no e-mail.
     expect(thanks.textContent).not.toMatch(/@|e-?mail/i);
     expect(api.calls).toEqual([
@@ -114,7 +120,69 @@ describe("ContactSupportDialog", () => {
     const link = await screen.findByRole("link", {
       name: "Open in your e-mail app",
     });
-    expect(link.getAttribute("href")).toBe(mailtoLink("Help me", "Two words"));
+    // To the address the server named, not the dashboard's default.
+    expect(link.getAttribute("href")).toBe(
+      mailtoLink("help@example.test", "Help me", "Two words").href,
+    );
+  });
+
+  it("offers the mail app when the server cannot be reached at all", async () => {
+    api.answer = () => Promise.reject(new TypeError("Failed to fetch"));
+    render(<ContactSupportDialog open onClose={() => {}} />);
+    fill("Help me", "Offline");
+    fireEvent.click(send());
+    expect(await screen.findByText(/Check you are online/)).toBeTruthy();
+    expect(screen.getByText(/help@example.test/)).toBeTruthy();
+    expect(
+      screen.getByRole("link", { name: "Open in your e-mail app" }),
+    ).toBeTruthy();
+  });
+
+  it("says so when a long message opens in the mail app cut short", async () => {
+    api.answer = () => Promise.reject(new TypeError("Failed to fetch"));
+    render(<ContactSupportDialog open onClose={() => {}} />);
+    fill("Help me", "word ".repeat(1000));
+    fireEvent.click(send());
+    const link = await screen.findByRole("link", {
+      name: "Open in your e-mail app",
+    });
+    expect(link.getAttribute("href")!.length).toBeLessThanOrEqual(MAILTO_MAX);
+    expect(screen.getByText(/paste the rest/)).toBeTruthy();
+  });
+
+  it("forgets the error, but keeps the draft, when opened again", async () => {
+    api.answer = () =>
+      Promise.reject(new ApiError(429, "x", "Try again in 12 minutes."));
+    const { rerender } = render(
+      <ContactSupportDialog open onClose={() => {}} />,
+    );
+    fill("Kept", "Also kept");
+    fireEvent.click(send());
+    await screen.findByText(/Try again in 12 minutes/);
+    rerender(<ContactSupportDialog open={false} onClose={() => {}} />);
+    rerender(<ContactSupportDialog open onClose={() => {}} />);
+    await waitFor(() =>
+      expect(screen.queryByText(/Try again in 12 minutes/)).toBeNull(),
+    );
+    expect(screen.getByDisplayValue("Kept")).toBeTruthy();
+    expect(screen.getByDisplayValue("Also kept")).toBeTruthy();
+  });
+
+  it("sends with Enter in the subject, or Ctrl+Enter in the message", async () => {
+    render(<ContactSupportDialog open onClose={() => {}} />);
+    fill("Subject", "Message");
+    fireEvent.submit(screen.getByRole("textbox", { name: /Subject/ }));
+    await screen.findByText(/Thank you for getting in touch/);
+    expect(api.calls).toHaveLength(1);
+    cleanup();
+
+    render(<ContactSupportDialog open onClose={() => {}} />);
+    fill("Subject", "Message");
+    const body = screen.getByRole("textbox", { name: /Message/ });
+    fireEvent.keyDown(body, { key: "Enter" });
+    expect(api.calls).toHaveLength(1);
+    fireEvent.keyDown(body, { key: "Enter", ctrlKey: true });
+    await waitFor(() => expect(api.calls).toHaveLength(2));
   });
 
   it("starts afresh when opened again after sending", async () => {
@@ -137,9 +205,23 @@ describe("ContactSupportDialog", () => {
 });
 
 describe("mailtoLink", () => {
-  it("writes spaces as %20, which every mail app reads", () => {
-    expect(mailtoLink("Agent stops", "Line one\nline two")).toBe(
-      `mailto:${SUPPORT_EMAIL}?subject=Agent%20stops&body=Line%20one%0Aline%20two`,
+  it("writes spaces as %20 and line breaks as CRLF", () => {
+    expect(
+      mailtoLink(SUPPORT_EMAIL, "Agent stops", "Line one\nline two"),
+    ).toEqual({
+      href: `mailto:${SUPPORT_EMAIL}?subject=Agent%20stops&body=Line%20one%0D%0Aline%20two`,
+      shortened: false,
+    });
+  });
+
+  it("cuts a long message to fit, and says so in it", () => {
+    const { href, shortened } = mailtoLink(
+      SUPPORT_EMAIL,
+      "Long",
+      "é".repeat(5000),
     );
+    expect(shortened).toBe(true);
+    expect(href.length).toBeLessThanOrEqual(MAILTO_MAX);
+    expect(decodeURIComponent(href)).toContain("paste the rest");
   });
 });
