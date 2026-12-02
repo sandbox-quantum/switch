@@ -1154,6 +1154,51 @@ To connect: Settings, Connections in Switch Console, then Sentry. Nothing
 needs configuring on the server. To roll back, add `sentry` to
 `DISABLED_SERVICES`, or set the entry's `enabled: false`.
 
+## Pendo
+
+Built from Pendo's public OAuth metadata and its MCP documentation. Not yet
+tested live; the values marked unmeasured are checked in hand QA:
+
+- Each region is a Pendo of its own: its own subscriptions, MCP server and
+  authorization server. The person picks theirs before signing in, from the
+  five regions Pendo documents (`app.pendo.io`, `us1.app.pendo.io`,
+  `app.eu.pendo.io`, `app.jpn.pendo.io`, `app.au.pendo.io`). The MCP server
+  is `https://{site}/mcp/v0/shttp`, and one sign-in reaches every
+  subscription the person belongs to in that region.
+- The MCP server's resource metadata names its own app host as the
+  authorization server, which offers dynamic registration, PKCE S256 and the
+  refresh grant. Core registers its client at each region people sign in at.
+  The resource metadata offers two scopes, `mcp:tools` and `mcp:resources`,
+  and neither makes a sign-in read-only, so every connection is granted the
+  write level.
+- A subscription admin turns the MCP server on (Settings, Subscription
+  settings, AI access), read-only tools first and write tools as a separate
+  switch. The tools a person gets follow their own Pendo role.
+- Pendo checks the scheme and host of every redirect against an allow list
+  that a Pendo organization admin keeps (Settings, Organization settings,
+  OAuth approvals). Until the admin approves Switch, a sign-in stops at
+  "Request approval". Core's callback needs the server's public host
+  approved; Switch Console's listener needs `http://127.0.0.1`.
+- Pendo advertises no revocation endpoint. A sign-in ends when the OAuth
+  maximum session length a subscription admin set runs out, and a refresh
+  does not extend it, so a disconnect says so.
+- The account is read from the userinfo endpoint the metadata names,
+  `https://{site}/oauth/v1/userinfo` (`sub`, labelled by `email`). The MCP
+  server has no tool that names the caller. Unmeasured: whether userinfo
+  answers a token with only the MCP scopes.
+- Unmeasured: the access token's lifetime (60 minutes for service accounts,
+  so `max_lifetime: 3600`), and whether refresh tokens rotate (the entry
+  assumes they do).
+- Tools pass through unchanged. The skill has the agent read before writing,
+  search before creating, confirm before changing segments, feedback or
+  ideas, and touch a guide only when the user named it, since guides reach
+  real users.
+
+To connect: a Pendo admin turns the MCP server on and approves Switch under
+OAuth approvals, then Connectors in Switch Console, then Pendo. Nothing needs
+configuring on the server. To roll back, add `pendo` to `DISABLED_SERVICES`,
+or set the entry's `enabled: false`.
+
 ## Not yet
 
 - Shared workspace connections, and a per-workspace OAuth client: every

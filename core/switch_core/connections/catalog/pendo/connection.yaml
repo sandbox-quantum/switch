@@ -1,7 +1,77 @@
 slug: pendo
 name: Pendo
 category: Analytics
-description: Look up Pendo product usage, guides and feedback.
-enabled: false
+description: Look up Pendo product usage, guides and feedback, and change segments, guides and feedback, as you.
+enabled: true
+publisher: Pendo
+links:
+  documentation: https://support.pendo.io/hc/en-us/articles/41102236924955
+  support: https://support.pendo.io/
+  privacy: https://www.pendo.io/legal/privacy-policy/
+adapter: oauth
 auth:
   type: oauth
+  # Pendo advertises the refresh_token grant but does not document whether a
+  # refresh token rotates, so the entry assumes it does: two refreshes never
+  # race. A refresh does not extend the sign-in: it ends when the OAuth
+  # maximum session length a Pendo subscription admin set runs out, the
+  # shortest across every subscription the person belongs to.
+  refresh: rotating
+  oauth:
+    # Pendo's authorization server (app host of each region) offers dynamic
+    # registration (/oauth/v1/register) and PKCE S256, so Core registers its
+    # client once per region and nothing is set up on the server.
+    registration: dynamic
+    # Pendo checks the scheme and host of every redirect against its own
+    # allow list: a Pendo organization admin approves Switch under Settings,
+    # Organization settings, OAuth approvals. Until then a person who signs
+    # in is offered "Request approval" and cannot finish. Core's callback
+    # needs the Switch server's public host approved; Switch Console's
+    # listener needs http://127.0.0.1 approved.
+    redirect: [core, loopback]
+    loopback_ports: [39231, 39232, 39233, 39234, 39235]
+    # Each region is a Pendo of its own: its own subscriptions, MCP server and
+    # authorization server. A sign-in reaches every subscription the person
+    # belongs to in the region picked.
+    choices:
+      - name: site
+        label: Pendo region
+        secret: false
+        help: "The address you sign in to Pendo at: app.pendo.io (US), us1.app.pendo.io (US1), app.eu.pendo.io (EU), app.jpn.pendo.io (Japan) or app.au.pendo.io (Australia)."
+        choices:
+          - app.pendo.io
+          - us1.app.pendo.io
+          - app.eu.pendo.io
+          - app.jpn.pendo.io
+          - app.au.pendo.io
+    # Pendo's authorization server metadata names no revocation endpoint.
+    remove_access: Pendo offers Switch no way to end a sign-in. It ends when the OAuth session length your Pendo admin set runs out; ask a Pendo admin to end it sooner.
+  # The authorization server metadata names a userinfo endpoint on the same
+  # host. Whether it answers a token with only the MCP scopes is not yet
+  # measured, and the field names are OpenID Connect's. The MCP server has no
+  # tool that names the caller (listAllApplications names subscriptions).
+  identity:
+    url: "https://{site}/oauth/v1/userinfo"
+    account_id: sub
+    label: email
+# Pendo documents 60-minute access tokens for its service accounts; the
+# lifetime of a sign-in's access token is not yet measured.
+token: { kind: pass_through, max_lifetime: 3600 }
+mcp:
+  servers:
+    # A Pendo subscription admin turns the MCP server on under Settings,
+    # Subscription settings, AI access: "Pendo MCP server (read-only tools)",
+    # and optionally "Pendo MCP server (write tools)".
+    - { name: pendo, url: "https://{site}/mcp/v0/shttp" }
+access:
+  # The resource metadata offers two scopes, mcp:tools and mcp:resources, and
+  # neither limits a sign-in to reading. What it can change is set by the
+  # subscription admin's write-tools switch and the person's own Pendo role.
+  # So every connection is granted the write level, and Console labels it
+  # "Read and write". `read` repeats the write scopes because the loader
+  # requires a read level; it is never used.
+  read:
+    scopes: ["mcp:tools", "mcp:resources"]
+  write:
+    scopes: ["mcp:tools", "mcp:resources"]
+tools: { mode: pass_through }

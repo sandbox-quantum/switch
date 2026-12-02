@@ -255,6 +255,7 @@ class TestResults:
             "google-workspace",
             "linear",
             "notion",
+            "pendo",
             "sentry",
         }
         assert services["datadog"] == {
