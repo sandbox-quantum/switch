@@ -656,15 +656,25 @@ GROUP_TEMPLATE_ADMINS_ONLY = (
     "its rooms in a room group. Ask a workspace admin to run it."
 )
 
+GROUP_TEMPLATE_NOT_FOR_AGENTS = (
+    "Agents can't run group templates, whoever their owner is: a group "
+    "template files its rooms in a room group. Have a workspace admin run it "
+    "from the dashboard."
+)
+
 ASK_FOR_ACCESS = (
     "Ask its owner to share it with you, or a workspace admin to run the template."
 )
 
 
-def require_group_template(is_admin: bool) -> None:
+def require_group_template(is_admin: bool, *, as_agent: bool) -> None:
     """Raise ``PermissionError`` unless a workspace admin is deploying a group
     template: filing rooms in a room group is admin-only
-    (`authz.require_group_filing`), and every room of one goes in its group."""
+    (`authz.require_group_filing`), and every room of one goes in its group.
+    An agent never has its owner's admin reach, so ``as_agent`` is always
+    refused, in words that do not send an admin's agent to an admin."""
+    if as_agent:
+        raise PermissionError(GROUP_TEMPLATE_NOT_FOR_AGENTS)
     if not is_admin:
         raise PermissionError(GROUP_TEMPLATE_ADMINS_ONLY)
 
@@ -1357,7 +1367,7 @@ class RoomYamlService:
         (`require_group_template`), so a non-admin is refused before anything
         is made.
         """
-        require_group_template(is_admin)
+        require_group_template(is_admin, as_agent=origin is not None)
         for room_spec in spec.rooms:
             await self._require_invitable(
                 room_spec,
@@ -1439,15 +1449,16 @@ class RoomYamlService:
         )
 
     async def check_access(
-        self, parsed: ParsedTemplate, *, user_id: str, is_admin: bool
+        self, parsed: ParsedTemplate, *, user_id: str, is_admin: bool, as_agent: bool
     ) -> None:
         """Refuse, before anything is created, what provisioning would refuse
         for the runner's access: a group template run by anyone but a
         workspace admin, and a reference or package the rooms attach that is
         not theirs to attach. A run that creates agents first would otherwise
-        find out only once they exist."""
+        find out only once they exist. ``as_agent`` is an agent running it
+        for its owner ``user_id``, which no group template is for."""
         if isinstance(parsed.spec, GroupSpec):
-            require_group_template(is_admin)
+            require_group_template(is_admin, as_agent=as_agent)
         for spec in _room_specs(parsed.spec):
             await self._resolve_references(
                 spec.references, user_id=user_id, is_admin=is_admin

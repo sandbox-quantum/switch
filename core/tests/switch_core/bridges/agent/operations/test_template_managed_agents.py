@@ -1298,7 +1298,7 @@ async def test_a_group_template_is_refused_before_any_agent(managed):
     )
     template_id = await _stored(managed, group)
 
-    with pytest.raises(PermissionError, match="Only workspace admins can deploy"):
+    with pytest.raises(PermissionError, match="Agents can't run group templates"):
         await _as(
             managed["agent_id"],
             run_template,

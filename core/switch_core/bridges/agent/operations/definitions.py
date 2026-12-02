@@ -2087,7 +2087,9 @@ async def _provision_as_agent(
     await rooms_yaml.check_entity_params(parsed, reader=reader)
     # Without the owner's admin reach: no group template, and only what the
     # owner could attach as a member.
-    await rooms_yaml.check_access(parsed, user_id=owner.id, is_admin=False)
+    await rooms_yaml.check_access(
+        parsed, user_id=owner.id, is_admin=False, as_agent=True
+    )
     await rooms_yaml.check_bridges(parsed, creator=builtins["$creator"])
     room_specs = (
         [(r, r.kickoff) for r in parsed.spec.rooms]
