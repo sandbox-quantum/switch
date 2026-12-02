@@ -17,11 +17,6 @@ export function isBuddyWelcomeChatName(name: string | null | undefined): boolean
   return name === BUDDY_WELCOME_CHAT_NAME || name === LEGACY_BUDDY_WELCOME_CHAT_NAME;
 }
 
-/** Deterministic request id for switch-buddy's Welcome! chat. */
-export function buddyWelcomeChatRequestId(agentId: string): string {
-  return `buddy-welcome:${agentId}`;
-}
-
 /**
  * The first message switch-buddy posts in its Welcome! chat: a short greeting
  * that leads straight into the messaging-app setup cards underneath. Written

@@ -11,7 +11,6 @@ import {
   buddyChannelOpener,
   buddyPresetChatGreeting,
   buddyPresetChatRequestId,
-  buddyWelcomeChatRequestId,
   buddyWelcomeMessage,
   isBuddyWelcomeChatName,
 } from '@switch-console/chat-ui/model/buddy-welcome-message';
@@ -106,7 +105,9 @@ async function findOrMakeBuddyChat(
     serverId,
     agentIds: [agentId],
     name: BUDDY_CHAT_NAME,
-    requestId: buddyWelcomeChatRequestId(agentId),
+    // Fresh id each time: if the person deleted an earlier Welcome! chat, a
+    // fixed id would collide with it and be refused (403).
+    requestId: crypto.randomUUID(),
     // Said by the buddy as it joins the chat, in place of its usual line.
     greeting: buddyWelcomeMessage({
       firstName: firstNameOf(buddyPerson(serverId).name),

@@ -5,7 +5,6 @@ import {
   LEGACY_BUDDY_WELCOME_CHAT_NAME,
   buddyPresetChatGreeting,
   buddyPresetChatRequestId,
-  buddyWelcomeChatRequestId,
   buddyWelcomeMessage,
   isBuddyWelcomeChatName,
 } from './buddy-welcome-message';
@@ -50,7 +49,6 @@ describe('BUDDY_PRESET_CHATS', () => {
       'Set up rooms',
       'Pro-tips!',
     ]);
-    expect(buddyWelcomeChatRequestId('a-1')).toBe('buddy-welcome:a-1');
     expect(buddyPresetChatRequestId('a-1', 'pro-tips')).toBe('buddy-preset:a-1:pro-tips');
     const proTips = BUDDY_PRESET_CHATS.find((preset) => preset.key === 'pro-tips')!;
     const proTipsGreeting = buddyPresetChatGreeting(proTips, { agentName: 'switch-buddy-max' });

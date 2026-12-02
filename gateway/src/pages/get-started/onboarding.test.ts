@@ -246,6 +246,22 @@ describe("welcomeChat", () => {
     expect(client.createChat).not.toHaveBeenCalled();
   });
 
+  it("opens the newest existing direct chat when Welcome! was deleted", async () => {
+    client.listChats.mockResolvedValue([
+      {
+        roomId: "r-tips",
+        name: "Pro-tips!",
+        channelType: "direct",
+        bridgeType: null,
+        agents: [{ id: "a1" }],
+      },
+    ]);
+    expect(
+      await welcomeChat({ agentId: "a1", agentName: "switch-buddy-ada", firstName: "Ada" }),
+    ).toBe("r-tips");
+    expect(client.createChat).not.toHaveBeenCalled();
+  });
+
   it("seeds the four preset chats and then makes Welcome! when there is none", async () => {
     client.listChats.mockResolvedValue([]);
     client.createChat.mockImplementation((params: { name: string }) =>

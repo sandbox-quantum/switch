@@ -145,7 +145,7 @@ describe('openBuddyChat', () => {
       serverId: 'srv-1',
       agentIds: ['a-1'],
       name: BUDDY_CHAT_NAME,
-      requestId: 'buddy-welcome:a-1',
+      requestId: expect.any(String),
       greeting: 'welcome Max from switch-buddy-max',
     });
     expect(addChat).toHaveBeenCalledTimes(5);

@@ -5,7 +5,6 @@ import {
   BUDDY_WELCOME_CHAT_NAME,
   buddyPresetChatGreeting,
   buddyPresetChatRequestId,
-  buddyWelcomeChatRequestId,
   buddyWelcomeMessage,
   isBuddyWelcomeChatName,
 } from "@switch-console/chat-ui/model/buddy-welcome-message";
@@ -263,26 +262,26 @@ export async function welcomeChat(input: {
       chat.agents.length === 1 &&
       chat.agents[0]!.id === input.agentId,
   );
-  const found = direct.find((chat) => isBuddyWelcomeChatName(chat.name));
+  const found = direct.find((chat) => isBuddyWelcomeChatName(chat.name)) ?? direct[0];
   if (found) return found.roomId;
-  if (direct.length === 0) {
-    for (const preset of [...BUDDY_PRESET_CHATS].reverse()) {
-      try {
-        await webChatsClient.createChat({
-          agentIds: [input.agentId],
-          name: preset.name,
-          requestId: buddyPresetChatRequestId(input.agentId, preset.key),
-          greeting: buddyPresetChatGreeting(preset, { agentName: input.agentName }),
-        });
-      } catch {
-        // A preset seeding hiccup should never block opening Welcome!.
-      }
+  for (const preset of [...BUDDY_PRESET_CHATS].reverse()) {
+    try {
+      await webChatsClient.createChat({
+        agentIds: [input.agentId],
+        name: preset.name,
+        requestId: buddyPresetChatRequestId(input.agentId, preset.key),
+        greeting: buddyPresetChatGreeting(preset, { agentName: input.agentName }),
+      });
+    } catch {
+      // A preset seeding hiccup should never block opening Welcome!.
     }
   }
   const chat = await webChatsClient.createChat({
     agentIds: [input.agentId],
     name: WELCOME_CHAT,
-    requestId: buddyWelcomeChatRequestId(input.agentId),
+    // Fresh id each time so deleting Welcome! and reopening Buddy never hits a
+    // 403 on the old request id.
+    requestId: crypto.randomUUID(),
     greeting: buddyWelcomeMessage({ firstName: input.firstName, agentName: input.agentName }),
   });
   return chat.roomId;
