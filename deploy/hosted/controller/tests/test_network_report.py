@@ -3,19 +3,33 @@ away."""
 
 from __future__ import annotations
 
+import io
 import json
+import logging
 import re
 import threading
 import time
+from email.message import Message
+from urllib.error import HTTPError, URLError
 
+import pytest
+
+from switch_hosted_controller import network_report
 from switch_hosted_controller.network_report import (
+    HALT_QUIET_S,
+    HALT_RETRY_S,
     MAX_HOSTS,
+    MAX_PENDING_HALTS,
     Aggregator,
+    Both,
+    Halter,
     HostIds,
     Reporter,
+    ThreatHit,
     follow,
     parse,
     report_body,
+    threat_hit,
 )
 
 BOX = "box-k1-0123456789abcdef"
@@ -183,3 +197,238 @@ def test_requests_are_counted_by_category_with_its_policy() -> None:
 def test_a_line_with_another_field_count_is_unreadable() -> None:
     assert parse("1795680000.123 box-x TCP_TUNNEL/200 github.com 443 1 2 - -") is None
     assert parse("1795680000.123 box-x TCP_TUNNEL/200 github.com 443 1 2") is None
+
+
+# ---- threat-list hits ----
+
+REFUSED = {"status": "TCP_DENIED/403", "up": 0, "down": 0}
+
+
+class Clock:
+    def __init__(self) -> None:
+        self.now = 1000.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+class Core:
+    """Core's threat route: records each post and answers with the next scripted outcome (None: accepted)."""
+
+    def __init__(self, *answers: Exception | None) -> None:
+        self.posts: list[dict] = []
+        self._answers = list(answers)
+
+    def __call__(self, body) -> None:
+        self.posts.append(dict(body))
+        answer = self._answers.pop(0) if self._answers else None
+        if answer is not None:
+            raise answer
+
+
+def http(code: int) -> HTTPError:
+    return HTTPError("https://core.example.invalid", code, "x", Message(), io.BytesIO(b""))
+
+
+def test_a_halt_tagged_refusal_is_a_threat_hit_and_nothing_else_is() -> None:
+    assert threat_hit(
+        line(f"box-{BOX}", "Bad.Example", tag="halt:urlhaus", **REFUSED)
+    ) == ThreatHit(  # type: ignore[arg-type]
+        BOX, "bad.example", "urlhaus"
+    )
+    assert (
+        threat_hit(line(f"box-{BOX}-ctl", "c2.example", tag="halt:malware", **REFUSED)).box == BOX
+    )  # type: ignore[arg-type,union-attr]
+    assert threat_hit(line("-", "c2.example", tag="halt:malware", **REFUSED)).box is None  # type: ignore[arg-type,union-attr]
+    # The login challenge before the real request, other policies, and untagged lines are not hits.
+    assert (
+        threat_hit(line(f"box-{BOX}", "c2.example", status="TCP_DENIED/407", tag="halt:malware"))
+        is None
+    )
+    assert threat_hit(line(f"box-{BOX}", "x.example", tag="block:ours", **REFUSED)) is None  # type: ignore[arg-type]
+    assert threat_hit(line(f"box-{BOX}", "x.example", tag="watch:miners")) is None
+    assert threat_hit(line(f"box-{BOX}", "github.com")) is None
+    assert threat_hit("not a squid line") is None
+
+
+def test_a_halt_category_is_counted_like_any_other() -> None:
+    agg = Aggregator()
+    agg.add_line(line(f"box-{BOX}", "c2.example", tag="halt:malware", **REFUSED))  # type: ignore[arg-type]
+    [box] = report_body(agg.take(), 60, 0, HostIds())["boxes"]
+    assert box["denied"] == 1
+    assert box["categories"] == {"malware": {"requests": 1, "policy": "halt"}}
+
+
+def test_a_hit_is_posted_once_and_not_again_while_quiet(caplog) -> None:
+    clock, core = Clock(), Core()
+    halter = Halter(core, clock)
+    caplog.set_level(logging.INFO)
+    hit = line(f"box-{BOX}", "c2.example", tag="halt:malware", **REFUSED)  # type: ignore[arg-type]
+    halter.add_line(hit)
+    halter.add_line(hit)  # waiting already: not queued twice
+    assert halter.pump() is True and halter.pump() is False
+    assert core.posts == [{"box": BOX, "host": "c2.example", "list": "malware"}]
+    halter.add_line(hit)  # taken a moment ago: quiet
+    assert halter.pending() == 0
+    clock.now += HALT_QUIET_S + 1
+    halter.add_line(hit)
+    assert halter.pump() is True and len(core.posts) == 2
+    # Only a hit names a host in this process's log, and no alert while Core takes them.
+    assert "c2.example" in caplog.text and "ALERT" not in caplog.text
+
+
+def test_core_unreachable_is_retried_with_an_alert_each_time(caplog) -> None:
+    clock = Clock()
+    core = Core(URLError("down"), http(503), None)
+    halter = Halter(core, clock)
+    halter.add_line(line(f"box-{BOX}", "c2.example", tag="halt:malware", **REFUSED))  # type: ignore[arg-type]
+    assert halter.pump() is True
+    assert halter.pump() is False  # not due yet
+    clock.now += HALT_RETRY_S[0]
+    assert halter.pump() is True
+    clock.now += HALT_RETRY_S[1]
+    assert halter.pump() is True
+    assert len(core.posts) == 3 and halter.pending() == 0
+    alerts = [r.getMessage() for r in caplog.records if "Egress threat ALERT" in r.getMessage()]
+    assert len(alerts) == 2
+    assert "URLError" in alerts[0] and "HTTP 503" in alerts[1]
+
+
+@pytest.mark.parametrize("code", [401, 404, 422, 429])
+def test_a_refusal_core_will_repeat_is_not_retried_and_alerts(caplog, code: int) -> None:
+    core = Core(http(code))
+    halter = Halter(core, Clock())
+    halter.add_line(line(f"box-{BOX}", "c2.example", tag="halt:malware", **REFUSED))  # type: ignore[arg-type]
+    assert halter.pump() is True
+    assert halter.pending() == 0 and len(core.posts) == 1
+    assert f"Egress threat ALERT: Core refused to halt box {BOX}" in caplog.text
+    assert f"HTTP {code}" in caplog.text
+
+
+def test_a_missing_credential_is_an_alert_and_retried(tmp_path, caplog) -> None:
+    api = network_report.CoreApi(
+        "https://core.example.invalid", tmp_path / "missing", None, network_report.THREAT_PATH
+    )
+    halter = Halter(api.send, Clock())
+    halter.add_line(line(f"box-{BOX}", "c2.example", tag="halt:malware", **REFUSED))  # type: ignore[arg-type]
+    assert halter.pump() is True
+    assert halter.pending() == 1
+    assert "Egress threat ALERT: couldn't reach Core" in caplog.text
+    assert "FileNotFoundError" in caplog.text
+
+
+def test_a_hit_with_no_box_login_alerts_and_isnt_posted(caplog) -> None:
+    core = Core()
+    halter = Halter(core, Clock())
+    halter.add_line(line("-", "c2.example", tag="halt:malware", **REFUSED))  # type: ignore[arg-type]
+    assert halter.pending() == 0 and core.posts == []
+    assert "Egress threat ALERT: a request with no box login asked for c2.example" in caplog.text
+
+
+def test_past_the_queue_a_hit_is_dropped_loudly(caplog) -> None:
+    halter = Halter(Core(), Clock())
+    for i in range(MAX_PENDING_HALTS + 1):
+        halter.add_line(line(f"box-{BOX}", f"c{i}.example", tag="halt:malware", **REFUSED))  # type: ignore[arg-type]
+    assert halter.pending() == MAX_PENDING_HALTS
+    assert "this one is dropped" in caplog.text
+
+
+def test_both_sums_every_line_and_halts_on_hits() -> None:
+    agg, core = Aggregator(), Core()
+    halter = Halter(core, Clock())
+    both = Both(agg, halter)
+    both.add_line(line(f"box-{BOX}", "github.com"))
+    both.add_line(line(f"box-{BOX}", "c2.example", tag="halt:malware", **REFUSED))  # type: ignore[arg-type]
+    halter.pump()
+    assert agg.take().lines == 2
+    assert [p["host"] for p in core.posts] == ["c2.example"]
+
+
+def test_a_final_refusal_is_alerted_once_per_quiet_period(caplog) -> None:
+    clock, core = Clock(), Core(http(429), http(429))
+    halter = Halter(core, clock)
+    hit = line(f"box-{BOX}", "c2.example", tag="halt:malware", **REFUSED)  # type: ignore[arg-type]
+    halter.add_line(hit)
+    assert halter.pump() is True
+    # Every later squid line for the same box, host and list is quiet: not posted, not alerted on.
+    for _ in range(50):
+        halter.add_line(hit)
+    assert halter.pending() == 0 and len(core.posts) == 1
+    assert caplog.text.count("Egress threat ALERT") == 1
+    # Another host is its own hit.
+    halter.add_line(line(f"box-{BOX}", "other.example", tag="halt:malware", **REFUSED))  # type: ignore[arg-type]
+    assert halter.pending() == 1
+    halter.pump()
+    clock.now += HALT_QUIET_S + 1
+    halter.add_line(hit)
+    assert halter.pump() is True
+    assert [p["host"] for p in core.posts] == ["c2.example", "other.example", "c2.example"]
+
+
+def test_ip_literal_hosts_are_sent_as_core_takes_them() -> None:
+    for host in ("192.0.2.7", "2001:db8::1", "[2001:db8::1]", "bad.example.", "c2.example"):
+        assert network_report.threat_host(host), host
+    for host in ("[192.0.2.7]", "fe80::1%eth0", "a..b", "-", "x" * 254, "2001:db8::zz"):
+        assert not network_report.threat_host(host), host
+    core = Core()
+    halter = Halter(core, Clock())
+    halter.add_line(line(f"box-{BOX}", "[2001:DB8::1]", tag="halt:malware", **REFUSED))  # type: ignore[arg-type]
+    halter.pump()
+    assert core.posts == [{"box": BOX, "host": "[2001:db8::1]", "list": "malware"}]
+
+
+def test_a_host_core_cant_read_alerts_once_and_isnt_posted(caplog) -> None:
+    core = Core()
+    halter = Halter(core, Clock())
+    hit = line(f"box-{BOX}", "a..b", tag="halt:malware", **REFUSED)  # type: ignore[arg-type]
+    halter.add_line(hit)
+    halter.add_line(hit)
+    assert halter.pending() == 0 and core.posts == []
+    assert caplog.text.count("a host Core can't read, not halted") == 1
+
+
+def test_without_its_threat_credential_each_hit_is_an_alert(caplog) -> None:
+    caplog.set_level(logging.INFO)
+    halter = network_report.threat_halter(None, "https://core.example.invalid", None)
+    assert "no threat credential" in caplog.text
+    hit = line(f"box-{BOX}", "c2.example", tag="halt:malware", **REFUSED)  # type: ignore[arg-type]
+    halter.add_line(hit)
+    halter.add_line(hit)
+    assert halter.pending() == 0 and halter.pump() is False
+    assert (
+        caplog.text.count(
+            f"Egress threat ALERT: box {BOX} asked for c2.example, on threat list malware (no credential, not halted)"
+        )
+        == 1
+    )
+
+
+def test_with_its_threat_credential_a_hit_is_queued_for_core(tmp_path, caplog) -> None:
+    halter = network_report.threat_halter(
+        str(tmp_path / "threat"), "https://core.example.invalid", None
+    )
+    halter.add_line(line(f"box-{BOX}", "c2.example", tag="halt:malware", **REFUSED))  # type: ignore[arg-type]
+    assert halter.pending() == 1
+    assert "ALERT" not in caplog.text and "no threat credential" not in caplog.text
+
+
+def test_the_reporter_starts_without_its_threat_credential(tmp_path, monkeypatch) -> None:
+    """Missing, it isn't a bad setting: the reporter runs, its reports go on."""
+    started: list[network_report.Halter] = []
+    real = network_report.threat_halter
+
+    def halter(*args):
+        started.append(real(*args))
+        raise SystemExit(0)
+
+    monkeypatch.setattr(network_report, "threat_halter", halter)
+    env = {
+        "SWITCH_NETWORK_REPORT_CORE_URL": "https://core.example.invalid",
+        "SWITCH_NETWORK_REPORT_TOKEN_FILE": str(tmp_path / "token"),
+    }
+    with pytest.raises(SystemExit):
+        network_report.main(env)
+    assert len(started) == 1
+    assert (
+        network_report.main({"SWITCH_NETWORK_REPORT_CORE_URL": "https://core.example.invalid"}) == 2
+    )
