@@ -3,8 +3,10 @@ import { Alert, Box, Button, IconButton, Snackbar, Stack, Tooltip } from "@mui/m
 import { useCallback, useEffect, useState } from "react";
 import type { MouseEvent, ReactNode } from "react";
 import { Link as RouterLink, useLocation, useNavigate } from "react-router";
+import ContactSupportDialog, { DOCS_URL } from "../components/ContactSupportDialog";
 import { FreeBetaButton } from "../components/FreeBeta";
 import { useAuth } from "../data/AuthContext";
+import { SWITCH_CLOUD } from "../data/featureFlags";
 import { useOrganizationRenamed } from "../data/organizationEvents";
 import {
   type OrganizationName,
@@ -20,7 +22,6 @@ import ProductSwitcher from "./ProductSwitcher";
 import { useWayBackToWorkspace } from "./wayBack";
 import WorkspaceMenu from "./WorkspaceMenu";
 
-const DOCS_URL = "https://docs.switchagents.ai/switch-rooms/getting-started";
 const HELP_URL = "https://docs.switchagents.ai/switch-rooms/resources/troubleshooting";
 
 const CRUMB_TEXT = { fontSize: "0.9375rem", fontWeight: 500, letterSpacing: "-0.02em" };
@@ -183,6 +184,32 @@ function LinkButton({ href, icon, label }: { href: string; icon: ReactNode; labe
   );
 }
 
+/** "?": on Switch Cloud it opens Contact support, which e-mails the Switch
+ * team; anywhere else the server has no one to send it to, so it opens the
+ * troubleshooting guide. */
+function HelpButton() {
+  const { capabilities } = useAuth();
+  const [open, setOpen] = useState(false);
+  if (capabilities.features[SWITCH_CLOUD] !== true) {
+    return <LinkButton href={HELP_URL} icon={<CircleHelp size={20} />} label="Help" />;
+  }
+  return (
+    <>
+      <Tooltip title="Contact support">
+        <IconButton
+          color="inherit"
+          aria-label="Contact support"
+          aria-haspopup="dialog"
+          onClick={() => setOpen(true)}
+        >
+          <CircleHelp size={20} />
+        </IconButton>
+      </Tooltip>
+      <ContactSupportDialog open={open} onClose={() => setOpen(false)} />
+    </>
+  );
+}
+
 export default function TopBar() {
   const { pathname } = useLocation();
   const { capabilities } = useAuth();
@@ -213,7 +240,7 @@ export default function TopBar() {
       <Stack direction="row" sx={{ alignItems: "center", gap: 1 }}>
         <DevRoleSlot />
         <FreeBetaButton />
-        <LinkButton href={HELP_URL} icon={<CircleHelp size={20} />} label="Help" />
+        <HelpButton />
         <LinkButton
           href={DOCS_URL}
           icon={<BookOpen size={20} />}

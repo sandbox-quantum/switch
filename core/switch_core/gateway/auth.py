@@ -1744,6 +1744,9 @@ def describe_session_state(
         connector_apps_in_dashboard=connector_apps_in_dashboard,
         organizations_in_directory=config.organizations_created_in_directory,
         trust_url=config.trust_app_url,
+        support_email=config.gateway_support_email
+        if config.deployment_kind == "switch_cloud"
+        else None,
     )
 
 

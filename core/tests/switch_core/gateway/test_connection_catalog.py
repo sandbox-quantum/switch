@@ -88,6 +88,7 @@ async def test_catalog_lists_the_enabled_services_and_placeholders(catalog_app):
     # A Console this older route serves connects GitHub alone, whatever else
     # is enabled.
     assert result.pop("airtable") == "not_connected"
+    assert result.pop("amplitude") == "not_connected"
     assert result.pop("atlassian") == "not_connected"
     assert result.pop("google-workspace") == "not_connected"
     assert result.pop("datadog") == "not_connected"
@@ -95,7 +96,7 @@ async def test_catalog_lists_the_enabled_services_and_placeholders(catalog_app):
     assert result.pop("notion") == "not_connected"
     assert result.pop("sentry") == "not_connected"
     assert result.pop("linear") == "not_connected"
-    assert len(result) == 32
+    assert len(result) == 31
     assert set(result.values()) == {"coming_soon"}
     github = next(
         entry for entry in response.json()["connections"] if entry["slug"] == "github"

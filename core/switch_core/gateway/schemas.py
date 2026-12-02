@@ -1781,6 +1781,10 @@ class SessionStateResponse(BaseModel):
     # Switch Trust's web app, which the product switcher opens
     # (`SwitchConfig.trust_app_url`).
     trust_url: str
+    # Where the dashboard's Contact support dialog sends what people write
+    # (`GATEWAY_SUPPORT_EMAIL`), on Switch Cloud, where the dialog is; None
+    # elsewhere. The dialog names it when it cannot send.
+    support_email: str | None = None
     # Whether the caller's organizations in that account couldn't be read, so
     # creating one isn't offered until they can (`can_create_workspace`).
     organizations_unreadable: bool
