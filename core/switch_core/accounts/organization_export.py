@@ -20,7 +20,8 @@ reason; what people wrote, configured and decided stays in.
 An organization holding the server's default workspace is refused, as the
 purge refuses it: every new account starts there, so its export would hold
 other organizations' people. A self-hosted server with one organization
-overrides that (`include_default_workspace`).
+overrides that (`include_default_workspace`); with any other organization on
+the server, the override is refused too.
 
 - Workspace tables: every row of each of the organization's workspaces.
 - Organization tables: the organization's rows, its audit log included.
@@ -43,7 +44,8 @@ other store. Their bytes are read in the same snapshot, a few rows at a
 time, and written under `attachments/`, each row of `media_blobs.jsonl`
 naming its file.
 
-**The archive.** A zip, created exclusively (an existing path is refused):
+**The archive.** A zip, created exclusively (an existing path is refused)
+and readable by its owner alone:
 `manifest.json` (what was exported, from which schema revision, for which
 request, the row counts, what was left out and why, and what Switch does not
 hold), `tables/<table>.jsonl` (one JSON object per row, in the schema's
@@ -61,6 +63,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import os
 import re
 import shutil
 import tempfile
@@ -73,7 +76,7 @@ from pathlib import Path
 from typing import IO, TYPE_CHECKING, Any, Literal
 
 from alembic.runtime.migration import MigrationContext
-from sqlalchemy import Table, select, text
+from sqlalchemy import ARRAY, Table, Text, any_, bindparam, select, text
 from sqlalchemy.engine import Connection
 
 from switch_core.accounts.organization_purge import PurgeRefused, find_organization
@@ -94,7 +97,10 @@ from switch_core.db.rls_ddl import (
     organization_scoped_tables,
     scoped_tables,
 )
-from switch_core.db.tenant_lookup import tenants_of_organization
+from switch_core.db.tenant_lookup import (
+    only_organization_id,
+    tenants_of_organization,
+)
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import (
@@ -248,6 +254,10 @@ EXCLUDED_TABLES: dict[str, str] = {
     "hosted_migrations": (
         "The record of moving a person's hosted machine: cloud resource ids "
         "and copy counters only."
+    ),
+    "box_update_records": (
+        "When a person's hosted box was told of and stopped for an image "
+        "update: global, as cloud_machines is, and operational."
     ),
     "hosted_operator_reports": "The hosted box operator's report about itself.",
     "hosted_pool_boxes": "Warm-pool boxes that belong to no one yet.",
@@ -566,7 +576,7 @@ class OrganizationExport:
         log against `request`. Raises `ExportRefused`, having written
         nothing, when it can't: among others, for an organization holding
         the server's default workspace, unless `include_default_workspace`
-        says the server has no other organization whose people are in it."""
+        is set and the server has no other organization."""
         if not request.strip():
             raise ExportRefused("Say which request the export answers.")
         problems = inventory_problems()
@@ -589,8 +599,20 @@ class OrganizationExport:
                 "organizations' people too. On a server with one organization, "
                 "add --include-default-workspace."
             )
+        if (
+            TENANT_ZERO_ID in before
+            and await only_organization_id(self.session_factory) != organization_id
+        ):
+            raise ExportRefused(
+                "The organization holds the server's default workspace, and the "
+                "server has other organizations, whose people may be in it too. "
+                "--include-default-workspace is only for a server with one "
+                "organization."
+            )
         try:
-            archive = path.open("xb")
+            archive = os.fdopen(
+                os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb"
+            )
         except FileExistsError as error:
             raise ExportRefused(
                 f"{path} already exists; it is not overwritten."
@@ -826,11 +848,13 @@ def _scopes(
     if scope == "organization":
         column = table.c[organization_scoped_tables(Base.metadata)[table.name]]
         return [(None, column == snapshot.organization_id)]
-    people = sorted(snapshot.people)
+    # One array parameter, not one parameter per person: a statement takes
+    # at most 32767.
+    people = bindparam("people", sorted(snapshot.people), type_=ARRAY(Text))
     if table.name == User.__tablename__:
-        return [(None, table.c.id.in_(people))]
+        return [(None, table.c.id == any_(people))]
     if table.name == OidcIdentity.__tablename__:
-        return [(None, table.c.user_id.in_(people))]
+        return [(None, table.c.user_id == any_(people))]
     raise AssertionError(f"No people's rows are known for {table.name}")
 
 

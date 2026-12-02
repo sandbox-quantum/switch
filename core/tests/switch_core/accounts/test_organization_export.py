@@ -12,6 +12,7 @@ from __future__ import annotations
 import argparse
 import io
 import json
+import stat
 import uuid
 import zipfile
 from dataclasses import dataclass
@@ -19,7 +20,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from sqlalchemy import Table, text
+from sqlalchemy import Table, select, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.accounts import organization_export
@@ -612,6 +613,53 @@ async def test_the_default_workspace_is_exported_with_the_override(
     assert [workspace.id for workspace in receipt.workspaces] == [TENANT_ZERO_ID]
     entries = _entries(path)
     assert [row["id"] for row in _rows(entries, "tenants")] == [TENANT_ZERO_ID]
+
+
+async def test_the_override_is_refused_on_a_server_with_other_organizations(
+    rls_harness: RLSHarness, tmp_path: Path
+) -> None:
+    await _seed(rls_harness.owner, "theirs")
+    path = tmp_path / "export.zip"
+    audit_before = await _audit(rls_harness.owner)
+
+    with pytest.raises(ExportRefused, match="other organizations"):
+        await _exporter(rls_harness).run(
+            TENANT_ZERO_ID, path, "REQ-10", include_default_workspace=True
+        )
+
+    assert not path.exists()
+    assert await _audit(rls_harness.owner) == audit_before
+
+
+async def test_the_archive_is_readable_by_its_owner_alone(
+    rls_harness: RLSHarness, tmp_path: Path
+) -> None:
+    ours = await _seed(rls_harness.owner, "ours")
+    path = tmp_path / "export.zip"
+
+    await _exporter(rls_harness).run(
+        ours.organization_id, path, "REQ-11", include_default_workspace=False
+    )
+
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+
+
+@pytest.mark.parametrize("table", [User.__table__, OidcIdentity.__table__])
+async def test_people_are_read_in_one_statement_however_many_there_are(
+    rls_harness: RLSHarness, table: Table
+) -> None:
+    ours = await _seed(rls_harness.owner, "ours")
+    # More than the 32767 bind parameters a statement can carry.
+    people = {*ours.people, *(str(uuid.uuid4()) for _ in range(40_000))}
+    snapshot = organization_export._Snapshot(
+        organization_id=ours.organization_id, tenant_ids=[], people=people
+    )
+    ((_, where),) = organization_export._scopes(table, "people", snapshot)
+
+    async with rls_harness.owner() as session:
+        found = (await session.execute(select(table).where(where))).all()
+
+    assert len(found) == 1
 
 
 def test_internal_plumbing_is_listed_as_left_out() -> None:
