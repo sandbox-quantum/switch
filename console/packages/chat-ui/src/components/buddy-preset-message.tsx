@@ -26,114 +26,74 @@ import {
   useState,
 } from 'react';
 import { useChatHost } from '../host';
-import type { BuddyPresetChat, BuddyPresetChatKey } from '../model/buddy-welcome-message';
+import {
+  type BuddyPresetCard,
+  type BuddyPresetChat,
+  type BuddyPresetChatKey,
+  type BuddyPresetDocLink,
+  HOW_TO_USE_PRESET_COPY,
+  ONBOARDING_AGENTS_PRESET_COPY,
+  PRO_TIPS_PRESET_COPY,
+  SET_UP_ROOMS_PRESET_COPY,
+} from '../model/buddy-welcome-message';
 import { cn } from '../model/cn';
 import { contentLinkHandlers } from '../model/content-link';
 import { Spinner } from '../primitives/spinner';
 import { PROMPT_INPUT_BAR_CLASS, PROMPT_INPUT_SUBMIT_SHAPE } from '../ui/prompt-input';
 
-type DocLink = { label: string; href: string };
+type IconComponent = ComponentType<{ className?: string; 'aria-hidden'?: boolean }>;
 
-type InfoCardItem = {
-  icon: ComponentType<{ className?: string }>;
-  title: string;
-  description: string;
+const AGENT_LOCATION_ICONS: Record<
+  (typeof ONBOARDING_AGENTS_PRESET_COPY.locations)[number]['key'],
+  IconComponent
+> = {
+  'switch-cloud': Cloud,
+  'your-computer': Laptop,
+  'any-other-machine': Server,
 };
 
-type RoomTab =
-  | { key: string; label: string; kind: 'prompt'; prompt: string; note?: string }
-  | { key: string; label: string; kind: 'info'; body: string };
+const ROOM_PART_ICONS: Record<
+  (typeof SET_UP_ROOMS_PRESET_COPY.parts)[number]['key'],
+  IconComponent
+> = {
+  'people-and-agents': Users,
+  instructions: FileText,
+  resources: Library,
+  roles: HardHat,
+  schedules: CalendarClock,
+};
 
-const ROOM_PARTS: readonly InfoCardItem[] = [
-  {
-    icon: Users,
-    title: 'People and agents',
-    description: 'Everyone on the job.',
-  },
-  {
-    icon: FileText,
-    title: 'Instructions',
-    description:
-      'The room’s brief: what it’s for and how work gets done. Every agent reads it when it joins.',
-  },
-  {
-    icon: Library,
-    title: 'Resources',
-    description:
-      'What agents work from. Documents hold things like a checklist. References point outside Switch, like a repo or a Jira board.',
-  },
-  {
-    icon: HardHat,
-    title: 'Roles',
-    description: 'Hats an agent can wear, like reviewer or on-call.',
-  },
-  {
-    icon: CalendarClock,
-    title: 'Schedules',
-    description: 'Posts on a timer, like "sum up yesterday’s PRs every morning".',
-  },
-];
-
-const ROOM_TABS: readonly RoomTab[] = [
-  {
-    key: 'start-a-room',
-    label: 'Start a room',
-    kind: 'prompt',
-    prompt: 'Make a room for bug triage, with an agent that sorts new issues every morning',
-  },
-  {
-    key: 'use-a-template',
-    label: 'Use a template',
-    kind: 'prompt',
-    prompt: 'Find me a template for running incidents, and set it up for my team',
-  },
-  {
-    key: 'existing-channel',
-    label: 'Existing channel',
-    kind: 'info',
-    body: 'Invite the Switch app to any channel and it becomes a room.',
-  },
-  {
-    key: 'edit-instructions',
-    label: 'Edit instructions',
-    kind: 'prompt',
-    prompt:
-      'Update the bug triage room’s instructions: anything blocking a release goes to the top, marked urgent',
-  },
-  {
-    key: 'add-resources',
-    label: 'Add resources',
-    kind: 'prompt',
-    prompt: 'Create a doc in the bug triage room with our severity levels and who to page for each',
-    note: 'Already have a doc? Drop it straight into the chat.',
-  },
-];
-
-const AGENT_LOCATIONS: readonly InfoCardItem[] = [
-  {
-    icon: Cloud,
-    title: 'Switch Cloud',
-    description: 'The default. Always on, nothing to install.',
-  },
-  {
-    icon: Laptop,
-    title: 'Your computer',
-    description:
-      'Run it from Switch Console, next to your own files. It answers while Console is open.',
-  },
-  {
-    icon: Server,
-    title: 'Any other machine',
-    description:
-      'A server, a VM, that Mac mini under your desk. Go to Settings › Devices › Add device and paste one command.',
-  },
-];
+const PRO_TIP_ICONS: Record<(typeof PRO_TIPS_PRESET_COPY.tips)[number]['key'], IconComponent> = {
+  commands: HelpCircle,
+  'invite-agent': UserPlus,
+  routing: AtSign,
+  alias: Tag,
+  threads: MessageSquare,
+  files: Paperclip,
+  schedules: CalendarClock,
+};
 
 function InlineCode({ children }: { children: ReactNode }) {
   return (
     <code className="rounded bg-background-2 px-1.5 py-0.5 font-mono text-[0.88em] text-foreground">
       {children}
     </code>
+  );
+}
+
+/** Splits inline backtick code spans (e.g. `` `!help` ``) into text and `<InlineCode>` nodes. */
+function InlineCodeText({ text }: { text: string }) {
+  const parts = text.split(/(`[^`]+`)/g);
+  return (
+    <>
+      {parts.map((part, index) =>
+        part.startsWith('`') && part.endsWith('`') && part.length > 2 ? (
+          <InlineCode key={index}>{part.slice(1, -1)}</InlineCode>
+        ) : (
+          <Fragment key={index}>{part}</Fragment>
+        )
+      )}
+    </>
   );
 }
 
@@ -170,7 +130,7 @@ function PromptBox({
   );
 }
 
-function DocsFooter({ links }: { links: readonly DocLink[] }) {
+function DocsFooter({ links }: { links: readonly BuddyPresetDocLink[] }) {
   const { openLink } = useChatHost();
   return (
     <div className="flex flex-wrap items-center gap-x-1.5 gap-y-1 pt-1 text-sm text-foreground-muted">
@@ -193,14 +153,20 @@ function DocsFooter({ links }: { links: readonly DocLink[] }) {
   );
 }
 
-function InfoCardGrid({ items }: { items: readonly InfoCardItem[] }) {
+function InfoCardGrid<K extends string>({
+  items,
+  icons,
+}: {
+  items: readonly BuddyPresetCard<K>[];
+  icons: Record<K, IconComponent>;
+}) {
   return (
     <div className="grid grid-cols-1 gap-2.5 @md:grid-cols-3">
       {items.map((item) => {
-        const Icon = item.icon;
+        const Icon: IconComponent = icons[item.key];
         return (
           <div
-            key={item.title}
+            key={item.key}
             className="flex flex-col gap-2.5 rounded-xl border border-border bg-background p-3.5"
           >
             <div className="flex size-7 items-center justify-center rounded-lg bg-background-1 text-foreground-muted">
@@ -224,40 +190,28 @@ function HowToUsePreset({
   pendingPrompts?: ReadonlySet<string>;
   onSendPrompt: (prompt: string) => void;
 }) {
-  const prompt =
-    'Make a room for our weekly planning, with an agent that keeps the agenda and tracks action items';
+  const copy = HOW_TO_USE_PRESET_COPY;
   return (
     <div className="@container flex flex-col gap-3.5 text-sm leading-relaxed text-foreground">
-      <p>I’m your Switch sidekick. Tell me the job, I’ll handle the setup.</p>
+      <p>{copy.intro}</p>
       <div className="flex flex-col gap-1.5">
-        <div className="font-semibold">I can:</div>
+        <div className="font-semibold">{copy.capabilitiesHeading}</div>
         <ul className="list-disc space-y-1 pl-5 text-foreground">
-          <li>Spin up rooms and agents for you</li>
-          <li>Start you from a ready-made template</li>
-          <li>Tweak what a room’s agents are told to do</li>
-          <li>Put things on a schedule, like a summary every morning at 9</li>
-          <li>Give an agent a tool you’ve connected, like GitHub or Jira</li>
+          {copy.capabilities.map((item) => (
+            <li key={item}>{item}</li>
+          ))}
         </ul>
       </div>
       <div className="flex flex-col gap-2.5 rounded-[10px] bg-(--surface-2) p-4">
-        <div className="text-sm font-semibold">Try:</div>
+        <div className="text-sm font-semibold">{copy.tryHeading}</div>
         <PromptBox
-          prompt={prompt}
-          sending={pendingPrompts?.has(prompt) ?? false}
+          prompt={copy.prompt}
+          sending={pendingPrompts?.has(copy.prompt) ?? false}
           onSend={onSendPrompt}
         />
-        <p className="text-xs text-foreground-muted">
-          Tip: describe the job, not the settings. I always check with you before I change anything.
-        </p>
+        <p className="text-xs text-foreground-muted">{copy.tip}</p>
       </div>
-      <DocsFooter
-        links={[
-          {
-            label: 'Work with switch-buddy',
-            href: 'https://docs.switchagents.ai/switch-rooms/getting-started/work-with-switch-buddy',
-          },
-        ]}
-      />
+      <DocsFooter links={copy.docs} />
     </div>
   );
 }
@@ -269,71 +223,42 @@ function OnboardingAgentsPreset({
   pendingPrompts?: ReadonlySet<string>;
   onSendPrompt: (prompt: string) => void;
 }) {
-  const prompt = 'Make an agent that reviews PRs in our main repo';
+  const copy = ONBOARDING_AGENTS_PRESET_COPY;
   return (
     <div className="@container flex flex-col gap-4 text-sm leading-relaxed text-foreground">
-      <p>
-        An agent is an AI teammate (Claude Code, Codex and friends) that lives in your rooms and
-        takes requests.
-      </p>
+      <p>{copy.intro}</p>
       <div className="flex flex-col gap-2">
-        <div className="font-semibold">Where it runs</div>
-        <InfoCardGrid items={AGENT_LOCATIONS} />
+        <div className="font-semibold">{copy.locationsHeading}</div>
+        <InfoCardGrid items={copy.locations} icons={AGENT_LOCATION_ICONS} />
       </div>
       <div className="flex flex-col gap-1.5">
-        <div className="font-semibold">When another machine makes sense</div>
+        <div className="font-semibold">{copy.otherMachineHeading}</div>
         <ul className="list-disc space-y-1 pl-5 text-foreground">
-          <li>
-            You have a box on AWS next to your cluster. Put the agent there and it can troubleshoot
-            with the same access.
-          </li>
-          <li>
-            You’ve got a machine set up just right, with your repos, tools and logins. Your agent
-            can use it all.
-          </li>
+          {copy.otherMachineBullets.map((item) => (
+            <li key={item}>{item}</li>
+          ))}
         </ul>
       </div>
       <div className="flex flex-col gap-1.5">
-        <div className="font-semibold">Make it useful</div>
+        <div className="font-semibold">{copy.usefulHeading}</div>
         <ul className="list-disc space-y-1 pl-5 text-foreground">
-          <li>
-            <span className="font-semibold">Connectors</span> give it your tools: GitHub, Jira,
-            Notion, Google Workspace and more.
-          </li>
-          <li>
-            <span className="font-semibold">New agents only take orders from you.</span> You choose
-            who else can give it work.
-          </li>
+          {copy.usefulBullets.map((item) => (
+            <li key={item.lead}>
+              <span className="font-semibold">{item.lead}</span>
+              {item.rest}
+            </li>
+          ))}
         </ul>
       </div>
       <div className="flex flex-col gap-2.5 rounded-[10px] bg-(--surface-2) p-4">
-        <div className="text-sm font-semibold">Ask me:</div>
+        <div className="text-sm font-semibold">{copy.askHeading}</div>
         <PromptBox
-          prompt={prompt}
-          sending={pendingPrompts?.has(prompt) ?? false}
+          prompt={copy.prompt}
+          sending={pendingPrompts?.has(copy.prompt) ?? false}
           onSend={onSendPrompt}
         />
       </div>
-      <DocsFooter
-        links={[
-          {
-            label: 'Add an agent',
-            href: 'https://docs.switchagents.ai/switch-rooms/getting-started/add-a-second-agent',
-          },
-          {
-            label: 'What keeps your agent running',
-            href: 'https://docs.switchagents.ai/switch-rooms/getting-started/what-keeps-your-agent-running',
-          },
-          {
-            label: 'Run agents on another machine',
-            href: 'https://docs.switchagents.ai/switch-rooms/deploy/host-remotely',
-          },
-          {
-            label: 'Connectors',
-            href: 'https://docs.switchagents.ai/switch-rooms/getting-started/connectors',
-          },
-        ]}
-      />
+      <DocsFooter links={copy.docs} />
     </div>
   );
 }
@@ -345,18 +270,19 @@ function SetUpRoomsPreset({
   pendingPrompts?: ReadonlySet<string>;
   onSendPrompt: (prompt: string) => void;
 }) {
+  const copy = SET_UP_ROOMS_PRESET_COPY;
   const tabsId = useId();
   const tabRefs = useRef<(HTMLButtonElement | null)[]>([]);
-  const [activeKey, setActiveKey] = useState<string>(ROOM_TABS[0].key);
+  const [activeKey, setActiveKey] = useState<string>(copy.tabs[0].key);
   const activeIndex = Math.max(
     0,
-    ROOM_TABS.findIndex((tab) => tab.key === activeKey)
+    copy.tabs.findIndex((tab) => tab.key === activeKey)
   );
-  const activeTab = ROOM_TABS[activeIndex] ?? ROOM_TABS[0];
+  const activeTab = copy.tabs[activeIndex] ?? copy.tabs[0];
 
   const selectByIndex = (nextIndex: number) => {
-    const normalized = (nextIndex + ROOM_TABS.length) % ROOM_TABS.length;
-    setActiveKey(ROOM_TABS[normalized]!.key);
+    const normalized = (nextIndex + copy.tabs.length) % copy.tabs.length;
+    setActiveKey(copy.tabs[normalized]!.key);
     tabRefs.current[normalized]?.focus();
   };
 
@@ -372,24 +298,21 @@ function SetUpRoomsPreset({
       selectByIndex(0);
     } else if (event.key === 'End') {
       event.preventDefault();
-      selectByIndex(ROOM_TABS.length - 1);
+      selectByIndex(copy.tabs.length - 1);
     }
   };
 
   return (
     <div className="@container flex flex-col gap-4 text-sm leading-relaxed text-foreground">
-      <p>
-        A room is where your people and agents work together. Usually it’s a channel in your chat
-        app (Slack, Teams, Discord…), or a group chat right here in Switch.
-      </p>
+      <p>{copy.intro}</p>
       <div className="flex flex-col gap-2">
-        <div className="font-semibold">What’s in a room</div>
-        <InfoCardGrid items={ROOM_PARTS} />
+        <div className="font-semibold">{copy.partsHeading}</div>
+        <InfoCardGrid items={copy.parts} icons={ROOM_PART_ICONS} />
       </div>
       <div className="flex flex-col gap-3 rounded-[10px] bg-(--surface-2) p-4">
-        <div className="text-sm font-semibold">Working with rooms</div>
-        <div role="tablist" aria-label="Working with rooms" className="flex flex-wrap gap-1">
-          {ROOM_TABS.map((tab, index) => {
+        <div className="text-sm font-semibold">{copy.workingHeading}</div>
+        <div role="tablist" aria-label={copy.workingHeading} className="flex flex-wrap gap-1">
+          {copy.tabs.map((tab, index) => {
             const selected = tab.key === activeTab.key;
             return (
               <button
@@ -437,132 +360,43 @@ function SetUpRoomsPreset({
           )}
         </div>
       </div>
-      <DocsFooter
-        links={[
-          {
-            label: 'Create a room',
-            href: 'https://docs.switchagents.ai/switch-rooms/getting-started/create-a-room',
-          },
-          {
-            label: 'Share context',
-            href: 'https://docs.switchagents.ai/switch-rooms/using/shared-context',
-          },
-          {
-            label: 'Templates',
-            href: 'https://docs.switchagents.ai/switch-rooms/templates',
-          },
-          {
-            label: 'Roles and schedules',
-            href: 'https://docs.switchagents.ai/switch-rooms/administer/rooms',
-          },
-        ]}
-      />
+      <DocsFooter links={copy.docs} />
     </div>
   );
 }
 
 function ProTipsPreset({ agentName }: { agentName: string }) {
-  const tips: readonly {
-    title: string;
-    description: ReactNode;
-    icon: ComponentType<{ className?: string }>;
-  }[] = [
-    {
-      title: 'Switch commands in the Room',
-      description: (
-        <>
-          Type <InlineCode>!help</InlineCode> in any room to see every command.
-        </>
-      ),
-      icon: HelpCircle,
-    },
-    {
-      title: 'Need another agent?',
-      description: (
-        <>
-          <InlineCode>!invite-agent @name</InlineCode> brings it into the room.
-        </>
-      ),
-      icon: UserPlus,
-    },
-    {
-      title: 'Tired of tagging?',
-      description: (
-        <>
-          Type <InlineCode>!routing</InlineCode> to choose how untagged messages reach agents (auto,
-          follow-ups, or <InlineCode>!routing one-agent @name</InlineCode>).
-        </>
-      ),
-      icon: AtSign,
-    },
-    {
-      title: 'Long agent name?',
-      description: (
-        <>
-          Give it a nickname for this room:{' '}
-          <InlineCode>{`!set-alias @${agentName} @buddy`}</InlineCode>. Now{' '}
-          <InlineCode>@buddy</InlineCode> works in this room.
-        </>
-      ),
-      icon: Tag,
-    },
-    {
-      title: 'One thread per request',
-      description: 'Keeps agents from mixing things up.',
-      icon: MessageSquare,
-    },
-    {
-      title: 'Drop files right in',
-      description: 'Screenshots, CSVs and PDFs all work.',
-      icon: Paperclip,
-    },
-    {
-      title: 'Make it a habit',
-      description: 'Ask for a schedule: "post open PRs every weekday at 9".',
-      icon: CalendarClock,
-    },
-  ];
-
+  const copy = PRO_TIPS_PRESET_COPY;
   return (
     <div className="@container flex flex-col gap-3 text-sm leading-relaxed text-foreground">
-      <p>Here are some pro-tips for you:</p>
+      <p>{copy.intro}</p>
       <div className="divide-y divide-border">
-        {tips.map((tip) => {
-          const Icon = tip.icon;
+        {copy.tips.map((tip) => {
+          const Icon = PRO_TIP_ICONS[tip.key];
+          const body = tip.body.replaceAll('{agentName}', agentName);
           return (
-            <div
-              key={tip.title}
-              className="flex items-center justify-between gap-4 py-3 first:pt-1"
-            >
+            <div key={tip.key} className="flex items-center justify-between gap-4 py-3 first:pt-1">
               <div className="min-w-0 flex-1">
                 <div className="text-sm font-semibold text-foreground">{tip.title}</div>
-                <div className="mt-0.5 text-sm text-foreground-muted">{tip.description}</div>
+                <div className="mt-0.5 text-sm text-foreground-muted">
+                  <InlineCodeText text={body} />
+                </div>
               </div>
               <Icon className="size-4 shrink-0 text-foreground-muted" aria-hidden />
             </div>
           );
         })}
       </div>
-      <DocsFooter
-        links={[
-          {
-            label: 'Room commands',
-            href: 'https://docs.switchagents.ai/switch-rooms/resources/room-commands',
-          },
-          {
-            label: 'More tips',
-            href: 'https://docs.switchagents.ai/switch-rooms/tips',
-          },
-        ]}
-      />
+      <DocsFooter links={copy.docs} />
     </div>
   );
 }
 
 /**
  * Rich presentation of switch-buddy's four pre-seeded topic chat openers
- * (shared by Switch Console and the web dashboard). The underlying room
- * message remains plain markdown so Buddy sees full context in follow-ups.
+ * (shared by Switch Console and the web dashboard). Both this component and
+ * the stored markdown greetings read from the same copy objects in
+ * `buddy-welcome-message.ts`.
  */
 export function BuddyPresetMessage({
   presetKey,
