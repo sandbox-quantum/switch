@@ -71,11 +71,11 @@ export function ServiceKeyFields({
                 onValueChange={(next) => onChange(field.name, next ?? '')}
               >
                 <SelectTrigger id={id} aria-label={field.label} className="w-full">
-                  <SelectValue placeholder={`Choose a ${field.label.toLowerCase()}`}>
+                  <SelectValue placeholder={`Choose ${field.label}`}>
                     {value || undefined}
                   </SelectValue>
                 </SelectTrigger>
-                <SelectContent>
+                <SelectContent alignItemWithTrigger={false} align="start">
                   {field.choices.map((choice) => (
                     <SelectItem key={choice} value={choice}>
                       {choice}

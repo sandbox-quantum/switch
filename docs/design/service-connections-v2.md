@@ -948,6 +948,43 @@ To connect: Connectors in Switch Console, then Linear. Nothing needs
 configuring on the server. To roll back, add `linear` to
 `DISABLED_SERVICES`, or set the entry's `enabled: false`.
 
+## Amplitude
+
+Amplitude's official remote MCP server, in two regions, with no new adapter
+code. Built from Amplitude's published metadata and tested live in the US
+region: connect, reconnect, an agent reading and writing through Switch,
+the grant turned off, and a disconnect.
+
+- Each region is an Amplitude of its own: its own accounts, MCP server and
+  authorization server, on the MCP host itself. The person picks
+  `amplitude.com` (US) or `eu.amplitude.com` (EU) before signing in, and
+  every URL names it: `https://mcp.{region}/mcp` and the identity call.
+  Signing in at the wrong region fails or shows no projects.
+- Dynamic registration in each region: Core registers a public client
+  (`token_endpoint_auth_method: none`, no secret), and nothing is set up on
+  the server.
+- The scopes are `all:read`, `all:write` and `offline_access`, and a
+  sign-in is granted all three. Amplitude's role permissions Use MCP (read)
+  and Use MCP (write) also decide what each person may do, admins too, and
+  an organization admin can turn MCP off. Whether an `all:read` token lists
+  only read-only tools was not measured.
+- The account is read from Amplitude's Developer API, `GET
+  https://developer-api.{region}/v1/context`, which takes the MCP token
+  (measured): the organization and the login (`data.principal.org_id`,
+  `data.principal.login_id`), so one person in two organizations is two
+  accounts.
+- Access tokens live 86400 seconds (measured `expires_in`), hence
+  `max_lifetime: 86400`. Refresh tokens rotate: a refresh returns a new
+  one, and the old refresh token then answers `invalid_grant` and the old
+  access token 401.
+- Amplitude's metadata lists only `client_secret_post` for revocation, but
+  it takes a revocation from the public client. Revoking the refresh token
+  ends the access token too (`revocation_ends_tokens: true`).
+
+To connect: Connectors in Switch Console, then Amplitude. Nothing needs
+configuring on the server. To roll back, add `amplitude` to
+`DISABLED_SERVICES`.
+
 ## Airtable
 
 Built from sign-in runs against free Airtable accounts; the operator's setup

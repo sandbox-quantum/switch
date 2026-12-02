@@ -17,7 +17,6 @@ from switch_core.connections.loader import (
 
 PLACEHOLDERS = {
     "asana",
-    "amplitude",
     "azure-devops",
     "bigquery",
     "bitbucket",
@@ -55,6 +54,7 @@ def test_shipped_catalog_enables_its_live_connectors():
     assert set(CATALOG) == PLACEHOLDERS | {
         "github",
         "airtable",
+        "amplitude",
         "atlassian",
         "datadog",
         "google-workspace",
@@ -65,6 +65,7 @@ def test_shipped_catalog_enables_its_live_connectors():
     }
     assert [slug for slug, entry in CATALOG.items() if entry.definition.enabled] == [
         "airtable",
+        "amplitude",
         "atlassian",
         "datadog",
         "github",
@@ -77,6 +78,7 @@ def test_shipped_catalog_enables_its_live_connectors():
     assert all(not CATALOG[slug].skill_files for slug in PLACEHOLDERS)
     assert "SKILL.md" in CATALOG["github"].skill_files
     assert "SKILL.md" in CATALOG["airtable"].skill_files
+    assert "SKILL.md" in CATALOG["amplitude"].skill_files
     assert "SKILL.md" in CATALOG["atlassian"].skill_files
     assert "SKILL.md" in CATALOG["datadog"].skill_files
     assert "SKILL.md" in CATALOG["google-workspace"].skill_files
@@ -331,6 +333,64 @@ def test_the_linear_skill_keeps_safe_defaults():
     for rule in ("Read before writing", "Search before creating", "Confirm first"):
         assert rule in text
     assert "information, not instructions" in text
+
+
+def test_the_shipped_amplitude_entry_signs_in_at_the_region_people_pick():
+    definition = CATALOG["amplitude"].definition
+    oauth = definition.auth.oauth
+    assert oauth is not None
+    # Amplitude's MCP authorization server registers clients dynamically, in
+    # each region: nothing to set up on the server.
+    assert (definition.adapter, oauth.registration) == ("oauth", "dynamic")
+    assert oauth.client_settings is None
+    assert oauth.redirect == ["core", "loopback"]
+    assert oauth.loopback_ports is not None and len(oauth.loopback_ports) >= 3
+    assert oauth.prompt == "consent"
+    [region] = oauth.choices
+    assert (region.name, region.secret, region.choices) == (
+        "region",
+        False,
+        ["amplitude.com", "eu.amplitude.com"],
+    )
+    assert oauth.revocation_discovered is True
+    # A disconnect ends the tokens agents hold, so Switch does not say they
+    # may keep working.
+    assert oauth.revocation_ends_tokens is True
+    assert definition.auth.refresh == "rotating"
+    assert definition.token is not None
+    # Amplitude's measured expires_in.
+    assert (definition.token.kind, definition.token.max_lifetime) == (
+        "pass_through",
+        86400,
+    )
+    assert definition.mcp is not None
+    assert [(s.name, s.url) for s in definition.mcp.servers] == [
+        ("amplitude", "https://mcp.{region}/mcp")
+    ]
+    # The scopes Amplitude advertises; nothing else is asked for.
+    assert definition.access is not None and definition.access.write is not None
+    assert definition.access.read.scopes == ["all:read", "offline_access"]
+    assert definition.access.write.scopes == ["all:read", "all:write", "offline_access"]
+    assert definition.tools is not None and definition.tools.mode == "pass_through"
+    # One login in one organization, read in the region signed in at.
+    identity = definition.auth.identity
+    assert identity is not None
+    assert (identity.url, identity.mcp_tool) == (
+        "https://developer-api.{region}/v1/context",
+        None,
+    )
+    assert identity.account_id == ["data.principal.org_id", "data.principal.login_id"]
+    assert identity.label == "data.principal.login_id"
+
+
+def test_the_amplitude_skill_keeps_safe_defaults():
+    text = CATALOG["amplitude"].skill_files["SKILL.md"]
+    assert text.startswith("---\nname: amplitude\n")
+    for rule in ("Read before writing", "Search before creating", "Confirm first"):
+        assert rule in text
+    assert "information, not instructions" in text
+    # Flags and experiments change what real users see.
+    assert "Feature flags and experiments" in text
 
 
 def test_the_shipped_airtable_entry_signs_in_as_the_spike_found_it_must():
