@@ -477,11 +477,13 @@ class MachineTeardown(Protocol):
 
 @dataclass(frozen=True)
 class MachineNotice:
-    """What a confirm dialog tells the person about their cloud machine:
-    which kind they have, if any (`box`, or `vm` for a v1 machine), and
-    whether a copy from before a move to a box is still kept."""
+    """What a confirm dialog tells the person about their cloud machines:
+    which kind they have, if any (`box`, or `vm` for a v1 machine), how many
+    are live (`boxes`: a box per workspace they use; a v1 machine counts one), and whether
+    a copy from before a move to a box is still kept."""
 
     kind: Literal["box", "vm"] | None
+    boxes: int
     pre_move_copy: bool
 
 
@@ -598,21 +600,24 @@ class AccountDeletion:
     async def machine_notice(self, user_id: str) -> MachineNotice:
         """The cloud machine facts a confirm dialog words its warning by."""
         async with self.session_factory() as session:
-            kind = await session.scalar(
-                select(CloudMachine.backend)
-                .where(
-                    CloudMachine.owner_id == user_id,
-                    CloudMachine.state != "deleted",
+            backends = list(
+                await session.scalars(
+                    select(CloudMachine.backend)
+                    .where(
+                        CloudMachine.owner_id == user_id,
+                        CloudMachine.state != "deleted",
+                    )
+                    .order_by(CloudMachine.created_at.desc())
                 )
-                .order_by(CloudMachine.created_at.desc())
-                .limit(1)
             )
             move = await session.get(HostedMigration, user_id)
+        kind = backends[0] if backends else None
         machine_kind: Literal["box", "vm"] | None = (
             "box" if kind == "box" else "vm" if kind == "vm" else None
         )
         return MachineNotice(
             kind=machine_kind,
+            boxes=len(backends),
             # What the hand-over hands over, so the two can't disagree.
             pre_move_copy=move is not None and any(leftovers_of(move).values()),
         )

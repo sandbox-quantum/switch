@@ -11,6 +11,7 @@ import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine, Iterator
 from contextlib import asynccontextmanager, contextmanager
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from pathlib import Path
 
 import httpx
@@ -292,6 +293,8 @@ from switch_core.trust.setup import build_trust_client
 from switch_core.trust.signals import TrustSettingsSignals
 from switch_core.user_changes import LocalUserChanges, SignalUserChanges
 from switch_core.version import switch_core_version
+from switch_core.visibility.box_update_notice import notify_box_update
+from switch_core.visibility.box_updates import UpdateTarget, box_update_pass
 from switch_core.visibility.operators import OperatorList, warn_if_operators_hold_admin
 from switch_core.workos_directory import WorkOSDirectory
 from switch_core.workos_mirror import WorkOSMirror, own_workos_mirror
@@ -1856,6 +1859,20 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
                 # Login checks left on a box that never polls again lose their
                 # sealed copy within 15 minutes all the same.
                 also=sweep_login_checks if management is not None else None,
+                # Boxes still awake on an older image past the configured
+                # update's deadline: flagged, and for a critical one stopped,
+                # their owners emailed first.
+                after=box_update_pass(
+                    session_factory,
+                    UpdateTarget.from_config(config.hosted_box_update),
+                    partial(
+                        notify_box_update,
+                        session_factory,
+                        SmtpInviteMailer.from_config(config)
+                        if config.invite_email_enabled
+                        else None,
+                    ),
+                ),
             )
             # A pause or resume Core stopped part-way through is recorded
             # failed at the step it reached. Once, at start.

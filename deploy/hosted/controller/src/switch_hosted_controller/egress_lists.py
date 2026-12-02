@@ -72,19 +72,44 @@ PARTS: dict[str, tuple[str, ...]] = {
     # Off and opt-in on its own: both serve files straight to a shell.
     "github-downloads": ("raw.githubusercontent.com", "objects.githubusercontent.com"),
     # The hosts the controller's provider gateway forwards to (`provider-gateway.ts`: Anthropic, OpenAI and Vertex,
-    # with Google's token host for Vertex). On a split box only the controller's login may reach them, so every AI
-    # call goes through the gateway and its daily cap. A provider the gateway doesn't forward stays off this list.
+    # with Google's token host for Vertex, and Codex's ChatGPT backend with OpenAI's sign-in, where a ChatGPT
+    # sign-in's refresh token is renewed and Codex's and OpenCode's browser sign-in runs). Claude Code's browser
+    # sign-in (`claude setup-token`) gets its token from platform.claude.com. On a split box only the controller's
+    # login may reach them, so every AI call goes through the gateway, which holds the key, so the key never reaches
+    # the agents. A provider the gateway doesn't forward stays off this list.
     "ai-providers": (
         "aiplatform.googleapis.com",
         "api.anthropic.com",
         "api.openai.com",
         "oauth2.googleapis.com",
+        "chatgpt.com",
+        "auth.openai.com",
+        "platform.claude.com",
+    ),
+    # What the agents' own Cursor and Antigravity CLIs call: those two keep their login on the box and talk to their
+    # providers directly (`kept-logins.ts` in the controller's box mode). Cursor: its API (sign-in poll, token
+    # renewal and chat) and the agent stream hosts its server names. Antigravity: Google's token endpoint, its
+    # user info, and its chat backend. On every box's agents' login, and so on the controller's, which runs their
+    # browser sign-in.
+    "provider-clis": (
+        "api2.cursor.sh",
+        "api5.cursor.sh",
+        "agent.api5.cursor.sh",
+        "agentn.api5.cursor.sh",
+        "agent.us.api5.cursor.sh",
+        "agentn.us.api5.cursor.sh",
+        "agent.global.api5.cursor.sh",
+        "agentn.global.api5.cursor.sh",
+        "oauth2.googleapis.com",
+        "www.googleapis.com",
+        "cloudcode-pa.googleapis.com",
     ),
 }
 OPTIONAL_PARTS = frozenset(PARTS) - {
     "base",
     "ai-providers",
-}  # ai-providers follows the split rule, not a choice
+    "provider-clis",
+}  # ai-providers follows the split rule, and provider-clis is on for every box, not a choice
 MAX_EXTRAS = 10
 HOST_RE = re.compile(r"(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}")
 BOX_ID_RE = re.compile(r"[a-z0-9]([a-z0-9-]{0,49}[a-z0-9])?")
@@ -133,7 +158,7 @@ class BoxEgress:
         """The box's own login's list. On an unsplit box the provider hosts stay on it, as today."""
         if self.fixed_hosts is not None:
             return sorted(self.fixed_hosts)
-        names = ["base", *self.parts] + ([] if self.split else ["ai-providers"])
+        names = ["base", "provider-clis", *self.parts] + ([] if self.split else ["ai-providers"])
         return sorted({h for n in names for h in PARTS[n]} | set(self.extras))
 
     def ctl_hosts(self) -> list[str]:
@@ -522,7 +547,7 @@ def box_files(box: BoxEgress) -> dict[str, str]:
 
     Open web: the box's login may reach any host; squid's own rules before the include refuse the block list,
     every port but 443 for CONNECT, and every method but GET and HEAD on 80. On a split box the AI provider hosts
-    are refused to the agents' login (every AI call goes through the controller's gateway, under its daily cap);
+    are refused to the agents' login (every AI call goes through the controller's gateway, which holds the key);
     the controller's login keeps its list."""
     i = box.box_id
     conf = [
@@ -532,7 +557,8 @@ def box_files(box: BoxEgress) -> dict[str, str]:
     files: dict[str, str] = {}
     if box.open_web and box.fixed_hosts is None:
         if box.split:
-            ai_hosts = " ".join(sorted(PARTS["ai-providers"]))
+            # Not the hosts the agents' own CLIs need (Google's token endpoint is in both parts).
+            ai_hosts = " ".join(sorted(set(PARTS["ai-providers"]) - set(PARTS["provider-clis"])))
             conf += [f"acl ai_{i} dstdomain -n {ai_hosts}", f"http_access deny b_{i} ai_{i}"]
         conf.append(f"http_access allow b_{i}")
     else:

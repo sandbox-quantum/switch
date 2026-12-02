@@ -2318,6 +2318,21 @@ class CollaborationBridgeLifecycleService:
         dependents go before the clients or the foreign keys refuse. The
         clients are stopped before it opens; see `delete_record` for why.
         """
+        tenant_id = await tenant_of_collaboration_bridge(
+            self._session_factory, bridge_id
+        )
+        if tenant_id is None:
+            raise ValueError(f"Bridge not found: {bridge_id}")
+        bound = current_tenant_id()
+        if bound is not None and bound != tenant_id:
+            logger.warning(
+                "Refused to remove bridge %s from tenant %s: it belongs to tenant %s",
+                bridge_id,
+                bound,
+                tenant_id,
+            )
+            raise ValueError(f"Bridge not found: {bridge_id}")
+
         # The durable record, not `self._connected`: that is empty until a
         # connect succeeds *in this process*, so a connector that worked for
         # months and was down at removal would report "never connected".
@@ -2345,7 +2360,7 @@ class CollaborationBridgeLifecycleService:
         # quiet copy waiting to start finds it no longer wanted.
         await self._owned.drop(bridge_id)
         await self.stop(bridge_id)
-        async with self._session_factory() as session:
+        async with tenant_session(self._session_factory, tenant_id) as session:
             bridge = await self._bridge_store.get(session, bridge_id)
             human_actors = await self._external_user_store.get_by_bridge(
                 session, bridge_id
@@ -2357,7 +2372,7 @@ class CollaborationBridgeLifecycleService:
         for client_id in removed:
             await self._client_lifecycle.stop(client_id)
 
-        async with self._session_factory() as session:
+        async with tenant_session(self._session_factory, tenant_id) as session:
             dependent_rooms = await self._room_store.get_by_bridge(session, bridge_id)
             room_count = len(dependent_rooms)
             if dependent_rooms:

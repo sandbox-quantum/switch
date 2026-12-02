@@ -156,6 +156,66 @@ describe("OnboardingPage", () => {
   });
 });
 
+describe("OnboardingPage where the dashboard onboards people", () => {
+  it("asks a new person for the license, then the organization's name, as sign-up's steps", async () => {
+    const asked = answer({
+      "GET /organizations/without-workspace": NONE_LEFT,
+      ...NO_OFFERS,
+      "GET /auth/me/license": [200, { version: "v2", accepted_version: null, accepted_at: null }],
+      "GET /license": [200, { version: "v2", text: "The Switch license." }],
+      "PUT /auth/me/license": [
+        200,
+        { version: "v2", accepted_version: "v2", accepted_at: "2026-11-30T00:00:00Z" },
+      ],
+    });
+    vi.mocked(useAuth).mockReturnValue({
+      session: {
+        user: { id: "u1", name: "Ada", email: "ada@example.com", is_operator: false },
+        tenant: null,
+        tenants: [],
+        state: "needs_workspace",
+        can_create_workspace: true,
+      },
+      refresh: vi.fn(),
+      capabilities: { features: { gateway_onboarding: true } },
+    } as unknown as ReturnType<typeof useAuth>);
+    render(<OnboardingPage />);
+
+    expect(await screen.findByRole("heading", { name: "Review the license" })).toBeTruthy();
+    expect(screen.getByText("License").closest("li")?.getAttribute("aria-current")).toBe("step");
+    expect(screen.queryByLabelText("Organization name")).toBeNull();
+    expect(await screen.findByText("The Switch license.")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "I have reviewed and accept the license" }));
+
+    expect(await screen.findByLabelText("Organization name")).toBeTruthy();
+    expect(screen.getByText("Organization").closest("li")?.getAttribute("aria-current")).toBe("step");
+    expect(asked).toContain("PUT /auth/me/license");
+  });
+
+  it("goes straight to the organization for someone who accepted the license before", async () => {
+    answer({
+      "GET /organizations/without-workspace": NONE_LEFT,
+      ...NO_OFFERS,
+      "GET /auth/me/license": [200, { version: "v2", accepted_version: "v2", accepted_at: null }],
+    });
+    vi.mocked(useAuth).mockReturnValue({
+      session: {
+        user: { id: "u1", name: "Ada", email: "ada@example.com", is_operator: false },
+        tenant: null,
+        tenants: [],
+        state: "needs_workspace",
+        can_create_workspace: true,
+      },
+      refresh: vi.fn(),
+      capabilities: { features: { gateway_onboarding: true } },
+    } as unknown as ReturnType<typeof useAuth>);
+    render(<OnboardingPage />);
+
+    expect(await screen.findByLabelText("Organization name")).toBeTruthy();
+    expect(screen.queryByRole("heading", { name: "Review the license" })).toBeNull();
+  });
+});
+
 describe("OnboardingPage where organizations are kept in the shared account", () => {
   const ACCEPTED = {
     "GET /auth/me/license": [
@@ -195,7 +255,8 @@ describe("OnboardingPage where organizations are kept in the shared account", ()
 
     expect(await screen.findByRole("heading", { name: "Review the license" })).toBeTruthy();
     expect(screen.queryByLabelText(/What's your organization called/)).toBeNull();
-    // Sign-up's step bar puts the license last; here it comes first, so none.
+    // Where the dashboard doesn't onboard people nothing follows the
+    // organization, so there are no sign-up steps.
     expect(screen.queryByLabelText("Sign-up steps")).toBeNull();
     fireEvent.click(
       await screen.findByRole("button", { name: "I have reviewed and accept the license" }),

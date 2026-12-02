@@ -85,6 +85,7 @@ async def _claim(
             now=datetime.now(UTC),
             revoke=revoke or no_revoke,
             per_workspace=0,
+            per_person=0,
             pool_pick=None,
         )
         machine = claimed.machine
@@ -213,6 +214,7 @@ async def test_a_revived_machine_is_claimed_as_new(harness: Harness) -> None:
             now=datetime.now(UTC),
             revoke=revoke_machine_controller,
             per_workspace=0,
+            per_person=0,
             pool_pick=None,
         )
         await session.commit()
@@ -323,6 +325,7 @@ async def test_a_claim_marks_a_new_machine_as_a_box(harness: Harness) -> None:
             now=datetime.now(UTC),
             revoke=revoke_machine_controller,
             per_workspace=0,
+            per_person=0,
             pool_pick=None,
         )
         machine = claimed.machine

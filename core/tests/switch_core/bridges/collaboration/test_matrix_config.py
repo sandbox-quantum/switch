@@ -312,14 +312,20 @@ class TestOutboundPolicy:
         await adapter.stop()
         assert homeserver.clients == [("guarded", adapter.outbound_policy)]
 
-    async def test_only_the_credential_check_uses_an_unguarded_client(
+    async def test_the_credential_check_connects_through_the_outbound_policy(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """It runs after the lifecycle checked the URL against the policy, and
-        before there is a bridge to hold one."""
         homeserver = FakeHomeserver()
         serve(monkeypatch, homeserver)
-        await MatrixAdapter.verify_credentials(
-            dict(VALID), outbound_policy=OutboundPolicy.parse("")
-        )
-        assert homeserver.clients == [("unguarded", None)]
+        policy = OutboundPolicy.parse("10.0.0.0/8")
+        await MatrixAdapter.verify_credentials(dict(VALID), outbound_policy=policy)
+        assert homeserver.clients == [("guarded", policy)]
+
+    async def test_verification_refuses_a_homeserver_the_policy_does_not_allow(
+        self,
+    ) -> None:
+        with pytest.raises(BridgeCredentialError, match="Switch may not connect"):
+            await MatrixAdapter.verify_credentials(
+                {**dict(VALID), "homeserver_url": "https://169.254.169.254"},
+                outbound_policy=OutboundPolicy.parse(""),
+            )
