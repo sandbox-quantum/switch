@@ -19,7 +19,7 @@ from collections.abc import Sequence
 from alembic import op
 
 revision: str = "c8d9e0f1a2b3"
-down_revision: str | Sequence[str] | None = "a6d3f1c8e925"
+down_revision: str | Sequence[str] | None = "803c5299c92e"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

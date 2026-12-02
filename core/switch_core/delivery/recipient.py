@@ -246,21 +246,20 @@ class ClientNames(Protocol):
     ) -> Client | None: ...
 
 
+_OFFLINE_MESSAGE = (
+    "I'm offline right now, so I can't answer yet. I'll reply once I'm back "
+    "online. If I stay offline, my owner needs to check on me."
+)
+
 _UNAVAILABLE_MESSAGES = {
-    "always_on": (
-        "I'm currently offline — my connector isn't reporting in. "
-        "I'll respond once it reconnects."
-    ),
+    "always_on": _OFFLINE_MESSAGE,
     "session_addressable": (
-        "I'm not in an active session right now. "
-        "I'll see this when I next connect to the room."
+        "I'm not connected to this room right now. I'll see this the next time "
+        "I connect to it."
     ),
     # auto_session with no watcher reporting in: same honest "offline" story as
     # always_on — nothing is going to spin a session up right now.
-    "auto_session": (
-        "I'm currently offline — my connector isn't reporting in. "
-        "I'll respond once it reconnects."
-    ),
+    "auto_session": _OFFLINE_MESSAGE,
 }
 
 
@@ -272,8 +271,8 @@ _STARTING_SESSION_MESSAGE = "Starting a session to handle this — one moment."
 # Fallback, for an agent with no known-agent spec, when it has a session bound
 # to this room that is not reporting as live.
 _CONNECTED_NOT_LIVE_MESSAGE = (
-    "I have a session connected to this room, but it isn't reporting as live, "
-    "so I'm not receiving messages — my owner may need to restart it."
+    "I'm set up in this room but not responding right now, so I'm not getting "
+    "messages. My owner may need to restart me."
 )
 
 
@@ -328,15 +327,14 @@ def _passive_message(owner_handle: str | None, asker_handle: str) -> str:
     """The reply for a session_passive agent addressed in a room.
 
     Such an agent never receives room messages in real time, so it is not
-    told it has no session; the owner has to trigger it to read the room, and
-    is mentioned so they are notified.
+    told it has no session; the owner has to ask it to read the room, and is
+    mentioned so they are notified.
     """
     actor = _owner_actor(owner_handle, asker_handle)
-    verb = "have" if actor == "you" else "has"
+    verb = "ask" if actor == "you" else "asks"
     return (
-        f"I read room messages asynchronously, not in real time — {actor} {verb} "
-        "to trigger me to pull the latest messages, either from a session I "
-        "already have open or by starting a new one."
+        "I don't follow this room as messages arrive, so I won't see this "
+        f"until {actor} {verb} me to catch up on it."
     )
 
 
@@ -369,21 +367,21 @@ def _start_from_console_message(
     )
     if connected_not_live:
         return (
-            "I have a session connected to this room, but it isn't reporting as "
-            "live, so I'm not receiving messages. "
-            f"{sentence_actor} can restart it by {console}. {sign_in}"
+            "I'm set up in this room but not responding right now, so I'm not "
+            "getting messages. "
+            f"{sentence_actor} can restart me by {console}. {sign_in}"
         )
     if other_room_names:
         return (
-            "I don't have a session in this room right now, but I'm working in "
+            "I'm not running in this room right now, but I'm working in "
             f"{_join_room_names(other_room_names)}, so you can ask me there. "
-            f"Or {actor} can start one connected to **{room_name}** by {console}. "
+            f"Or {actor} can start me in **{room_name}** by {console}. "
             f"{sign_in}"
         )
     return (
-        "I don't have a session connected to this room. "
-        f"{sentence_actor} can start one connected to **{room_name}** by "
-        f"{console}. {sign_in}"
+        "I'm not running in this room right now. "
+        f"{sentence_actor} can start me in **{room_name}** by {console}. "
+        f"{sign_in}"
     )
 
 
@@ -615,9 +613,8 @@ class _GateOutcome(NamedTuple):
 def _elsewhere_message(room_names: list[str], holds_role_here: bool) -> str:
     where = ", ".join(f"**{name}**" for name in room_names)
     return (
-        f"I hold a role in this room, but the session that assumed it is "
-        f"active in {where} right now — I'll pick this up when it "
-        f"reconnects here."
+        f"I hold a role in this room, but I'm working in {where} right now. "
+        "I'll pick this up when I'm back here."
     )
 
 

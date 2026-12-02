@@ -423,7 +423,9 @@ class TestAttachments:
         assert message.attachments == []
         [failure] = message.attachment_failures
         assert failure.filename == "huge.bin"
-        assert "5000 bytes exceeds the 1000 byte limit" in failure.reason
+        assert (
+            failure.reason == "it is larger than 1000 bytes, the size limit for files"
+        )
         assert not any("download" in r.url.path for r in homeserver.requests)
 
     async def test_a_file_that_understated_its_size_is_stopped_while_downloading(
@@ -440,7 +442,9 @@ class TestAttachments:
         )
         recorder, _, _ = await _deliver(monkeypatch, [event], homeserver)
         [failure] = recorder.messages[0].attachment_failures
-        assert "1000 byte limit" in failure.reason
+        assert (
+            failure.reason == "it is larger than 1000 bytes, the size limit for files"
+        )
 
     async def test_an_encrypted_file_is_disclosed_rather_than_dropped(
         self, monkeypatch: pytest.MonkeyPatch
@@ -480,7 +484,7 @@ class TestAttachments:
         )
         recorder, homeserver, _ = await _deliver(monkeypatch, [event], homeserver)
         [failure] = recorder.messages[0].attachment_failures
-        assert "redirect off the homeserver" in failure.reason
+        assert failure.reason == "Switch couldn't download it from Matrix"
         assert not any(r.url.host == "cdn.example.net" for r in homeserver.requests)
 
     async def test_a_download_failure_is_disclosed(
@@ -495,7 +499,7 @@ class TestAttachments:
         )
         recorder, _, _ = await _deliver(monkeypatch, [event])
         [failure] = recorder.messages[0].attachment_failures
-        assert failure.reason.startswith("download failed")
+        assert failure.reason == "Switch couldn't download it from Matrix"
 
 
 class TestReactions:

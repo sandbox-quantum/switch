@@ -151,15 +151,25 @@ describe.skipIf(process.platform === 'win32')('separate users', () => {
     expect(exec).toContain('"--env-file" "/etc/switch/agents.env"');
   });
 
-  it('escapes newlines and specifiers in controllerSystemUnit', () => {
-    const unit = controllerSystemUnit(config, {
-      cli: '/usr/lib/node_modules/cli.mjs',
-      envFile: '/etc/switch/agents.env\nExecStartPre=/bin/evil',
-      path: '/usr/bin\nExecStartPre=/bin/evil%u\r\n',
-    });
-    expect(unit).not.toMatch(/\nExecStartPre=/);
-    expect(unit).toContain('agents.env\\nExecStartPre=/bin/evil');
-    expect(unit).toContain('PATH=/usr/bin\\nExecStartPre=/bin/evil%%u\\r\\n');
+  it('escapes systemd specifiers and variables in the controller unit and refuses a newline', () => {
+    const unit = lines(
+      controllerSystemUnit(config, {
+        cli: '/opt/100%i/$X/cli.mjs',
+        envFile: null,
+        path: '/opt/50%u/bin:/usr/bin',
+      })
+    );
+    expect(unit.find((line) => line.startsWith('ExecStart='))).toContain(
+      '"/opt/100%%i/$$X/cli.mjs"'
+    );
+    expect(unit).toContain('Environment="PATH=/opt/50%%u/bin:/usr/bin"');
+    expect(() =>
+      controllerSystemUnit(config, {
+        cli: '/usr/lib/cli.mjs',
+        envFile: '/etc/agents.env\nExecStartPre=/bin/sh',
+        path: '/usr/bin',
+      })
+    ).toThrow(/control characters/);
   });
 
   it('keeps the controller from the cloud instance metadata and new privileges, as its agents are', () => {

@@ -84,7 +84,12 @@ class RecordingPlatform:
     separate_attention_slot: bool = True
     notifies_only_by_mention: bool = False
     broadcasts_thread_replies: bool = False
+    threads_answers_to_root_messages: bool = True
     redraws_for_elapsed_time: bool = False
+    clock_redraw_seconds: float = 60.0
+    clock_redraws_for_seconds: float | None = None
+    removes_cleared_attention: bool = False
+    removes_finished_status: bool = False
     # What `activity_closes_in` answers for every message posted.
     closes_in: float | None = None
     supports_activity_reactions: bool = True

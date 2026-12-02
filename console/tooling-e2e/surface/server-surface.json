@@ -1535,6 +1535,13 @@
       ]
     },
     {
+      "route": "POST /gateway/hosted-network/threat",
+      "auth": "none",
+      "flags": [
+        "box_cluster"
+      ]
+    },
+    {
       "route": "POST /gateway/hosted-provisioner/actions/{action_id}/result",
       "auth": "none",
       "flags": [

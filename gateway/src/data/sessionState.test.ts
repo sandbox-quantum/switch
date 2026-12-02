@@ -11,7 +11,6 @@ import {
   nextAfterSignIn,
   noteHandOff,
   signedOutOnPurpose,
-  deliveryNotice,
   inviteTokenFrom,
   inviteUrl,
   readPendingInvite,
@@ -92,31 +91,6 @@ describe("invite tokens", () => {
     expect(readPendingInvite()).toBe("tok");
     clearPendingInvite();
     expect(readPendingInvite()).toBeNull();
-  });
-});
-
-describe("deliveryNotice", () => {
-  it("confirms a sent e-mail", () => {
-    const notice = deliveryNotice("sent", "bo@example.com");
-    expect(notice.severity).toBe("success");
-    expect(notice.text).toContain("e-mailed to bo@example.com");
-  });
-
-  it("says plainly when nothing was sent, and why", () => {
-    const off = deliveryNotice("not_configured", "bo@example.com");
-    expect(off.severity).toBe("warning");
-    expect(off.text).toContain("No e-mail was sent");
-    expect(off.text).toContain("bo@example.com");
-
-    const failed = deliveryNotice("failed", "bo@example.com");
-    expect(failed.severity).toBe("error");
-    expect(failed.text).toContain("failed");
-  });
-
-  it("just hands over the link when no address was given", () => {
-    const notice = deliveryNotice("not_requested", null);
-    expect(notice.severity).toBe("success");
-    expect(notice.text).not.toContain("null");
   });
 });
 

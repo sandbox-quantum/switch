@@ -764,28 +764,22 @@ class RocketChatAdapter(PlatformAdapter):
                 continue
             size = file.get("size")
             if isinstance(size, int) and size > limit:
-                failures.append(
-                    AttachmentFailure(
-                        filename=filename,
-                        reason=f"{size} bytes exceeds the {limit} byte limit",
-                    )
-                )
+                failures.append(AttachmentFailure.too_large(filename, limit))
                 continue
             try:
                 data = await self._api.download(
                     f"/file-upload/{file_id}/{quote(filename, safe='')}", limit
                 )
             except ValueError as over:
-                failures.append(AttachmentFailure(filename=filename, reason=str(over)))
+                logger.info("Rocket.Chat attachment %s: %s", filename, over)
+                failures.append(AttachmentFailure.too_large(filename, limit))
                 continue
             except (RocketChatApiError, httpx.HTTPError) as error:
                 logger.warning(
                     "Could not download %s from Rocket.Chat: %s", filename, error
                 )
                 failures.append(
-                    AttachmentFailure(
-                        filename=filename, reason=f"download failed: {error}"
-                    )
+                    AttachmentFailure.not_downloaded(filename, "Rocket.Chat")
                 )
                 continue
             attachments.append(

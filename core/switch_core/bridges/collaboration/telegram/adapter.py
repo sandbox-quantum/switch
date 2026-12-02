@@ -3817,32 +3817,24 @@ class TelegramAdapter(PlatformAdapter):
                     size,
                     cap,
                 )
-                failures.append(
-                    AttachmentFailure(
-                        filename=filename,
-                        reason=f"{size} bytes exceeds the {cap} byte limit",
-                    )
-                )
+                failures.append(AttachmentFailure.too_large(filename, cap))
                 continue
             try:
                 bot = self._require_bot()
                 handle = await bot.get_file(file_id)
                 data = bytes(await handle.download_as_bytearray())
-            except Exception as exc:
+            except Exception:
                 logger.exception("Failed to download Telegram attachment %s", filename)
-                failures.append(
-                    AttachmentFailure(
-                        filename=filename, reason=f"download failed: {exc}"
-                    )
-                )
+                failures.append(AttachmentFailure.not_downloaded(filename, "Telegram"))
                 continue
             if len(data) > cap:
-                failures.append(
-                    AttachmentFailure(
-                        filename=filename,
-                        reason=f"{len(data)} bytes exceeds the {cap} byte limit",
-                    )
+                logger.info(
+                    "Telegram attachment %s downloaded as %d bytes, over the %d cap",
+                    filename,
+                    len(data),
+                    cap,
                 )
+                failures.append(AttachmentFailure.too_large(filename, cap))
                 continue
             attachments.append(
                 Attachment(filename=filename, mimetype=mimetype, data=data)

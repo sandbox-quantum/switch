@@ -827,7 +827,9 @@ class TestInboundMessages:
         assert message.attachments == []
         (failure,) = message.attachment_failures
         assert failure.filename == "report.pdf"
-        assert "5000 bytes exceeds the 1000 byte limit" in failure.reason
+        assert (
+            failure.reason == "it is larger than 1000 bytes, the size limit for files"
+        )
         assert all(r.url.host != "lookaside.fbsbx.com" for r in graph.requests)
 
     async def test_a_file_that_cannot_be_downloaded_is_disclosed(
@@ -851,7 +853,7 @@ class TestInboundMessages:
         )
 
         (failure,) = heard.messages[0].attachment_failures
-        assert "Media download error" in failure.reason
+        assert failure.reason == "Switch couldn't download it from WhatsApp"
 
     async def test_a_location_is_described_rather_than_dropped(
         self, adapter: WhatsAppAdapter, heard: Heard
