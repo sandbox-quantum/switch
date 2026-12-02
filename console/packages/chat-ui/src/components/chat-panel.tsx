@@ -145,6 +145,11 @@ export const ChatPanel = observer(function ChatPanel({
     return () => clearInterval(timer);
   }, [activities, working, turnIdsKey, activeTurnsKey]);
 
+  const composerDisabled =
+    chatsStore.streamState === 'offline' && !timeline.loaded
+      ? 'Switch cannot be reached right now.'
+      : null;
+
   if (lost)
     return (
       <Notice
@@ -194,6 +199,7 @@ export const ChatPanel = observer(function ChatPanel({
                   activities={activities}
                   onReply={setReplyTo}
                   entrance={entrance}
+                  disabled={composerDisabled !== null}
                 />
               </TypedEntranceSaid.Provider>
             )}
@@ -229,11 +235,7 @@ export const ChatPanel = observer(function ChatPanel({
         activities={activities}
         replyTo={replyTo}
         onClearReply={() => setReplyTo(null)}
-        disabled={
-          chatsStore.streamState === 'offline' && !timeline.loaded
-            ? 'Switch cannot be reached right now.'
-            : null
-        }
+        disabled={composerDisabled}
       />
     </div>
   );

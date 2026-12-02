@@ -430,3 +430,154 @@ describe('ChatTimelineView first messages on a hand-off', () => {
     expect(render(conversation(), NO_ENTRANCE)).not.toContain('opacity:0');
   });
 });
+
+describe('ChatTimelineView buddy preset chats', () => {
+  function buddyReply(seq: number, body: string, agentId = 'buddy-1'): ChatMessage {
+    return {
+      ...message(seq, '', 'switch-buddy-alex'),
+      sender: {
+        clientId: 'c',
+        name: 'switch-buddy-alex',
+        kind: 'agent',
+        agentId,
+        userId: null,
+      },
+      body,
+    };
+  }
+
+  it('renders the rich preset component for the first own-buddy message and plain markdown for follow-ups', () => {
+    const timeline = new ChatTimeline('room-1', api);
+    timeline.apply(buddyReply(1, 'plain fallback opener'));
+    timeline.apply(buddyReply(2, 'follow-up answer from buddy'));
+
+    const chats = {
+      chat: (id: string) =>
+        id === 'room-1'
+          ? { roomId: 'room-1', name: 'Set up rooms', channelType: 'direct', bridgeType: null }
+          : undefined,
+    } as never;
+
+    const html = renderToStaticMarkup(
+      withChatHost(
+        createElement(ChatTimelineView, {
+          serverId: 's',
+          timeline,
+          agents: [
+            {
+              id: 'buddy-1',
+              name: 'switch-buddy-alex',
+              displayName: 'Switch Buddy',
+              iconUrl: null,
+              provider: null,
+              alias: null,
+              ownerName: null,
+              ownedByViewer: true,
+            },
+          ],
+          people: [],
+          activities: [],
+          onReply: () => {},
+          entrance: NO_ENTRANCE,
+        }),
+        { chats, isOwnBuddy: (_s, id) => id === 'buddy-1' }
+      )
+    );
+
+    expect(html).toContain('data-testid="buddy-preset-set-up-rooms"');
+    expect(html).toContain('Working with rooms');
+    expect(html).toContain('follow-up answer from buddy');
+  });
+
+  it('keeps plain markdown when the sender is not the owner’s switch-buddy', () => {
+    const timeline = new ChatTimeline('room-1', api);
+    timeline.apply(buddyReply(1, 'plain fallback opener', 'other-agent'));
+
+    const chats = {
+      chat: () => ({
+        roomId: 'room-1',
+        name: 'Set up rooms',
+        channelType: 'direct',
+        bridgeType: null,
+      }),
+    } as never;
+
+    const html = renderToStaticMarkup(
+      withChatHost(
+        createElement(ChatTimelineView, {
+          serverId: 's',
+          timeline,
+          agents: [],
+          people: [],
+          activities: [],
+          onReply: () => {},
+          entrance: NO_ENTRANCE,
+        }),
+        { chats, isOwnBuddy: () => false }
+      )
+    );
+
+    expect(html).not.toContain('data-testid="buddy-preset-set-up-rooms"');
+    expect(html).toContain('plain fallback opener');
+  });
+
+  it('keeps plain markdown for non-direct rooms, bridged chats, older history, and human openers', () => {
+    const cases: Array<{
+      label: string;
+      chat: { roomId: string; name: string; channelType: string; bridgeType: string | null };
+      first: ChatMessage;
+      hasMore?: boolean;
+    }> = [
+      {
+        label: 'non-direct room',
+        chat: { roomId: 'room-1', name: 'Set up rooms', channelType: 'group', bridgeType: null },
+        first: buddyReply(1, 'plain group opener'),
+      },
+      {
+        label: 'bridged chat',
+        chat: {
+          roomId: 'room-1',
+          name: 'Set up rooms',
+          channelType: 'direct',
+          bridgeType: 'slack',
+        },
+        first: buddyReply(1, 'plain bridged opener'),
+      },
+      {
+        label: 'older history present',
+        chat: { roomId: 'room-1', name: 'Set up rooms', channelType: 'direct', bridgeType: null },
+        first: buddyReply(1, 'plain paginated opener'),
+        hasMore: true,
+      },
+      {
+        label: 'human sender first',
+        chat: { roomId: 'room-1', name: 'Set up rooms', channelType: 'direct', bridgeType: null },
+        first: message(1, 'me', 'Alice'),
+      },
+    ];
+
+    for (const c of cases) {
+      const timeline = new ChatTimeline('room-1', api);
+      timeline.apply(c.first);
+      if (c.hasMore) timeline.hasMore = true;
+      const html = renderToStaticMarkup(
+        withChatHost(
+          createElement(ChatTimelineView, {
+            serverId: 's',
+            timeline,
+            agents: [],
+            people: [],
+            activities: [],
+            onReply: () => {},
+            entrance: NO_ENTRANCE,
+          }),
+          {
+            chats: { chat: () => c.chat } as never,
+            isOwnBuddy: (_s, id) => id === 'buddy-1',
+          }
+        )
+      );
+      expect(html, c.label).not.toContain('data-testid="buddy-preset-set-up-rooms"');
+    }
+  });
+});
