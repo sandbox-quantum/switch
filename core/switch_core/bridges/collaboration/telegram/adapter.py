@@ -7,7 +7,14 @@ import logging
 import re
 import time
 from collections import OrderedDict
-from collections.abc import Awaitable, Callable, Collection, Coroutine, Mapping
+from collections.abc import (
+    Awaitable,
+    Callable,
+    Collection,
+    Coroutine,
+    Mapping,
+    Sequence,
+)
 from contextvars import ContextVar
 from dataclasses import replace
 from typing import Any, ClassVar, Literal, NamedTuple
@@ -115,6 +122,7 @@ from switch_core.bridges.collaboration.telegram.install import (
     is_connect_press,
 )
 from switch_core.bridges.collaboration.telegram.ui_card import ui_spec_to_html
+from switch_core.invite_offers import INVITE_ACTION, InviteOffer, invite_settled_line
 from switch_core.observability.catalogue import BRIDGE_THROTTLE_HELD
 from switch_core.observability.metrics import metrics
 from switch_core.outbound import OutboundPolicy
@@ -187,6 +195,11 @@ _INTERRUPT_PREFIX = "sx"
 _UI_CARD_PREFIX = "su"
 _UI_CARD_ROW = 3
 
+# And what a press on Invite under one of Switch's own notices hands back: the
+# agent to invite (`invite_offers`), whose id is a UUID and fits with room to
+# spare.
+_INVITE_PREFIX = "si"
+
 # Bot API 9.4 gave an inline button a colour, and `danger` is the red one it
 # reserves for a destructive action. python-telegram-bot did not take the field
 # as a parameter until 22.7 and this project is pinned below that, so it is sent
@@ -223,6 +236,14 @@ _FOLD_CLOSE = "</blockquote>"
 # rather than one notice overwriting another.
 _PRESS_NOTICE: ContextVar[list[str] | None] = ContextVar(
     "switch_telegram_press_notice", default=None
+)
+
+# The message a press arrived on, as Telegram sent it with the press, joined to
+# the press the same way. Settling an Invite edits the notice, and only this
+# says which of its buttons are still on it and what it already says under
+# them: an earlier settle may have taken one and added a line.
+_PRESSED_MESSAGE: ContextVar[Any] = ContextVar(
+    "switch_telegram_pressed_message", default=None
 )
 
 
@@ -269,10 +290,31 @@ def _parse_interrupt(data: str) -> str | None:
     return turn_id
 
 
+def _invite_data(agent_id: str) -> str:
+    return f"{_INVITE_PREFIX}:{agent_id}"
+
+
+def _parse_invite(data: str) -> str | None:
+    """The agent an Invite press names, or None if the press is not one.
+
+    Split once and read as a claim, like a stop's turn: whether the agent
+    exists, and whether the presser may invite it, is decided downstream the
+    way their typed `!invite-agent` would be.
+    """
+    prefix, separator, agent_id = data.partition(":")
+    if prefix != _INVITE_PREFIX or not separator or not agent_id:
+        return None
+    return agent_id
+
+
 def _settled_line(name: str, label: str) -> str:
     return (
         f"\n✅ {html.escape(name, quote=False)} chose {html.escape(label, quote=False)}"
     )
+
+
+def _settled_invite(line: str) -> str:
+    return f"\n{html.escape(line, quote=False)}"
 
 
 def _ui_card_keyboard(
@@ -287,15 +329,19 @@ def _ui_card_keyboard(
 def _press_action(data: str) -> tuple[str, str] | None:
     """The Switch action a press carries and what it names, or None if not ours.
 
-    Three keyboards arrive here and they name different things — a card's
+    Four keyboards arrive here and they name different things — a card's
     button names the card, an agent card's button its position on the card, a
-    stop names the turn — but they leave by the same door, because what happens
-    next is the same for all: hand the press to the shared inbound path, then
-    close the press on the presser's own client with whatever came back.
+    stop names the turn, an Invite the agent — but they leave by the same door,
+    because what happens next is the same for all: hand the press to the
+    shared inbound path, then close the press on the presser's own client with
+    whatever came back.
     """
     turn_id = _parse_interrupt(data)
     if turn_id is not None:
         return INTERRUPT_ACTION, turn_id
+    agent_id = _parse_invite(data)
+    if agent_id is not None:
+        return INVITE_ACTION, agent_id
     prefix, separator, card_position = data.partition(":")
     if prefix == _UI_CARD_PREFIX and separator:
         return f"{UI_POSITION_PREFIX}{card_position}", ""
@@ -1766,6 +1812,140 @@ class TelegramAdapter(PlatformAdapter):
             thread_root_id,
         )
 
+    async def admin_invite_message(
+        self,
+        channel_id: str,
+        content: str,
+        thread_root_id: str | None,
+        *,
+        message_type: str | None,
+        offers: Sequence[InviteOffer],
+    ) -> str | None:
+        """The notice as `admin_message` posts it, unattributed and anchored
+        the same way, with an Invite button per offer under it, one to a row
+        since each label is a phrase. A press reaches the bot even in a group
+        where it sees only commands and replies to it.
+
+        The buttons have to share one message with the notice, and the lines
+        their settles add (`settle_invite_press`) have to fit it too, since an
+        edit cannot be split. A notice that does not fit, a press this bridge
+        would not hear, or a post Telegram refuses, posts the notice alone.
+        """
+        text = self.translate_outbound(content)
+        answers = sum(
+            len(
+                _settled_invite(
+                    invite_settled_line("&" * ANSWERER_NAME_MAX, offer.agent_label)
+                )
+            )
+            for offer in offers
+        )
+        unfit: str | None = None
+        if self._on_interaction is None:
+            unfit = "this bridge handles no presses"
+        elif len(text) + answers > MAX_MESSAGE:
+            unfit = (
+                f"it is {len(text)} characters of Telegram HTML, and {answers} "
+                f"more kept for its settled buttons, over {MAX_MESSAGE}"
+            )
+        elif any(
+            len(_invite_data(offer.agent_id).encode()) > _MAX_CALLBACK_BYTES
+            for offer in offers
+        ):
+            unfit = (
+                f"an agent id is too long for the {_MAX_CALLBACK_BYTES} bytes a "
+                "press carries"
+            )
+        if unfit is not None:
+            logger.warning(
+                "Posting a notice to Telegram chat %s without its Invite buttons: %s",
+                channel_id,
+                unfit,
+            )
+            return await self.admin_message(
+                channel_id, content, thread_root_id, message_type=message_type
+            )
+        keyboard = InlineKeyboardMarkup(
+            [
+                [
+                    InlineKeyboardButton(
+                        text=offer.button_label,
+                        callback_data=_invite_data(offer.agent_id),
+                    )
+                ]
+                for offer in offers
+            ]
+        )
+        anchor = await self._anchor_kwargs(channel_id, thread_root_id)
+        try:
+            sent = await self._require_bot().send_message(
+                chat_id=self._chat_id(channel_id),
+                text=text,
+                parse_mode=ParseMode.HTML,
+                link_preview_options=_NO_PREVIEW,
+                reply_markup=keyboard,
+                **anchor,
+            )
+        except (BadRequest, Forbidden, ChatMigrated) as error:
+            logger.warning(
+                "Telegram refused a notice with Invite buttons in chat %s (%s); "
+                "posting the notice alone",
+                channel_id,
+                error,
+            )
+            return await self.admin_message(
+                channel_id, content, thread_root_id, message_type=message_type
+            )
+        except TelegramError as error:
+            # Not retried: the post may have landed, and the notice would then
+            # be in the chat twice.
+            logger.error(
+                "Failed to send a notice to Telegram chat %s: %s", channel_id, error
+            )
+            return None
+        return self._ref(sent)
+
+    async def settle_invite_press(
+        self, interaction: InboundInteraction, line: str
+    ) -> None:
+        """Take the pressed Invite button off the notice and put `line` under
+        it, leaving the notice's other buttons: Telegram cannot grey a button
+        out. Edits the notice as the press carried it (`_PRESSED_MESSAGE`)."""
+        ref = interaction.message_ref
+        message = _PRESSED_MESSAGE.get()
+        text = getattr(message, "text_html", None) if message is not None else None
+        if ref is None or not text or self._ref(message) != ref:
+            logger.warning(
+                "Cannot take the Invite button pressed in Telegram chat %s off its "
+                "notice: the press carried no message to edit, so it stays "
+                "pressable",
+                interaction.channel_id,
+            )
+            return
+        pressed = _invite_data(interaction.value)
+        markup = getattr(message, "reply_markup", None)
+        rows = [
+            kept
+            for row in (markup.inline_keyboard if markup is not None else ())
+            if (kept := [button for button in row if button.callback_data != pressed])
+        ]
+        chat_id, message_id = self._parse_message_ref(ref)
+        try:
+            await self._require_bot().edit_message_text(
+                chat_id=self._chat_id(chat_id or interaction.channel_id),
+                message_id=int(message_id),
+                text=self._clamp(text + _settled_invite(line)),
+                parse_mode=ParseMode.HTML,
+                link_preview_options=_NO_PREVIEW,
+                reply_markup=InlineKeyboardMarkup(rows) if rows else None,
+            )
+        except Exception as error:
+            logger.warning(
+                "Could not take the Invite button pressed off Telegram notice %s: %s",
+                ref,
+                error,
+            )
+
     async def notify_privately(
         self,
         *,
@@ -2962,7 +3142,8 @@ class TelegramAdapter(PlatformAdapter):
         )
 
     async def _handle_callback_query(self, query: Any) -> None:
-        """Someone pressed a button on a card or a status this bridge posted.
+        """Someone pressed a button on a card, a status or a notice this bridge
+        posted.
 
         Who pressed comes from `from_user`, which Telegram fills in and the
         payload cannot: the data in the button says which request and which
@@ -3028,6 +3209,7 @@ class TelegramAdapter(PlatformAdapter):
 
         notices: list[str] = []
         held = _PRESS_NOTICE.set(notices)
+        pressed = _PRESSED_MESSAGE.set(message)
         try:
             await self._on_interaction(
                 InboundInteraction(
@@ -3044,6 +3226,7 @@ class TelegramAdapter(PlatformAdapter):
                 )
             )
         finally:
+            _PRESSED_MESSAGE.reset(pressed)
             _PRESS_NOTICE.reset(held)
             await self._answer_callback(query_id, notices[0] if notices else None)
 
