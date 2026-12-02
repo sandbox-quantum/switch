@@ -46,18 +46,21 @@ Connected Apps don't work with hosted MCP servers. In Setup, type
    JSON Web Token (JWT)-based access tokens for named users**. A new app has
    PKCE, refresh token rotation and a 30-day idle refresh-token limit on
    already.
-6. Create the app, and from its **Settings** copy the **Consumer Key** and
-   **Consumer Secret**.
+6. Create the app. On its **Policies** tab, choose **Edit**. Under **OAuth
+   Policies**, **App Authorization**, **Named User JWT-Based Access Token
+   Settings**, choose **Set app-specific token timeout** and pick **2 Hours**.
+   Switch never hands an agent a Salesforce token that lasts longer, so
+   without this an org whose session timeout is longer than two hours gets no
+   Salesforce token at all.
+7. From the app's **Settings**, copy the **Consumer Key** and **Consumer
+   Secret**.
 
 A new app can take a few minutes to start working (Salesforce says up to 30):
 if the check below fails right after you create it, wait and check again.
 
-An agent keeps a Salesforce token it was handed until the token expires, two
-hours with the org's default session timeout, even after its grant is turned
-off. To shorten that, on the app's **Policies** tab choose **Edit**, and under
-**OAuth Policies**, **App Authorization**, **Named User JWT-Based Access Token
-Settings**, choose **Set app-specific token timeout**. Switch holds back a
-token that lasts longer than two hours.
+An agent keeps a Salesforce token it was handed until the token expires, up
+to two hours, even after its grant is turned off. To shorten that, pick a
+shorter app-specific token timeout, such as 1 Hour or 30 Minutes.
 
 ## Give Switch the app
 
@@ -70,7 +73,7 @@ Secret** as the client secret, and choose **Check and save**.
 
 Switch checks the consumer key and secret at Salesforce's introspection
 endpoint, and refuses a pair Salesforce does not accept. That check cannot see
-the callback URL or whether SObject Mutations is enabled:
+the callback URL, the token timeout, or whether SObject Mutations is enabled:
 connect once and use a Salesforce tool from a session to confirm them. The secret is stored encrypted, like every other stored
 credential (see [key rotation](key-rotation.md)), and is in use at once.
 

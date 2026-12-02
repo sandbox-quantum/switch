@@ -1198,9 +1198,10 @@ operator's setup is in [`salesforce-setup.md`](../old/salesforce-setup.md).
   server when the sign-in also asks for `openid`; `user_id` is the account
   and `email` the label.
 - A named user's JWT-based token lives for the org's session timeout, two
-  hours by default, and `max_lifetime: 7200` holds back any longer token. An
-  admin can shorten it in the External Client App's OAuth policies (measured:
-  30 minutes gives `expires_in` 1800); the setup does not ask for it.
+  hours by default but up to 24. The setup sets the External Client App's
+  timeout to 2 hours, so it does not hang on the org's default, and
+  `max_lifetime: 7200` holds back any longer token (measured: a 30-minute app
+  timeout gives `expires_in` 1800).
 - Checking the app: the token endpoint answers a made-up code with
   `unknown_error` whatever the secret or callback URL, so the entry names
   `introspection_url`, where a right consumer key and secret get

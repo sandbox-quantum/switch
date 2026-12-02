@@ -369,6 +369,12 @@ export function setupInstructions(
         items: [],
       },
       {
+        text: "On the app's Policies tab, choose Edit. Under OAuth Policies, App Authorization, Named User JWT-Based Access Token Settings, choose Set app-specific token timeout and pick 2 Hours. Switch never hands an agent a Salesforce token that lasts longer, so a longer org default would stop agents from reaching Salesforce.",
+        copy: [],
+        link: null,
+        items: [],
+      },
+      {
         text: "Copy the Consumer Key and Consumer Secret from the app's Settings. A new app can take a few minutes to start working: if the check fails right after you create it, wait and check again.",
         copy: [],
         link: null,

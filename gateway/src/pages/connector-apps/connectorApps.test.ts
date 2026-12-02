@@ -485,7 +485,7 @@ describe("Salesforce", () => {
       "openid",
     ]);
     expect(steps.some((s) => /JWT\)-based access tokens/.test(s.text))).toBe(true);
-    expect(steps.some((s) => /token timeout/.test(s.text))).toBe(false);
+    expect(steps.some((s) => /Set app-specific token timeout and pick 2 Hours/.test(s.text))).toBe(true);
     expect(new Set(steps.map((s) => s.text)).size).toBe(steps.length);
   });
 
