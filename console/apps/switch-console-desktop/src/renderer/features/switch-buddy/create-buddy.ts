@@ -72,7 +72,7 @@ export async function createBuddy(input: {
         }),
     });
   } catch (error) {
-    reportBuddyStep('create_failed', input.provider);
+    reportBuddyStep('create_failed', input.provider, input.serverId);
     throw error;
   }
 }

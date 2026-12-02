@@ -8,6 +8,7 @@ import type {
   TelemetryOutcome,
   TelemetryServerKind,
 } from '@main/core/telemetry/events';
+import type { TrackOptions } from '@main/core/telemetry/telemetry-service';
 import { log } from '@main/lib/logger';
 import type { SwitchServer } from '@shared/core/switch-servers/switch-servers';
 import { ChatApiError } from './gateway';
@@ -19,8 +20,16 @@ export type ChatCallOutcome = {
   failure_reason: TelemetryChatFailure;
 };
 
-/** Reports a settled chat call; `result` is null when it failed. */
-export type ChatCallEmit<T> = (outcome: ChatCallOutcome, result: T | null) => void;
+/**
+ * Reports a settled chat call; `result` is null when it failed. `about` names
+ * the server the call went to, for `trackEvent`, so the event is sent under
+ * the person that server reports (`TrackOptions`).
+ */
+export type ChatCallEmit<T> = (
+  outcome: ChatCallOutcome,
+  result: T | null,
+  about: TrackOptions
+) => void;
 
 function failureForStatus(status: number): TelemetryChatFailure {
   if (status === 401) return 'unauthenticated';
@@ -116,7 +125,7 @@ function emitSafely<T>(
   result: T | null
 ): void {
   try {
-    emit({ server_kind: serverKindOf(server), ...outcome }, result);
+    emit({ server_kind: serverKindOf(server), ...outcome }, result, { serverId: server.id });
   } catch (error) {
     log.warn('telemetry: chat event not reported', {
       event: 'telemetry_chat_report_failed',

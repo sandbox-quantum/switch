@@ -189,7 +189,7 @@ class TestAnIdlePassIsOneStatement:
         counts = await _statements_per_pass(
             session_factory,
             statement_counts,
-            lambda: maintain_once(session_factory, prune=False),
+            lambda: maintain_once(session_factory, None, prune=False),
         )
         assert counts == (1, 1)
 
@@ -352,7 +352,7 @@ class TestWorkThatIsDueIsStillFound:
         )
 
         with no_tenant():
-            await maintain_once(session_factory, prune=False)
+            await maintain_once(session_factory, None, prune=False)
 
         async with tenant_session(session_factory, busy_tenant) as session:
             request = await session.get(

@@ -4456,6 +4456,8 @@ class SlackAdapter(PlatformAdapter):
             await self._handle_member_left_channel(event)
         elif event_type == "subteam_updated":
             await self._handle_subteam_updated(event.get("subteam") or {})
+        elif event_type in ("reaction_added", "reaction_removed"):
+            await self._handle_reaction(event, added=event_type == "reaction_added")
 
     async def _handle_interactive(self, payload: dict[str, Any]) -> None:
         """Someone operated a Block Kit control on one of our messages.
@@ -4652,6 +4654,32 @@ class SlackAdapter(PlatformAdapter):
             )
             return
         await self.report_message_deleted(channel_id, f"{channel_id}:{deleted_ts}")
+
+    async def _handle_reaction(self, event: dict[str, object], *, added: bool) -> None:
+        """A reaction added to a message, or taken off one. Slack names it by
+        its short name (`thumbsup`, `+1::skin-tone-2`) and does not say
+        whether it is one of the workspace's own emoji, so a name the
+        telemetry table does not know is counted as `other`. Only reactions
+        on messages, and never the bridge bot's own marks."""
+        item = event.get("item")
+        user_id = str(event.get("user") or "")
+        reaction = str(event.get("reaction") or "")
+        if not isinstance(item, dict) or item.get("type") != "message":
+            return
+        channel_id = str(item.get("channel") or "")
+        ts = str(item.get("ts") or "")
+        if not channel_id or not ts or not user_id or not reaction:
+            return
+        if user_id == self._bot_user_id:
+            return
+        await self.report_reaction(
+            channel_id,
+            f"{channel_id}:{ts}",
+            sender_id=user_id,
+            reaction=reaction,
+            custom=False,
+            added=added,
+        )
 
     def _is_own_post(self, message: dict[str, object]) -> bool:
         """Whether the bridge's own bot wrote `message` (loop prevention).

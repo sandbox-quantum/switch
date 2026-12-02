@@ -304,10 +304,14 @@ def _card_thread(post: ApprovalRequestPost) -> str | None:
 
 
 def _waiting(handle: str) -> str:
+    """Points at the card rather than saying how to answer it. Only the card
+    knows whether it was drawn with buttons, which typed form fits its
+    questions and where a reply has to go on this platform, and it says so in
+    its own footer; a notice that guesses gets one of them wrong somewhere, and
+    one delivered by direct message invites a reply where no answer lands."""
     return (
         f"The agent is waiting for an answer to {handle} and will read your "
-        f"message once it is answered. Press a button on {handle}, reply "
-        f"`{handle} 1`, or reply in its thread with one of its options."
+        f"message once it is answered. Answer {handle} first; its card shows how."
     )
 
 

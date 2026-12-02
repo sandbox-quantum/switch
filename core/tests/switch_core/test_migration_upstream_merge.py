@@ -107,6 +107,9 @@ _AFTER_SIXTEENTH = (
     "f2c8d4a6b1e3",  # cloud_machines.tenant_id: a box per person per workspace
     "c3e8a1f5d2b7",  # box_update_records
     "a6d3f1c8e925",  # an operation's progress and input
+    "803c5299c92e",  # turn_status_posts.removed_at
+    "c8d9e0f1a2b3",  # claim agent_first_reply for existing agents
+    "b6d2e9f4a1c7",  # deployment_identity.pseudonym_key
     "a6f3c2d91e07",  # room schedules' skipped runs
     "b8e4d1c7a259",  # a room's run of agents naming agents
 )

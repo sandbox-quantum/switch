@@ -8,6 +8,8 @@ import { useAuth } from "../../data/AuthContext";
 import { type OrganizationName, loadOrganizationNames } from "../../data/workspaceSwitcher";
 import CenteredCard from "./CenteredCard";
 import { WorkspaceOfferRows, useWorkspaceOffers } from "./WorkspaceOffers";
+import { failureReason } from "../../telemetry/failure";
+import { reportDone, reportFailed, useOnboardingPage } from "../../telemetry/onboarding";
 
 /** What a row is called. Where organizations are kept in the account every
  * Switch product shares, each has one workspace, so choosing one is choosing
@@ -32,6 +34,7 @@ export default function WorkspacePickerPage() {
   const offers = useWorkspaceOffers();
   const [joining, setJoining] = useState(false);
   const tenants = session?.tenants ?? [];
+  useOnboardingPage("choose_workspace");
   const byOrganization = session?.organizations_in_directory ?? false;
   const [organizations, setOrganizations] = useState<OrganizationName[] | null>(null);
   const [namesError, setNamesError] = useState<string | null>(null);
@@ -60,7 +63,9 @@ export default function WorkspacePickerPage() {
     setError(null);
     try {
       await switchTo(tenantId);
+      reportDone("workspace_opened");
     } catch (err) {
+      reportFailed("workspace_opened", failureReason(err));
       setError(err instanceof Error ? err.message : "Could not open that workspace");
       setPending(null);
     }

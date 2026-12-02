@@ -9,6 +9,7 @@ from switch_core.db.models import Organization, OrganizationMember, User
 # Postgres's default name for `organizations.slug`'s unique constraint.
 _SLUG_CONSTRAINT = "organizations_slug_key"
 _DIRECTORY_CONSTRAINT = "organizations_workos_organization_id_key"
+_CUSTOMER_CONSTRAINT = "organizations_customer_id_key"
 
 
 class OrganizationSlugTaken(Exception):
@@ -31,6 +32,14 @@ class OrganizationFollowedAlready(Exception):
         self.workos_organization_id = workos_organization_id
 
 
+class OrganizationCustomerTaken(Exception):
+    """Another organization holds the same customer id. Nothing was written."""
+
+    def __init__(self, customer_id: str) -> None:
+        super().__init__(f"An organization already holds customer {customer_id!r}")
+        self.customer_id = customer_id
+
+
 def _violated_constraint(err: IntegrityError) -> str | None:
     return getattr(getattr(err.orig, "__cause__", None), "constraint_name", None)
 
@@ -49,9 +58,11 @@ class OrganizationStore:
     ) -> Organization:
         """Insert `organization`, on a session bound to its own id.
 
-        A taken slug raises `OrganizationSlugTaken`, and a directory
-        organization another already follows `OrganizationFollowedAlready`;
-        every other integrity error propagates as it is.
+        Raises `OrganizationSlugTaken` for a taken slug,
+        `OrganizationFollowedAlready` for a directory organization another
+        already follows, and `OrganizationCustomerTaken` for a customer id
+        another already holds. Every other integrity error propagates as it
+        is.
         """
         session.add(organization)
         try:
@@ -65,6 +76,9 @@ class OrganizationStore:
                 raise OrganizationFollowedAlready(
                     organization.workos_organization_id
                 ) from err
+            if violated == _CUSTOMER_CONSTRAINT:
+                assert organization.customer_id is not None
+                raise OrganizationCustomerTaken(organization.customer_id) from err
             raise
         return organization
 

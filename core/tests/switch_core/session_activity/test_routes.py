@@ -12,6 +12,7 @@ from switch_core.bridges.agent.auth import get_agent_from_scope
 from switch_core.bridges.agent.dependencies import (
     get_activity_allowance,
     get_session_factory,
+    get_telemetry,
 )
 from switch_core.db.models import Agent, ApprovalRequest, TenantUsage
 from switch_core.session_activity.allowance import ActivityAllowance
@@ -19,6 +20,7 @@ from switch_core.session_activity.service import ApprovalOption, PlatformPerson
 from switch_core.sessions.contract import Answer, QuestionsResult
 from switch_core.sessions.errors import SessionError
 from switch_core.sessions.http import session_error_response
+from tests.telemetry_records import recording_telemetry
 
 from .conftest import AGENT, make_agent, pick
 
@@ -194,6 +196,43 @@ async def test_an_ended_turn_row_carries_what_the_turn_spent(client, session_fac
 async def test_usage_anywhere_but_an_ended_turn_or_malformed_is_a_422(client, body):
     response = await client.post(f"/agent-sessions/{SESSION}/activity", json=body)
     assert response.status_code == 422
+
+
+async def test_a_failed_turn_says_why_and_the_reason_reaches_its_telemetry(
+    service, session_factory
+):
+    telemetry, sink = recording_telemetry()
+    app = FastAPI()
+    app.include_router(router)
+    app.add_exception_handler(SessionError, session_error_response)
+    app.dependency_overrides[get_session_factory] = lambda: session_factory
+    app.dependency_overrides[get_agent_from_scope] = lambda: Agent(id=AGENT)
+    app.dependency_overrides[get_telemetry] = lambda: telemetry
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as http:
+        response = await http.post(
+            f"/agent-sessions/{SESSION}/activity",
+            json=_ended_turn(status="error", error_kind="rate_limited"),
+        )
+    assert response.json() == {"recorded": True}
+    [ended] = sink.events("turn_ended")
+    assert (ended["outcome"], ended["error_kind"]) == ("error", "rate_limited")
+
+
+@pytest.mark.parametrize(
+    ("body", "status"),
+    [
+        (_ended_turn(error_kind="auth"), 422),
+        (_activity(error_kind="auth"), 422),
+        (_ended_turn(status="error", error_kind="it broke"), 422),
+    ],
+)
+async def test_an_error_kind_anywhere_but_a_failed_turn_or_unknown_is_a_422(
+    client, body, status
+):
+    response = await client.post(f"/agent-sessions/{SESSION}/activity", json=body)
+    assert response.status_code == status
 
 
 async def test_a_questions_request_over_http(client, service, people):

@@ -203,6 +203,9 @@ def _chat_of(payload: Mapping[str, object]) -> dict[str, Any] | None:
     member = _as_dict(payload.get("my_chat_member"))
     if member is not None:
         return _as_dict(member.get("chat"))
+    reaction = _as_dict(payload.get("message_reaction"))
+    if reaction is not None:
+        return _as_dict(reaction.get("chat"))
     # An edit routes like the message it edits, but is never read as a claim
     # or a migration, so it is not one of `_message_of`'s.
     message = (

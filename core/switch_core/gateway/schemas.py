@@ -27,6 +27,7 @@ from switch_core.bridges.collaboration.models import (
     ChannelRetirement,
     RetireOutcome,
 )
+from switch_core.config import DeploymentKind
 from switch_core.db.audit import OrganizationIssueKind
 from switch_core.db.models import (
     BUDGET_METRICS,
@@ -1777,6 +1778,9 @@ class SessionStateResponse(BaseModel):
     # sharing the WorkOS environment has (`members_service.py`), with one
     # workspace, under that account's naming rules.
     organizations_in_directory: bool
+    # Switch Trust's web app, which the product switcher opens
+    # (`SwitchConfig.trust_app_url`).
+    trust_url: str
     # Whether the caller's organizations in that account couldn't be read, so
     # creating one isn't offered until they can (`can_create_workspace`).
     organizations_unreadable: bool
@@ -2106,6 +2110,12 @@ class AuthConfigResponse(BaseModel):
     # Where a first sign-in lands (`SwitchConfig.gateway_signup_mode`), so the
     # page can say whether signing in also creates an account of your own.
     signup_mode: Literal["default_tenant", "invite_only", "open"]
+    # Whether this server reports product telemetry, so a client reporting
+    # through it (the web dashboard) sends nothing when it does not, and which
+    # kind of server it is (`SwitchConfig.deployment_kind`), so Switch Console
+    # can tell Switch Cloud from a server someone runs.
+    telemetry_enabled: bool
+    deployment_kind: DeploymentKind
 
 
 class ContractRangeResponse(BaseModel):
@@ -2142,6 +2152,11 @@ class SessionUserResponse(UserResponse):
     # made through single sign-on, which signs in without one. Added later and
     # defaulted, so the frozen authentication surface stays compatible.
     has_password: bool = True
+    # The id this person's telemetry is reported under on this server
+    # (`telemetry/pseudonyms.py`), so Switch Console reports theirs under the
+    # same; None while the server reports nothing. Added later and defaulted,
+    # as above.
+    telemetry_user_id: str | None = None
 
 
 class SignupResponse(SessionUserResponse):

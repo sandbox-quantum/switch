@@ -17,6 +17,10 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 
 from switch_core import messaging_platforms
+from switch_core.connections.loader import CATALOG as SERVICE_CATALOG
+from switch_core.official_templates import official_templates
+from switch_core.telemetry.models import MODEL_FAMILIES
+from switch_core.telemetry.reactions import REACTIONS, SENTIMENTS
 
 # The wire prefix. One Amplitude project holds several products, so every event
 # is namespaced by the one that sent it — the Console sends `switch_console.*`
@@ -250,6 +254,100 @@ BRIDGE_FAILURE_REASON = one_of(
 # three-valued fact, not a boolean with a spare bit smuggled into it.
 TRISTATE = one_of("true", "false", "unknown")
 
+# The team survey's choices as they go on the wire (`gateway/team_survey.py`
+# maps each choice to one, and a test holds every choice to having one).
+TEAM_SURVEY_COMPANY_SIZES = ("1_10", "11_50", "51_200", "201_1000", "1000_plus")
+TEAM_SURVEY_ROLES = (
+    "ai_ml_engineer",
+    "platform_devops",
+    "engineering_leader",
+    "security_compliance",
+    "other",
+)
+TEAM_SURVEY_USE_CASES = (
+    "coding_agents",
+    "agents_in_chat",
+    "automating_workflows",
+    "support_triage",
+    "internal_tools",
+    "other",
+)
+
+
+# A workspace role: `admin` or `member`, as `tenant_members.role` holds them.
+WORKSPACE_ROLE = one_of("admin", "member")
+
+# Where an agent runs for Switch: on a device of its owner's that Switch
+# manages it on (`agent_controllers.kind`: Switch Console's own, a headless
+# controller, or a Switch Cloud machine), `none` for an agent no device runs
+# for Switch (registered by hand, or a subagent), and `unknown` for one whose
+# device could not be looked up.
+PLACEMENT = one_of("console", "daemon", "ec2", "none", "unknown")
+
+
+@dataclass(frozen=True)
+class _Registered(PropertyType):
+    """One of a set of slugs code registers, or one of `extra`: closed like
+    `one_of`, with the set read from where it is registered rather than
+    listed here, as `_RegisteredPlatform` reads the platforms. Adding an
+    official template or a service connection then needs no edit here."""
+
+    registered: frozenset[str]
+    extra: frozenset[str]
+
+    @property
+    def values(self) -> frozenset[str]:
+        return self.registered | self.extra
+
+    def check(self, value: object) -> str | None:
+        if not isinstance(value, str):
+            return f"expected a registered slug, got {type(value).__name__}"
+        if value not in self.values:
+            return f"expected a registered slug or one of {sorted(self.extra)}, got {value!r}"
+        return None
+
+
+# Every official template, by its slug; `saved` for a template a person or
+# agent saved; `custom` for a document run without being saved; `none` for no
+# template at all. A saved template's name is free text, and never goes on
+# the wire.
+TEMPLATE = _Registered(
+    registered=frozenset(
+        template.id.removeprefix("official:")
+        for switch_buddy in (True, False)
+        for template in official_templates(switch_buddy)
+    ),
+    extra=frozenset({"saved", "custom", "none"}),
+)
+
+# A service connection (`connections/catalog`), by its slug: code, not text.
+SERVICE = _Registered(registered=frozenset(SERVICE_CATALOG), extra=frozenset({"other"}))
+
+# The provider ids Switch runs agents with (`providers/registry.py`).
+PROVIDER = one_of(
+    "claude",
+    "codex",
+    "opencode",
+    "cursor",
+    "antigravity",
+    "deepseek-harness",
+    "pi",
+    "copilot",
+    "kiro",
+    "mistral-vibe",
+    "goose",
+    "qwen",
+    "droid",
+    "cline",
+    "junie",
+    "other",
+)
+
+# What a sign-up's address says about who signed up: a domain an organisation
+# controls (`work`), a public mail provider's (`free`), a throwaway one
+# (`disposable`), or no address to read (`unknown`). From the vendored lists
+# in `gateway/email_domain_lists`.
+EMAIL_KIND = one_of("work", "free", "disposable", "unknown")
 # Where an agent came from (`telemetry/origins.py`): switch-buddy, another
 # template that comes with Switch, or anything else (made by hand, by an agent,
 # or from a saved template). Read from the server's own record of the template
@@ -259,6 +357,41 @@ AGENT_ORIGIN = one_of("buddy", "official_template", "other", "unknown")
 # How often a room schedule posts: once at a set moment, or on a cron rule.
 SCHEDULE_KIND = one_of("once", "recurring")
 
+# The family of model a turn ran (`telemetry/models.py`), never its id.
+MODEL_FAMILY = one_of(*MODEL_FAMILIES)
+
+# How someone came to Switch: the team survey's "How did you hear about
+# Switch?" (`gateway/team_survey.py`) and the source a sign-up link carried
+# (`utm_source`, read into these by the web dashboard), `none` for neither.
+HEARD_FROM = one_of(
+    "search",
+    "social_media",
+    "colleague",
+    "github",
+    "marketplace",
+    "event",
+    "newsletter_blog",
+    "ai_assistant",
+    "other",
+    "none",
+)
+
+# A milestone on a person's way in, reported once for each person
+# (`person_milestone`).
+PERSON_MILESTONE = one_of(
+    "provider_connected",
+    "first_buddy_reply",
+    "own_agent_created",
+    "own_agent_used",
+    "first_room",
+    "messaging_app_connected",
+    "first_teammate_post",
+)
+
+# How a person reached a milestone: switch-buddy did it or led them there, a
+# template made it, or they did it themselves (the Agents tab, a room made by
+# hand); `none` where the question does not apply or cannot be told.
+MILESTONE_ROUTE = one_of("buddy", "template", "manual", "none")
 
 # Which decision backend a workspace's auto-route used: the server's own
 # decision service as its default, the workspace's own endpoint, or a choice
@@ -409,6 +542,10 @@ _PERIOD_COUNTS: Mapping[str, PropertyType] = {
     # platform account of theirs spoke for in the same period.
     "console_account_active": NUMBER,
     "console_only_account_active": NUMBER,
+    # People on a messaging platform who spoke and whose chat account no
+    # Switch account has a confirmed link to: people using Switch's agents
+    # without a Switch account.
+    "unlinked_person_active": NUMBER,
     "is_partial": BOOLEAN,
     "tenant_failed_count": NUMBER,
 }
@@ -440,11 +577,69 @@ CATALOGUE: Mapping[str, Mapping[str, PropertyType]] = {
     # ── Accounts, workspaces and cloud machines ─────────────────────────────
     # Switch Cloud's funnel, though any server that has them sends them:
     # `deployment_kind`, on every event, says which kind of server it was.
-    "account_created": {"method": one_of("signup", "oidc", "admin")},
+    "account_created": {
+        "method": one_of("signup", "oidc", "authkit", "admin"),
+        "email_kind": EMAIL_KIND,
+        # The person had an invitation waiting for their address when the
+        # account was made: a sign-up an existing member drove.
+        "with_invitation": BOOLEAN,
+        # Where the sign-up link came from (`utm_source`, read by the web
+        # dashboard into `HEARD_FROM`); `none` for none, and for single sign-on.
+        "referral": HEARD_FROM,
+    },
+    # A person leaving Switch: their account deleted, by themselves.
+    # `workspace_count` is how many workspaces they were in.
+    "account_deleted": {
+        "age_days": optional(NUMBER),
+        "workspace_count": NUMBER,
+    },
+    # A person signing in: with a password, through single sign-on (in the
+    # browser, or Switch Console's window), or by a link Switch Console made
+    # to open the dashboard signed in. Who, by their pseudonym; the count of
+    # these per person is how often they come back.
+    "signed_in": {"method": one_of("password", "oidc", "authkit", "console_link")},
+    # The "Tell us about your team" answers, each time a person gives them, as
+    # slugs of the survey's closed choices (`gateway/team_survey.py`).
+    "team_survey_answered": {
+        "company_size": one_of(*TEAM_SURVEY_COMPANY_SIZES),
+        "role": one_of(*TEAM_SURVEY_ROLES),
+        **{f"use_{use_case}": BOOLEAN for use_case in TEAM_SURVEY_USE_CASES},
+        # "How did you hear about Switch?"; `none` when they left it.
+        "heard_from": HEARD_FROM,
+    },
     "signup_refused": {
         "reason": one_of("disabled", "rate_limited", "email_taken", "country")
     },
-    "workspace_created": {"new_organization": BOOLEAN},
+    "workspace_created": {
+        "new_organization": BOOLEAN,
+        # The person's first workspace: they belonged to none before it.
+        "is_first_workspace": BOOLEAN,
+    },
+    # A person joining a workspace, as theirs, however they came in: an
+    # invitation addressed to them (`invitation`) or a link (`invite_link`),
+    # their e-mail domain (`domain`), an organization admin adding them
+    # (`admin_added`), making it (`created`), or signing up into the
+    # deployment's own workspace (`default_workspace`). One per join; a person
+    # already in it is not joining it.
+    "workspace_member_joined": {
+        "via": one_of(
+            "invitation",
+            "invite_link",
+            "domain",
+            "admin_added",
+            "created",
+            "default_workspace",
+            "organization",
+        ),
+        "role": WORKSPACE_ROLE,
+    },
+    # Someone taken out of a workspace: leaving it themselves (`self`), or
+    # removed by an admin (`admin`).
+    "workspace_member_removed": {"removed_by": one_of("self", "admin", "directory")},
+    "workspace_deleted": {
+        "age_days": optional(NUMBER),
+        "member_count": NUMBER,
+    },
     # One per claim that changed something, naming the first of these that
     # applies: a retained machine joined from another workspace is
     # `joined_workspace`, though the claim runs it again as well.
@@ -453,11 +648,16 @@ CATALOGUE: Mapping[str, Mapping[str, PropertyType]] = {
     },
     # `provisioning_seconds` is from the claim to the first controller report,
     # for a new machine; left out for a later start, which nothing times.
+    # Reported as the machine's owner's from here down, whoever's request or
+    # which of Switch's own passes noticed. `backend` is a VM (hosted agents
+    # v1) or a box.
     "cloud_machine_ready": {
         "new_machine": BOOLEAN,
         "provisioning_seconds": optional(NUMBER),
+        "backend": one_of("vm", "box"),
     },
     "cloud_machine_failed": {
+        "backend": one_of("vm", "box"),
         "reason": one_of(
             "not_scheduled",
             "never_started",
@@ -513,6 +713,8 @@ CATALOGUE: Mapping[str, Mapping[str, PropertyType]] = {
     # The version is a resource attribute, so this is the upgrade curve.
     "deployment_started": {"tenant_count": NUMBER},
     "room_created": {
+        # The template it was made from, when it was.
+        "template": TEMPLATE,
         "channel_type": CHANNEL_TYPE,
         "bridge_platform": BRIDGE_PLATFORM,
         "agent_count": NUMBER,
@@ -573,18 +775,78 @@ CATALOGUE: Mapping[str, Mapping[str, PropertyType]] = {
         "known_agent_type": KNOWN_AGENT_TYPE,
         # `gateway` is Console *and* the browser dashboard: they authenticate
         # identically, so the server cannot tell them apart.
-        "registration_path": one_of("bootstrap", "personal_key", "gateway", "other"),
+        # `managed` is an agent Switch runs on one of its owner's devices,
+        # made through agent management in Console, on the web or by an agent.
+        "registration_path": one_of(
+            "bootstrap", "personal_key", "gateway", "managed", "other"
+        ),
         "has_parent": BOOLEAN,
+        "placement": PLACEMENT,
         # Made by a switch-buddy acting for its owner (`create_agent`), as
         # against by a person or another agent: the "Buddy built their first
         # agent" step, without an event of its own.
         "created_by_buddy": BOOLEAN,
+        # Made by a template run (`run_template`, or a template in Switch
+        # Console or the dashboard). With `created_by_buddy`, the route an
+        # agent came by: switch-buddy, a template, or by hand.
+        "from_template": BOOLEAN,
+    },
+    # A managed agent management would not create, by its reason code: a
+    # machine offline or revoked, a provider not installed or not signed in,
+    # no room on the machine. `other` for any code not listed. Where people
+    # stall between deciding on an agent and having one.
+    "agent_create_refused": {
+        "reason": one_of(
+            "controller_offline",
+            "controller_revoked",
+            "provider_not_installed",
+            "provider_version_unsupported",
+            "provider_login_missing",
+            "provider_login_expired",
+            "capacity_exceeded",
+            "machine_starting",
+            "not_found",
+            "validation_error",
+            "definition_invalid",
+            "forbidden",
+            "workspace_archived",
+            "account_suspended",
+            "other",
+        ),
+        "from_template": BOOLEAN,
+        "by_buddy": BOOLEAN,
+    },
+    # An agent posting for the first time, once per agent: the time from its
+    # creation to its first answer. Filtered on `created_by_buddy`, the
+    # time-to-value of switch-buddy's first agent. Per agent rather than a
+    # once-per-deployment milestone, so it counts on Switch Cloud too.
+    "agent_first_reply": {
+        "seconds_since_agent_created": NUMBER,
+        "agent_origin": AGENT_ORIGIN,
+        "created_by_buddy": BOOLEAN,
+        "from_template": BOOLEAN,
+        # Its owner's first agent other than a switch-buddy, decided here
+        # since events carry no owner: the first own agent's first answer.
+        "owners_first_agent": BOOLEAN,
+        # Time from the owner's account being created (about first sign-in)
+        # and from their switch-buddy being created (about onboarding
+        # starting); left out when it cannot be told.
+        "seconds_since_owner_joined": optional(NUMBER),
+        "seconds_since_buddy_created": optional(NUMBER),
+    },
+    # A turn an agent was asked to act on that ended without it posting, so
+    # its session host posted "I finished without replying." for it:
+    # `completed` when the turn ran to its end, `failed` when it failed.
+    # Recognised by the host's fixed wording; nothing of it is sent.
+    "agent_turn_unanswered": {
+        "outcome": one_of("completed", "failed"),
+        "agent_origin": AGENT_ORIGIN,
     },
     # An agent coming online: its first live connection. No "start source": the
     # server sees an authenticated connection whether a person launched the
     # session or Console spawned it. `session_started` is the one that says.
     # Released servers sent it as `agent_session_started`.
-    "agent_connected": {"known_agent_type": KNOWN_AGENT_TYPE},
+    "agent_connected": {"known_agent_type": KNOWN_AGENT_TYPE, "placement": PLACEMENT},
     # A coding-agent session starting, as its host reports it once, when the
     # session is new. `start_source` is what the launcher stamped on it: `user`
     # a person starting one in Console, `room` the agent being addressed in a
@@ -594,6 +856,7 @@ CATALOGUE: Mapping[str, Mapping[str, PropertyType]] = {
     "session_started": {
         "start_source": one_of("user", "room", "automation", "unknown"),
         "known_agent_type": KNOWN_AGENT_TYPE,
+        "placement": PLACEMENT,
         "agent_origin": AGENT_ORIGIN,
     },
     # No runtime: the connection registry is the only thing that knows a
@@ -618,6 +881,12 @@ CATALOGUE: Mapping[str, Mapping[str, PropertyType]] = {
         # one, and a preconfigured one already running does not make it false.
         "is_first_connector": BOOLEAN,
         "failed_attempts_before_success": NUMBER,
+        # How the messaging app was connected: through the official app's
+        # install link, with an app of the workspace's own, or by the
+        # deployment's setup step; `unknown` when that could not be read.
+        "connection_kind": one_of(
+            "official_app", "own_app", "preconfigured", "unknown"
+        ),
     },
     "bridge_connected": {
         # Which side of the bridge: always "collaboration" today; "agent" is
@@ -664,6 +933,14 @@ CATALOGUE: Mapping[str, Mapping[str, PropertyType]] = {
         "room_agent_count": optional(NUMBER),
         "has_attachment": BOOLEAN,
         "in_thread": BOOLEAN,
+        # Whether a switch-buddy is in the room.
+        "buddy_in_room": TRISTATE,
+        # On an agent's message: seconds since the person's message it is the
+        # first answer to, in that room, when this process saw one in the last
+        # hour. On a person's message: seconds since the last agent message
+        # there, in the last day. Left out otherwise.
+        "seconds_since_person_message": optional(NUMBER),
+        "seconds_since_agent_reply": optional(NUMBER),
     },
     # A message an agent was asked to act on: addressed to it and let through
     # its addressing policy and budget, whether or not the agent was there to
@@ -682,6 +959,8 @@ CATALOGUE: Mapping[str, Mapping[str, PropertyType]] = {
         "console_chat": TRISTATE,
         "has_attachment": BOOLEAN,
         "agent_live": BOOLEAN,
+        # Whether the person asking owns the agent: their own agent used.
+        "from_owner": TRISTATE,
     },
     # ── Switch Console chats ─────────────────────────────────────────────────
     # What people do to their chats in Switch Console, reported by the chat
@@ -725,6 +1004,141 @@ CATALOGUE: Mapping[str, Mapping[str, PropertyType]] = {
         "channel_type": CHANNEL_TYPE,
         "age_days": optional(NUMBER),
         "console_chat": BOOLEAN,
+    },
+    # ── switch-buddy ─────────────────────────────────────────────────────────
+    # Each person's own assistant, and the way into Switch for a new person
+    # (`telemetry/buddies.py`). Reported as its owner's, whoever's request or
+    # agent caused them, so meeting it, talking to it and what it then does
+    # for them are one person's funnel.
+    #
+    # A buddy made from the switch-buddy template, by a person in Console or
+    # on the web, or by an agent running the template for them.
+    "buddy_created": {
+        "known_agent_type": KNOWN_AGENT_TYPE,
+        "created_by_kind": ACTOR_KIND,
+        "placement": PLACEMENT,
+    },
+    # A person's message in a room their buddy is in: what they asked it.
+    "buddy_message_sent": {
+        "sender_kind": SENDER_KIND,
+        "bridge_platform": BRIDGE_PLATFORM,
+        "channel_type": CHANNEL_TYPE,
+        "console_chat": TRISTATE,
+        "has_attachment": BOOLEAN,
+    },
+    # The buddy saying something. `seconds_since_person_message` is from the
+    # last person's message in that room this process saw, when it saw one in
+    # the last hour: how long a person waited for an answer.
+    "buddy_replied": {
+        "bridge_platform": BRIDGE_PLATFORM,
+        "channel_type": CHANNEL_TYPE,
+        "console_chat": TRISTATE,
+        "seconds_since_person_message": optional(NUMBER),
+    },
+    # ── Agent turns, controls and approvals ─────────────────────────────────
+    # One per turn an agent's session finished, as its host reported it
+    # (`session_activity/service.py`), as the agent's owner's. `outcome`:
+    # `replied` (it posted in the room), `no_reply` (it ended without posting,
+    # and Switch said so for it), `interrupted`, `error`. `seconds_since_asked`
+    # is from the message that started the turn to its end; `steered_count`
+    # the messages delivered into the running turn, and `queued_count` 1 when
+    # the message that started it waited for an earlier turn to end, so its
+    # sum is the messages that waited.
+    "turn_ended": {
+        "known_agent_type": KNOWN_AGENT_TYPE,
+        "agent_origin": AGENT_ORIGIN,
+        "placement": PLACEMENT,
+        "model_family": MODEL_FAMILY,
+        "outcome": one_of("replied", "no_reply", "interrupted", "error"),
+        "error_kind": one_of(
+            "none",
+            "rate_limited",
+            "auth",
+            "overloaded",
+            "too_large",
+            "network",
+            "other",
+        ),
+        "seconds_since_asked": optional(NUMBER),
+        "steered_count": NUMBER,
+        "queued_count": NUMBER,
+    },
+    # A person resetting, compacting, interrupting or retrying an agent's
+    # session from a room or a Switch Console chat (`!reset`, the Stop button).
+    # `all_agents` is the every-agent form (`!reset-all-agents`).
+    "session_control": {
+        "action": one_of("reset", "compact", "interrupt", "retry"),
+        "via": one_of("room", "console_chat"),
+        "all_agents": BOOLEAN,
+    },
+    # A permission request or a question an agent's session put to a person,
+    # and how it was answered. `decision` is the option chosen for an
+    # approval, `answered` for questions, `expired` when nobody answered in
+    # time and `closed` when the session took it back. `answered_via` is
+    # where: a room's card, a Switch Console chat, the web, Switch Console's
+    # session view, or `none` for no one.
+    "approval_requested": {
+        "kind": one_of("approval", "questions"),
+        "known_agent_type": KNOWN_AGENT_TYPE,
+        "agent_origin": AGENT_ORIGIN,
+        "model_family": MODEL_FAMILY,
+        "in_room": BOOLEAN,
+    },
+    "approval_answered": {
+        "kind": one_of("approval", "questions"),
+        "decision": one_of(
+            "accept",
+            "accept_for_session",
+            "decline",
+            "cancel",
+            "answered",
+            "expired",
+            "closed",
+        ),
+        "answered_via": one_of(
+            "room", "console_chat", "web", "console_session", "none"
+        ),
+        "known_agent_type": KNOWN_AGENT_TYPE,
+        "model_family": MODEL_FAMILY,
+        "seconds_to_answer": optional(NUMBER),
+    },
+    # A device's login for an AI provider changing state, as the device
+    # reported it, as its owner's: `missing` or `expired` is a provider
+    # failure a person has to fix.
+    "provider_login_changed": {
+        "provider": PROVIDER,
+        "auth": one_of("ok", "missing", "expired", "unknown"),
+        "placement": PLACEMENT,
+    },
+    # Adding people to a room refused because no messaging app carries it: a
+    # room with no app can never gain a person, which looks like nobody
+    # choosing to invite unless it is counted.
+    "room_users_add_refused": {
+        "reason": one_of("not_bridged"),
+        "via": one_of("person", "agent"),
+    },
+    # A reaction added to or taken off a message on a messaging app. The
+    # reaction by its name in `telemetry/reactions.py` (`custom` for a
+    # workspace's own emoji, `other` for one not listed), what it usually
+    # means, and whose message it was on. As the person who reacted, when
+    # their chat account is linked.
+    "message_reaction": {
+        "bridge_platform": BRIDGE_PLATFORM,
+        "reaction": one_of(*REACTIONS),
+        "sentiment": one_of(*SENTIMENTS),
+        "change": one_of("added", "removed"),
+        "on": one_of("agent", "person", "bot", "unknown"),
+        "agent_origin": optional(AGENT_ORIGIN),
+    },
+    # ── People's way in ─────────────────────────────────────────────────────
+    # Once per person per milestone, as that person's: how they got there and
+    # how long after their account was made. `first_teammate_post` is the
+    # first post in a workspace by someone other than whoever made it,
+    # reported as theirs.
+    "person_milestone": {
+        "milestone": PERSON_MILESTONE,
+        "route": MILESTONE_ROUTE,
+        "seconds_since_signup": optional(NUMBER),
     },
     # ── Decision routing ─────────────────────────────────────────────────────
     # One per message auto-route asked a decision service about. Which agent,
@@ -833,9 +1247,67 @@ CATALOGUE: Mapping[str, Mapping[str, PropertyType]] = {
         "is_preconfigured": BOOLEAN,
     },
     "invitation_sent": {
-        "delivery": one_of("sent", "not_configured", "failed", "not_requested")
+        "delivery": one_of("sent", "not_configured", "failed", "not_requested"),
+        "role": WORKSPACE_ROLE,
+        # Addressed to one e-mail address, as against a link anyone may use.
+        "addressed": BOOLEAN,
     },
-    "invitation_accepted": {"age_hours": optional(NUMBER)},
+    "invitation_accepted": {
+        "age_hours": optional(NUMBER),
+        "role": WORKSPACE_ROLE,
+        # The account was made in the hour before: a sign-up the invitation
+        # brought in, as against someone already using Switch.
+        "new_account": BOOLEAN,
+    },
+    # A template run that made what it describes: which template, who ran it,
+    # where (`server`: Switch ran it; `client`: Switch Console ran it itself
+    # and reported it, counted once), and how many rooms and agents it made,
+    # which only a run on the server knows.
+    "template_run": {
+        "template": TEMPLATE,
+        "run_by_kind": one_of("user", "agent"),
+        "ran_on": one_of("server", "client"),
+        "room_count": optional(NUMBER),
+        "agent_count": optional(NUMBER),
+    },
+    # A person's chat account on a messaging app linked to their Switch
+    # account, once the account has confirmed it: with the code Switch showed
+    # them (`code`), by tapping the number Switch sent it (`prompt`), or by
+    # being signed in to Switch where the platform showed who they are
+    # (`session`).
+    "chat_account_linked": {
+        "bridge_platform": BRIDGE_PLATFORM,
+        "method": one_of("code", "prompt", "session"),
+        # Since Switch first recorded the chat account: how long someone
+        # used Switch's agents before linking an account.
+        "hours_since_first_seen": optional(NUMBER),
+    },
+    # A service (GitHub, Linear, …) connected for the person's agents to use,
+    # and how; taken away; and given to one of their agents.
+    "service_connected": {
+        "service": SERVICE,
+        "method": one_of("oauth", "token"),
+    },
+    "service_disconnected": {"service": SERVICE, "age_days": optional(NUMBER)},
+    "agent_service_granted": {"service": SERVICE},
+    # A device of the person's that Switch runs agents on, enrolled and
+    # removed. `adopted` is a device taking over one of their devices that was
+    # not running, agents and all, rather than adding another.
+    "device_enrolled": {
+        "kind": one_of("console", "daemon", "ec2"),
+        "adopted": BOOLEAN,
+    },
+    "device_removed": {
+        "kind": one_of("console", "daemon", "ec2"),
+        "age_days": optional(NUMBER),
+    },
+    # A person starting or stopping one of their managed agents.
+    "managed_agent_state_changed": {
+        "desired_state": one_of("running", "stopped"),
+        "placement": PLACEMENT,
+    },
+    # A login for an AI provider given to one of the person's devices.
+    "provider_login_given": {"provider": PROVIDER, "placement": PLACEMENT},
     # ── Room schedules ───────────────────────────────────────────────────────
     # Messages Switch posts to a room's agents on a timer (`room_schedules.py`).
     # Set up by a person (`set_by` user) or by an agent for its owner; a
@@ -938,7 +1410,16 @@ def validate(event: str, properties: Mapping[str, EmittedValue]) -> None:
             "telemetry/catalogue.py (and to docs/old/telemetry-events.md) "
             "rather than sending an undeclared one."
         )
+    check_properties(event, spec, properties)
 
+
+def check_properties(
+    event: str,
+    spec: Mapping[str, PropertyType],
+    properties: Mapping[str, EmittedValue],
+) -> None:
+    """Raise unless `properties` is exactly what `spec` declares for `event`
+    (`validate`)."""
     given = set(properties)
     declared = set(spec)
     if undeclared := sorted(given - declared):

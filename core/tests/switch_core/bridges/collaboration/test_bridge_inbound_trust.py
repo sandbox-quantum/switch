@@ -93,6 +93,10 @@ class _FakeAdapter:
     def unlinkable_account_reason(self, _external_user_id: str) -> str | None:
         return None
 
+    async def answer_thread(self, channel_id: str, root_ref: str) -> str | None:
+        # A platform that threads answers to a channel message, as Slack does.
+        return root_ref
+
     async def admin_message(
         self,
         channel_id: str,

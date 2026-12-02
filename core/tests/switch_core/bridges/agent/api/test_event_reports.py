@@ -12,7 +12,9 @@ from httpx import ASGITransport, AsyncClient, Response
 from switch_core.bridges.agent.api import handlers
 from switch_core.bridges.agent.protocol.agent_core import AgentCore
 from switch_core.config import SwitchConfig
+from switch_core.db.models import TENANT_ZERO_ID
 from switch_core.delivery.send_limits import SendLimits
+from switch_core.tenant_context import tenant_scope
 
 AGENT_ID = "agent-1"
 ROOM_ID = "room-1"
@@ -50,7 +52,8 @@ def _core(*, burst: int = 30, **settings: object) -> tuple[AgentCore, _Client]:
 
     core.require_room_member = member  # type: ignore[method-assign]
     core.client_lifecycle = SimpleNamespace(  # type: ignore[assignment]
-        get_by_agent_id=lambda agent_id: client
+        get_by_agent_id=lambda agent_id: client,
+        get_tenant_agent=lambda agent_id, tenant_id: client,
     )
     return core, client
 
@@ -88,10 +91,12 @@ async def _report(core: AgentCore, events: list[dict[str, Any]]) -> Response:
     async with AsyncClient(
         transport=ASGITransport(app=app), base_url="http://test"
     ) as http:
-        return await http.post(
-            f"/agents/{AGENT_ID}/events/report",
-            json={"room_id": ROOM_ID, "events": events},
-        )
+        # The agent's client is looked up within the bound workspace.
+        with tenant_scope(TENANT_ZERO_ID):
+            return await http.post(
+                f"/agents/{AGENT_ID}/events/report",
+                json={"room_id": ROOM_ID, "events": events},
+            )
 
 
 async def test_a_report_writes_one_row_per_event() -> None:

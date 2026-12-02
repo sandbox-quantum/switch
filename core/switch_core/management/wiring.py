@@ -71,6 +71,7 @@ from switch_core.process_lease import ProcessLease
 from switch_core.providers.hosted import load_hosted_settings, tenant_allowed
 from switch_core.quotas import UNLIMITED, CreationQuotas
 from switch_core.signals import SignalBus
+from switch_core.telemetry import TelemetryService
 from switch_core.user_changes import UserChangePublisher
 
 logger = logging.getLogger(__name__)
@@ -165,6 +166,7 @@ def build_management(
     user_changes: UserChangePublisher,
     workspace_allowed: Callable[[str], bool] = lambda _tenant_id: True,
     workspace_restricted: bool = False,
+    telemetry: TelemetryService | None,
 ) -> Management:
     process_id = lease.process_id
     if signal_bus.process_id != process_id:
@@ -220,6 +222,8 @@ def build_management(
         processes=processes,
         presence=presence,
         clock=clock,
+        telemetry=telemetry,
+        session_factory=session_factory,
     )
     # Switch Cloud machines that run the controller enroll with codes it mints.
     set_cloud_enrollment(service)
@@ -300,6 +304,7 @@ def create_management(
     user_changes: UserChangePublisher,
     *,
     box_cluster: bool,
+    telemetry: TelemetryService | None,
 ) -> Management:
     if config.controller_token_secret is None:
         raise RuntimeError(
@@ -333,4 +338,5 @@ def create_management(
         user_changes=user_changes,
         workspace_allowed=partial(tenant_allowed, tenant_ids),
         workspace_restricted=tenant_ids is not None,
+        telemetry=telemetry,
     )

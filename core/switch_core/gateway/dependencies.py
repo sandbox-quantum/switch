@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 from collections.abc import AsyncIterator, Callable
 from typing import Annotated, Any
 
@@ -43,8 +44,11 @@ from switch_core.organization_directory import OrganizationDirectory
 from switch_core.room_service import RoomService
 from switch_core.rooms_yaml import RoomYamlService
 from switch_core.telemetry import TelemetryService
+from switch_core.telemetry.pseudonyms import PersonIds
 from switch_core.trust.connection_check import TrustConnectionCheck
 from switch_core.user_changes import LocalUserChanges
+
+logger = logging.getLogger(__name__)
 
 _state: dict[str, Any] = {}
 
@@ -293,6 +297,26 @@ def current_telemetry() -> TelemetryService | None:
     """
     protocol = _state.get("protocol")
     return getattr(protocol, "telemetry", None) if protocol is not None else None
+
+
+def telemetry_user_id(user_id: str) -> str | None:
+    """The person's telemetry pseudonym, or None. Read on every response that
+    confirms a session, so it is never the reason one fails: whatever is
+    wired in its place that is not a service answering with ids (as a route
+    test's stand-in protocol is) gives None."""
+    telemetry = current_telemetry()
+    if telemetry is None:
+        return None
+    try:
+        ids = telemetry.person_ids(user_id)
+    except Exception:
+        logger.exception(
+            "Could not work out user %s's telemetry id; the session response "
+            "carries none.",
+            user_id,
+        )
+        return None
+    return ids.user_id if isinstance(ids, PersonIds) else None
 
 
 def get_install_store() -> MessagingInstallStore:

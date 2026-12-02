@@ -150,15 +150,39 @@ class OutboundAttachment(BaseModel):
     data: bytes
 
 
+def readable_size(size: int) -> str:
+    """A byte count as a person reads it: `20 MB`, `1.5 GB`, `512 bytes`."""
+    for unit, scale in (("GB", 1024**3), ("MB", 1024**2), ("KB", 1024)):
+        if size >= scale:
+            return f"{size / scale:.3g} {unit}"
+    return f"{size} bytes"
+
+
 class AttachmentFailure(BaseModel):
     """An inbound attachment that could not be relayed, and why.
 
     Carried alongside the successful attachments so the bridge can disclose the
-    failure in the room. An attachment that fails must never vanish silently.
+    failure in the room and to the person who sent it. An attachment that
+    fails must never vanish silently. `reason` is read by that person, so it
+    is a plain clause ("Switch couldn't download it from Slack") and never a raw
+    error, which belongs in the log.
     """
 
     filename: str
     reason: str
+
+    @classmethod
+    def too_large(cls, filename: str, limit_bytes: int) -> Self:
+        return cls(
+            filename=filename,
+            reason=f"it is larger than {readable_size(limit_bytes)}, the size limit for files",
+        )
+
+    @classmethod
+    def not_downloaded(cls, filename: str, platform: str) -> Self:
+        return cls(
+            filename=filename, reason=f"Switch couldn't download it from {platform}"
+        )
 
 
 class DirectoryUser(BaseModel):
@@ -389,6 +413,24 @@ class InboundMessageEdited(BaseModel):
     channel_id: str
     message_ref: str
     content: str
+
+
+class InboundReaction(BaseModel):
+    """Someone added a reaction to a post on the platform, or took one off.
+
+    `reaction` is how the platform names it, a short name (`thumbsup`,
+    `+1`) or the emoji itself, and is read only into product telemetry's
+    closed set (`telemetry/reactions.py`): it is never kept or relayed.
+    `custom` is a workspace's own emoji, where the platform says so.
+    `message_ref` is in the form `InboundMessage.message_ref` uses, so it
+    names the post the bridge recorded, whichever way it went."""
+
+    channel_id: str
+    message_ref: str
+    sender_id: str
+    reaction: str
+    custom: bool
+    added: bool
 
 
 class InboundChannelRemoved(BaseModel):

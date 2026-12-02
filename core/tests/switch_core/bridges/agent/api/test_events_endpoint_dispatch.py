@@ -38,6 +38,7 @@ from switch_core.bridges.agent.protocol.positions import (
     room_source,
 )
 from switch_core.db.models import TENANT_ZERO_ID
+from switch_core.telemetry.pseudonyms import Pseudonyms
 from switch_core.telemetry.service import TelemetryService
 from switch_core.telemetry.sink import TelemetryRecord
 from tests.db_buffer import seed_agent
@@ -628,6 +629,7 @@ class TestOpeningAStreamReportsASession:
             telemetry_environment="prod",
             telemetry_internal=False,
             deployment_kind="self_hosted",
+            pseudonyms=Pseudonyms(bytes(32)),
         )
         protocol = _Protocol(db_buffer)
         protocol.sessions = SessionReporter(service, protocol.connections)

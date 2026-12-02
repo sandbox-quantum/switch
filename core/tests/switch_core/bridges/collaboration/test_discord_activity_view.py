@@ -35,10 +35,12 @@ from switch_core.bridges.collaboration.discord.adapter import (
     _ACTIVITY_VIEW_ID,
     _MAX_BUTTON_LABEL,
     _MAX_CUSTOM_ID,
+    _NO_ACTIVITY_HERE,
     _REFRESH_LABEL,
     DiscordAdapter,
     _refresh_id,
 )
+from switch_core.bridges.collaboration.discord.slash import build_message_commands
 from switch_core.bridges.collaboration.session.renderers.neutral import (
     ACTIVITY_AUDIENCE_UNKNOWN,
     ACTIVITY_FAILED,
@@ -952,3 +954,93 @@ def test_the_activity_ids_fit_what_discord_carries() -> None:
     assert len(_refresh_id(f"{2**64 - 1}:{2**64 - 1}")) <= _MAX_CUSTOM_ID
     assert len(_ACTIVITY_LABEL) <= _MAX_BUTTON_LABEL
     assert len(_REFRESH_LABEL) <= _MAX_BUTTON_LABEL
+
+
+# ── From the message's Apps menu ─────────────────────────────────────────────
+
+
+class _UsedOn:
+    """The message a message command was used on, as discord.py hands it over."""
+
+    def __init__(self, channel: Any, message_id: int) -> None:
+        self.channel = channel
+        self.id = message_id
+
+
+def _menu_use(channel: Any) -> _Press:
+    use = _Press("", channel=channel, message=None)
+    use.type = discord.InteractionType.application_command
+    return use
+
+
+async def test_view_activity_on_the_asking_message_opens_its_turn_privately() -> None:
+    """Once a finished turn's status has come down, the message that asked is
+    the way into it: right-click → Apps → View activity."""
+    adapter, channel = _guild_with({READER_ID})
+    asked = _resolving(adapter, _snapshot())
+    use = _menu_use(channel)
+
+    await adapter.view_activity_of(use, _UsedOn(channel, 4242))  # type: ignore[arg-type]
+
+    assert use.response.defers == [{"ephemeral": True, "thinking": True}]
+    assert asked == [(str(CHANNEL_ID), f"{CHANNEL_ID}:4242")]
+    assert "Ran the tests" in _shown(use)
+    assert channel.sent == []
+
+
+async def test_view_activity_on_a_message_that_asked_nothing_says_where_to_use_it() -> (
+    None
+):
+    adapter, channel = _guild_with({READER_ID})
+    _resolving(adapter, None)
+    use = _menu_use(channel)
+
+    await adapter.view_activity_of(use, _UsedOn(channel, 4242))  # type: ignore[arg-type]
+
+    assert _shown(use) == _NO_ACTIVITY_HERE
+
+
+async def test_view_activity_is_checked_against_the_conversation_like_the_button() -> (
+    None
+):
+    adapter, channel = _guild_with(set())
+    asked = _resolving(adapter, _snapshot())
+    use = _menu_use(channel)
+
+    await adapter.view_activity_of(use, _UsedOn(channel, 4242))  # type: ignore[arg-type]
+
+    assert asked == []
+    assert "Ran the tests" not in _shown(use)
+
+
+def test_view_activity_is_offered_on_messages_in_servers_only() -> None:
+    async def view(interaction: discord.Interaction, message: discord.Message) -> None:
+        return None
+
+    [menu] = build_message_commands(view)
+
+    assert menu.name == "View activity"
+    assert menu.type is discord.AppCommandType.message
+    assert menu.guild_only is True
+
+
+async def test_the_log_opened_from_a_running_line_says_where_it_will_be() -> None:
+    """The line goes once the turn is done, so the reader who has just shown
+    they want the log is told where to find it then."""
+    adapter, channel = _guild_with({READER_ID})
+    _resolving(adapter, _snapshot(turn=_turn("running")))
+    press = _status_press(channel)
+
+    await adapter._handle_interaction(press)  # type: ignore[arg-type]
+
+    assert "right-click your message → Apps → View activity" in _shown(press)
+
+
+async def test_the_apps_menu_does_not_point_at_itself() -> None:
+    adapter, channel = _guild_with({READER_ID})
+    _resolving(adapter, _snapshot(turn=_turn("running")))
+    use = _menu_use(channel)
+
+    await adapter.view_activity_of(use, _UsedOn(channel, 4242))  # type: ignore[arg-type]
+
+    assert "Apps → View activity" not in _shown(use)

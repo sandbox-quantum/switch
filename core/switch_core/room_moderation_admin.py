@@ -181,6 +181,7 @@ async def _router(
             message_telemetry=MessageTelemetry(
                 telemetry=telemetry, session_factory=factory
             ),
+            telemetry=telemetry,
             announcer=None,
         ),
         message_store=message_store,

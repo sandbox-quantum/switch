@@ -14,6 +14,7 @@ import { type RawData, type WebSocket, WebSocketServer } from 'ws';
 import type { AgentHub } from './agent-hub';
 import type { HostTickets } from './host-tickets';
 import { errorMessage, type Logger } from './log';
+import type { ProvenRefusal } from './relay';
 
 /** How long an agent host has, once its socket is open, to say hello. */
 const HELLO_TIMEOUT_MS = 10_000;
@@ -70,7 +71,7 @@ export type HubValve = {
  * agent host has handled it, wherever it runs.
  *
  * Served on the relay's loopback port at `/hub`; the relay authenticates the
- * upgrade with the agent's relay token and hands it here with the agent named.
+ * signed upgrade and hands it here with the agent named and its proof.
  */
 export class HubSocket {
   private readonly server: WebSocketServer;
@@ -133,10 +134,40 @@ export class HubSocket {
     return hosts;
   }
 
-  accept(agentId: string, req: IncomingMessage, socket: Duplex, head: Buffer): void {
-    this.server.handleUpgrade(req, socket, head, (ws) =>
-      this.serve(agentId, ws, { peer: req.socket.remotePort, local: req.socket.localPort })
-    );
+  accept(
+    agentId: string,
+    proof: string | null,
+    req: IncomingMessage,
+    socket: Duplex,
+    head: Buffer
+  ): void {
+    this.server.handleUpgrade(req, socket, head, (ws) => {
+      // First, before anything else on the socket: the agent host says
+      // nothing to, and takes nothing from, a hub that has not proved itself.
+      // An agent host from before signing gets none, and would not read one.
+      if (proof !== null)
+        ws.send(JSON.stringify({ type: 'relay_proof', proof } satisfies HubServerMessage));
+      this.serve(agentId, ws, { peer: req.socket.remotePort, local: req.socket.localPort });
+    });
+  }
+
+  /**
+   * A refusal the relay can prove (`ProvenRefusal`): said on the socket, which
+   * is then closed, since a refused upgrade carries nothing the agent host's
+   * WebSocket can read.
+   */
+  refuse(refusal: ProvenRefusal, req: IncomingMessage, socket: Duplex, head: Buffer): void {
+    this.server.handleUpgrade(req, socket, head, (ws) => {
+      ws.send(
+        JSON.stringify({
+          type: 'relay_refused',
+          status: refusal.status,
+          code: refusal.code,
+          proof: refusal.proof,
+        } satisfies HubServerMessage)
+      );
+      ws.close(HUB_CLOSE.relayRefused, refusal.code);
+    });
   }
 
   /**

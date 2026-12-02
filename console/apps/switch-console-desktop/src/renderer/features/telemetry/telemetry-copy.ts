@@ -21,8 +21,13 @@ import { TELEMETRY_ID_LIFETIME_DAYS } from '@shared/core/telemetry/identifier';
  * pseudonymous. "No IP address" is a promise about what the app puts in the
  * data; the connection itself still reaches the relay from the user's address,
  * and what the relay does with it is stated in `docs/TELEMETRY.md` §7.
+ *
+ * What is done with a Switch server is also sent under the id that server
+ * counts the person under, when it reports usage itself (`docs/TELEMETRY.md`
+ * §5.1): the server's pseudonym for them, never the account. The summary says
+ * so, since it links their events for longer than the random identifier does.
  */
-export const TELEMETRY_SUMMARY = `Switch Console shares usage data to show which features get used and where the app runs into trouble. It is tagged with a random identifier that changes every ${TELEMETRY_ID_LIFETIME_DAYS} days, and never includes your account, email address, content or IP address. Turning sharing off stops it at once and deletes the identifier.`;
+export const TELEMETRY_SUMMARY = `Switch Console shares usage data to show which features get used and where the app runs into trouble. It is tagged with a random identifier that changes every ${TELEMETRY_ID_LIFETIME_DAYS} days and, for what you do with a Switch server that reports usage itself, with the id that server counts you under. It never includes your account, email address, content or IP address. Turning sharing off stops it at once and deletes the random identifier.`;
 
 /** The same, in one line, for the places with room for no more. */
 export const TELEMETRY_SHORT_SUMMARY = `Switch Console shares usage data, tagged with a random identifier that changes every ${TELEMETRY_ID_LIFETIME_DAYS} days, to improve the app.`;

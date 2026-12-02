@@ -68,5 +68,11 @@
     "service": "switch-node-gate",
     "source": "node_gate_main.py",
     "words": "Node gate ALERT"
+  },
+  {
+    "pages": true,
+    "service": "switch-egress-proxy",
+    "source": "network_report.py",
+    "words": "Egress threat ALERT"
   }
 ]

@@ -118,6 +118,8 @@ class _Config:
     agent_open_limit = 8
     request_max_bytes = REQUEST_CAP
     upload_max_bytes = UPLOAD_CAP
+    request_body_max_bytes = 32 * 1024 * 1024
+    attachment_upload_max_bytes = 256 * 1024 * 1024
     keyring = Keyring.parse("test:" + "x" * 40, legacy_secret=None)
     oauth_issuer_url = None
     oauth_audience = None

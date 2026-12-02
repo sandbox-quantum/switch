@@ -61,6 +61,7 @@ from switch_core.observability.catalogue import AGENT_CONNECTIONS_REFUSED
 from switch_core.observability.hosted import record_credential_refusal
 from switch_core.observability.metrics import metrics
 from switch_core.open_gate import refuse_busy
+from switch_core.telemetry.attribution import attributed
 from switch_core.tenant_context import tenant_scope
 
 logger = logging.getLogger(__name__)
@@ -429,6 +430,7 @@ class BearerAuthMiddleware:
             with (
                 tenant_scope(tenant_id),
                 log_context(agent_id=agent.id, tenant_id=tenant_id),
+                attributed("agent", person=None),
             ):
                 await self.app(scope, receive, send)
             return
@@ -489,6 +491,7 @@ class BearerAuthMiddleware:
         with (
             tenant_scope(principal.tenant_id),
             log_context(tenant_id=principal.tenant_id, user_id=principal.owner_id),
+            attributed("agent", person=None),
         ):
             await self.app(scope, receive, send)
 
@@ -595,6 +598,7 @@ class BearerAuthMiddleware:
         with (
             tenant_scope(principal.tenant_id),
             log_context(agent_id=agent.id, tenant_id=principal.tenant_id),
+            attributed("agent", person=None),
         ):
             await self.app(scope, receive, send)
 

@@ -1636,6 +1636,9 @@ UNAUTHENTICATED: dict[str, str] = {
         "its holder's."
     ),
     "POST /gateway/auth/signup": "Signing up.",
+    "POST /gateway/telemetry/events": (
+        "The dashboard's product events, which the sign-in page sends too."
+    ),
     "GET /gateway/docs": "The API's own documentation.",
     "GET /gateway/docs/oauth2-redirect": "The API's own documentation.",
     "GET /gateway/openapi.json": "The API's own documentation.",
@@ -1691,6 +1694,9 @@ UNAUTHENTICATED: dict[str, str] = {
     ),
     "POST /gateway/hosted-network/report": (
         "The box cluster's egress reporter's, with its own token; no session reaches it."
+    ),
+    "POST /gateway/hosted-network/threat": (
+        "The box cluster's egress reporter's threat-list hits, with their own token; no session reaches it."
     ),
     "GET /gateway/hosted-controller/pool": (
         "The hosted controller's, with its own token; no session reaches it."

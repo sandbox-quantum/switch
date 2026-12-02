@@ -1,6 +1,7 @@
 import { ChatsClient, type ChatsRequest } from "@switch-console/chat-ui/client/chats-client";
 import { chatErrorBodySchema } from "@switch-console/chat-ui/contracts/chats";
 import type { ChatFailure, FailureReader } from "@switch-console/chat-ui/model/failures";
+import { CLIENT_HEADER, CLIENT_NAME } from "../../data/gatewayFetch";
 
 const BASE = "/gateway";
 
@@ -57,7 +58,9 @@ export async function callGateway(
     response = await fetch(`${BASE}${path}`, {
       method: request.method ?? "GET",
       credentials: "include",
-      headers: json ? { "Content-Type": "application/json" } : undefined,
+      headers: json
+        ? { "Content-Type": "application/json", [CLIENT_HEADER]: CLIENT_NAME }
+        : { [CLIENT_HEADER]: CLIENT_NAME },
       body: request.formData ?? (json ? JSON.stringify(request.body) : undefined),
       signal: request.signal,
     });

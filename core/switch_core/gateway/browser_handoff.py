@@ -52,6 +52,7 @@ from switch_core.gateway.auth import (
     signed_in_user,
 )
 from switch_core.gateway.dependencies import (
+    current_telemetry,
     get_config,
     get_session,
     get_session_factory,
@@ -59,6 +60,8 @@ from switch_core.gateway.dependencies import (
     get_user_store,
 )
 from switch_core.gateway.ui import is_page
+from switch_core.telemetry import emit_safely
+from switch_core.telemetry.attribution import bind_person
 
 logger = logging.getLogger(__name__)
 
@@ -281,6 +284,8 @@ async def redeem_handoff(
         raise _expired()
     if console_signed_out or user.session_version != handoff.session_version:
         raise HTTPException(status_code=410, detail=ENDED_DETAIL)
+    bind_person(user.id)
+    emit_safely(current_telemetry(), "signed_in", {"method": "console_link"})
     set_session_cookie(
         response,
         user,

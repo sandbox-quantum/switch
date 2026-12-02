@@ -92,6 +92,20 @@ class ApprovalRequestStore:
         )
         return list(result.scalars())
 
+    async def open_kinds_for_turn(
+        self, session: AsyncSession, agent_id: str, session_id: str, turn_id: str
+    ) -> set[str]:
+        """The kinds ("approval", "questions") of the turn's requests still open."""
+        result = await session.execute(
+            select(ApprovalRequest.kind).where(
+                ApprovalRequest.agent_id == agent_id,
+                ApprovalRequest.session_id == session_id,
+                ApprovalRequest.turn_id == turn_id,
+                ApprovalRequest.state == "open",
+            )
+        )
+        return set(result.scalars())
+
     async def open_for_owner(
         self, session: AsyncSession, owner_id: str
     ) -> list[ApprovalRequest]:

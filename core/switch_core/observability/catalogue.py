@@ -1016,6 +1016,12 @@ WORKOS_WORKSPACE_SETUP_FAILED = _spec(
     "workspace, or adding their members to their workspaces.",
     "stage",
 )
+WORKOS_LINK_FAILED = _spec(
+    "switch.workos.link_failed",
+    "sum",
+    "{failure}",
+    "WorkOS organizations that sign-in could not read or link.",
+)
 
 
 # ── Data retention and erasure ───────────────────────────────────────────────
@@ -1630,6 +1636,7 @@ CATALOGUE: dict[str, MetricSpec] = {
         WORKOS_FULL_CHECK_AGE,
         WORKOS_ORGANIZATION_DELETED,
         WORKOS_WORKSPACE_SETUP_FAILED,
+        WORKOS_LINK_FAILED,
         RETENTION_LAST_SUCCESS_AGE,
         RETENTION_FAILURES,
         HEALTH_CHECK,

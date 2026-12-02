@@ -26,6 +26,7 @@ from switch_core.outbound import OutboundHostUnresolved, OutboundURLRefused
 from switch_core.workos_directory import (
     EventCursorRejected,
     WorkOSDirectory,
+    applicable_customer_id,
     customer_id_of,
 )
 
@@ -208,6 +209,100 @@ class TestWhatAnOperatorLinks:
         users = await _directory(handler).users_with_email("person@example.test")
 
         assert [user["id"] for user in users] == ["user_A"]
+
+
+_TENANT = "ten_00000000-0000-0000-0000-00000000000a"
+
+
+class TestTheCustomerSwitchLinksBy:
+    """Switch links a WorkOS organization only when its `external_id` is a
+    tenant id and equals its `metadata.tenant_id`."""
+
+    @pytest.mark.parametrize(
+        ("external_id", "tenant_id", "expected"),
+        [
+            (_TENANT, _TENANT, _TENANT),
+            (_TENANT.upper(), _TENANT, _TENANT),
+            (_TENANT, _TENANT.upper(), _TENANT),
+            (_TENANT, "ten_00000000-0000-0000-0000-000000000002", None),
+            ("ten_example", "ten_example", None),
+            (
+                "00000000-0000-0000-0000-000000000001",
+                "00000000-0000-0000-0000-000000000001",
+                None,
+            ),
+            (f"{_TENANT}x", f"{_TENANT}x", None),
+            (None, _TENANT, None),
+            (_TENANT, None, None),
+        ],
+        ids=[
+            "match",
+            "external_id_in_capitals",
+            "tenant_id_in_capitals",
+            "mismatch",
+            "not_a_uuid",
+            "no_prefix",
+            "trailing_characters",
+            "no_external_id",
+            "no_tenant_id",
+        ],
+    )
+    def test_only_a_tenant_id_both_fields_agree_on(
+        self, external_id: str | None, tenant_id: str | None, expected: str | None
+    ) -> None:
+        organization: dict[str, object] = {
+            "id": "org_a",
+            "metadata": {} if tenant_id is None else {"tenant_id": tenant_id},
+        }
+        if external_id is not None:
+            organization["external_id"] = external_id
+        assert applicable_customer_id(organization) == expected
+
+
+def _organization_answer(body: dict[str, object]):
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == "/organizations/org_a"
+        return httpx.Response(200, json={"id": "org_a", **body})
+
+    return handler
+
+
+class TestWhatSignInLinks:
+    async def test_an_applicable_organization_is_linked_by_its_customer_and_name(
+        self,
+    ) -> None:
+        directory = _directory(
+            _organization_answer(
+                {
+                    "name": "Acme",
+                    "external_id": _TENANT.upper(),
+                    "metadata": {"tenant_id": _TENANT},
+                }
+            )
+        )
+        assert await directory.linkable_organization("org_a") == DirectoryOrganization(
+            workos_organization_id="org_a", customer_id=_TENANT, name="Acme"
+        )
+
+    async def test_one_that_is_not_applicable_is_none(self) -> None:
+        directory = _directory(
+            _organization_answer({"name": "Acme", "metadata": {"tenant_id": _TENANT}})
+        )
+        assert await directory.linkable_organization("org_a") is None
+
+    async def test_one_with_no_name_is_unavailable(self) -> None:
+        directory = _directory(
+            _organization_answer(
+                {"external_id": _TENANT, "metadata": {"tenant_id": _TENANT}}
+            )
+        )
+        with pytest.raises(DirectoryUnavailable):
+            await directory.linkable_organization("org_a")
+
+    async def test_workos_failing_is_unavailable(self) -> None:
+        directory = _directory(lambda request: httpx.Response(500))
+        with pytest.raises(DirectoryUnavailable):
+            await directory.linkable_organization("org_a")
 
 
 class TestChangesFromSwitch:
@@ -455,10 +550,15 @@ class TestChangesThroughTheMembersService:
         with pytest.raises(DirectoryRefusal, match="add them there first"):
             await directory.prepare_change(LINKED, "user_bob", "org_admin", _no_token)  # type: ignore[arg-type]
 
-    async def test_adding_someone_is_still_refused(self) -> None:
+    async def test_joining_without_the_organizations_invitation_is_refused(
+        self,
+    ) -> None:
         directory = _with_members({}, [])
 
-        with pytest.raises(DirectoryRefusal):
+        with pytest.raises(
+            DirectoryRefusal,
+            match="Accept the email invitation to this organization first.",
+        ):
             await directory.join(LINKED, "bob", "member")  # type: ignore[arg-type]
 
 

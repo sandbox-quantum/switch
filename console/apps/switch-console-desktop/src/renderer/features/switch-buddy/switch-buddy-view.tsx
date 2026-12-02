@@ -1,3 +1,4 @@
+import { BUDDY_PRESET_CHATS } from '@switch-console/chat-ui/model/buddy-welcome-message';
 import { BUDDY_ICON_URL } from '@switch-console/chat-ui/model/switch-buddy';
 import { Button } from '@switch-console/chat-ui/primitives/button';
 import { SidebarMenuRow } from '@switch-console/chat-ui/primitives/sidebar';
@@ -68,7 +69,7 @@ const SwitchBuddyPanel = observer(function SwitchBuddyPanel() {
 
   const connect = () => {
     if (workspaceId === null) return;
-    reportBuddyStep('setup_opened', null);
+    reportBuddyStep('setup_opened', null, serverId);
     showModal('buddySetupModal', {
       serverId,
       workspaceId,
@@ -102,6 +103,14 @@ const SwitchBuddyPanel = observer(function SwitchBuddyPanel() {
             </span>
             <span className="min-w-0 flex-1 truncate">{BUDDY_CHAT_NAME}</span>
           </SidebarMenuRow>
+          {BUDDY_PRESET_CHATS.map((preset) => (
+            <SidebarMenuRow key={preset.key} isActive={false} onClick={() => {}}>
+              <span className="flex size-6 shrink-0 items-center justify-center">
+                <MessageSquare className="size-4 text-foreground-muted" />
+              </span>
+              <span className="min-w-0 flex-1 truncate">{preset.name}</span>
+            </SidebarMenuRow>
+          ))}
         </Section>
         <Section title="Rooms">
           <p className="px-2 py-1 text-xs text-foreground-muted">Not in any room yet.</p>

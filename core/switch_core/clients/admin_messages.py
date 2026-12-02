@@ -133,6 +133,9 @@ class AdminMessageType(StrEnum):
     # A person's message or command refused because its room is frozen or
     # archived (`room_read_only.py`), told to them.
     ROOM_READ_ONLY = "room_read_only"
+    # A file a person posted that never reached the room (too large, or the
+    # platform would not hand it over), told to them.
+    ATTACHMENT_NOT_RELAYED = "attachment_not_relayed"
 
 
 def admin_extra_content(message_type: AdminMessageType | None) -> dict[str, object]:

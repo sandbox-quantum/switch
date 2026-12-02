@@ -30,6 +30,7 @@ from switch_core.bridges.agent.protocol.agent_connections import (
     Closure,
 )
 from switch_core.bridges.agent.protocol.positions import OWN_EVENTS
+from switch_core.telemetry.pseudonyms import Pseudonyms
 from switch_core.telemetry.service import TelemetryService
 from switch_core.telemetry.sink import TelemetryRecord
 
@@ -147,6 +148,7 @@ class TestASessionIsTheAgentNotTheConnection:
             telemetry_environment="prod",
             telemetry_internal=False,
             deployment_kind="self_hosted",
+            pseudonyms=Pseudonyms(bytes(32)),
         )
         reporter = SessionReporter(service, registry)
         registry.set_close_listener(reporter.on_close)
@@ -172,7 +174,7 @@ class TestASessionIsTheAgentNotTheConnection:
         conn = registry.get(cid)
         assert conn is not None
         await reporter.started(
-            SimpleNamespace(metadata_={"known_agent_type": "codex"}),  # type: ignore[arg-type]
+            SimpleNamespace(metadata_={"known_agent_type": "codex"}, owner_id=None),  # type: ignore[arg-type]
             conn,
         )
 
@@ -238,6 +240,32 @@ class TestASessionIsTheAgentNotTheConnection:
 
         assert self._names(sink) == ["agent_connected", "agent_disconnected"]
         assert sink.sent[1].properties["reason"] == "heartbeat_lapsed"
+
+    async def test_the_end_is_the_owners_like_the_start(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Reported from the grace task, which no request is bound to, but as
+        the agent's owner, so a session's two halves join up per person."""
+        monkeypatch.setattr(session_reporter, "_RECONNECT_GRACE_SECONDS", 0.05)
+        registry = AgentConnectionRegistry()
+        sink = _RecordingSink()
+        reporter = self._reporter(sink, registry)
+
+        cid = self._open(registry)
+        conn = registry.get(cid)
+        assert conn is not None
+        await reporter.started(
+            SimpleNamespace(
+                metadata_={"known_agent_type": "codex"}, owner_id="owner-1"
+            ),  # type: ignore[arg-type]
+            conn,
+        )
+        registry.close(cid, HEARTBEAT_LAPSED)
+        await asyncio.sleep(0.15)
+        await _settle()
+
+        owner = Pseudonyms(bytes(32)).of("owner-1").user_id
+        assert [r.identity.get("user_id") for r in sink.sent] == [owner, owner]
 
     async def test_the_duration_spans_the_whole_session(
         self, monkeypatch: pytest.MonkeyPatch

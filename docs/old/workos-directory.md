@@ -25,6 +25,10 @@ off by default; this page says what works today and what does not yet.
   table in `GATEWAY_OIDC_SETUP.md`. Accounts are WorkOS users:
   `switch-accounts create` is refused, and a person joins an organization by
   its invitation.
+- WorkOS organizations made by Switch Trust. Each one's `external_id` is a
+  tenant id (`ten_` and a hyphenated UUID) equal to its `metadata.tenant_id`.
+  Switch links only such organizations, at sign-in or with
+  `switch-link-workos`.
 - `GATEWAY_SIGNUP_MODE=invite_only` or `open`; the server refuses to start
   with `default_tenant`. Under `invite_only` nobody but the operator creates
   an organization. Under `open` someone with no workspace may create one
@@ -44,10 +48,12 @@ combination the server would refuse.
 
 ## Linking
 
-Nothing is linked automatically. An operator links each Switch organization to
-the one WorkOS organization it follows, and links existing accounts to their
-WorkOS users, with `switch-link-workos` (run where switch-core runs, with the
-same configuration):
+The first sign-in of any member of a WorkOS organization that no Switch
+organization follows makes the Switch organization and links it (see "At
+sign-in"). An operator links an existing Switch organization to the one
+WorkOS organization it follows, and links existing accounts to their WorkOS
+users, with `switch-link-workos` (run where switch-core runs, with the same
+configuration):
 
 ```
 switch-link-workos organization <switch organization id> <WorkOS organization id>
@@ -74,8 +80,10 @@ Two flags are for moving a server:
 
 - **Organizations.** Only the linked WorkOS organization counts: being in, or
   `org_admin` of, any other WorkOS organization, even one beneath the same
-  customer, gives nothing in Switch. A WorkOS organization's metadata never
-  links it. The link is recorded in the organization's audit log.
+  customer, gives nothing in Switch. Switch links a WorkOS organization only
+  if its `external_id` is a tenant id equal to its `metadata.tenant_id`. The
+  command refuses any other. Switch reads `external_id` only when it links.
+  The link is recorded in the organization's audit log.
 - **Accounts.** Signing in through WorkOS never joins an existing Switch
   account by email address; someone whose address already has an account is
   refused until it is linked. `accounts` links an account when exactly one
@@ -86,8 +94,24 @@ Two flags are for moving a server:
 
 ## At sign-in
 
-When someone signs in, Switch reads their WorkOS memberships and, for each
-linked organization:
+When someone signs in, Switch reads their WorkOS memberships. For each WorkOS
+organization of theirs that no Switch organization follows, Switch reads the
+organization. If it can be linked (see "Linking"), Switch makes a Switch
+organization with its name and customer id, and links it. Nobody is its
+creator, and it counts against nobody's allowance. The audit log records the
+link with no actor and `source` `sign_in`. The mirror brings in the other
+members at its next pass.
+
+None of these failures stops the sign-in:
+
+- An organization that cannot be linked is logged at `warning`.
+- If WorkOS cannot be read or the row cannot be written, the failure is
+  logged at `warning` and counted in `switch.workos.link_failed`.
+- If another Switch organization already holds the customer id, nothing
+  changes. A warning names the WorkOS organization and the customer id (see
+  "Unlink and merge").
+
+Then, for each linked organization:
 
 - adds them if WorkOS lists them and Switch does not, with WorkOS's role
   (`org_admin` is Org Admin; every other WorkOS role is Member);
@@ -105,6 +129,20 @@ counted in `switch.workos.workspace_setup_failed` with `stage` `sign_in`,
 and their next sign-in tries again. The mirror's full check adds every
 member to the organization's workspaces too; a failure there is counted
 with `stage` `daily_check`, and the next check tries again.
+
+A person left in no workspace sees "Switch Rooms couldn't connect your
+organization" with "Sign in again", which runs all of this again.
+
+## Unlink and merge
+
+Switch has no command to unlink an organization. Ask engineering to fix a
+wrong link or a second Switch organization for one customer. A second one can
+appear when sign-in makes one for a customer whose existing Switch
+organization was never linked.
+
+Never use `switch-purge-organization` on a linked organization to remove a
+duplicate. The purge deletes the customer's WorkOS organization and has
+Switch Trust delete its room sessions.
 
 ## First workspace
 
@@ -324,7 +362,23 @@ as for anyone the organization has in WorkOS, and they join each of its open
 workspaces as every member does.
 
 Invitations to one of a workspace's own links, which Switch sends itself,
-still can't add someone new to a linked organization.
+still can't add someone new to a linked organization: accepting one is
+refused with "Accept the email invitation to this organization first."
+
+In the dashboard, Organization settings › Users invites through the
+organization's account settings wherever they take changes: Invite users
+opens the same email dialog as a workspace's, asking for one or more email
+addresses and a role (Viewer or Org Admin; Org Admin warns that the person
+also becomes Org Admin in Switch Trust, with billing permissions), with no
+shareable link, as an invitation there is for one address. The invitations
+are listed below the users, pending ones and those that expired in the last
+30 days (the rest under "Show ended"): a pending one can be resent or
+revoked, and an expired one is resent as a new invitation to the same
+address and role. What the service refuses is shown in its words. An admin
+whose sign-in to the organization has to be done again is sent to do it,
+and the invitations still to send, the resend or the revoke are made on
+coming back, as a member change is. An organization whose members are
+Switch's own keeps its workspace invite links.
 
 ## Creating an organization
 
@@ -340,10 +394,10 @@ Switch reads the person's WorkOS memberships and refuses with 409 if they're
 in an organization and created none of them. Who created one is the
 service's own record, the organization's `created_by` metadata, or the one
 the service answered them with before (`users.created_directory_organization_id`).
-Someone who created their organization in Trust, which Switch doesn't follow
-yet, connects it by creating one here. `GET /auth/session` runs the same
-check for someone in no workspace, so creating is offered only when it would
-be allowed, and never to the operator.
+Someone who created their organization in Trust gets it linked at their
+next sign-in, if it can be linked (see "At sign-in"). `GET /auth/session`
+runs the same check for someone in no workspace, so creating is offered only
+when it would be allowed, and never to the operator.
 
 Switch reads the organization back with its API key and links it at once:
 the customer id from its `tenant_id` metadata and the WorkOS organization's
@@ -379,9 +433,9 @@ too, with a message saying to accept it in the dashboard. Where
 organizations are kept in Switch, the web sign-up asks for the license once
 the workspace is made, as before. Someone who may not create one is told
 why: they aren't in an organization yet, so to ask an admin; they're in one
-Switch doesn't follow yet (`in_unfollowed_organization`), so to get it
-connected; or WorkOS couldn't be read (`organizations_unreadable`), with a
-"Try again". They're offered to sign in again, which picks up an invitation
+Switch couldn't connect (`in_unfollowed_organization`), so to sign in again
+or contact support; or WorkOS couldn't be read
+(`organizations_unreadable`), with a "Try again". They're offered to sign in again, which picks up an invitation
 or a membership made meanwhile. With several organizations, the picker says
 "Choose an organization", since each has its one workspace.
 
@@ -438,11 +492,13 @@ waiting for something outside Switch; run the same command again later.
 
 On a linked organization's Organization page, the Members section says that
 its members and Org Admins come from the organization's account settings
-(WorkOS). With changes sent to WorkOS (above), it offers every change but
-adding someone, and says the admin may be asked to sign in again. Without, it does not offer making a member Org Admin; removing someone
-or making an Org Admin a Member is still offered: it ends their access at
-once, and the page says it lasts only until WorkOS is read again (their next
-sign-in, or the daily check) unless the same change is made there. The
+(WorkOS). With changes sent to WorkOS (above), it offers every change,
+inviting someone new included ("Inviting people"), and says the admin may be
+asked to sign in again. Without, it does not offer making a member Org Admin;
+removing someone or making an Org Admin a Member is still offered: it ends
+their access at once, and the page says it lasts only until WorkOS is read
+again (their next sign-in, or the daily check) unless the same change is made
+there. The
 platform operator, on a linked organization with no admin, is told the admin
 has to be made in WorkOS. The workspace pages and the organization's Users
 page offer no workspace changes (see Workspaces).
@@ -454,8 +510,6 @@ page offer no workspace changes (see Workspaces).
   WorkOS. Making someone Org Admin is refused too, and a removal or demotion
   changes only Switch; whatever WorkOS still grants comes back at the next
   sign-in or check.
-- The dashboard has no form for the organization invitations yet: the routes
-  are there for one.
 - Without `MEMBERS_SERVICE_URL`, a new organization created on the server,
   by an operator or by someone signing up under `open`, is Switch's own until
   it is linked.

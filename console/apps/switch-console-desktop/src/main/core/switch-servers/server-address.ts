@@ -7,6 +7,7 @@ import {
   urlHost,
   urlOrigin,
 } from '@shared/core/switch-servers/switch-servers';
+import { CLIENT_HEADERS } from './client-header';
 import { clearDashboardUrl, listServers, setDashboardUrl } from './servers-store';
 
 const PROBE_TIMEOUT_MS = 5000;
@@ -70,7 +71,7 @@ export async function assertServerAddress(url: string): Promise<void> {
   let response: Response;
   try {
     response = await fetch(`${url.replace(/\/+$/, '')}/health`, {
-      headers: { Accept: 'application/json' },
+      headers: { Accept: 'application/json', ...CLIENT_HEADERS },
       signal: AbortSignal.timeout(PROBE_TIMEOUT_MS),
     });
   } catch (error) {
@@ -94,7 +95,7 @@ export async function servesDashboard(origin: string): Promise<boolean | null> {
   let response: Response;
   try {
     response = await fetch(`${origin.replace(/\/+$/, '')}/`, {
-      headers: { Accept: 'text/html' },
+      headers: { Accept: 'text/html', ...CLIENT_HEADERS },
       signal: AbortSignal.timeout(PROBE_TIMEOUT_MS),
     });
   } catch (error) {

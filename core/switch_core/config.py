@@ -56,6 +56,9 @@ _PG_INTERVAL_RE = re.compile(r"^\d+\s*(us|ms|s|min|h|d)?$")
 # worth catching at startup rather than at the first `GRANT`. The 63-character
 # cap matches Postgres's own `NAMEDATALEN` limit.
 _DB_ROLE_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,62}$")
+# What a multipart upload adds around one file: boundaries, part headers and
+# the caption and thread fields.
+_MULTIPART_HEADROOM_BYTES = 1024 * 1024
 # The longest short name a Teams app manifest takes.
 _TEAMS_APP_SHORT_NAME_LIMIT = 30
 # A Microsoft partner ID: digits, and a Teams manifest takes at most 10.
@@ -154,6 +157,9 @@ _RESERVED_OIDC_PARAMS = frozenset(
 # application's client and changes when an environment adds a custom auth
 # domain: a WorkOS user id is unique across WorkOS, so one fixed name keys
 # them for good.
+# Switch Trust's public web app (`SwitchConfig.trust_app_url`'s default).
+PUBLIC_TRUST_APP_URL = "https://app.switchagents.ai"
+
 WORKOS_IDENTITY_ISSUER = "https://api.workos.com/user_management"
 
 
@@ -902,6 +908,26 @@ class SwitchConfig(BaseSettings):
 
     frontend_base_url: str | None = None
 
+    # Switch Trust's web app, which the dashboard's product switcher opens:
+    # the public one unless this deployment pairs with another (a staging
+    # Trust, say).
+    trust_app_url: str = PUBLIC_TRUST_APP_URL
+
+    @field_validator("trust_app_url", mode="before")
+    @classmethod
+    def _check_trust_app_url(cls, value: object) -> object:
+        # `TRUST_APP_URL=` is how an env file leaves it to the default.
+        if value is None or (isinstance(value, str) and not value.strip()):
+            return PUBLIC_TRUST_APP_URL
+        if not isinstance(value, str):
+            return value
+        parts = urlsplit(value.strip())
+        if parts.scheme != "https" or not parts.netloc:
+            raise ValueError(
+                f"TRUST_APP_URL must be an https:// address, not {value!r}"
+            )
+        return value.strip().rstrip("/")
+
     # Public origin (scheme + host, no path) of the Switch API — the same host
     # Switch Console reports as its `server`, e.g. https://switch-api.<tailnet>.ts.net.
     # Distinct from `frontend_base_url`, which is the operator UI. Powers the
@@ -1109,6 +1135,14 @@ class SwitchConfig(BaseSettings):
             self.agent_media_max_files * self.agent_media_max_bytes
             + UPLOAD_FORM_OVERHEAD_BYTES
         )
+
+    # The longest request body the HTTP server accepts; a longer one is
+    # answered 413 (`request_body_limit.py`). The routes that take attachments
+    # have their own, larger limit, because an agent posts several files in one
+    # request; it has to leave room for at least one file of
+    # `agent_media_max_bytes` and its multipart framing.
+    request_body_max_bytes: int = Field(default=32 * 1024 * 1024, ge=1)
+    attachment_upload_max_bytes: int = Field(default=256 * 1024 * 1024, ge=1)
 
     # The longest message, in characters, a sender may write to a room. Every
     # room row is copied to each agent in the room, so one message costs this
@@ -1674,6 +1708,16 @@ class SwitchConfig(BaseSettings):
                     f"{self.telemetry_timeout_seconds!r}."
                 )
 
+        if (
+            self.attachment_upload_max_bytes
+            < self.agent_media_max_bytes + _MULTIPART_HEADROOM_BYTES
+        ):
+            raise ValueError(
+                "ATTACHMENT_UPLOAD_MAX_BYTES must leave room for one attachment of "
+                f"AGENT_MEDIA_MAX_BYTES ({self.agent_media_max_bytes}) and "
+                f"{_MULTIPART_HEADROOM_BYTES} bytes of multipart framing, got "
+                f"{self.attachment_upload_max_bytes}."
+            )
         if self.template_max_bytes < 1:
             raise ValueError(
                 f"TEMPLATE_MAX_BYTES must be at least 1, got {self.template_max_bytes}."

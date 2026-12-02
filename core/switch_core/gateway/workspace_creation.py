@@ -6,8 +6,10 @@ adds a workspace to an organization its `org_admin` is in. `POST /tenants` is
 the first of those under its old name, kept for one release. What they share
 is here: the per-person allowance, slugs, and the provisioning itself.
 
-Switch makes a "Default" workspace for each organization linked to a
-directory (`ensure_default_workspace`).
+At sign-in, Switch makes and links the row of each directory organization it
+does not follow yet (`link_directory_organization`). It makes a "Default"
+workspace for each organization linked to a directory
+(`ensure_default_workspace`).
 """
 
 from __future__ import annotations
@@ -16,6 +18,7 @@ import logging
 import re
 import secrets
 import uuid
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 
 from fastapi import HTTPException, Response
@@ -38,6 +41,7 @@ from switch_core.db.audit import (
 from switch_core.db.models import Organization, OrganizationMember, Tenant, User
 from switch_core.db.session_scope import organization_session, tenant_session
 from switch_core.db.stores.organization_store import (
+    OrganizationCustomerTaken,
     OrganizationFollowedAlready,
     OrganizationSlugTaken,
     OrganizationStore,
@@ -50,6 +54,7 @@ from switch_core.gateway.auth import (
     SignedIn,
     creation_refusal,
     every_workspace_of,
+    list_tenant_memberships,
     set_session_cookie,
 )
 from switch_core.gateway.dependencies import current_telemetry
@@ -80,10 +85,13 @@ from switch_core.organization_directory import (
     OrganizationDirectory,
 )
 from switch_core.organization_mirror import (
+    ORGANIZATION_CREATED,
+    SIGN_IN,
     bring_in_memberships,
     ensure_workspace_memberships,
 )
 from switch_core.telemetry import emit_safely
+from switch_core.telemetry.people import report_workspace_join
 from switch_core.tenant_context import no_tenant
 
 logger = logging.getLogger(__name__)
@@ -100,8 +108,7 @@ _LOCK_NOT_AVAILABLE = "55P03"
 # The one workspace of an organization the directory keeps, as the directory
 # names it too.
 DEFAULT_WORKSPACE_NAME = "Default"
-# What a workspace creating an organization joins records as its source.
-ORGANIZATION_CREATED_SOURCE = "organization_created"
+ORGANIZATION_CREATED_SOURCE = ORGANIZATION_CREATED
 
 
 def _derive_slug(name: str) -> str:
@@ -596,10 +603,17 @@ async def create_recorded_organization(
     except BaseException:
         await _discard(organization_directory, planned)
         raise
+    first_workspace = not await list_tenant_memberships(
+        session_factory, user_store, creator.id
+    )
     tenant = await _directory_workspace(
         session_factory, user_store, client_lifecycle, organization.id, creator.id
     )
-    emit_safely(current_telemetry(), "workspace_created", {"new_organization": True})
+    emit_safely(
+        current_telemetry(),
+        "workspace_created",
+        {"new_organization": True, "is_first_workspace": first_workspace},
+    )
     return organization, tenant, True
 
 
@@ -614,40 +628,109 @@ async def _create_directory_organization_row(
     `role` member, committed together: the workspace comes after
     (`_directory_workspace`). Raises `OrganizationFollowedAlready` when an
     organization here follows the same one already."""
-    for slug in planned.organization_slugs:
+
+    async def add_creator(session: AsyncSession, organization: Organization) -> None:
+        session.add(
+            OrganizationMember(
+                organization_id=organization.id, user_id=creator.id, role=role
+            )
+        )
+        await record_organization_audit_event(
+            session,
+            organization_id=organization.id,
+            actor_user_id=creator.id,
+            action=OrganizationAuditAction.ORGANIZATION_CREATED,
+            target_type="organization",
+            target_id=organization.id,
+            details={"name": organization.name, "slug": organization.slug},
+        )
+
+    return await _insert_directory_organization(
+        session_factory,
+        organization_store,
+        planned.recorded,
+        planned.name,
+        planned.organization_slugs,
+        add_creator,
+    )
+
+
+async def link_directory_organization(
+    session_factory: async_sessionmaker[AsyncSession],
+    organization_store: OrganizationStore,
+    recorded: DirectoryOrganization,
+) -> None:
+    """At sign-in, make the row of a directory organization that no
+    organization here follows yet, with no member. Its members, Default
+    workspace and workspace memberships come later, as for any linked
+    organization. The row counts against nobody's allowance."""
+    assert recorded.name is not None
+
+    async def record_link(session: AsyncSession, organization: Organization) -> None:
+        await record_organization_audit_event(
+            session,
+            organization_id=organization.id,
+            actor_user_id=None,
+            action=OrganizationAuditAction.LINKED_TO_DIRECTORY,
+            target_type="organization",
+            target_id=organization.id,
+            details={
+                "workos_organization_id": recorded.workos_organization_id,
+                "customer_id": recorded.customer_id,
+                "source": SIGN_IN,
+            },
+        )
+
+    try:
+        await _insert_directory_organization(
+            session_factory,
+            organization_store,
+            recorded,
+            recorded.name,
+            _slugs_for(recorded.name, directory_named=True),
+            record_link,
+        )
+    except OrganizationFollowedAlready:
+        # Another sign-in or a create linked it first.
+        return
+    except OrganizationCustomerTaken:
+        logger.warning(
+            "WorkOS organization %s was not linked because another organization "
+            "holds its customer %s",
+            recorded.workos_organization_id,
+            recorded.customer_id,
+        )
+
+
+async def _insert_directory_organization(
+    session_factory: async_sessionmaker[AsyncSession],
+    organization_store: OrganizationStore,
+    recorded: DirectoryOrganization,
+    name: str,
+    slugs: list[str],
+    write_with_it: Callable[[AsyncSession, Organization], Awaitable[None]],
+) -> Organization:
+    """Insert the row of directory organization `recorded` under the first
+    free slug, with what `write_with_it` adds in the same commit."""
+    for slug in slugs:
         organization = Organization(
             id=str(uuid.uuid4()),
-            name=planned.name,
+            name=name,
             slug=slug,
-            workos_organization_id=planned.recorded.workos_organization_id,
-            customer_id=planned.recorded.customer_id,
+            workos_organization_id=recorded.workos_organization_id,
+            customer_id=recorded.customer_id and recorded.customer_id.lower(),
         )
         try:
             async with organization_session(
                 session_factory, organization.id
             ) as session:
                 await organization_store.create(session, organization)
-                session.add(
-                    OrganizationMember(
-                        organization_id=organization.id,
-                        user_id=creator.id,
-                        role=role,
-                    )
-                )
-                await record_organization_audit_event(
-                    session,
-                    organization_id=organization.id,
-                    actor_user_id=creator.id,
-                    action=OrganizationAuditAction.ORGANIZATION_CREATED,
-                    target_type="organization",
-                    target_id=organization.id,
-                    details={"name": organization.name, "slug": organization.slug},
-                )
+                await write_with_it(session, organization)
                 await session.commit()
         except OrganizationSlugTaken:
             continue
         return organization
-    raise _no_free_slug("organization", planned.name)
+    raise _no_free_slug("organization", name)
 
 
 async def _open_followed_organization(
@@ -663,11 +746,13 @@ async def _open_followed_organization(
     does, and open its workspace. Nothing is made."""
     workos_organization_id = planned.recorded.workos_organization_id
     assert workos_organization_id is not None
-    listed = await bring_in_memberships(
-        session_factory,
-        creator.id,
-        [DirectoryMembership(workos_organization_id, role)],
-    )
+    listed = (
+        await bring_in_memberships(
+            session_factory,
+            creator.id,
+            [DirectoryMembership(workos_organization_id, role)],
+        )
+    ).listed
     if not listed:
         raise DirectoryUnavailable(
             "The organization your organization's account answered with can't "
@@ -962,6 +1047,9 @@ async def _add_creator(
     failure here leaves a workspace nobody belongs to — so it is logged with
     what an operator needs to repair it.
     """
+    first_workspace = not await list_tenant_memberships(
+        session_factory, user_store, creator_id
+    )
     try:
         async with tenant_session(session_factory, tenant.id) as session:
             await user_store.add_membership(
@@ -970,6 +1058,13 @@ async def _add_creator(
                 user_id=creator_id,
                 role="admin",
                 organization_role=organization_role,
+            )
+            report_workspace_join(
+                session,
+                current_telemetry(),
+                via="created",
+                role="admin",
+                person=creator_id,
             )
             await record_audit_event(
                 session,
@@ -1021,7 +1116,10 @@ async def _add_creator(
     emit_safely(
         current_telemetry(),
         "workspace_created",
-        {"new_organization": new_organization is not None},
+        {
+            "new_organization": new_organization is not None,
+            "is_first_workspace": first_workspace,
+        },
     )
 
 
