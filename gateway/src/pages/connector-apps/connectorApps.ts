@@ -372,7 +372,7 @@ export function setupInstructions(
   if (app.slug === ASANA)
     return [
       {
-        text: "In Asana's developer console, create a new app and choose MCP app as its type. An API app's sign-ins are refused by Asana's MCP server. Use an Asana account your organization owns: deleting the app disconnects everyone.",
+        text: "In Asana's developer console, create a new app and choose MCP app as its type. Asana refuses sign-ins through an API app. Use an Asana account your organization owns: deleting the app disconnects everyone.",
         copy: [],
         link: { label: "Open the developer console", href: "https://app.asana.com/0/my-apps" },
         items: [],
