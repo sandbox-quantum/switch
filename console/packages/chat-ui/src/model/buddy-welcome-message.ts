@@ -38,6 +38,18 @@ export function buddyWelcomeMessage({
   ].join('\n');
 }
 
+/**
+ * switch-buddy's first message in its Welcome! chat in the web dashboard,
+ * made at the end of getting started there, once buddy has already greeted
+ * the person by name: where they are, then the choice of messaging app the
+ * setup cards under it offer.
+ */
+export const GATEWAY_BUDDY_WELCOME_MESSAGE = [
+  'Welcome to the Gateway!',
+  'This is one of the places where you can interact with your team and agents, me included 🙂',
+  'We can move straight to the messaging app you prefer, or stay here. Your choice:',
+].join('\n\n');
+
 /** A pre-loaded direct chat seeded under switch-buddy on first open. */
 export type BuddyPresetChat = {
   /** Stable key used in the deterministic request id (`buddy-preset:<agentId>:<key>`). */

@@ -241,8 +241,8 @@ describe("welcomeChat", () => {
       },
     ]);
     expect(
-      await welcomeChat({ agentId: "a1", agentName: "switch-buddy-ada", firstName: "Ada" }),
-    ).toBe("r1");
+      await welcomeChat({ agentId: "a1", agentName: "switch-buddy-ada" }),
+    ).toEqual({ roomId: "r1", created: false });
     expect(client.createChat).not.toHaveBeenCalled();
   });
 
@@ -257,8 +257,8 @@ describe("welcomeChat", () => {
       },
     ]);
     expect(
-      await welcomeChat({ agentId: "a1", agentName: "switch-buddy-ada", firstName: "Ada" }),
-    ).toBe("r-tips");
+      await welcomeChat({ agentId: "a1", agentName: "switch-buddy-ada" }),
+    ).toEqual({ roomId: "r-tips", created: false });
     expect(client.createChat).not.toHaveBeenCalled();
   });
 
@@ -268,8 +268,8 @@ describe("welcomeChat", () => {
       Promise.resolve({ roomId: `r-${params.name}` }),
     );
     expect(
-      await welcomeChat({ agentId: "a1", agentName: "switch-buddy-ada", firstName: "Ada" }),
-    ).toBe("r-Welcome!");
+      await welcomeChat({ agentId: "a1", agentName: "switch-buddy-ada" }),
+    ).toEqual({ roomId: "r-Welcome!", created: true });
     const calls = client.createChat.mock.calls.map(
       ([arg]) => arg as { agentIds: string[]; name: string; greeting: string },
     );
@@ -282,6 +282,6 @@ describe("welcomeChat", () => {
     ]);
     const welcome = calls.at(-1)!;
     expect(welcome.agentIds).toEqual(["a1"]);
-    expect(welcome.greeting).toContain("Ada");
+    expect(welcome.greeting).toContain("Welcome to the Gateway!");
   });
 });
