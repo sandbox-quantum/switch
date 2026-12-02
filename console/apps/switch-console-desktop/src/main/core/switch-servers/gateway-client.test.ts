@@ -106,6 +106,7 @@ const {
   createRoom,
   deleteBridge,
   deleteRoom,
+  CloudBoxesFullError,
   ensureCloudMachine,
   fetchAuthConfig,
   probeGateway,
@@ -2770,6 +2771,44 @@ describe('sign-up support', () => {
     await expect(ensureCloudMachine(SERVER)).rejects.toThrow(
       new Error('Cloud machines are not offered here.')
     );
+  });
+
+  it('raises the per-person cloud box limit as its own refusal, with the server’s number', async () => {
+    const detail = 'You have a cloud box in 2 workspaces, which is the most you can have.';
+    fetchMock.mockResolvedValueOnce(
+      errorResponse(409, JSON.stringify({ detail, code: 'person_boxes_full', max: 2 }))
+    );
+    const refusal = await ensureCloudMachine(SERVER).catch((error: unknown) => error);
+    expect(refusal).toBeInstanceOf(CloudBoxesFullError);
+    expect(refusal).toMatchObject({ name: 'CloudBoxesFullError', message: detail, max: 2 });
+  });
+
+  it('leaves the limit unnumbered when the refusal carries no usable number', async () => {
+    for (const max of [undefined, 0, -1, 2.5, '8']) {
+      fetchMock.mockResolvedValueOnce(
+        errorResponse(409, JSON.stringify({ detail: 'Full.', code: 'person_boxes_full', max }))
+      );
+      await expect(ensureCloudMachine(SERVER)).rejects.toMatchObject({
+        name: 'CloudBoxesFullError',
+        max: null,
+      });
+    }
+  });
+
+  it('no longer has a refusal of its own for a box serving another workspace', async () => {
+    fetchMock.mockResolvedValueOnce(
+      errorResponse(409, JSON.stringify({ detail: 'In use.', code: 'box_one_workspace' }))
+    );
+    await expect(ensureCloudMachine(SERVER)).rejects.toThrow(new Error('In use.'));
+  });
+
+  it('raises any other coded refusal as the server’s explanation, as before', async () => {
+    fetchMock.mockResolvedValueOnce(
+      errorResponse(409, JSON.stringify({ detail: 'None free.', code: 'no_machine_free' }))
+    );
+    const refusal = await ensureCloudMachine(SERVER).catch((error: unknown) => error);
+    expect(refusal).not.toBeInstanceOf(CloudBoxesFullError);
+    expect(refusal).toEqual(new Error('None free.'));
   });
 });
 

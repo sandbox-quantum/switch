@@ -1,5 +1,12 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { createBuddy, type CreateBuddyDeps, type TemplateRunResult } from './create-buddy';
+import {
+  BOX_NOT_READY_MESSAGE,
+  BOX_READY_RETRY_MS,
+  BOX_READY_WAIT_MS,
+  createBuddy,
+  type CreateBuddyDeps,
+  type TemplateRunResult,
+} from './create-buddy';
 
 describe('createBuddy', () => {
   const person = { name: 'Alice', email: 'alice@example.com' };
@@ -160,5 +167,50 @@ describe('createBuddy', () => {
     expect(deps.runTemplate).toHaveBeenCalledTimes(3);
     const names = vi.mocked(deps.runTemplate).mock.calls.map((call) => call[0].agentName);
     expect(new Set(names).size).toBe(3);
+  });
+
+  describe('on a Switch Cloud box getting ready (10a)', () => {
+    function fakeClock() {
+      let clock = 0;
+      const waits: number[] = [];
+      deps.now = () => clock;
+      deps.sleep = async (ms) => {
+        waits.push(ms);
+        clock += ms;
+      };
+      return waits;
+    }
+
+    it('waits for the box, trying again, then makes switch-buddy', async () => {
+      vi.mocked(deps.listAgents).mockResolvedValue([]);
+      vi.mocked(deps.runTemplate)
+        .mockResolvedValueOnce({ kind: 'starting' })
+        .mockResolvedValueOnce({ kind: 'starting' })
+        .mockResolvedValueOnce({ kind: 'created', agentId: 'agent-3', name: 'switch-buddy-alice' });
+      const waits = fakeClock();
+
+      const result = await createBuddy(person, provider, machine, deps);
+
+      expect(result).toEqual({ agentId: 'agent-3', name: 'switch-buddy-alice' });
+      expect(waits).toEqual([BOX_READY_RETRY_MS, BOX_READY_RETRY_MS]);
+      // The same name each time: waiting isn't a taken name.
+      expect(vi.mocked(deps.runTemplate).mock.calls.map(([input]) => input.agentName)).toEqual([
+        'switch-buddy-alice',
+        'switch-buddy-alice',
+        'switch-buddy-alice',
+      ]);
+    });
+
+    it('gives up after two minutes in plain words, never "never connected"', async () => {
+      vi.mocked(deps.listAgents).mockResolvedValue([]);
+      vi.mocked(deps.runTemplate).mockResolvedValue({ kind: 'starting' } as TemplateRunResult);
+      const waits = fakeClock();
+
+      await expect(createBuddy(person, provider, machine, deps)).rejects.toThrow(
+        BOX_NOT_READY_MESSAGE
+      );
+      expect(waits.reduce((a, b) => a + b, 0)).toBe(BOX_READY_WAIT_MS);
+      expect(deps.recordRun).not.toHaveBeenCalled();
+    });
   });
 });

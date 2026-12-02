@@ -55,7 +55,7 @@ async def test_summary_has_the_contract_shape(controller_app):  # noqa: F811
     controller_id, agent_ids = await enrolled(app, agents=1)
     expected = json.loads((FIXTURES / "machine_summary_sleeping.json").read_text())
     # The fixture is the v2-off shape, which Switch Console's own test parses
-    # too. With v2 on, the summary also names the backend and carries the
+    # too. With a box cluster, the summary also names the backend and carries the
     # cloud figures; with it off, it is exactly the fixture and none of them.
     # `start` is null here: a v1 machine, and asleep.
     v2_only = ("room", "awake", "start")
@@ -109,8 +109,8 @@ async def test_a_machine_that_never_enrolled_reports_no_usage_or_agents(
         summary["controller_id"],
         summary["sleeping"],
     ) == (None, None, None, [], None, False)
-    # Nothing for Your cloud without a controller report. With
-    # hosted agents v2 off, the summary is as before v2, without those keys.
+    # Nothing for Your cloud without a controller report. Without a box
+    # cluster, the summary is as before boxes, without those keys.
     if box_cluster_on():
         assert (summary["room"], summary["awake"]) == (None, None)
     else:
@@ -158,7 +158,7 @@ async def test_the_disk_says_it_is_the_workspace_only_when_the_box_says_so(
         app, controller_id, sessions_running=0, disk_scope="workspace", **figures
     )
     summary = (await app.client.get(f"/hosted-machines/{app.machine_id}")).json()
-    # The v1/v2 switch: with v2 off, the summary is exactly as before v2.
+    # The box-cluster switch: without a box cluster, the summary is exactly as before boxes.
     if box_cluster_on():
         assert summary["disk"] == {
             "total_bytes": 15,
@@ -211,7 +211,6 @@ async def test_the_disk_says_it_is_the_workspace_only_when_the_box_says_so(
         assert stored["disk"] == {"total_bytes": 15, "available_bytes": 12}
 
 
-@pytest.mark.usefixtures("hosted_v2_on")
 async def test_your_cloud_figures_come_from_this_workspace_s_controller(
     controller_app,  # noqa: F811
 ):
@@ -251,6 +250,7 @@ async def test_other_owners_machines_read_as_missing(controller_app):  # noqa: F
     assert (await app.client.get("/hosted-machines")).json() == {
         "available": True,
         "machines": [],
+        "box_elsewhere": False,
     }
     assert (
         await app.client.get(f"/hosted-machines/{app.machine_id}")
@@ -567,7 +567,8 @@ async def test_every_workspace_may_use_machines_when_none_is_listed(
     listed,
 ):
     """For a box, `"*"` (as a list or bare) admits every workspace and unset
-    admits none. (A v1 owner keeps v1's reading: `test_box_cluster`.)"""
+    admits none; an admitted second workspace then gets a box of its own.
+    (A v1 owner keeps v1's reading: `test_box_cluster`.)"""
     app = controller_app
     await update_machine(app.factory, app.machine_id, backend="box")
     fastapi_app = app.client._transport.app
@@ -590,11 +591,12 @@ async def test_every_workspace_may_use_machines_when_none_is_listed(
         assert joined.status_code == 503
         assert joined.json() == {"detail": "This server does not support cloud agents."}
         return
+    # The list admits the workspace, which gets a box of its own: the first
+    # box still serves only the first workspace.
     assert joined.status_code == 200, joined.text
-    assert joined.json()["machine_id"] == app.machine_id
+    assert joined.json()["machine_id"] != app.machine_id
     assert await tenants_of_cloud_machine(app.factory, app.machine_id) == [
-        TENANT_ZERO_ID,
-        "tenant-b",
+        TENANT_ZERO_ID
     ]
 
 
@@ -686,7 +688,7 @@ async def test_every_account_is_said_with_a_star_only_with_v2_on(
 ):
     app = controller_app
     _allow_users(app, ["*"])
-    expected = box_cluster_on()  # with v2 off, "*" names nobody real
+    expected = box_cluster_on()  # without a box cluster, "*" names nobody real
     assert ((await _ensure(app)).status_code == 200) is expected
     assert (await app.client.get("/hosted-machines")).json()["available"] is expected
 
@@ -815,6 +817,7 @@ async def test_a_workspace_the_machine_does_not_serve_lists_no_machine(
         assert (await app.client.get("/hosted-machines")).json() == {
             "available": False,
             "machines": [],
+            "box_elsewhere": False,
         }
         assert (
             await app.client.get(f"/hosted-machines/{app.machine_id}")
@@ -841,3 +844,66 @@ async def test_stopping_a_ready_machine_reads_as_ready_until_it_stops(
     await observe(app.client, app.machine_id, state="stopping", revision=2)
     summary = (await app.client.get(f"/hosted-machines/{app.machine_id}")).json()
     assert summary["state"] == "stopping"
+
+
+async def test_each_workspace_sees_only_its_own_box(controller_app):  # noqa: F811
+    """A person has a box in each workspace they use: each workspace lists,
+    reads and acts on its own, and another workspace's box of theirs is not
+    found there, as someone else's machine is."""
+    from tests.switch_core.hosted_machine_helpers import seed_machine
+
+    app = controller_app
+    await update_machine(
+        app.factory, app.machine_id, backend="box", tenant_id=TENANT_ZERO_ID
+    )
+    async with app.factory() as session:
+        await add_tenant(session, "tenant-b")
+        await session.commit()
+    with tenant_scope("tenant-b"):
+        async with app.factory() as session:
+            other = await seed_machine(
+                session,
+                owner_id=app.owner_id,
+                state="ready",
+                desired_state="running",
+                stop_reason=None,
+                revision=1,
+                backend="box",
+            )
+            await session.commit()
+            other_id = other.id
+    # Even with a row here, as an older box shared into a second workspace
+    # had, another workspace's box is not this workspace's.
+    async with app.factory() as session:
+        from tests.switch_core.hosted_machine_helpers import add_workspace
+
+        await add_workspace(session, other, created_at=datetime.now(UTC))
+        await session.commit()
+
+    listed = (await app.client.get("/hosted-machines")).json()
+    assert [m["machine_id"] for m in listed["machines"]] == [app.machine_id]
+    # It knows there's a box elsewhere, never which workspace it's in.
+    assert listed["box_elsewhere"] is True
+    assert "tenant-b" not in json.dumps(listed)
+    assert (await app.client.get(f"/hosted-machines/{other_id}")).status_code == 404
+    refused = await app.client.post(
+        f"/hosted-machines/{other_id}/lifecycle", json={"action": "stop", "revision": 1}
+    )
+    assert refused.status_code == 404
+    assert (await machine_of(app.factory, other_id)).desired_state == "running"
+
+    with tenant_scope("tenant-b"):
+        listed_there = (await app.client.get("/hosted-machines")).json()
+        assert [m["machine_id"] for m in listed_there["machines"]] == [other_id]
+        assert listed_there["box_elsewhere"] is True
+        assert (
+            await app.client.get(f"/hosted-machines/{app.machine_id}")
+        ).status_code == 404
+        assert (await _lifecycle(app, "stop", 1)).status_code == 404
+        stopped = await app.client.post(
+            f"/hosted-machines/{other_id}/lifecycle",
+            json={"action": "stop", "revision": 1},
+        )
+        assert stopped.status_code == 200, stopped.text
+    assert (await machine_of(app.factory, app.machine_id)).desired_state == "running"
+    assert (await machine_of(app.factory, other_id)).desired_state == "stopped"

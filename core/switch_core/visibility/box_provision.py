@@ -38,7 +38,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Literal
 
-from sqlalchemy import ColumnElement, func, select
+from sqlalchemy import ColumnElement, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.box_cluster import box_cluster_on
@@ -46,6 +46,7 @@ from switch_core.config import SwitchConfig
 from switch_core.db.audit import ServerAuditAction, record_server_audit_event
 from switch_core.db.models import (
     CloudMachine,
+    HostedMigration,
     HostedPoolBox,
     ServerAuditEvent,
     require_tenant_id,
@@ -61,6 +62,7 @@ from switch_core.db.stores.hosted_machine_store import (
 )
 from switch_core.observability.hosted import (
     record_machine_event,
+    record_pool_fallback,
     record_pool_reap_refused,
     record_pool_refill_seconds,
     record_pool_retired,
@@ -72,6 +74,11 @@ from switch_core.providers.hosted import (
 )
 from switch_core.tenant_context import no_tenant
 from switch_core.visibility.alerts import Condition, Verdict, apply_alert
+from switch_core.visibility.box_identity import (
+    box_keyed_id,
+    box_keyed_id_at,
+    pool_box_keyed_id,
+)
 from switch_core.visibility.dependencies import process_keyed_id_key
 from switch_core.visibility.hosted_access import block_reason, block_reason_in
 from switch_core.visibility.keyed_id import KeyedIdKey, KeyedIdKind
@@ -155,20 +162,43 @@ def box_namespace_for(box_keyed_id: str) -> str:
     return f"{BOX_NAMESPACE_PREFIX}{box_keyed_id}"
 
 
+async def migration_box_namespaces(session: AsyncSession) -> frozenset[str]:
+    """The namespaces of every retried move's boxes, past and current: each
+    held for its person's machine alone, never a pool box's."""
+    key = process_keyed_id_key()
+    if key is None:
+        return frozenset()
+    rows = await session.execute(
+        select(HostedMigration.machine_id, HostedMigration.attempt).where(
+            HostedMigration.attempt > 0
+        )
+    )
+    return frozenset(
+        box_namespace_for(box_keyed_id_at(key, machine_id, generation))
+        for machine_id, attempt in rows.all()
+        for generation in range(1, attempt + 1)
+    )
+
+
 def kind_of(request: ServerAuditEvent) -> Kind:
     """A request's kind; one from before kinds is a `provision`."""
     kind = (request.details or {}).get("kind")
     return kind if kind in KINDS else "provision"  # type: ignore[return-value]
 
 
-async def _recorded_namespace(session: AsyncSession, machine_id: str) -> str | None:
-    """The namespace an earlier claim of this machine's provisions fixed, the
-    latest one, if any: a namespace, once handed out, never changes."""
+async def _recorded_namespace(
+    session: AsyncSession, machine_id: str, box_keyed: str
+) -> str | None:
+    """The namespace an earlier claim of this box's provisions fixed, the
+    latest one, if any: a namespace, once handed out, never changes. Only the
+    machine's box `box_keyed`: a retried move's box doesn't inherit the name
+    of the box before it (`box_identity`)."""
     requests = await session.scalars(
         select(ServerAuditEvent.id).where(
             ServerAuditEvent.action == ACTION,
             ServerAuditEvent.details["phase"].astext == "requested",
             ServerAuditEvent.details["machine_id"].astext == machine_id,
+            ServerAuditEvent.target_id == box_keyed,
         )
     )
     ids = list(requests.all())
@@ -186,6 +216,67 @@ async def _recorded_namespace(session: AsyncSession, machine_id: str) -> str | N
         .limit(1)
     )
     return found if isinstance(found, str) else None
+
+
+async def person_name_holder(
+    session: AsyncSession, key: KeyedIdKey, owner_id: str
+) -> str | None:
+    """The one machine the person-keyed namespace (`agents-user-<person>`)
+    belongs to, now that a person can have a box in each workspace: the
+    machine whose provisions were handed that name, if any was; otherwise the
+    person's oldest box (the one a box from before recorded names could be).
+    None when the person has no box. Every other box of theirs is box-keyed,
+    so two boxes of one person never share a name."""
+    person = namespace_for(key.keyed_id(KeyedIdKind.USER, owner_id))
+    request_id = await session.scalar(
+        select(ServerAuditEvent.details["linked_to"].astext)
+        .where(
+            ServerAuditEvent.action == ACTION,
+            ServerAuditEvent.details["step"].astext == "claimed",
+            ServerAuditEvent.details["namespace"].astext == person,
+        )
+        .order_by(ServerAuditEvent.occurred_at.desc(), ServerAuditEvent.id.desc())
+        .limit(1)
+    )
+    if isinstance(request_id, str):
+        machine_id = await session.scalar(
+            select(ServerAuditEvent.details["machine_id"].astext).where(
+                ServerAuditEvent.action == ACTION, ServerAuditEvent.id == request_id
+            )
+        )
+        if isinstance(machine_id, str):
+            return machine_id
+    oldest: str | None = await session.scalar(
+        select(CloudMachine.id)
+        .where(CloudMachine.owner_id == owner_id, CloudMachine.backend == "box")
+        .order_by(CloudMachine.created_at, CloudMachine.id)
+        .limit(1)
+    )
+    return oldest
+
+
+async def current_box_namespace(
+    session: AsyncSession, key: KeyedIdKey, machine: CloudMachine
+) -> str:
+    """The namespace the machine's current box lives under: the one its
+    provisions recorded; for a box with nothing recorded, a retried move's
+    box-keyed one (generation 1 or later), else the person-keyed one a first
+    box made before names were recorded had. The one rule the migration's
+    rollback and the box removal both read."""
+    box = box_keyed_id(key, machine)
+    recorded = await _recorded_namespace(session, machine.id, box)
+    if recorded is not None:
+        return recorded
+    if machine.box_generation > 0:
+        return box_namespace_for(box)
+    if await person_name_holder(session, key, machine.owner_id) not in (
+        None,
+        machine.id,
+    ):
+        # Another of the person's boxes holds the person-keyed name: this one
+        # (a box in another workspace) can only ever be box-keyed.
+        return box_namespace_for(box)
+    return namespace_for(key.keyed_id(KeyedIdKind.USER, machine.owner_id))
 
 
 async def _had_a_box_before(
@@ -227,12 +318,38 @@ async def _namespace_to_issue(
     can't make box-keyed names is handed nothing for this action."""
     details = request.details or {}
     machine_id = str(details.get("machine_id"))
-    recorded = await _recorded_namespace(session, machine_id)
+    recorded = await _recorded_namespace(session, machine_id, str(request.target_id))
     if recorded is not None:
         return recorded
     kind = kind_of(request)
     if kind in ("pool", "bind"):
-        return box_namespace_for(str(request.target_id))
+        namespace = box_namespace_for(str(request.target_id))
+        if namespace in await migration_box_namespaces(session):
+            # Never a box a retried move named: that namespace is the
+            # person's own, held for their box alone.
+            logger.error("A pool action named a retried move's box; nothing issued")
+            return None
+        return namespace
+    machine = await session.get(CloudMachine, machine_id)
+    if machine is not None and machine.box_generation > 0:
+        # A retried move's box: named by its own keyed id, which only an
+        # operator that makes box-keyed names can carry out.
+        if "box_keyed_names" in capabilities:
+            return box_namespace_for(str(request.target_id))
+        return None
+    key = process_keyed_id_key()
+    if (
+        machine is not None
+        and key is not None
+        and await person_name_holder(session, key, machine.owner_id)
+        not in (None, machine_id)
+    ):
+        # Not the person's first box (a box in another workspace): never the
+        # person-keyed name, which their first box holds. Only an operator
+        # that makes box-keyed names can make it.
+        if "box_keyed_names" in capabilities:
+            return box_namespace_for(str(request.target_id))
+        return None
     if "box_keyed_names" in capabilities and not await _had_a_box_before(
         session, machine_id, request.id
     ):
@@ -559,7 +676,11 @@ async def _box_state(
 
 
 async def _requests_in_window(session: AsyncSession, now: datetime) -> int:
-    """Provision requests (of every kind, binds included) in the last minute."""
+    """Provision requests in the last minute that make a box: a person's box
+    made from scratch and a pool refill. A bind hands out a box already made,
+    so it isn't counted: the limit is on making capacity, and a burst of
+    sign-ups taking waiting pool boxes must never be held back by it."""
+    kind = ServerAuditEvent.details["kind"].astext
     recent = await session.scalar(
         select(func.count())
         .select_from(ServerAuditEvent)
@@ -567,6 +688,7 @@ async def _requests_in_window(session: AsyncSession, now: datetime) -> int:
             ServerAuditEvent.action == ACTION,
             ServerAuditEvent.details["phase"].astext == "requested",
             ServerAuditEvent.occurred_at > now - timedelta(minutes=1),
+            or_(kind.is_(None), kind != "bind"),
         )
     )
     return recent or 0
@@ -694,7 +816,7 @@ async def request_box_if_needed(
             since = max(
                 (at for at in (revived, missing) if at is not None), default=None
             )
-            box_keyed = key.keyed_id(KeyedIdKind.BOX, machine.id)
+            box_keyed = box_keyed_id(key, machine)
             if await _box_state(session, box_keyed, now, since) != "none":
                 await session.commit()
                 return None
@@ -747,6 +869,17 @@ async def open_provision_machines(
     return frozenset(open_ids)
 
 
+# The order the operator is handed actions in, oldest first within each kind: a
+# person's bind (a waiting box, seconds away from them), then a person's box
+# made from scratch, then pool refills, which nobody is waiting on. A refill
+# written in the same second as a bind must never hold the bind up.
+CLAIM_ORDER = {"bind": 0, "provision": 1, "pool": 2}
+
+
+def _claim_order(request: ServerAuditEvent) -> tuple[int, datetime, str]:
+    return (CLAIM_ORDER.get(kind_of(request), 1), request.occurred_at, request.id)
+
+
 async def claim_provision(
     session: AsyncSession,
     now: datetime,
@@ -755,9 +888,10 @@ async def claim_provision(
     pool_blocked: Callable[[str], Awaitable[bool]] | None = None,
     template_revision: str | None = None,
 ) -> ClaimedProvision | None:
-    """The oldest open provision whose lease is free, claimed for `LEASE`,
+    """The first open provision whose lease is free, claimed for `LEASE`,
     among the kinds the claiming operator can carry out (`capabilities`; with
-    none, `provision` only, as before).
+    none, `provision` only, as before): binds first, then a person's box made
+    from scratch, then pool refills, each oldest first (`CLAIM_ORDER`).
 
     One claim at a time under its own lock. An expired request is never
     handed out, and one whose lease has passed with no result can be claimed
@@ -777,7 +911,7 @@ async def claim_provision(
         )
         .order_by(ServerAuditEvent.occurred_at, ServerAuditEvent.id)
     )
-    for request in rows.scalars().all():
+    for request in sorted(rows.scalars().all(), key=_claim_order):
         kind = kind_of(request)
         if kind in NEEDS and NEEDS[kind] not in capabilities:
             continue  # this operator can't carry it out
@@ -966,13 +1100,30 @@ async def record_provision_result(
 OPERATOR_FRESH = timedelta(minutes=5)
 
 
+async def _binds_open(session: AsyncSession, now: datetime) -> int:
+    """Binds Core asked for that have no result yet."""
+    rows = await session.scalars(
+        select(ServerAuditEvent.id).where(
+            ServerAuditEvent.action == ACTION,
+            ServerAuditEvent.details["phase"].astext == "requested",
+            ServerAuditEvent.details["kind"].astext == "bind",
+            ServerAuditEvent.occurred_at > now - TTL - timedelta(days=1),
+        )
+    )
+    open_binds = 0
+    for request_id in rows.all():
+        if _result_of(await _linked(session, request_id)) is None:
+            open_binds += 1
+    return open_binds
+
+
 async def refill_pool(
     session_factory: async_sessionmaker[AsyncSession],
     config: SwitchConfig,
     now: datetime,
 ) -> list[str]:
     """Ask for pool boxes up to `hosted_pool_size`: `size − (waiting +
-    requested)` new `pool` requests, only with box provisioning on, a key to
+    requested + binds still open)` new `pool` requests, only with box provisioning on, a key to
     name them, and a box operator that said it can make pool boxes within
     `OPERATOR_FRESH`. Under the claims lock, counted against the per-minute
     limit and the ceiling like any request, and never taking the last free
@@ -997,7 +1148,12 @@ async def refill_pool(
                 await session.commit()
                 return []
             counted = await hosted_pool_store.counts(session)
-            wanted = size - counted["waiting"] - counted["requested"]
+            # A box being bound still stands in the pool until its bind is
+            # done: its replacement isn't asked for before then, so a refill
+            # never races the bind it replaces. A failed bind retires the box,
+            # and the refill follows.
+            binding = await _binds_open(session, now)
+            wanted = size - counted["waiting"] - counted["requested"] - binding
             for _ in range(max(0, wanted)):
                 waiting = await _cap_reached(
                     session,
@@ -1013,7 +1169,7 @@ async def refill_pool(
                     actor_user_id=None,
                     action=ServerAuditAction.HOSTED_BOX_PROVISION,
                     target_type="box",
-                    target_id=key.keyed_id(KeyedIdKind.BOX, box_id),
+                    target_id=pool_box_keyed_id(key, box_id),
                     details={
                         "phase": "requested",
                         "by": "core",
@@ -1070,34 +1226,48 @@ async def claim_pool_box(
 
     The gates, as for any box: a keyed-id key, a box operator seen within
     `OPERATOR_FRESH` that can bind and name boxes by box, the user and
-    workspace lists, no pause, turn-off or suspension here, and room in the
-    per-minute window (a claim counts as a request in it). A pool box is
-    counted against the ceiling already, so a claim doesn't count again."""
+    workspace lists, and no pause, turn-off or suspension here. A claim isn't
+    held back by the per-minute limit, which is on making boxes, and a pool
+    box is counted against the ceiling already, so a claim doesn't count
+    again. Each way it can come back empty is logged and counted by a fixed
+    word (`record_pool_fallback`)."""
     from switch_core.db.stores import hosted_pool_store
 
     key = process_keyed_id_key()
     if key is None:
+        record_pool_fallback(session, "no_key")
         return None
     operator = await hosted_pool_store.operator(session)
-    if (
-        operator is None
-        or now - operator.seen_at > OPERATOR_FRESH
-        or not {"bind", "box_keyed_names"} <= set(operator.capabilities or [])
-    ):
+    if operator is None or now - operator.seen_at > OPERATOR_FRESH:
+        record_pool_fallback(session, "operator_unseen")
+        return None
+    if not {"bind", "box_keyed_names"} <= set(operator.capabilities or []):
+        record_pool_fallback(session, "operator_cannot_bind")
         return None
     tenant_id = require_tenant_id()
     if not machines_user_allowed(
         settings, owner_id, for_v1=False
     ) or not machines_tenant_allowed(settings, tenant_id, for_v1=False):
+        record_pool_fallback(session, "not_allowed")
         return None
     if await block_reason_in(session, owner_id, tenant_id) is not None:
-        return None
-    if await _requests_in_window(session, now) >= config.hosted_provisions_per_minute:
+        record_pool_fallback(session, "blocked")
         return None
     box = await hosted_pool_store.pick_waiting(session, operator.template_revision, now)
-    if box is None or not await hosted_pool_store.mark_claimed(session, box.id, now):
+    if box is None:
+        record_pool_fallback(session, "no_box")
         return None
-    box_keyed = key.keyed_id(KeyedIdKind.BOX, box.id)
+    if box.namespace is not None and box.namespace in await migration_box_namespaces(
+        session
+    ):
+        # Never hand a person a pool box under a retried move's name.
+        logger.error("A waiting pool box carries a retried move's name; not claimed")
+        record_pool_fallback(session, "retried_move_name")
+        return None
+    if not await hosted_pool_store.mark_claimed(session, box.id, now):
+        record_pool_fallback(session, "claim_lost")
+        return None
+    box_keyed = pool_box_keyed_id(key, box.id)
     user_keyed = key.keyed_id(KeyedIdKind.USER, owner_id)
     await record_server_audit_event(
         session,
@@ -1227,8 +1397,11 @@ async def refill_after_claim(
 
 # A bind that reached this step is the person's: never reaped, never pooled.
 OWNER_WRITING = "owner_writing"
-# How long Core gives a bind to finish before it fails the claim.
-BIND_TIMEOUT = timedelta(seconds=30)
+# How long Core gives a bind to finish once the operator has taken it, before
+# it fails the claim; and, for a bind no operator has taken, how long from Core
+# asking for it, so a person isn't left waiting on an operator that never comes.
+BIND_TIMEOUT = timedelta(seconds=90)
+BIND_UNTAKEN_TIMEOUT = timedelta(minutes=5)
 BIND_TIMED_OUT = "bind_timeout"
 
 
@@ -1305,8 +1478,11 @@ async def owner_written(session: AsyncSession, machine_id: str) -> bool:
 async def expire_binds(
     session: AsyncSession, now: datetime, owned: list[str] | None = None
 ) -> int:
-    """Fail each bind still open `BIND_TIMEOUT` after Core asked for it, as
-    `failed` at `bind_timeout`, and its claim with it (`fail_bind`). A `done`
+    """Fail each bind still open `BIND_TIMEOUT` after the operator first took
+    it, or `BIND_UNTAKEN_TIMEOUT` after Core asked for it when no operator has
+    taken it, as `failed` at `bind_timeout`, and its claim with it
+    (`fail_bind`). Time an action waits in the operator's queue never counts
+    against its bind. A `done`
     that arrives later is refused (the action has its result); by then Core
     has already treated the box as the person's if its owner was written.
     Returns how many; `owned` collects the machines whose controllers the
@@ -1327,6 +1503,15 @@ async def expire_binds(
         await _advisory_lock(session, f"box-provision:{request.id}")
         linked = await _linked(session, request.id)
         if _result_of(linked) is not None:
+            continue
+        taken = [
+            e.occurred_at for e in linked if (e.details or {}).get("step") == "claimed"
+        ]
+        if (
+            min(taken) > now - BIND_TIMEOUT
+            if taken
+            else request.occurred_at > now - BIND_UNTAKEN_TIMEOUT
+        ):
             continue
         machine_id = (request.details or {}).get("machine_id")
         await record_server_audit_event(
@@ -1503,7 +1688,7 @@ async def record_pool_box_gone(
 
 def _keyed_box_id(box_id: str) -> str | None:
     key = process_keyed_id_key()
-    return None if key is None else key.keyed_id(KeyedIdKind.BOX, box_id)
+    return None if key is None else pool_box_keyed_id(key, box_id)
 
 
 def _box_not_made(session: AsyncSession, machine: CloudMachine, now: datetime) -> None:

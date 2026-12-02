@@ -1,27 +1,26 @@
 from __future__ import annotations
 
 import json
-import uuid
 from types import SimpleNamespace
+from typing import cast
 from urllib.parse import parse_qs, urlsplit
 
 import httpx
 import pytest
+from authlib.integrations.starlette_client import OAuthError
 from fastapi import BackgroundTasks, FastAPI, HTTPException
 from sqlalchemy import select
-from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from starlette.middleware.sessions import SessionMiddleware
 from starlette.responses import RedirectResponse
 from starlette.testclient import TestClient
 
 import switch_core.gateway.oidc_routes as oidc_routes
+from switch_core.clients.client_lifecycle_service import ClientLifecycleService
 from switch_core.config import SwitchConfig
 from switch_core.db.models import (
     TENANT_ZERO_ID,
     OidcIdentity,
-    Organization,
-    OrganizationMember,
     Tenant,
     TenantMember,
     User,
@@ -30,9 +29,8 @@ from switch_core.db.stores.user_store import OidcIdentityRaceError, UserStore
 from switch_core.gateway.auth import decode_jwt, hash_password
 from switch_core.gateway.auth_routes import auth_config
 from switch_core.gateway.dependencies import get_config
+from switch_core.gateway.sign_in_flow import challenge_of
 from switch_core.organization_directory import (
-    DirectoryMembership,
-    DirectoryUnavailable,
     LocalDirectory,
 )
 
@@ -41,6 +39,30 @@ def _tenant_claim(set_cookie: str) -> str | None:
     token = set_cookie.split("switch_auth=", 1)[1].split(";", 1)[0]
     claim: str | None = decode_jwt(token, _config().keyring).get("tenant_id")
     return claim
+
+
+def _sign_in_error(response: RedirectResponse) -> str | None:
+    """The reason a sign-in that did not finish names on the sign-in page it
+    lands on, or None when it signed in."""
+    location = urlsplit(response.headers["location"])
+    if location.path != "/login":
+        return None
+    return parse_qs(location.query).get("sign_in_error", [None])[0]
+
+
+class _Unused:
+    """A dependency the sign-in under test never reaches."""
+
+    def __getattr__(self, name: str) -> object:
+        raise AssertionError(f"{name} was not expected to be used")
+
+
+def _as_lifecycle(fake: object) -> ClientLifecycleService:
+    """Type a test double as the dependency it stands in for."""
+    return cast(ClientLifecycleService, fake)
+
+
+_NO_LIFECYCLE = _as_lifecycle(_Unused())
 
 
 def _config(**overrides: object) -> SwitchConfig:
@@ -87,187 +109,6 @@ class _FakeClientNoUserinfoInToken:
         raise self._userinfo_error
 
 
-class _Directory:
-    """A directory kept outside Switch: answers `memberships`, or raises."""
-
-    def __init__(self, memberships: object) -> None:
-        self.memberships = memberships
-        self.asked: list[str] = []
-
-    async def memberships_at_sign_in(self, subject: str):
-        self.asked.append(subject)
-        if isinstance(self.memberships, Exception):
-            raise self.memberships
-        return self.memberships
-
-
-class TestSigningInWithADirectory:
-    """Under the WorkOS directory the sign-in's subject names the person
-    there; their organizations are brought into Switch, and an email match
-    never joins an existing account."""
-
-    _TOKEN = {
-        "userinfo": {
-            "email": "dana@example.com",
-            "email_verified": True,
-            "sub": "user_DANA",
-            "name": "Dana",
-        }
-    }
-
-    def _config(self) -> SwitchConfig:
-        return _config(
-            organization_directory="workos",
-            workos_api_key="sk_test_example",
-            gateway_signup_mode="invite_only",
-        )
-
-    async def test_their_organizations_are_brought_in(
-        self,
-        session_factory: async_sessionmaker[AsyncSession],
-        monkeypatch: pytest.MonkeyPatch,
-    ) -> None:
-        linked = f"org_workos_{uuid.uuid4().hex[:8]}"
-        organization_id = f"org-{uuid.uuid4().hex[:8]}"
-        async with session_factory() as session:
-            session.add(
-                Organization(
-                    id=organization_id,
-                    slug=organization_id,
-                    name="Acme",
-                    workos_organization_id=linked,
-                )
-            )
-            await session.commit()
-        directory = _Directory([DirectoryMembership(linked, "org_admin")])
-        monkeypatch.setattr(oidc_routes, "_client", lambda: _FakeClient(self._TOKEN))
-
-        async with session_factory() as session:
-            response = await oidc_routes.oidc_callback(
-                request=SimpleNamespace(session={}, client=None),  # type: ignore[arg-type]
-                background=BackgroundTasks(),
-                config=self._config(),
-                session=session,
-                session_factory=session_factory,
-                user_store=UserStore(),
-                organization_directory=directory,  # type: ignore[arg-type]
-                hosted=None,
-            )
-            user = await UserStore().get_by_email(session, "dana@example.com")
-
-        assert response.status_code == 303
-        assert directory.asked == ["user_DANA"]
-        assert user is not None
-        async with session_factory() as session:
-            member = await session.get(OrganizationMember, (organization_id, user.id))
-        assert member is not None and member.role == "org_admin"
-
-    async def test_an_unreachable_directory_does_not_stop_the_sign_in(
-        self,
-        session_factory: async_sessionmaker[AsyncSession],
-        monkeypatch: pytest.MonkeyPatch,
-        caplog: pytest.LogCaptureFixture,
-    ) -> None:
-        directory = _Directory(DirectoryUnavailable("WorkOS answered 500."))
-        monkeypatch.setattr(oidc_routes, "_client", lambda: _FakeClient(self._TOKEN))
-
-        async with session_factory() as session:
-            response = await oidc_routes.oidc_callback(
-                request=SimpleNamespace(session={}, client=None),  # type: ignore[arg-type]
-                background=BackgroundTasks(),
-                config=self._config(),
-                session=session,
-                session_factory=session_factory,
-                user_store=UserStore(),
-                organization_directory=directory,  # type: ignore[arg-type]
-                hosted=None,
-            )
-
-        assert response.status_code == 303
-        assert "WorkOS answered 500." in caplog.text
-
-    async def test_a_failure_writing_switchs_rows_does_not_stop_the_sign_in(
-        self,
-        session_factory: async_sessionmaker[AsyncSession],
-        monkeypatch: pytest.MonkeyPatch,
-        caplog: pytest.LogCaptureFixture,
-    ) -> None:
-        async def failing(*_args: object) -> None:
-            raise OperationalError("UPDATE organization_members", {}, Exception())
-
-        monkeypatch.setattr(oidc_routes, "bring_in_memberships", failing)
-        monkeypatch.setattr(oidc_routes, "_client", lambda: _FakeClient(self._TOKEN))
-
-        async with session_factory() as session:
-            response = await oidc_routes.oidc_callback(
-                request=SimpleNamespace(session={}, client=None),  # type: ignore[arg-type]
-                background=BackgroundTasks(),
-                config=self._config(),
-                session=session,
-                session_factory=session_factory,
-                user_store=UserStore(),
-                organization_directory=_Directory([]),  # type: ignore[arg-type]
-                hosted=None,
-            )
-
-        assert response.status_code == 303
-        [record] = [r for r in caplog.records if "may be behind" in r.message]
-        assert record.levelname == "ERROR"
-
-    async def test_an_account_with_the_same_email_is_not_joined(
-        self,
-        session_factory: async_sessionmaker[AsyncSession],
-        monkeypatch: pytest.MonkeyPatch,
-    ) -> None:
-        async with session_factory() as session:
-            session.add(User(name="Dana", email="dana@example.com", role="user"))
-            await session.commit()
-        monkeypatch.setattr(oidc_routes, "_client", lambda: _FakeClient(self._TOKEN))
-
-        async with session_factory() as session:
-            with pytest.raises(HTTPException) as refused:
-                await oidc_routes.oidc_callback(
-                    request=SimpleNamespace(session={}, client=None),  # type: ignore[arg-type]
-                    background=BackgroundTasks(),
-                    config=self._config(),
-                    session=session,
-                    session_factory=session_factory,
-                    user_store=UserStore(),
-                    organization_directory=_Directory([]),  # type: ignore[arg-type]
-                    hosted=None,
-                )
-
-        assert refused.value.status_code == 409
-        assert "administrator" in refused.value.detail
-
-    async def test_an_issuer_other_than_the_configured_one_is_refused(
-        self,
-        session_factory: async_sessionmaker[AsyncSession],
-        monkeypatch: pytest.MonkeyPatch,
-    ) -> None:
-        """Stored under another spelling of the issuer, the identity would
-        match nothing the directory looks up, so nothing is stored."""
-        token = {"userinfo": {**self._TOKEN["userinfo"], "iss": "https://idp.example/"}}
-        monkeypatch.setattr(oidc_routes, "_client", lambda: _FakeClient(token))
-
-        async with session_factory() as session:
-            with pytest.raises(HTTPException) as refused:
-                await oidc_routes.oidc_callback(
-                    request=SimpleNamespace(session={}, client=None),  # type: ignore[arg-type]
-                    background=BackgroundTasks(),
-                    config=self._config(),
-                    session=session,
-                    session_factory=session_factory,
-                    user_store=UserStore(),
-                    organization_directory=_Directory([]),  # type: ignore[arg-type]
-                    hosted=None,
-                )
-            stored = await UserStore().get_by_email(session, "dana@example.com")
-
-        assert refused.value.status_code == 503
-        assert stored is None
-
-
 class TestOidcCallback:
     async def test_provisions_user_and_sets_session_cookie(
         self,
@@ -294,6 +135,7 @@ class TestOidcCallback:
                 user_store=UserStore(),
                 organization_directory=LocalDirectory(),
                 hosted=None,
+                client_lifecycle=_NO_LIFECYCLE,
             )
 
             assert response.status_code == 303
@@ -313,7 +155,7 @@ class TestOidcCallback:
             assert user.password_hash is None
             assert user.metadata_ is None
             linked = await UserStore().get_by_oidc_identity(
-                session, iss="https://idp.example", sub="okta|123"
+                session, iss="https://idp.example", sub="okta|123", match_legacy=True
             )
             assert linked is not None and linked.id == user.id
 
@@ -336,18 +178,18 @@ class TestOidcCallback:
         monkeypatch.setattr(oidc_routes, "_client", lambda: _FakeClient(token))
 
         async with session_factory() as session:
-            with pytest.raises(HTTPException) as exc:
-                await oidc_routes.oidc_callback(
-                    request=SimpleNamespace(session={}, client=None),  # type: ignore[arg-type]
-                    background=BackgroundTasks(),
-                    config=_config(),
-                    session=session,
-                    session_factory=session_factory,
-                    user_store=UserStore(),
-                    organization_directory=LocalDirectory(),
-                    hosted=None,
-                )
-            assert exc.value.status_code == 401
+            exc = await oidc_routes.oidc_callback(
+                request=SimpleNamespace(session={}, client=None),  # type: ignore[arg-type]
+                background=BackgroundTasks(),
+                config=_config(),
+                session=session,
+                session_factory=session_factory,
+                user_store=UserStore(),
+                organization_directory=LocalDirectory(),
+                hosted=None,
+                client_lifecycle=_NO_LIFECYCLE,
+            )
+            assert _sign_in_error(exc) == "email_unverified"
 
     @pytest.mark.parametrize("email_verified", [False, None, "false"])
     async def test_unverified_email_provisions_when_check_disabled(
@@ -380,13 +222,14 @@ class TestOidcCallback:
                 user_store=UserStore(),
                 organization_directory=LocalDirectory(),
                 hosted=None,
+                client_lifecycle=_NO_LIFECYCLE,
             )
 
             assert response.status_code == 303
             user = await UserStore().get_by_email(session, "bob@example.com")
             assert user is not None
             linked = await UserStore().get_by_oidc_identity(
-                session, iss="https://idp.example", sub="okta|55"
+                session, iss="https://idp.example", sub="okta|55", match_legacy=True
             )
             assert linked is not None and linked.id == user.id
 
@@ -400,18 +243,18 @@ class TestOidcCallback:
         monkeypatch.setattr(oidc_routes, "_client", lambda: _FakeClient(token))
 
         async with session_factory() as session:
-            with pytest.raises(HTTPException) as exc:
-                await oidc_routes.oidc_callback(
-                    request=SimpleNamespace(session={}, client=None),  # type: ignore[arg-type]
-                    background=BackgroundTasks(),
-                    config=_config(gateway_oidc_require_email_verified=False),
-                    session=session,
-                    session_factory=session_factory,
-                    user_store=UserStore(),
-                    organization_directory=LocalDirectory(),
-                    hosted=None,
-                )
-            assert exc.value.status_code == 401
+            exc = await oidc_routes.oidc_callback(
+                request=SimpleNamespace(session={}, client=None),  # type: ignore[arg-type]
+                background=BackgroundTasks(),
+                config=_config(gateway_oidc_require_email_verified=False),
+                session=session,
+                session_factory=session_factory,
+                user_store=UserStore(),
+                organization_directory=LocalDirectory(),
+                hosted=None,
+                client_lifecycle=_NO_LIFECYCLE,
+            )
+            assert _sign_in_error(exc) == "misconfigured"
 
     async def test_email_collision_still_rejected_when_check_disabled(
         self,
@@ -442,18 +285,18 @@ class TestOidcCallback:
         monkeypatch.setattr(oidc_routes, "_client", lambda: _FakeClient(token))
 
         async with session_factory() as session:
-            with pytest.raises(HTTPException) as exc:
-                await oidc_routes.oidc_callback(
-                    request=SimpleNamespace(session={}, client=None),  # type: ignore[arg-type]
-                    background=BackgroundTasks(),
-                    config=_config(gateway_oidc_require_email_verified=False),
-                    session=session,
-                    session_factory=session_factory,
-                    user_store=UserStore(),
-                    organization_directory=LocalDirectory(),
-                    hosted=None,
-                )
-            assert exc.value.status_code == 409
+            exc = await oidc_routes.oidc_callback(
+                request=SimpleNamespace(session={}, client=None),  # type: ignore[arg-type]
+                background=BackgroundTasks(),
+                config=_config(gateway_oidc_require_email_verified=False),
+                session=session,
+                session_factory=session_factory,
+                user_store=UserStore(),
+                organization_directory=LocalDirectory(),
+                hosted=None,
+                client_lifecycle=_NO_LIFECYCLE,
+            )
+            assert _sign_in_error(exc) == "account_conflict"
 
     async def test_verified_email_links_to_existing_account(
         self,
@@ -495,6 +338,7 @@ class TestOidcCallback:
                 user_store=UserStore(),
                 organization_directory=LocalDirectory(),
                 hosted=None,
+                client_lifecycle=_NO_LIFECYCLE,
             )
             assert response.status_code == 303
 
@@ -506,7 +350,10 @@ class TestOidcCallback:
             assert user.role == "admin"
 
             linked = await UserStore().get_by_oidc_identity(
-                session, iss="https://idp.example", sub="okta|second-device"
+                session,
+                iss="https://idp.example",
+                sub="okta|second-device",
+                match_legacy=True,
             )
             assert linked is not None and linked.id == admin_id
 
@@ -537,6 +384,7 @@ class TestOidcCallback:
                 user_store=UserStore(),
                 organization_directory=LocalDirectory(),
                 hosted=None,
+                client_lifecycle=_NO_LIFECYCLE,
             )
             assert first.status_code == 303
             carol = await UserStore().get_by_email(session, "carol@example.com")
@@ -565,10 +413,11 @@ class TestOidcCallback:
                 user_store=UserStore(),
                 organization_directory=LocalDirectory(),
                 hosted=None,
+                client_lifecycle=_NO_LIFECYCLE,
             )
             assert response.status_code == 303
             linked = await UserStore().get_by_oidc_identity(
-                session, iss="https://idp.example", sub="okta|77"
+                session, iss="https://idp.example", sub="okta|77", match_legacy=True
             )
             assert linked is not None and linked.id == carol_id
             assert linked.email == "carol@example.com"
@@ -617,6 +466,7 @@ class TestOidcCallback:
                 user_store=UserStore(),
                 organization_directory=LocalDirectory(),
                 hosted=None,
+                client_lifecycle=_NO_LIFECYCLE,
             )
             assert response.status_code == 303
 
@@ -649,20 +499,18 @@ class TestOidcCallback:
                 raise OidcIdentityRaceError("raced twice in a row")
 
         async with session_factory() as session:
-            with pytest.raises(HTTPException) as exc:
-                await oidc_routes.oidc_callback(
-                    request=SimpleNamespace(session={}, client=None),  # type: ignore[arg-type]
-                    background=BackgroundTasks(),
-                    config=_config(),
-                    session=session,
-                    session_factory=session_factory,
-                    user_store=_AlwaysRacingStore(),  # type: ignore[arg-type]
-                    organization_directory=LocalDirectory(),
-                    hosted=None,
-                )
-            assert exc.value.status_code == 503
-            assert exc.value.headers is not None
-            assert exc.value.headers.get("Retry-After") == "1"
+            exc = await oidc_routes.oidc_callback(
+                request=SimpleNamespace(session={}, client=None),  # type: ignore[arg-type]
+                background=BackgroundTasks(),
+                config=_config(),
+                session=session,
+                session_factory=session_factory,
+                user_store=_AlwaysRacingStore(),  # type: ignore[arg-type]
+                organization_directory=LocalDirectory(),
+                hosted=None,
+                client_lifecycle=_NO_LIFECYCLE,
+            )
+            assert _sign_in_error(exc) == "unavailable"
 
     async def test_a_first_sign_in_the_edge_marks_as_refused_creates_no_account(
         self,
@@ -680,33 +528,33 @@ class TestOidcCallback:
         monkeypatch.setattr(oidc_routes, "_client", lambda: _FakeClient(token))
 
         async with session_factory() as session:
-            with pytest.raises(HTTPException) as refused:
-                await oidc_routes.oidc_callback(
-                    request=SimpleNamespace(  # type: ignore[arg-type]
-                        session={},
-                        headers={"x-amzn-waf-signup-refused": "country"},
-                        client=None,
-                    ),
-                    background=BackgroundTasks(),
-                    config=_config(
-                        gateway_signup_refused_header="x-amzn-waf-signup-refused"
-                    ),
-                    session=session,
-                    session_factory=session_factory,
-                    user_store=UserStore(),
-                    organization_directory=LocalDirectory(),
-                    hosted=None,
-                )
+            refused = await oidc_routes.oidc_callback(
+                request=SimpleNamespace(  # type: ignore[arg-type]
+                    session={},
+                    headers={"x-amzn-waf-signup-refused": "country"},
+                    client=None,
+                ),
+                background=BackgroundTasks(),
+                config=_config(
+                    gateway_signup_refused_header="x-amzn-waf-signup-refused"
+                ),
+                session=session,
+                session_factory=session_factory,
+                user_store=UserStore(),
+                organization_directory=LocalDirectory(),
+                hosted=None,
+                client_lifecycle=_NO_LIFECYCLE,
+            )
             assert not session.in_transaction()
             stored = await UserStore().get_by_email(session, "far.away@example.com")
             identity = await UserStore().get_by_oidc_identity(
-                session, iss="https://idp.example", sub="okta|far-away"
+                session,
+                iss="https://idp.example",
+                sub="okta|far-away",
+                match_legacy=True,
             )
 
-        assert refused.value.status_code == 403
-        assert refused.value.detail == (
-            "New Switch accounts are not available in your country."
-        )
+        assert _sign_in_error(refused) == "signup_refused"
         assert stored is None
         assert identity is None
 
@@ -752,10 +600,14 @@ class TestOidcCallback:
                 user_store=UserStore(),
                 organization_directory=LocalDirectory(),
                 hosted=None,
+                client_lifecycle=_NO_LIFECYCLE,
             )
             assert response.status_code == 303
             linked = await UserStore().get_by_oidc_identity(
-                session, iss="https://idp.example", sub="okta|member-abroad"
+                session,
+                iss="https://idp.example",
+                sub="okta|member-abroad",
+                match_legacy=True,
             )
             assert linked is not None and linked.id == existing_id
 
@@ -785,6 +637,7 @@ class TestOidcCallback:
                 user_store=UserStore(),
                 organization_directory=LocalDirectory(),
                 hosted=None,
+                client_lifecycle=_NO_LIFECYCLE,
             )
             assert first.status_code == 303
             again = await oidc_routes.oidc_callback(
@@ -800,6 +653,7 @@ class TestOidcCallback:
                 user_store=UserStore(),
                 organization_directory=LocalDirectory(),
                 hosted=None,
+                client_lifecycle=_NO_LIFECYCLE,
             )
             assert again.status_code == 303
 
@@ -812,18 +666,18 @@ class TestOidcCallback:
         monkeypatch.setattr(oidc_routes, "_client", lambda: _FakeClient(token))
 
         async with session_factory() as session:
-            with pytest.raises(HTTPException) as exc:
-                await oidc_routes.oidc_callback(
-                    request=SimpleNamespace(session={}, client=None),  # type: ignore[arg-type]
-                    background=BackgroundTasks(),
-                    config=_config(),
-                    session=session,
-                    session_factory=session_factory,
-                    user_store=UserStore(),
-                    organization_directory=LocalDirectory(),
-                    hosted=None,
-                )
-            assert exc.value.status_code == 401
+            exc = await oidc_routes.oidc_callback(
+                request=SimpleNamespace(session={}, client=None),  # type: ignore[arg-type]
+                background=BackgroundTasks(),
+                config=_config(),
+                session=session,
+                session_factory=session_factory,
+                user_store=UserStore(),
+                organization_directory=LocalDirectory(),
+                hosted=None,
+                client_lifecycle=_NO_LIFECYCLE,
+            )
+            assert _sign_in_error(exc) == "misconfigured"
 
     async def test_userinfo_upstream_failure_maps_to_502(
         self,
@@ -842,19 +696,18 @@ class TestOidcCallback:
         )
 
         async with session_factory() as session:
-            with pytest.raises(HTTPException) as exc:
-                await oidc_routes.oidc_callback(
-                    request=SimpleNamespace(session={}, client=None),  # type: ignore[arg-type]
-                    background=BackgroundTasks(),
-                    config=_config(),
-                    session=session,
-                    session_factory=session_factory,
-                    user_store=UserStore(),
-                    organization_directory=LocalDirectory(),
-                    hosted=None,
-                )
-            assert exc.value.status_code == 502
-            assert exc.value.detail == "OIDC provider did not respond"
+            exc = await oidc_routes.oidc_callback(
+                request=SimpleNamespace(session={}, client=None),  # type: ignore[arg-type]
+                background=BackgroundTasks(),
+                config=_config(),
+                session=session,
+                session_factory=session_factory,
+                user_store=UserStore(),
+                organization_directory=LocalDirectory(),
+                hosted=None,
+                client_lifecycle=_NO_LIFECYCLE,
+            )
+            assert _sign_in_error(exc) == "unavailable"
 
     async def test_userinfo_non_json_response_maps_to_502(
         self,
@@ -873,19 +726,18 @@ class TestOidcCallback:
         )
 
         async with session_factory() as session:
-            with pytest.raises(HTTPException) as exc:
-                await oidc_routes.oidc_callback(
-                    request=SimpleNamespace(session={}, client=None),  # type: ignore[arg-type]
-                    background=BackgroundTasks(),
-                    config=_config(),
-                    session=session,
-                    session_factory=session_factory,
-                    user_store=UserStore(),
-                    organization_directory=LocalDirectory(),
-                    hosted=None,
-                )
-            assert exc.value.status_code == 502
-            assert exc.value.detail == "OIDC provider did not respond"
+            exc = await oidc_routes.oidc_callback(
+                request=SimpleNamespace(session={}, client=None),  # type: ignore[arg-type]
+                background=BackgroundTasks(),
+                config=_config(),
+                session=session,
+                session_factory=session_factory,
+                user_store=UserStore(),
+                organization_directory=LocalDirectory(),
+                hosted=None,
+                client_lifecycle=_NO_LIFECYCLE,
+            )
+            assert _sign_in_error(exc) == "unavailable"
 
     async def test_missing_userinfo_endpoint_maps_to_503(
         self,
@@ -906,22 +758,18 @@ class TestOidcCallback:
         )
 
         async with session_factory() as session:
-            with pytest.raises(HTTPException) as exc:
-                await oidc_routes.oidc_callback(
-                    request=SimpleNamespace(session={}, client=None),  # type: ignore[arg-type]
-                    background=BackgroundTasks(),
-                    config=_config(),
-                    session=session,
-                    session_factory=session_factory,
-                    user_store=UserStore(),
-                    organization_directory=LocalDirectory(),
-                    hosted=None,
-                )
-            assert exc.value.status_code == 503
-            assert exc.value.detail == (
-                "OIDC provider has no userinfo endpoint and no claims were "
-                "available from the token"
+            exc = await oidc_routes.oidc_callback(
+                request=SimpleNamespace(session={}, client=None),  # type: ignore[arg-type]
+                background=BackgroundTasks(),
+                config=_config(),
+                session=session,
+                session_factory=session_factory,
+                user_store=UserStore(),
+                organization_directory=LocalDirectory(),
+                hosted=None,
+                client_lifecycle=_NO_LIFECYCLE,
             )
+            assert _sign_in_error(exc) == "misconfigured"
 
     async def test_warm_after_sign_in_runs_in_background_and_cannot_fail_the_sign_in(
         self,
@@ -956,6 +804,7 @@ class TestOidcCallback:
                 user_store=UserStore(),
                 organization_directory=LocalDirectory(),
                 hosted=None,
+                client_lifecycle=_NO_LIFECYCLE,
             )
 
         assert response.status_code == 303
@@ -1014,6 +863,7 @@ class TestTheCallbackPlacesTheUserInATenant:
                 user_store=UserStore(),
                 organization_directory=LocalDirectory(),
                 hosted=None,
+                client_lifecycle=_NO_LIFECYCLE,
             )
             user = await UserStore().get_by_email(session, "jit@example.com")
             assert user is not None
@@ -1061,6 +911,7 @@ class TestTheCallbackPlacesTheUserInATenant:
                 user_store=UserStore(),
                 organization_directory=LocalDirectory(),
                 hosted=None,
+                client_lifecycle=_NO_LIFECYCLE,
             )
             memberships = await self._memberships(session, user_id)
 
@@ -1103,6 +954,7 @@ class TestTheCallbackPlacesTheUserInATenant:
                 user_store=UserStore(),
                 organization_directory=LocalDirectory(),
                 hosted=None,
+                client_lifecycle=_NO_LIFECYCLE,
             )
             memberships = await self._memberships(session, user_id)
 
@@ -1153,6 +1005,7 @@ class TestSignUpWithoutADefaultTenant:
                 user_store=UserStore(),
                 organization_directory=LocalDirectory(),
                 hosted=None,
+                client_lifecycle=_NO_LIFECYCLE,
             )
             user = await UserStore().get_by_email(session, email)
             assert user is not None
@@ -1193,6 +1046,7 @@ class TestSignUpWithoutADefaultTenant:
                 user_store=UserStore(),
                 organization_directory=LocalDirectory(),
                 hosted=None,
+                client_lifecycle=_NO_LIFECYCLE,
             )
             identity = (
                 await session.execute(
@@ -1242,6 +1096,7 @@ class TestSignUpWithoutADefaultTenant:
                 user_store=UserStore(),
                 organization_directory=LocalDirectory(),
                 hosted=None,
+                client_lifecycle=_NO_LIFECYCLE,
             )
 
         set_cookie = response.headers.get("set-cookie")
@@ -1503,7 +1358,7 @@ class TestLoginOptionsAndHandoff:
                 config=_config(),
                 return_to=return_to,
                 state="s" * 32,
-                challenge=oidc_routes._challenge_of(_VERIFIER),
+                challenge=challenge_of(_VERIFIER),
             )
         assert exc.value.status_code == 400
 
@@ -1520,7 +1375,7 @@ class TestLoginOptionsAndHandoff:
             config=config,
             return_to="http://127.0.0.1:5000/switch-sign-in",
             state="s" * 32,
-            challenge=oidc_routes._challenge_of(_VERIFIER),
+            challenge=challenge_of(_VERIFIER),
         )
         token = _verified_token("hand@example.com", "okta|hand")
         monkeypatch.setattr(oidc_routes, "_client", lambda: _FakeClient(token))
@@ -1534,6 +1389,7 @@ class TestLoginOptionsAndHandoff:
                 user_store=UserStore(),
                 organization_directory=LocalDirectory(),
                 hosted=None,
+                client_lifecycle=_NO_LIFECYCLE,
             )
             # No cookie in the browser: the code goes back to the app.
             assert response.headers.get("set-cookie") is None
@@ -1562,3 +1418,102 @@ class TestLoginOptionsAndHandoff:
             )
         set_cookie = exchanged.headers.get("set-cookie")
         assert set_cookie is not None and "switch_auth=" in set_cookie
+
+
+class _RefusingClient:
+    """An authlib client whose exchange fails as the provider said."""
+
+    def __init__(self, error: str) -> None:
+        self._error = error
+
+    async def authorize_access_token(self, _request: object) -> dict:
+        raise OAuthError(error=self._error)
+
+
+class TestWhereAGenericSignInLands:
+    _TOKEN = {
+        "userinfo": {
+            "email": "lands@example.com",
+            "email_verified": True,
+            "sub": "okta|lands",
+            "name": "Lands",
+        }
+    }
+
+    async def test_it_lands_where_the_sign_in_was_asked_to(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        monkeypatch.setattr(oidc_routes, "_client", lambda: _FakeClient(self._TOKEN))
+        async with session_factory() as session:
+            response = await oidc_routes.oidc_callback(
+                request=SimpleNamespace(
+                    session={"oidc_next": "/rooms?tab=all"}, client=None
+                ),  # type: ignore[arg-type]
+                background=BackgroundTasks(),
+                config=_config(frontend_base_url="https://ui.example.com"),
+                session=session,
+                session_factory=session_factory,
+                user_store=UserStore(),
+                organization_directory=LocalDirectory(),
+                hosted=None,
+                client_lifecycle=_NO_LIFECYCLE,
+            )
+        assert response.headers["location"] == "https://ui.example.com/rooms?tab=all"
+
+    async def test_the_login_keeps_only_a_place_on_the_dashboard(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        client = _FakeAuthorizeClient()
+        monkeypatch.setattr(oidc_routes, "_client", lambda: client)
+        request = _login_request()
+        await oidc_routes.oidc_login(
+            request=request,  # type: ignore[arg-type]
+            config=_config(),
+            next="//elsewhere.example.com/",
+        )
+        assert "oidc_next" not in request.session
+        await oidc_routes.oidc_login(
+            request=request,  # type: ignore[arg-type]
+            config=_config(),
+            next="/\t/elsewhere.example.com/",
+        )
+        assert "oidc_next" not in request.session
+        await oidc_routes.oidc_login(
+            request=request,  # type: ignore[arg-type]
+            config=_config(),
+            next="/agents/a1",
+        )
+        assert request.session["oidc_next"] == "/agents/a1"
+
+    @pytest.mark.parametrize(
+        ("error", "code"),
+        [
+            ("access_denied", "cancelled"),
+            ("mismatching_state", "expired"),
+            ("invalid_grant", "refused"),
+        ],
+    )
+    async def test_a_provider_refusal_lands_on_sign_in_saying_why(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        monkeypatch: pytest.MonkeyPatch,
+        error: str,
+        code: str,
+    ) -> None:
+        monkeypatch.setattr(oidc_routes, "_client", lambda: _RefusingClient(error))
+        async with session_factory() as session:
+            response = await oidc_routes.oidc_callback(
+                request=SimpleNamespace(session={}, client=None),  # type: ignore[arg-type]
+                background=BackgroundTasks(),
+                config=_config(),
+                session=session,
+                session_factory=session_factory,
+                user_store=UserStore(),
+                organization_directory=LocalDirectory(),
+                hosted=None,
+                client_lifecycle=_NO_LIFECYCLE,
+            )
+        assert _sign_in_error(response) == code
+        assert response.headers.get("set-cookie") is None

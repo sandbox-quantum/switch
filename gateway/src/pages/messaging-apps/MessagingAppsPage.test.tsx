@@ -66,6 +66,7 @@ function signIn(isAdmin: boolean, standsHere = true) {
       inOrganization: false,
       canDeleteWorkspace: false,
       canManageDataProtection: false,
+      membersFromDirectory: false,
       canManageConnectorApps: false,
       features: ALL_OFF,
     },

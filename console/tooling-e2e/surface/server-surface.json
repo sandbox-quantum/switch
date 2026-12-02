@@ -184,6 +184,11 @@
       "flags": []
     },
     {
+      "route": "DELETE /gateway/organizations/current/invitations/{invitation_id}",
+      "auth": "session",
+      "flags": []
+    },
+    {
       "route": "DELETE /gateway/organizations/current/members/{user_id}",
       "auth": "session",
       "flags": []
@@ -472,16 +477,6 @@
       "flags": []
     },
     {
-      "route": "GET /gateway/auth/workos/callback",
-      "auth": "session",
-      "flags": []
-    },
-    {
-      "route": "GET /gateway/auth/workos/organization",
-      "auth": "session",
-      "flags": []
-    },
-    {
       "route": "GET /gateway/chats",
       "auth": "session",
       "flags": []
@@ -595,6 +590,13 @@
       "auth": "session",
       "flags": [
         "decision_routing",
+        "follow_the_conversation"
+      ]
+    },
+    {
+      "route": "GET /gateway/decision-settings/default-routing",
+      "auth": "session",
+      "flags": [
         "follow_the_conversation"
       ]
     },
@@ -800,6 +802,11 @@
       "flags": []
     },
     {
+      "route": "GET /gateway/organizations/current/invitations",
+      "auth": "session",
+      "flags": []
+    },
+    {
       "route": "GET /gateway/organizations/current/issues",
       "auth": "session",
       "flags": []
@@ -976,6 +983,13 @@
       "route": "GET /gateway/rooms/{room_id}/roles",
       "auth": "session",
       "flags": []
+    },
+    {
+      "route": "GET /gateway/rooms/{room_id}/routing",
+      "auth": "session",
+      "flags": [
+        "follow_the_conversation"
+      ]
     },
     {
       "route": "GET /gateway/rooms/{room_id}/schedules",
@@ -1514,6 +1528,13 @@
       "flags": []
     },
     {
+      "route": "POST /gateway/hosted-network/report",
+      "auth": "none",
+      "flags": [
+        "box_cluster"
+      ]
+    },
+    {
       "route": "POST /gateway/hosted-provisioner/actions/{action_id}/result",
       "auth": "none",
       "flags": [
@@ -1593,12 +1614,29 @@
       "flags": []
     },
     {
+      "route": "POST /gateway/management/controllers/{controller_id}/provider-logins/{provider}/browser",
+      "auth": "session",
+      "flags": []
+    },
+    {
+      "route": "POST /gateway/management/controllers/{controller_id}/provider-logins/{provider}/check",
+      "auth": "session",
+      "flags": [
+        "box_cluster"
+      ]
+    },
+    {
       "route": "POST /gateway/management/enrollment-codes",
       "auth": "session",
       "flags": []
     },
     {
       "route": "POST /gateway/management/operations",
+      "auth": "session",
+      "flags": []
+    },
+    {
+      "route": "POST /gateway/management/operations/{operation_id}/sign-in-code",
       "auth": "session",
       "flags": []
     },
@@ -1634,6 +1672,16 @@
         "organization_connector_apps",
         "service_connections"
       ]
+    },
+    {
+      "route": "POST /gateway/organizations/current/invitations",
+      "auth": "session",
+      "flags": []
+    },
+    {
+      "route": "POST /gateway/organizations/current/invitations/{invitation_id}/resend",
+      "auth": "session",
+      "flags": []
     },
     {
       "route": "POST /gateway/organizations/current/workspaces",
@@ -2036,6 +2084,13 @@
       ]
     },
     {
+      "route": "PUT /gateway/decision-settings/default-routing",
+      "auth": "session",
+      "flags": [
+        "follow_the_conversation"
+      ]
+    },
+    {
       "route": "PUT /gateway/management/agents/{agent_id}",
       "auth": "session",
       "flags": []
@@ -2098,6 +2153,13 @@
       "route": "PUT /gateway/rooms/{room_id}/observe",
       "auth": "session",
       "flags": []
+    },
+    {
+      "route": "PUT /gateway/rooms/{room_id}/routing",
+      "auth": "session",
+      "flags": [
+        "follow_the_conversation"
+      ]
     },
     {
       "route": "PUT /gateway/rooms/{room_id}/schedules/{schedule_id}",

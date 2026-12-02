@@ -1,5 +1,6 @@
 import { mkdir, readFile } from 'node:fs/promises';
 import { connect, type Socket } from 'node:net';
+import { homedir } from 'node:os';
 import { basename, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import {
@@ -14,6 +15,7 @@ import { dataLayout } from '../paths';
 import { probeProvider } from '../runtime';
 import type { Provider } from '../schemas';
 import { pushTicketUntilTaken } from './control-port-box';
+import { writeKeptLogin } from './kept-logins';
 import { Launcher, MEASURE_INTERVAL_MS } from './launcher';
 import { type LauncherAddress, netOptions, parseLoopback } from './launcher-address';
 import { portIsHosts, spawnedSupervision } from './launcher-spawn';
@@ -172,6 +174,8 @@ export async function runLauncher(
         ),
       warm: (agentId, roomId) =>
         warmOverControlPort(join(layout.watcherRoot(agentId), CONTROL_FILE), roomId),
+      // This container's home, on the agents' volume: where their CLIs read a login.
+      keepLogin: (provider, files) => writeKeptLogin(homedir(), provider, files),
       workspacesRoot: flag(argv, '--workspaces'),
       dataRoot: dataDir,
       credentialsPath: (agentId) => layout.agentCredentials(agentId),

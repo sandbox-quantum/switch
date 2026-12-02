@@ -6,16 +6,19 @@ import { Spinner } from "@switch-console/chat-ui/primitives/spinner";
 import { oidcSignInButtons } from "@switch-console/chat-ui/model/sign-in-options";
 import { KeyRound } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
+import { useLocation, useNavigate } from "react-router";
 import { brandSvg } from "../../components/connectors/brandMarks";
-import {
-  type AuthConfig,
-  createTenant,
-  fetchAuthConfig,
-  oidcLoginUrl,
-  signUp as createAccount,
-} from "../../data/api";
+import { type AuthConfig, fetchAuthConfig, oidcLoginUrl } from "../../data/api";
 import { useAuth } from "../../data/AuthContext";
-import { readPendingInvite } from "../../data/sessionState";
+import {
+  clearSignOutNotice,
+  dashboardLocation,
+  handedOffRecently,
+  noteHandOff,
+  readPendingInvite,
+  readSignOutNotice,
+  signedOutOnPurpose,
+} from "../../data/sessionState";
 import { LicensePanel, useLicenseText } from "../onboarding/License";
 import AuthLayout, {
   CARD_INPUT,
@@ -26,12 +29,47 @@ import AuthLayout, {
   SignUpSteps,
   TEXT_LINK,
 } from "./AuthLayout";
+import { leaveFor, onlyWayIn } from "./handOff";
 
-/** What a new person's workspace is called until they name it. */
-export function suggestedWorkspaceName(name: string): string {
-  const first = name.trim().split(/\s+/)[0];
-  return first ? `${first}'s workspace` : "My workspace";
+/** What this tab knew on arriving at sign-in: whether its person signed out
+ * on purpose, whether it is back from the identity provider too soon for the
+ * sign-in to have finished, why a sign-in failed, and what signing out could
+ * not do. Any one keeps the page from handing off, so it can be read. */
+interface Arrival {
+  signedOut: boolean;
+  didNotFinish: boolean;
+  signInError: string | null;
+  signOutNotice: string | null;
 }
+
+/** What the server's `?sign_in_error=` code means for the person signing in. */
+export function signInErrorMessage(code: string): string {
+  switch (code) {
+    case "cancelled":
+      return "Signing in was cancelled.";
+    case "expired":
+      return "That sign-in took too long or was already used. Try again.";
+    case "email_unverified":
+      return "Your identity provider doesn't say your email address is verified. Verify it there, then sign in again.";
+    case "account_conflict":
+      return "Your email address belongs to a Switch account that isn't linked to this sign-in yet. Sign in the way you did before, or ask your administrator to link your account.";
+    case "signup_refused":
+      return "Switch can't make an account for you from where you're signing in.";
+    case "impersonation":
+      return "Switch can't be signed in to on someone else's behalf. Sign in as yourself.";
+    case "unavailable":
+      return "Couldn't reach the identity provider to finish signing in. Try again in a moment.";
+    case "misconfigured":
+      return "Signing in isn't set up correctly here. Ask whoever runs Switch for you to check its sign-in settings.";
+    case "refused":
+      return "The identity provider refused the sign-in. Try again, and if it keeps happening, ask whoever runs Switch for you.";
+    default:
+      return `Signing in didn't finish (${code}). Try again.`;
+  }
+}
+
+export const PRODUCT_NAME = "Switch Rooms";
+export const PRIVACY_POLICY_URL = "https://www.sandboxaq.com/privacy-policy";
 
 /** The sign-in provider's mark, for the providers Switch has one for. */
 function ProviderMark({ label }: { label: string }) {
@@ -42,14 +80,23 @@ function ProviderMark({ label }: { label: string }) {
   return <span aria-hidden className="inline-flex size-4" dangerouslySetInnerHTML={{ __html: svg }} />;
 }
 
-type Step = "start" | "password" | "workspace";
+type Step = "start" | "password";
 
 export default function LoginPage() {
-  const { login, signUp, refresh } = useAuth();
+  const { login, signUp } = useAuth();
+  const location = useLocation();
+  const navigate = useNavigate();
+  const [arrival] = useState<Arrival>(() => ({
+    signedOut: signedOutOnPurpose(),
+    didNotFinish: handedOffRecently(Date.now()),
+    signInError: new URLSearchParams(location.search).get("sign_in_error"),
+    signOutNotice: readSignOutNotice(),
+  }));
+  const [next] = useState(() =>
+    dashboardLocation(new URLSearchParams(location.search).get("next")),
+  );
   const [creating, setCreating] = useState(false);
   const [step, setStep] = useState<Step>("start");
-  const [accountMade, setAccountMade] = useState(false);
-  const [workspace, setWorkspace] = useState<string | null>(null);
   const [firstName, setFirstName] = useState("");
   const [lastName, setLastName] = useState("");
   const [email, setEmail] = useState("");
@@ -59,11 +106,42 @@ export default function LoginPage() {
   const [authConfig, setAuthConfig] = useState<AuthConfig | null>(null);
   const [readingLicense, setReadingLicense] = useState(false);
 
+  // Said once: reloading the page, or coming back to it, does not say it
+  // again.
+  useEffect(() => {
+    clearSignOutNotice();
+    if (arrival.signInError !== null) {
+      const query = new URLSearchParams(location.search);
+      query.delete("sign_in_error");
+      const search = query.toString();
+      navigate({ search: search === "" ? "" : `?${search}` }, { replace: true });
+    }
+    // Once, on arrival: what it removes is already held in `arrival`.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   useEffect(() => {
     fetchAuthConfig().then(setAuthConfig, (err: unknown) =>
       console.warn("Could not read how Switch signs people in here; offering password sign-in", err),
     );
   }, []);
+
+  // With one way in and no password form (WorkOS AuthKit, say), the
+  // identity provider's own page is the sign-in: go straight there, unless
+  // this tab has something to say first.
+  const only = authConfig ? onlyWayIn(authConfig) : null;
+  const stay =
+    arrival.signedOut ||
+    arrival.didNotFinish ||
+    arrival.signInError !== null ||
+    arrival.signOutNotice !== null;
+  const handOffTo = only !== null && !stay ? oidcLoginUrl(only.id, next) : null;
+
+  useEffect(() => {
+    if (handOffTo === null) return;
+    noteHandOff(Date.now());
+    leaveFor(handOffTo);
+  }, [handOffTo]);
 
   // Default to showing the password form if the config call hasn't resolved
   // (or failed) so password login always remains reachable.
@@ -74,11 +152,12 @@ export default function LoginPage() {
     authConfig?.oidc_provider_label ?? null,
   );
   const canSignUp = passwordLoginEnabled && authConfig?.web_signup_enabled === true;
-  // Under open sign-up a new account joins no workspace, so it names its own.
-  const ownWorkspace = canSignUp && authConfig?.signup_mode === "open";
+  // Under open sign-up a new account joins no workspace, so it goes on to
+  // accept the license and set up its organization, unless it came to accept
+  // an invitation.
+  const ownWorkspace = canSignUp && authConfig?.signup_mode === "open" && readPendingInvite() === null;
   const oidcOpensAccounts = oidcEnabled && authConfig?.signup_mode === "open";
   const name = `${firstName.trim()} ${lastName.trim()}`.trim();
-  const workspaceName = workspace ?? suggestedWorkspaceName(name);
 
   const goTo = (next: Step) => {
     setStep(next);
@@ -98,27 +177,10 @@ export default function LoginPage() {
         goTo("password");
         return;
       }
-      if (step === "password" && creating && ownWorkspace) {
-        goTo("workspace");
-        return;
-      }
       setSubmitting(true);
       setError(null);
       try {
-        if (step === "workspace") {
-          if (!accountMade) {
-            await createAccount({ email, password, display_name: name || null });
-            setAccountMade(true);
-          }
-          try {
-            await createTenant(workspaceName.trim());
-          } catch (err) {
-            throw new Error(
-              `Your account was created, but not your workspace: ${err instanceof Error ? err.message : "it could not be created"}`,
-            );
-          }
-          await refresh();
-        } else if (creating) await signUp({ email, password, name: name || null });
+        if (creating) await signUp({ email, password, name: name || null });
         else await login(email, password);
       } catch (err) {
         setError(
@@ -132,54 +194,70 @@ export default function LoginPage() {
         setSubmitting(false);
       }
     },
-    [step, creating, accountMade, ownWorkspace, workspaceName, name, email, password, login, signUp, refresh],
+    [step, creating, name, email, password, login, signUp],
   );
+
+  if (handOffTo !== null) {
+    return (
+      <div className="flex h-screen items-center justify-center">
+        <Spinner className="size-6" aria-label="Signing you in" />
+      </div>
+    );
+  }
 
   if (readingLicense) return <LicenseReader onBack={() => setReadingLicense(false)} />;
 
-  const subheading =
-    step === "workspace"
-      ? "Name your workspace: where your agents, rooms and teammates live. You can rename it later."
-      : creating
-        ? undefined
-        : readPendingInvite()
-          ? "Sign in to accept your invitation."
-          : !canSignUp && oidcOpensAccounts
-            ? "New to Switch? Signing in creates your account, and you can create a workspace or join one."
-            : undefined;
+  const subheading = creating
+    ? undefined
+    : readPendingInvite()
+      ? "Sign in to accept your invitation."
+      : arrival.signedOut
+        ? "You're signed out."
+        : !canSignUp && oidcOpensAccounts
+          ? "New to Switch? Signing in creates your account, and you can create a workspace or join one."
+          : undefined;
 
   const submitLabel =
     step === "start"
       ? creating
         ? "Continue"
         : "Continue with email"
-      : step === "password"
-        ? creating
-          ? ownWorkspace
-            ? "Continue"
-            : "Create account"
-          : "Sign in"
-        : accountMade
-          ? "Create workspace"
-          : "Create account";
+      : creating
+        ? "Create account"
+        : "Sign in";
 
   return (
     <AuthLayout
-      heading={creating ? "Sign up for Switch" : "Sign in to Switch"}
+      heading={creating ? `Sign up for ${PRODUCT_NAME}` : `Sign in to ${PRODUCT_NAME}`}
       subheading={subheading}
       footer={
-        creating && (
-          <>
-            By creating an account, you agree to the{" "}
-            <button type="button" className="cursor-pointer underline underline-offset-2" onClick={() => setReadingLicense(true)}>
-              license
-            </button>
-          </>
-        )
+        <div className="flex flex-col items-center gap-2">
+          {creating && (
+            <span>
+              By creating an account, you agree to the{" "}
+              <button type="button" className="cursor-pointer underline underline-offset-2" onClick={() => setReadingLicense(true)}>
+                license
+              </button>
+            </span>
+          )}
+          <a href={PRIVACY_POLICY_URL} target="_blank" rel="noreferrer" className="underline underline-offset-2">
+            Privacy Policy
+          </a>
+        </div>
       }
     >
-      {creating && ownWorkspace && <SignUpSteps active={step === "workspace" ? 1 : 0} />}
+      {creating && ownWorkspace && <SignUpSteps active={0} />}
       <div className="flex flex-col gap-5">
+        {arrival.signOutNotice !== null && <Alert>{arrival.signOutNotice}</Alert>}
+        {arrival.signInError !== null && (
+          <Alert variant="destructive">{signInErrorMessage(arrival.signInError)}</Alert>
+        )}
+        {arrival.didNotFinish && arrival.signInError === null && (
+          <Alert>
+            Signing in didn't finish, so you're back here. Try again, and if this keeps happening,
+            check that this browser allows cookies for this site.
+          </Alert>
+        )}
         {error && <Alert variant="destructive">{error}</Alert>}
         {(passwordLoginEnabled || step !== "start") && (
           <form onSubmit={handleSubmit} className="flex flex-col gap-5" key={step}>
@@ -258,34 +336,10 @@ export default function LoginPage() {
                 </div>
               </>
             )}
-            {step === "workspace" && (
-              <div className="flex flex-col gap-2">
-                <Label htmlFor="workspace-name" className={CARD_LABEL}>
-                  Workspace name
-                </Label>
-                <Input
-                  id="workspace-name"
-                  className={CARD_INPUT}
-                  value={workspaceName}
-                  onChange={(e) => setWorkspace(e.target.value)}
-                  required
-                  autoFocus
-                />
-              </div>
-            )}
-            <Button
-              type="submit"
-              className={PRIMARY_BUTTON}
-              disabled={submitting || (step === "workspace" && workspaceName.trim() === "")}
-            >
+            <Button type="submit" className={PRIMARY_BUTTON} disabled={submitting}>
               {submitting && <Spinner className="size-4" />}
               {submitLabel}
             </Button>
-            {step === "workspace" && !accountMade && (
-              <Button variant="ghost" disabled={submitting} onClick={() => goTo("password")}>
-                Back
-              </Button>
-            )}
           </form>
         )}
         {step === "start" && passwordLoginEnabled && oidcEnabled && <OrDivider />}
@@ -297,7 +351,8 @@ export default function LoginPage() {
                 variant="outline"
                 className={OUTLINE_BUTTON}
                 onClick={() => {
-                  window.location.href = oidcLoginUrl(option.id);
+                  noteHandOff(Date.now());
+                  window.location.href = oidcLoginUrl(option.id, next);
                 }}
               >
                 <ProviderMark label={option.label} />

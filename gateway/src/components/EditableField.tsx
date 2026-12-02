@@ -1,4 +1,4 @@
-import EditOutlined from "@mui/icons-material/EditOutlined";
+import { Pencil } from "lucide-react";
 import {
   Box,
   Button,
@@ -29,6 +29,9 @@ interface Props {
   /** Stores the trimmed draft. A rejection's message shows under the field,
    * which stays open with what was typed. */
   onSave: (draft: string) => Promise<void>;
+  /** Returns the draft's problem, or null. The problem shows as the user
+   * types. A draft with a problem is not sent. */
+  validate?: (draft: string) => string | null;
 }
 
 // Read-only, as the design system draws it: the cream fill, the border
@@ -53,6 +56,7 @@ export default function EditableField({
   maxLength,
   width,
   onSave,
+  validate,
 }: Props) {
   const id = useId();
   const helperId = `${id}-helper`;
@@ -73,6 +77,7 @@ export default function EditableField({
 
   const trimmed = draft.trim();
   const changed = trimmed !== "" && trimmed !== value;
+  const problem = editing && validate ? validate(draft) : null;
 
   const startEdit = () => {
     setDraft(value);
@@ -86,7 +91,7 @@ export default function EditableField({
   };
 
   const save = async () => {
-    if (!changed || sending.current) return;
+    if (!changed || problem !== null || sending.current) return;
     sending.current = true;
     setSaving(true);
     setError(null);
@@ -113,10 +118,14 @@ export default function EditableField({
     }
   };
 
-  const helper = editing ? error : canEdit ? null : readOnlyHelper;
+  const helper = editing ? (problem ?? error) : canEdit ? null : readOnlyHelper;
 
   return (
-    <FormControl error={editing && error !== null} sx={{ maxWidth: width }} fullWidth>
+    <FormControl
+      error={editing && (problem ?? error) !== null}
+      sx={{ maxWidth: width }}
+      fullWidth
+    >
       <InputLabel htmlFor={id}>{label}</InputLabel>
       {editing ? (
         <OutlinedInput
@@ -147,18 +156,24 @@ export default function EditableField({
           />
           {canEdit && (
             <IconButton ref={pencil} aria-label={editLabel} onClick={startEdit} color="primary">
-              <EditOutlined sx={{ fontSize: 18 }} />
+              <Pencil size={18} />
             </IconButton>
           )}
         </Stack>
       )}
-      {helper && <FormHelperText id={helperId}>{helper}</FormHelperText>}
+      <Box aria-live="polite">
+        {helper && <FormHelperText id={helperId}>{helper}</FormHelperText>}
+      </Box>
       {editing && (
         <Box sx={{ display: "flex", justifyContent: "flex-end", gap: 1, mt: 1.5 }}>
           <Button variant="outlined" onClick={cancel} disabled={saving}>
             Cancel
           </Button>
-          <Button variant="contained" onClick={() => void save()} disabled={!changed || saving}>
+          <Button
+            variant="contained"
+            onClick={() => void save()}
+            disabled={!changed || problem !== null || saving}
+          >
             Update
           </Button>
         </Box>

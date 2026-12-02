@@ -15,8 +15,10 @@ from pydantic import BaseModel, ConfigDict, Field
 from pydantic.alias_generators import to_camel
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from switch_core.announcer import Announcer
 from switch_core.bridges.agent.auth import get_agent_from_scope
 from switch_core.bridges.agent.dependencies import (
+    get_announcer,
     get_session_factory,
     get_session_start_limiter,
     get_telemetry,
@@ -48,6 +50,7 @@ from switch_core.telemetry.session_start import (
 
 router = APIRouter(prefix="/agent-sessions")
 Factory = Annotated[async_sessionmaker[AsyncSession], Depends(get_session_factory)]
+ProcessAnnouncer = Annotated[Announcer | None, Depends(get_announcer)]
 AuthenticatedAgent = Annotated[Agent, Depends(get_agent_from_scope)]
 Telemetry = Annotated[TelemetryService | None, Depends(get_telemetry)]
 Limiter = Annotated[SessionStartLimiter, Depends(get_session_start_limiter)]
@@ -205,7 +208,11 @@ async def report_started(
 
 @router.post("/{session_id}/activity", response_model_by_alias=True)
 async def report_activity(
-    session_id: _Id, body: ActivityReport, agent: AuthenticatedAgent, factory: Factory
+    session_id: _Id,
+    body: ActivityReport,
+    agent: AuthenticatedAgent,
+    factory: Factory,
+    announcer: ProcessAnnouncer,
 ) -> ActivityReceipt:
     recorded = await AgentSessionActivityService(factory).report_item(
         agent.id,
@@ -234,6 +241,7 @@ async def report_activity(
             )
             for u in body.usage
         ],
+        announcer=announcer,
     )
     return ActivityReceipt(recorded=recorded)
 

@@ -341,18 +341,20 @@ function inheritable(
   inheritEnv: string[]
 ): Record<string, string> {
   const env: Record<string, string> = {};
-  const inherited =
-    process.platform === 'win32'
-      ? new Set(inheritEnv.map((key) => key.toUpperCase()))
-      : new Set(inheritEnv);
-  for (const [key, value] of Object.entries(source))
+  const isWindows = process.platform === 'win32';
+  const inherited = isWindows
+    ? new Set(inheritEnv.map((key) => key.toUpperCase()))
+    : new Set(inheritEnv);
+  for (const [key, value] of Object.entries(source)) {
+    const matchKey = isWindows ? key.toUpperCase() : key;
     if (
       value !== undefined &&
-      inherited.has(process.platform === 'win32' ? key.toUpperCase() : key) &&
-      !key.startsWith('SWITCH_') &&
-      !key.startsWith('ELECTRON_')
+      inherited.has(matchKey) &&
+      !matchKey.startsWith('SWITCH_') &&
+      !matchKey.startsWith('ELECTRON_')
     )
       env[key] = value;
+  }
   return env;
 }
 

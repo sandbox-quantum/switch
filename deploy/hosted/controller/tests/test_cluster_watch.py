@@ -11,11 +11,16 @@ import pytest
 
 from switch_hosted_controller.box_scaler import reconcile_once
 from switch_hosted_controller.cluster_watch import (
+    CALL_TIMEOUT_S,
+    METRICS_BUDGET_S,
+    METRICS_TIMEOUT_S,
+    ClusterKubeApi,
     ClusterWatch,
     NotDeployed,
     RestartCounter,
     ServiceTracker,
     booked_bytes,
+    box_image,
     box_node,
     cluster_watch_from_env,
     gate_state,
@@ -265,6 +270,78 @@ class TestClusterWatch:
         # coredns always should: a 404 there is a real problem, reported short.
         assert (names["coredns"]["ready"], names["coredns"]["wanted"]) == (0, 2)
 
+    def test_metrics_down_costs_one_read_a_report_and_says_so(self, caplog):
+        """With metrics-server down, the first node's read fails and the rest
+        aren't asked, so a report never costs every node a timeout. Each such
+        report says so once, and the recovery is said once."""
+
+        class Counting(FakeKube):
+            def __init__(self):
+                super().__init__()
+                self.asked = 0
+
+            def nodes(self):
+                return [node(name=f"ip-10-0-0-{n}") for n in range(10, 16)]
+
+            def node_memory_used(self, name):
+                self.asked += 1
+                return super().node_memory_used(name)
+
+        kube, core, clock = Counting(), FakeCore(), [0.0]
+        kube.metrics_down = True
+        watch = ClusterWatch(kube, core, SERVICES, monotonic=lambda: clock[0], wall=lambda: NOW)
+        with caplog.at_level("INFO", logger="switch_hosted_controller.cluster_watch"):
+            assert watch.tick()
+            clock[0] += 31
+            assert watch.tick()
+            kube.metrics_down = False
+            clock[0] += 31
+            assert watch.tick()
+        assert kube.asked == 1 + 1 + 6
+        assert [n["memory_used_pct"] for n in core.reports[0]["nodes"]] == [None] * 6
+        assert all(n["memory_used_pct"] is not None for n in core.reports[2]["nodes"])
+        said = [r.getMessage() for r in caplog.records]
+        assert sum("unreadable" in m for m in said) == 2
+        assert sum("readable from metrics-server again" in m for m in said) == 1
+
+    @pytest.mark.parametrize("each", [METRICS_TIMEOUT_S, 1.0, 0.4])
+    def test_slow_metrics_reads_stop_once_the_budget_is_spent(self, each):
+        """However slow each read is (up to its timeout), a report's node
+        memory costs at most the budget plus one read, then the rest of its
+        nodes read as unknown: 200 slow nodes can't hold up a round."""
+
+        class Slow(FakeKube):
+            def __init__(self, clock):
+                super().__init__()
+                self.clock, self.asked = clock, 0
+
+            def nodes(self):
+                return [node(name=f"ip-10-0-{n // 250}-{n % 250}") for n in range(200)]
+
+            def node_memory_used(self, name):
+                self.asked += 1
+                self.clock[0] += each
+                return super().node_memory_used(name)
+
+        clock = [0.0]
+        kube, core = Slow(clock), FakeCore()
+        ClusterWatch(kube, core, SERVICES, monotonic=lambda: clock[0], wall=lambda: NOW).tick()
+        assert clock[0] <= METRICS_BUDGET_S + METRICS_TIMEOUT_S
+        used = [n["memory_used_pct"] for n in core.reports[0]["nodes"]]
+        assert used[: kube.asked] == [used[0]] * kube.asked and used[0] is not None
+        assert used[kube.asked :] == [None] * (200 - kube.asked)
+
+    def test_a_metrics_read_has_its_own_short_timeout(self):
+        calls = []
+
+        def call(method, path, body, timeout):
+            calls.append((path, timeout))
+            return {"usage": {"memory": "1Gi"}}
+
+        assert ClusterKubeApi(call).node_memory_used("ip-10-0-0-11") == GIB
+        assert calls == [("/apis/metrics.k8s.io/v1beta1/nodes/ip-10-0-0-11", METRICS_TIMEOUT_S)]
+        assert METRICS_TIMEOUT_S < CALL_TIMEOUT_S
+
     def test_a_failed_post_never_raises(self):
         class Broken(FakeCore):
             def report_cluster(self, report):
@@ -372,3 +449,26 @@ def test_the_observation_carries_restarts_and_node_only_when_switched_on():
     plain = ScalerCore()
     reconcile_once(plain, kube, {M: NS}, watch=EvictionWatch(kube))
     assert plain.seen == [{}]
+
+
+def test_box_image_is_the_box_containers_digest_of_the_live_pod():
+    digest = "sha256:" + "c" * 64
+    live = {
+        "metadata": {"name": "box-0"},
+        "spec": {
+            "containers": [
+                {"name": "valve", "image": "registry.example.com/valve@sha256:" + "d" * 64},
+                {"name": "box", "image": f"registry.example.com/box@{digest}"},
+            ]
+        },
+        "status": {"phase": "Running"},
+    }
+    going = {**live, "metadata": {"name": "box-0", "deletionTimestamp": "2026-12-01T00:00:00Z"}}
+    tagged = {
+        **live,
+        "spec": {"containers": [{"name": "box", "image": "registry.example.com/box:v1"}]},
+    }
+    assert box_image([live]) == digest
+    assert box_image([going]) is None
+    assert box_image([tagged]) is None
+    assert box_image([]) is None

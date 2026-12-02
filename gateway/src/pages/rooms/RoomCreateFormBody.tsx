@@ -22,8 +22,7 @@ import {
   TextField,
   Typography,
 } from "@mui/material";
-import AddIcon from "@mui/icons-material/Add";
-import DeleteOutline from "@mui/icons-material/DeleteOutline";
+import { Plus, Trash2 } from "lucide-react";
 import { useCallback, useEffect, useId, useMemo, useState } from "react";
 import { useNavigate } from "react-router";
 import { type RoomRoleSpec, createRoom, invitableAgents } from "../../data/api";
@@ -438,7 +437,7 @@ export default function RoomCreateFormBody({
                   aria-label={`Remove role ${role.name || idx + 1}`}
                   sx={{ height: 36 }}
                 >
-                  <DeleteOutline fontSize="small" />
+                  <Trash2 size={18} />
                 </IconButton>
               </Stack>
               <TextField
@@ -458,7 +457,7 @@ export default function RoomCreateFormBody({
         <Button
           size="small"
           variant="outlined"
-          startIcon={<AddIcon />}
+          startIcon={<Plus size="1em" />}
           onClick={addRole}
           sx={{ alignSelf: "flex-start" }}
         >

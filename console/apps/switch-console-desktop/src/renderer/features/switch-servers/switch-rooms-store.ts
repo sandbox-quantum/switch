@@ -317,7 +317,7 @@ export class SwitchRoomsStore {
    * reporting on one you are not looking at is both wasted work and, worse,
    * someone else's problem presented as yours.
    */
-  private get workspaceIdsInScope(): string[] {
+  get workspaceIdsInScope(): string[] {
     const activeId = workspacesStore.activeId;
     if (activeId) return [activeId];
     return workspacesStore.workspaces.map((w) => w.id);
@@ -429,6 +429,13 @@ export class SwitchRoomsStore {
    */
   get workspacesThatFailedToLoad(): { id: string; name: string }[] {
     return this.namedWorkspacesInScope([...this.roomListErrors.keys()]);
+  }
+
+  /** Whether the last read of an agent's rooms failed in a workspace on
+   * screen. A failure kept for a workspace that is not on screen does not count. */
+  get membershipFailedInScope(): boolean {
+    const inScope = this.workspaceIdsInScope;
+    return [...this.errors.keys()].some((k) => inScope.some((id) => k.startsWith(`${id}:`)));
   }
 
   /**

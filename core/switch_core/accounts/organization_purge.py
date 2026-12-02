@@ -72,6 +72,7 @@ from typing import TYPE_CHECKING, Any, Protocol
 from sqlalchemy import delete, distinct, func, or_, select
 
 from switch_core.accounts.deletion import (
+    AccountDeletionRefused,
     delete_account_rows,
     is_server_administrator,
     workspaces_naming,
@@ -116,6 +117,7 @@ from switch_core.db.session_scope import organization_session, tenant_session
 from switch_core.db.stores.hosted_machine_store import (
     CloudMachineStore,
     RevokeController,
+    box_deleted,
     bump_revision,
     revoke_box_controllers,
     workspaces_on,
@@ -132,6 +134,8 @@ from switch_core.db.tenant_lookup import (
     tenants_of_user,
 )
 from switch_core.tenant_context import tenant_scope
+from switch_core.visibility.box_removal import removal_state
+from switch_core.visibility.hosted_migration import moving_refusals
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -252,7 +256,7 @@ class OrganizationPurge:
     # whose subjects are WorkOS user ids where that sign-in is WorkOS. None
     # for a server without one.
     sign_in_issuer: str | None
-    # Revokes a hosted agents v2 box's controller as its machine is torn down
+    # Revokes a box's controller as its machine is torn down
     # (its disk is kept, and holds the credential). Agent management's,
     # handed over by the wiring; None where it doesn't run, when the purge's
     # deletion of the workspace's rows removes the credential anyway.
@@ -355,7 +359,7 @@ class OrganizationPurge:
                 accounts.append(account)
         deleted = {account.id for account in accounts if account.kept_because is None}
         machines, detached, machine_refusals = await self._machines(
-            machine_ids, deleted, set(tenant_ids)
+            machine_ids, deleted, set(tenant_ids), account=False
         )
         workos_users: dict[str, str] = {}
         for record in records:
@@ -515,16 +519,71 @@ class OrganizationPurge:
         """Set the account's live cloud machines to be deleted, as `run` does
         for an account it deletes. Raises `PurgeRefused` for one that also
         serves a workspace outside `tenant_ids`. Unfinished while any is
-        still being torn down."""
-        machines, _, refusals = await self._machines(set(), {user_id}, tenant_ids)
+        still being torn down, and while a box of the account's is deleted
+        but its disk not yet confirmed removed (`_boxes_being_removed`): its
+        row has to outlive the removal, which works from it, and a row whose
+        removal was claimed is never revived, so the account's next box is a
+        new one."""
+        refusals = await self.machine_refusals(user_id, tenant_ids)
         if refusals:
-            raise PurgeRefused(" ".join(refusals))
+            raise AccountDeletionRefused(" ".join(refusals))
+        machines, _, _ = await self._machines(
+            set(), {user_id}, tenant_ids, account=True
+        )
         outcome = PurgeOutcome(finished=False)
         await self._tear_down_machines(machines, outcome)
+        await self._boxes_being_removed(user_id, outcome)
         outcome.finished = not outcome.waiting
         return outcome
 
-    # ── Planning ─────────────────────────────────────────────────────────────
+    async def machine_refusals(self, user_id: str, tenant_ids: set[str]) -> list[str]:
+        """Why the account's machines can't be torn down now, in words for
+        the person: a move to a box under way, or a machine also serving a
+        workspace that isn't among `tenant_ids` (the account's own, the ones
+        it left included), which would be torn down under someone else.
+        Reads only."""
+        _, _, outside = await self._machines(set(), {user_id}, tenant_ids, account=True)
+        return outside
+
+    async def _boxes_being_removed(self, user_id: str, outcome: PurgeOutcome) -> None:
+        """A wait for each of the account's deleted boxes whose disk the
+        removal step hasn't confirmed gone. A deleted box never named for
+        removal (from before the removal step) is named now, as `box_deleted`
+        names one, so the removal step takes it like any other and the wait
+        covers it: no disk outlives the account unremoved."""
+        store = CloudMachineStore()
+        async with self.session_factory() as session:
+            boxes = list(
+                await session.scalars(
+                    select(CloudMachine.id)
+                    .where(
+                        CloudMachine.owner_id == user_id,
+                        CloudMachine.backend == "box",
+                        CloudMachine.state == "deleted",
+                    )
+                    .order_by(CloudMachine.id)
+                )
+            )
+        for machine_id in boxes:
+            async with self.session_factory() as session:
+                state = await removal_state(session, machine_id)
+                if state == "gone":
+                    continue
+                if state == "none":
+                    machine = await store.locked(session, machine_id)
+                    if machine is not None and machine.state == "deleted":
+                        await box_deleted(session, machine, datetime.now(UTC))
+                        await session.commit()
+                        logger.warning(
+                            "Named deleted cloud box %s for removal: it was "
+                            "deleted before boxes were removed automatically",
+                            machine_id,
+                        )
+                    state = "pending"
+            outcome.waiting.append(
+                f"Cloud box {machine_id} is stopped; its disk is being "
+                f"removed (removal {state})."
+            )
 
     async def _started_runs(self, organization_id: str) -> list[dict[str, Any]]:
         """What each earlier run that started deleting recorded, oldest first."""
@@ -583,36 +642,70 @@ class OrganizationPurge:
         return None
 
     async def _machines(
-        self, serving: set[str], deleted_accounts: set[str], tenant_ids: set[str]
+        self,
+        serving: set[str],
+        deleted_accounts: set[str],
+        tenant_ids: set[str],
+        *,
+        account: bool,
     ) -> tuple[list[str], list[str], list[str]]:
         """The live machines to tear down, those to take off the
         organization's workspaces, and refusals for any to tear down that
-        still serve a workspace outside it."""
+        still serve a workspace outside it: for the operator, or with
+        `account` for the person whose account it is, naming no workspace."""
         async with self.session_factory() as session:
-            rows = await session.execute(
-                select(CloudMachine.id, CloudMachine.owner_id).where(
-                    CloudMachine.state != "deleted",
-                    (CloudMachine.id.in_(serving))
-                    | (CloudMachine.owner_id.in_(deleted_accounts)),
+            rows = (
+                await session.execute(
+                    select(
+                        CloudMachine.id,
+                        CloudMachine.owner_id,
+                        CloudMachine.backend,
+                        CloudMachine.tenant_id,
+                    ).where(
+                        CloudMachine.state != "deleted",
+                        (CloudMachine.id.in_(serving))
+                        | (CloudMachine.owner_id.in_(deleted_accounts)),
+                    )
                 )
-            )
-            live = {machine_id: owner_id for machine_id, owner_id in rows}
+            ).all()
+            live = {machine_id: owner_id for machine_id, owner_id, _, _ in rows}
+            # A box serves its one workspace; any other workspace row it still
+            # has is a leftover from before a box per workspace, torn down
+            # with it rather than counted as a workspace it serves.
+            box_workspace = {
+                machine_id: tenant_id
+                for machine_id, _, backend, tenant_id in rows
+                if backend == "box" and tenant_id is not None
+            }
         torn_down = sorted(m for m, owner in live.items() if owner in deleted_accounts)
         detached = sorted(
             m for m, owner in live.items() if owner not in deleted_accounts
         )
         refusals = []
         for machine_id in torn_down:
-            outside = (
-                set(await tenants_of_cloud_machine(self.session_factory, machine_id))
-                - tenant_ids
+            served = (
+                {box_workspace[machine_id]}
+                if machine_id in box_workspace
+                else set(
+                    await tenants_of_cloud_machine(self.session_factory, machine_id)
+                )
             )
-            if outside:
+            outside = served - tenant_ids
+            if outside and account:
+                refusals.append(
+                    "Your cloud box also serves a workspace you're not in, so "
+                    "it can't be removed from here. Contact support to close "
+                    "it down for that workspace first. Nothing has been "
+                    "deleted yet."
+                )
+            elif outside:
                 refusals.append(
                     f"Cloud machine {machine_id} also serves "
                     f"{len(outside)} workspace(s) outside the organization "
                     f"({', '.join(sorted(outside))}). Take it off them first."
                 )
+        async with self.session_factory() as session:
+            refusals += await moving_refusals(session, deleted_accounts)
         return torn_down, detached, refusals
 
     async def _removed_machines(self, deleted_accounts: set[str]) -> list[str]:
@@ -700,7 +793,9 @@ class OrganizationPurge:
                     revoked = await revoke_box_controllers(
                         self.session_factory,
                         machine,
-                        await workspaces_on(self.session_factory, machine_id),
+                        await workspaces_on(
+                            self.session_factory, machine_id, every_row=True
+                        ),
                         self.revoke_box_controller,
                     )
                 except Exception as exc:

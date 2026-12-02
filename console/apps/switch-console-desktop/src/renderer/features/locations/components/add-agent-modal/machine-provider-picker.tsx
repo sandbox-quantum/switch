@@ -64,7 +64,7 @@ export function MachineProviderPicker({
       autoSelect={autoSelect}
       icon={(id) => <AgentIcon id={id} size={22} />}
       acceptsLogins={machine.acceptsLogins}
-      loginOffered={(id) => providerLoginKinds(id, true).length > 0}
+      loginOffered={(id) => providerLoginKinds(id, true, machine.cloud).length > 0}
       loginInCard={false}
       giveLogin={(provider, onClose) => (
         <GiveMachineLogin

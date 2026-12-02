@@ -41,5 +41,7 @@ export const cloudMachineSchema = z.object({
   memory: machineCapacitySchema,
   agents: z.array(z.string()),
   controller_id: z.string().nullable(),
+  /** `box` for a Switch Cloud box (v2); absent from servers without a box cluster. */
+  backend: z.enum(['vm', 'box']).optional(),
 });
 export type CloudMachine = z.infer<typeof cloudMachineSchema>;

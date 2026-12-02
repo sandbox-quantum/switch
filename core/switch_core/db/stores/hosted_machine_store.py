@@ -39,6 +39,7 @@ WORKSPACE_MACHINES_FULL = (
     "Every cloud machine this workspace may have is in use. Try again later, "
     "or ask your administrator."
 )
+PERSON_BOXES_FULL = "person_boxes_full"
 MACHINE_SUSPENDED = (
     "This account is suspended. Contact your workspace admin or the server's operator."
 )
@@ -56,6 +57,12 @@ MAX_MACHINE_WORKSPACES = 8
 #: The room-facing words for an operator's pause and an admin's turn-off.
 #: Fixed text, never anything from the request.
 MACHINE_PAUSED = "Your hosted agents are paused by Switch. Contact your admin."
+#: While the account's deletion (or test-account reset) tears its machines
+#: down: fixed text, as above.
+MACHINE_ACCOUNT_DELETING = (
+    "Your account is being deleted, so it can't get a cloud box. "
+    "Finish deleting it, or ask your admin."
+)
 MACHINE_TURNED_OFF = (
     "Hosted agents are turned off for you in this workspace. "
     "Ask your admin to turn them on."
@@ -93,6 +100,8 @@ class Claimed:
     change: ClaimChange | None
     # A new machine that took a warm pool box (its id is the pool box's).
     from_pool: bool = False
+    # A cleaned-up row brought back (`_revive`), which never takes a pool box.
+    revived: bool = False
 
 
 # No box removal was ever claimed for the machine (`visibility.box_removal`).
@@ -108,9 +117,22 @@ _NO_REMOVAL_CLAIMED = ~(
 )
 
 
+def _revivable_here(tenant_id: str) -> tuple:
+    """The revival filter for a workspace: a box that was this workspace's,
+    or a row from before boxes had a workspace (a v1 machine, or an older
+    box), which `_revive` brings back only if this was the one workspace it
+    served."""
+    return ((CloudMachine.tenant_id == tenant_id) | CloudMachine.tenant_id.is_(None),)
+
+
 def _not_removed() -> tuple:
     """The revival filter for a box removal."""
     return (_NO_REMOVAL_CLAIMED,)
+
+
+# Where a new box's heartbeat says whether its first start took a warm pool
+# box (True) or was made from scratch (False), for the owner's `start`.
+FROM_POOL_KEY = "from_pool"
 
 
 # A machine whose warm pool bind failed (`box_provision.fail_bind`): deleted at
@@ -126,6 +148,21 @@ PoolPick = Callable[[AsyncSession, str, datetime], Awaitable[str | None]]
 
 class CloudMachineConflict(Exception):
     """A machine cannot take the requested change; the message is the 409 detail."""
+
+
+class PersonBoxesFull(CloudMachineConflict):
+    """The owner already has `limit` live boxes, one in each of that many
+    workspaces: the most one person may have (`hosted_boxes_per_person`)."""
+
+    code = PERSON_BOXES_FULL
+
+    def __init__(self, limit: int) -> None:
+        super().__init__(
+            f"You have a cloud box in {limit} workspaces, which is the most you can "
+            "have. To use Switch Cloud here, leave a workspace you no longer need, "
+            "or contact us to raise your limit."
+        )
+        self.limit = limit
 
 
 async def _advisory_lock(session: AsyncSession, key: str) -> None:
@@ -156,16 +193,25 @@ class WorkspaceOnMachine:
 
 
 async def workspaces_on(
-    factory: async_sessionmaker[AsyncSession], machine_id: str
+    factory: async_sessionmaker[AsyncSession],
+    machine_id: str,
+    *,
+    every_row: bool = False,
 ) -> list[WorkspaceOnMachine]:
     """Every workspace the machine serves, oldest first: each read on a
     session of its own with that workspace bound, since the machine belongs
-    to none of them."""
+    to none of them. A box serves only its own workspace (`workspace_on`);
+    `every_row` lists any other workspace's row left on it too, for a caller
+    revoking or tearing down whatever the box holds."""
     found = []
     for tenant_id in await tenants_of_cloud_machine(factory, machine_id):
         with tenant_scope(tenant_id):
             async with factory() as session:
-                workspace = await workspace_on(session, machine_id)
+                workspace = (
+                    await _workspace_row(session, machine_id)
+                    if every_row
+                    else await workspace_on(session, machine_id)
+                )
                 if workspace is None:
                     continue
                 found.append(
@@ -181,15 +227,59 @@ async def workspaces_on(
     return found
 
 
-async def workspace_on(
+def serves_workspace(machine: CloudMachine, tenant_id: str) -> bool:
+    """Whether the machine may be reached from `tenant_id`: a v1 machine
+    through any of its rows, a box only from its own workspace (or, with no
+    workspace named, as before). Every path that finds a machine through a
+    `machine_workspaces` row asks this."""
+    return machine.backend != "box" or machine.tenant_id in (None, tenant_id)
+
+
+async def _workspace_row(
     session: AsyncSession, machine_id: str
 ) -> MachineWorkspace | None:
-    """The bound workspace's row on the machine, None when the machine does not serve it."""
+    """The bound workspace's row on the machine, whether or not the machine
+    serves that workspace now."""
     return cast(
         MachineWorkspace | None,
         await session.scalar(
             select(MachineWorkspace).where(
                 MachineWorkspace.tenant_id == require_tenant_id(),
+                MachineWorkspace.machine_id == machine_id,
+            )
+        ),
+    )
+
+
+async def workspace_on(
+    session: AsyncSession, machine_id: str
+) -> MachineWorkspace | None:
+    """The bound workspace's row on the machine, None when the machine does not
+    serve it. A box serves only its own workspace (`tenant_id`): another
+    workspace's row left on it (an older box that served two) is treated as
+    not there, so nothing in that workspace reaches the box through it."""
+    tenant_id = require_tenant_id()
+    owner = await session.execute(
+        select(CloudMachine.backend, CloudMachine.tenant_id).where(
+            CloudMachine.id == machine_id
+        )
+    )
+    found = owner.first()
+    if (
+        found is not None
+        and found.backend == "box"
+        and found.tenant_id
+        not in (
+            None,
+            tenant_id,
+        )
+    ):
+        return None
+    return cast(
+        MachineWorkspace | None,
+        await session.scalar(
+            select(MachineWorkspace).where(
+                MachineWorkspace.tenant_id == tenant_id,
                 MachineWorkspace.machine_id == machine_id,
             )
         ),
@@ -212,6 +302,40 @@ async def managed_agent_ids(
             .order_by(AgentDefinition.agent_id)
         )
     )
+
+
+#: How often onboarding activity moves a box's idle clock: a screen polling
+#: every few seconds writes at most once a minute.
+ONBOARDING_ACTIVITY_EVERY = timedelta(seconds=60)
+
+
+async def note_onboarding_activity(
+    session: AsyncSession,
+    machine: CloudMachine,
+    workspace: MachineWorkspace,
+    now: datetime,
+) -> bool:
+    """Its owner setting up counts as activity: for a running box with no
+    managed agent yet in the bound workspace, the idle clock (`active_at`)
+    moves to now. Boxes with agents are left to their sessions and messages,
+    so a screen left open never keeps one awake. Returns whether it moved;
+    the caller commits."""
+    if (
+        machine.backend != "box"
+        or machine.desired_state != "running"
+        or now - machine.active_at < ONBOARDING_ACTIVITY_EVERY
+        or await managed_agent_ids(session, workspace.controller_id)
+    ):
+        return False
+    # One column, by statement: no lock needed (the sweep reads it under the
+    # machine's lock and only ever finds it later).
+    await session.execute(
+        update(CloudMachine)
+        .where(CloudMachine.id == machine.id, CloudMachine.active_at < now)
+        .values(active_at=now)
+    )
+    machine.active_at = now
+    return True
 
 
 def idle_sleeping(machine: CloudMachine) -> bool:
@@ -266,6 +390,36 @@ async def _pool_boxes_counted(session: AsyncSession) -> int:
     return counted or 0
 
 
+async def _refuse_if_person_full(
+    session: AsyncSession, owner_id: str, per_person: int
+) -> None:
+    """Refuse a claim for a new box when the owner already has `per_person`
+    live boxes, across every workspace (0: no limit). Called only where a box
+    would be made or revived for a workspace the owner has none in. Under the
+    caller's `lock_claims`."""
+    if per_person <= 0:
+        return
+    boxes = await session.scalar(
+        select(func.count())
+        .select_from(CloudMachine)
+        .where(
+            CloudMachine.owner_id == owner_id,
+            CloudMachine.state != "deleted",
+            CloudMachine.backend == "box",
+        )
+    )
+    if (boxes or 0) >= per_person:
+        from switch_core.observability.hosted import record_claim_refused
+
+        logger.warning(
+            "A cloud box claim was refused: the person has %d live boxes, the "
+            "per-person limit.",
+            boxes,
+        )
+        record_claim_refused("person_full")
+        raise PersonBoxesFull(per_person)
+
+
 class VmRowRefused(RuntimeError):
     """A claim tried to make or revive a v1 machine, which nothing may."""
 
@@ -287,17 +441,16 @@ def _only_boxes(machine: CloudMachine) -> None:
 
 async def _refuse_if_workspace_full(session: AsyncSession, per_workspace: int) -> None:
     """Refuse a claim when the bound workspace already has `per_workspace`
-    live boxes serving it (0: no limit). v1 machines aren't counted: they're
-    frozen, and no new one is made. Counted on the workspace's own rows, read
-    with it bound, under the caller's `lock_claims`."""
+    live boxes (0: no limit): boxes whose `tenant_id` is it, so a person's
+    boxes in other workspaces never count here. v1 machines aren't counted:
+    they're frozen, and no new one is made. Under the caller's `lock_claims`."""
     if per_workspace <= 0:
         return
     serving = await session.scalar(
         select(func.count())
-        .select_from(MachineWorkspace)
-        .join(CloudMachine, CloudMachine.id == MachineWorkspace.machine_id)
+        .select_from(CloudMachine)
         .where(
-            MachineWorkspace.tenant_id == require_tenant_id(),
+            CloudMachine.tenant_id == require_tenant_id(),
             CloudMachine.state != "deleted",
             CloudMachine.backend == "box",
         )
@@ -344,6 +497,25 @@ async def move_holds(session: AsyncSession, owner_id: str) -> bool:
     return step in MOVE_HOLD_STEPS
 
 
+async def owner_deleting(session: AsyncSession, owner_id: str) -> bool:
+    """Whether the owner's account is being deleted or reset: its machines
+    are being torn down (`users.hosted_deleting_at`), and no claim makes or
+    revives one for it."""
+    deleting_at = await session.scalar(
+        select(User.hosted_deleting_at).where(User.id == owner_id)
+    )
+    return deleting_at is not None
+
+
+async def refuse_if_deleting(session: AsyncSession, owner_id: str) -> None:
+    """The hold on an account being deleted or reset: nothing is claimed,
+    revived or handed back for it. `claim` asks it, so no path gets past;
+    `ensure_machine` asks it first too, so it doesn't hand back the box being
+    torn down as it is."""
+    if await owner_deleting(session, owner_id):
+        raise CloudMachineConflict(MACHINE_ACCOUNT_DELETING)
+
+
 async def owner_suspended(session: AsyncSession, owner_id: str) -> bool:
     """Whether the owner's account is suspended (`accounts/suspension.py`):
     their box is stopped as `suspended` and nothing starts, wakes or
@@ -354,26 +526,28 @@ async def owner_suspended(session: AsyncSession, owner_id: str) -> bool:
     return suspended_at is not None
 
 
-async def suspend_box(
+async def suspend_boxes(
     session: AsyncSession, owner_id: str, now: datetime
-) -> str | None:
-    """Stop the owner's live box at once as their account is suspended:
-    wanted stopped, `stop_reason` `suspended` (which no other stop but an
-    administrator's replaces, and nothing starts), and a new revision, so the
-    box scaler scales it to 0 on its next pass. Only a hosted agents v2 box:
-    a v1 machine's controller is already refused and disconnected by the
-    suspension. Returns the box's id, or None when there's none. The caller
+) -> list[str]:
+    """Stop each of the owner's live boxes (one per workspace they use) at
+    once as their account is suspended: wanted stopped, `stop_reason`
+    `suspended` (which no other stop but an administrator's replaces, and
+    nothing starts), and a new revision, so the box scaler scales it to 0 on
+    its next pass. Only boxes: a v1 machine's controller is already refused
+    and disconnected by the suspension. Returns the boxes' ids. The caller
     holds no other machine lock and commits."""
     store = CloudMachineStore()
-    machine = await store.live_for_owner(session, owner_id)
-    if machine is None or machine.backend != "box":
-        return None
-    machine = await store.locked(session, machine.id)
-    if machine is None or machine.state == "deleted":
-        return None
-    if machine.stop_reason != "suspended":  # a re-run changes nothing
-        store.stop(machine, "suspended", now)
-    return machine.id
+    stopped: list[str] = []
+    for live in await store.live_of_owner(session, owner_id):
+        if live.backend != "box":
+            continue
+        machine = await store.locked(session, live.id)
+        if machine is None or machine.state == "deleted":
+            continue
+        if machine.stop_reason != "suspended":  # a re-run changes nothing
+            store.stop(machine, "suspended", now)
+        stopped.append(machine.id)
+    return stopped
 
 
 async def lift_box_suspension(
@@ -382,20 +556,18 @@ async def lift_box_suspension(
     owner_id: str,
     now: datetime,
 ) -> None:
-    """When the owner's suspension is lifted, a box stopped for it stays
+    """When the owner's suspension is lifted, each box stopped for it stays
     stopped, held by whatever still holds it (`held_after_suspension`), or
     otherwise asleep (`idle`), so the next message wakes it through every gate
     again. The caller holds no other machine lock and commits."""
     store = CloudMachineStore()
-    machine = await store.live_for_owner(session, owner_id)
-    if machine is None:
-        return
-    machine = await store.locked(session, machine.id)
-    if machine is not None and machine.stop_reason == "suspended":
-        machine.stop_reason = await held_after_suspension(
-            session, factory, machine.id, owner_id
-        )
-        machine.updated_at = now
+    for live in await store.live_of_owner(session, owner_id):
+        machine = await store.locked(session, live.id)
+        if machine is not None and machine.stop_reason == "suspended":
+            machine.stop_reason = await held_after_suspension(
+                session, factory, machine.id, owner_id
+            )
+            machine.updated_at = now
 
 
 async def held_after_suspension(
@@ -414,7 +586,9 @@ async def held_after_suspension(
         return "paused"
     if await move_holds(session, owner_id):
         return "migration"
-    tenants = await tenants_of_cloud_machine(factory, machine_id)
+    # The workspaces the box serves: its own, for a box, whatever rows are
+    # left on it from before a box per workspace.
+    tenants = [row.tenant_id for row in await workspaces_on(factory, machine_id)]
     if not tenants:
         return "idle"
     for tenant_id in tenants:
@@ -476,7 +650,7 @@ async def revoke_box_controllers(
     workspaces: list[WorkspaceOnMachine],
     revoke: RevokeController,
 ) -> list[str]:
-    """A hosted agents v2 box being deleted keeps its disk, and the disk holds
+    """A box being deleted keeps its disk, and the disk holds
     its controller credential, so each of its workspace controllers is
     revoked, in its own workspace: Core forgets the credential and its own
     copy of the sealed logins, and a copy on the disk is refused. Already
@@ -540,7 +714,7 @@ async def _box_removal_entry(
         actor_user_id=None,
         action=action,
         target_type="box",
-        target_id=_keyed_box(machine.id),
+        target_id=_keyed_box(machine),
         details=details,
     )
 
@@ -568,18 +742,53 @@ class CloudMachineStore:
             ),
         )
 
-    async def live_for_owner(
-        self, session: AsyncSession, owner_id: str
+    async def live_for(
+        self, session: AsyncSession, owner_id: str, tenant_id: str
     ) -> CloudMachine | None:
-        return cast(
-            CloudMachine | None,
-            await session.scalar(
+        """The owner's live machine for this workspace: their box in it, or
+        their v1 machine, which serves every workspace it's in. A person has
+        at most one of each (`uq_cloud_machine_owner_box`,
+        `uq_cloud_machine_owner_vm`); a v1 machine and a box in the same
+        workspace never both exist, and a v1 machine wins if they ever do."""
+        rows = list(
+            await session.scalars(
                 select(CloudMachine).where(
                     CloudMachine.owner_id == owner_id,
                     CloudMachine.state != "deleted",
+                    (CloudMachine.backend == "vm")
+                    | (CloudMachine.tenant_id == tenant_id),
                 )
-            ),
+            )
         )
+        return next(
+            (m for m in rows if m.backend == "vm"),
+            rows[0] if rows else None,
+        )
+
+    async def live_of_owner(
+        self, session: AsyncSession, owner_id: str
+    ) -> list[CloudMachine]:
+        """Every live machine the owner has: their v1 machine, or a box in
+        each workspace they use, oldest first."""
+        return list(
+            await session.scalars(
+                select(CloudMachine)
+                .where(
+                    CloudMachine.owner_id == owner_id,
+                    CloudMachine.state != "deleted",
+                )
+                .order_by(CloudMachine.created_at, CloudMachine.id)
+            )
+        )
+
+    async def live_for_owner(
+        self, session: AsyncSession, owner_id: str
+    ) -> CloudMachine | None:
+        """The owner's oldest live machine. Kept while callers move to
+        `live_for` (one workspace) or `live_of_owner` (all of them): with a
+        box per workspace it no longer names the one machine a person has."""
+        machines = await self.live_of_owner(session, owner_id)
+        return machines[0] if machines else None
 
     async def claim(
         self,
@@ -591,6 +800,7 @@ class CloudMachineStore:
         now: datetime,
         revoke: RevokeController,
         per_workspace: int,
+        per_person: int,
         pool_pick: PoolPick | None,
     ) -> Claimed:
         """The owner's machine, reused or newly claimed within `capacity`,
@@ -609,6 +819,10 @@ class CloudMachineStore:
         `per_workspace` (`hosted_launch_capacity_per_workspace`; 0 for none) caps the live machines serving the bound workspace: a new
         machine, or one joining this workspace, is refused at it.
 
+        `per_person` (`hosted_boxes_per_person`; 0 for none) caps the owner's
+        live boxes across every workspace: a new or revived box is refused at
+        it, at once (`PersonBoxesFull`).
+
         `pool_pick` (the warm pool's T1) runs only where a brand-new `box`
         row would be inserted, after every check above: an owner with a live
         or revivable row never takes a pool box. When it claims one, the new
@@ -619,7 +833,11 @@ class CloudMachineStore:
         # workspace joining mid-move would be one the move didn't plan for.
         if await owner_moving(session, owner_id):
             raise CloudMachineConflict(MACHINE_MIGRATING)
-        machine = await self.live_for_owner(session, owner_id)
+        await refuse_if_deleting(session, owner_id)
+        # The bound workspace, from the request's own tenant context: never
+        # anything the caller sent.
+        tenant_id = require_tenant_id()
+        machine = await self.live_for(session, owner_id, tenant_id)
         if machine is not None:
             machine = await self.locked(session, machine.id)
         # Pause and suspension are powers over boxes: a paused or suspended
@@ -635,22 +853,34 @@ class CloudMachineStore:
             workspace = await workspace_on(session, machine.id)
             joined = workspace is None
             change: ClaimChange | None = "joined_workspace" if joined else None
-            if joined:
+            if machine.backend == "box":
+                # This workspace's own box (`live_for` found it by its
+                # `tenant_id`): no other workspace ever joins it, each gets a
+                # box of its own. Its row here is back if the owner left and
+                # came back: the box, and its disk, were always this
+                # workspace's. One from before the rule that still serves
+                # others is said each time it's claimed, so the logs show
+                # whether any is left.
+                serving = await tenants_of_cloud_machine(factory, machine.id)
+                if set(serving) - {tenant_id}:
+                    logger.warning(
+                        "Cloud machine %s: a box serving %d workspaces, from before a box served one.",
+                        machine.id,
+                        len(serving),
+                    )
+            elif joined:
+                # A v1 machine still joins each workspace its owner opens, up to its limit.
                 serving = await tenants_of_cloud_machine(factory, machine.id)
                 if len(serving) >= MAX_MACHINE_WORKSPACES:
-                    raise CloudMachineConflict(
-                        BOX_WORKSPACES_FULL
-                        if machine.backend == "box"
-                        else MACHINE_WORKSPACES_FULL
-                    )
-                if machine.backend == "box":
-                    await _refuse_if_workspace_full(session, per_workspace)
+                    raise CloudMachineConflict(MACHINE_WORKSPACES_FULL)
+            if joined:
                 workspace = self._add_workspace(session, machine, now)
             if machine.desired_state == "retained":
                 machine.desired_state = "running"
                 machine.retain_until = None
                 machine.stop_reason = None
                 machine.active_at = now
+                machine.claimed_at = now
                 bump_revision(machine, now)
                 await_reconnect(machine)
                 change = change or "unretained"
@@ -666,6 +896,8 @@ class CloudMachineStore:
             await session.flush()
             return Claimed(machine=machine, workspace=workspace, change=change)
 
+        # A box made or revived from here on is one more of the owner's.
+        await _refuse_if_person_full(session, owner_id, per_person)
         # Boxes only: v1 machines are frozen, and `capacity` is for boxes.
         live = await session.scalar(
             select(func.count())
@@ -694,7 +926,9 @@ class CloudMachineStore:
                 # A new box for an owner with no live machine, as a new
                 # row is.
                 machine, workspace = revived
-                return Claimed(machine=machine, workspace=workspace, change="new")
+                return Claimed(
+                    machine=machine, workspace=workspace, change="new", revived=True
+                )
         if picked is None and pool_pick is not None:
             picked = await pool_pick(session, owner_id, now)
         machine_id = picked or str(uuid4())
@@ -705,14 +939,17 @@ class CloudMachineStore:
             state="queued",
             desired_state="running",
             backend="box",
+            tenant_id=tenant_id,
             active_at=now,
+            claimed_at=now,
             created_at=now,
             updated_at=now,
+            heartbeat={FROM_POOL_KEY: picked is not None},
         )
         _only_boxes(machine)
         session.add(machine)
         await session.flush()
-        workspace = self._add_workspace(session, machine, now)
+        workspace = await self._workspace_for_new_box(session, machine, revoke, now)
         await session.flush()
         return Claimed(
             machine=machine,
@@ -721,8 +958,51 @@ class CloudMachineStore:
             from_pool=picked is not None,
         )
 
+    async def _workspace_for_new_box(
+        self,
+        session: AsyncSession,
+        machine: CloudMachine,
+        revoke: RevokeController,
+        now: datetime,
+    ) -> MachineWorkspace:
+        """The bound workspace's row on a new box. Where the owner's row for
+        this workspace is still on another box (one from before a box served
+        one workspace, whose `tenant_id` is another's), that row moves onto
+        the new box rather than a second being made: its controller is
+        revoked now, so nothing of this workspace runs on the other box any
+        longer, and the new box's controller, enrolling in its place, moves
+        the owner's agents in this workspace across (`enroll`). The other
+        box's files for this workspace stay on its disk, out of reach."""
+        tenant_id = require_tenant_id()
+        found = await session.scalar(
+            select(MachineWorkspace)
+            .join(CloudMachine, CloudMachine.id == MachineWorkspace.machine_id)
+            .where(
+                MachineWorkspace.tenant_id == tenant_id,
+                MachineWorkspace.owner_id == machine.owner_id,
+                MachineWorkspace.machine_id != machine.id,
+                CloudMachine.backend == "box",
+                CloudMachine.tenant_id.is_distinct_from(tenant_id),
+            )
+            .with_for_update(of=MachineWorkspace)
+        )
+        if found is None:
+            return self._add_workspace(session, machine, now)
+        logger.info(
+            "Cloud machine %s: takes this workspace's row from box %s, which served it from before a box served one.",
+            machine.id,
+            found.machine_id,
+        )
+        if found.controller_id is not None:
+            await revoke(session, tenant_id, found.controller_id)
+        found.machine_id = machine.id
+        found.enrollment_code_encrypted = None
+        found.enrollment_code_revision = None
+        return found
+
     async def _revivable(self, session: AsyncSession, owner_id: str) -> bool:
-        """Whether the owner has a cleaned-up row `_revive` would bring back."""
+        """Whether the owner has a cleaned-up row in the bound workspace that
+        `_revive` would bring back."""
         found = await session.scalar(
             select(CloudMachine.id)
             .where(
@@ -730,6 +1010,7 @@ class CloudMachineStore:
                 CloudMachine.state == "deleted",
                 CloudMachine.error_code.is_distinct_from(BIND_FAILED),
                 *_not_removed(),
+                *_revivable_here(require_tenant_id()),
             )
             .limit(1)
         )
@@ -767,6 +1048,8 @@ class CloudMachineStore:
                 # Nor is a box whose removal was claimed: its namespace may
                 # already be listed for the remover, or gone.
                 *_not_removed(),
+                # Only this workspace's: another's disk never comes back here.
+                *_revivable_here(require_tenant_id()),
             )
             .order_by(CloudMachine.updated_at.desc())
             .limit(1)
@@ -786,6 +1069,16 @@ class CloudMachineStore:
 
         if await removal_claimed(session, machine.id):
             return None
+        if set(await self._served_still(factory, machine.id, owner_id)) != {
+            require_tenant_id()
+        }:
+            # Its disk comes back with it, so it's brought back only for the
+            # one workspace it served that its owner is still in: never
+            # another's, nor one alongside it (an old v1 row that served
+            # several they're still in becomes a new box instead).
+            # Otherwise the owner gets a new box, and this one's removal goes
+            # ahead.
+            return None
         if machine.backend == "box":
             # Its disk is in use again: withdraw `box_deleted`'s entry, in
             # this same transaction, so nobody removes a live box's disk.
@@ -798,19 +1091,22 @@ class CloudMachineStore:
         await self._forget_controllers(factory, machine.id, owner_id, revoke)
         machine.state = "queued"
         machine.desired_state = "running"
-        # Revived for the box provisioner to make a box.
+        # Revived for the box provisioner to make a box, in this workspace.
         machine.backend = "box"
+        machine.tenant_id = require_tenant_id()
         machine.stop_reason = None
         machine.retain_until = None
         machine.instance_type = None
         machine.instance_id = None
         machine.data_volume_id = None
-        machine.heartbeat = None
+        # Its new box is made from scratch: a revived row never takes a pool box.
+        machine.heartbeat = {FROM_POOL_KEY: False}
         machine.heartbeat_at = None
         machine.first_ready_at = None
         machine.error = None
         machine.error_code = None
         machine.active_at = now
+        machine.claimed_at = now
         bump_revision(machine, now)
         workspace = await workspace_on(session, machine.id)
         if workspace is None:
@@ -820,12 +1116,31 @@ class CloudMachineStore:
             actor_user_id=None,
             action=ServerAuditAction.HOSTED_BOX_REVIVED,
             target_type="box",
-            target_id=_keyed_box(machine.id),
+            target_id=_keyed_box(machine),
             details={"by": "core", "machine_id": machine.id},
         )
         _only_boxes(machine)
         await session.flush()
         return machine, workspace
+
+    async def _served_still(
+        self,
+        factory: async_sessionmaker[AsyncSession],
+        machine_id: str,
+        owner_id: str,
+    ) -> list[str]:
+        """The workspaces the machine served that its owner is still a
+        member of: the ones whose rows a revival keeps. The bound workspace,
+        which the owner is claiming in, always counts."""
+        still = []
+        for tenant_id in await tenants_of_cloud_machine(factory, machine_id):
+            if tenant_id == require_tenant_id():
+                still.append(tenant_id)
+                continue
+            async with tenant_session(factory, tenant_id) as scoped:
+                if await scoped.get(TenantMember, (tenant_id, owner_id)) is not None:
+                    still.append(tenant_id)
+        return still
 
     async def _forget_controllers(
         self,
@@ -879,9 +1194,13 @@ class CloudMachineStore:
         owner_id: str,
         revoke: RevokeController,
         now: datetime,
+        *,
+        box_generation: int,
     ) -> None:
         """The migration's step 4: the person's frozen v1 machine row becomes
-        a box, same id, for the box provisioner to make. The revive variant that
+        a box, same id, for the box provisioner to make. `box_generation` is
+        the move's attempt: 0 for the first, N after the Nth retry, so a
+        retried move's box has a name of its own (`visibility/box_identity`). The revive variant that
         starts from a stopped `vm` row rather than a `deleted` one.
 
         Refused unless the row is the person's own, a `vm`, frozen for the
@@ -899,9 +1218,24 @@ class CloudMachineStore:
             or machine.stop_reason != "migration"
         ):
             raise CloudMachineConflict("The machine isn't frozen for the move.")
+        # The move refuses a v1 machine serving more than one workspace
+        # (`hosted_migration`), so the box is that one workspace's own.
+        # Only workspaces the person is still in: a row in one they've left is
+        # dropped by `_forget_controllers` below and never moves.
+        serving = []
+        for tenant_id in await tenants_of_cloud_machine(factory, machine.id):
+            async with tenant_session(factory, tenant_id) as scoped:
+                if await scoped.get(TenantMember, (tenant_id, owner_id)) is not None:
+                    serving.append(tenant_id)
+        if len(serving) != 1:
+            raise CloudMachineConflict(
+                "The machine must serve exactly one workspace to move."
+            )
         await self._forget_controllers(factory, machine.id, owner_id, revoke)
         await self._set_moving_from(factory, machine.id, hold=True)
         machine.backend = "box"
+        machine.tenant_id = serving[0]
+        machine.box_generation = box_generation
         machine.state = "queued"
         machine.desired_state = "running"
         machine.stop_reason = None
@@ -925,7 +1259,7 @@ class CloudMachineStore:
             actor_user_id=None,
             action=ServerAuditAction.HOSTED_BOX_REVIVED,
             target_type="box",
-            target_id=_keyed_box(machine.id),
+            target_id=_keyed_box(machine),
             details={"by": "migration", "machine_id": machine.id},
         )
         await session.flush()
@@ -1172,7 +1506,7 @@ class CloudMachineStore:
         # wants it running again. A stop someone made
         # (owner, idle, admin, pause, turn-off) is left as it is.
         stopped_by_core = ("box_not_made",) + (
-            # The late-start stop (hosted agents v2's boxes only).
+            # The late-start stop (boxes only).
             ("machine_needs_attention", "machine_connect_timeout", "no_room")
             if machine.backend == "box"
             else ()
@@ -1242,6 +1576,25 @@ class CloudMachineStore:
         return True
 
 
+def onboarding(
+    machine: CloudMachine,
+    workspaces: list[WorkspaceOnMachine],
+    grace: timedelta,
+    now: datetime,
+) -> bool:
+    """Whether the box's person is still setting up: it has no managed agent
+    yet and was claimed, new or brought back, less than `grace` ago. Core then
+    never retains or removes it, and an idle one sleeps instead; past `grace`
+    the usual rules apply, so an onboarding never finished can't keep a box."""
+    return (
+        grace > timedelta(0)
+        and machine.backend == "box"
+        and machine.claimed_at is not None
+        and now - machine.claimed_at < grace
+        and not any(workspace.agent_count for workspace in workspaces)
+    )
+
+
 def ever_hosted(workspaces: list[WorkspaceOnMachine]) -> bool:
     """Whether the machine's disk may hold anything worth keeping: a
     controller of it ever enrolled."""
@@ -1257,13 +1610,13 @@ def _keyed_workspace(tenant_id: str) -> str | None:
     return None if key is None else key.keyed_id(KeyedIdKind.WORKSPACE, tenant_id)
 
 
-def _keyed_box(machine_id: str) -> str | None:
-    """The box's keyed id, as the box provisioning entries carry it; None before a
-    key is loaded (a test that builds no app)."""
+def _keyed_box(machine: CloudMachine) -> str | None:
+    """The machine's current box's keyed id, as the box provisioning entries
+    carry it; None before a key is loaded (a test that builds no app)."""
     # Imported here: visibility reads this store, so it can't be imported at
     # the top without a cycle.
+    from switch_core.visibility.box_identity import box_keyed_id
     from switch_core.visibility.dependencies import process_keyed_id_key
-    from switch_core.visibility.keyed_id import KeyedIdKind
 
     key = process_keyed_id_key()
-    return None if key is None else key.keyed_id(KeyedIdKind.BOX, machine_id)
+    return None if key is None else box_keyed_id(key, machine)

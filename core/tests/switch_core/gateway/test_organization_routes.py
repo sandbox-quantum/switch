@@ -18,7 +18,6 @@ import pytest
 from fastapi import FastAPI
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
-from starlette.middleware.sessions import SessionMiddleware
 
 from switch_core.bridges.agent.registration_bootstrap import (
     BOOTSTRAP_OWNER_MARKER_META_KEY,
@@ -60,6 +59,7 @@ from switch_core.gateway.auth import (
     decode_jwt,
     describe_session_state,
 )
+from switch_core.gateway.identity_sessions import IdentitySessions
 from switch_core.gateway.invite_mail import InviteMailer
 from switch_core.gateway.organization_workspaces import (
     router as organization_workspaces_router,
@@ -68,9 +68,6 @@ from switch_core.gateway.organizations import LAST_ORGANIZATION_ADMIN_REFUSAL
 from switch_core.gateway.organizations import router as organizations_router
 from switch_core.gateway.schemas import TenantMembershipResponse
 from switch_core.gateway.tenants import router as tenants_router
-from switch_core.gateway.workos_sign_in_routes import (
-    router as workos_sign_in_router,
-)
 from switch_core.keys import Keyring
 from switch_core.organization_admin_notices import OrganizationAdminNotices
 from switch_core.organization_directory import LocalDirectory
@@ -93,7 +90,10 @@ class _FakeClientLifecycle:
 
     async def create_tenant(self, name: str, slug: str, organization_id: str) -> Tenant:
         tenant = Tenant(
-            id=str(uuid.uuid4()), name=name, slug=slug, organization_id=organization_id
+            id=str(uuid.uuid4()),
+            name=name,
+            slug=slug,
+            organization_id=organization_id,
         )
         async with tenant_session(self._session_factory, tenant.id) as session:
             await TenantStore().create(session, tenant)
@@ -140,11 +140,7 @@ def _app(
         api_key_cache=SimpleNamespace(invalidate=lambda key_hash: None)
     )
     app.state.sign_in_flows = SignInFlows(session_factory, _KEYRING)
-    app.state.workos_sign_in = None
-    app.include_router(workos_sign_in_router)
-    # As the gateway has it: the sign-in cookie holds a WorkOS organization
-    # token (`workos_sign_in_routes.py`).
-    app.add_middleware(SessionMiddleware, secret_key="test-sign-in-cookie")
+    app.state.identity_sessions = IdentitySessions(session_factory, None, _KEYRING)
     app.state.service_broker = ServiceBroker(
         session_factory=session_factory,
         keyring=_KEYRING,
@@ -165,8 +161,11 @@ def _app(
         gateway_tenant_choice_enabled=False,
         gateway_signup_mode=signup_mode,
         gateway_max_workspaces_per_user=max_workspaces_per_user,
+        organizations_created_in_directory=False,
         one_organization_one_workspace=one_organization_one_workspace,
+        gateway_onboarding_enabled=False,
     )
+    app.state.hosted_controller_settings = None
     return app
 
 
@@ -180,6 +179,7 @@ def _client(app: FastAPI, user_id: str, tenant_id: str | None) -> httpx.AsyncCli
         session_version=0,
         auth_time=datetime.now(UTC),
         session_id=secrets.token_urlsafe(16),
+        identity_session=None,
     )
     return httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app),
@@ -883,6 +883,37 @@ class TestCreatingAnOrganization:
         assert response.status_code == 403
         assert await _workspaces_created(session_factory, ada) == 0
 
+    async def test_starts_the_cloud_machine_in_it_once_the_license_is_accepted(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Signing up accepts the license before there is a workspace to start
+        the machine in, so creating the organization starts it."""
+        warmed: list[tuple[str, str | None]] = []
+
+        async def _warm(factory, user_id, tenant_id, config, settings) -> None:
+            warmed.append((user_id, tenant_id))
+
+        monkeypatch.setattr(organizations, "warm_after_sign_in", _warm)
+        unaccepted = await _user(session_factory, "user")
+        accepted = await _user(session_factory, "user")
+        async with session_factory() as session:
+            user = await session.get(User, accepted)
+            assert user is not None
+            await UserStore().record_license_acceptance(session, user, "v1")
+            await session.commit()
+
+        async with _client(_app(session_factory), unaccepted, None) as client:
+            first = await client.post("/organizations", json={"name": _name("Acme")})
+        assert first.status_code == 201, first.text
+        assert warmed == []
+
+        async with _client(_app(session_factory), accepted, None) as client:
+            second = await client.post("/organizations", json={"name": _name("Acme")})
+        assert second.status_code == 201, second.text
+        assert warmed == [(accepted, second.json()["workspace"]["id"])]
+
 
 class TestCreatingAWorkspace:
     async def test_an_org_admin_adds_one_to_the_organization(
@@ -1224,12 +1255,13 @@ class TestTheRuleFollowsTheDeployment:
         state = describe_session_state(
             _deployment_config(flags, setting),
             user,
-            tenant.id,
+            tenant,
             [tenant],
-            None,
             True,
             False,
             False,
+            linked_organization=False,
+            directory_organizations="not_asked",
         )
 
         assert state.can_create_workspace is not refused

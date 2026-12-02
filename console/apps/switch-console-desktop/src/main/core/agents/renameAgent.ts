@@ -5,6 +5,7 @@ import { parseSwitchAgentCredentials } from '@main/core/switch-rooms/switch-cred
 import { db } from '@main/db/client';
 import { agents } from '@main/db/schema';
 import { log } from '@main/lib/logger';
+import { AGENT_NAME_PATTERN } from '@shared/core/agents/agent-slug';
 import type { Agent } from '@shared/core/agents/agents';
 import { agentEvents } from './agent-events';
 import { getAgentLocation } from './agent-location';
@@ -19,6 +20,7 @@ import { foreignCredentialsEndpoint } from './write-switch-settings';
 
 export type RenameLocalAgentError =
   | { type: 'agent-not-found' }
+  | { type: 'invalid-name'; name: string }
   | { type: 'name-taken'; name: string }
   /** The new name's credentials file in the agent's directory belongs to
    * another Switch server: a second Console install's agent, which this
@@ -30,9 +32,11 @@ export class RenameLocalAgentFailed extends Error {
     super(
       reason.type === 'agent-not-found'
         ? 'This agent no longer exists in Switch Console.'
-        : reason.type === 'name-taken'
-          ? `Another agent here is already called ${reason.name}.`
-          : `The name ${reason.name} is already used in this folder by the Switch server at ${reason.endpoint}.`
+        : reason.type === 'invalid-name'
+          ? `The name ${reason.name} is not a valid agent name.`
+          : reason.type === 'name-taken'
+            ? `Another agent here is already called ${reason.name}.`
+            : `The name ${reason.name} is already used in this folder by the Switch server at ${reason.endpoint}.`
     );
   }
 }
@@ -144,6 +148,9 @@ export async function renameLocalAgent(params: {
   agentId: string;
   newName: string;
 }): Promise<Agent> {
+  if (typeof params.newName !== 'string' || !AGENT_NAME_PATTERN.test(params.newName)) {
+    throw new RenameLocalAgentFailed({ type: 'invalid-name', name: params.newName });
+  }
   const previous = await getAgentById(params.agentId);
   if (!previous) throw new RenameLocalAgentFailed({ type: 'agent-not-found' });
   if (previous.name === params.newName) return previous;

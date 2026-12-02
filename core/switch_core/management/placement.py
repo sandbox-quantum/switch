@@ -22,9 +22,11 @@ Its status report is not what makes it online; the report carries the
 details (providers, disk, agents).
 
 Placement needs the controller online and its last status report fresh,
-within three status intervals (the interval being what each controller is
-told as `report_within_s`), since that report is what the provider checks
-read. It refuses, with a contract reason code, when either is not so, when
+within three status intervals, since that report is what the provider checks
+read. The interval is the one an attached controller is told
+(`attached_report_within_s`): ten status intervals, since its socket already
+says it is alive, except a Switch Cloud machine's, which keeps the status
+interval (`report_within_s`). It refuses, with a contract reason code, when either is not so, when
 the definition's provider is not installed there, or when its login is
 missing or expired. A provider whose login is `unknown` passes: the
 controller could not tell, and refusing would block every provider whose CLI
@@ -47,6 +49,10 @@ if TYPE_CHECKING:
 ControllerState = Literal["online", "offline", "unknown", "revoked"]
 
 STALE_AFTER_INTERVALS = 3
+
+# How many status intervals an attached controller may go without reporting
+# when nothing in its report changed.
+ATTACHED_REPORT_INTERVALS = 10
 
 PROVIDER_AUTH_STATES = frozenset({"ok", "expired", "missing", "unknown"})
 
@@ -92,6 +98,15 @@ def went_with_its_process(controller: AgentController | ControllerConnection) ->
     )
 
 
+def attached_report_within_s(controller: AgentController, interval_seconds: int) -> int:
+    """How often the controller must report while its socket is attached. A
+    Switch Cloud machine keeps the status interval: its awake time is counted
+    from the gaps between its reports."""
+    if controller.kind == "ec2":
+        return interval_seconds
+    return ATTACHED_REPORT_INTERVALS * interval_seconds
+
+
 def status_is_fresh(
     controller: AgentController, *, now: datetime, interval_seconds: int
 ) -> bool:
@@ -116,13 +131,25 @@ def placement_refusal(
     now: datetime,
     interval_seconds: int,
     waking: bool,
+    box_starting: bool = False,
 ) -> tuple[str, str] | None:
     """The reason code and message refusing this placement, or None to allow
     it. A `waking` controller is a Switch Cloud machine that is starting: it is
-    judged by its last status report, since it is offline until it is up."""
+    judged by its last status report, since it is offline until it is up. On a
+    `box_starting` box (a Switch Cloud box starting or coming back) a
+    controller that has never reported is `machine_starting`, to retry, never
+    "never connected"."""
     state = controller_state(controller, leases)
     if state == "revoked":
         return reason_codes.CONTROLLER_REVOKED, "the controller has been revoked"
+    if box_starting and (state == "unknown" or controller.status is None):
+        # It has never reported (a new box, or one brought back that enrols
+        # afresh): nothing to judge it by until it's up. A box waking from
+        # sleep is judged by its last report, as any `waking` machine is.
+        return (
+            reason_codes.MACHINE_STARTING,
+            "the cloud box is getting ready; try again in a moment",
+        )
     # A machine that is starting has no live connection to judge it by yet.
     if not (waking and controller.status is not None):
         if state == "unknown":
@@ -177,6 +204,7 @@ def require_placement(
     now: datetime,
     interval_seconds: int,
     waking: bool,
+    box_starting: bool = False,
 ) -> None:
     refusal = placement_refusal(
         controller,
@@ -185,6 +213,7 @@ def require_placement(
         now=now,
         interval_seconds=interval_seconds,
         waking=waking,
+        box_starting=box_starting,
     )
     if refusal is not None:
         code, message = refusal

@@ -27,6 +27,7 @@ from switch_core.db.models import (
 )
 from switch_core.db.stores.agent_store import AgentStore
 from switch_core.gateway.auth import get_current_user
+from switch_core.management.gateway_routes import box_router as gateway_box_router
 from switch_core.management.gateway_routes import router as gateway_router
 from switch_core.management.notifier import ASSIGNMENT_CHANGED, CREDENTIAL_REVOKED
 from switch_core.providers.registry import agent_provider
@@ -148,8 +149,12 @@ class TestOwnerIsolation:
                 found.extend(calls(sub))
             return found
 
-        routes = [r for r in gateway_router.routes if hasattr(r, "dependant")]
-        assert len(routes) == 17
+        routes = [
+            r
+            for r in [*gateway_router.routes, *gateway_box_router.routes]
+            if hasattr(r, "dependant")
+        ]
+        assert len(routes) == 20
         for route in routes:
             assert get_current_user in calls(route.dependant), route.path  # type: ignore[attr-defined]
 
@@ -187,11 +192,26 @@ class TestPlacement:
         async with harness.client() as client:
             controller = await self._controller(harness, client, owner)
             await report_status(client, controller, 1, providers=[provider("claude")])
-            harness.clock.advance(seconds=181)
+            # Three of the intervals an attached controller is told to report within.
+            harness.clock.advance(seconds=3 * 600 + 1)
             response = await create_managed_agent(
                 client, owner, name="reviewer", controller_id=controller.controller_id
             )
         assert response.json()["error"]["code"] == "controller_offline"
+        assert "not reported status recently" in response.json()["error"]["message"]
+
+    async def test_an_attached_controller_is_current_without_a_report_a_minute(
+        self, harness: Harness
+    ) -> None:
+        owner = await add_member(harness.session_factory, "ada")
+        async with harness.client() as client:
+            controller = await self._controller(harness, client, owner)
+            await report_status(client, controller, 1, providers=[provider("claude")])
+            harness.clock.advance(seconds=181)
+            response = await create_managed_agent(
+                client, owner, name="reviewer", controller_id=controller.controller_id
+            )
+        assert response.status_code == 201, response.text
 
     async def test_a_revoked_controller_refuses(self, harness: Harness) -> None:
         owner = await add_member(harness.session_factory, "ada")
@@ -262,7 +282,7 @@ class TestPlacement:
             move = await client.patch(
                 path, json={"controller_id": second.controller_id}, cookies=cookies
             )
-            harness.clock.advance(seconds=181)
+            harness.clock.advance(seconds=3 * 600 + 1)
             stop = await client.patch(
                 path, json={"desired_state": "stopped"}, cookies=cookies
             )
@@ -758,7 +778,6 @@ class TestManagedAgents:
         assert view.json()["status"] == {**entry, "directory": None}
         assert view.json()["controller_state"] == "online"
 
-    @pytest.mark.usefixtures("hosted_v2_on")
     async def test_the_view_says_why_the_agent_stopped(self, harness: Harness) -> None:
         """A fixed reason code and times, decided by Core from the status report."""
         owner = await add_member(harness.session_factory, "ada")
@@ -829,7 +848,6 @@ class TestManagedAgents:
         assert "stop_reason" not in one.json()
         assert all("stop_reason" not in a for a in listed.json())
 
-    @pytest.mark.usefixtures("hosted_v2_on")
     async def test_busy_is_accepted_only_as_a_real_boolean(
         self, harness: Harness
     ) -> None:
@@ -859,7 +877,6 @@ class TestManagedAgents:
                 assert refused.status_code == 422, bad
         assert accepted.status_code == 200, accepted.text
 
-    @pytest.mark.usefixtures("hosted_v2_on")
     async def test_a_let_go_is_waiting_too_long_and_only_its_fixed_shape_is_accepted(
         self, harness: Harness
     ) -> None:
@@ -920,7 +937,6 @@ class TestManagedAgents:
         assert reported.status_code == 200, reported.text
         assert view.json()["status"]["session"] == "parked"
 
-    @pytest.mark.usefixtures("hosted_v2_on")
     async def test_a_session_state_outside_the_three_is_refused(
         self, harness: Harness
     ) -> None:
@@ -941,7 +957,6 @@ class TestManagedAgents:
             )
         assert reported.status_code == 422
 
-    @pytest.mark.usefixtures("hosted_v2_on")
     async def test_a_report_naming_another_controllers_agent_sets_no_state_on_it(
         self, harness: Harness, caplog: pytest.LogCaptureFixture
     ) -> None:

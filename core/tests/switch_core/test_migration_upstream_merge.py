@@ -82,9 +82,33 @@ _FOURTEENTH_MERGE = "4899866041ab"
 # columns), and the fifteenth merge joining it with ours.
 _MAIN_FIFTEENTH = "df57881f482a"
 _FIFTEENTH_MERGE = "5c50c7ae76dd"
-# Revisions after the fifteenth merge, in order; the last is the head.
-_AFTER_FIFTEENTH = ("8e3f1a6c2d94",)  # users.organizations_created
-_HEAD = _AFTER_FIFTEENTH[-1]
+# Ours after the fifteenth merge, in order.
+_AFTER_FIFTEENTH = (
+    "b7e4a2c9d1f3",  # a migration retry's attempt and box generation
+    "c7e1a4b9d2f3",  # a box's claimed_at, for the onboarding grace
+)
+# Main's one revision after the fifteenth merge, and the sixteenth merge
+# joining it with ours.
+_MAIN_SIXTEENTH = "8e3f1a6c2d94"  # users.organizations_created
+_SIXTEENTH_MERGE = "e4b9d1c7a2f5"
+# Ours after the sixteenth merge, in order; the last is the head.
+_AFTER_SIXTEENTH = (
+    "a7d3e9f1c4b2",  # users.hosted_deleting_at
+    "3f7ef60b3c12",  # rooms.metadata routing, decision_settings.default_routing
+    "b3e7d1a9c4f2",  # server_settings
+    "7b4d2e9c1a30",  # pending_decisions: posts of files
+    "5f2c8e1a9d47",  # decision_settings: no model choice
+    "c4e1a7d93b52",  # identity sessions
+    "a1d7c3e9f402",  # users.created_directory_organization_id
+    "6ad4b2e3b0ea",  # lookups for the sweeps with work due
+    "6bd198b5da88",  # external_users by member client
+    "fe9cf47d119d",  # the session-activity writer announces
+    "5a3eb69967ad",  # the orphaned-file sweep's index
+    "f2c8d4a6b1e3",  # cloud_machines.tenant_id: a box per person per workspace
+    "c3e8a1f5d2b7",  # box_update_records
+    "a6d3f1c8e925",  # an operation's progress and input
+)
+_HEAD = _AFTER_SIXTEENTH[-1]
 _EIGHTH_MAIN_MERGE = "97c1c62e3ca3"
 _MAIN_ARCHIVE_HEAD = "e2c7a94f1b38"
 _SEVENTH_MAIN_MERGE = "0c3b39b59766"
@@ -329,11 +353,22 @@ def _without_main_thirteenth(ran: list[str]) -> list[str]:
     """An upgrade from before the thirteenth merge ends with that merge, and
     runs main's `e223eae63078` once, somewhere after its parent `c18f5ebeef66`
     (when that runs too). Check that, and return the run without the two."""
-    # The revisions after the fifteenth merge last, in order, then that merge,
-    # and main's one after `a25845a0e7be` once, somewhere after that parent.
-    tail = len(_AFTER_FIFTEENTH)
-    assert ran[-tail:] == list(_AFTER_FIFTEENTH)
-    ran = ran[:-tail]
+    # Ours after the sixteenth merge last, in order.
+    assert ran[-len(_AFTER_SIXTEENTH) :] == list(_AFTER_SIXTEENTH)
+    ran = ran[: -len(_AFTER_SIXTEENTH)]
+    # The sixteenth merge last of the rest, and main's one after the fifteenth
+    # merge once, somewhere after that merge.
+    assert ran[-1] == _SIXTEENTH_MERGE
+    ran = ran[:-1]
+    assert ran.count(_MAIN_SIXTEENTH) == 1
+    if _FIFTEENTH_MERGE in ran:
+        assert ran.index(_MAIN_SIXTEENTH) > ran.index(_FIFTEENTH_MERGE)
+    ran = [r for r in ran if r != _MAIN_SIXTEENTH]
+    # Ours after the fifteenth merge last of the rest, in order.
+    assert ran[-len(_AFTER_FIFTEENTH) :] == list(_AFTER_FIFTEENTH)
+    ran = ran[: -len(_AFTER_FIFTEENTH)]
+    # The fifteenth merge last of the rest, and main's one after
+    # `a25845a0e7be` once, somewhere after that parent.
     assert ran[-1] == _FIFTEENTH_MERGE
     ran = ran[:-1]
     assert ran.count(_MAIN_FIFTEENTH) == 1
@@ -392,7 +427,8 @@ async def _missing(engine: AsyncEngine) -> list[str]:
 
 
 def test_there_is_exactly_one_head_and_it_is_the_merge() -> None:
-    """One head, a straight line of ours after the fifteenth merge, which joins
+    """One head, ours after the sixteenth merge, which joins a straight line of ours after
+    the fifteenth merge with main's one revision after it; the fifteenth joins
     the fourteenth with main's next;
     the fourteenth joins ours after the thirteenth merge with main's three
     after its own; the thirteenth joins our hosted migrations (after the
@@ -400,6 +436,15 @@ def test_there_is_exactly_one_head_and_it_is_the_merge() -> None:
     next."""
     script = _script()
     assert script.get_heads() == [_HEAD]
+    below = _SIXTEENTH_MERGE
+    for revision in _AFTER_SIXTEENTH:
+        after_sixteenth = script.get_revision(revision)
+        assert after_sixteenth is not None and after_sixteenth.down_revision == below
+        below = revision
+    sixteenth = script.get_revision(_SIXTEENTH_MERGE)
+    assert sixteenth is not None
+    assert set(sixteenth._all_down_revisions) == {_AFTER_FIFTEENTH[-1], _MAIN_SIXTEENTH}
+    assert script.get_revision(_MAIN_SIXTEENTH).down_revision == _FIFTEENTH_MERGE  # type: ignore[union-attr]
     below = _FIFTEENTH_MERGE
     for revision in _AFTER_FIFTEENTH:
         after_fifteenth = script.get_revision(revision)

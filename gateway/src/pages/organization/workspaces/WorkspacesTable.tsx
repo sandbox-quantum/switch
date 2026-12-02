@@ -1,11 +1,4 @@
-import ArchiveOutlined from "@mui/icons-material/ArchiveOutlined";
-import EditOutlined from "@mui/icons-material/EditOutlined";
-import ManageAccountsOutlined from "@mui/icons-material/ManageAccountsOutlined";
-import MeetingRoomOutlined from "@mui/icons-material/MeetingRoomOutlined";
-import PeopleOutlined from "@mui/icons-material/PeopleOutlined";
-import SmartToyOutlined from "@mui/icons-material/SmartToyOutlined";
-import SwapHoriz from "@mui/icons-material/SwapHoriz";
-import UnarchiveOutlined from "@mui/icons-material/UnarchiveOutlined";
+import { Archive, ArchiveRestore, ArrowRightLeft, Bot, DoorOpen, Pencil, UserCog, Users } from "lucide-react";
 import { Alert, Box, Chip, Stack, Tooltip, Typography } from "@mui/material";
 import type { ReactNode } from "react";
 import { useMemo, useState } from "react";
@@ -64,10 +57,10 @@ function Stat({
 function StatsCell({ row }: { row: OrganizationWorkspace }) {
   return (
     <Stack direction="row" spacing={1.5} sx={{ alignItems: "center", height: "100%" }}>
-      <Stat icon={<PeopleOutlined fontSize="small" />} count={row.users} singular="user" plural="users" />
-      <Stat icon={<SmartToyOutlined fontSize="small" />} count={row.agents} singular="agent" plural="agents" />
+      <Stat icon={<Users size={18} />} count={row.users} singular="user" plural="users" />
+      <Stat icon={<Bot size={18} />} count={row.agents} singular="agent" plural="agents" />
       <Stat
-        icon={<MeetingRoomOutlined fontSize="small" />}
+        icon={<DoorOpen size={18} />}
         count={row.rooms}
         singular="room"
         plural="rooms"
@@ -128,6 +121,9 @@ interface Props {
    * organization has an admin, the platform operator. Without it the row
    * offers nothing: no "…" at all, rather than one that opens on reasons. */
   administers: boolean;
+  /** The organization's members come from a directory. Its one workspace is
+   * not renamed, given admins or archived here. */
+  membersFromDirectory: boolean;
   organizationName: string;
   /** The workspace the session is on now, so its row can say so; null for a
    * session with none (the platform operator, say). */
@@ -144,6 +140,7 @@ interface Props {
  * back. Every action follows the server's answer for that workspace. */
 export default function WorkspacesTable({
   administers,
+  membersFromDirectory,
   organizationName,
   currentId,
   workspaces,
@@ -197,24 +194,26 @@ export default function WorkspacesTable({
       if (row.id !== currentId) {
         actions.push({
           label: "Switch to workspace",
-          icon: <SwapHoriz fontSize="small" />,
+          icon: <ArrowRightLeft size={18} />,
           onClick: () => void switchWorkspace(row.id),
         });
       }
-      actions.push({
-        label: "Rename workspace",
-        icon: <EditOutlined fontSize="small" />,
-        onClick: () => setPending({ kind: "rename", workspace: row }),
-      });
-      actions.push({
-        label: "Manage admins",
-        icon: <ManageAccountsOutlined fontSize="small" />,
-        onClick: () => setPending({ kind: "admins", workspace: row }),
-      });
-      if (row.archived_at === null) {
+      if (!membersFromDirectory) {
+        actions.push({
+          label: "Rename workspace",
+          icon: <Pencil size={18} />,
+          onClick: () => setPending({ kind: "rename", workspace: row }),
+        });
+        actions.push({
+          label: "Manage admins",
+          icon: <UserCog size={18} />,
+          onClick: () => setPending({ kind: "admins", workspace: row }),
+        });
+      }
+      if (row.archived_at === null && !membersFromDirectory) {
         actions.push({
           label: "Archive workspace",
-          icon: <ArchiveOutlined fontSize="small" />,
+          icon: <Archive size={18} />,
           onClick: () => setPending({ kind: "archive", workspace: row }),
           destructive: true,
           disabledReason: row.can_archive ? null : row.archive_blocked_reason,
@@ -222,7 +221,7 @@ export default function WorkspacesTable({
       } else if (row.can_restore) {
         actions.push({
           label: "Restore workspace",
-          icon: <UnarchiveOutlined fontSize="small" />,
+          icon: <ArchiveRestore size={18} />,
           onClick: () => void restore(row),
         });
       }
@@ -310,7 +309,7 @@ export default function WorkspacesTable({
         ),
       },
     ];
-  }, [administers, currentId]);
+  }, [administers, membersFromDirectory, currentId]);
 
   return (
     <>

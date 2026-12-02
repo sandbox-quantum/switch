@@ -61,6 +61,7 @@ from tests.switch_core.management.harness import (
     report_status,
     take,
 )
+from tests.switch_core.statement_counts import StatementCounts
 
 
 @pytest.fixture
@@ -161,6 +162,7 @@ class TestOpening:
                 "controller_id": controller.controller_id,
                 "assignment_revision": 1,
                 "report_within_s": 60,
+                "attached_report_within_s": 600,
                 "connection_id": opened["connection_id"],
                 "generation": opened["generation"],
                 "heartbeat_interval_s": controller_routes.PING_INTERVAL_SECONDS,
@@ -1001,16 +1003,16 @@ async def test_an_attach_that_fails_part_way_is_done_again_and_told_once(
         opened = await open_connection(client, controller)
 
     buffer = harness.protocol.event_buffer
-    ensure_counting = buffer.ensure_counting
+    ensure_counting_rooms = buffer.ensure_counting_rooms
     failed: list[bool] = []
 
     async def no_connection_the_first_time(*args: object, **kwargs: object) -> object:
         if not failed:
             failed.append(True)
             raise PoolTimeoutError("QueuePool limit reached, connection timed out")
-        return await ensure_counting(*args, **kwargs)  # type: ignore[arg-type]
+        return await ensure_counting_rooms(*args, **kwargs)  # type: ignore[arg-type]
 
-    monkeypatch.setattr(buffer, "ensure_counting", no_connection_the_first_time)
+    monkeypatch.setattr(buffer, "ensure_counting_rooms", no_connection_the_first_time)
     stream = await open_stream(harness, controller, opened)
     opening = await take(stream, 2)
     await _ask(harness, agent_id, room_id, "@you")
@@ -1023,6 +1025,37 @@ async def test_an_attach_that_fails_part_way_is_done_again_and_told_once(
         "agent.attached",
     ]
     assert name == "agent.event"
+
+
+async def test_attaching_an_agent_costs_the_same_in_one_room_as_in_many(
+    harness: Harness, statement_counts: StatementCounts
+) -> None:
+    """The unread-count rows of every room an agent is in are written in one
+    statement when its stream attaches, so an agent in many rooms costs what
+    one in a single room does."""
+    owner = await add_member(harness.session_factory, "ada")
+    counted: dict[int, list[str]] = {}
+    for rooms in (1, 4):
+        async with harness.client() as client:
+            controller = await enroll_console(harness, client, owner)
+            agent_id = await place_agent(client, controller, name=f"agent-{rooms}")
+            for index in range(rooms):
+                await add_room(harness.session_factory, agent_id, name=f"room-{index}")
+            opened = await open_connection(client, controller)
+        stream = await open_stream(harness, controller, opened)
+        with statement_counts.scope(f"{rooms} rooms") as scope:
+            frames = await take(stream, 2)
+        await stream.aclose()
+        assert [name for name, _ in frames] == ["connection_state", "agent.attached"]
+        assert len(frames[1][1]["rooms"]) == rooms
+        counted[rooms] = scope.statements
+
+    writes = {
+        rooms: [s for s in statements if "INSERT INTO agent_room_reads" in s]
+        for rooms, statements in counted.items()
+    }
+    assert {rooms: len(found) for rooms, found in writes.items()} == {1: 1, 4: 1}
+    assert len(counted[1]) == len(counted[4])
 
 
 async def test_a_delivery_told_its_head_reads_only_the_agents_events(

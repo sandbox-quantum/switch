@@ -32,6 +32,7 @@ import {
   shiftMentions,
   tokenToRemove,
 } from '../model/mentions';
+import { MENU_SURFACE_CLASS } from '../model/menu-surface';
 import { personColour } from '../model/person-colour';
 import { isInterruptAck } from '../model/stop-rows';
 import { Button } from '../primitives/button';
@@ -649,7 +650,7 @@ export const ChatComposer = observer(function ChatComposer({
       >
         <PromptInput
           onSubmit={send}
-          className="rounded-[20px] border-(--composer-border) bg-background-1/50 shadow-(--composer-shadow) duration-200 focus-within:border-(--composer-border-focus)"
+          className="rounded-[20px] border-(--composer-border) bg-background shadow-(--composer-shadow) duration-200 focus-within:border-(--composer-border-focus)"
         >
           <PromptInputAttachments
             items={files.map(({ id, file }) => ({ id, name: file.name, mediaType: file.type }))}
@@ -681,7 +682,10 @@ export const ChatComposer = observer(function ChatComposer({
                   id={listId}
                   role="listbox"
                   aria-label={typingCommand ? 'Room commands' : 'Mention an agent or person'}
-                  className="absolute bottom-full left-0 z-50 mb-3 flex max-h-60 w-72 flex-col overflow-y-auto rounded-md border bg-background-quaternary p-1 text-sm shadow-sm"
+                  className={cn(
+                    'absolute bottom-full left-0 z-50 mb-3 flex max-h-60 w-72 flex-col overflow-y-auto p-1 text-sm',
+                    MENU_SURFACE_CLASS
+                  )}
                 >
                   {suggestions.map((each, index) => (
                     <div

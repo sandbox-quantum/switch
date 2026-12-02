@@ -3,9 +3,9 @@ from __future__ import annotations
 import argparse
 import json
 import logging
-import os
 import signal
 import sys
+import tempfile
 import threading
 import uuid
 from dataclasses import replace
@@ -229,9 +229,23 @@ _HEALTH_PATH = Path("/tmp/switch-hosted-controller-health")
 
 
 def _touch_health() -> None:
-    temporary = _HEALTH_PATH.with_name(f"{_HEALTH_PATH.name}.{os.getpid()}")
-    temporary.write_text(f"{time()}\n")
-    temporary.replace(_HEALTH_PATH)
+    temp_file = tempfile.NamedTemporaryFile(
+        mode="w",
+        encoding="utf-8",
+        dir=_HEALTH_PATH.parent,
+        prefix=f"{_HEALTH_PATH.name}.",
+        delete=False,
+    )
+    try:
+        with temp_file as f:
+            f.write(f"{time()}\n")
+        Path(temp_file.name).replace(_HEALTH_PATH)
+    except BaseException:
+        try:
+            Path(temp_file.name).unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
 
 
 def _health(max_age: float) -> int:

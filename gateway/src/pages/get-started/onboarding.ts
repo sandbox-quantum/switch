@@ -52,7 +52,13 @@ async function refusal(res: Response): Promise<Error> {
 }
 
 /** Whether the workspace may have a cloud device on this server, and the person's own when they have one. */
-export function fetchHostedMachines(): Promise<{ available: boolean; machines: CloudMachine[] }> {
+/** Whether the workspace may have a cloud device here, the person's own in it when they have one,
+ * and whether they already have one in another workspace (`box_elsewhere`, never which). */
+export function fetchHostedMachines(): Promise<{
+  available: boolean;
+  machines: CloudMachine[];
+  box_elsewhere?: boolean;
+}> {
   return call("/hosted-machines");
 }
 
@@ -77,7 +83,13 @@ export async function wakeCloudMachine(machine: CloudMachine): Promise<void> {
 }
 
 /** What every Switch Cloud device installs, so these can be picked before it has reported its own. */
-export const CLOUD_DEVICE_PROVIDERS: readonly string[] = ["claude", "codex"];
+export const CLOUD_DEVICE_PROVIDERS: readonly string[] = [
+  "claude",
+  "codex",
+  "opencode",
+  "cursor",
+  "antigravity",
+];
 
 /**
  * Gives the machine a provider login, sealed here to the machine's own key.
@@ -170,6 +182,8 @@ export async function createBuddy(input: {
           : null;
       if (refused?.problems?.some((problem) => problem.code === "name_taken"))
         return { kind: "name_taken" };
+      if (refused?.problems?.some((problem) => problem.code === "machine_starting"))
+        return { kind: "starting" };
       if (refused)
         return {
           kind: "failed",
@@ -197,13 +211,15 @@ export const START_OVER_LIMIT_MS = 15 * 60_000;
  * this browser out. Waits while the device is being removed, asking again
  * until it is done. For workspaces the server skips (TENANT_ZERO_ID and
  * shared workspaces with keep_login=True), cleans up switch-buddy and
- * sealed logins client-side after the server confirms reset.
+ * sealed logins client-side after the server confirms reset. Answers where
+ * the browser goes for WorkOS to end the AuthKit session it stood on, as
+ * signing out does, or null when it stood on none.
  */
 export async function startOver(input: {
   buddyId: string | null;
   controller: Controller | null;
   email: string;
-}): Promise<void> {
+}): Promise<string | null> {
   const until = Date.now() + START_OVER_LIMIT_MS;
   for (;;) {
     const progress = await startOverTestAccount(input.email).catch((caught: unknown) => {
@@ -220,7 +236,7 @@ export async function startOver(input: {
               `/management/controllers/${encodeURIComponent(controller.id)}/provider-logins/${encodeURIComponent(status.provider)}`,
               { method: "DELETE" },
             );
-      return;
+      return progress.endSessionUrl;
     }
     if (Date.now() >= until)
       throw new Error(

@@ -32,7 +32,7 @@ from switch_core.db.models import (
     User,
 )
 from switch_core.db.session_scope import tenant_session
-from switch_core.db.stores.hosted_machine_store import workspace_on
+from switch_core.db.stores.hosted_machine_store import serves_workspace, workspace_on
 from switch_core.db.tenant_lookup import tenants_of_cloud_machine
 from switch_core.gateway.dependencies import (
     get_config,
@@ -41,12 +41,14 @@ from switch_core.gateway.dependencies import (
 from switch_core.gateway.hosted_machines import (
     your_cloud,
 )
+from switch_core.observability.hosted import short_image
 from switch_core.tenant_context import no_tenant
 from switch_core.visibility.alerts import overview_alerts
 from switch_core.visibility.audit_log import (
     check_reason,
     record_operator_result,
 )
+from switch_core.visibility.box_identity import box_keyed_id
 from switch_core.visibility.box_provision import boxes_made
 from switch_core.visibility.cluster_report import latest_cluster_report
 from switch_core.visibility.dependencies import get_keyed_id_key
@@ -339,6 +341,15 @@ class OverviewBox(BaseModel):
     # The disk the box last reported, with which disk it is. Null when not
     # reported, out of shape, or 0 of 0 (a box that couldn't measure it).
     disk: DiskUsage | None = None
+    # The box container's image the operator last reported: its digest's
+    # first 12 hex characters, or null when not reported.
+    image: str | None = None
+
+
+def box_image(machine: CloudMachine) -> str | None:
+    """The box's image as last reported, short form, or None."""
+    short = short_image(box_facts(machine).get("image"))
+    return None if short == "unknown" else short
 
 
 def _byte_count(value: object) -> int | None:
@@ -408,6 +419,37 @@ async def _box_ceiling(
             return BoxCeiling(made=await boxes_made(session), ceiling=ceiling)
 
 
+def _add_box_to_person(
+    people: dict[str, OverviewPerson],
+    owner_id: str,
+    user_keyed: str,
+    counts: AgentCounts,
+    box: CloudMachine,
+    paused: bool,
+) -> None:
+    """Count one of the owner's boxes into their one row: agents summed, and
+    memory summed over the boxes that report it (unknown while none does)."""
+    memory = memory_used_bytes(box)
+    person = people.get(owner_id)
+    if person is None:
+        people[owner_id] = OverviewPerson(
+            user_id=user_keyed,
+            name=None,
+            agents=counts,
+            memory_bytes=memory,
+            cost_month_usd=None,
+            kept_apart="unknown",
+            paused=paused,
+        )
+        return
+    for field in AgentCounts.model_fields:
+        setattr(
+            person.agents, field, getattr(person.agents, field) + getattr(counts, field)
+        )
+    if memory is not None:
+        person.memory_bytes = (person.memory_bytes or 0) + memory
+
+
 def _iso(moment: datetime | None) -> str | None:
     return None if moment is None else moment.isoformat()
 
@@ -474,10 +516,18 @@ async def shared_cloud_overview(
     now = datetime.now(UTC)
     boxes = await _live_boxes(factory)
     paused = await _paused_users(factory)
-    people: list[OverviewPerson] = []
+    # One row per person, whatever their number of boxes (one per workspace
+    # they use): agents and memory summed over them.
+    people_by_owner: dict[str, OverviewPerson] = {}
     box_rows: list[OverviewBox] = []
     for box in boxes:
-        tenants = await tenants_of_cloud_machine(factory, box.id)
+        # Only the workspaces the box serves: a row left from another
+        # workspace names no agents of this box and no workspace of it.
+        tenants = [
+            tenant_id
+            for tenant_id in await tenants_of_cloud_machine(factory, box.id)
+            if serves_workspace(box, tenant_id)
+        ]
         counts = AgentCounts()
         owner_paused = box.owner_id in paused
         reports = await _box_reports(factory, box, tenants)
@@ -485,20 +535,12 @@ async def shared_cloud_overview(
             bucket = agent_bucket(agent, box, owner_paused=owner_paused)
             setattr(counts, bucket, getattr(counts, bucket) + 1)
         user_keyed = key.keyed_id(KeyedIdKind.USER, box.owner_id)
-        people.append(
-            OverviewPerson(
-                user_id=user_keyed,
-                name=None,
-                agents=counts,
-                memory_bytes=memory_used_bytes(box),
-                cost_month_usd=None,
-                kept_apart="unknown",
-                paused=owner_paused,
-            )
+        _add_box_to_person(
+            people_by_owner, box.owner_id, user_keyed, counts, box, owner_paused
         )
         box_rows.append(
             OverviewBox(
-                box=key.keyed_id(KeyedIdKind.BOX, box.id),
+                box=box_keyed_id(key, box),
                 user=user_keyed,
                 workspaces=[key.keyed_id(KeyedIdKind.WORKSPACE, t) for t in tenants],
                 state=box_state(box),
@@ -512,8 +554,10 @@ async def shared_cloud_overview(
                 running_observed_at=_iso(box.running_observed_at),
                 retain_until=_iso(box.retain_until),
                 disk=box_disk(box),
+                image=box_image(box),
             )
         )
+    people = list(people_by_owner.values())
     # A paused user may have no box at all: they're still listed, as paused.
     with_box = {box.owner_id for box in boxes}
     for user_id in sorted(paused - with_box):
@@ -686,8 +730,13 @@ async def operator_reveal(
     if kind is KeyedIdKind.USER:
         candidates = {box.owner_id for box in boxes}
     else:
+        # Each box serves its own workspace (`tenant_id`); one written before
+        # that column, if any remains, by the workspaces it serves.
         for box in boxes:
-            candidates.update(await tenants_of_cloud_machine(factory, box.id))
+            if box.tenant_id is not None:
+                candidates.add(box.tenant_id)
+            else:
+                candidates.update(await tenants_of_cloud_machine(factory, box.id))
     raw = next((c for c in candidates if key.keyed_id(kind, c) == body.keyed_id), None)
     answer = None if raw is None else await _reveal_answer(factory, kind, raw)
     if answer is None:

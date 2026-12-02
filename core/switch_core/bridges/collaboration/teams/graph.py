@@ -326,7 +326,7 @@ class GraphClient:
         Uses `$search` over the `users` collection, which needs the
         ConsistencyLevel header. Returns the raw Graph user objects.
         """
-        escaped = query.replace('"', '\\"')
+        escaped = query.replace("\\", "\\\\").replace('"', '\\"')
         resp = await self._send(
             "GET",
             f"{GRAPH_BASE}/users",

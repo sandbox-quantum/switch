@@ -1,7 +1,4 @@
-import AddIcon from "@mui/icons-material/Add";
-import Close from "@mui/icons-material/Close";
-import DeleteOutline from "@mui/icons-material/DeleteOutline";
-import EditOutlined from "@mui/icons-material/EditOutlined";
+import { Pencil, Plus, Trash2, X } from "lucide-react";
 import {
   Alert,
   Box,
@@ -248,7 +245,7 @@ function GroupTree({
                 }}
                 aria-label={`Edit ${group.name}`}
               >
-                <EditOutlined fontSize="small" />
+                <Pencil size={18} />
               </IconButton>
               <IconButton
                 size="small"
@@ -258,7 +255,7 @@ function GroupTree({
                 }}
                 aria-label={`Delete ${group.name}`}
               >
-                <DeleteOutline fontSize="small" />
+                <Trash2 size={18} />
               </IconButton>
             </Stack>
             )}
@@ -402,7 +399,7 @@ function MembershipPanel({
           <Button
             variant="contained"
             size="small"
-            startIcon={<AddIcon />}
+            startIcon={<Plus size="1em" />}
             onClick={() => setPickerOpen(true)}
           >
             Add rooms
@@ -443,7 +440,7 @@ function MembershipPanel({
                   onClick={() => handleRemove(room.id)}
                   aria-label={`Remove ${room.name} from group`}
                 >
-                  <Close fontSize="small" />
+                  <X size={18} />
                 </IconButton>
               )}
             </Stack>
@@ -524,7 +521,7 @@ export default function GroupsPage() {
         {canManageGroups && (
           <Button
             variant="contained"
-            startIcon={<AddIcon />}
+            startIcon={<Plus size="1em" />}
             onClick={() => {
               setEditGroup(null);
               setFormOpen(true);
