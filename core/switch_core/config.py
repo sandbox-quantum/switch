@@ -721,16 +721,18 @@ class SwitchConfig(BaseSettings):
 
     # The most messages one room, and one workspace, take whoever sends them
     # (`delivery/send_ceilings.py`): `burst` at once, then `per_minute`, kept
-    # by each process as its `core_replicas`-th share. Above any one sender's
-    # allowance (`message_rate_burst`, `message_rate_per_second`), and set so
-    # that a busy room of people and agents talking, or a busy workspace, does
-    # not reach them. A bridged room's people all reach the process holding
-    # its bridge, so they get that process's share: with 2 replicas, 30 at
-    # once and 60 a minute.
-    room_message_burst: int = Field(default=60, ge=1)
-    room_messages_per_minute: float = Field(default=120.0, gt=0)
-    workspace_message_burst: int = Field(default=600, ge=1)
-    workspace_messages_per_minute: float = Field(default=1200.0, gt=0)
+    # by each process as its `core_replicas`-th share. A sender's requests
+    # land on whichever process the load balancer picks, and a bridged room's
+    # people all reach the process holding its bridge, so what one sender can
+    # count on is one process's share. The defaults leave that share above
+    # one sender's own allowance (`message_rate_burst`,
+    # `message_rate_per_second`: 30 at once, then 2 a second) with up to 4
+    # replicas: 60 at once, then 4 a second, in a room. So a room's ceiling is
+    # reached by several senders at full rate together, not by one.
+    room_message_burst: int = Field(default=240, ge=1)
+    room_messages_per_minute: float = Field(default=960.0, gt=0)
+    workspace_message_burst: int = Field(default=2400, ge=1)
+    workspace_messages_per_minute: float = Field(default=9600.0, gt=0)
 
     # The placeholder a log line carries when no tenant is bound at all —
     # deliberately not a tenant id, and it must not be set to one. An

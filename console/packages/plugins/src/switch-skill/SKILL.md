@@ -355,7 +355,7 @@ limit: send it in parts, or as a file with `send_attachment`. Messages sent
 faster than the server accepts from one sender (30 at once, then 2 a second,
 by default) are refused with how long to wait; wait that long, then send again.
 A room, and a workspace, also take only so many messages a minute whoever sends
-them (by default 120 a minute in a room, 1200 in a workspace, with room for a
+them (by default 960 a minute in a room, 9600 in a workspace, with room for a
 burst); past that the refusal names the room or the workspace and how long to
 wait, the same way.
 Switch also runs at most 4 of one agent's tool calls at once by default; past

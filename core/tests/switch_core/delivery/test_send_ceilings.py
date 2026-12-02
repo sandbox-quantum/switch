@@ -217,4 +217,4 @@ def test_each_process_keeps_at_least_one_at_once() -> None:
 def test_the_defaults_come_from_config() -> None:
     config = SwitchConfig.model_construct(core_replicas=3)
     ceilings = SendCeilings.from_config(config, clock=_Clock())
-    assert _admitted(ceilings, _limits(_Clock()), "!room", 100, "ada") == 20
+    assert _admitted(ceilings, _limits(_Clock()), "!room", 100, "ada") == 80
