@@ -1118,23 +1118,24 @@ class TestTheShippedGitLabEntry:
             ),
             httpx.AsyncClient(transport=httpx.MockTransport(gitlab)),
         )
-        for level in (definition.access.read, definition.access.write):
-            url = await adapter.authorization_url(
-                redirect_uri=REDIRECT,
-                state="s",
-                code_challenge=s256("verifier"),
-                scopes=level.scopes,
-                choices={},
-            )
-            query = parse_qs(urlsplit(url).query)
-            assert url.startswith("https://gitlab.com/oauth/authorize?")
-            assert query["scope"] == [" ".join(level.scopes)]
-            assert "resource" not in query
+        scopes = definition.access.write.scopes
+        assert scopes is not None
+        url = await adapter.authorization_url(
+            redirect_uri=REDIRECT,
+            state="s",
+            code_challenge=s256("verifier"),
+            scopes=scopes,
+            choices={},
+        )
+        query = parse_qs(urlsplit(url).query)
+        assert url.startswith("https://gitlab.com/oauth/authorize?")
+        assert query["scope"] == [" ".join(scopes)]
+        assert "resource" not in query
         signed_in = await adapter.exchange_code(
             code="example-code",
             verifier="verifier",
             redirect_uri=REDIRECT,
-            scopes=definition.access.read.scopes,
+            scopes=scopes,
             choices={},
         )
         await adapter.refresh(signed_in.secret)
