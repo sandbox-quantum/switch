@@ -20,6 +20,7 @@ from switch_hosted_controller.cluster_watch import (
     RestartCounter,
     ServiceTracker,
     booked_bytes,
+    box_image,
     box_node,
     cluster_watch_from_env,
     gate_state,
@@ -448,3 +449,26 @@ def test_the_observation_carries_restarts_and_node_only_when_switched_on():
     plain = ScalerCore()
     reconcile_once(plain, kube, {M: NS}, watch=EvictionWatch(kube))
     assert plain.seen == [{}]
+
+
+def test_box_image_is_the_box_containers_digest_of_the_live_pod():
+    digest = "sha256:" + "c" * 64
+    live = {
+        "metadata": {"name": "box-0"},
+        "spec": {
+            "containers": [
+                {"name": "valve", "image": "registry.example.com/valve@sha256:" + "d" * 64},
+                {"name": "box", "image": f"registry.example.com/box@{digest}"},
+            ]
+        },
+        "status": {"phase": "Running"},
+    }
+    going = {**live, "metadata": {"name": "box-0", "deletionTimestamp": "2026-12-01T00:00:00Z"}}
+    tagged = {
+        **live,
+        "spec": {"containers": [{"name": "box", "image": "registry.example.com/box:v1"}]},
+    }
+    assert box_image([live]) == digest
+    assert box_image([going]) is None
+    assert box_image([tagged]) is None
+    assert box_image([]) is None

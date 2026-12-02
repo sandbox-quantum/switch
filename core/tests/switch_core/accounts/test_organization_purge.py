@@ -596,8 +596,8 @@ async def test_a_box_revoke_that_fails_never_stops_a_purge(
             desired_state="running",
             stop_reason=None,
             revision=3,
+            backend="box",
         )
-        machine.backend = "box"
         await link_controller(session, machine)
         await session.commit()
         machine_id = machine.id

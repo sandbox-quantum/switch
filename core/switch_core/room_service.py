@@ -2808,36 +2808,44 @@ class RoomService:
         counted and reported at `error`, so a contained one is still an
         operator's problem rather than a silent one.
 
-        The memberships are read for `RECONCILE_BATCH_SIZE` rooms at a time,
-        and only a room missing a client is written to. This runs under the
-        boot lock, so every process that starts waits for it: read room by
-        room, a deployment with tens of thousands of rooms took longer than
-        the liveness probe allows, and processes starting together were
-        restarted while they waited.
+        The database is asked only for the rooms missing a client, one query
+        per tenant, and only those are read and written to. This runs under
+        the boot lock, so every process that starts waits for it: reading
+        every room, a deployment with tens of thousands of rooms took longer
+        than the startup probe allows, and processes starting together were
+        restarted while they waited. Archived rooms are left out: nothing is
+        delivered in them, and one unarchived is repaired at the next start.
         """
         # Which tenants exist is the one read that spans them (the exemption,
         # `db/tenant_lookup.py`); each tenant's rooms are then an ordinary
         # scoped read, and each room's own tenant is bound again around
         # repairing that one room.
         missing_by_room: list[tuple[Room, dict[str, str]]] = []
-        room_count = 0
         for tenant_id in await all_tenant_ids(self._session_factory):
             system_clients = self._resolve_system_clients(tenant_id)
             async with tenant_session(self._session_factory, tenant_id) as session:
+                incomplete = await self._room_store.rooms_missing_clients(
+                    session, tenant_id, system_clients
+                )
+                if not incomplete:
+                    continue
                 # Filtered on the row's own tenant, not left to the policy: on an
                 # owner connection no policy narrows this read, and the fan-out
                 # would act on every tenant's rows once per tenant. See
                 # `db/tenant_lookup.py`, "a fan-out ... filters what it reads back".
-                rooms = [
-                    room
-                    for room in await self._room_store.get_all(
-                        session, include_archived=True
-                    )
-                    if room.tenant_id == tenant_id
-                ]
-                room_count += len(rooms)
-                for start in range(0, len(rooms), RECONCILE_BATCH_SIZE):
-                    batch = rooms[start : start + RECONCILE_BATCH_SIZE]
+                # Read in batches too: one bind per id, and a tenant can have
+                # more incomplete rooms than a statement takes binds.
+                ids = list(incomplete)
+                for start in range(0, len(ids), RECONCILE_BATCH_SIZE):
+                    batch = [
+                        room
+                        for room in (
+                            await self._room_store.get_many(
+                                session, ids[start : start + RECONCILE_BATCH_SIZE]
+                            )
+                        ).values()
+                        if room.tenant_id == tenant_id
+                    ]
                     room_ids = [room.id for room in batch]
                     existing = await self._room_store.client_ids_by_room(
                         session, room_ids
@@ -2866,7 +2874,7 @@ class RoomService:
                 "rooms are missing system or agent clients until this is fixed "
                 "and the service restarted.",
                 len(failures),
-                room_count,
+                len(missing_by_room),
                 ", ".join(failures),
             )
 

@@ -609,12 +609,13 @@ describe('ProviderStatuses with logins given to the machine', () => {
       !(login.provider === 'codex' && login.kind === 'auth-json');
     const codexSignIn = JSON.stringify({ tokens: { access_token: 'given-codex-sign-in' } });
 
-    it("refuses Codex's own sign-in at once, saying why and what to give instead", async () => {
+    it('refuses a Codex sign-in file holding no ChatGPT sign-in at once, saying why and what to give instead', async () => {
       const runtime = new FakeRuntime();
       runtime.readiness = { status: 'unauthenticated', message: 'Not signed in.', models: [] };
       answer = sealedAnswer(codexSignIn, 2, 'auth-json', 'codex');
       const statuses = buildBox(runtime, undefined, gatewayOnly);
-      const message = "Switch Cloud can't use Codex's own sign-in. Add an OpenAI API key instead.";
+      const message =
+        'Switch Cloud uses a Codex sign-in file only when it holds a ChatGPT sign-in (from `codex login`). Sign Codex in with the browser, or add an OpenAI API key.';
       expect(await statuses.check('codex', { verify: true })).toMatchObject({
         auth: 'missing',
         auth_source: 'sealed',
@@ -665,7 +666,9 @@ describe('ProviderStatuses with logins given to the machine', () => {
       const statuses = buildBox(runtime, undefined, gatewayOnly, log);
       const status = await statuses.check('codex', { verify: true });
       const problem = statuses.loginProblem('codex');
-      expect(problem?.message).toContain("Codex's own sign-in");
+      expect(problem?.message).toContain(
+        'a Codex sign-in file only when it holds a ChatGPT sign-in'
+      );
       expect(problem?.message).not.toContain('cloud machine');
       expect(JSON.stringify(status)).not.toContain(marker);
       expect(JSON.stringify(problem)).not.toContain(marker);
@@ -695,7 +698,10 @@ describe('ProviderStatuses with logins given to the machine', () => {
         /can't use Vertex AI in this login's region/
       );
       expect(unusableLoginMessage({ provider: 'codex', kind: 'auth-json' })).toMatch(
-        /OpenAI API key instead/
+        /add an OpenAI API key/
+      );
+      expect(unusableLoginMessage({ provider: 'opencode', kind: 'auth-json' })).toMatch(
+        /holds a ChatGPT sign-in\. Sign OpenCode in with the browser/
       );
       // On v2 the product is Switch Cloud: "cloud machine" means a v1 machine.
       for (const kind of ['auth-json', 'vertex', 'setup-token'] as const)
@@ -752,7 +758,8 @@ describe('ProviderStatuses with logins given to the machine', () => {
       expect(await statuses.checkCandidate('codex', candidate.sealed)).toEqual({
         problem: {
           code: 'provider_login_missing',
-          message: "Switch Cloud can't use Codex's own sign-in. Add an OpenAI API key instead.",
+          message:
+            'Switch Cloud uses a Codex sign-in file only when it holds a ChatGPT sign-in (from `codex login`). Sign Codex in with the browser, or add an OpenAI API key.',
         },
       });
       expect(seen).toEqual([]);

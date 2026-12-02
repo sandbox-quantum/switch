@@ -61,6 +61,7 @@ describe("featureFlagsFrom", () => {
       hosted_agents: false,
       buddy_slack_handoff: false,
       decision_routing: false,
+      switch_cloud: false,
     });
   });
 });

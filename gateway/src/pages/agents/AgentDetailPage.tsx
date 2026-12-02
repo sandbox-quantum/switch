@@ -1,7 +1,6 @@
-import ArrowBack from "@mui/icons-material/ArrowBack";
+import { ArrowLeft, Pencil } from "lucide-react";
 import PageBanner from "../../components/PageBanner";
 import TransferOwnershipSection from "../../components/TransferOwnershipSection";
-import EditOutlined from "@mui/icons-material/EditOutlined";
 import {
   Alert,
   Box,
@@ -97,7 +96,7 @@ export default function AgentDetailPage() {
   if (error || !agent) {
     return (
       <Box>
-        <Button startIcon={<ArrowBack />} onClick={() => navigate("/agents")}>
+        <Button startIcon={<ArrowLeft size="1em" />} onClick={() => navigate("/agents")}>
           Back to agents
         </Button>
         <Alert severity="error" sx={{ mt: 2 }}>
@@ -125,7 +124,7 @@ export default function AgentDetailPage() {
     <Box>
       <Stack direction="row" alignItems="center" spacing={1} mb={2}>
         <IconButton onClick={() => navigate("/agents")} size="small" aria-label="Back to agents">
-          <ArrowBack />
+          <ArrowLeft size="1em" />
         </IconButton>
         <Typography variant="h5" sx={{ minWidth: 0, overflowWrap: "anywhere" }}>
           {agent.name}
@@ -137,7 +136,7 @@ export default function AgentDetailPage() {
               aria-label="Rename agent"
               onClick={() => setRenameOpen(true)}
             >
-              <EditOutlined fontSize="small" />
+              <Pencil size={18} />
             </IconButton>
           </Tooltip>
         )}

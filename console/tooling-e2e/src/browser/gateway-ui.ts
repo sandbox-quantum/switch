@@ -249,8 +249,9 @@ export class GatewayUi {
 
   /**
    * Where the dashboard onboards people (gateway_onboarding), a first sign-in
-   * asks about the person's team and for the license to be accepted before
-   * the app opens: answer the first choice of each question, and accept.
+   * asks for the license to be accepted and, of someone who set up their
+   * organization, about their team before the app opens: accept, and answer
+   * the first choice of each question, in whichever order they come.
    */
   private async finishFirstRunSteps(): Promise<void> {
     const survey = this.page.getByRole('heading', { name: 'Tell us about your team' });
@@ -266,21 +267,26 @@ export class GatewayUi {
             ? 'app'
             : null;
     await expect.poll(step, { timeout: 30_000 }).not.toBeNull();
-    if ((await step()) === 'survey') {
-      for (const question of ['Company size', 'Your role']) {
-        await this.page.getByRole('radiogroup', { name: question }).getByRole('radio').first().click();
+    for (const done = new Set<string>(); ; ) {
+      const now = await step();
+      if (now !== 'survey' && now !== 'license') return;
+      if (done.has(now)) throw new Error(`The ${now} step came back after it was done.`);
+      done.add(now);
+      if (now === 'survey') {
+        for (const question of ['Company size', 'Your role']) {
+          await this.page.getByRole('radiogroup', { name: question }).getByRole('radio').first().click();
+        }
+        await this.page
+          .getByRole('group', { name: 'Primary use cases' })
+          .getByRole('checkbox')
+          .first()
+          .check();
+        await this.page.getByRole('button', { name: 'Continue', exact: true }).click();
+      } else {
+        await expect.poll(() => accept.isEnabled(), { timeout: 15_000 }).toBe(true);
+        await accept.click();
       }
-      await this.page
-        .getByRole('group', { name: 'Primary use cases' })
-        .getByRole('checkbox')
-        .first()
-        .check();
-      await this.page.getByRole('button', { name: 'Continue', exact: true }).click();
-      await expect.poll(step, { timeout: 15_000 }).toMatch(/^(license|app)$/);
-    }
-    if ((await step()) === 'license') {
-      await expect.poll(() => accept.isEnabled(), { timeout: 15_000 }).toBe(true);
-      await accept.click();
+      await expect.poll(step, { timeout: 15_000 }).not.toBe(now);
     }
   }
 

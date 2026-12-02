@@ -478,6 +478,26 @@ class RestartCounter:
             self._unreported.pop(machine_id, None)
 
 
+IMAGE_DIGEST_RE = re.compile(r"@(sha256:[0-9a-f]{64})$")
+
+
+def box_image(pods: list[Mapping[str, Any]]) -> str | None:
+    """The digest (`sha256:…`) of the `box` container's image in the box's
+    live pod, or None (no live pod, or an image not pinned by digest). Never
+    the registry or repository."""
+    for pod in pods:
+        if (pod.get("metadata") or {}).get("deletionTimestamp"):
+            continue
+        if (pod.get("status") or {}).get("phase") in ("Succeeded", "Failed"):
+            continue
+        for container in (pod.get("spec") or {}).get("containers") or []:
+            if container.get("name") != "box":
+                continue
+            match = IMAGE_DIGEST_RE.search(str(container.get("image") or ""))
+            return match.group(1) if match else None
+    return None
+
+
 def box_node(pods: list[Mapping[str, Any]]) -> str | None:
     """The node the box's live pod runs on, or None."""
     for pod in pods:

@@ -1,4 +1,4 @@
-import DeleteOutline from "@mui/icons-material/DeleteOutline";
+import { Trash2 } from "lucide-react";
 import {
   Alert,
   Button,
@@ -60,7 +60,7 @@ export default function DeleteWorkspaceSection({ tenantId, tenantName }: Props) 
       <Button
         variant="outlined"
         color="error"
-        startIcon={<DeleteOutline />}
+        startIcon={<Trash2 size="1em" />}
         onClick={() => setOpen(true)}
         sx={{ alignSelf: "flex-start" }}
       >

@@ -1,6 +1,7 @@
 """Data retention: deleting what a workspace no longer keeps.
 
-A pass runs hourly as a task of its own (`retention_loop`). Over each tenant
+A pass runs hourly as owned work (`own_retention`): one process runs it for
+every tenant at a time, and another takes over when it stops. Over each tenant
 it does three things, each in its own short transactions so a large backlog
 never holds a long lock, and each whether or not the others failed:
 
@@ -9,7 +10,13 @@ never holds a long lock, and each whether or not the others failed:
    go with them, and the record of which platform post carried each.
 2. Deletes stored files nothing refers to any more, whether their messages
    were deleted by step 1 or by deleting a room. This runs whatever the
-   policy: an orphaned file is not something any workspace chose to keep.
+   policy: an orphaned file is not something any workspace chose to keep. A
+   pass looks at up to `MEDIA_EXAMINED_PER_PASS` of the tenant's files, from
+   where the last pass stopped, and starts again from the oldest once it
+   reaches the newest: with nothing to delete it reads that many rows, not
+   every file, and every file is still looked at again within a few passes.
+   A process that takes retention over starts each tenant at a random place,
+   so handovers do not keep the sweep at the oldest files.
 3. Deletes settled approval requests, lapsed invitations and expired install
    links once `SETTLED_GRACE` has passed.
 
@@ -24,7 +31,9 @@ says why, and what retention does not yet cover.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
+import random
 import time
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -35,9 +44,20 @@ from switch_core.db.models import require_tenant_id
 from switch_core.db.session_scope import tenant_session
 from switch_core.db.stores.identity_session_store import IdentitySessionStore
 from switch_core.db.stores.message_store import MessageStore
-from switch_core.db.stores.retention_store import RetentionStore
+from switch_core.db.stores.retention_store import (
+    MEDIA_START,
+    MediaPlace,
+    RetentionStore,
+)
 from switch_core.db.tenant_lookup import all_tenant_ids
+from switch_core.ownership import Fence, OwnedKind, Ownership
 from switch_core.retention.audit_history import purge_deleted_workspace_history
+from switch_core.retention.health import (
+    RETENTION_PASS_JOBS,
+    TENANT_JOBS,
+    RetentionJob,
+    SweepHealth,
+)
 from switch_core.tenant_context import no_tenant, tenant_scope
 
 logger = logging.getLogger(__name__)
@@ -46,16 +66,23 @@ logger = logging.getLogger(__name__)
 #: kept, so an operator asking what happened to one can still see it.
 SETTLED_GRACE = timedelta(days=30)
 #: How old an unreferenced file must be before it is deleted; see
-#: `retention_store._UNREFERENCED_BLOBS`.
+#: `retention_store._FILES_AFTER`.
 MEDIA_GRACE = timedelta(days=1)
 MESSAGE_BATCH = 1000
+#: Files looked at, and so at most deleted, in one transaction.
 MEDIA_BATCH = 100
+#: The most files one pass looks at in a tenant (see the module's step 2).
+MEDIA_EXAMINED_PER_PASS = 50_000
 #: How long one tenant's pass may spend deleting before it stops and leaves
 #: the rest to the next pass, so one workspace with a large backlog (the first
 #: pass after a short window is set on a long-lived workspace) does not hold
 #: up every other workspace's.
 TENANT_BUDGET = timedelta(minutes=2)
 PASS_EVERY_SECONDS = 3600.0
+#: How long after this process takes retention on it waits before its first
+#: pass, so a rolling deploy, which hands it from pod to pod, is not a pass on
+#: each.
+FIRST_PASS_AFTER_SECONDS = 600.0
 
 
 @dataclass(frozen=True)
@@ -66,14 +93,23 @@ class RetentionPass:
     invitations: int
     install_states: int
     backlog: bool
-    failed: tuple[str, ...]
+    failed: tuple[RetentionJob, ...]
 
 
 class RetentionService:
-    def __init__(self, session_factory: async_sessionmaker[AsyncSession]) -> None:
+    def __init__(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        media_places: dict[str, MediaPlace] | None = None,
+    ) -> None:
+        """`media_places` keeps where the file sweep got to in each tenant
+        from one pass to the next, and a tenant not in it yet starts at a
+        random place (`_media_start`). Without it a pass starts at the oldest."""
         self._sessions = session_factory
         self._messages = MessageStore()
         self._retention = RetentionStore()
+        self._remembers = media_places is not None
+        self._media_places = {} if media_places is None else media_places
 
     async def apply(self, now: datetime, budget: timedelta) -> RetentionPass:
         """One retention pass over the bound tenant.
@@ -85,7 +121,7 @@ class RetentionService:
         """
         tenant_id = require_tenant_id()
         deadline = time.monotonic() + budget.total_seconds()
-        failed: list[str] = []
+        failed: list[RetentionJob] = []
 
         messages, message_backlog = 0, False
         try:
@@ -168,45 +204,90 @@ class RetentionService:
             if time.monotonic() >= deadline:
                 return deleted, True
 
+    async def _media_start(self, tenant_id: str) -> MediaPlace:
+        """Where a tenant's file sweep starts when this process has no place for
+        it: the oldest file for a one-off pass, and a random point between the
+        oldest and the newest for the owned loop. Each process that takes
+        retention over starts with no places, so starting each at the oldest
+        would look at the oldest files again on every handover and could reach
+        the newest only if handovers were rare."""
+        if not self._remembers:
+            return MEDIA_START
+        async with tenant_session(self._sessions, tenant_id) as db:
+            span = await self._retention.media_span(db)
+        if span is None:
+            return MEDIA_START
+        oldest, newest = span
+        return MediaPlace(oldest + (newest - oldest) * random.random(), "")
+
     async def _delete_media(
         self, tenant_id: str, created_before: datetime, deadline: float
     ) -> tuple[int, bool]:
-        deleted = 0
+        """From where the last pass stopped, up to `MEDIA_EXAMINED_PER_PASS`
+        files; past the newest, the next pass starts again at the oldest."""
+        deleted = examined = 0
+        after = self._media_places.get(tenant_id)
+        if after is None:
+            after = await self._media_start(tenant_id)
         while True:
             async with tenant_session(self._sessions, tenant_id) as db, db.begin():
-                count = await self._retention.delete_unreferenced_media(
-                    db, created_before=created_before, limit=MEDIA_BATCH
+                page = await self._retention.delete_unreferenced_media(
+                    db, created_before=created_before, after=after, limit=MEDIA_BATCH
                 )
-            deleted += count
-            if count < MEDIA_BATCH:
+            deleted += page.deleted
+            examined += page.examined
+            if page.last is None or page.examined < MEDIA_BATCH:
+                if self._remembers:
+                    self._media_places[tenant_id] = MEDIA_START
+                return deleted, False
+            after = self._media_places[tenant_id] = page.last
+            if examined >= MEDIA_EXAMINED_PER_PASS:
                 return deleted, False
             if time.monotonic() >= deadline:
                 return deleted, True
 
 
 async def retain_once(
-    session_factory: async_sessionmaker[AsyncSession], now: datetime
+    session_factory: async_sessionmaker[AsyncSession],
+    now: datetime,
+    media_places: dict[str, MediaPlace],
+    health: SweepHealth,
 ) -> None:
     """One pass over every tenant, each bound before it is touched, then the
-    purge of deleted workspaces' audit history."""
-    service = RetentionService(session_factory)
-    for tenant_id in await all_tenant_ids(session_factory):
+    purge of deleted workspaces' audit history. Each job's pass is recorded
+    in `health` as failed if it failed in any tenant."""
+    service = RetentionService(session_factory, media_places)
+    failed: set[RetentionJob] = set()
+    try:
+        tenant_ids = await all_tenant_ids(session_factory)
+    except Exception:
+        logger.exception("Data retention could not list tenants")
+        failed.update(TENANT_JOBS)
+        tenant_ids = []
+    for tenant_id in tenant_ids:
         with tenant_scope(tenant_id):
             try:
-                await service.apply(now, TENANT_BUDGET)
+                result = await service.apply(now, TENANT_BUDGET)
             except Exception:
                 # One tenant's failure must not stop the others' retention.
                 logger.exception("Data retention failed for tenant %s", tenant_id)
+                failed.update(TENANT_JOBS)
+            else:
+                failed.update(result.failed)
     try:
         await purge_deleted_workspace_history(session_factory)
     except Exception:
         logger.exception(
             "Data retention could not purge deleted workspaces' audit history"
         )
+        failed.add("audit_history")
     try:
         await prune_identity_sessions(session_factory, now)
     except Exception:
         logger.exception("Data retention could not prune identity-provider sessions")
+        failed.add("leftovers")
+    for job in RETENTION_PASS_JOBS:
+        health.record(job, failed=job in failed)
 
 
 async def prune_identity_sessions(
@@ -221,17 +302,78 @@ async def prune_identity_sessions(
     return pruned
 
 
-async def retention_loop(session_factory: async_sessionmaker[AsyncSession]) -> None:
-    """Retention at start and hourly, as a task of its own.
+async def retention_loop(
+    session_factory: async_sessionmaker[AsyncSession], health: SweepHealth
+) -> None:
+    """Retention hourly, the first pass `FIRST_PASS_AFTER_SECONDS` after this
+    process took it on, as a task of its own, reporting each job's health
+    while it runs (`retention/health.py`).
 
     Not in the session-activity upkeep loop, which also expires approval
     requests every few seconds: a long retention pass there would hold up
     what unblocks a stuck session.
     """
-    with no_tenant():
-        while True:
-            try:
-                await retain_once(session_factory, datetime.now(UTC))
-            except Exception:
-                logger.exception("Data retention could not list tenants")
-            await asyncio.sleep(PASS_EVERY_SECONDS)
+    media_places: dict[str, MediaPlace] = {}
+    health.start(RETENTION_PASS_JOBS)
+    try:
+        with no_tenant():
+            await asyncio.sleep(FIRST_PASS_AFTER_SECONDS)
+            while True:
+                try:
+                    await retain_once(
+                        session_factory, datetime.now(UTC), media_places, health
+                    )
+                except Exception:
+                    logger.exception("Data retention pass failed")
+                await asyncio.sleep(PASS_EVERY_SECONDS)
+    finally:
+        health.stop(RETENTION_PASS_JOBS)
+
+
+# Owned work (`ownership.py`), as the session-activity sweeps are: one process
+# runs retention for every tenant, and the next takes over when it stops or
+# dies, rather than every process running it on its own clock. Its health is
+# reported by the process that holds it, and by no other.
+RETENTION_KIND = "data_retention"
+RETENTION_KEY = "all"
+
+
+def own_retention(
+    ownership: Ownership,
+    session_factory: async_sessionmaker[AsyncSession],
+    health: SweepHealth,
+) -> OwnedKind:
+    """Register retention as owned work, wanted by this process; it runs here
+    only while it holds it."""
+    running: dict[str, asyncio.Task[None]] = {}
+
+    def launch(key: str) -> None:
+        task = asyncio.create_task(
+            retention_loop(session_factory, health), name="data-retention"
+        )
+        running[key] = task
+        task.add_done_callback(lambda done: ended(key, done))
+
+    def ended(key: str, task: asyncio.Task[None]) -> None:
+        if task.cancelled() or running.get(key) is not task:
+            return
+        logger.error(
+            "Data retention stopped unexpectedly; restarting",
+            exc_info=task.exception(),
+        )
+        launch(key)
+
+    async def start(key: str, fence: Fence) -> None:
+        launch(key)
+
+    async def stop(key: str) -> None:
+        task = running.pop(key, None)
+        if task is None:
+            return
+        task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await task
+
+    kind = ownership.kind(RETENTION_KIND, start=start, stop=stop)
+    kind.want(RETENTION_KEY)
+    return kind

@@ -3,7 +3,8 @@ import { describe, expect, it } from 'vitest';
 import { HostTickets } from '../host-tickets';
 import { isCredentialFailure } from '../status';
 import { buildWatcherTemplate } from '../template';
-import type { LauncherOrder, LauncherReport } from './launcher-protocol';
+import { openCodeGatewayEnv } from './gateway-logins';
+import { type LauncherOrder, type LauncherReport, launcherOrderSchema } from './launcher-protocol';
 import { credentialsCrossing, failureLine, LauncherRunner } from './launcher-runner';
 import { OwnerMarkers } from './owner-marker';
 
@@ -94,6 +95,33 @@ describe('LauncherRunner', () => {
     gateway.start.input.env = { [name]: 'swpg_0123456789abcdef0123' };
     await runner.launch(AGENT, gateway, options);
     expect(orders.map((o) => o.kind)).toEqual(['launch', 'launch']);
+  });
+
+  it('sends the definition’s skills with the launch, for the launcher to write where the agent runs', async () => {
+    const { runner, orders } = setup();
+    const skills = [{ name: 'switch-buddy-onboarding', content: '# Onboarding\n' }];
+    await runner.launch(AGENT, template(), { ...options, skills });
+    await runner.launch(AGENT, template(), options);
+    const [withSkills, without] = orders as Extract<LauncherOrder, { kind: 'launch' }>[];
+    expect(withSkills!.skills).toEqual(skills);
+    expect(without!.skills).toEqual([]);
+    expect(launcherOrderSchema.safeParse({ ...withSkills, id: 1 }).success).toBe(true);
+  });
+
+  it('lets OpenCode’s inline sign-in through only as the gateway gives it, around a gateway token', () => {
+    const issued = 'swpg_0123456789abcdef0123';
+    const env = openCodeGatewayEnv('http://127.0.0.1:4000/backend-api/codex', issued);
+    expect(credentialsCrossing(env)).toEqual([]);
+    expect(credentialsCrossing({ OPENCODE_AUTH_CONTENT: '' })).toEqual([]);
+    for (const value of [
+      JSON.stringify({ openai: { type: 'oauth', access: 'eyJ.real', refresh: 'rt', expires: 1 } }),
+      JSON.stringify({ openai: { type: 'api', key: 'sk-proj-x' } }),
+      env.OPENCODE_AUTH_CONTENT!.replace('switch-gateway', 'rt-real'),
+      'not json',
+    ])
+      expect(credentialsCrossing({ OPENCODE_AUTH_CONTENT: value })).toEqual([
+        'OPENCODE_AUTH_CONTENT',
+      ]);
   });
 
   it('leaves variables that carry no credential alone', () => {

@@ -8,13 +8,7 @@ import { KeyRound } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { useLocation, useNavigate } from "react-router";
 import { brandSvg } from "../../components/connectors/brandMarks";
-import {
-  type AuthConfig,
-  createTenant,
-  fetchAuthConfig,
-  oidcLoginUrl,
-  signUp as createAccount,
-} from "../../data/api";
+import { type AuthConfig, fetchAuthConfig, oidcLoginUrl } from "../../data/api";
 import { useAuth } from "../../data/AuthContext";
 import {
   clearSignOutNotice,
@@ -74,11 +68,8 @@ export function signInErrorMessage(code: string): string {
   }
 }
 
-/** What a new person's workspace is called until they name it. */
-export function suggestedWorkspaceName(name: string): string {
-  const first = name.trim().split(/\s+/)[0];
-  return first ? `${first}'s workspace` : "My workspace";
-}
+export const PRODUCT_NAME = "Switch Rooms";
+export const PRIVACY_POLICY_URL = "https://www.sandboxaq.com/privacy-policy";
 
 /** The sign-in provider's mark, for the providers Switch has one for. */
 function ProviderMark({ label }: { label: string }) {
@@ -89,10 +80,10 @@ function ProviderMark({ label }: { label: string }) {
   return <span aria-hidden className="inline-flex size-4" dangerouslySetInnerHTML={{ __html: svg }} />;
 }
 
-type Step = "start" | "password" | "workspace";
+type Step = "start" | "password";
 
 export default function LoginPage() {
-  const { login, signUp, refresh } = useAuth();
+  const { login, signUp } = useAuth();
   const location = useLocation();
   const navigate = useNavigate();
   const [arrival] = useState<Arrival>(() => ({
@@ -106,8 +97,6 @@ export default function LoginPage() {
   );
   const [creating, setCreating] = useState(false);
   const [step, setStep] = useState<Step>("start");
-  const [accountMade, setAccountMade] = useState(false);
-  const [workspace, setWorkspace] = useState<string | null>(null);
   const [firstName, setFirstName] = useState("");
   const [lastName, setLastName] = useState("");
   const [email, setEmail] = useState("");
@@ -163,11 +152,12 @@ export default function LoginPage() {
     authConfig?.oidc_provider_label ?? null,
   );
   const canSignUp = passwordLoginEnabled && authConfig?.web_signup_enabled === true;
-  // Under open sign-up a new account joins no workspace, so it names its own.
-  const ownWorkspace = canSignUp && authConfig?.signup_mode === "open";
+  // Under open sign-up a new account joins no workspace, so it goes on to
+  // accept the license and set up its organization, unless it came to accept
+  // an invitation.
+  const ownWorkspace = canSignUp && authConfig?.signup_mode === "open" && readPendingInvite() === null;
   const oidcOpensAccounts = oidcEnabled && authConfig?.signup_mode === "open";
   const name = `${firstName.trim()} ${lastName.trim()}`.trim();
-  const workspaceName = workspace ?? suggestedWorkspaceName(name);
 
   const goTo = (next: Step) => {
     setStep(next);
@@ -187,27 +177,10 @@ export default function LoginPage() {
         goTo("password");
         return;
       }
-      if (step === "password" && creating && ownWorkspace) {
-        goTo("workspace");
-        return;
-      }
       setSubmitting(true);
       setError(null);
       try {
-        if (step === "workspace") {
-          if (!accountMade) {
-            await createAccount({ email, password, display_name: name || null });
-            setAccountMade(true);
-          }
-          try {
-            await createTenant(workspaceName.trim());
-          } catch (err) {
-            throw new Error(
-              `Your account was created, but not your workspace: ${err instanceof Error ? err.message : "it could not be created"}`,
-            );
-          }
-          await refresh();
-        } else if (creating) await signUp({ email, password, name: name || null });
+        if (creating) await signUp({ email, password, name: name || null });
         else await login(email, password);
       } catch (err) {
         setError(
@@ -221,7 +194,7 @@ export default function LoginPage() {
         setSubmitting(false);
       }
     },
-    [step, creating, accountMade, ownWorkspace, workspaceName, name, email, password, login, signUp, refresh],
+    [step, creating, name, email, password, login, signUp],
   );
 
   if (handOffTo !== null) {
@@ -234,50 +207,46 @@ export default function LoginPage() {
 
   if (readingLicense) return <LicenseReader onBack={() => setReadingLicense(false)} />;
 
-  const subheading =
-    step === "workspace"
-      ? "Name your workspace: where your agents, rooms and teammates live. You can rename it later."
-      : creating
-        ? undefined
-        : readPendingInvite()
-          ? "Sign in to accept your invitation."
-          : arrival.signedOut
-            ? "You're signed out."
-            : !canSignUp && oidcOpensAccounts
-            ? "New to Switch? Signing in creates your account, and you can create a workspace or join one."
-            : undefined;
+  const subheading = creating
+    ? undefined
+    : readPendingInvite()
+      ? "Sign in to accept your invitation."
+      : arrival.signedOut
+        ? "You're signed out."
+        : !canSignUp && oidcOpensAccounts
+          ? "New to Switch? Signing in creates your account, and you can create a workspace or join one."
+          : undefined;
 
   const submitLabel =
     step === "start"
       ? creating
         ? "Continue"
         : "Continue with email"
-      : step === "password"
-        ? creating
-          ? ownWorkspace
-            ? "Continue"
-            : "Create account"
-          : "Sign in"
-        : accountMade
-          ? "Create workspace"
-          : "Create account";
+      : creating
+        ? "Create account"
+        : "Sign in";
 
   return (
     <AuthLayout
-      heading={creating ? "Sign up for Switch" : "Sign in to Switch"}
+      heading={creating ? `Sign up for ${PRODUCT_NAME}` : `Sign in to ${PRODUCT_NAME}`}
       subheading={subheading}
       footer={
-        creating && (
-          <>
-            By creating an account, you agree to the{" "}
-            <button type="button" className="cursor-pointer underline underline-offset-2" onClick={() => setReadingLicense(true)}>
-              license
-            </button>
-          </>
-        )
+        <div className="flex flex-col items-center gap-2">
+          {creating && (
+            <span>
+              By creating an account, you agree to the{" "}
+              <button type="button" className="cursor-pointer underline underline-offset-2" onClick={() => setReadingLicense(true)}>
+                license
+              </button>
+            </span>
+          )}
+          <a href={PRIVACY_POLICY_URL} target="_blank" rel="noreferrer" className="underline underline-offset-2">
+            Privacy Policy
+          </a>
+        </div>
       }
     >
-      {creating && ownWorkspace && <SignUpSteps active={step === "workspace" ? 1 : 0} />}
+      {creating && ownWorkspace && <SignUpSteps active={0} />}
       <div className="flex flex-col gap-5">
         {arrival.signOutNotice !== null && <Alert>{arrival.signOutNotice}</Alert>}
         {arrival.signInError !== null && (
@@ -367,34 +336,10 @@ export default function LoginPage() {
                 </div>
               </>
             )}
-            {step === "workspace" && (
-              <div className="flex flex-col gap-2">
-                <Label htmlFor="workspace-name" className={CARD_LABEL}>
-                  Workspace name
-                </Label>
-                <Input
-                  id="workspace-name"
-                  className={CARD_INPUT}
-                  value={workspaceName}
-                  onChange={(e) => setWorkspace(e.target.value)}
-                  required
-                  autoFocus
-                />
-              </div>
-            )}
-            <Button
-              type="submit"
-              className={PRIMARY_BUTTON}
-              disabled={submitting || (step === "workspace" && workspaceName.trim() === "")}
-            >
+            <Button type="submit" className={PRIMARY_BUTTON} disabled={submitting}>
               {submitting && <Spinner className="size-4" />}
               {submitLabel}
             </Button>
-            {step === "workspace" && !accountMade && (
-              <Button variant="ghost" disabled={submitting} onClick={() => goTo("password")}>
-                Back
-              </Button>
-            )}
           </form>
         )}
         {step === "start" && passwordLoginEnabled && oidcEnabled && <OrDivider />}

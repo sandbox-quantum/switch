@@ -4,12 +4,14 @@ import { dirname, join, resolve, sep } from 'node:path';
 import { sharedConfigSchema } from '@switch-console/agent-providers';
 import { relayCredentialsBody, writeAtomic } from '../runtime';
 import type { AgentObservation, AgentRunner } from '../runtime';
+import { syncDefinitionSkills } from '../skills';
 import { anonymousBytesIn } from './box-memory';
 import { FirstSight, OPERATOR, type SeenProcess } from './first-sight';
 import {
   encodeLine,
   type LauncherOrder,
   hostFailureCode,
+  LAUNCHER_ORDER_LINE_MAX,
   launcherOrderSchema,
   type LauncherReport,
   LineReader,
@@ -97,6 +99,8 @@ export type LauncherDeps = {
   probe: (provider: string, binaryPath: string, env: Record<string, string>) => Promise<unknown>;
   /** Asks a host to start a room's session early, over its control port (`warmOverControlPort`). */
   warm: (agentId: string, roomId: string) => Promise<void>;
+  /** Puts a Cursor or Antigravity login's files in the agents' home (`writeKeptLogin`). */
+  keepLogin: (provider: 'cursor' | 'antigravity', files: Record<string, string>) => Promise<void>;
   /** The workspaces folder: a launch's `directory` is made only inside it. */
   workspacesRoot?: string;
   /** The agents' data folder: a launch's `directory` may also be an existing one inside it. */
@@ -138,7 +142,8 @@ export class Launcher {
     this.lines = new LineReader(
       launcherOrderSchema,
       (order) => void this.handle(order),
-      (reason: LineRefusal) => this.deps.log('refused_order', { reason })
+      (reason: LineRefusal) => this.deps.log('refused_order', { reason }),
+      LAUNCHER_ORDER_LINE_MAX
     );
   }
 
@@ -317,6 +322,9 @@ export class Launcher {
             if (!inside(this.deps.workspacesRoot) && !inside(this.deps.dataRoot))
               return this.reply(order.id, false, 'bad_directory');
             if (inside(this.deps.workspacesRoot)) await mkdir(wanted, { recursive: true });
+            // The agent reads its skills from its own folder, which only this
+            // side of the box can write.
+            if (order.skills !== undefined) await syncDefinitionSkills(wanted, order.skills);
           }
           this.markers.set(order.agentId, order.marker);
           this.launches.set(order.agentId, order.launchId);
@@ -377,6 +385,9 @@ export class Launcher {
         }
         case 'ticket':
           this.handOver(order.agentId, order.ticket);
+          return this.reply(order.id, true);
+        case 'keep-login':
+          await this.deps.keepLogin(order.provider, order.files);
           return this.reply(order.id, true);
         case 'disk': {
           // The agents' volume, where their workspaces live: the figure Switch

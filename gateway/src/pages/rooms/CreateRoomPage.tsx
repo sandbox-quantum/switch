@@ -7,7 +7,7 @@ import {
   ToggleButtonGroup,
   Typography,
 } from "@mui/material";
-import ArrowBack from "@mui/icons-material/ArrowBack";
+import { ArrowLeft } from "lucide-react";
 import { useState } from "react";
 import { useNavigate, useSearchParams } from "react-router";
 import RoomCreateFormBody from "./RoomCreateFormBody";
@@ -25,7 +25,7 @@ export default function CreateRoomPage() {
     <Box>
       <Stack direction="row" alignItems="center" spacing={1} mb={2}>
         <IconButton onClick={() => navigate("/rooms")} size="small" aria-label="Back to rooms">
-          <ArrowBack />
+          <ArrowLeft size="1em" />
         </IconButton>
         <Typography variant="h5" sx={{ flexGrow: 1 }}>
           New room

@@ -183,3 +183,35 @@ async def test_the_check_names_no_machine_for_someone_without_one_or_another_per
     assert response.status_code == 200, response.text
     assert response.json()["machine"] is None
     assert TENANT_ZERO_ID  # the member's own workspace, as `_people` made it
+
+
+async def test_the_check_counts_a_box_in_each_workspace(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """A person has a box in each workspace they use: the dialog says all of
+    them go, so the check says how many."""
+    from switch_core.tenant_context import tenant_scope
+    from tests.switch_core.hosted_machine_helpers import add_tenant
+
+    _, member = await _people(session_factory)
+    await _machine(session_factory, member, backend="box")
+    async with session_factory() as session:
+        await add_tenant(session, "tenant-b")
+        await session.commit()
+    with tenant_scope("tenant-b"):
+        async with session_factory() as session:
+            session.add(
+                CloudMachine(
+                    id=uuid.uuid4().hex,
+                    owner_id=member,
+                    tenant_id="tenant-b",
+                    state="ready",
+                    backend="box",
+                    active_at=datetime.now(UTC),
+                )
+            )
+            await session.commit()
+    async with _client(_app(session_factory), member, EMAIL) as client:
+        response = await client.get("/auth/me/deletion")
+    assert response.status_code == 200, response.text
+    assert (response.json()["machine"], response.json()["machines"]) == ("box", 2)

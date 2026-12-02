@@ -72,6 +72,14 @@ version of their own to them without also giving them a release of their own.
   cannot set up the workspace still goes ahead; failures at sign-in and in the
   daily check are counted in `switch.workos.workspace_setup_failed`, by
   `stage`.
+- **A linked organization's name stays the same in Switch and in its
+  account settings.** An Org Admin's rename from the Organization General
+  page goes to the organization's account service (`MEMBERS_SERVICE_URL`),
+  and Switch keeps the name the service stored. The page checks the name as
+  it is typed, and shows the service's reason if it refuses it. A rename made
+  in WorkOS is taken by the mirror, from `organization.updated` and the daily
+  check, and recorded in the audit log. Organizations nobody linked are
+  unchanged.
 - **The operator can turn auto-route off for the whole server, without a
   restart.** `switch-auto-route off [--reason TEXT]`, `on` and `status`, run
   where switch-core runs. Every replica follows at once over the signal bus,
@@ -103,6 +111,9 @@ version of their own to them without also giving them a release of their own.
   breaker staying open and auto-route left turned off.
 
 #### Changed
+- **Without `MEMBERS_SERVICE_URL`, a linked organization can't be renamed from
+  Switch.** Rename it in its account settings. Organizations nobody linked
+  are unchanged.
 - **Each room has one routing mode: Auto-route, Follow-ups, Mentions only or
   One agent.** It replaces the separate auto-route, follow-ups and
   assigned-agent switches, and decides what a person's message that tags
@@ -311,7 +322,24 @@ version of their own to them without also giving them a release of their own.
   sets Auto-route (replacing One agent rather than being refused), off sets
   Follow-ups.
 
+#### Added
+- **`switch.retention.last_success_age` and `switch.retention.failures`.**
+  Data retention and erasure caught and logged their failures, so a sweep
+  failing every pass looked like one with nothing to do. Each process running
+  the sweeps now reports, by `job` (`messages`, `media`, `leftovers`,
+  `audit_history`, `erasure`), the seconds since the job last completed a pass
+  with no failure, and counts the passes that failed. Read the age with `max`.
+- **`switch.bridge.errors` has a `kind` attribute**: `auth`, `rate_limited`,
+  `not_found`, `network`, `platform_error` or `other`, read from what Slack,
+  Microsoft Teams, Discord, Mattermost and Telegram raise and from HTTP
+  statuses and transport failures on any platform. A revoked token and a rate
+  limit are no longer the same series.
+
 #### Fixed
+- **A controller that hangs up before its connection is refused no longer logs
+  an unhandled error.** The refusal it would have been sent is dropped and
+  the socket handler returns quietly; it used to surface as "Exception in
+  ASGI application".
 - **Resetting a test account that waits on a cloud machine's teardown says it's
   waiting, not refused.** `POST /gateway/auth/me/reset-test-account` answers
   200 with `finished: false` and what it waits on, signing nobody out, as

@@ -1,5 +1,4 @@
-import CloseOutlined from "@mui/icons-material/CloseOutlined";
-import ContentCopy from "@mui/icons-material/ContentCopy";
+import { Copy, X } from "lucide-react";
 import {
   Alert,
   Button,
@@ -126,7 +125,7 @@ export default function CreateInvitationDialog({
         disabled={submitting}
         sx={{ position: "absolute", top: 12, right: 16, width: 36, height: 36 }}
       >
-        <CloseOutlined sx={{ fontSize: 18 }} />
+        <X size={18} />
       </IconButton>
       <DialogContent>
         {link !== null && notice !== null ? (
@@ -143,7 +142,7 @@ export default function CreateInvitationDialog({
                     <InputAdornment position="end">
                       <Tooltip title={copied ? "Copied" : "Copy"}>
                         <IconButton onClick={copy} edge="end" aria-label="Copy invite link">
-                          <ContentCopy fontSize="small" />
+                          <Copy size={18} />
                         </IconButton>
                       </Tooltip>
                     </InputAdornment>
