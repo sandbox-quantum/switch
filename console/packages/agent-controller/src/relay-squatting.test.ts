@@ -1,4 +1,6 @@
+import { createHash } from 'node:crypto';
 import { createServer, type IncomingHttpHeaders, type Server } from 'node:http';
+import { createServer as createTcpServer, type Socket } from 'node:net';
 import { setTimeout as delay } from 'node:timers/promises';
 import type {
   AgentBridgeEvent,
@@ -6,7 +8,11 @@ import type {
   SessionCommand,
 } from '@sandboxaq/switch-agent-runtime';
 import { callOperation, type CallerContext } from '@sandboxaq/switch-agent-runtime/hosted';
-import { type AgentEventStream, openHubStream } from '@switch-console/agent-providers';
+import {
+  type AgentEventStream,
+  openHubStream,
+  REFUSED_CLOSE_TIMEOUT_MS,
+} from '@switch-console/agent-providers';
 import { afterEach, describe, expect, it } from 'vitest';
 import { WebSocketServer } from 'ws';
 import { silentLogger } from './log';
@@ -33,7 +39,8 @@ async function waitFor(condition: () => boolean, what: string, timeoutMs = 15_00
 }
 
 const idleHub: HubEndpoint = {
-  accept: (_agentId, _req, socket) => void socket.destroy(),
+  accept: (_agentId, _proof, _req, socket) => void socket.destroy(),
+  refuse: (_refusal, _req, socket) => void socket.destroy(),
   close: async () => {},
 };
 
@@ -42,6 +49,8 @@ function relayWithAgent(): { relay: LocalRelay; token: string } {
     log: silentLogger,
     roomFor: () => null,
     hub: idleHub,
+    runsOutdatedHost: async () => false,
+    now: () => Date.now(),
     forwarder: {
       forward: async (_req, res) => {
         res.writeHead(200, { 'content-type': 'application/json' });
@@ -139,6 +148,50 @@ async function squat(port: number, firstFrame?: object) {
   };
 }
 
+/**
+ * A peer on `port` that completes each WebSocket upgrade by hand, sends a
+ * proof of its own making, and then neither answers the close it is sent nor
+ * closes the connection: it reads everything and says nothing more.
+ */
+async function deafSquatter(port: number) {
+  const sockets: Socket[] = [];
+  let upgrades = 0;
+  let cut = 0;
+  const server = createTcpServer((socket) => {
+    sockets.push(socket);
+    let head = '';
+    socket.on('data', (chunk) => {
+      if (head.includes('\r\n\r\n')) return;
+      head += chunk.toString('latin1');
+      if (!head.includes('\r\n\r\n')) return;
+      upgrades++;
+      const key = /sec-websocket-key: *(.*)\r\n/i.exec(head)![1]!.trim();
+      const accept = createHash('sha1')
+        .update(`${key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`)
+        .digest('base64');
+      socket.write(
+        `HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`
+      );
+      const payload = Buffer.from(JSON.stringify({ type: 'relay_proof', proof: 'A'.repeat(43) }));
+      socket.write(Buffer.concat([Buffer.from([0x81, payload.length]), payload]));
+    });
+    socket.on('close', () => void cut++);
+    socket.on('error', () => {});
+  });
+  await new Promise<void>((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(port, '127.0.0.1', () => resolve());
+  });
+  return {
+    upgrades: () => upgrades,
+    cut: () => cut,
+    close: async () => {
+      for (const socket of sockets) socket.destroy();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    },
+  };
+}
+
 function hostOn(hubUrl: string, endpoint: string, token: string) {
   const seen = {
     events: [] as AgentBridgeEvent[],
@@ -227,7 +280,7 @@ describe('a process squatting the relay port while the controller restarts', () 
     cleanups.push(agentHost.stop);
 
     await waitFor(() => agentHost.seen.errors.length > 0, 'the agent host to refuse the squatter');
-    expect(agentHost.seen.errors.join('\n')).toMatch(/proof is wrong/);
+    expect(agentHost.seen.errors.join('\n')).toMatch(/proof that is wrong/);
     expect(agentHost.seen.connected).toBe(0);
     expect(agentHost.seen.commands).toEqual([]);
     expect(agentHost.seen.outcomes).toEqual([]);
@@ -267,12 +320,15 @@ describe('a process squatting the relay port while the controller restarts', () 
       log: silentLogger,
       roomFor: () => null,
       hub: {
-        accept: (agentId, _req, socket) => {
+        accept: (agentId, _proof, _req, socket) => {
           accepted.push(agentId);
           socket.destroy();
         },
+        refuse: (_refusal, _req, socket) => void socket.destroy(),
         close: async () => {},
       },
+      runsOutdatedHost: async () => false,
+      now: () => Date.now(),
       forwarder: {
         forward: async (_req, res) => {
           res.writeHead(200, { 'content-type': 'application/json' });
@@ -295,5 +351,27 @@ describe('a process squatting the relay port while the controller restarts', () 
     const result = await callOperation(caller(endpoint, token), 'post_message', {});
     expect(result.isError).toBeFalsy();
     expect(JSON.stringify(result)).toContain('from the relay');
+  });
+
+  it('cuts a squatter that never answers the close, and tries again', async () => {
+    const { relay, token } = relayWithAgent();
+    await relay.start(null);
+    const { endpoint, hubUrl } = relay;
+    const port = Number(new URL(endpoint).port);
+    await relay.close();
+
+    const squatter = await deafSquatter(port);
+    cleanups.push(squatter.close);
+    const agentHost = hostOn(hubUrl, endpoint, token);
+    cleanups.push(agentHost.stop);
+
+    await waitFor(() => squatter.upgrades() >= 1, 'the agent host to reach the squatter');
+    await waitFor(
+      () => squatter.cut() >= 1 && squatter.upgrades() >= 2,
+      'the agent host to cut the socket and try again',
+      REFUSED_CLOSE_TIMEOUT_MS + 5_000
+    );
+    expect(agentHost.seen.errors.join('\n')).toMatch(/proof that is wrong/);
+    expect(agentHost.seen.connected).toBe(0);
   });
 });

@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { agentFetch } from '@sandboxaq/switch-agent-runtime';
+import { agentFetch, RelayNotProvenError } from '@sandboxaq/switch-agent-runtime';
 import { commandSchema, hasOwnActivity } from '@switch-console/shared/session-v1';
 import type { Command, CommandStatus, Session, Snapshot } from '@switch-console/shared/session-v1';
 import { z } from 'zod';
@@ -287,7 +287,15 @@ export function actedInSwitch(name: string, result: unknown): boolean {
   );
 }
 
-class TransportError extends Error {}
+class TransportError extends Error {
+  constructor(
+    message: string,
+    /** Something answered without proving it is the relay, rather than nothing answering. */
+    readonly notProven = false
+  ) {
+    super(message);
+  }
+}
 class RequestError extends Error {
   constructor(
     readonly code: string,
@@ -374,6 +382,7 @@ export async function runSharedHost(
       });
     } catch (error) {
       if (callSignal.aborted) throw error;
+      if (error instanceof RelayNotProvenError) throw new TransportError(error.message, true);
       throw new TransportError(`Switch unavailable: ${String(error)}`);
     }
     if ([429, 500, 502, 503, 504].includes(response.status))
@@ -405,7 +414,7 @@ export async function runSharedHost(
         return result;
       } catch (error) {
         if (!(error instanceof TransportError)) throw error;
-        if (!disconnected) console.warn(error.message);
+        if (!disconnected) (error.notProven ? console.error : console.warn)(error.message);
         disconnected = true;
         await delay(500, undefined, { signal: callSignal });
       }

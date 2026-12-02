@@ -496,6 +496,13 @@ export async function runController(
     log,
     roomFor: (agentId, sessionId) => hub.roomFor(agentId, sessionId),
     hub: hubSocket(),
+    // The agent hosts `restartOutdated` restarts once idle: until it has, one
+    // from before signed relay requests still sends its token as a bearer.
+    runsOutdatedHost: async (agentId) => {
+      const observation = await runtime.observe(agentId);
+      return observation.alive && observation.outdated;
+    },
+    now: () => Date.now(),
     forwarder: new UpstreamForwarder({
       server: identity.server,
       auth: {

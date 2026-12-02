@@ -1,4 +1,4 @@
-import { agentFetch } from './relay-auth';
+import { agentFetch, RelayNotProvenError } from './relay-auth';
 import type { SwitchCredentials } from './types';
 
 /**
@@ -131,6 +131,10 @@ export class SwitchRoomAdmissions {
       });
     } catch (error) {
       if (signal.aborted) throw error;
+      // Answered, but not by a relay that proved itself: retried, as the port
+      // is the real relay's again once its controller is back.
+      if (error instanceof RelayNotProvenError)
+        throw new RoomAdmissionError('RELAY_NOT_PROVEN', error.message, true);
       throw new RoomAdmissionError('UNREACHABLE', `Switch is unreachable: ${String(error)}`, true);
     }
     if (!response.ok) {

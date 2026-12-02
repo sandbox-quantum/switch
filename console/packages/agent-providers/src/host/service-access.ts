@@ -1,4 +1,4 @@
-import { agentFetch } from '@sandboxaq/switch-agent-runtime';
+import { agentFetch, RelayNotProvenError } from '@sandboxaq/switch-agent-runtime';
 import { z } from 'zod';
 import { validServiceToken } from './service-github';
 
@@ -154,6 +154,8 @@ export async function readServiceGrants(
       fetchImpl
     );
   } catch (error) {
+    if (error instanceof RelayNotProvenError)
+      throw new Error(`This agent's service grants were not read: ${error.message}`);
     throw new Error(
       `Switch could not be reached for this agent's service grants: ${error instanceof Error ? error.message : String(error)}`
     );
@@ -261,6 +263,8 @@ export async function issueServiceToken(
       fetchImpl
     );
   } catch (error) {
+    if (error instanceof RelayNotProvenError)
+      throw new Error(`The answer to a ${service} token request was not read: ${error.message}`);
     throw new Error(
       `Switch could not be reached for a ${service} token: ${error instanceof Error ? error.message : String(error)}`
     );

@@ -52,6 +52,8 @@ beforeEach(async () => {
   relay = new LocalRelay({
     log: silentLogger,
     roomFor: (agentId, sessionId) => hub.roomFor(agentId, sessionId),
+    runsOutdatedHost: async () => false,
+    now: () => Date.now(),
     hub: new HubSocket({
       hub,
       box: true,

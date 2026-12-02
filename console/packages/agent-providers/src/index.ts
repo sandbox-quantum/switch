@@ -155,6 +155,7 @@ export {
   hubClientMessageSchema,
   type HubServerMessage,
   openHubStream,
+  REFUSED_CLOSE_TIMEOUT_MS,
 } from './host/hub-stream';
 export { clearTakenOver, readTakenOver, type TakenOver } from './host/taken-over';
 export { parseUntrustedJson, readUntrusted } from './host/untrusted-file';

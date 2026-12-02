@@ -948,6 +948,40 @@ describe('an agent host that outlived the controller on another bundle', () => {
     expect(await running).toBe('stopped');
   });
 
+  it('is taken with its relay token as a bearer, with a warning, until it is restarted onto this bundle', async () => {
+    const warnings: string[] = [];
+    core.setAssignment({ revision: 1, agents: [agent(1)] });
+    running = runController(
+      { ...deps(), log: { ...silentLogger, warn: (message) => void warnings.push(message) } },
+      stop.signal
+    );
+    await waitFor(() => runtime.launches('agent-1').length === 1, 'the agent started');
+    const { endpoint, token } = runtime.credentials.get('agent-1')!;
+    // Mid-turn on the bundle from before the controller's upgrade: not restarted yet.
+    const observation = runtime.observation('agent-1');
+    observation.outdated = true;
+    observation.health!.placements = { 'session-1': 'room-a' };
+    observation.health!.busy = ['session-1'];
+    const asBearer = () =>
+      fetch(`${endpoint}/agents/agent-1/ops/post_message`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ body: 'the turn’s reply' }),
+      });
+    expect((await asBearer()).status).toBe(200);
+    expect(
+      warnings.filter((w) => w.startsWith('Took a relay token sent as a bearer'))
+    ).toHaveLength(1);
+
+    observation.health!.busy = [];
+    await waitFor(() => restarts().length === 1, 'the outdated agent host restarted');
+    const refused = await asBearer();
+    expect(refused.status).toBe(401);
+    expect(JSON.stringify(await refused.json())).toMatch(/relay_signature_required/);
+    stop.abort();
+    expect(await running).toBe('stopped');
+  });
+
   it('is left alone when it runs this controller’s bundle', async () => {
     core.setAssignment({ revision: 1, agents: [agent(1)] });
     running = runController(deps(), stop.signal);

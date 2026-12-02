@@ -19,7 +19,7 @@ import * as path from 'node:path';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
-import { agentFetch } from './relay-auth';
+import { agentFetch, RelayNotProvenError } from './relay-auth';
 
 export { SESSION_SELECTOR_HEADERS } from './session-selector';
 
@@ -341,6 +341,10 @@ export async function callOperationOutcome(
       }
     );
   } catch (err) {
+    // Something answered without proving it is the relay: possibly another
+    // process on its port. Worth trying again once the controller is back,
+    // but said loudly, unlike a relay that could not be reached at all.
+    if (err instanceof RelayNotProvenError) console.error(`${name}: ${err.message}`);
     return {
       result: { isError: true, content: [{ type: 'text', text: `${name} failed: ${err}` }] },
       unavailable: true,

@@ -106,6 +106,8 @@ function start(options: { gateOpen?: boolean } = {}) {
     relay = new LocalRelay({
       log: silentLogger,
       roomFor: (agentId, sessionId) => hub.roomFor(agentId, sessionId),
+      runsOutdatedHost: async () => false,
+      now: () => Date.now(),
       hub: (hubSocket = new HubSocket({ hub, log: silentLogger, box: true, valve: hubValve })),
       forwarder: new UpstreamForwarder({
         server: core.url,

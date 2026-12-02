@@ -14,6 +14,13 @@ import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypt
  * The relay refuses a request signed before it started listening: one signed
  * while the port was free may have been taken by whoever held it, and must not
  * be accepted when the real relay is back on the same port.
+ *
+ * A refusal the relay can make only with the agent's key (a bad MAC, a stale or
+ * reused signature, an agent it no longer runs) carries a refusal proof bound
+ * to its status and code, so the agent host can take it as final. A refusal it
+ * cannot prove (an agent it does not know at all, or a 503 while it starts
+ * before it has read the agent's token back) is indistinguishable from a
+ * squatter's answer: the agent host reads none of it and retries.
  */
 
 /** Every token a relay mints starts with this, which tells it apart from a Switch credential. */
@@ -27,15 +34,67 @@ export const RELAY_AUTH_MAX_AGE_MS = 60_000;
 /** How far ahead of the relay's clock a signed request may be (one machine: none, bar rounding). */
 export const RELAY_AUTH_MAX_SKEW_MS = 5_000;
 
-/** A response that does not carry the relay's proof: another process holds its port, or the controller is older. */
+/** The response header naming why the relay refused a request, beside its refusal proof. */
+export const RELAY_REFUSAL_HEADER = 'x-switch-relay-refusal';
+
+/**
+ * Why the relay refused a signed request, when it can prove the refusal.
+ * `signature_stale` and `signature_reused` are answered by signing again;
+ * the others are final for this agent host.
+ */
+export const RELAY_REFUSAL_CODES = [
+  'signature_invalid',
+  'signature_stale',
+  'signature_reused',
+  'agent_not_assigned',
+] as const;
+export type RelayRefusalCode = (typeof RELAY_REFUSAL_CODES)[number];
+
+/** Refusals a fresh signature answers. */
+export function resignable(code: RelayRefusalCode): boolean {
+  return code === 'signature_stale' || code === 'signature_reused';
+}
+
+function isRefusalCode(value: string | null | undefined): value is RelayRefusalCode {
+  return (RELAY_REFUSAL_CODES as readonly string[]).includes(value ?? '');
+}
+
+/**
+ * An answer without the relay's proof: it may be another process holding the
+ * relay's port while the controller restarts, so nothing in it is read.
+ * Unlike a failure to connect, something answered; callers log it loudly and
+ * retry, as the port is the real relay's again once the controller is back.
+ */
 export class RelayNotProvenError extends Error {
-  constructor(endpoint: string, detail: string) {
+  constructor(
+    endpoint: string,
+    /**
+     * The status of the unproven answer, null on the hub's socket; the
+     * relay's own unprovable refusals are 401 and 503.
+     */
+    readonly status: number | null,
+    /** What was wrong with it, as `answered <status> <detail>` reads. */
+    detail: string,
+    /** Whether it carried a proof that is wrong, rather than none. */
+    readonly wrongProof: boolean
+  ) {
     super(
-      `The agent controller relay at ${endpoint} did not prove it is this agent's controller (${detail}). ` +
-        'Another process may hold its port while the controller restarts, or the controller is older than this agent host; nothing was sent with the token, and its answer was not read.'
+      `The agent controller relay at ${endpoint} answered${status === null ? '' : ` ${status}`} ${detail}, so it did not prove it is this agent's controller. ` +
+        `${unprovenCause(status, wrongProof)} Nothing was sent with the token, and its answer was not read.`
     );
     this.name = 'RelayNotProvenError';
   }
+}
+
+function unprovenCause(status: number | null, wrongProof: boolean): string {
+  const squatter = 'another process holds its port while the controller restarts';
+  if (wrongProof)
+    return `Either ${squatter}, or the controller holds another token for this agent.`;
+  if (status === 503)
+    return `Either the controller is starting and has not read this agent's token back yet, or ${squatter}.`;
+  if (status === 401)
+    return `Either the controller does not know this agent (it is not assigned to this machine, or its token was replaced), the controller is older than this agent host, or ${squatter}.`;
+  return `Either ${squatter}, or the controller is older than this agent host.`;
 }
 
 export function isRelayToken(token: string): boolean {
@@ -73,12 +132,38 @@ export function relayProof(key: Buffer, nonce: string): string {
   return mac(key, `relay\n${nonce}`);
 }
 
+/**
+ * The proof the relay gives with a refusal it can prove: bound to its status
+ * and code, so it cannot be passed off as the proof of an answer.
+ */
+export function relayRefusalProof(
+  key: Buffer,
+  nonce: string,
+  status: number,
+  code: RelayRefusalCode
+): string {
+  return mac(key, `refusal\n${status}\n${code}\n${nonce}`);
+}
+
+function sameText(given: string | null | undefined, expected: string): boolean {
+  if (!given) return false;
+  const a = Buffer.from(given);
+  const b = Buffer.from(expected);
+  return a.length === b.length && timingSafeEqual(a, b);
+}
+
 /** A signed request: the `Authorization` value, and how to check the relay's answer. */
 export type SignedRelayRequest = {
   authorization: string;
   nonce: string;
   /** Whether `proof` is the relay's for this request. */
   proven: (proof: string | null | undefined) => boolean;
+  /** Whether `proof` is the relay's for refusing this request with `status` and `code`. */
+  provenRefusal: (
+    proof: string | null | undefined,
+    status: number,
+    code: RelayRefusalCode
+  ) => boolean;
 };
 
 /** Signs one request to the relay. `path` is the path and query exactly as sent. */
@@ -92,15 +177,13 @@ export function signRelayRequest(
   const key = relayKey(token);
   const nonce = randomBytes(16).toString('base64url');
   const signature = mac(key, requestText({ method, path, agentId, ts: now, nonce }));
-  const expected = Buffer.from(relayProof(key, nonce));
+  const expected = relayProof(key, nonce);
   return {
     authorization: `${RELAY_AUTH_SCHEME} agent=${agentId},ts=${now},nonce=${nonce},mac=${signature}`,
     nonce,
-    proven: (proof) => {
-      if (!proof) return false;
-      const given = Buffer.from(proof);
-      return given.length === expected.length && timingSafeEqual(given, expected);
-    },
+    proven: (proof) => sameText(proof, expected),
+    provenRefusal: (proof, status, code) =>
+      sameText(proof, relayRefusalProof(key, nonce, status, code)),
   };
 }
 
@@ -139,8 +222,12 @@ export function relayRequestValid(
 /**
  * `fetch` for a request made as an agent: to a relay (a relay token), signed
  * and its answer checked; to Switch itself, with the token as a bearer as
- * before. Sets `Authorization`; the caller must not. Throws
- * `RelayNotProvenError` for a relay answer without the relay's proof.
+ * before. Sets `Authorization`; the caller must not.
+ *
+ * A refusal the relay proved is returned like any answer, for the caller to
+ * take as final, except a stale or reused signature, which is signed again
+ * and sent once more when the body can be sent twice. Throws
+ * `RelayNotProvenError` for an answer without the relay's proof.
  */
 export async function agentFetch(
   credential: { token: string; agentId: string },
@@ -154,24 +241,34 @@ export async function agentFetch(
       headers: { ...init.headers, Authorization: `Bearer ${credential.token}` },
     });
   const target = new URL(url);
-  const signed = signRelayRequest(
-    credential.token,
-    credential.agentId,
-    init.method ?? 'GET',
-    `${target.pathname}${target.search}`
-  );
-  // A redirect would be answered by someone else, with nothing to check it by.
-  const response = await fetchImpl(url, {
-    ...init,
-    headers: { ...init.headers, Authorization: signed.authorization },
-    redirect: 'error',
-  });
-  if (!signed.proven(response.headers.get(RELAY_PROOF_HEADER))) {
+  const resendable = !(init.body instanceof ReadableStream);
+  for (let attempt = 0; ; attempt++) {
+    const signed = signRelayRequest(
+      credential.token,
+      credential.agentId,
+      init.method ?? 'GET',
+      `${target.pathname}${target.search}`
+    );
+    // A redirect would be answered by someone else, with nothing to check it by.
+    const response = await fetchImpl(url, {
+      ...init,
+      headers: { ...init.headers, Authorization: signed.authorization },
+      redirect: 'error',
+    });
+    const proof = response.headers.get(RELAY_PROOF_HEADER);
+    if (signed.proven(proof)) return response;
+    const code = response.headers.get(RELAY_REFUSAL_HEADER);
+    if (isRefusalCode(code) && signed.provenRefusal(proof, response.status, code)) {
+      if (!resignable(code) || attempt > 0 || !resendable) return response;
+      await response.body?.cancel().catch(() => {});
+      continue;
+    }
     await response.body?.cancel().catch(() => {});
     throw new RelayNotProvenError(
       target.origin,
-      `${response.status} ${response.headers.has(RELAY_PROOF_HEADER) ? 'with a proof that is wrong' : 'with no proof'}`
+      response.status,
+      proof === null ? 'with no proof' : 'with a proof that is wrong',
+      proof !== null
     );
   }
-  return response;
 }

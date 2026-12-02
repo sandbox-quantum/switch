@@ -3,9 +3,12 @@ import {
   agentFetch,
   parseRelayAuthorization,
   RELAY_PROOF_HEADER,
+  RELAY_REFUSAL_HEADER,
   RelayNotProvenError,
+  type RelayRefusalCode,
   relayKey,
   relayProof,
+  relayRefusalProof,
   relayRequestValid,
   signRelayRequest,
 } from './relay-auth';
@@ -80,6 +83,14 @@ describe('agentFetch', () => {
   });
 
   it('throws for an answer without the relay’s proof, or with a wrong one, whatever its status', async () => {
+    await expect(
+      agentFetch(
+        { token: TOKEN, agentId: 'agent-1' },
+        'http://127.0.0.1:1234/agents/agent-1/ops',
+        {},
+        answering(503, false)
+      )
+    ).rejects.toMatchObject({ name: 'RelayNotProvenError', status: 503, wrongProof: false });
     for (const fetchImpl of [
       answering(200, false),
       answering(401, false),
@@ -93,5 +104,104 @@ describe('agentFetch', () => {
           fetchImpl
         )
       ).rejects.toBeInstanceOf(RelayNotProvenError);
+  });
+});
+
+/** A relay that refuses each request with `codes[i]` in turn, proved as `key` makes it, then answers 200. */
+function refusing(codes: RelayRefusalCode[], key = relayKey(TOKEN)) {
+  let call = 0;
+  return vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
+    const parsed = parseRelayAuthorization(
+      (init!.headers as Record<string, string>).Authorization
+    )!;
+    const code = codes[call++];
+    if (code === undefined)
+      return new Response('{}', {
+        status: 200,
+        headers: { [RELAY_PROOF_HEADER]: relayProof(key, parsed.nonce) },
+      });
+    return new Response(JSON.stringify({ detail: code }), {
+      status: 401,
+      headers: {
+        [RELAY_PROOF_HEADER]: relayRefusalProof(key, parsed.nonce, 401, code),
+        [RELAY_REFUSAL_HEADER]: code,
+      },
+    });
+  });
+}
+
+describe('a refusal the relay proves', () => {
+  const credential = { token: TOKEN, agentId: 'agent-1' };
+  const url = 'http://127.0.0.1:1234/agents/agent-1/ops/post_message';
+
+  it('is returned as the final answer, without asking again, when signing again cannot help', async () => {
+    for (const code of ['agent_not_assigned', 'signature_invalid'] as const) {
+      const fetchImpl = refusing([code]);
+      const response = await agentFetch(credential, url, { method: 'POST' }, fetchImpl);
+      expect(response.status).toBe(401);
+      expect(response.headers.get(RELAY_REFUSAL_HEADER)).toBe(code);
+      expect(fetchImpl).toHaveBeenCalledTimes(1);
+    }
+  });
+
+  it('for a stale or reused signature, is answered by signing again, once', async () => {
+    for (const code of ['signature_stale', 'signature_reused'] as const) {
+      const once = refusing([code]);
+      expect((await agentFetch(credential, url, { method: 'POST', body: '{}' }, once)).status).toBe(
+        200
+      );
+      expect(once).toHaveBeenCalledTimes(2);
+      const nonces = once.mock.calls.map(
+        (call) =>
+          parseRelayAuthorization((call[1]!.headers as Record<string, string>).Authorization)!.nonce
+      );
+      expect(nonces[0]).not.toBe(nonces[1]);
+      const twice = refusing([code, code]);
+      expect((await agentFetch(credential, url, { method: 'POST' }, twice)).status).toBe(401);
+      expect(twice).toHaveBeenCalledTimes(2);
+    }
+  });
+
+  it('is not signed again when the body cannot be sent twice', async () => {
+    const fetchImpl = refusing(['signature_stale']);
+    const body = new ReadableStream({
+      start: (controller) => controller.close(),
+    });
+    const response = await agentFetch(credential, url, { method: 'POST', body }, fetchImpl);
+    expect(response.status).toBe(401);
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+  });
+
+  it('is not believed when its proof is for another status or code, or another key', async () => {
+    const key = relayKey(TOKEN);
+    const forged = (proof: (nonce: string) => string, code: string) =>
+      vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
+        const parsed = parseRelayAuthorization(
+          (init!.headers as Record<string, string>).Authorization
+        )!;
+        return new Response('{}', {
+          status: 401,
+          headers: { [RELAY_PROOF_HEADER]: proof(parsed.nonce), [RELAY_REFUSAL_HEADER]: code },
+        });
+      });
+    for (const fetchImpl of [
+      forged(
+        (nonce) => relayRefusalProof(key, nonce, 403, 'agent_not_assigned'),
+        'agent_not_assigned'
+      ),
+      forged(
+        (nonce) => relayRefusalProof(key, nonce, 401, 'signature_stale'),
+        'agent_not_assigned'
+      ),
+      forged(
+        (nonce) => relayRefusalProof(relayKey('swlr_other'), nonce, 401, 'agent_not_assigned'),
+        'agent_not_assigned'
+      ),
+      forged((nonce) => relayRefusalProof(key, nonce, 401, 'agent_not_assigned'), 'made_up'),
+    ])
+      await expect(agentFetch(credential, url, {}, fetchImpl)).rejects.toMatchObject({
+        name: 'RelayNotProvenError',
+        wrongProof: true,
+      });
   });
 });

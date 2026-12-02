@@ -652,10 +652,24 @@ session hosts it launches with `process.execPath` run as Node too.
   `relay_proof` first frame). The agent host reads no answer, and sends no hub hello,
   without it, and keeps retrying. The relay takes each signature once, within a
   minute, and only if it was made after the relay began listening: one made while
-  the port was free may have gone to whoever held it. A relay token sent as a bearer
-  (an agent host from before this) is refused with `401`
-  (`relay_signature_required`); such a host is restarted onto the controller's
-  bundle once idle. See `relay-auth.ts` in `switch-agent-runtime`.
+  the port was free may have gone to whoever held it. If the clock steps back past
+  when the relay began listening, the relay counts as listening from then, and logs
+  it.
+- **Refusals the relay can prove carry a proof too**, bound to their status and
+  code (`X-Switch-Relay-Refusal`: `signature_invalid`, `signature_stale`,
+  `signature_reused`, `agent_not_assigned`; on the hub, a `relay_refused` frame and
+  close `4403`). The agent host takes one as final, except a stale or reused
+  signature, which it signs again once. A refusal made without the agent's key (an
+  agent the relay does not know, or `503` while it starts) carries none: the agent
+  host treats it as it treats a squatter's answer, logs it as an error, and
+  retries. An agent host that cannot connect at all only warns.
+- **An agent host from before signing sends its relay token as a bearer.** The relay
+  takes that only from an agent whose running host is on another shared-host bundle
+  than the controller's (an outdated host, restarted onto the controller's bundle
+  once none of its sessions is mid-turn), logs a warning for each such request,
+  and answers it without a proof, as that host expects. Once the host runs the
+  controller's bundle, or from any other agent, a bearer is refused with `401`
+  (`relay_signature_required`). See `relay-auth.ts` in `switch-agent-runtime`.
 - It serves no event stream and no connection bookkeeping of the agent protocol
   (`GET /agents/{id}/events`, `POST /agents/{id}/connection/…` answer `410`): the
   controller holds each agent's connection to Switch itself.

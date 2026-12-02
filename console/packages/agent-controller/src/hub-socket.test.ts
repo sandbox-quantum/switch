@@ -40,6 +40,8 @@ async function start(options: { box?: boolean; valve?: HubValve } = {}): Promise
   relay = new LocalRelay({
     log: silentLogger,
     roomFor: (agentId, sessionId) => hub.roomFor(agentId, sessionId),
+    runsOutdatedHost: async () => false,
+    now: () => Date.now(),
     hub: new HubSocket({ hub, log: silentLogger, ...options }),
     forwarder: new UpstreamForwarder({
       server: core.url,
