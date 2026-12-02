@@ -115,6 +115,8 @@ export type ProbeEnv = (
  * (`agents`), where the launcher writes and the host reads them.
  */
 export class SplitRuntime implements AgentRuntime {
+  /** The agents' folders are on the agents container's volume: the launcher writes their skills. */
+  readonly skillsAtLaunch = true;
   /** Each agent's relay credentials, as last read or written: the launcher sends them at launch. */
   private readonly credentials = new Map<string, RelayCredentials>();
   private probeEnv: ProbeEnv | undefined;

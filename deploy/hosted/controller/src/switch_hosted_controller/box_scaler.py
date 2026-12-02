@@ -33,7 +33,7 @@ from urllib.request import Request
 from uuid import UUID
 
 from .box_names import KNOWN_BOX_NAMESPACE_RE, is_box_keyed
-from .cluster_watch import ClusterWatch, RestartCounter, box_node
+from .cluster_watch import ClusterWatch, RestartCounter, box_image, box_node
 from .evictions import EvictionWatch, status_document
 from .registration_codes import REGISTERED_KEY, REGISTERED_VALUE, RegistrationCodes
 from .start_steps import StartStepWatch
@@ -199,6 +199,7 @@ class Core(Protocol):
         restarts: int | None = None,
         node: str | None = None,
         error_code: str | None = None,
+        image: str | None = None,
         usage: dict[str, int] | None = None,
         start_steps: dict[str, float] | None = None,
     ) -> None: ...
@@ -633,6 +634,9 @@ def reconcile_once(
                     pods = watch.last_pods[machine_id]
                     box_facts.see(machine_id, pods)
                     facts = {"restarts": box_facts.unreported(machine_id), "node": box_node(pods)}
+                    image = box_image(pods)
+                    if image is not None:
+                        facts["image"] = image
                     usage = box_usage(kube, namespace, pods)
                     if usage is not None:
                         facts["usage"] = usage
@@ -1184,6 +1188,7 @@ class CoreApi:
         restarts: int | None = None,
         node: str | None = None,
         error_code: str | None = None,
+        image: str | None = None,
         waiting_for_room: bool = False,
         usage: dict[str, int] | None = None,
         start_steps: dict[str, float] | None = None,
@@ -1195,6 +1200,8 @@ class CoreApi:
                 **({"evictions": evictions} if evictions is not None else {}),
                 **({"restarts": restarts} if restarts is not None else {}),
                 **({"node": node} if node is not None else {}),
+                # Only when reported: a Core without the field refuses it.
+                **({"image": image} if image is not None else {}),
                 **({"usage": usage} if usage is not None else {}),
                 **({"waiting_for_room": True} if waiting_for_room else {}),
                 **({"start_steps": start_steps} if start_steps else {}),

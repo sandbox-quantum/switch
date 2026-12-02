@@ -64,6 +64,7 @@ function JoinWithInvite() {
  * product shares: the server creates nothing there until the current one is
  * accepted. Then `children`. */
 function LicenseFirst({ children }: { children: React.ReactNode }) {
+  const { user } = useAuth();
   const [acceptance, setAcceptance] = useState<LicenseAcceptance | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -96,7 +97,7 @@ function LicenseFirst({ children }: { children: React.ReactNode }) {
       </div>
     );
   if (acceptance.accepted_version !== acceptance.version)
-    return <LicenseStep signingUp showSteps={false} onAccepted={setAcceptance} />;
+    return <LicenseStep signingUp showSteps={false} userId={user?.id ?? "unknown"} onAccepted={setAcceptance} />;
   return <>{children}</>;
 }
 

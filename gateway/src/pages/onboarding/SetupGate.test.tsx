@@ -16,7 +16,7 @@ vi.mock("../../data/api", async (importOriginal) => ({
 
 const auth = vi.hoisted(() => ({
   capabilities: { features: { gateway_onboarding: true } as Record<string, boolean> },
-  user: { email: "ada@example.com" },
+  user: { id: "u1", email: "ada@example.com" },
   logout: vi.fn(),
   linkNotice: null,
   dismissLinkNotice: vi.fn(),
@@ -57,6 +57,7 @@ function renderGate() {
 afterEach(() => {
   cleanup();
   vi.clearAllMocks();
+  window.sessionStorage.clear();
   auth.capabilities.features.gateway_onboarding = true;
 });
 
@@ -113,6 +114,77 @@ describe("SetupGate", () => {
     fireEvent.click(await screen.findByRole("button", { name: "I have reviewed and accept the license" }));
     expect(await screen.findByText("The dashboard")).toBeTruthy();
     expect(api.answerTeamSurvey).not.toHaveBeenCalled();
+  });
+
+  it("never tells someone who has not accepted any license yet that it has changed", async () => {
+    // The survey was answered before, and the gate loads again: a reload, or
+    // coming back to the page, before the license was accepted.
+    server({ answered: true, accepted: null });
+    renderGate();
+    expect(
+      await screen.findByText("Switch is offered under this license. Read it, then accept it to get started."),
+    ).toBeTruthy();
+    expect(screen.queryByText(/has changed/)).toBeNull();
+    fireEvent.click(await screen.findByRole("button", { name: "I have reviewed and accept the license" }));
+    await waitFor(() => expect(api.acceptLicense).toHaveBeenCalledWith("v2"));
+    expect(await screen.findByText("The dashboard")).toBeTruthy();
+  });
+
+  it("never sends a press again on its own: it says the acceptance didn't arrive and asks again", async () => {
+    server({ answered: true, accepted: null });
+    // The first press never got an answer: the page loaded again under it.
+    api.acceptLicense.mockImplementationOnce(() => new Promise(() => {}));
+    renderGate();
+    await screen.findByText(/The terms\./);
+    fireEvent.click(screen.getByRole("button", { name: "I have reviewed and accept the license" }));
+    await waitFor(() => expect(api.acceptLicense).toHaveBeenCalledTimes(1));
+    // The page goes away and loads again; the console says so both times,
+    // with nothing of the person.
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    cleanup();
+    renderGate();
+    expect(
+      await screen.findByText("We didn’t get your acceptance, please press Accept again."),
+    ).toBeTruthy();
+    // Consent comes only from a press the person sees go through.
+    expect(api.acceptLicense).toHaveBeenCalledTimes(1);
+    expect(window.sessionStorage.getItem("switch.license.accepting:u1")).toBeNull();
+    const logged = warn.mock.calls.map((call) => JSON.stringify(call)).join("\n");
+    expect(logged).toContain("License accept pending when the license page loaded again");
+    expect(logged).toContain("License page closed with an accept pending");
+    expect(logged).not.toContain("u1");
+    expect(logged).not.toContain("ada@example.com");
+    warn.mockRestore();
+    fireEvent.click(screen.getByRole("button", { name: "I have reviewed and accept the license" }));
+    expect(await screen.findByText("The dashboard")).toBeTruthy();
+    expect(api.acceptLicense).toHaveBeenCalledTimes(2);
+  });
+
+  it("says when a click couldn't be recorded, and never resends it on its own after that", async () => {
+    server({ answered: true, accepted: null });
+    api.acceptLicense.mockRejectedValueOnce(new Error("Not signed in"));
+    renderGate();
+    await screen.findByText(/The terms\./);
+    fireEvent.click(screen.getByRole("button", { name: "I have reviewed and accept the license" }));
+    expect(
+      await screen.findByText(
+        "Couldn't record that you accepted the license (Not signed in). Press accept again to try once more.",
+      ),
+    ).toBeTruthy();
+    expect(window.sessionStorage.getItem("switch.license.accepting:u1")).toBeNull();
+    cleanup();
+    renderGate();
+    await screen.findByText(/The terms\./);
+    expect(api.acceptLicense).toHaveBeenCalledTimes(1);
+  });
+
+  it("asks nothing again of someone whose click the server recorded before the page loaded again", async () => {
+    window.sessionStorage.setItem("switch.license.accepting:u1", "v2");
+    server({ answered: true, accepted: "v2" });
+    renderGate();
+    expect(await screen.findByText("The dashboard")).toBeTruthy();
+    expect(api.acceptLicense).not.toHaveBeenCalled();
+    await waitFor(() => expect(window.sessionStorage.getItem("switch.license.accepting:u1")).toBeNull());
   });
 
   it("shows why the license can't be shown, and offers nothing to accept", async () => {

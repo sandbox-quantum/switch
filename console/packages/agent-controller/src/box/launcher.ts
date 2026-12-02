@@ -4,12 +4,14 @@ import { dirname, join, resolve, sep } from 'node:path';
 import { sharedConfigSchema } from '@switch-console/agent-providers';
 import { relayCredentialsBody, writeAtomic } from '../runtime';
 import type { AgentObservation, AgentRunner } from '../runtime';
+import { syncDefinitionSkills } from '../skills';
 import { anonymousBytesIn } from './box-memory';
 import { FirstSight, OPERATOR, type SeenProcess } from './first-sight';
 import {
   encodeLine,
   type LauncherOrder,
   hostFailureCode,
+  LAUNCHER_ORDER_LINE_MAX,
   launcherOrderSchema,
   type LauncherReport,
   LineReader,
@@ -138,7 +140,8 @@ export class Launcher {
     this.lines = new LineReader(
       launcherOrderSchema,
       (order) => void this.handle(order),
-      (reason: LineRefusal) => this.deps.log('refused_order', { reason })
+      (reason: LineRefusal) => this.deps.log('refused_order', { reason }),
+      LAUNCHER_ORDER_LINE_MAX
     );
   }
 
@@ -317,6 +320,9 @@ export class Launcher {
             if (!inside(this.deps.workspacesRoot) && !inside(this.deps.dataRoot))
               return this.reply(order.id, false, 'bad_directory');
             if (inside(this.deps.workspacesRoot)) await mkdir(wanted, { recursive: true });
+            // The agent reads its skills from its own folder, which only this
+            // side of the box can write.
+            if (order.skills !== undefined) await syncDefinitionSkills(wanted, order.skills);
           }
           this.markers.set(order.agentId, order.marker);
           this.launches.set(order.agentId, order.launchId);

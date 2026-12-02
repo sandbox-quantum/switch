@@ -1,0 +1,178 @@
+# Builds the hosted box images on a box release tag, pushes them to GHCR as
+# one multi-arch index each, and signs them, so the box operator's update pass
+# can move sleeping boxes onto them by digest.
+#
+#   switch-box-v<version>   a box release: the agent box image
+#                           (deploy/hosted/box/image, built by build.sh from
+#                           this checkout) and the box workers' image
+#                           (deploy/hosted/controller: operator, scaler and
+#                           the other workers).
+#
+# Each image is built natively for arm64 (the box nodes are Graviton) and
+# amd64, each on a runner of its own, pushed as `<version>-<arch>`, then
+# joined into one index under `<version>`: what a box pulls, by its digest.
+# Everything goes to this repository's GHCR namespace with the run's own
+# GITHUB_TOKEN: no cloud account, role or stored key is involved, and the
+# images carry no account number.
+#
+# Every index is signed by its digest with cosign, keyless, through GitHub's
+# OIDC token: the signature names this workflow and the tag it ran for, in
+# Sigstore's public transparency log. Verify with
+#
+#   cosign verify ghcr.io/<owner>/<image>@<digest> \
+#     --certificate-identity-regexp '^https://github\.com/<owner>/<repo>/\.github/workflows/box-images-release\.yml@refs/tags/switch-box-v' \
+#     --certificate-oidc-issuer https://token.actions.githubusercontent.com
+#
+# The run's summary has each index digest and that command filled in, for the
+# operator's target `image` and `allowed_images` in each environment's config.
+name: box images release
+
+on:
+  push:
+    tags:
+      - "switch-box-v*"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: box-images-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  REGISTRY: ghcr.io
+  NAMESPACE: ${{ github.repository_owner }}
+
+jobs:
+  build:
+    name: build ${{ matrix.image }} (${{ matrix.arch }})
+    # Natively on each architecture: build.sh builds for the machine it runs on.
+    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: true
+      matrix:
+        image: [switch-agent-box, switch-box-workers]
+        arch: [arm64, amd64]
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - name: Check out
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Version
+        id: version
+        env:
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          version=${REF_NAME#switch-box-v}
+          printf '%s' "$version" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z.]+)?$' \
+            || { echo "not a box release tag: $REF_NAME" >&2; exit 1; }
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Set up pnpm
+        if: ${{ matrix.image == 'switch-agent-box' }}
+        uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+        with:
+          version: 11.5.3
+
+      - name: Set up Node
+        if: ${{ matrix.image == 'switch-agent-box' }}
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version-file: console/.nvmrc
+
+      - name: Build the agent box image
+        if: ${{ matrix.image == 'switch-agent-box' }}
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        # build.sh packs the controller from this checkout, checks the package,
+        # and builds both stages; it pushes nothing without PUSH_REPO.
+        run: |
+          deploy/hosted/box/image/build.sh --from-source "$VERSION"
+          docker image tag "switch-agent-box:$VERSION" "local/${{ matrix.image }}:$VERSION"
+
+      - name: Build the box workers' image
+        if: ${{ matrix.image == 'switch-box-workers' }}
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: docker build --pull -t "local/${{ matrix.image }}:$VERSION" deploy/hosted/controller
+
+      - name: Check the architecture
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          built=$(docker image inspect "local/${{ matrix.image }}:$VERSION" --format '{{.Architecture}}')
+          [ "$built" = "$ARCH" ] || { echo "built for $built, not $ARCH" >&2; exit 1; }
+
+      - name: Log in to GHCR
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Push this architecture's image
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          target="$REGISTRY/$NAMESPACE/${{ matrix.image }}:$VERSION-$ARCH"
+          docker image tag "local/${{ matrix.image }}:$VERSION" "$target"
+          docker push "$target"
+
+  publish:
+    name: index and sign ${{ matrix.image }}
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+      # The OIDC token, for cosign's keyless signing.
+      id-token: write
+    strategy:
+      fail-fast: true
+      matrix:
+        image: [switch-agent-box, switch-box-workers]
+    steps:
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
+
+      - name: Log in to GHCR
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Install cosign
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+
+      - name: Join into one index, and sign it
+        env:
+          VERSION: ${{ needs.build.outputs.version }}
+          IMAGE: ${{ matrix.image }}
+          WORKFLOW_REF: ${{ github.server_url }}/${{ github.workflow_ref }}
+        run: |
+          repo="$REGISTRY/$NAMESPACE/$IMAGE"
+          docker buildx imagetools create -t "$repo:$VERSION" "$repo:$VERSION-arm64" "$repo:$VERSION-amd64"
+          index=$(docker buildx imagetools inspect "$repo:$VERSION" --format '{{json .Manifest}}' | jq -r .digest)
+          printf '%s' "$index" | grep -qE '^sha256:[0-9a-f]{64}$' || { echo "no digest for $repo:$VERSION" >&2; exit 1; }
+          # Signed by digest, never by tag: the index and each architecture's image under it.
+          cosign sign --yes --recursive "$repo@$index"
+          {
+            echo "### $IMAGE"
+            echo
+            echo "\`$repo@$index\`"
+            echo
+            echo '```'
+            echo "cosign verify $repo@$index \\"
+            echo "  --certificate-identity '$WORKFLOW_REF' \\"
+            echo "  --certificate-oidc-issuer https://token.actions.githubusercontent.com"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

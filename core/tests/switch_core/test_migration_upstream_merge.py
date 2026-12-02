@@ -104,6 +104,8 @@ _AFTER_SIXTEENTH = (
     "6bd198b5da88",  # external_users by member client
     "fe9cf47d119d",  # the session-activity writer announces
     "5a3eb69967ad",  # the orphaned-file sweep's index
+    "f2c8d4a6b1e3",  # cloud_machines.tenant_id: a box per person per workspace
+    "c3e8a1f5d2b7",  # box_update_records
 )
 _HEAD = _AFTER_SIXTEENTH[-1]
 _EIGHTH_MAIN_MERGE = "97c1c62e3ca3"

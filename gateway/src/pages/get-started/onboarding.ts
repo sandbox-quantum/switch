@@ -52,7 +52,13 @@ async function refusal(res: Response): Promise<Error> {
 }
 
 /** Whether the workspace may have a cloud device on this server, and the person's own when they have one. */
-export function fetchHostedMachines(): Promise<{ available: boolean; machines: CloudMachine[] }> {
+/** Whether the workspace may have a cloud device here, the person's own in it when they have one,
+ * and whether they already have one in another workspace (`box_elsewhere`, never which). */
+export function fetchHostedMachines(): Promise<{
+  available: boolean;
+  machines: CloudMachine[];
+  box_elsewhere?: boolean;
+}> {
   return call("/hosted-machines");
 }
 

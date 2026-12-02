@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { HostTickets } from '../host-tickets';
 import { isCredentialFailure } from '../status';
 import { buildWatcherTemplate } from '../template';
-import type { LauncherOrder, LauncherReport } from './launcher-protocol';
+import { type LauncherOrder, type LauncherReport, launcherOrderSchema } from './launcher-protocol';
 import { credentialsCrossing, failureLine, LauncherRunner } from './launcher-runner';
 import { OwnerMarkers } from './owner-marker';
 
@@ -94,6 +94,17 @@ describe('LauncherRunner', () => {
     gateway.start.input.env = { [name]: 'swpg_0123456789abcdef0123' };
     await runner.launch(AGENT, gateway, options);
     expect(orders.map((o) => o.kind)).toEqual(['launch', 'launch']);
+  });
+
+  it('sends the definition’s skills with the launch, for the launcher to write where the agent runs', async () => {
+    const { runner, orders } = setup();
+    const skills = [{ name: 'switch-buddy-onboarding', content: '# Onboarding\n' }];
+    await runner.launch(AGENT, template(), { ...options, skills });
+    await runner.launch(AGENT, template(), options);
+    const [withSkills, without] = orders as Extract<LauncherOrder, { kind: 'launch' }>[];
+    expect(withSkills!.skills).toEqual(skills);
+    expect(without!.skills).toEqual([]);
+    expect(launcherOrderSchema.safeParse({ ...withSkills, id: 1 }).success).toBe(true);
   });
 
   it('leaves variables that carry no credential alone', () => {

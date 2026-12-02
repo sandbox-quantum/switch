@@ -431,7 +431,9 @@ async def revoke_owned_box_controllers(
                 await session.commit()
         if machine is not None:
             await _revoke_box_controllers(
-                factory, machine, await workspaces_on(factory, machine_id)
+                factory,
+                machine,
+                await workspaces_on(factory, machine_id, every_row=True),
             )
 
 
@@ -1056,6 +1058,9 @@ class Observation(_UpstreamObservation):
     # and the node it runs on (for the restart alert and the operator's Boxes tab).
     restarts: int | None = Field(default=None, ge=0, le=1_000_000)
     node: str | None = Field(default=None, pattern=NODE_NAME, max_length=253)
+    # The digest of the box container's image in the live pod, for the
+    # version gauge and the operator's Boxes tab. Never a registry or name.
+    image: str | None = Field(default=None, pattern=r"^sha256:[0-9a-f]{64}$")
     # The box scaler: a box still `provisioning` is waiting for room in the
     # cluster (its pod Pending and unschedulable), under its own longer
     # limit. A field, not a state: Core keeps the box provisioning and says
@@ -1166,11 +1171,14 @@ async def observe(
             },
         )
     # Kept whatever the revision too: they describe the box as it is now.
-    box_changed = bool(body.evictions or body.restarts or body.node is not None)
+    box_changed = bool(
+        body.evictions or body.restarts or body.node is not None or body.image
+    )
     if box_changed:
         machine.heartbeat = with_box_facts(
             machine.heartbeat,
             node=body.node,
+            image=body.image,
             restarts=body.restarts,
             evictions=body.evictions,
             now=now,
