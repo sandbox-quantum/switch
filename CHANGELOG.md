@@ -409,6 +409,11 @@ version of their own to them without also giving them a release of their own.
   already refuse it.
 
 #### Fixed
+- **A sign-in that fails while an earlier session still stands says why.**
+  Signing in again for a change to a WorkOS-linked organization, from a
+  browser whose session goes on, used to land on the home page with the
+  reason dropped; the dashboard now shows it, and that the earlier session
+  still stands, before going on.
 - **A controller that hangs up before its connection is refused no longer logs
   an unhandled error.** The refusal it would have been sent is dropped and
   the socket handler returns quietly; it used to surface as "Exception in

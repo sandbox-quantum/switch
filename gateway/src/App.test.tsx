@@ -1848,6 +1848,18 @@ describe("signing in", () => {
     expect(leaveFor).not.toHaveBeenCalled();
   });
 
+  it("says why a sign-in failed even while an earlier session still stands", async () => {
+    // Signing in again for an organization change, say, from a browser whose
+    // session goes on: the reason isn't dropped on the way to the page.
+    mockFetch(signedInAs("member"));
+    renderAt("/login?sign_in_error=account_conflict&next=%2Fsettings%2Forganization");
+    expect(
+      await screen.findByText(/isn't linked to this sign-in yet[\s\S]*still signed in as before/),
+    ).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    await landsOn("/settings/organization");
+  });
+
   it("names a sign-in failure it has no words for", async () => {
     mockFetch({ ...signedOut, "/auth/config": [200, authConfig] });
     renderAt("/login?sign_in_error=something_new");
