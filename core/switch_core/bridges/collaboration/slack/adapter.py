@@ -5208,9 +5208,15 @@ class SlackAdapter(PlatformAdapter):
         """
         parts = urlsplit(url)
         host = (parts.hostname or "").lower().rstrip(".")
-        if parts.scheme != "https" or not any(
-            host == domain.lstrip(".") or host.endswith(f".{domain.lstrip('.')}")
-            for domain in _SLACK_FILE_DOMAINS
+        if (
+            parts.scheme != "https"
+            or parts.port not in (None, 443)
+            or parts.username
+            or parts.password
+            or not any(
+                host == domain.lstrip(".") or host.endswith(f".{domain.lstrip('.')}")
+                for domain in _SLACK_FILE_DOMAINS
+            )
         ):
             raise ValueError(f"{url!r} is not a Slack file URL")
         async with httpx.AsyncClient() as client:
