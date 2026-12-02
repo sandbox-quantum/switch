@@ -14,6 +14,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from switch_core.config import SwitchConfig
 from switch_core.db.models import TenantMember, User, require_tenant_id
 from switch_core.db.stores import hosted_machine_store
 from switch_core.db.stores.hosted_machine_store import (
@@ -229,3 +230,9 @@ async def hosted_machines_update_backend(app) -> None:
     await update_machine(
         app.factory, app.machine_id, backend="box", tenant_id=require_tenant_id()
     )
+
+
+def test_a_person_may_have_three_boxes_by_default() -> None:
+    # One box per workspace, every box the same size, and at most three for one
+    # person across all their workspaces unless a deployment sets otherwise.
+    assert SwitchConfig.model_fields["hosted_boxes_per_person"].default == 3
