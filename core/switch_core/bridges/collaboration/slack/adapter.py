@@ -4065,10 +4065,17 @@ class SlackAdapter(PlatformAdapter):
                     agent_name,
                     exc_info=True,
                 )
-        await self._rate_limited(
-            lambda: self._require_web_client().usergroups_disable(usergroup=group_id),
-            what=f"disable the user group of agent '{agent_name}'",
-        )
+        try:
+            await self._rate_limited(
+                lambda: self._require_web_client().usergroups_disable(
+                    usergroup=group_id
+                ),
+                what=f"disable the user group of agent '{agent_name}'",
+            )
+        except SlackApiError as e:
+            # Another copy of the bridge, or a person in Slack, got there first.
+            if e.response.get("error") != "already_disabled":
+                raise
         if group is not None:
             group.disabled = True
         name = self._agent_group_names.pop(group_id, None)
