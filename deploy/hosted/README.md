@@ -91,9 +91,9 @@ means the server cannot run them. **With hosted agents v2 on,**
 any one workspace under that, so one workspace can't take them all; a box
 serving several workspaces counts in each. 0 means no per-workspace limit, and
 Core warns at start. A person has one box in each workspace they use hosted
-agents in, and `HOSTED_BOXES_PER_PERSON` (0–100, default 3, 0 for no limit)
-caps how many they may have across workspaces, so making more workspaces can't
-get them more boxes; a new box past it is refused at once. Choose it, with the allow-lists, before v2 serves more
+agents in, every box the same size. `HOSTED_BOXES_PER_PERSON` (0–100, default
+0, no limit) can optionally cap how many they may have across workspaces; a new
+box past a set cap is refused at once. Choose it, with the allow-lists, before v2 serves more
 than one workspace. With v2 off it's ignored. Keep it no higher than the hosted controller's
 `max_machines`. The backend chart exposes
 `switchCore.hostedControllerSecret` (file `controller.json`),
