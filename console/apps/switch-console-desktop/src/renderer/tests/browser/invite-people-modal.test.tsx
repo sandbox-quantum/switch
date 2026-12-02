@@ -219,7 +219,7 @@ describe('the invite-people modal', () => {
       },
     ]);
     expect(el.textContent).toContain(
-      'Invites e-mailed to 2 people: ada@example.com, bo@example.com'
+      'Invites emailed to 2 people: ada@example.com, bo@example.com'
     );
     // Nothing to pass on: each person has their link in their inbox.
     expect(el.querySelector('#invite-people-link-0')).toBeNull();
@@ -234,7 +234,7 @@ describe('the invite-people modal', () => {
       'ada@example.com nope '
     );
 
-    expect(el.textContent).toContain('Not an e-mail address: nope');
+    expect(el.textContent).toContain('Not an email address: nope');
     expect(button(el, 'Send invites').disabled).toBe(true);
   });
 
@@ -247,7 +247,7 @@ describe('the invite-people modal', () => {
     }));
     const el = await render();
 
-    expect(el.textContent).toContain('This server has no e-mail set up, so nothing is sent');
+    expect(el.textContent).toContain('Email isn’t set up on this server, so nothing is sent');
     await type(
       el.querySelector<HTMLInputElement>('#invite-people-email')!,
       'ada@example.com bo@example.com'
@@ -255,12 +255,21 @@ describe('the invite-people modal', () => {
     await act(async () => button(el, 'Create invites').click());
     await settle();
 
-    expect(el.textContent).toContain('No e-mail was sent');
+    expect(el.textContent).toContain('Email isn’t set up on this server, so nothing was sent');
     expect(el.querySelector<HTMLInputElement>('#invite-people-link-0')!.value).toContain(
       'tok-ada@example.com'
     );
     expect(el.querySelector<HTMLInputElement>('#invite-people-link-1')!.value).toContain(
       'tok-bo@example.com'
+    );
+    expect(el.textContent).not.toMatch(/\d+ uses?\b/);
+
+    const writeText = vi.fn(async () => {});
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
+    await act(async () => button(el, 'Copy all').click());
+    expect(writeText).toHaveBeenCalledWith(
+      'ada@example.com - https://switch.example.com/invite#token=tok-ada@example.com\n' +
+        'bo@example.com - https://switch.example.com/invite#token=tok-bo@example.com'
     );
   });
 
@@ -273,7 +282,7 @@ describe('the invite-people modal', () => {
     });
     const el = await render();
 
-    expect(el.textContent).toContain('This server does not e-mail invitations');
+    expect(el.textContent).toContain('This server does not email invitations');
     await type(el.querySelector<HTMLInputElement>('#invite-people-email')!, 'ada@example.com');
     await act(async () => button(el, 'Create invite').click());
     await settle();
@@ -305,9 +314,9 @@ describe('the invite-people modal', () => {
       expiresInHours: 168,
       usesRemaining: 25,
     });
-    expect(el.textContent).toContain('Joins as Member.');
+    expect(el.textContent).toContain('Joins as Member · Expires');
     expect(el.textContent).toContain('25 uses');
-    expect(el.textContent).toContain('Shown once. Copy it before you close this.');
+    expect(el.textContent).toContain('⚠️ Shown once. Copy it before you close this.');
     expect(button(el, 'Copy link')).toBeDefined();
     expect(el.querySelector<HTMLInputElement>('#invite-people-link')!.value).toContain('tok-2');
   });
@@ -437,7 +446,7 @@ describe('the invite-people modal', () => {
     await settle();
 
     expect(revokeInvitation).not.toHaveBeenCalled();
-    expect(el.textContent).toContain('Invite e-mailed to bo@example.com.');
+    expect(el.textContent).toContain('Invite emailed to bo@example.com.');
   });
 
   it('offers the two roles there are', async () => {
