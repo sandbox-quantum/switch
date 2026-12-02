@@ -121,6 +121,11 @@ class _Directory:
     ) -> list[DirectoryMembership] | None:
         return []
 
+    async def linkable_organization(
+        self, workos_organization_id: str
+    ) -> DirectoryOrganization | None:
+        return None
+
     async def created_by(self, workos_organization_id: str) -> str | None:
         return None
 

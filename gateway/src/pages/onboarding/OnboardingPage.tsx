@@ -132,11 +132,11 @@ function DirectoryOnboarding({ landing, onboarding }: { landing: string; onboard
     return (
       <CenteredCard
         title={
-          unfollowed ? "Your organization isn't on Switch Rooms yet" : "You're not in an organization yet"
+          unfollowed ? "Switch Rooms couldn't connect your organization" : "You're not in an organization yet"
         }
         subtitle={
           unfollowed
-            ? "You're already in an organization in your organization's account, and Switch Rooms doesn't follow it yet. Ask its admin to get it connected, then sign in again."
+            ? "If signing in again does not work, please contact support."
             : "Ask an admin of your organization to invite you. If you've just been invited or added, sign in again to pick it up."
         }
       >

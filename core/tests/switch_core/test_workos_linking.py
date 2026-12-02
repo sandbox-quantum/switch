@@ -34,6 +34,13 @@ def _id(prefix: str) -> str:
     return f"{prefix}-{uuid.uuid4().hex[:8]}"
 
 
+def _applicable(customer: str | None = None) -> dict:
+    """A WorkOS organization Switch may link, whose `external_id` is a tenant
+    id equal to its `metadata.tenant_id`."""
+    customer = customer or f"ten_{uuid.uuid4()}"
+    return {"external_id": customer, "metadata": {"tenant_id": customer}}
+
+
 class _WorkOS:
     """Answers the two reads linking makes: organizations by id, users by
     address."""
@@ -100,10 +107,8 @@ class TestLinkingAnOrganization:
     ) -> None:
         owner, restricted = rls_harness.owner, rls_harness.restricted
         organization_id = await _organization(owner, None)
-        workos_id, customer = _id("org_workos"), _id("ten")
-        workos = _WorkOS(
-            organizations={workos_id: {"metadata": {"tenant_id": customer}}}
-        )
+        workos_id, customer = _id("org_workos"), f"ten_{uuid.uuid4()}"
+        workos = _WorkOS(organizations={workos_id: _applicable(customer)})
 
         said = await link_organization(
             restricted,
@@ -139,7 +144,7 @@ class TestLinkingAnOrganization:
 
         said = await link_organization(
             rls_harness.restricted,
-            _WorkOS(organizations={workos_id: {}}),  # type: ignore[arg-type]
+            _WorkOS(organizations={workos_id: _applicable()}),  # type: ignore[arg-type]
             organization_id,
             workos_id,
             replace=False,
@@ -156,7 +161,7 @@ class TestLinkingAnOrganization:
         with pytest.raises(LinkingError, match="already follows"):
             await link_organization(
                 rls_harness.restricted,
-                _WorkOS(organizations={other: {}}),  # type: ignore[arg-type]
+                _WorkOS(organizations={other: _applicable()}),  # type: ignore[arg-type]
                 organization_id,
                 other,
                 replace=False,
@@ -172,7 +177,7 @@ class TestLinkingAnOrganization:
         with pytest.raises(LinkingError, match="Another organization"):
             await link_organization(
                 rls_harness.restricted,
-                _WorkOS(organizations={workos_id: {}}),  # type: ignore[arg-type]
+                _WorkOS(organizations={workos_id: _applicable()}),  # type: ignore[arg-type]
                 organization_id,
                 workos_id,
                 replace=False,
@@ -186,11 +191,44 @@ class TestLinkingAnOrganization:
         with pytest.raises(LinkingError, match="No organization"):
             await link_organization(
                 rls_harness.restricted,
-                _WorkOS(organizations={workos_id: {}}),  # type: ignore[arg-type]
+                _WorkOS(organizations={workos_id: _applicable()}),  # type: ignore[arg-type]
                 _id("org"),
                 workos_id,
                 replace=False,
             )
+
+    @pytest.mark.parametrize(
+        "workos_organization",
+        [
+            {},
+            {"metadata": {"tenant_id": "ten_00000000-0000-0000-0000-000000000001"}},
+            {
+                "external_id": "ten_00000000-0000-0000-0000-000000000001",
+                "metadata": {"tenant_id": "ten_00000000-0000-0000-0000-000000000002"},
+            },
+        ],
+        ids=["no_customer", "no_external_id", "mismatch"],
+    )
+    async def test_a_workos_organization_that_is_not_applicable_is_refused(
+        self, rls_harness: RLSHarness, workos_organization: dict
+    ) -> None:
+        workos_id = _id("org_workos")
+        organization_id = await _organization(rls_harness.owner, None)
+
+        with pytest.raises(LinkingError, match="can't be linked") as refused:
+            await link_organization(
+                rls_harness.restricted,
+                _WorkOS(organizations={workos_id: workos_organization}),  # type: ignore[arg-type]
+                organization_id,
+                workos_id,
+                replace=False,
+            )
+
+        assert workos_id in str(refused.value)
+        async with rls_harness.owner() as session:
+            organization = await session.get(Organization, organization_id)
+        assert organization is not None
+        assert organization.workos_organization_id is None
 
 
 class TestLinkingAccounts:
@@ -446,7 +484,7 @@ class TestReplacingAnOrganizationsLink:
         owner, restricted = rls_harness.owner, rls_harness.restricted
         old, new = _id("org_old"), _id("org_new")
         organization_id = await _organization(owner, old)
-        workos = _WorkOS(organizations={new: {"metadata": {}}})
+        workos = _WorkOS(organizations={new: _applicable()})
 
         said = await link_organization(
             restricted,

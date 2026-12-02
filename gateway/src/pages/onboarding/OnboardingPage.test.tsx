@@ -386,8 +386,8 @@ describe("OnboardingPage when the shared account's organizations can't be read",
   });
 });
 
-describe("OnboardingPage for someone in an organization Switch doesn't follow yet", () => {
-  it("says so rather than offering to create one", async () => {
+describe("OnboardingPage for someone in an organization Switch couldn't connect", () => {
+  it("says so and offers signing in again rather than creating one", async () => {
     answer({ "GET /organizations/without-workspace": NONE_LEFT, ...NO_OFFERS });
     vi.mocked(useAuth).mockReturnValue({
       session: {
@@ -406,8 +406,9 @@ describe("OnboardingPage for someone in an organization Switch doesn't follow ye
     render(<OnboardingPage />);
 
     expect(
-      await screen.findByRole("heading", { name: "Your organization isn't on Switch Rooms yet" }),
+      await screen.findByRole("heading", { name: "Switch Rooms couldn't connect your organization" }),
     ).toBeTruthy();
+    expect(screen.getByText("If signing in again does not work, please contact support.")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Sign in again" })).toBeTruthy();
     expect(screen.queryByLabelText(/What's your organization called/)).toBeNull();
   });

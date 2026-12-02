@@ -291,7 +291,7 @@ class TestCreating:
         assert organization is not None
         assert (organization.workos_organization_id, organization.customer_id) == (
             WORKOS_ORGANIZATION,
-            "ten_EXAMPLE",
+            "ten_example",
         )
         # Its one workspace, named as WorkOS names it, whatever was asked.
         assert body["workspace"]["name"] == "Default"
