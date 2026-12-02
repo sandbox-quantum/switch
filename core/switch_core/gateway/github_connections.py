@@ -44,6 +44,7 @@ from switch_core.db.stores.user_store import UserStore
 from switch_core.gateway.admission import writes_on_get
 from switch_core.gateway.auth import get_current_user, session_belongs_to
 from switch_core.gateway.dependencies import (
+    current_telemetry,
     get_config,
     get_session,
     get_session_factory,
@@ -64,6 +65,7 @@ from switch_core.providers.github import (
     GitHubConnections,
     GitHubError,
 )
+from switch_core.telemetry.people import as_person, report_service_connected
 
 logger = logging.getLogger(__name__)
 
@@ -700,6 +702,8 @@ async def _sign_in_and_link(
     except ServiceError as error:
         await _settled(flows, checking, "failed", error=error.message)
         return service_refusal(error)
+    with as_person(user_id):
+        report_service_connected(current_telemetry(), "github", "oauth")
     await _settled(
         flows,
         checking,

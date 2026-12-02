@@ -15,6 +15,9 @@ vi.mock('@renderer/lib/ipc', () => ({
   },
 }));
 vi.mock('@renderer/lib/telemetry/report', () => ({ report }));
+vi.mock('@renderer/features/onboarding/onboarding-store', () => ({
+  onboardingStore: { rehearsal: false },
+}));
 vi.mock('@renderer/features/workspaces/workspaces-store', () => ({
   workspacesStore: { idOnServerInScope: () => 'ws-1' },
 }));
@@ -115,10 +118,11 @@ describe('createBuddy', () => {
     await expect(createBuddy(input)).rejects.toThrow(/Every name tried/);
     expect(runTemplateDocument).toHaveBeenCalledTimes(5);
     expect(recordTemplateRun).not.toHaveBeenCalled();
-    expect(report).toHaveBeenCalledWith('buddy_step', {
-      action: 'create_failed',
-      provider: 'claude',
-    });
+    expect(report).toHaveBeenCalledWith(
+      'buddy_step',
+      { action: 'create_failed', provider: 'claude', rehearsal: false },
+      expect.anything()
+    );
   });
 
   it("fails with the server's own reasons for any other refusal", async () => {
@@ -146,10 +150,11 @@ describe('createBuddy', () => {
 
     await expect(createBuddy({ ...input, provider: 'something-new' })).rejects.toThrow();
 
-    expect(report).toHaveBeenCalledWith('buddy_step', {
-      action: 'create_failed',
-      provider: 'none',
-    });
+    expect(report).toHaveBeenCalledWith(
+      'buddy_step',
+      { action: 'create_failed', provider: 'none', rehearsal: false },
+      expect.anything()
+    );
   });
 
   it('rethrows a failed template run as the same error, so its code and details reach the person', async () => {
@@ -164,9 +169,10 @@ describe('createBuddy', () => {
     const caught = await createBuddy(input).catch((e: unknown) => e);
 
     expect(caught).toBe(rpcError);
-    expect(report).toHaveBeenCalledWith('buddy_step', {
-      action: 'create_failed',
-      provider: 'claude',
-    });
+    expect(report).toHaveBeenCalledWith(
+      'buddy_step',
+      { action: 'create_failed', provider: 'claude', rehearsal: false },
+      expect.anything()
+    );
   });
 });

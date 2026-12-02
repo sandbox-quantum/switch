@@ -34,6 +34,7 @@ from switch_core.db.session_scope import tenant_session
 from switch_core.db.stores.browser_handoff_store import MINT_LIMIT
 from switch_core.db.stores.identity_session_store import IdentitySessionStore
 from switch_core.db.stores.user_store import UserStore
+from switch_core.gateway import browser_handoff
 from switch_core.gateway import dependencies as gw_deps
 from switch_core.gateway.auth import (
     BROWSER_HANDOFFS,
@@ -56,6 +57,7 @@ from switch_core.gateway.identity_sessions import IdentitySessions
 from switch_core.keys import Keyring, Purpose
 from switch_core.workos_authkit import AuthKit
 from tests.switch_core.gateway.login_limit_defaults import LOGIN_LIMIT_DEFAULTS
+from tests.telemetry_records import recording_telemetry
 
 _SECRET = "unit-test-jwt-key-unit-test-jwt-key-unit-test"  # gitleaks:allow
 _KEYRING = Keyring.parse("test:" + _SECRET, legacy_secret=None)
@@ -315,6 +317,20 @@ async def test_redeeming_signs_the_browser_in_with_a_session_of_its_own(
         me = await signed_in.get("/auth/me")
     assert me.status_code == 200
     assert me.json()["id"] == people.ada.id
+
+
+async def test_redeeming_is_reported_as_a_sign_in_by_the_person(
+    app: FastAPI, people: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    service, sink = recording_telemetry()
+    monkeypatch.setattr(browser_handoff, "current_telemetry", lambda: service)
+    code = await _mint(app, _cookie(people.ada))
+
+    assert (await _redeem(app, code)).status_code == 200
+
+    assert sink.events("signed_in") == [{"method": "console_link"}]
+    (record,) = sink.sent
+    assert record.identity["user_id"] == service.person_ids(people.ada.id).user_id  # type: ignore[union-attr]
 
 
 async def test_a_link_is_redeemed_once(app: FastAPI, people: SimpleNamespace) -> None:

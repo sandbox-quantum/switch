@@ -127,10 +127,13 @@ export async function giveMachineLogin(
   return answer.operation.id;
 }
 
+/** What a login the device never took up fails with, as against one it refused. */
+export const LOGIN_NOT_TAKEN_UP = "The cloud device did not take the login up in time. Try again.";
+
 /** How the cloud device took a login up: still working on it, signed in, or why not. */
 export function loginOutcome(controllerId: string, operationId: string): Promise<OperationOutcome> {
   return operationOutcome(controllerId, operationId, {
-    expired: "The cloud device did not take the login up in time. Try again.",
+    expired: LOGIN_NOT_TAKEN_UP,
     failed: "The cloud device could not sign in with that login.",
   });
 }

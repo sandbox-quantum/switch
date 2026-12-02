@@ -579,7 +579,13 @@ export async function runSharedHost(
             report.kind !== 'activity'
           )
             throw error;
-          if (report.row.usage) {
+          if (report.row.error_kind) {
+            const { error_kind: _errorKind, ...row } = report.row;
+            console.warn(
+              `Switch does not take why turn ${row.turn_id} failed, so its usage data says only that it did: ${error.message}`
+            );
+            report = { kind: 'activity', row };
+          } else if (report.row.usage) {
             const { usage: _usage, ...row } = report.row;
             console.warn(
               `Switch refused the usage of turn ${row.turn_id}, so it is not counted against the workspace: ${error.message}`
@@ -613,7 +619,8 @@ export async function runSharedHost(
         const reports = reporter.reports(
           event,
           (turnId) => host!.originOf(turnId),
-          (turnId) => host!.usageOf(turnId)
+          (turnId) => host!.usageOf(turnId),
+          (turnId) => host!.errorKindOf(turnId)
         );
         for (const item of reports) {
           try {

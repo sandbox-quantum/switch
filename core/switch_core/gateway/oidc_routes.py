@@ -37,6 +37,7 @@ from switch_core.gateway.auth import (
     set_session_cookie,
     signed_in_now,
     signup_refused_by_edge,
+    tenants_with_invitations_for,
 )
 from switch_core.gateway.authkit_sign_in import (
     authkit_identity,
@@ -52,7 +53,9 @@ from switch_core.gateway.dependencies import (
     get_session_factory,
     get_system_session,
     get_user_store,
+    telemetry_user_id,
 )
+from switch_core.gateway.email_domains import email_kind
 from switch_core.gateway.hosted_machines import hosted_settings, warm_after_sign_in
 from switch_core.gateway.sign_in_events import record_sign_in, sign_in_failed
 from switch_core.gateway.sign_in_flow import (
@@ -76,6 +79,8 @@ from switch_core.organization_mirror import (
 )
 from switch_core.providers.hosted import HostedControllerSettings
 from switch_core.telemetry import emit_safely
+from switch_core.telemetry.attribution import attributed, current_attribution
+from switch_core.telemetry.catalogue import HEARD_FROM
 from switch_core.tenant_context import tenant_scope
 
 logger = logging.getLogger(__name__)
@@ -390,11 +395,13 @@ async def oidc_login(
     challenge: str | None = None,
     next: str | None = None,
     restart: str | None = None,
+    referral: str | None = None,
 ):
     """Start a sign-in. `provider` picks one of the configured login options;
     `return_to`, `state` and `challenge` together hand the result back to an
     app on this computer rather than setting a cookie in this browser; `next`
-    is where on the dashboard to land.
+    is where on the dashboard to land; `referral`, where the link that brought
+    the person here came from, for product telemetry if this makes an account.
 
     Under WorkOS AuthKit this is also the application's Initiate login URI:
     WorkOS sends a sign-in that did not start here (an invitation, a password
@@ -409,6 +416,10 @@ async def oidc_login(
     pending = Pending(
         _handoff_from(return_to, state, challenge), _dashboard_location(next)
     )
+    if referral is not None and referral in HEARD_FROM.values:
+        request.session[_REFERRAL_SESSION_KEY] = referral
+    else:
+        request.session.pop(_REFERRAL_SESSION_KEY, None)
     if config.gateway_workos_sign_in:
         return authkit_login(
             request,
@@ -434,6 +445,9 @@ async def oidc_login(
 # ── The generic OIDC client ──────────────────────────────────────────────────
 
 _NEXT_SESSION_KEY = "oidc_next"
+# Where the link that started a sign-in came from, as a `HEARD_FROM` category
+# the dashboard sent, kept with the browser until the sign-in comes back.
+_REFERRAL_SESSION_KEY = "signup_referral"
 
 
 async def _oidc_identity(request: Request, config: SwitchConfig) -> Identity:
@@ -591,8 +605,6 @@ async def _provision(
             logger.warning("Sign-in identity resolution raced: %s", exc)
             raise SignInError("unavailable") from exc
         await session.commit()
-    if created:
-        emit_safely(current_telemetry(), "account_created", {"method": "oidc"})
     return user, created
 
 
@@ -670,6 +682,35 @@ async def oidc_callback(
             tenant_id=None,
         )
         return _sign_in_failed(config, error)
+    referral = request.session.pop(_REFERRAL_SESSION_KEY, None)
+    # A sign-in Switch Console started is Console's, though the provider sent
+    # it back through the browser.
+    with attributed(
+        "console" if pending.handoff is not None else current_attribution().source,
+        person=user.id,
+    ):
+        if created:
+            emit_safely(
+                current_telemetry(),
+                "account_created",
+                {
+                    "method": method,
+                    "email_kind": email_kind(user.email),
+                    "with_invitation": bool(
+                        await tenants_with_invitations_for(session_factory, user.email)
+                    ),
+                    "referral": referral
+                    if isinstance(referral, str) and referral in HEARD_FROM.values
+                    else "none",
+                },
+            )
+            if config.gateway_signup_mode == "default_tenant":
+                emit_safely(
+                    current_telemetry(),
+                    "workspace_member_joined",
+                    {"via": "default_workspace", "role": "member"},
+                )
+        emit_safely(current_telemetry(), "signed_in", {"method": method})
     await _bring_in_organizations(
         session_factory,
         organization_directory,
@@ -773,7 +814,9 @@ async def oidc_exchange(
     if user is None:
         raise refuse("unknown_account")
     identity_session = payload.get("isid")
-    response = JSONResponse({"ok": True})
+    response = JSONResponse(
+        {"ok": True, "telemetry_user_id": telemetry_user_id(user.id)}
+    )
     set_session_cookie(
         response,
         user,

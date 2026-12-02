@@ -69,7 +69,7 @@ const SwitchBuddyPanel = observer(function SwitchBuddyPanel() {
 
   const connect = () => {
     if (workspaceId === null) return;
-    reportBuddyStep('setup_opened', null);
+    reportBuddyStep('setup_opened', null, serverId);
     showModal('buddySetupModal', {
       serverId,
       workspaceId,

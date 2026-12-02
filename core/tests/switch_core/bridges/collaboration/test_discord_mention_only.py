@@ -207,4 +207,7 @@ def test_the_shared_connection_asks_discord_for_no_direct_messages() -> None:
     intents = DiscordGatewayClient._build_intents(False, False)
     assert intents.dm_messages is False
     assert intents.message_content is False
-    assert intents == discord.Intents(guilds=True, guild_messages=True)
+    # Reactions in a guild, for product telemetry; never a direct message's.
+    assert intents == discord.Intents(
+        guilds=True, guild_messages=True, guild_reactions=True
+    )

@@ -232,6 +232,12 @@ export type SwitchAuthConfig = {
   signupEnabled: boolean;
   /** Whether this server allows test-account resets. False on older servers. */
   testAccountResetEnabled: boolean;
+  /**
+   * Which kind of server it says it is (`deployment_kind`): Switch Cloud, one a
+   * Switch Console runs, or one someone runs themselves. Null for a server
+   * predating the field, or a value this app does not know.
+   */
+  deploymentKind: 'switch_cloud' | 'managed_by_console' | 'self_hosted' | null;
 };
 
 /**
@@ -300,6 +306,14 @@ export type SwitchUser = {
    * to read an image tag, so a BYO server used to report nothing at all, ever.
    */
   server: SwitchServerDeclaration | null;
+  /**
+   * The id this server reports the person's usage under in its product
+   * telemetry (`telemetry_user_id`), which Console sends its own events about
+   * the server under too; null when the server reports nothing or does not
+   * say. A pseudonym, never the account. Absent where a user was not read
+   * from `/auth/me`.
+   */
+  telemetryUserId?: string | null;
 };
 
 /** Connection status for a server: whether Switch Console holds a valid session. */

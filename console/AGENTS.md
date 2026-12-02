@@ -450,8 +450,10 @@ pnpm run lint
   shared and carries the off switch, and the same toggle lives in Settings. That default is
   a product decision, and so is what identifies an install (today, only a random id that
   is replaced every `TELEMETRY_ID_LIFETIME_DAYS` days and deleted on opt-out —
-  `src/main/core/telemetry/install-id.ts`). Changing either is a product and privacy
-  call, not a code change. Because that id makes the data pseudonymous, the copy never
+  `src/main/core/telemetry/install-id.ts` — and, on events about one server, that
+  server's pseudonym for the person, a stable keyed hash the server makes —
+  `docs/TELEMETRY.md` §5.1). Changing either is a
+  product and privacy call, not a code change. Because that id makes the data pseudonymous, the copy never
   calls it anonymous.
 - **What a telemetry payload may contain.** Add an event only by adding it to the closed
   catalogue in `src/main/core/telemetry/events.ts`: its property types are literal unions,
@@ -469,8 +471,13 @@ pnpm run lint
   when the run of things someone did began, in epoch milliseconds, or `-1` for an event
   that is not someone using the app — `BACKGROUND_EVENTS` in `events.ts`), which kind
   of launch it was (first, after an update, or neither) and the version an update came
-  from, and whether a signed-in account is on a company email domain — the yes/no only, read
-  from the domain, never the address. A duration is a number rather than a value from a fixed set,
+  from, whether a signed-in account is on a company email domain — the yes/no only, read
+  from the domain, never the address — and, on an event about one Switch server only, the
+  id that server reports the signed-in person under (`user_id`, `server-user-ids.ts`): the
+  server's own keyed-hash pseudonym, taken from its session responses, kept per server and
+  forgotten with the session and on opt-out, never the account, email or sign-in, and never
+  on an event that is not about one server. Which kind of server an event is about comes
+  from the server's own answer (`server-deployment-kind.ts`), never its name or address. A duration is a number rather than a value from a fixed set,
   so it is held to `TelemetryDurationMs`: measured on a monotonic clock, whole
   milliseconds, and never a span that could encode something else. That is a branded
   type, not an alias for `number`, and `startTimer()` is the only thing that mints one —
@@ -478,7 +485,8 @@ pnpm run lint
   across a clock step yields a negative number nothing at the far end can tell from data.
   Never: prompts, code, file paths, working directories, error messages or stack traces
   (use an enumerated code), machine or user names, IP or MAC addresses, email or sign-in,
-  and no agent, room, project, location or server names or ids. Widening this is a consent
+  and no agent, room, project, location or server names or ids (a server id may only be
+  passed as `TrackOptions.serverId`, to look its person up; it is never sent). Widening this is a consent
   decision — the summary the user consents to lives in
   `src/renderer/features/telemetry/telemetry-copy.ts`, the field-by-field disclosure it
   links to is `docs/TELEMETRY.md`, and both must be kept in step with it.

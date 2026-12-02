@@ -105,6 +105,7 @@ from switch_core.session_activity.listener import AgentSessionActivityListener
 from switch_core.session_activity.service import AgentSessionActivityService
 from switch_core.signals import SignalBus
 from switch_core.telemetry.messages import MessageTelemetry
+from switch_core.telemetry.pseudonyms import Pseudonyms
 from switch_core.telemetry.service import TelemetryService
 from switch_core.telemetry.sink import NullSink
 from switch_core.tenant_context import tenant_scope
@@ -626,6 +627,7 @@ async def harness(
                 telemetry_environment="dev",
                 telemetry_internal=True,
                 deployment_kind="self_hosted",
+                pseudonyms=Pseudonyms(bytes(32)),
             ),
             session_factory=session_factory,
         )
@@ -645,6 +647,7 @@ async def harness(
                 connections=connections,
                 frontend_base_url=config.dashboard_base_url,
                 message_telemetry=message_telemetry,
+                telemetry=None,
             ),
             message_store=session_env.message_store,
             client_store=session_env.client_store,
@@ -749,7 +752,9 @@ async def harness(
                 config=config,
                 client_factory=client_factory,
                 session_activity_listener=session_activity_listener,
-                session_activity_service=AgentSessionActivityService(session_factory),
+                session_activity_service=AgentSessionActivityService(
+                    session_factory, None
+                ),
                 connections=connections,
                 ownership=ownership,
                 cursor_writer=cursor_writer,

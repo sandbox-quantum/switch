@@ -5,6 +5,8 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { type LicenseAcceptance, type LicenseText, acceptLicense, fetchLicense } from "../../data/api";
 import { PRIMARY_BUTTON, SignUpSteps } from "../auth/AuthLayout";
 import CenteredCard from "./CenteredCard";
+import { failureReason } from "../../telemetry/failure";
+import { reportDone, reportFailed, useOnboardingPage } from "../../telemetry/onboarding";
 
 function message(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
@@ -64,6 +66,7 @@ export function LicenseStep({
   const { license, error } = useLicenseText();
   const [submitting, setSubmitting] = useState(false);
   const [acceptError, setAcceptError] = useState<string | null>(null);
+  useOnboardingPage("license");
   const resumed = useRef(false);
   const [unanswered, setUnanswered] = useState(false);
 
@@ -77,8 +80,10 @@ export function LicenseStep({
       try {
         const accepted = await acceptLicense(version);
         window.sessionStorage.removeItem(key);
+        reportDone("license_accepted");
         onAccepted(accepted);
       } catch (err) {
+        reportFailed("license_accepted", failureReason(err));
         // Said, never lost: the person presses accept again.
         window.sessionStorage.removeItem(key);
         setAcceptError(

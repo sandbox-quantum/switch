@@ -25,6 +25,7 @@ from switch_core.telemetry.catalogue import (
     _Optional,
     event_spec,
 )
+from switch_core.telemetry.pseudonyms import Pseudonyms
 from switch_core.telemetry.service import TelemetryService
 from switch_core.telemetry.sink import OtlpRelaySink, TelemetryRecord
 
@@ -87,6 +88,7 @@ async def _attributes_on_the_wire(
         telemetry_environment="prod",
         telemetry_internal=False,
         deployment_kind="self_hosted",
+        pseudonyms=Pseudonyms(bytes(32)),
     )
     service.emit(event, **{key: value(kind) for key, kind in event_spec(event).items()})
     await service.aclose()

@@ -159,6 +159,9 @@ class DiscordConnection:
             | None
         ) = None
         self._takeback_handlers: _TakebackHandlers | None = None
+        self._reaction_handler: (
+            Callable[[discord.RawReactionActionEvent, bool], Awaitable[None]] | None
+        ) = None
 
     def set_interaction_handler(
         self, handler: Callable[[discord.Interaction], Awaitable[None]] | None
@@ -186,6 +189,15 @@ class DiscordConnection:
             channel_delete=on_channel_delete,
             thread_delete=on_thread_delete,
         )
+
+    def set_reaction_handler(
+        self,
+        handler: Callable[[discord.RawReactionActionEvent, bool], Awaitable[None]]
+        | None,
+    ) -> None:
+        """One handler for every reaction added (`True`) or taken off
+        (`False`) on the socket. Unset means the event is dropped."""
+        self._reaction_handler = handler
 
     def set_channel_update_handler(
         self,
@@ -359,6 +371,8 @@ class DiscordConnection:
             self._hook_member_updates(client)
         for takeback_event in self._make_takeback_events():
             client.event(takeback_event)
+        for reaction_event in self._make_reaction_events():
+            client.event(reaction_event)
         if self._guild_remove_handler is not None:
             client.event(self._make_on_guild_remove())
         if self._guild_join_handler is not None:
@@ -725,6 +739,30 @@ class DiscordConnection:
             on_guild_channel_delete,
             on_raw_thread_delete,
         ]
+
+    def _make_reaction_events(self) -> list[Callable[..., Coroutine[Any, Any, None]]]:
+        """The raw reaction events, routed to the handler from
+        `set_reaction_handler`, looked up live. Raw, so a reaction on a
+        message discord.py no longer holds is delivered too."""
+
+        async def _route(payload: discord.RawReactionActionEvent, added: bool) -> None:
+            handler = self._reaction_handler
+            if handler is None:
+                return
+            try:
+                await handler(payload, added)
+            except Exception:
+                logger.exception("Failed to handle a Discord reaction")
+
+        async def on_raw_reaction_add(payload: discord.RawReactionActionEvent) -> None:
+            await _route(payload, True)
+
+        async def on_raw_reaction_remove(
+            payload: discord.RawReactionActionEvent,
+        ) -> None:
+            await _route(payload, False)
+
+        return [on_raw_reaction_add, on_raw_reaction_remove]
 
     def _make_on_guild_join(
         self,
