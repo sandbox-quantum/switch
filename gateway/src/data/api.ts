@@ -1753,6 +1753,9 @@ export interface TeamSurvey {
   choices: { [K in keyof TeamSurveyAnswers]: string[] };
   answers: TeamSurveyAnswers | null;
   answered_at: string | null;
+  /** Whether the person is asked: they created an organization. Someone who
+   * joined one is not. Absent from a server from before it said. */
+  asked?: boolean;
 }
 
 export async function fetchTeamSurvey(): Promise<TeamSurvey> {

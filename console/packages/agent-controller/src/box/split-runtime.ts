@@ -99,11 +99,16 @@ export class LaunchGate {
   }
 }
 
-/** A gateway probe for one sign-in check: the CLI environment, and how to end it (`gatewayProbe`). */
+/**
+ * A gateway probe for one sign-in check (`gatewayProbe`): the CLI environment
+ * and how to end it, or the gateway's own answer where the CLI can't check.
+ */
 export type ProbeEnv = (
   provider: Provider,
   login: GivenLogin
-) => Promise<{ env: Record<string, string>; done: () => void } | null>;
+) => Promise<
+  { env: Record<string, string>; done: () => void } | { readiness: ProviderReadiness } | null
+>;
 
 /**
  * How agents run on a box where the controller is its own user: every
@@ -194,11 +199,13 @@ export class SplitRuntime implements AgentRuntime {
   }
 
   /**
-   * Nothing to remove: on a split box no login ever reaches the agents
+   * Nothing to remove: on a split box no given login reaches the agents
    * container. The launcher writes each host's credentials with no login, a
    * given login goes only through the provider gateway (whose token stops
    * working the moment the login is withdrawn), and a launch or probe that
-   * would carry one is refused (`credentialsCrossing`).
+   * would carry one is refused (`credentialsCrossing`). Cursor's and
+   * Antigravity's browser sign-ins are kept in the agents' home instead
+   * (`kept-logins.ts`): no agent's own.
    */
   async forgetProviderLogin(_agentId: string): Promise<void> {}
 
@@ -244,11 +251,13 @@ export class SplitRuntime implements AgentRuntime {
     });
     let probe: { env: Record<string, string>; done: () => void } | null = null;
     if (login) {
-      probe = this.probeEnv ? await this.probeEnv(provider, login) : null;
-      if (!probe)
+      const given = this.probeEnv ? await this.probeEnv(provider, login) : null;
+      if (!given)
         return unknown(
           'This login cannot be checked on this box: it doesn’t go through the provider gateway.'
         );
+      if ('readiness' in given) return given.readiness;
+      probe = given;
     }
     try {
       // The same rule as a launch: only empty values or gateway tokens

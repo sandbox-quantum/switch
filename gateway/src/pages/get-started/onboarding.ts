@@ -83,7 +83,13 @@ export async function wakeCloudMachine(machine: CloudMachine): Promise<void> {
 }
 
 /** What every Switch Cloud device installs, so these can be picked before it has reported its own. */
-export const CLOUD_DEVICE_PROVIDERS: readonly string[] = ["claude", "codex"];
+export const CLOUD_DEVICE_PROVIDERS: readonly string[] = [
+  "claude",
+  "codex",
+  "opencode",
+  "cursor",
+  "antigravity",
+];
 
 /**
  * Gives the machine a provider login, sealed here to the machine's own key.

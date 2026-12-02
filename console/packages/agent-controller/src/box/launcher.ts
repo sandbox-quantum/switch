@@ -99,6 +99,8 @@ export type LauncherDeps = {
   probe: (provider: string, binaryPath: string, env: Record<string, string>) => Promise<unknown>;
   /** Asks a host to start a room's session early, over its control port (`warmOverControlPort`). */
   warm: (agentId: string, roomId: string) => Promise<void>;
+  /** Puts a Cursor or Antigravity login's files in the agents' home (`writeKeptLogin`). */
+  keepLogin: (provider: 'cursor' | 'antigravity', files: Record<string, string>) => Promise<void>;
   /** The workspaces folder: a launch's `directory` is made only inside it. */
   workspacesRoot?: string;
   /** The agents' data folder: a launch's `directory` may also be an existing one inside it. */
@@ -383,6 +385,9 @@ export class Launcher {
         }
         case 'ticket':
           this.handOver(order.agentId, order.ticket);
+          return this.reply(order.id, true);
+        case 'keep-login':
+          await this.deps.keepLogin(order.provider, order.files);
           return this.reply(order.id, true);
         case 'disk': {
           // The agents' volume, where their workspaces live: the figure Switch

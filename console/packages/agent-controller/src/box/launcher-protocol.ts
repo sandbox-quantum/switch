@@ -11,7 +11,9 @@ import { z } from 'zod';
  * controller acts on agent ids and numbers from it, never a path, a pid or a
  * file name. The controller's orders carry nothing a tool could
  * use beyond its own agent: never the controller's credential, the gateway
- * token or the marker key.
+ * token or the marker key. The one login they carry is Cursor's or
+ * Antigravity's (`keep-login`), which those CLIs read only from the agents'
+ * home.
  */
 
 /** The longest report line the controller reads from the launcher. */
@@ -125,6 +127,20 @@ export const launcherOrderSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('disk'), id: requestId }).strict(),
   /** A fresh ticket for a living host to reconnect with, pushed over its control channel. */
   z.object({ kind: z.literal('ticket'), id: requestId, agentId, launchId, ticket }).strict(),
+  /**
+   * A Cursor or Antigravity browser sign-in's login files, put in the agents'
+   * home where their CLI reads them (`kept-logins.ts`). The one order that
+   * carries a login into the agents container, on purpose: those CLIs read a
+   * login nowhere else. Only their known files, by their path in the home.
+   */
+  z
+    .object({
+      kind: z.literal('keep-login'),
+      id: requestId,
+      provider: z.enum(['cursor', 'antigravity']),
+      files: z.record(z.string().max(128), z.string().max(64 * 1024)),
+    })
+    .strict(),
 ]);
 export type LauncherOrder = z.infer<typeof launcherOrderSchema>;
 

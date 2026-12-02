@@ -85,6 +85,7 @@ function launcher(over: Partial<LauncherDeps> = {}): Launcher {
     },
     probe: async (provider) => ({ status: 'authenticated', message: provider, models: [] }),
     warm: async (agentId, roomId) => void warmed.push([agentId, roomId]),
+    keepLogin: async () => {},
     workspacesRoot: join(dir, 'workspaces'),
     dataRoot: join(dir, 'agents'),
     onClosed: () => void closed++,
@@ -575,6 +576,33 @@ describe('Launcher: other requests', () => {
         readiness: { status: 'authenticated', message: 'claude', models: [] },
       },
     ]);
+  });
+});
+
+describe('a login kept in the agents’ home', () => {
+  it('hands a Cursor login’s files to the agents’ home and answers ok', async () => {
+    const kept: [string, Record<string, string>][] = [];
+    const l = launcher({ keepLogin: async (provider, files) => void kept.push([provider, files]) });
+    const files = { '.config/cursor/auth.json': '{"accessToken":"a"}' };
+    l.feed(Buffer.from(encodeLine({ kind: 'keep-login', id: 2, provider: 'cursor', files })));
+    await answered(2);
+    expect(kept).toEqual([['cursor', files]]);
+    expect(sent).toEqual([{ kind: 'reply', id: 2, ok: true }]);
+  });
+
+  it('answers failed when the files could not be written', async () => {
+    const l = launcher({
+      keepLogin: async () => {
+        throw new Error('Not a cursor login file: ../x');
+      },
+    });
+    l.feed(
+      Buffer.from(
+        encodeLine({ kind: 'keep-login', id: 3, provider: 'cursor', files: { '../x': 'y' } })
+      )
+    );
+    await answered(3);
+    expect(sent).toEqual([{ kind: 'reply', id: 3, ok: false, code: 'failed' }]);
   });
 });
 
