@@ -331,6 +331,11 @@ class ServerAuditAction(StrEnum):
     # A deleted account's v1 machine, disk and snapshot, left outside Core for
     # the operator to destroy.
     HOSTED_MIGRATION_LEFTOVERS = "hosted.migration_leftovers"
+    # A box still awake on an older image past a critical update's notice
+    # time: its owner was told (once per box and image), and then stopped at
+    # the deadline (`visibility/box_updates.py`). Machine, image and times only.
+    HOSTED_BOX_UPDATE_NOTIFIED = "hosted.box_update_notified"
+    HOSTED_BOX_UPDATE_STOPPED = "hosted.box_update_stopped"
     # The operator destroyed those leftovers, and read each back as gone.
     HOSTED_MIGRATION_LEFTOVERS_DESTROYED = "hosted.migration_leftovers_destroyed"
     # The warm pool: a pool box given to its person (the claim), and one the

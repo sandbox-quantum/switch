@@ -211,7 +211,9 @@ def _with(
         organizations_created_in_directory=True,
         one_organization_one_workspace=False,
         dashboard_base_url="https://rooms.example.test",
+        gateway_onboarding_enabled=False,
     )
+    app.state.hosted_controller_settings = None
     return app
 
 

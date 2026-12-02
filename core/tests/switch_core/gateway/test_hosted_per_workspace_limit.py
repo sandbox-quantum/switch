@@ -14,7 +14,6 @@ import pytest
 
 from switch_core.db.models import TenantMember, User, require_tenant_id
 from switch_core.db.stores.hosted_machine_store import (
-    BOX_ONE_WORKSPACE_CODE,
     MACHINES_FULL,
     WORKSPACE_MACHINES_FULL,
     CloudMachineConflict,
@@ -44,7 +43,10 @@ from tests.switch_core.hosted_machine_helpers import add_tenant
 @pytest.fixture(autouse=True)
 async def _a_box(controller_app):  # noqa: F811
     await update_machine(
-        controller_app.factory, controller_app.machine_id, backend="box"
+        controller_app.factory,
+        controller_app.machine_id,
+        backend="box",
+        tenant_id=require_tenant_id(),
     )
 
 
@@ -170,12 +172,12 @@ async def test_under_the_limit_a_claim_goes_ahead_then_stops_at_it(controller_ap
     assert third.json() == {"detail": WORKSPACE_MACHINES_FULL}
 
 
-async def test_a_box_claimed_from_another_workspace_is_refused_and_counts_nowhere(
+async def test_a_persons_box_in_another_workspace_counts_there(
     controller_app,  # noqa: F811
 ) -> None:
-    """A box serves one workspace: the owner's box claimed from tenant-b is
-    refused, not joined, so tenant-b still has room for its own one at a
-    limit of 1."""
+    """The owner's claim from tenant-b gets tenant-b's own box, which counts
+    there: at a limit of 1, nobody else in tenant-b can claim one. Their box
+    in the first workspace never counts in tenant-b."""
     app = controller_app
     _limit(app, per_workspace=1)
     async with app.factory() as session:
@@ -183,12 +185,20 @@ async def test_a_box_claimed_from_another_workspace_is_refused_and_counts_nowher
         await session.commit()
     app.settings.allowed_tenant_ids = ["*"]
     with tenant_scope("tenant-b"):
-        refused = await _claim_as(app, app.owner_id)
-        assert refused.status_code == 409
-        assert refused.json()["code"] == BOX_ONE_WORKSPACE_CODE
         bea = await _claim_as(app, await _person(app, "bea", "tenant-b"))
-        assert bea.status_code == 200, bea.text  # tenant-b's one
-        cai = await _claim_as(app, await _person(app, "cai", "tenant-b"))
+        assert bea.status_code == 200, (
+            bea.text
+        )  # tenant-b's one, beside the owner's elsewhere
+    async with app.factory() as session:
+        await add_tenant(session, "tenant-c")
+        await session.commit()
+    with tenant_scope("tenant-c"):
+        mine = await _claim_as(app, app.owner_id)
+        assert mine.status_code == 200, (
+            mine.text
+        )  # tenant-c's one: the owner's own there
+        assert mine.json()["machine_id"] != app.machine_id
+        cai = await _claim_as(app, await _person(app, "cai", "tenant-c"))
         assert cai.status_code == 409
         assert cai.json() == {"detail": WORKSPACE_MACHINES_FULL}
 

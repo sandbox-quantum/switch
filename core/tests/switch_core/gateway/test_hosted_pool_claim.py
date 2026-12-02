@@ -426,6 +426,7 @@ async def test_a_claim_that_rolls_back_leaves_the_box_waiting(
             pool_pick=pool_pick_for(app.config, app.settings),  # type: ignore[arg-type]
             revoke=no_revoke,
             per_workspace=0,
+            per_person=0,
         )
         assert claimed.from_pool and claimed.machine.id == box_id
         await session.rollback()
@@ -857,6 +858,7 @@ async def _claim_new(
             now=datetime.now(UTC),
             revoke=revoke or no_revoke,
             per_workspace=per_workspace,
+            per_person=0,
             pool_pick=pool_pick_for(app.config, app.settings),  # type: ignore[arg-type]
         )
         await session.commit()
@@ -1170,6 +1172,7 @@ async def _claim_with(app, person: User, *, pool_pick):
             now=datetime.now(UTC),
             revoke=no_revoke,
             per_workspace=0,
+            per_person=0,
             pool_pick=pool_pick,
         )
         await session.commit()

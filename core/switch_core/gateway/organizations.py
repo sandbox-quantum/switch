@@ -116,6 +116,7 @@ from switch_core.gateway.directory_errors import (
     directory_failed,
     directory_sign_in_required,
 )
+from switch_core.gateway.hosted_machines import hosted_settings, warm_after_sign_in
 from switch_core.gateway.schemas import (
     CurrentOrganizationResponse,
     OrganizationAuditEventDetail,
@@ -173,6 +174,7 @@ from switch_core.organization_issues import (
     organization_wide_issues,
     workspace_issues,
 )
+from switch_core.providers.hosted import HostedControllerSettings
 
 router = APIRouter()
 
@@ -496,6 +498,8 @@ async def create_organization(
     client_lifecycle: Annotated[ClientLifecycleService, Depends(get_client_lifecycle)],
     config: Annotated[SwitchConfig, Depends(get_config)],
     creator_token: Annotated[CreatorToken, Depends(signed_in_creator_token)],
+    background: BackgroundTasks,
+    hosted: Annotated[HostedControllerSettings | None, Depends(hosted_settings)],
 ) -> OrganizationCreateResponse:
     """Create an organization with its first workspace. The caller becomes the
     organization's `org_admin` and the workspace's `admin`, and their session
@@ -510,8 +514,13 @@ async def create_organization(
     refused with 409 under `one_organization_one_workspace`. Authenticated with `get_authenticated_caller`, because
     the caller who most needs this, someone who has just signed up, has no
     workspace for `get_current_user` to bind.
+
+    A caller who has accepted the license has their Switch Cloud
+    machine started in the new workspace, so it warms while they get started:
+    the dashboard asks for the license before the organization, when there is
+    no workspace yet to start it in.
     """
-    return await create_organization_for(
+    created = await create_organization_for(
         response,
         caller,
         session,
@@ -526,6 +535,17 @@ async def create_organization(
         workspace_name=req.workspace_name or req.name,
         signed_in=session_signed_in(request),
     )
+    user = await user_store.get(session, caller.id)
+    if user is not None and user.license_accepted_version is not None:
+        background.add_task(
+            warm_after_sign_in,
+            session_factory,
+            user.id,
+            created.workspace.id,
+            config,
+            hosted,
+        )
+    return created
 
 
 @router.get("/organizations/current")

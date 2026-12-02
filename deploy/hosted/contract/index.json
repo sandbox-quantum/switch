@@ -29,6 +29,10 @@
       "sha256": "70dccadc71dd57573d61bc6a93206f211a1f789cacaaae0cafed6acb0982b476"
     },
     {
+      "path": "admission/bad/ephemeral-container-on-a-box.json",
+      "sha256": "aa30330afc31013b54a1b56514a0af7a793b48de57b4ec4315edea960a575d10"
+    },
+    {
       "path": "admission/bad/evict-another-pod.json",
       "sha256": "6446537a9e2b5f2a789a0c5882a91642d87eb1fa092bdbcb15da414c7f874b1f"
     },
@@ -51,6 +55,90 @@
     {
       "path": "admission/bad/identity-name-label-changed.json",
       "sha256": "a6fe88448697f4f9839e0484b0c37f2dd6872627897fc8f2a6eb19050d923e52"
+    },
+    {
+      "path": "admission/bad/image-update-a-command.json",
+      "sha256": "364b689a83158a388aa8edd8ba8003a69cfc9507c035d22a4e267bd7a6e2fa53"
+    },
+    {
+      "path": "admission/bad/image-update-a-digest-not-listed.json",
+      "sha256": "bf79f363e496ab85b309ef5bc2c6d4a4c718dd537e895c321aaf3c180cce8592"
+    },
+    {
+      "path": "admission/bad/image-update-a-tag.json",
+      "sha256": "752bfc54c12a13034dfa15bf29d642c4d137b1105b4fb40df4ba67affbec6c2a"
+    },
+    {
+      "path": "admission/bad/image-update-a-template-annotation.json",
+      "sha256": "123b60181e2510f693464debd0e4cb71a180fd84a1173d83e181e1fc645e1cba"
+    },
+    {
+      "path": "admission/bad/image-update-a-template-label.json",
+      "sha256": "9ec1155382d329e4a3ebcc9da7760d434d408a5429f21be7f63a89e77a0a69d6"
+    },
+    {
+      "path": "admission/bad/image-update-a-volume-mount.json",
+      "sha256": "ccd043bf27f00d6ca81f8a3a3c9896380904fd10d9de2d6a39ca22ab303a7d2f"
+    },
+    {
+      "path": "admission/bad/image-update-an-extra-container.json",
+      "sha256": "461e897bf97f9c758f9c1402bc8f09f90bcd959f456d47199386405d5ce47328"
+    },
+    {
+      "path": "admission/bad/image-update-another-image-for-one-container.json",
+      "sha256": "f43cfd8778a245f1927bb9dceec3c20bea2b13285514e626ddad8714679df14c"
+    },
+    {
+      "path": "admission/bad/image-update-another-statefulset.json",
+      "sha256": "f0fee97a51c027f140ddffa348e7d93f14cd171579d19cd65c4daf9165fd6ae1"
+    },
+    {
+      "path": "admission/bad/image-update-args.json",
+      "sha256": "5873b1cb95dee6285579fd0d5530d5a1b729750707d76b8f6d75ed5125152da2"
+    },
+    {
+      "path": "admission/bad/image-update-env.json",
+      "sha256": "d865d2d1dfc15467f2e52ec259ac87f43e9c3b594ae7e972a7f90ac620897563"
+    },
+    {
+      "path": "admission/bad/image-update-host-network.json",
+      "sha256": "a85485d3a95708cc528e298ef4d9f53685a87d46687e4199dc028b07414b1ba0"
+    },
+    {
+      "path": "admission/bad/image-update-node-selector.json",
+      "sha256": "ece3a5b33124427bef4b695999d41602ff584916a2bc68585678695ff886f9d8"
+    },
+    {
+      "path": "admission/bad/image-update-outside-a-box-namespace.json",
+      "sha256": "47b0c0f074c878919d4758c9785a11454bae2b67498907deacb00c9e22cfd2f4"
+    },
+    {
+      "path": "admission/bad/image-update-replicas.json",
+      "sha256": "c66cd3e9c35644366d58c3ffcd67c78b35eaad5a885f881a6b8e54727a3e5115"
+    },
+    {
+      "path": "admission/bad/image-update-resources.json",
+      "sha256": "f5ab4c540f3ccb5c84f733ef70539ecfe93ff0b8cf67c00eded975ae96258b48"
+    },
+    {
+      "path": "admission/bad/image-update-runtime-class.json",
+      "sha256": "09e53144995494433942862fb3001e9d80b446948d7fa0df7424adf51d162560"
+    },
+    {
+      "path": "admission/bad/image-update-security-context.json",
+      "sha256": "3d5d9ce62de6b267914e450fc8e978d1e6ccf57d1496338c08fc9cd5eb73246a"
+    },
+    {
+      "path": "admission/bad/image-update-service-account.json",
+      "sha256": "c8987bb435b0328905c6141fe434cf7a2afa28904473be5500a1f020ac88aa90"
+    },
+    {
+      "path": "admission/bad/image-update-the-init-containers-dropped.json",
+      "sha256": "4ddf1a63205d68c2b830cc4733e909fec062bd57b6bed38f9516e320abbdf55e"
+    },
+    {
+      "path": "admission/bad/image-update-volumes.json",
+      "sha256": "a7806c4c66a14464ff5909d77d40d0cb706b608d42f8c7b69c2565560639d215"
     },
     {
       "path": "admission/bad/m1-another-label.json",
@@ -186,7 +274,7 @@
     },
     {
       "path": "admission/bad/nudge-outside-a-box-namespace.json",
-      "sha256": "f168b0f0dbd6e2b0ad89c7a9a482df1d7a42c3c4da257f3d4d3927be96a58474"
+      "sha256": "f977b928e08a025c2b041985d9dbbda39459d4680dea0c24e01745d3083adb3a"
     },
     {
       "path": "admission/bad/nudge-the-spec.json",
@@ -861,6 +949,10 @@
       "sha256": "6f4dbbb673293493ec10e309ee81c69bf118777417abcc86bac1aff6089fb008"
     },
     {
+      "path": "admission/good/provisioner-a-box-moved-to-the-next-image-patch-statefulset-box.json",
+      "sha256": "e6195ddd814a9fb736a12eb2c06944a5a931f621b543e1a4c8638205b8c7f7f4"
+    },
+    {
       "path": "admission/good/provisioner-a-box-named-for-removal-listed-put-secret-box-removals.json",
       "sha256": "c4c189a6472c42bd8c5a6e9a02107f9606b4e7d01b244eaceee07868ccf63d7f"
     },
@@ -1133,6 +1225,78 @@
       "sha256": "16fac58fdb514a1d26995554ad30d77e12cc9a59d5de87e4087d89f93f899e89"
     },
     {
+      "path": "admission/good/provisioner-the-same-person-s-box-in-another-workspace-post-configmap-claude-managed-settings.json",
+      "sha256": "44df55417379f608a3b9f5dc2a9a02a732866808a91400d4bbe2463ed133eb84"
+    },
+    {
+      "path": "admission/good/provisioner-the-same-person-s-box-in-another-workspace-post-configmap-switch-ca.json",
+      "sha256": "8fbf356b1ac461beae36614c4bbe88a0b04cd2b25dbdc7d1f505703db9eb0d49"
+    },
+    {
+      "path": "admission/good/provisioner-the-same-person-s-box-in-another-workspace-post-namespace-box-namespace.json",
+      "sha256": "dcfd2ab2c7854fc2d195e5dc77a32491a8cd114494659d288428b72e1508dc88"
+    },
+    {
+      "path": "admission/good/provisioner-the-same-person-s-box-in-another-workspace-post-networkpolicy-agent-egress.json",
+      "sha256": "cdec7a022cdb7d35f9b1ea05aa739264a46420c79ce739855f099832437c23e0"
+    },
+    {
+      "path": "admission/good/provisioner-the-same-person-s-box-in-another-workspace-post-networkpolicy-default-deny.json",
+      "sha256": "c4dc03e3f63fda336c69bd1d34af1c4fc917a86eee2f8c5b903bcd4b26330ab7"
+    },
+    {
+      "path": "admission/good/provisioner-the-same-person-s-box-in-another-workspace-post-persistentvolumeclaim-data-agents.json",
+      "sha256": "385632a27f8934551d0918e492b9f0d12b862cb219dee51c27bce838490fe7d4"
+    },
+    {
+      "path": "admission/good/provisioner-the-same-person-s-box-in-another-workspace-post-persistentvolumeclaim-data-controller.json",
+      "sha256": "101dc2d4820c0c1d4074a1dbe44947a7894b14c969c67f3e769ec145a903eab7"
+    },
+    {
+      "path": "admission/good/provisioner-the-same-person-s-box-in-another-workspace-post-resourcequota-no-shared-services-priority.json",
+      "sha256": "69c58c837e812a0d9f4708cb9b57bbf83929bcf22f72b83091e8c1ead7c38605"
+    },
+    {
+      "path": "admission/good/provisioner-the-same-person-s-box-in-another-workspace-post-rolebinding-switch-box-watch.json",
+      "sha256": "61f5d4593a0edf9d0c24aa1d8b5e416232dec9c0dee855755a8291c362e497d7"
+    },
+    {
+      "path": "admission/good/provisioner-the-same-person-s-box-in-another-workspace-post-rolebinding-switch-operator-restart.json",
+      "sha256": "b4b364ff41416d3ebe85be8046437e0a4ea8cf8f04a5bca897c40ffb879a3509"
+    },
+    {
+      "path": "admission/good/provisioner-the-same-person-s-box-in-another-workspace-post-secret-switch-enrol.json",
+      "sha256": "cfede7b0eb24fcefbbdfce245c2a14deac16e0e2751ce6240672e1c3e05af6d8"
+    },
+    {
+      "path": "admission/good/provisioner-the-same-person-s-box-in-another-workspace-post-secret-switch-proxy-login.json",
+      "sha256": "04d0914fa080898b5b04a90d5d4e5cc8a11948c772cb41cb1c5276e634226585"
+    },
+    {
+      "path": "admission/good/provisioner-the-same-person-s-box-in-another-workspace-post-serviceaccount-box.json",
+      "sha256": "e0a21e9a84973ec6c52203a758ccb5af3aeedad275d6f460207be0c61c5f8fe4"
+    },
+    {
+      "path": "admission/good/provisioner-the-same-person-s-box-in-another-workspace-post-statefulset-box.json",
+      "sha256": "122ea67797bcd018fa78062760b8108b7736a84d9df9322089adb6f674c008d7"
+    },
+    {
+      "path": "admission/good/provisioner-the-same-person-s-box-in-another-workspace-put-secret-box-map.json",
+      "sha256": "1fe07ec7036e2c5d1715857327b3029bd1a6fbab9cb731fb6b44556ce75dcc23"
+    },
+    {
+      "path": "admission/good/provisioner-the-same-person-s-box-in-another-workspace-put-secret-box-owners.json",
+      "sha256": "5df2d0121bcfc4b4606c2c47487f820c0e43d0ab3f99d0a860fa04c40cfcf75e"
+    },
+    {
+      "path": "admission/good/provisioner-the-update-pass-s-progress-saved-post-configmap-box-rollout.json",
+      "sha256": "2e59212db6e7cc0023c3384993b1c15eb46c9fa4008d714c6d455a1a5847d066"
+    },
+    {
+      "path": "admission/good/provisioner-the-update-pass-s-progress-saved-put-configmap-box-rollout.json",
+      "sha256": "5385665a80581910e6291d28dd28e41661060ba3c3e6a78f74372542d1a79ba8"
+    },
+    {
       "path": "admission/good/reaper-an-unclaimed-pool-box-s-namespace-deleted-delete-namespace-box-namespace.json",
       "sha256": "081a7e0e7a44ea216bb7cc303e641083e6b6e843d1059ababe7edd4705758e9c"
     },
@@ -1170,11 +1334,11 @@
     },
     {
       "path": "log-lines.json",
-      "sha256": "3d8831d3be84fff6a71ae3072260113c16f1fb3dc1f46af6d5b3dd1ec2f2de85"
+      "sha256": "62e2e985ed59018815c60290c0b58c8a39a619f33c527771928a25609b725e3f"
     },
     {
       "path": "rbac.json",
-      "sha256": "2a45c2145c70245a3399df203e5d3f317fcd65c17a0c9edcd0f46614c25c470e"
+      "sha256": "ffd27290d2509bb17cb1734ed9abe7fb6cf8983dc7cbcadaad2765470f80405b"
     },
     {
       "path": "tiers.json",
