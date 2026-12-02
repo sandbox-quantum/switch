@@ -801,6 +801,18 @@ an exact match, but Airtable advertises its origin for its `/mcp` server. Core
 sends the accepted value in the authorization request, the code exchange and
 every refresh.
 
+`auth.oauth.introspection_url` changes how a static client is checked when
+it is saved. The usual check sends the token endpoint a made-up code and
+reads the refusal. A vendor that gives every made-up code the same answer,
+whatever the client, names its introspection endpoint instead (Salesforce
+answers `unknown_error`). The check then asks there about a made-up token,
+with the client's id and secret. An inactive token (RFC 7662) or
+`unsupported_token_type` means the vendor took the client; `invalid_client`
+or `invalid_client_id` means it did not; any other answer fails the check.
+Nothing is mapped to success. This way does not see the redirect URI, so the
+entry's `unchecked` says to confirm it. Only a static entry without choices
+names one.
+
 `access.unscoped: true` is only for vendors that advertise and document no
 OAuth scopes. The catalog entry must cite that evidence in a YAML comment.
 Only an OAuth entry can be unscoped, and its Read and Write scope lists must
