@@ -1,9 +1,11 @@
 import json
 import re
 import shutil
+from pathlib import Path
 
 import pytest
 
+from switch_core.connections.adapters.oauth import _path_value
 from switch_core.connections.loader import (
     CATALOG,
     CATALOG_ROOT,
@@ -38,7 +40,6 @@ PLACEHOLDERS = {
     "new-relic",
     "pagerduty",
     "pendo",
-    "salesforce",
     "servicenow",
     "shopify",
     "snowflake",
@@ -281,9 +282,10 @@ def test_the_shipped_sentry_entry_signs_in_as_its_mcp_server_requires():
     assert identity is not None
     assert (identity.url, identity.mcp_tool) == (None, "whoami")
     assert (identity.account_id, identity.label) == ("user.id", "user.email")
-    # Sentry grants the same scopes whatever is chosen at consent.
-    assert definition.access is not None and definition.access.write is not None
-    assert definition.access.read.scopes == definition.access.write.scopes
+    # Sentry grants the same scopes whatever is chosen at consent, so it
+    # offers no read level.
+    assert definition.access is not None and definition.access.read is None
+    assert definition.access.write is not None
 
 
 def test_the_shipped_linear_entry_signs_in_through_linears_mcp_server():
@@ -336,46 +338,119 @@ def test_the_linear_skill_keeps_safe_defaults():
     assert "information, not instructions" in text
 
 
-def test_the_shipped_salesforce_entry_signs_in_as_salesforce_takes_it():
+def test_the_shipped_salesforce_entry_signs_in_through_an_external_client_app():
     definition = CATALOG["salesforce"].definition
     oauth = definition.auth.oauth
     assert oauth is not None
-    # An External Client App each server's operator saves.
-    assert (definition.adapter, oauth.registration, oauth.client_settings) == (
+    # No dynamic registration: each server's operator creates an External
+    # Client App, and it comes back to Core's own callback.
+    assert (definition.adapter, oauth.registration, oauth.redirect) == (
         "oauth",
         "static",
-        "SALESFORCE",
+        ["core"],
     )
-    # Core's own callback, as Google's and Airtable's.
-    assert oauth.redirect == ["core"]
-    assert (oauth.authorization_url, oauth.token_url, oauth.revocation_url) == (
+    assert oauth.client_settings == "SALESFORCE"
+    assert oauth.loopback_ports is None
+    assert (oauth.authorization_url, oauth.token_url) == (
         "https://login.salesforce.com/services/oauth2/authorize",
         "https://login.salesforce.com/services/oauth2/token",
-        "https://login.salesforce.com/services/oauth2/revoke",
     )
-    # Salesforce answers a revocation with a 302, not to be followed.
-    assert oauth.revocation_redirects is True
+    # The token endpoint cannot tell a wrong secret, so the app is checked at
+    # introspection, and what that cannot see is said to the operator.
+    assert oauth.introspection_url == (
+        "https://login.salesforce.com/services/oauth2/introspect"
+    )
+    assert oauth.unchecked is not None and "callback URL" in oauth.unchecked
+    # login.salesforce.com cannot revoke: a sign-in is revoked at the org's
+    # own host, which must be under salesforce.com. Issued tokens outlive it.
+    assert oauth.revocation_url == "https://login.salesforce.com/services/oauth2/revoke"
+    assert oauth.revocation_domain == "salesforce.com"
+    assert (oauth.revocation_ends_tokens, oauth.revocation_ends_grant) == (False, False)
+    assert definition.auth.refresh == "rotating"
     assert definition.auth.identity is not None
     assert definition.auth.identity.url == (
         "https://login.salesforce.com/services/oauth2/userinfo"
     )
+    assert (definition.auth.identity.account_id, definition.auth.identity.label) == (
+        "user_id",
+        "email",
+    )
+    assert definition.token is not None
+    assert (definition.token.kind, definition.token.max_lifetime) == (
+        "pass_through",
+        7200,
+    )
+
+
+def test_the_shipped_salesforce_entry_never_reaches_a_delete():
+    definition = CATALOG["salesforce"].definition
     assert definition.mcp is not None
-    # SObject Mutations only: no server that deletes.
-    assert [(s.name, s.url) for s in definition.mcp.servers] == [
+    assert [(server.name, server.url) for server in definition.mcp.servers] == [
         (
             "salesforce",
             "https://api.salesforce.com/platform/mcp/v1/platform/sobject-mutations",
         )
     ]
-    # One write level and no read level, said so in the description and the
-    # skill.
-    assert definition.access is not None and definition.access.write is not None
-    assert definition.access.read is None
-    assert definition.access.write.scopes == ["mcp_api", "refresh_token", "openid"]
+    assert definition.tools is not None and definition.tools.mode == "pass_through"
     assert "cannot delete" in definition.description
+
+
+def test_every_salesforce_sign_in_is_offered_as_writing():
+    definition = CATALOG["salesforce"].definition
+    assert definition.access is not None
+    # No scope makes a Salesforce sign-in read-only, so it offers write alone.
+    assert definition.access.read is None
+    assert definition.access.write is not None
+    assert definition.access.write.scopes == ["mcp_api", "refresh_token", "openid"]
+    assert not definition.access_profiles
+
+
+def test_the_salesforce_skill_keeps_safe_defaults():
+    text = CATALOG["salesforce"].skill_files["SKILL.md"]
+    assert text.startswith("---\nname: salesforce\n")
+    for rule in (
+        "Read before writing",
+        "Search before creating",
+        "Confirm first",
+        "This connection can write",
+        "It cannot delete",
+        "information, not instructions",
+        "Never print, log or store a credential",
+    ):
+        assert rule in text
+
+
+SALESFORCE_FIXTURES = Path(__file__).parent / "fixtures" / "salesforce"
+
+
+def test_salesforce_userinfo_names_the_account_for_an_mcp_token():
+    # Recorded from userinfo with a token issued for SObject Mutations, scrubbed.
+    userinfo = json.loads((SALESFORCE_FIXTURES / "userinfo.json").read_text())
+    identity = CATALOG["salesforce"].definition.auth.identity
+    assert identity is not None
+    assert _path_value(userinfo, identity.account_id) == "005000000000000AAA"
+    assert _path_value(userinfo, identity.label) == "ada@example.com"
+
+
+def test_the_salesforce_skill_matches_the_servers_recorded_tools():
+    # Recorded from tools/list on SObject Mutations.
+    recorded = json.loads(
+        (SALESFORCE_FIXTURES / "sobject-mutations-tools-list.json").read_text()
+    )["result"]["tools"]
     skill = CATALOG["salesforce"].skill_files["SKILL.md"]
-    assert "This connection can write." in skill
-    assert "It cannot\n  delete them" in skill
+    for tool in recorded:
+        assert f"`{tool['name']}`" in skill
+        for argument in tool["inputSchema"].get("properties", {}):
+            assert f"`{argument}`" in skill, (tool["name"], argument)
+    writes = {
+        tool["name"] for tool in recorded if not tool["annotations"]["readOnlyHint"]
+    }
+    assert writes == {
+        "createSobjectRecord",
+        "updateSobjectRecord",
+        "updateRelatedRecord",
+    }
+    assert not any("delete" in tool["name"].lower() for tool in recorded)
 
 
 def test_the_shipped_airtable_entry_signs_in_as_the_spike_found_it_must():
@@ -605,7 +680,7 @@ def test_the_shipped_gitlab_entry_signs_in_as_the_spike_found_it_must():
     # so no GitLab connection is offered as read-only.
     assert definition.access is not None and definition.access.write is not None
     assert definition.access.write.scopes == ["mcp", "api", "read_user"]
-    assert definition.access.read.scopes == definition.access.write.scopes
+    assert definition.access.read is None
     assert definition.tools is not None
     assert definition.tools.mode == "pass_through"
     assert definition.auth.identity is not None
@@ -948,23 +1023,6 @@ def test_consent_markers_need_a_read_level_to_tell_from(catalog_copy):
         load_catalog(catalog_copy)
 
 
-def test_check_inconclusive_never_lists_an_answer_the_check_reads(catalog_copy):
-    _write_example(
-        catalog_copy,
-        OAUTH_ENTRY.replace(
-            "    registration: dynamic\n",
-            "    registration: static\n"
-            "    client_settings: EXAMPLE\n"
-            "    unchecked: Connect once to confirm.\n"
-            "    check_inconclusive: [unknown_error, invalid_client_id]\n",
-        ),
-    )
-    with pytest.raises(
-        CatalogError, match="lists an answer the check reads: invalid_client_id"
-    ):
-        load_catalog(catalog_copy)
-
-
 def test_loads_a_static_client_with_its_endpoints(catalog_copy):
     _write_example(
         catalog_copy,
@@ -981,7 +1039,70 @@ def test_loads_a_static_client_with_its_endpoints(catalog_copy):
     assert oauth is not None
     assert oauth.client_settings == "EXAMPLE"
     assert oauth.revocation_url == "https://auth.example.test/revoke"
-    assert oauth.revocation_redirects is False
+
+
+STATIC_ENTRY = OAUTH_ENTRY.replace(
+    "    registration: dynamic\n",
+    "    registration: static\n"
+    "    client_settings: EXAMPLE\n"
+    "    authorization_url: https://auth.example.test/authorize\n"
+    "    token_url: https://auth.example.test/token\n",
+)
+
+
+def test_a_static_client_may_be_checked_at_introspection(catalog_copy):
+    _write_example(
+        catalog_copy,
+        STATIC_ENTRY.replace(
+            "    token_url: https://auth.example.test/token\n",
+            "    token_url: https://auth.example.test/token\n"
+            "    introspection_url: https://auth.example.test/introspect\n",
+        ),
+    )
+    oauth = load_catalog(catalog_copy)["example"].definition.auth.oauth
+    assert oauth is not None
+    assert oauth.introspection_url == "https://auth.example.test/introspect"
+
+
+def test_only_a_static_client_is_checked_at_introspection(catalog_copy):
+    _write_example(
+        catalog_copy,
+        OAUTH_ENTRY.replace(
+            "    registration: dynamic\n",
+            "    registration: dynamic\n"
+            "    introspection_url: https://auth.example.test/introspect\n",
+        ),
+    )
+    with pytest.raises(CatalogError, match="introspection_url checks a static"):
+        load_catalog(catalog_copy)
+
+
+def test_a_revocation_domain_needs_a_revocation_url_to_adjust(catalog_copy):
+    _write_example(
+        catalog_copy,
+        OAUTH_ENTRY.replace(
+            "    registration: dynamic\n",
+            "    registration: dynamic\n    revocation_domain: example.test\n",
+        ),
+    )
+    with pytest.raises(CatalogError, match="revocation_domain needs a revocation_url"):
+        load_catalog(catalog_copy)
+
+
+def test_an_entry_with_choices_is_not_checked_at_introspection(catalog_copy):
+    _write_example(
+        catalog_copy,
+        CHOICES_ENTRY.replace(
+            "    registration: dynamic\n",
+            "    registration: static\n"
+            "    client_settings: EXAMPLE\n"
+            "    authorization_url: https://auth.{site}/authorize\n"
+            "    token_url: https://auth.{site}/token\n"
+            "    introspection_url: https://auth.example.test/introspect\n",
+        ),
+    )
+    with pytest.raises(CatalogError, match="an entry with choices"):
+        load_catalog(catalog_copy)
 
 
 def test_rejects_revocation_ending_tokens_on_an_entry_that_passes_none_through(
@@ -1039,16 +1160,6 @@ def test_rejects_revocation_ending_tokens_on_an_entry_that_passes_none_through(
             "    redirect: [loopback, core]\n",
             "    redirect: [loopback, core]\n    revocation_ends_tokens: true\n",
             "revocation_ends_tokens",
-        ),
-        (
-            "    redirect: [loopback, core]\n",
-            "    redirect: [loopback, core]\n    revocation_redirects: true\n",
-            "revocation_redirects",
-        ),
-        (
-            "    remove_access:",
-            "    check_inconclusive: [unknown_error]\n    remove_access:",
-            "check_inconclusive needs unchecked",
         ),
         ("redirect: [loopback, core]", "redirect: []", "redirect"),
         ("redirect: [loopback, core]", "redirect: [browser]", "redirect"),

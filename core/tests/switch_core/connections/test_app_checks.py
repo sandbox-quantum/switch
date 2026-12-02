@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from urllib.parse import parse_qs
+
 import httpx
 import pytest
 import yaml
@@ -16,12 +18,21 @@ from switch_core.connections.app_checks import (
 )
 from switch_core.connections.app_credentials import AppValues
 from switch_core.connections.loader import CATALOG, ConnectionDefinition
-from tests.switch_core.connections.test_loader import CHOICES_ENTRY
+from tests.switch_core.connections.test_loader import CHOICES_ENTRY, STATIC_ENTRY
 
 REDIRECT = "https://switch.example.test/gateway/service-connections/google-workspace/flows/callback"
 GOOGLE = CATALOG["google-workspace"].definition
 GITHUB = CATALOG["github"].definition
 SALESFORCE = CATALOG["salesforce"].definition
+INTROSPECTED = ConnectionDefinition.model_validate(
+    yaml.safe_load(
+        STATIC_ENTRY.replace(
+            "    token_url: https://auth.example.test/token\n",
+            "    token_url: https://auth.example.test/token\n"
+            "    introspection_url: https://auth.example.test/introspect\n",
+        )
+    )
+)
 
 
 def _http(status: int, body: object) -> httpx.AsyncClient:
@@ -56,6 +67,95 @@ class TestOAuthClient:
         assert (check.ok, check.field) == (ok, field)
         assert says in check.message
 
+    @pytest.mark.parametrize(
+        ("status", "body", "ok", "says", "field"),
+        [
+            # Salesforce's answer to a right client id and secret.
+            (
+                400,
+                {"error": "unsupported_token_type"},
+                True,
+                "accepts this client ID and secret",
+                None,
+            ),
+            # RFC 7662's.
+            (200, {"active": False}, True, "accepts this client ID and secret", None),
+            (
+                401,
+                {"error": "invalid_client"},
+                False,
+                "doesn't recognise",
+                "client_secret",
+            ),
+            (
+                400,
+                {"error": "invalid_client_id"},
+                False,
+                "doesn't recognise",
+                "client_secret",
+            ),
+            # What the token endpoint answers whatever the client proves nothing.
+            (400, {"error": "unknown_error"}, False, "unknown_error", None),
+            (200, {"active": True}, False, "HTTP 200", None),
+        ],
+    )
+    async def test_asks_at_introspection_where_the_entry_names_it(
+        self, status: int, body: object, ok: bool, says: str, field: str | None
+    ) -> None:
+        asked: list[httpx.Request] = []
+
+        def handle(request: httpx.Request) -> httpx.Response:
+            asked.append(request)
+            return httpx.Response(status, json=body)
+
+        result = await check_oauth_client(
+            httpx.AsyncClient(transport=httpx.MockTransport(handle)),
+            INTROSPECTED,
+            _google(),
+            REDIRECT,
+        )
+        [check] = result.checks
+        assert (check.ok, check.field) == (ok, field)
+        assert says in check.message
+        [request] = asked
+        assert str(request.url) == "https://auth.example.test/introspect"
+        form = parse_qs(request.content.decode())
+        assert form["token"] == ["switch-connector-app-check"]
+        assert "grant_type" not in form and "code" not in form
+
+    @pytest.mark.parametrize(
+        ("status", "error", "ok", "says"),
+        [
+            (400, "unsupported_token_type", True, "accepts this client ID and secret"),
+            (401, "invalid_client", False, "doesn't recognise"),
+            (400, "unknown_error", False, "unknown_error"),
+        ],
+    )
+    async def test_asks_salesforce_at_introspection(
+        self, status: int, error: str, ok: bool, says: str
+    ) -> None:
+        asked: list[httpx.Request] = []
+
+        def handle(request: httpx.Request) -> httpx.Response:
+            asked.append(request)
+            return httpx.Response(status, json={"error": error})
+
+        result = await check_oauth_client(
+            httpx.AsyncClient(transport=httpx.MockTransport(handle)),
+            SALESFORCE,
+            _google(),
+            REDIRECT,
+        )
+        [check] = result.checks
+        assert check.ok is ok
+        assert says in check.message
+        if ok:
+            assert SALESFORCE.auth.oauth is not None
+            assert check.note == SALESFORCE.auth.oauth.unchecked
+        assert [str(request.url) for request in asked] == [
+            "https://login.salesforce.com/services/oauth2/introspect"
+        ]
+
     async def test_a_client_at_several_sites_is_asked_at_the_first(self) -> None:
         seen: list[str] = []
 
@@ -87,65 +187,6 @@ class TestOAuthClient:
             "Checked at Example site example.test only: confirm the client works "
             "at the others."
         )
-
-    @pytest.mark.parametrize(
-        ("status", "error", "ok", "says", "field"),
-        [
-            # Measured: the right client, a wrong secret and a wrong redirect
-            # all answer this, and a made-up client id answers invalid_client_id.
-            (400, "unknown_error", True, "saves it unchecked", None),
-            (400, "invalid_client_id", False, "doesn't recognise", "client_secret"),
-            (401, "invalid_client", False, "doesn't recognise", "client_secret"),
-            (400, "redirect_uri_mismatch", False, REDIRECT, None),
-            (400, "something_new", False, "something_new", None),
-        ],
-    )
-    async def test_reads_salesforces_answer(
-        self, status: int, error: str, ok: bool, says: str, field: str | None
-    ) -> None:
-        result = await check_oauth_client(
-            _http(status, {"error": error}), SALESFORCE, _google(), REDIRECT
-        )
-        [check] = result.checks
-        assert (check.ok, check.field) == (ok, field)
-        assert says in check.message
-        # Saved unchecked, never called verified, with what to confirm.
-        if ok:
-            assert "accepts" not in check.message
-            assert check.note == SALESFORCE.auth.oauth.unchecked
-
-    async def test_an_inconclusive_answer_the_entry_lists_saves_unchecked(
-        self,
-    ) -> None:
-        assert GOOGLE.auth.oauth is not None
-        oauth = GOOGLE.auth.oauth.model_copy(
-            update={"check_inconclusive": ["unknown_error"]}
-        )
-        definition = GOOGLE.model_copy(
-            update={"auth": GOOGLE.auth.model_copy(update={"oauth": oauth})}
-        )
-        result = await check_oauth_client(
-            _http(400, {"error": "unknown_error"}), definition, _google(), REDIRECT
-        )
-        [check] = result.checks
-        assert check.ok is True
-        assert "saves it unchecked" in check.message
-        assert "accepts" not in check.message
-        assert check.note == oauth.unchecked
-        # A clear refusal still fails.
-        refused = await check_oauth_client(
-            _http(401, {"error": "invalid_client"}), definition, _google(), REDIRECT
-        )
-        assert refused.ok is False
-
-    async def test_an_inconclusive_answer_fails_where_the_entry_does_not_list_it(
-        self,
-    ) -> None:
-        result = await check_oauth_client(
-            _http(400, {"error": "unknown_error"}), GOOGLE, _google(), REDIRECT
-        )
-        [check] = result.checks
-        assert check.ok is False
 
     async def test_unreachable_is_its_own_answer(self) -> None:
         def handle(request: httpx.Request) -> httpx.Response:

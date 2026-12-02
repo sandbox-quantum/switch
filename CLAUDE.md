@@ -191,7 +191,7 @@ Tests live in `core/tests/switch_core/` mirroring the module structure. Uses pyt
   registering and publishing the Airtable OAuth integration, its redirect
   URL and scopes, saving it under Connector apps or in
   `AIRTABLE_CLIENT_CONFIG_PATH`, and switching it off
-- `docs/old/salesforce-setup.md`: offering Salesforce on a self-hosted
+- `docs/old/salesforce-setup.md` — offering Salesforce on a self-hosted
   server: the SObject Mutations MCP server, the External Client App, its
   callback URL and scopes, saving it under Connector apps or in
   `SALESFORCE_CLIENT_CONFIG_PATH`, and switching it off
