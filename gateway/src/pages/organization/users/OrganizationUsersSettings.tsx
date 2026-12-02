@@ -31,17 +31,15 @@ import { useLoad } from "../../workspace/useLoad";
 import UserAvatar from "../../workspace/UserAvatar";
 import { useMemberChanges } from "../memberChanges";
 import OrganizationUsersNotices from "../OrganizationUsersNotices";
+import { DIRECTORY_ROLE_LABELS } from "./directoryRoles";
 import InviteWorkspacePicker from "./InviteWorkspacePicker";
+import OrganizationInvitations from "./OrganizationInvitations";
 import RemoveFromWorkspaceDialog from "./RemoveFromWorkspaceDialog";
 import WorkspaceRoleDialog from "./WorkspaceRoleDialog";
 
 type Row = OrganizationMemberEntry & { id: string };
 
 const ROLE_LABELS = { org_admin: "Org admin", member: "Member" } as const;
-// Switch stores `member` either way. Where the members come from the
-// organization's WorkOS account, the roles are shown as Switch Trust names
-// them, so the two products use one word for each.
-const DIRECTORY_ROLE_LABELS = { org_admin: "Org Admin", member: "Viewer" } as const;
 type RoleLabels = typeof ROLE_LABELS | typeof DIRECTORY_ROLE_LABELS;
 
 /** Kept stable: a fresh array on each render rebuilds the grid's columns. */
@@ -183,6 +181,13 @@ export default function OrganizationUsersSettings({
   });
   const [pending, setPending] = useState<Pending | null>(null);
   const [inviting, setInviting] = useState<"pick" | OrganizationWorkspace | null>(null);
+  // Where the members come from the organization's account settings and
+  // changes are sent there, new people are invited there, by e-mail, rather
+  // than with a link to one workspace.
+  const invitesThroughDirectory =
+    organization.administers && organization.members_from_directory && organization.directory_takes_changes;
+  const [invitingToOrganization, setInvitingToOrganization] = useState(false);
+  const [invitationsRead, setInvitationsRead] = useState(0);
   // What a removal from a workspace did, and what it couldn't revoke, stay on
   // the page; a plain change is said in the snackbar.
   const [notice, setNotice] = useState<string | null>(null);
@@ -394,20 +399,30 @@ export default function OrganizationUsersSettings({
           </Stack>
         }
         actions={
-          managesWorkspaces && (
-            <Tooltip title={noOpenWorkspace ?? ""}>
-              {/* A disabled button fires no events, so the tooltip listens on this. */}
-              <Box component="span">
-                <Button
-                  variant="contained"
-                  startIcon={<Plus size="1em" />}
-                  onClick={() => setInviting("pick")}
-                  disabled={noOpenWorkspace !== null}
-                >
-                  Invite users
-                </Button>
-              </Box>
-            </Tooltip>
+          invitesThroughDirectory ? (
+            <Button
+              variant="contained"
+              startIcon={<Plus size="1em" />}
+              onClick={() => setInvitingToOrganization(true)}
+            >
+              Invite users
+            </Button>
+          ) : (
+            managesWorkspaces && (
+              <Tooltip title={noOpenWorkspace ?? ""}>
+                {/* A disabled button fires no events, so the tooltip listens on this. */}
+                <Box component="span">
+                  <Button
+                    variant="contained"
+                    startIcon={<Plus size="1em" />}
+                    onClick={() => setInviting("pick")}
+                    disabled={noOpenWorkspace !== null}
+                  >
+                    Invite users
+                  </Button>
+                </Box>
+              </Tooltip>
+            )
           )
         }
       />
@@ -546,6 +561,23 @@ export default function OrganizationUsersSettings({
           selfId={selfId}
           onRemoved={removedFromWorkspace}
           onClose={close}
+        />
+      )}
+      {invitesThroughDirectory && (
+        <Box sx={{ mt: 4 }}>
+          <OrganizationInvitations version={invitationsRead} />
+        </Box>
+      )}
+      {invitingToOrganization && (
+        <CreateInvitationDialog
+          open
+          tenantId=""
+          fromOrganization
+          throughDirectory
+          workspaceName={organization.name}
+          emailEnabled
+          onInvited={() => setInvitationsRead((n) => n + 1)}
+          onClose={() => setInvitingToOrganization(false)}
         />
       )}
       {inviting === "pick" && (

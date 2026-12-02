@@ -24,12 +24,18 @@ import {
   type CreateInvitationInput,
   type CreatedInvitation,
   type Invitation,
+  type OrganizationRole,
+  inviteToOrganization,
+  needsOrganizationSignIn,
+  organizationSignInUrl,
+  organizationToSignInTo,
   type TenantRole,
   createInvitation,
   inviteToOrganizationWorkspace,
 } from "../../data/api";
 import { inviteUrl } from "../../data/sessionState";
 import { announceInvitationCreated } from "./invitationEvents";
+import { DIRECTORY_ROLE_LABELS } from "../organization/users/directoryRoles";
 import { WORKSPACE_ROLES, workspaceRoleLabel } from "./roles";
 
 /** Mirrors `MAX_INVITATION_USES` in the server's invitation schema. */
@@ -72,10 +78,24 @@ function addEmails(current: string[], added: string[]): string[] {
 }
 
 /** What became of one address: invited (with the link, shown only now, and
- * what happened to the e-mail), or refused by the server. */
+ * what happened to the e-mail), invited through the organization's account
+ * settings (which e-mail it themselves), or refused. A refusal that asks for
+ * the admin's sign-in to the organization says which one. */
 type EmailOutcome =
   | { email: string; created: CreatedInvitation; link: string }
-  | { email: string; error: string };
+  | { email: string; sentByDirectory: true }
+  | { email: string; error: string; signInTo?: string | null };
+
+/** The roles of an organization whose members come from its account settings
+ * (WorkOS), as Switch Trust names them. */
+const DIRECTORY_ROLES: { role: OrganizationRole; description: string }[] = [
+  { role: "member", description: "Joins the organization and its workspace." },
+  { role: "org_admin", description: "Administers the organization and every workspace." },
+];
+
+/** The same words as making someone Org Admin on the members page. */
+export const ORG_ADMIN_BILLING_WARNING =
+  "This person also becomes Org Admin in Switch Trust, with billing permissions.";
 
 type View =
   | { kind: "email" }
@@ -91,6 +111,13 @@ interface Props {
   fromOrganization: boolean;
   workspaceName: string;
   emailEnabled: boolean;
+  /** Invite to the organization through its account settings (WorkOS)
+   * rather than to a workspace: Viewer or Org Admin, e-mailed by them, and no
+   * shareable link, as an invitation there is for one address. `tenantId`
+   * and `fromOrganization` are then unused. */
+  throughDirectory?: boolean;
+  /** Told when at least one invitation was made. */
+  onInvited?: () => void;
   onClose: () => void;
 }
 
@@ -105,16 +132,22 @@ export default function CreateInvitationDialog({
   fromOrganization,
   workspaceName,
   emailEnabled,
+  throughDirectory = false,
+  onInvited,
   onClose,
 }: Props) {
   const [view, setView] = useState<View>({ kind: "email" });
-  const [role, setRole] = useState<TenantRole>("member");
+  // "member" is a role in both: Member of a workspace, Viewer of an
+  // organization; "admin" only in the one and "org_admin" only in the other.
+  const [role, setRole] = useState<TenantRole | OrganizationRole>("member");
   const [emails, setEmails] = useState<string[]>([]);
   const [typing, setTyping] = useState("");
   const [hours, setHours] = useState(DEFAULT_EXPIRY_HOURS);
   const [uses, setUses] = useState(DEFAULT_LINK_USES);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // Set when the error asks for the admin's sign-in to the organization.
+  const [signInTo, setSignInTo] = useState<string | null | undefined>(undefined);
 
   const handleClose = useCallback(() => {
     setView({ kind: "email" });
@@ -124,6 +157,7 @@ export default function CreateInvitationDialog({
     setHours(DEFAULT_EXPIRY_HOURS);
     setUses(DEFAULT_LINK_USES);
     setError(null);
+    setSignInTo(undefined);
     onClose();
   }, [onClose]);
 
@@ -143,31 +177,51 @@ export default function CreateInvitationDialog({
     if (allEmails.length === 0 || invalid.length > 0) return;
     setSubmitting(true);
     setError(null);
+    setSignInTo(undefined);
     const outcomes: EmailOutcome[] = [];
     // One at a time: the server counts each against the workspace's daily
     // e-mail limit, and the order it answers in is the order shown.
     for (const email of allEmails) {
       try {
-        const created = await create({ role, email, ...EMAIL_INVITE });
-        outcomes.push({ email, created, link: inviteUrl(window.location.origin, created.token) });
+        if (throughDirectory) {
+          await inviteToOrganization(email, role as OrganizationRole);
+          outcomes.push({ email, sentByDirectory: true });
+        } else {
+          const created = await create({ role: role as TenantRole, email, ...EMAIL_INVITE });
+          outcomes.push({ email, created, link: inviteUrl(window.location.origin, created.token) });
+        }
       } catch (err) {
         outcomes.push({
           email,
           error: err instanceof Error ? err.message : "Could not create the invitation",
+          ...(needsOrganizationSignIn(err) ? { signInTo: organizationToSignInTo(err) } : {}),
         });
       }
     }
     setSubmitting(false);
-    if (outcomes.some((outcome) => "created" in outcome)) announceInvitationCreated();
+    const refused = outcomes.filter((o): o is Refused => "error" in o);
+    if (refused.length === outcomes.length) {
+      // Nothing was made: stay on the form, with what was typed, to fix and
+      // send again (after signing in, where that was the reason).
+      setError(
+        refused.length === 1
+          ? refused[0].error
+          : refused.map((o) => `${o.email}: ${o.error}`).join("\n"),
+      );
+      setSignInTo(refused.find((o) => o.signInTo !== undefined)?.signInTo);
+      return;
+    }
+    announceInvitationCreated();
+    onInvited?.();
     setView({ kind: "emailsDone", outcomes });
-  }, [allEmails, invalid.length, create, role]);
+  }, [allEmails, invalid.length, create, role, throughDirectory, onInvited]);
 
   const createLink = useCallback(async () => {
     setSubmitting(true);
     setError(null);
     try {
       const created = await create({
-        role,
+        role: role as TenantRole,
         email: null,
         expires_in_hours: hours,
         uses_remaining: Number(uses),
@@ -188,15 +242,26 @@ export default function CreateInvitationDialog({
   const usesValid =
     Number.isInteger(Number(uses)) && Number(uses) > 0 && Number(uses) <= MAX_INVITATION_USES;
 
+  const roleOptions = throughDirectory
+    ? DIRECTORY_ROLES.map((r) => ({
+        role: r.role as string,
+        label: DIRECTORY_ROLE_LABELS[r.role],
+        description: r.description,
+      }))
+    : WORKSPACE_ROLES.map((r) => ({ role: r.role as string, label: r.label, description: r.description }));
   const roleField = (
     <TextField
       select
       label="Role"
       value={role}
-      onChange={(e) => setRole(e.target.value as TenantRole)}
-      slotProps={{ select: { renderValue: (value) => workspaceRoleLabel(value as TenantRole) } }}
+      onChange={(e) => setRole(e.target.value as TenantRole | OrganizationRole)}
+      slotProps={{
+        select: {
+          renderValue: (value) => roleOptions.find((o) => o.role === value)?.label ?? String(value),
+        },
+      }}
     >
-      {WORKSPACE_ROLES.map((option) => (
+      {roleOptions.map((option) => (
         <MenuItem key={option.role} value={option.role} sx={{ whiteSpace: "normal", maxWidth: 520 }}>
           <ListItemText
             primary={option.label}
@@ -229,8 +294,26 @@ export default function CreateInvitationDialog({
       <DialogContent>
         {view.kind === "email" && (
           <Stack spacing={2} sx={{ pt: 1 }}>
-            {error && <Alert severity="error">{error}</Alert>}
-            {!emailEnabled && (
+            {error && (
+              <Alert
+                severity="error"
+                sx={{ whiteSpace: "pre-line" }}
+                action={
+                  signInTo !== undefined && (
+                    <Button
+                      color="inherit"
+                      size="small"
+                      href={organizationSignInUrl(window.location.pathname, signInTo)}
+                    >
+                      Sign in
+                    </Button>
+                  )
+                }
+              >
+                {error}
+              </Alert>
+            )}
+            {!emailEnabled && !throughDirectory && (
               <Alert severity="info">
                 Email isn't set up here, so nothing is sent: you'll get a link for each person to
                 send them yourself.
@@ -285,6 +368,9 @@ export default function CreateInvitationDialog({
               )}
             />
             {roleField}
+            {throughDirectory && role === "org_admin" && (
+              <Alert severity="warning">{ORG_ADMIN_BILLING_WARNING}</Alert>
+            )}
           </Stack>
         )}
 
@@ -339,14 +425,18 @@ export default function CreateInvitationDialog({
       <DialogActions sx={{ px: 3, pb: 2 }}>
         {view.kind === "email" || view.kind === "link" ? (
           <>
-            <Button
-              onClick={() => switchTo(view.kind === "email" ? "link" : "email")}
-              disabled={submitting}
-              startIcon={view.kind === "email" ? <LinkIcon size={18} /> : <ChevronLeft size={18} />}
-              sx={{ mr: "auto" }}
-            >
-              {view.kind === "email" ? "Get a shareable link" : "Invite by email"}
-            </Button>
+            {throughDirectory ? (
+              <Box sx={{ mr: "auto" }} />
+            ) : (
+              <Button
+                onClick={() => switchTo(view.kind === "email" ? "link" : "email")}
+                disabled={submitting}
+                startIcon={view.kind === "email" ? <LinkIcon size={18} /> : <ChevronLeft size={18} />}
+                sx={{ mr: "auto" }}
+              >
+                {view.kind === "email" ? "Get a shareable link" : "Invite by email"}
+              </Button>
+            )}
             <Button onClick={handleClose} disabled={submitting}>
               Cancel
             </Button>
@@ -361,7 +451,7 @@ export default function CreateInvitationDialog({
             >
               {view.kind === "link"
                 ? "Create link"
-                : emailEnabled
+                : emailEnabled || throughDirectory
                   ? allEmails.length > 1
                     ? "Send invites"
                     : "Send invite"
@@ -501,6 +591,7 @@ export function CopyableLink({
 }
 
 type Made = Extract<EmailOutcome, { created: CreatedInvitation }>;
+type Refused = Extract<EmailOutcome, { error: string }>;
 
 /** The invites made whose link the admin has to pass on: no mail here, or
  * the e-mail failed. */
@@ -514,10 +605,11 @@ function toPassOn(outcomes: EmailOutcome[]): Made[] {
  * out as a shareable link is, and what the server refused. */
 function EmailOutcomes({ outcomes }: { outcomes: EmailOutcome[] }) {
   const sent = outcomes.filter(
-    (o): o is Made => "created" in o && o.created.email_delivery === "sent",
+    (o) => "sentByDirectory" in o || ("created" in o && o.created.email_delivery === "sent"),
   );
   const passOn = toPassOn(outcomes);
-  const refused = outcomes.filter((o): o is Extract<EmailOutcome, { error: string }> => "error" in o);
+  const refused = outcomes.filter((o): o is Refused => "error" in o);
+  const signInTo = refused.find((o) => o.signInTo !== undefined)?.signInTo;
   const failedToSend = passOn.some((o) => o.created.email_delivery === "failed");
   return (
     <Stack spacing={2} sx={{ pt: 1 }}>
@@ -549,7 +641,20 @@ function EmailOutcomes({ outcomes }: { outcomes: EmailOutcome[] }) {
         </Stack>
       )}
       {refused.length > 0 && (
-        <Alert severity="error">
+        <Alert
+          severity="error"
+          action={
+            signInTo !== undefined && (
+              <Button
+                color="inherit"
+                size="small"
+                href={organizationSignInUrl(window.location.pathname, signInTo)}
+              >
+                Sign in
+              </Button>
+            )
+          }
+        >
           <Box component="span" sx={{ display: "block", mb: 0.5 }}>
             {refused.length === 1 ? "This invite wasn't made:" : "These invites weren't made:"}
           </Box>
