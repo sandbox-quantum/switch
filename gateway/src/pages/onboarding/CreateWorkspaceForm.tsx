@@ -7,6 +7,8 @@ import { Label } from "@switch-console/chat-ui/primitives/label";
 import { Spinner } from "@switch-console/chat-ui/primitives/spinner";
 import { useState } from "react";
 import { createTenant } from "../../data/api";
+import { failureReason } from "../../telemetry/failure";
+import { reportDone, reportFailed } from "../../telemetry/onboarding";
 
 export default function CreateWorkspaceForm({
   landing,
@@ -25,8 +27,10 @@ export default function CreateWorkspaceForm({
     setError(null);
     try {
       await createTenant(name.trim());
+      reportDone("workspace_created");
       window.location.assign(landing ?? "/");
     } catch (err) {
+      reportFailed("workspace_created", failureReason(err));
       setError(err instanceof Error ? err.message : "Could not create the organization");
       setSubmitting(false);
     }

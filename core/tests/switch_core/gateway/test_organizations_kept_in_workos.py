@@ -725,6 +725,7 @@ def _session_with(
         gateway_signup_mode="open",
         gateway_max_workspaces_per_user=3,
         organizations_created_in_directory=True,
+        trust_app_url="https://app.switchagents.ai",
         one_organization_one_workspace=False,
         invite_email_enabled=False,
     )

@@ -30,7 +30,9 @@ const managedAgentLocator = vi.hoisted(() =>
   vi.fn(async () => (controllerId: string) => (controllerId === 'c1' ? 'local' : 'remote'))
 );
 const trackEventAt = vi.hoisted(() =>
-  vi.fn((name: string, properties: unknown, _at: number) => trackEvent(name, properties))
+  vi.fn((name: string, properties: unknown, _at: number, about?: unknown) =>
+    about === undefined ? trackEvent(name, properties) : trackEvent(name, properties, about)
+  )
 );
 const canSend = vi.hoisted(() => vi.fn(async () => true));
 const getServer = vi.hoisted(() => vi.fn());
@@ -750,24 +752,32 @@ describe('reporting what a template made', () => {
     await workspacesController.createRoomFromTemplate('ws', 'version: 1', {}, 'Triage');
 
     await vi.waitFor(() => expect(trackEvent).toHaveBeenCalledTimes(2));
-    expect(trackEvent).toHaveBeenCalledWith('room_created', {
-      server_kind: 'remote_managed',
-      bridge_platform: 'slack',
-      agent_count: 2,
-      has_instructions: true,
-      outcome: 'success',
-      failure_reason: 'none',
-      source: 'template',
-    });
-    expect(trackEvent).toHaveBeenCalledWith('room_created', {
-      server_kind: 'remote_managed',
-      bridge_platform: 'unknown',
-      agent_count: 0,
-      has_instructions: false,
-      outcome: 'success',
-      failure_reason: 'none',
-      source: 'template',
-    });
+    expect(trackEvent).toHaveBeenCalledWith(
+      'room_created',
+      {
+        server_kind: 'remote_managed',
+        bridge_platform: 'slack',
+        agent_count: 2,
+        has_instructions: true,
+        outcome: 'success',
+        failure_reason: 'none',
+        source: 'template',
+      },
+      { serverId: 'srv' }
+    );
+    expect(trackEvent).toHaveBeenCalledWith(
+      'room_created',
+      {
+        server_kind: 'remote_managed',
+        bridge_platform: 'unknown',
+        agent_count: 0,
+        has_instructions: false,
+        outcome: 'success',
+        failure_reason: 'none',
+        source: 'template',
+      },
+      { serverId: 'srv' }
+    );
   });
 
   it('reports the agents a run made from what the run declared, reading none back', async () => {
@@ -786,13 +796,18 @@ describe('reporting what a template made', () => {
     });
 
     await vi.waitFor(() =>
-      expect(trackEvent).toHaveBeenCalledWith('agent_created', {
-        agent_type: 'codex',
-        location: 'local',
-        outcome: 'success',
-        failure_reason: 'none',
-        entry_point: 'template',
-      })
+      expect(trackEvent).toHaveBeenCalledWith(
+        'agent_created',
+        {
+          agent_type: 'codex',
+          location: 'local',
+          outcome: 'success',
+          failure_reason: 'none',
+          entry_point: 'template',
+          server_kind: 'remote_managed',
+        },
+        { serverId: 'srv' }
+      )
     );
     expect(managedAgentLocator).toHaveBeenCalledWith('srv');
     expect(fetchManagedAgent).not.toHaveBeenCalled();
@@ -816,16 +831,22 @@ describe('reporting what a template made', () => {
     });
 
     await vi.waitFor(() => expect(trackEvent).toHaveBeenCalledTimes(2));
-    expect(trackEvent).toHaveBeenCalledWith('agent_created', {
-      agent_type: 'claude',
-      location: 'local',
-      outcome: 'success',
-      failure_reason: 'none',
-      entry_point: 'onboarding',
-    });
+    expect(trackEvent).toHaveBeenCalledWith(
+      'agent_created',
+      {
+        agent_type: 'claude',
+        location: 'local',
+        outcome: 'success',
+        failure_reason: 'none',
+        entry_point: 'onboarding',
+        server_kind: 'remote_managed',
+      },
+      { serverId: 'srv' }
+    );
     expect(trackEvent).toHaveBeenCalledWith(
       'room_created',
-      expect.objectContaining({ source: 'template', agent_count: 2 })
+      expect.objectContaining({ source: 'template', agent_count: 2 }),
+      { serverId: 'srv' }
     );
   });
 
@@ -845,7 +866,9 @@ describe('reporting what a template made', () => {
     await workspacesController.createRoomFromTemplate('ws', 'version: 1', {}, 'T');
 
     await vi.waitFor(() =>
-      expect(trackEventAt).toHaveBeenCalledWith('room_created', expect.anything(), 1_000)
+      expect(trackEventAt).toHaveBeenCalledWith('room_created', expect.anything(), 1_000, {
+        serverId: 'srv',
+      })
     );
     now.mockRestore();
   });
@@ -1057,15 +1080,19 @@ describe('an action a workspace whose host has gone down cannot take', () => {
 
     expect(createRoomOnServer).not.toHaveBeenCalled();
     await vi.waitFor(() =>
-      expect(trackEvent).toHaveBeenCalledWith('room_created', {
-        server_kind: 'remote_managed',
-        bridge_platform: 'unknown',
-        agent_count: 1,
-        has_instructions: false,
-        outcome: 'failure',
-        failure_reason: 'unreachable',
-        source: 'dialog',
-      })
+      expect(trackEvent).toHaveBeenCalledWith(
+        'room_created',
+        {
+          server_kind: 'remote_managed',
+          bridge_platform: 'unknown',
+          agent_count: 1,
+          has_instructions: false,
+          outcome: 'failure',
+          failure_reason: 'unreachable',
+          source: 'dialog',
+        },
+        { serverId: 'srv' }
+      )
     );
   });
 
@@ -1075,10 +1102,11 @@ describe('an action a workspace whose host has gone down cannot take', () => {
     ).rejects.toBeInstanceOf(HostUnreachableError);
 
     expect(deleteRoom).not.toHaveBeenCalled();
-    expect(trackEvent).toHaveBeenCalledWith('room_deleted', {
-      server_kind: 'remote_managed',
-      outcome: 'failure',
-    });
+    expect(trackEvent).toHaveBeenCalledWith(
+      'room_deleted',
+      { server_kind: 'remote_managed', outcome: 'failure' },
+      { serverId: 'srv' }
+    );
   });
 });
 

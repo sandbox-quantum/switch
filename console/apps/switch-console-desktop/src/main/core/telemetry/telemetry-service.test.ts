@@ -12,12 +12,17 @@ vi.mock('./install-id', () => ({
   getInstallId: vi.fn(async () => 'install-abc'),
   forgetInstallId: vi.fn(async () => {}),
 }));
+vi.mock('./server-user-ids', () => ({
+  serverUserIdFor: vi.fn(async () => null),
+  forgetServerUserIds: vi.fn(async () => {}),
+}));
 
 import { durationMs } from '@tooling/utils/telemetry-duration';
 import { log } from '@main/lib/logger';
 import { isTelemetryAllowed } from './consent';
 import { forgetInstallId, getInstallId } from './install-id';
 import { coarseOsVersion } from './os-version';
+import { forgetServerUserIds, serverUserIdFor } from './server-user-ids';
 import { forgetInstallIdWithoutConsent, telemetryService, trackEvent } from './telemetry-service';
 
 const fetchMock = vi.fn();
@@ -165,6 +170,7 @@ describe('the consent gate', () => {
 
     expect(fetchMock).not.toHaveBeenCalled();
     expect(forgetInstallId).toHaveBeenCalledTimes(1);
+    expect(forgetServerUserIds).toHaveBeenCalledTimes(1);
   });
 
   it('queues nothing to send later once sharing is turned back on', async () => {
@@ -197,6 +203,7 @@ describe('the consent gate', () => {
       outcome: 'success',
       failure_reason: 'none',
       entry_point: 'sidebar',
+      server_kind: 'external',
     });
 
     expect(fetchMock).toHaveBeenCalledTimes(1);
@@ -212,6 +219,7 @@ describe('forgetting the install id at boot', () => {
     await forgetInstallIdWithoutConsent();
 
     expect(forgetInstallId).toHaveBeenCalledTimes(1);
+    expect(forgetServerUserIds).toHaveBeenCalledTimes(1);
   });
 
   it('keeps it when sharing is on', async () => {
@@ -220,6 +228,7 @@ describe('forgetting the install id at boot', () => {
     await forgetInstallIdWithoutConsent();
 
     expect(forgetInstallId).not.toHaveBeenCalled();
+    expect(forgetServerUserIds).not.toHaveBeenCalled();
   });
 });
 
@@ -319,9 +328,9 @@ describe('the payload', () => {
     vi.mocked(isTelemetryAllowed).mockResolvedValue(true);
   });
 
-  it('identifies the install, and no user', async () => {
+  it('identifies the install, and no user for an event not about a server', async () => {
     // The relay reads this as Amplitude's device id. It sets a user id only
-    // for a caller that sends one, which this is not.
+    // for a record that carries one, which an event about no server never does.
     await telemetryService.track('session_started', {
       agent_type: 'claude',
       location: 'local',
@@ -331,10 +340,38 @@ describe('the payload', () => {
       start_source: 'user',
       has_initial_prompt: false,
       connected_to_room: false,
+      server_kind: 'unknown',
     });
 
     expect(sentResource()['switch_trust.client_id']).toBe('install-abc');
     expect(sentResource()).not.toHaveProperty('switch_trust.user_id');
+    expect(sentAttributes()).not.toHaveProperty('user_id');
+    expect(serverUserIdFor).not.toHaveBeenCalled();
+  });
+
+  it('sends an event about a server under the person that server reports', async () => {
+    vi.mocked(serverUserIdFor).mockResolvedValueOnce('0123456789abcdef0123456789abcdef');
+
+    await telemetryService.track(
+      'server_sign_out',
+      { server_kind: 'cloud' },
+      { serverId: 'server-1' }
+    );
+
+    expect(serverUserIdFor).toHaveBeenCalledWith('server-1');
+    expect(sentAttributes().user_id).toBe('0123456789abcdef0123456789abcdef');
+    // The server's id is only a key to look the person up by.
+    expect(JSON.stringify(sentBody())).not.toContain('server-1');
+  });
+
+  it('sends an event about a server with no person when it reports none', async () => {
+    await telemetryService.track(
+      'server_sign_out',
+      { server_kind: 'external' },
+      { serverId: 'server-2' }
+    );
+
+    expect(sentAttributes()).not.toHaveProperty('user_id');
   });
 
   it('stamps the event when it happened, not after the reads that describe it', async () => {

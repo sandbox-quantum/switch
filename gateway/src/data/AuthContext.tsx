@@ -35,6 +35,8 @@ import {
   takeLinkAfterSignIn,
   withoutLinkedWorkspace,
 } from "./workspaceLink";
+import { failureReason } from "../telemetry/failure";
+import { reportFailed } from "../telemetry/onboarding";
 
 interface AuthState {
   session: Session | null;
@@ -135,6 +137,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       setLoadError(null);
       setStaleError(null);
     } catch (err) {
+      reportFailed("session_load_failed", failureReason(err));
       setLoadError(errorMessage(err));
     }
   }, []);
@@ -190,6 +193,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         setLoadError(null);
         setStaleError(null);
       } catch (err) {
+        reportFailed("session_load_failed", failureReason(err));
         setLoadError(errorMessage(err));
       }
       setLoading(false);

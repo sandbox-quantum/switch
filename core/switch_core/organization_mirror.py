@@ -67,6 +67,7 @@ from switch_core.gateway.auth import (
     workspaces_in_organization,
     workspaces_reached_through_organization,
 )
+from switch_core.gateway.dependencies import current_telemetry
 from switch_core.organization_access import (
     AccessRevocation,
     end_organization_admin_access,
@@ -74,11 +75,14 @@ from switch_core.organization_access import (
     remove_membership,
 )
 from switch_core.organization_directory import DirectoryMembership
+from switch_core.telemetry.people import report_workspace_join, report_workspace_leave
 from switch_core.tenant_context import no_tenant
 
 logger = logging.getLogger(__name__)
 
 SIGN_IN = "sign_in"
+# What a workspace creating an organization joins records as its source.
+ORGANIZATION_CREATED = "organization_created"
 
 
 async def bring_in_memberships(
@@ -146,6 +150,15 @@ async def ensure_workspace_memberships(
                 user_ids=user_ids,
             )
             for user_id in added:
+                # Their organization brought them in: by creating it, or by
+                # being in it in the directory.
+                report_workspace_join(
+                    session,
+                    current_telemetry(),
+                    via="created" if source == ORGANIZATION_CREATED else "organization",
+                    role="member",
+                    person=user_id,
+                )
                 await record_audit_event(
                     session,
                     tenant_id=tenant_id,
@@ -368,6 +381,9 @@ async def _take_away_workspace_access(
                     actor_id=None,
                     details=details,
                     keep_agent_keys=True,
+                )
+                report_workspace_leave(
+                    session, current_telemetry(), removed_by="directory", person=user_id
                 )
                 await session.commit()
                 warning = await revocation.finish(session, user_id, removal.revoked)

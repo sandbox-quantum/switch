@@ -20,6 +20,7 @@ import CreateWorkspaceForm from "./CreateWorkspaceForm";
 import { LicenseStep } from "./License";
 import OrganizationSetupForm from "./OrganizationSetupForm";
 import { WorkspaceOfferRows, useWorkspaceOffers } from "./WorkspaceOffers";
+import { reportDone, reportFailed, useOnboardingPage } from "../../telemetry/onboarding";
 
 /** Joining a workspace with the link from an invitation. */
 function JoinWithInvite() {
@@ -31,9 +32,11 @@ function JoinWithInvite() {
     e.preventDefault();
     const token = inviteTokenFrom(invite);
     if (token === null) {
+      reportFailed("invite_link_entered", "invalid_input");
       setInviteError("That doesn't look like an invite link.");
       return;
     }
+    reportDone("invite_link_entered");
     storePendingInvite(token);
     await refresh();
   };
@@ -177,6 +180,7 @@ export default function OnboardingPage() {
   const canCreate = session?.can_create_workspace ?? false;
   const offers = useWorkspaceOffers();
   const [joining, setJoining] = useState(false);
+  useOnboardingPage("create_workspace");
 
   if (session?.organizations_in_directory) {
     return (

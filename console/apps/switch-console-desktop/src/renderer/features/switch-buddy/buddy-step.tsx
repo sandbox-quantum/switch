@@ -5,6 +5,7 @@ import { failureText } from '@renderer/lib/errors/describe-failure';
 import { rpc } from '@renderer/lib/ipc';
 import { OnboardingSurface, useWizardExit } from '@renderer/lib/ui/wizard-frame';
 import { buddyOffered } from './buddy-identity';
+import { reportBuddyStep } from './buddy-telemetry';
 import { MeetBuddyPage } from './meet-buddy-page';
 
 /**
@@ -48,8 +49,9 @@ export function BuddyStep({
         if (data.error !== null) throw new Error(data.error);
         if (live) setOffered(buddyOffered(data.flags));
       } catch (cause) {
-        if (live)
-          setOffered({ error: failureText(cause, 'Could not ask the server what it offers.') });
+        if (!live) return;
+        reportBuddyStep('flags_failed', null, serverId);
+        setOffered({ error: failureText(cause, 'Could not ask the server what it offers.') });
       }
     })();
     return () => {
@@ -62,8 +64,9 @@ export function BuddyStep({
   useEffect(() => {
     if (offered !== false || left.current) return;
     left.current = true;
+    reportBuddyStep('not_offered', null, serverId);
     onNotOffered();
-  }, [offered, onNotOffered]);
+  }, [offered, onNotOffered, serverId]);
 
   if (offered !== true)
     return (
@@ -71,7 +74,14 @@ export function BuddyStep({
         exit={exit}
         footer={
           typeof offered === 'object' && offered !== null ? (
-            <Button onClick={() => setAttempt((n) => n + 1)}>Try again</Button>
+            <Button
+              onClick={() => {
+                reportBuddyStep('flags_retry', null, serverId);
+                setAttempt((n) => n + 1);
+              }}
+            >
+              Try again
+            </Button>
           ) : null
         }
       >

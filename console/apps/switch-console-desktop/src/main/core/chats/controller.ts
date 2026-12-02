@@ -210,12 +210,17 @@ export const chatsController = createRPCController({
           params.serverId,
           params.requestId,
           (server) => createChat(server, params),
-          (outcome, made) =>
-            trackEvent('chat_created', {
-              ...outcome,
-              ...asked,
-              kind: made === null ? 'unknown' : made.channelType === 'direct' ? 'direct' : 'group',
-            })
+          (outcome, made, about) =>
+            trackEvent(
+              'chat_created',
+              {
+                ...outcome,
+                ...asked,
+                kind:
+                  made === null ? 'unknown' : made.channelType === 'direct' ? 'direct' : 'group',
+              },
+              about
+            )
         ));
     // A group's agent answers only when mentioned, and seeded presets stay cold until opened.
     if (agentIds.length === 1 && params.kind !== 'group' && !params.preset)
@@ -230,16 +235,24 @@ export const chatsController = createRPCController({
       params.serverId,
       null,
       (server) => addChatAgent(server, params.roomId, params.agentId),
-      (outcome) =>
-        trackEvent('chat_member_changed', { ...outcome, change: 'added', member_kind: 'agent' })
+      (outcome, _result, about) =>
+        trackEvent(
+          'chat_member_changed',
+          { ...outcome, change: 'added', member_kind: 'agent' },
+          about
+        )
     ),
   removeAgent: (params: { serverId: string; roomId: string; agentId: string }): Promise<void> =>
     reported(
       params.serverId,
       null,
       (server) => removeChatAgent(server, params.roomId, params.agentId),
-      (outcome) =>
-        trackEvent('chat_member_changed', { ...outcome, change: 'removed', member_kind: 'agent' })
+      (outcome, _result, about) =>
+        trackEvent(
+          'chat_member_changed',
+          { ...outcome, change: 'removed', member_kind: 'agent' },
+          about
+        )
     ),
   members: (serverId: string, roomId: string): Promise<ChatMember[]> =>
     onServer(serverId, (server) => listChatMembers(server, roomId)),
@@ -255,16 +268,24 @@ export const chatsController = createRPCController({
       params.serverId,
       null,
       (server) => addChatMember(server, params.roomId, params.userId),
-      (outcome) =>
-        trackEvent('chat_member_changed', { ...outcome, change: 'added', member_kind: 'person' })
+      (outcome, _result, about) =>
+        trackEvent(
+          'chat_member_changed',
+          { ...outcome, change: 'added', member_kind: 'person' },
+          about
+        )
     ),
   removeMember: (params: { serverId: string; roomId: string; userId: string }): Promise<void> =>
     reported(
       params.serverId,
       null,
       (server) => removeChatMember(server, params.roomId, params.userId),
-      (outcome) =>
-        trackEvent('chat_member_changed', { ...outcome, change: 'removed', member_kind: 'person' })
+      (outcome, _result, about) =>
+        trackEvent(
+          'chat_member_changed',
+          { ...outcome, change: 'removed', member_kind: 'person' },
+          about
+        )
     ),
   /** The people of a workspace on the server, who a chat can be opened to. */
   workspaceMembers: (params: { serverId: string; tenantId: string }): Promise<WorkspaceMember[]> =>
@@ -309,7 +330,7 @@ export const chatsController = createRPCController({
           mentionUserIds: input.mentionUserIds,
           mentionSpans: input.mentionSpans,
         }),
-      (outcome) => trackEvent('chat_message_sent', { ...outcome, ...shape })
+      (outcome, _result, about) => trackEvent('chat_message_sent', { ...outcome, ...shape }, about)
     );
   },
   threadMessages: (params: {
@@ -409,7 +430,8 @@ export const chatsController = createRPCController({
           command: params.command,
           messageId: params.messageId,
         }),
-      (outcome) => trackEvent('chat_control_sent', { ...outcome, command: params.command })
+      (outcome, _result, about) =>
+        trackEvent('chat_control_sent', { ...outcome, command: params.command }, about)
     ),
   answerApproval: (params: {
     serverId: string;
@@ -422,6 +444,6 @@ export const chatsController = createRPCController({
       params.serverId,
       `${params.agentId}:${params.sessionId}:${params.requestId}`,
       (server) => answerChatApproval(server, params, params.answer),
-      (outcome) => trackEvent('chat_approval_answered', outcome)
+      (outcome, _result, about) => trackEvent('chat_approval_answered', outcome, about)
     ),
 });

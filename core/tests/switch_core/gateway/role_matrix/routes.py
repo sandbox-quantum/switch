@@ -1642,6 +1642,9 @@ UNAUTHENTICATED: dict[str, str] = {
         "its holder's."
     ),
     "POST /gateway/auth/signup": "Signing up.",
+    "POST /gateway/telemetry/events": (
+        "The dashboard's product events, which the sign-in page sends too."
+    ),
     "GET /gateway/docs": "The API's own documentation.",
     "GET /gateway/docs/oauth2-redirect": "The API's own documentation.",
     "GET /gateway/openapi.json": "The API's own documentation.",

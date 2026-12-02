@@ -184,6 +184,7 @@ async def test_a_status_report_reads_and_locks_only_with_a_box_cluster(
     svc._principal_controller = AsyncMock(return_value=controller)
     svc.now = lambda: datetime.now(UTC)
     svc.user_changes = SimpleNamespace(publish=lambda *_: None)
+    svc.telemetry = None
     svc.settings = SimpleNamespace(
         status_interval_seconds=30, wait_limit_seconds=600, controller_release=None
     )

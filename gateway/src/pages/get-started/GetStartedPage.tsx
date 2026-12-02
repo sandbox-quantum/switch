@@ -32,6 +32,7 @@ import {
   providerLoginKinds,
   providerReportSettled,
 } from "@switch-console/chat-ui/model/provider-catalogue";
+import { BuddyNamesTaken, BuddyTemplateRefused } from "@switch-console/chat-ui/model/create-buddy";
 import { SHARED_UI_CLASS } from "@switch-console/chat-ui/model/scope";
 import { type ProviderLogin, signInFileCredential } from "@switch-console/chat-ui/model/seal-login";
 import {
@@ -71,6 +72,7 @@ import {
 import AddMachineDialog from "../machines/AddMachineDialog";
 import {
   CLOUD_DEVICE_PROVIDERS,
+  LOGIN_NOT_TAKEN_UP,
   buddyOf,
   createBuddy,
   giveMachineLogin,
@@ -80,6 +82,18 @@ import {
   wakeCloudMachine,
   welcomeChat,
 } from "./onboarding";
+import type { BuddyFailure, DevicePath } from "../../telemetry/events";
+import { failureReason, statusOf } from "../../telemetry/failure";
+import {
+  buddyFailure,
+  givenLoginKind,
+  loginKindOf,
+  reportBuddyStep,
+  reportDone,
+  reportFailed,
+  useOnboardingPage,
+} from "../../telemetry/onboarding";
+import { report } from "../../telemetry/report";
 import { forgetGetStartedVisit } from "./CloudWarmUp";
 import { connectOpenAiKey, removeOpenAiKey } from "./codex-key";
 import { ConsoleHint } from "./ConsoleHint";
@@ -144,10 +158,30 @@ export default function GetStartedPage() {
   const local = useLocalDevice();
   const [page, setPage] = useState<Page>({ kind: "meet" });
   const firstName = user?.name?.split(/\s+/)[0] || null;
-  const exit: WizardExit = { label: "Finish later", onExit: () => navigate("/") };
+  const exit: WizardExit = {
+    label: "Finish later",
+    onExit: () => {
+      reportDone("finish_later");
+      navigate("/");
+    },
+  };
   const cloudBuddy = buddyOf(cloud.snapshot?.agents);
   const unavailable = cloud.snapshot?.available === false;
   const useLocal = unavailable;
+  // How switch-buddy will run, once the server has said whether this
+  // workspace has cloud devices.
+  const path: DevicePath = cloud.snapshot === null ? "none" : unavailable ? "local" : "cloud";
+  const pathKnown = cloud.snapshot !== null || cloud.error !== null;
+  useOnboardingPage(
+    !pathKnown
+      ? null
+      : page.kind === "meet"
+        ? "meet_buddy"
+        : page.kind === "provider"
+          ? "provider_setup"
+          : "setting_up",
+    path,
+  );
   const snapshot = useLocal ? null : cloud.snapshot;
   const error = useLocal ? local.error : cloud.error;
   const refresh = useLocal ? local.refresh : cloud.refresh;
@@ -177,8 +211,9 @@ export default function GetStartedPage() {
       navigate(
         `/chats/agents/${encodeURIComponent(agent.agentId)}?chat=${encodeURIComponent(roomId)}`,
       );
+      report("onboarding_page", { page: "welcome_chat", path });
     },
-    [firstName, navigate],
+    [firstName, navigate, path],
   );
   const refused = useCallback((reason: string) => setPage({ kind: "provider", error: reason }), []);
   const person = useMemo(
@@ -224,18 +259,35 @@ export default function GetStartedPage() {
           limited={!useLocal && cloud.limited}
           providers={providers}
           existing={buddy ? { agentId: buddy.agent_id, name: buddy.name } : null}
+          path={path}
           onOpen={openChat}
-          onStart={(provider) => setPage({ kind: "setting-up", provider, login: null })}
-          onSetUp={() => setPage({ kind: "provider", error: null })}
-          onSkip={() => navigate(AI_PROVIDERS)}
+          onStart={(provider) => {
+            reportBuddyStep("start", { provider, path, loginKind: "already_signed_in" });
+            setPage({ kind: "setting-up", provider, login: null });
+          }}
+          onSetUp={() => {
+            reportBuddyStep("setup_opened", { path });
+            setPage({ kind: "provider", error: null });
+          }}
+          onSkip={() => {
+            reportBuddyStep("skip", { path });
+            navigate(AI_PROVIDERS);
+          }}
           testServer={testServer}
           onStartOver={async () => {
             if (!user) return;
-            const endSessionUrl = await startOver({
-              buddyId: buddy?.agent_id ?? null,
-              controller: snapshot?.controller ?? null,
-              email: user.email,
-            });
+            let endSessionUrl: string | null;
+            try {
+              endSessionUrl = await startOver({
+                buddyId: buddy?.agent_id ?? null,
+                controller: snapshot?.controller ?? null,
+                email: user.email,
+              });
+            } catch (caught) {
+              reportFailed("start_over", failureReason(caught));
+              throw caught;
+            }
+            reportDone("start_over");
             // Signed out by the server: signing in again starts from the beginning.
             if (tenantId) forgetGetStartedVisit(user.id, tenantId);
             if (endSessionUrl !== null) {
@@ -254,10 +306,24 @@ export default function GetStartedPage() {
           providers={providers}
           readError={error}
           error={page.error ?? providersError}
+          path={path}
           refresh={refresh}
-          onBack={() => setPage({ kind: "meet" })}
-          onSkip={() => navigate(AI_PROVIDERS)}
-          onStart={(provider, login) => setPage({ kind: "setting-up", provider, login })}
+          onBack={() => {
+            reportBuddyStep("back", { path });
+            setPage({ kind: "meet" });
+          }}
+          onSkip={() => {
+            reportBuddyStep("skip", { path });
+            navigate(AI_PROVIDERS);
+          }}
+          onStart={(provider, login) => {
+            reportBuddyStep("start", {
+              provider,
+              path,
+              loginKind: givenLoginKind(login),
+            });
+            setPage({ kind: "setting-up", provider, login });
+          }}
         />
       ) : (
         <SettingUpPage
@@ -270,6 +336,7 @@ export default function GetStartedPage() {
           name={providerName(providers, page.provider)}
           login={page.login}
           person={person}
+          path={path}
           onRefused={refused}
           onCreated={openChat}
         />
@@ -371,6 +438,7 @@ function MeetPage({
   limited,
   providers,
   existing,
+  path,
   onOpen,
   onStart,
   onSetUp,
@@ -388,6 +456,7 @@ function MeetPage({
   /** The providers Switch runs; null while they load. */
   providers: ProviderInfo[] | null;
   existing: { agentId: string; name: string } | null;
+  path: DevicePath;
   onOpen: (agent: { agentId: string; name: string }) => Promise<void>;
   onStart: (provider: string) => void;
   onSetUp: () => void;
@@ -409,10 +478,14 @@ function MeetPage({
   const open = (agent: { agentId: string; name: string }) => {
     setOpening(true);
     setOpenError(null);
-    onOpen(agent).catch((caught: unknown) => {
-      setOpening(false);
-      setOpenError(message(caught, "Your chat with switch-buddy could not be opened."));
-    });
+    onOpen(agent).then(
+      () => reportBuddyStep("opened_existing", { path }),
+      (caught: unknown) => {
+        reportBuddyStep("opened_existing", { path, failure: buddyFailure(caught) });
+        setOpening(false);
+        setOpenError(message(caught, "Your chat with switch-buddy could not be opened."));
+      },
+    );
   };
 
   const main = existing ? (
@@ -473,7 +546,14 @@ function MeetPage({
                   <p className="mb-3 text-sm text-foreground">
                     switch-buddy needs a device to run on. Add one to continue.
                   </p>
-                  <Button onClick={() => setAddingDevice(true)}>Add a device</Button>
+                  <Button
+                    onClick={() => {
+                      reportBuddyStep("add_device", { path });
+                      setAddingDevice(true);
+                    }}
+                  >
+                    Add a device
+                  </Button>
                 </div>
               )}
               {useLocal && localDevice.snapshot && localDevice.snapshot.controllers.length > 0 && (
@@ -484,7 +564,10 @@ function MeetPage({
                         <span className="text-sm text-foreground-muted">Device:</span>
                         <Select
                           value={localDevice.snapshot.selected?.id ?? ""}
-                          onValueChange={(value) => localDevice.select(value)}
+                          onValueChange={(value) => {
+                            reportBuddyStep("device_picked", { path });
+                            localDevice.select(value);
+                          }}
                         >
                           <SelectTrigger aria-label="Device">
                             <SelectValue>{localDevice.snapshot.selected?.name}</SelectValue>
@@ -526,7 +609,10 @@ function MeetPage({
                     readyTag="Signed in on Switch Cloud"
                     info={null}
                   />
-                  <ConsoleHint lead="switch-buddy runs on your Switch Cloud." />
+                  <ConsoleHint
+                    lead="switch-buddy runs on your Switch Cloud."
+                    onOpen={() => reportBuddyStep("use_console", { path })}
+                  />
                 </>
               )}
             </>
@@ -677,6 +763,7 @@ function ProviderPage({
   providers,
   readError,
   error,
+  path,
   refresh,
   onBack,
   onSkip,
@@ -691,6 +778,7 @@ function ProviderPage({
   readError: string | null;
   /** Why the last login did not work, from setting up. */
   error: string | null;
+  path: DevicePath;
   /** Reads the device again now. */
   refresh: () => void;
   onBack: () => void;
@@ -724,16 +812,27 @@ function ProviderPage({
   // Picking one that needs a login leaves it alone above its login, so the login is in view.
   const signingIn = selected !== null && (!signedIn(controller, selected.id) || replacing);
   const shown = signingIn ? [selected] : cards;
+  useOnboardingPage(signingIn ? "provider_login" : null, path);
+  const select = (id: string) => {
+    if (id !== selectedId) reportBuddyStep("provider_selected", { provider: id, path });
+    setSelectedId(id);
+  };
 
   // A key the device accepted: setting up goes on once its report says so, as after any sign-in.
   useEffect(() => {
-    if (startOnceReady === null) return;
-    if (signedIn(controller, startOnceReady)) {
+    if (startOnceReady !== null && signedIn(controller, startOnceReady)) {
       setStartOnceReady(null);
       onStart(startOnceReady, null);
-      return;
     }
-    const poll = setInterval(refresh, 1500);
+  }, [startOnceReady, controller, onStart]);
+  // Until then the device is read more often, for 30 seconds from the key being accepted. Kept
+  // apart from the check above, whose inputs change with every report: the timer would start over
+  // with each one and never run out.
+  const refreshNow = useRef(refresh);
+  refreshNow.current = refresh;
+  useEffect(() => {
+    if (startOnceReady === null) return;
+    const poll = setInterval(() => refreshNow.current(), 1500);
     const giveUp = setTimeout(() => {
       setStartOnceReady(null);
       setNotShown("We couldn’t check the key just now. Try again in a moment.");
@@ -742,7 +841,7 @@ function ProviderPage({
       clearInterval(poll);
       clearTimeout(giveUp);
     };
-  }, [startOnceReady, controller, onStart, refresh]);
+  }, [startOnceReady]);
   return (
     <OnboardingSurface
       exit={exit}
@@ -780,7 +879,7 @@ function ProviderPage({
               selected={selected?.id === card.id}
               disabled={card.disabled}
               onSelect={() => {
-                setSelectedId(card.id);
+                select(card.id);
                 setKeySaved(false);
                 setCodexLogin("browser");
               }}
@@ -788,7 +887,7 @@ function ProviderPage({
                 card.disabled || card.tone === "ready" || signingIn
                   ? null
                   : () => {
-                      setSelectedId(card.id);
+                      select(card.id);
                       setCodexLogin("browser");
                     }
               }
@@ -809,7 +908,15 @@ function ProviderPage({
           ))}
         </ul>
         {signingIn && !replacing && (
-          <Button variant="ghost" size="sm" className="self-start" onClick={() => setSelectedId(null)}>
+          <Button
+            variant="ghost"
+            size="sm"
+            className="self-start"
+            onClick={() => {
+              reportBuddyStep("choose_another", { provider: selectedId, path });
+              setSelectedId(null);
+            }}
+          >
             Choose another provider
           </Button>
         )}
@@ -877,6 +984,14 @@ function ProviderPage({
                       name={selected.name}
                       kinds={selected.logins.filter((each) => each.value === "browser")}
                       onStart={(login) => onStart(selected.id, login)}
+                      onUnusable={(kind) =>
+                        reportBuddyStep("login_failed", {
+                          provider: selected.id,
+                          path,
+                          loginKind: loginKindOf(kind),
+                          failure: "invalid_login",
+                        })
+                      }
                     />
                   )
                 ) : (
@@ -889,6 +1004,7 @@ function ProviderPage({
                     }}
                     onConnected={() => {
                       refresh();
+                      reportBuddyStep("login_given", { provider: selected.id, path, loginKind: "api_key" });
                       if (replacing) {
                         setReplacing(false);
                         setKeySaved(true);
@@ -925,6 +1041,14 @@ function ProviderPage({
                 name={selected.name}
                 kinds={selected.logins}
                 onStart={(login) => onStart(selected.id, login)}
+                onUnusable={(kind) =>
+                  reportBuddyStep("login_failed", {
+                    provider: selected.id,
+                    path,
+                    loginKind: loginKindOf(kind),
+                    failure: "invalid_login",
+                  })
+                }
               />
             )}
             {keySaved && (
@@ -980,12 +1104,15 @@ function LoginForm({
   name,
   kinds,
   onStart,
+  onUnusable,
 }: {
   provider: string;
   name: string;
   /** The logins it can be given here, the first picked at first. */
   kinds: LoginKindOption[];
   onStart: (login: ProviderLogin | "browser") => void;
+  /** What was given cannot be used, which is checked here before anything is sent. */
+  onUnusable: (kind: LoginKindOption["value"]) => void;
 }) {
   const [kind, setKind] = useState(kinds[0]!.value);
   const shown = kinds.find((each) => each.value === kind) ?? kinds[0]!;
@@ -1029,6 +1156,7 @@ function LoginForm({
             : typedLogin(typed, credential),
       );
     } catch (caught) {
+      onUnusable(shown.value);
       setError(message(caught, "That login cannot be used."));
     }
   };
@@ -1050,7 +1178,10 @@ function LoginForm({
           if (!picked) return;
           void picked.text().then(
             (text) => setFile({ name: picked.name, text }),
-            () => setError(`${picked.name} could not be read.`),
+            () => {
+              onUnusable(shown.value);
+              setError(`${picked.name} could not be read.`);
+            },
           );
         }}
       />
@@ -1133,6 +1264,14 @@ function LoginForm({
   );
 }
 
+/** Why switch-buddy could not be created: every name taken, the template run
+ * refused, or the call failing. */
+function createFailure(caught: unknown): BuddyFailure {
+  if (caught instanceof BuddyNamesTaken) return "name_taken";
+  if (caught instanceof BuddyTemplateRefused || statusOf(caught) === 409) return "template_refused";
+  return buddyFailure(caught);
+}
+
 /**
  * Switch sets switch-buddy up while the person waits: the device comes up,
  * takes the login, and switch-buddy is made on it. A login the device turns
@@ -1148,6 +1287,7 @@ function SettingUpPage({
   name,
   login,
   person,
+  path,
   onRefused,
   onCreated,
 }: {
@@ -1163,10 +1303,17 @@ function SettingUpPage({
   /** What was given; null to use the sign-in the device already has. */
   login: GivenLogin;
   person: { name: string | null; email: string | null };
+  path: DevicePath;
   onRefused: (reason: string) => void;
   onCreated: (agent: { agentId: string; name: string }) => Promise<void>;
 }) {
   const useLocal = localDevice !== null;
+  const loginKind = givenLoginKind(login);
+  const step = useCallback(
+    (action: Parameters<typeof reportBuddyStep>[0], failure?: BuddyFailure) =>
+      reportBuddyStep(action, { provider, path, loginKind, failure }),
+    [provider, path, loginKind],
+  );
   const controller = localDevice?.snapshot?.selected ?? snapshot?.controller ?? null;
   const machine = snapshot?.machine ?? null;
   const up = useLocal ? localDeviceReady(controller) : deviceReady(snapshot);
@@ -1188,6 +1335,13 @@ function SettingUpPage({
     const timer = setTimeout(() => setLong(true), LONG_SETUP_MS);
     return () => clearTimeout(timer);
   }, []);
+  const reported = useRef({ ready: false, long: false, given: false, deviceError: null as string | null });
+  useEffect(() => {
+    if (long && !reported.current.long) {
+      reported.current.long = true;
+      step("long_setup");
+    }
+  }, [long, step]);
 
   // A cloud device that is asleep, or that its owner stopped, is started again.
   // A start the server refuses shows its reason; Try again asks again.
@@ -1196,13 +1350,23 @@ function SettingUpPage({
     woken.current = true;
     wakeCloudMachine(machine)
       .then(() => refresh())
-      .catch((caught: unknown) => setError(message(caught, `${deviceName} could not be started.`)));
-  }, [useLocal, machine, refresh, deviceName, attempt]);
+      .catch((caught: unknown) => {
+        step("device_failed", buddyFailure(caught));
+        setError(message(caught, `${deviceName} could not be started.`));
+      });
+  }, [useLocal, machine, refresh, deviceName, attempt, step]);
+
+  useEffect(() => {
+    if (!up || reported.current.ready) return;
+    reported.current.ready = true;
+    step("device_ready");
+  }, [up, step]);
 
   // Once it runs, it is given the login, sealed to its own key here.
   useEffect(() => {
     if (!up || !controller || providerReady || given || giving.current) return;
     if (login === null) {
+      step("login_failed", "login_expired");
       onRefused(`${name} is no longer signed in on ${deviceName}. Give it a login again.`);
       return;
     }
@@ -1227,13 +1391,21 @@ function SettingUpPage({
         setOperation(id);
         setGiven(true);
       })
-      .catch((caught: unknown) =>
-        onRefused(message(caught, `${name} could not be given to ${deviceName}.`)),
-      )
+      .catch((caught: unknown) => {
+        step(
+          "login_failed",
+          !window.isSecureContext
+            ? "https_required"
+            : !controller.public_key
+              ? "device_not_ready"
+              : buddyFailure(caught),
+        );
+        onRefused(message(caught, `${name} could not be given to ${deviceName}.`));
+      })
       .finally(() => {
         giving.current = false;
       });
-  }, [up, controller, providerReady, given, login, provider, name, deviceName, onRefused]);
+  }, [up, controller, providerReady, given, login, provider, name, deviceName, onRefused, step]);
 
   // How the device took the login up.
   useEffect(() => {
@@ -1244,8 +1416,13 @@ function SettingUpPage({
         (outcome) => {
           if (stopped || outcome.state === "pending") return;
           setOperation(null);
-          if (outcome.state === "failed") onRefused(outcome.message);
-          else refresh();
+          if (outcome.state === "failed") {
+            step(
+              "login_failed",
+              outcome.message === LOGIN_NOT_TAKEN_UP ? "login_timeout" : "login_refused",
+            );
+            onRefused(outcome.message);
+          } else refresh();
         },
         () => {},
       );
@@ -1254,7 +1431,7 @@ function SettingUpPage({
       stopped = true;
       clearInterval(timer);
     };
-  }, [operation, controller, onRefused, refresh]);
+  }, [operation, controller, onRefused, refresh, step]);
 
   // Where the browser sign-in on the device stands, until it ends.
   useEffect(() => {
@@ -1286,8 +1463,17 @@ function SettingUpPage({
   // A login it took but cannot sign in with.
   const problem = given && operation === null ? loginProblem(controller, provider, name) : null;
   useEffect(() => {
-    if (problem) onRefused(problem);
-  }, [problem, onRefused]);
+    if (!problem) return;
+    step("login_failed", "login_expired");
+    onRefused(problem);
+  }, [problem, onRefused, step]);
+
+  // The login it was given now signs it in.
+  useEffect(() => {
+    if (!given || !providerReady || reported.current.given) return;
+    reported.current.given = true;
+    step("login_given");
+  }, [given, providerReady, step]);
 
   // Signed in: switch-buddy is made there, and its Welcome chat opens.
   useEffect(() => {
@@ -1296,14 +1482,18 @@ function SettingUpPage({
     setCreating(true);
     setError(null);
     createBuddy({ controllerId: controller.id, provider, person })
-      .then(onCreated)
+      .then((agent) => {
+        step("created");
+        return onCreated(agent);
+      })
       .catch((caught: unknown) => {
+        step("create_failed", createFailure(caught));
         created.current = false;
         setCreating(false);
         setError(message(caught, "switch-buddy could not be created."));
       });
     // `attempt` lets Try again run it once more.
-  }, [up, providerReady, controller, provider, person, onCreated, attempt]);
+  }, [up, providerReady, controller, provider, person, onCreated, attempt, step]);
 
   const stage = !up ? 0 : !providerReady ? 1 : 2;
   const stateOf = (index: number): SetupStageState =>
@@ -1315,6 +1505,12 @@ function SettingUpPage({
       ? (machine.error ?? `${deviceName} did not start.`)
       : null;
   const stageLabel = useLocal ? "Getting your device ready" : `Getting ${deviceName} ready`;
+  useEffect(() => {
+    if (deviceError === reported.current.deviceError) return;
+    reported.current.deviceError = deviceError;
+    if (deviceError !== null)
+      step("device_failed", stoppedByAdmin ? "device_stopped_by_admin" : "device_error");
+  }, [deviceError, stoppedByAdmin, step]);
 
   return (
     <OnboardingSurface
@@ -1323,6 +1519,7 @@ function SettingUpPage({
         deviceError && !stoppedByAdmin ? (
           <Button
             onClick={() => {
+              step("device_retry");
               setError(null);
               cloudMachineLifecycle(machine!.machine_id, "retry", machine!.revision)
                 .then(() => refresh())
@@ -1336,6 +1533,7 @@ function SettingUpPage({
         ) : error && !creating ? (
           <Button
             onClick={() => {
+              step("try_again");
               woken.current = false;
               setError(null);
               setAttempt((count) => count + 1);

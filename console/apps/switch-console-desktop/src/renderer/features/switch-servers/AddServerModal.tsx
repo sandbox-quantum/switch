@@ -8,6 +8,7 @@ import { CircleCheck, Cloud, Globe, Info, Laptop, Server, TriangleAlert } from '
 import { observer } from 'mobx-react-lite';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { NewAgentForm } from '@renderer/features/locations/components/add-agent-modal/new-agent-form';
+import { reportOnboardingAction } from '@renderer/features/onboarding/onboarding-telemetry';
 import { HostReachabilityNotice } from '@renderer/features/remote-hosts/host-reachability-notice';
 import { UsageDataToggle } from '@renderer/features/telemetry/usage-data-line';
 import { toast } from '@renderer/lib/hooks/use-toast';
@@ -180,7 +181,12 @@ export const AddServerModal = observer(function AddServerModal(props: Props) {
   useEffect(() => {
     if (isEdit || reportedOpening.current) return;
     reportedOpening.current = true;
-    report('add_server_step', { step: openedAt, choice: openedWith, first_run: false });
+    report('add_server_step', {
+      step: openedAt,
+      choice: openedWith,
+      first_run: false,
+      rehearsal: false,
+    });
   }, [isEdit, openedAt, openedWith]);
 
   /**
@@ -195,7 +201,12 @@ export const AddServerModal = observer(function AddServerModal(props: Props) {
     const nextChoice = CHOICE_FOR_STEP[next] ?? choice;
     setChoice(nextChoice);
     setStep(next);
-    report('add_server_step', { step: next, choice: nextChoice, first_run: false });
+    report('add_server_step', {
+      step: next,
+      choice: nextChoice,
+      first_run: false,
+      rehearsal: false,
+    });
   };
   // The server the wizard just created, and the subject of every step after
   // it. Null in edit mode and on the two managed paths, which is what
@@ -266,7 +277,10 @@ export const AddServerModal = observer(function AddServerModal(props: Props) {
           initialRunLocation="cloud"
           serverId={connected.id}
           onBack={() => goToStep(connectionsOffered ? 'managedGitHub' : 'choose')}
-          onClose={() => finish(connected.id)}
+          onClose={() => {
+            reportOnboardingAction('agent_step_closed', connected.id);
+            finish(connected.id);
+          }}
         />
       </>
     );
@@ -279,7 +293,10 @@ export const AddServerModal = observer(function AddServerModal(props: Props) {
           onContinue={() => goToStep('managedAgent')}
           serverId={connected.id}
           onBack={() => goToStep('choose')}
-          onSkip={() => finish(connected.id)}
+          onSkip={() => {
+            reportOnboardingAction('connections_skipped', connected.id);
+            finish(connected.id);
+          }}
         />
       </>
     );

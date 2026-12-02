@@ -2,7 +2,11 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import { MemoryRouter } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { clearPendingInvite, storePendingInvite } from "../../data/sessionState";
+import { ApiError } from "../../data/api";
+import { report } from "../../telemetry/report";
 import LoginPage, { PRIVACY_POLICY_URL } from "./LoginPage";
+
+vi.mock("../../telemetry/report");
 
 const api = vi.hoisted(() => ({
   fetchAuthConfig: vi.fn(),
@@ -278,5 +282,90 @@ describe("LoginPage", () => {
     expect(link.getAttribute("href")).toBe(PRIVACY_POLICY_URL);
     fireEvent.click(await screen.findByRole("button", { name: "Sign up" }));
     expect(screen.getByRole("link", { name: "Privacy Policy" })).toBeTruthy();
+  });
+});
+
+describe("what the sign-in page reports", () => {
+  const reported = () => vi.mocked(report).mock.calls.map(([name, properties]) => ({ name, ...properties }));
+
+  it("a sign-in handed straight to the only identity provider, as started", async () => {
+    sessionStorage.clear();
+    api.fetchAuthConfig.mockResolvedValue(
+      config(false, { password_login_enabled: false, oidc_enabled: true, oidc_provider_label: "Okta" }),
+    );
+    const replaced: string[] = [];
+    Object.defineProperty(window, "location", {
+      value: { href: "", search: "", replace: (url: string) => replaced.push(url) },
+      configurable: true,
+    });
+    renderPage();
+    await waitFor(() => expect(replaced).toHaveLength(1));
+    expect(reported()).toContainEqual({
+      name: "onboarding_action",
+      action: "oidc_started",
+      outcome: "success",
+      failure_reason: "none",
+    });
+  });
+
+  async function signIn(password: string) {
+    renderPage();
+    type("Email", "ada@example.com");
+    fireEvent.click(screen.getByRole("button", { name: "Continue with email" }));
+    await screen.findByLabelText("Password");
+    type("Password", password);
+    fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
+  }
+
+  it("each page it arrives at, once, and a sign-in that worked", async () => {
+    api.fetchAuthConfig.mockResolvedValue(config(false));
+    auth.login.mockResolvedValue(undefined);
+    await signIn("pw");
+    await waitFor(() =>
+      expect(reported()).toContainEqual({
+        name: "onboarding_action",
+        action: "sign_in",
+        outcome: "success",
+        failure_reason: "none",
+      }),
+    );
+    const pages = reported().filter((event) => event.name === "onboarding_page");
+    expect(pages).toEqual([
+      { name: "onboarding_page", page: "sign_in", path: "none" },
+      { name: "onboarding_page", page: "password", path: "none" },
+    ]);
+  });
+
+  it("a password the server turned down, as that", async () => {
+    api.fetchAuthConfig.mockResolvedValue(config(false));
+    auth.login.mockRejectedValue(new ApiError(401, "Invalid email or password", "Invalid email or password"));
+    await signIn("wrong");
+    await waitFor(() =>
+      expect(reported()).toContainEqual({
+        name: "onboarding_action",
+        action: "sign_in",
+        outcome: "failure",
+        failure_reason: "invalid_credentials",
+      }),
+    );
+  });
+
+  it("a sign-up for an email already registered, as that", async () => {
+    api.fetchAuthConfig.mockResolvedValue(config(true));
+    auth.signUp.mockRejectedValue(new ApiError(409, "Email already registered", "Email already registered"));
+    renderPage();
+    await startSignUp();
+    type("Password", "a long password");
+    fireEvent.click(screen.getByRole("button", { name: "Create account" }));
+    await waitFor(() =>
+      expect(reported()).toContainEqual({
+        name: "onboarding_action",
+        action: "sign_up",
+        outcome: "failure",
+        failure_reason: "email_taken",
+      }),
+    );
+    expect(reported()).toContainEqual({ name: "onboarding_action", action: "mode_switched", outcome: "success", failure_reason: "none" });
+    expect(reported()).toContainEqual({ name: "onboarding_page", page: "sign_up", path: "none" });
   });
 });

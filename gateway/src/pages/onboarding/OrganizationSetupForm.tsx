@@ -12,6 +12,8 @@ import {
   needsOrganizationSignIn,
   oidcLoginUrl,
 } from "../../data/api";
+import { failureReason } from "../../telemetry/failure";
+import { reportDone, reportFailed } from "../../telemetry/onboarding";
 
 /** What makes a name the organization's account can't take, as it would
  * say it; null for one it takes. The same rules the account service checks,
@@ -46,8 +48,10 @@ export default function OrganizationSetupForm({ landing }: { landing: string }) 
     setSignInAgain(false);
     try {
       await createTenant(name.trim());
+      reportDone("workspace_created");
       window.location.assign(landing);
     } catch (err) {
+      reportFailed("workspace_created", failureReason(err));
       setSignInAgain(needsOrganizationSignIn(err));
       setError(err instanceof Error ? err.message : "Could not set up the organization");
       setSubmitting(false);

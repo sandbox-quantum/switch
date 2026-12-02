@@ -24,6 +24,7 @@ from switch_core.management import agent_operations
 from switch_core.telemetry import agent_replies
 from switch_core.telemetry.agent_replies import report_agent_reply, unanswered_outcome
 from switch_core.telemetry.origins import BUDDY_TEMPLATE_ID
+from switch_core.telemetry.pseudonyms import Pseudonyms
 from switch_core.telemetry.service import TelemetryService
 from switch_core.telemetry.sink import TelemetryRecord
 from tests.telemetry_records import declared
@@ -49,6 +50,7 @@ def _service(sink: _RecordingSink) -> TelemetryService:
         telemetry_environment="prod",
         telemetry_internal=False,
         deployment_kind="self_hosted",
+        pseudonyms=Pseudonyms(bytes(32)),
     )
 
 

@@ -1115,6 +1115,10 @@ nothing on an AuthKit sign-in's button: shown as the dashboard's own default. */
 - name: FRONTEND_BASE_URL
   value: {{ .Values.switchCore.frontendBaseUrl | quote }}
 {{- end }}
+{{- if .Values.switchCore.trustAppUrl }}
+- name: TRUST_APP_URL
+  value: {{ .Values.switchCore.trustAppUrl | quote }}
+{{- end }}
 {{- if .Values.switchCore.gatewayPublicUrl }}
 - name: GATEWAY_PUBLIC_URL
   value: {{ .Values.switchCore.gatewayPublicUrl | quote }}
