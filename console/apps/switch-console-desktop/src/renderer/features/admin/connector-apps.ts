@@ -268,6 +268,15 @@ export function audienceText(audience: Audience): string {
 }
 
 const GOOGLE_CLOUD = 'https://console.cloud.google.com';
+/** A Setup page in whichever Salesforce org the admin signs in to. */
+const salesforceSetup = (page: string): string =>
+  `https://login.salesforce.com/?startURL=${encodeURIComponent(`/lightning/setup/${page}`)}`;
+/** The OAuth scopes as Salesforce's picker names them. */
+const SALESFORCE_SCOPES: Record<string, string> = {
+  mcp_api: 'Access Salesforce hosted MCP servers (mcp_api)',
+  refresh_token: 'Perform requests at any time (refresh_token)',
+  openid: 'Access unique user identifiers (openid)',
+};
 
 /** The addresses to register, in one step: a vendor that matches the port needs every one. */
 function redirectStep(intro: string, redirects: string[]): Instruction {
@@ -346,13 +355,13 @@ export function setupInstructions(
       {
         text: 'This needs a Developer Edition or paid org: a trial has no SObject Mutations. In Setup, type MCP in Quick Find, open the MCP page it finds, and activate SObject Mutations. Leave SObject All and SObject Deletes off: they delete records.',
         copy: [],
-        link: null,
+        link: { label: 'Open in Salesforce', href: salesforceSetup('McpServer/home') },
         items: [],
       },
       {
         text: "In Setup, type external client in Quick Find, open External Client App Manager, and choose New External Client App. Connected Apps don't work with Salesforce's hosted MCP.",
         copy: [],
-        link: null,
+        link: { label: 'New External Client App', href: salesforceSetup('ManageExternalClientApplication/create') },
         items: [],
       },
       {
@@ -366,7 +375,7 @@ export function setupInstructions(
         text: 'Under OAuth Scopes, add exactly these:',
         copy: [],
         link: null,
-        items: scopeRows(app.scopes),
+        items: app.scopes.map((scope) => SALESFORCE_SCOPES[scope] ?? scope),
       },
       {
         text: 'Under Security, tick Require Secret for Web Server Flow and Issue JSON Web Token (JWT)-based access tokens for named users. PKCE is already on. Fill in Contact Email and create the app.',
