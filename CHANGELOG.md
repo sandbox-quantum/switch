@@ -549,6 +549,15 @@ version of their own to them without also giving them a release of their own.
   or skipped.
 
 #### Security
+- **The agent-registration service account can't be deleted.** Agents added
+  with `AGENT_REGISTRATION_TOKEN` belong to it, and it keeps the record of
+  revoked registration tokens, so deleting it stopped token registration
+  until the next restart and then let a revoked token work again.
+  `switch-accounts delete` and account deletion refuse it, saying why, and an
+  organization purge keeps it, as it keeps the server's administrator
+  account. An account something else put at its address is not protected:
+  deleting it is how to clear the way for the real one, and the startup
+  error now says so instead of asking for a database edit.
 - **The dashboard's react-router is 7.18.7,** past an advisory where a URL
   with a long run of slashes made its route matching use excessive CPU
   (GHSA-x8j4-g9rr-8j87).
