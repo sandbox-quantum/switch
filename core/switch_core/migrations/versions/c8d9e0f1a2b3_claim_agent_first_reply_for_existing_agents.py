@@ -1,7 +1,7 @@
 """claim agent_first_reply for every agent that already exists
 
 Revision ID: c8d9e0f1a2b3
-Revises: 5a3eb69967ad
+Revises: a6d3f1c8e925
 
 `agent_first_reply` reports an agent's time from creation to its first post,
 once per agent, guarded by a claim in `telemetry_milestones`. An agent that
@@ -19,7 +19,7 @@ from collections.abc import Sequence
 from alembic import op
 
 revision: str = "c8d9e0f1a2b3"
-down_revision: str | Sequence[str] | None = "5a3eb69967ad"
+down_revision: str | Sequence[str] | None = "a6d3f1c8e925"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
