@@ -1766,6 +1766,28 @@ export async function answerTeamSurvey(answers: TeamSurveyAnswers): Promise<Team
   return jsonRequest<TeamSurvey>("/auth/me/team-survey", "PUT", answers);
 }
 
+/** A message for Switch support, from the Contact support dialog (Switch
+ * Cloud only). `page` is where it was sent from, for context. */
+export interface SupportRequestInput {
+  subject: string;
+  message: string;
+  page?: string;
+}
+
+export interface SupportRequestSent {
+  /** The address it went to. */
+  sent_to: string;
+}
+
+/** E-mails Switch support, replying to the signed-in person. The server
+ * limits how many each person and workspace may send (429, with when to try
+ * again), and answers 503 when it cannot send e-mail at all. */
+export async function sendSupportRequest(
+  input: SupportRequestInput,
+): Promise<SupportRequestSent> {
+  return jsonRequest<SupportRequestSent>("/support/requests", "POST", input);
+}
+
 /** The license Switch is offered under; `version` changes with its text. */
 export interface LicenseText {
   version: string;
