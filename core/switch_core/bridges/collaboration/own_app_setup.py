@@ -31,7 +31,9 @@ SLACK_CREATE_APP = "https://api.slack.com/apps"
 SLACK_APP_NAME = "Agent Switch"
 
 #: The events Switch reads: messages, with their edits and deletions, in every
-#: kind of conversation the bot is in, and a channel being deleted or archived.
+#: kind of conversation the bot is in, a channel being deleted or archived, and
+#: `agent_session_stopped`: someone pressed Slack's own Stop on an agent's
+#: session. Without that one Slack shows a loading indicator nobody can press.
 SLACK_BOT_EVENTS = (
     "message.channels",
     "message.groups",
@@ -41,7 +43,14 @@ SLACK_BOT_EVENTS = (
     "channel_archive",
     "group_deleted",
     "group_archive",
+    "agent_session_stopped",
 )
+
+#: Commands typed with `!` only, never registered as slash commands: the
+#: create-app link carries the whole manifest and has a length budget
+#: (`slack_create_url`). `!work-threads` is an experiment a room admin turns on
+#: by typing it.
+_NOT_SLASH = frozenset({"work-threads"})
 
 #: Slack refuses a slash command description longer than this.
 _SLACK_DESCRIPTION_MAX = 100
@@ -107,7 +116,12 @@ def slack_manifest(flags: Mapping[str, bool]) -> dict[str, Any]:
     for command in commands_for(flags):
         # Only a command that does something is registered with Slack, and a
         # hidden one or one with no description is kept out of the listing.
-        if command.handler is None or command.hidden or not command.description.strip():
+        if (
+            command.handler is None
+            or command.hidden
+            or command.name in _NOT_SLASH
+            or not command.description.strip()
+        ):
             continue
         entry: dict[str, Any] = {
             "command": f"/{command.name}",

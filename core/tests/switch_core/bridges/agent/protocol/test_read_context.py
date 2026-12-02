@@ -253,6 +253,45 @@ class TestEntries:
         assert root["id"] == "$part1"
         assert [a["filename"] for a in root["attachments"]] == ["two.pdf"]
 
+    async def test_a_group_the_window_cut_is_read_with_its_text(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        """A page whose edge falls between a two-file message's parts still
+        returns it led by its first part, which carries the text, rather
+        than captioned with the second file's name."""
+        async with session_factory() as session:
+            room_id, client_id = await _make_room(session)
+            for index, (event_id, body, name) in enumerate(
+                [("$part0", "two files", "one.pdf"), ("$part1", "two.pdf", "two.pdf")]
+            ):
+                await _write(
+                    session,
+                    room_id,
+                    client_id,
+                    event_id,
+                    body=body,
+                    at=index,
+                    msgtype="m.file",
+                    attachments=[
+                        MessageAttachment(uri=f"mxc://s/{name}", filename=name)
+                    ],
+                    content={
+                        "body": body,
+                        ATTACHMENT_GROUP_KEY: {"id": "g1", "index": index, "total": 2},
+                    },
+                )
+            await session.commit()
+
+        result = await _service(session_factory).read_context(
+            "agent-1", room_id, limit=1
+        )
+
+        [thread] = result["threads"]
+        root = thread["root"]
+        assert root["id"] == "$part0"
+        assert root["body"] == "two files"
+        assert [a["filename"] for a in root["attachments"]] == ["one.pdf", "two.pdf"]
+
     async def test_an_arrival_is_labelled_and_phrased_on_read(
         self, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:
@@ -491,6 +530,46 @@ class TestTruncation:
 
 
 class TestWindowing:
+    async def test_paging_back_from_a_cut_group_skips_nothing(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        """`oldest_timestamp` is the page's own edge, not the earlier part of a
+        cut group read in to give it its text: someone else's message posted
+        between the parts is on the next page."""
+        async with session_factory() as session:
+            room_id, client_id = await _make_room(session)
+            for event_id, body, at, index in [
+                ("$part0", "two files", 0, 0),
+                ("$between", "", 1, None),
+                ("$part1", "two.pdf", 2, 1),
+            ]:
+                if index is None:
+                    await _write(session, room_id, client_id, event_id, at=at)
+                    continue
+                await _write(
+                    session,
+                    room_id,
+                    client_id,
+                    event_id,
+                    body=body,
+                    at=at,
+                    msgtype="m.file",
+                    attachments=[MessageAttachment(uri=f"mxc://s/{at}", filename=body)],
+                    content={
+                        "body": body,
+                        ATTACHMENT_GROUP_KEY: {"id": "g1", "index": index, "total": 2},
+                    },
+                )
+            await session.commit()
+
+        service = _service(session_factory)
+        first = await service.read_context("agent-1", room_id, limit=1)
+        assert first["oldest_timestamp"] == _ms(2)
+        second = await service.read_context(
+            "agent-1", room_id, before_ms=first["oldest_timestamp"]
+        )
+        assert "$between" in [t["root"]["id"] for t in second["threads"]]
+
     async def test_before_excludes_the_boundary(
         self, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:

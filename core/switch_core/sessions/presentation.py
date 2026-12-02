@@ -3,7 +3,7 @@
 import logging
 from collections.abc import Awaitable, Callable
 
-from sqlalchemy import Row, select
+from sqlalchemy import Row, Select, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from switch_core.db.models import (
@@ -41,37 +41,54 @@ async def notification_recipient(
     """
     if surface == "slack" and thread_id:
         return None
-    members = (
+    return await asker_account(
+        db, bridge_id=bridge_id, room_id=room_id, actor_id=actor_id
+    ) or await _claimed_by(db, bridge_id, room_id, agent.owner_id)
+
+
+async def asker_account(
+    db: AsyncSession, *, bridge_id: str, room_id: str, actor_id: str | None
+) -> str | None:
+    """The platform account of whoever asked, among the room's people on this
+    bridge, or None when that is not known.
+
+    Unlike `notification_recipient`, never the agent's owner instead: for what
+    is addressed to the person waiting on a turn (a live activity stream, the
+    session listed in their own agents list), someone else is the wrong one.
+    """
+    if actor_id is None:
+        return None
+    actor: str | None = await db.scalar(
+        _members(bridge_id, room_id)
+        .join(Client, Client.id == ExternalUser.client_id)
+        .where(Client.transport_user_id == actor_id)
+        .order_by(ExternalUser.id)
+        .limit(1)
+    )
+    return actor or await _claimed_by(db, bridge_id, room_id, actor_id)
+
+
+def _members(bridge_id: str, room_id: str) -> Select[tuple[str]]:
+    return (
         select(ExternalUser.external_user_id)
         .join(ClientRoom, ClientRoom.client_id == ExternalUser.client_id)
         .where(ExternalUser.bridge_id == bridge_id, ClientRoom.room_id == room_id)
     )
 
-    async def claimed_by(user_id: str | None) -> str | None:
-        if not user_id:
-            return None
-        claimant: str | None = await db.scalar(
-            members.join(
-                ExternalUserClaim, ExternalUserClaim.external_user_id == ExternalUser.id
-            )
-            .where(ExternalUserClaim.user_id == user_id)
-            .order_by(ExternalUser.id)
-            .limit(1)
-        )
-        return claimant
 
-    async def initiator() -> str | None:
-        if actor_id is None:
-            return None
-        actor = await db.scalar(
-            members.join(Client, Client.id == ExternalUser.client_id)
-            .where(Client.transport_user_id == actor_id)
-            .order_by(ExternalUser.id)
-            .limit(1)
-        )
-        return actor or await claimed_by(actor_id)
-
-    return await initiator() or await claimed_by(agent.owner_id)
+async def _claimed_by(
+    db: AsyncSession, bridge_id: str, room_id: str, user_id: str | None
+) -> str | None:
+    if not user_id:
+        return None
+    claimant: str | None = await db.scalar(
+        _members(bridge_id, room_id)
+        .join(ExternalUserClaim, ExternalUserClaim.external_user_id == ExternalUser.id)
+        .where(ExternalUserClaim.user_id == user_id)
+        .order_by(ExternalUser.id)
+        .limit(1)
+    )
+    return claimant
 
 
 async def request_card_recipient(

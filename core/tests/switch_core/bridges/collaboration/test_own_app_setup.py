@@ -45,7 +45,9 @@ class TestSlackManifest:
         assert {c["command"] for c in manifest["features"]["slash_commands"]} == {
             f"/{command.name}"
             for command in COMMANDS
-            if command.description.strip() and not command.hidden
+            if command.description.strip()
+            and not command.hidden
+            and command.name != "work-threads"
         }
 
     def test_shows_the_apps_messages_but_takes_none(self) -> None:
@@ -238,3 +240,8 @@ class TestWhatLinkingAnAccountNeeds:
                 await check_slack(http, bot_token="xoxb-1", app_token="xapp-1")
         assert "missing the commands, im:write scopes" in str(refused.value)
         assert "Interactivity" in str(refused.value)
+
+
+def test_work_threads_is_typed_rather_than_a_slash_command() -> None:
+    names = {c["command"] for c in slack_manifest(ALL_ON)["features"]["slash_commands"]}
+    assert "/work-threads" not in names
