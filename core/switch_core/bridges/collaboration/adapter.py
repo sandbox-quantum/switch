@@ -46,6 +46,7 @@ from switch_core.bridges.collaboration.models import (
     InboundMessage,
     InboundMessageDeleted,
     InboundMessageEdited,
+    InboundReaction,
     InboundUserJoin,
     InboundUserLeave,
     KnownUserLabel,
@@ -56,6 +57,7 @@ from switch_core.bridges.collaboration.models import (
 )
 from switch_core.bridges.collaboration.session.renderers import (
     MARKDOWN,
+    RUNNING_CLOCK_SECONDS,
     Markup,
     RequestReference,
 )
@@ -84,6 +86,22 @@ if TYPE_CHECKING:
     from switch_core.db.models import Agent
 
 logger = logging.getLogger(__name__)
+
+# What a direct message to the app is answered with (`lobby_notice`). The
+# hello is for a platform where writing to the bot is how Switch comes to know
+# someone (Telegram's Start), where a reply to an agent's message is what
+# reaches it in a group.
+LOBBY_HELLO = (
+    "👋 Hello! Switch has seen your account. Go back to Switch Console to "
+    "finish linking it. Agents don't answer here: add one to a group and "
+    "reply to its messages there."
+)
+
+LOBBY_DEPRECATION_NOTICE = (
+    "👋 This isn't where you talk to agents — direct messages to the Switch "
+    "app aren't routed to anyone. Head to a channel and @-mention an agent "
+    "there to start collaborating."
+)
 
 
 @dataclass(frozen=True)
@@ -188,6 +206,12 @@ class TurnActivity:
     # yet redrawn still names A after B has started, so a press on it is refused
     # for naming an ended turn rather than silently stopping B.
     interrupt_turn_id: str | None = None
+    # What the turn is held up on, while it runs: "approval" when one of its
+    # permission requests is open, "answer" when one of its questions is. A
+    # call waiting on permission is still marked in progress by its host, so
+    # without this a status reads as running the very thing it is waiting to
+    # be allowed to run.
+    awaiting: Literal["approval", "answer"] | None = None
 
 
 @dataclass(frozen=True)
@@ -472,7 +496,11 @@ class ActivityMarkRefused(RuntimeError):
 #: agent holding it behind something else and not started, which is a different
 #: thing to be told and is why it is a mark of its own rather than a second
 #: meaning for the first.
-ActivityMark = Literal["working", "queued"]
+#:
+#: "done" and "stopped" are how a turn ended, left on the message for good on a
+#: platform that takes the turn's status down once it ends well
+#: (`removes_finished_status`): there the mark is the record.
+ActivityMark = Literal["working", "queued", "done", "stopped"]
 
 #: How a platform refused a send, for a caller deciding whether to send it again.
 #:
@@ -605,6 +633,20 @@ class PlatformAdapter(ABC):
     #: knew about.
     broadcasts_thread_replies: ClassVar[bool] = False
 
+    #: Whether what Switch says in answer to a message at the channel root goes
+    #: in a thread under that message.
+    #:
+    #: True where a thread reply is the quiet place for it, as on Slack, which
+    #: shows it under the message without adding to the channel.
+    #:
+    #: False where every new thread is a conversation of its own that people are
+    #: subscribed to and shown in their sidebar, as on Discord. There a turn's
+    #: activity, a command's result and a notice Switch posts for an agent stay
+    #: in the channel beside the message they answer, and a thread is used only
+    #: when the person was already in one. Whatever an agent itself chooses to
+    #: thread is left where it put it.
+    threads_answers_to_root_messages: ClassVar[bool] = True
+
     #: The token that pages every member of a channel, for a room-wide mention.
     #:
     #: None where the platform has none a bot can send. A room-wide mention
@@ -626,6 +668,40 @@ class PlatformAdapter(ABC):
     #: rather than rewriting the post a reader is in the middle of, and the
     #: final update still shows what the turn actually took.
     redraws_for_elapsed_time: ClassVar[bool] = False
+
+    #: How often a running turn's clock moves, where `redraws_for_elapsed_time`.
+    #:
+    #: A minute where the status shows whole minutes (Slack); seconds would sit
+    #: still between redraws. Shorter where the status shows seconds and is
+    #: watched for them.
+    clock_redraw_seconds: ClassVar[float] = RUNNING_CLOCK_SECONDS
+
+    #: How long into a turn its clock alone still earns a redraw, or None for
+    #: as long as the turn runs.
+    #:
+    #: Set where the platform limits edits to older messages: past this the
+    #: status changes only when the turn does, and the adapter shows its time
+    #: some way that needs no edit.
+    clock_redraws_for_seconds: ClassVar[float | None] = None
+
+    #: Whether a turn's status is taken down once the turn ends well, leaving
+    #: a mark on the asking message saying how it ended ("done", "stopped").
+    #:
+    #: False keeps the status as the record of the turn. True where the status
+    #: is a line in the conversation itself and a finished one is only in the
+    #: way: the reply is there, the mark says the agent finished, and the turn's
+    #: activity is reached some other way the adapter offers. A turn that
+    #: failed keeps its status, since somebody has to act on it. The adapter
+    #: implements `remove_publication` and the two marks.
+    removes_finished_status: ClassVar[bool] = False
+
+    #: Whether an attention post is taken down once nobody has to act.
+    #:
+    #: False redraws it into the turn's plain state, which keeps the place it
+    #: was posted. True removes it, where a message left saying only that the
+    #: turn is running or done is a second status nobody needs; the adapter
+    #: implements `remove_publication`.
+    removes_cleared_attention: ClassVar[bool] = False
 
     supports_activity_reactions: ClassVar[bool] = False
 
@@ -856,6 +932,10 @@ class PlatformAdapter(ABC):
         self._on_channel_removed: (
             Callable[[InboundChannelRemoved], Awaitable[None]] | None
         ) = None
+        # Set by set_reaction_handler. Called when someone adds a reaction to a
+        # post or takes one off, on a platform that tells a bot; unset, the
+        # reaction is dropped.
+        self._on_reaction: Callable[[InboundReaction], Awaitable[None]] | None = None
         # Set by set_channel_migration_handler. Called with (old_id, new_id)
         # when the platform reissues a channel's id.
         self._on_channel_migrated: Callable[[str, str], Awaitable[None]] | None = None
@@ -1418,6 +1498,36 @@ class PlatformAdapter(ABC):
         """A rendered notice, and under it whatever the adapter already drew."""
         return rendered if drawn is None else f"{rendered}\n{drawn}"
 
+    async def answer_thread(self, channel_id: str, root_ref: str) -> str | None:
+        """Where something Switch says in answer to the post `root_ref` goes:
+        the thread root to post it under, or None for the channel itself.
+
+        For Switch's own words only: a command's result, a notice, an
+        automatic reply. Whatever an agent wrote goes where it put it.
+
+        Under `root_ref` where answers to a channel message are threaded
+        (`threads_answers_to_root_messages`). Elsewhere under it only when a
+        thread already hangs from it, which is also how an answer to a post
+        made inside a thread stays in that thread; otherwise beside it in the
+        channel. No thread is ever opened for the answer there.
+        """
+        if self.threads_answers_to_root_messages:
+            return root_ref
+        if await self.thread_exists_under(channel_id, root_ref):
+            return root_ref
+        return None
+
+    async def thread_exists_under(self, channel_id: str, root_ref: str) -> bool:
+        """Whether a thread already hangs from the post `root_ref` in
+        `channel_id`.
+
+        Asked by `answer_thread` only where `threads_answers_to_root_messages`
+        is False. True here, so a platform that turns the flag off without
+        saying how to look keeps threading the way it always has, rather than
+        moving into the channel something that may belong in a thread.
+        """
+        return True
+
     def _bridge_display_name(self) -> str:
         return "Switch"
 
@@ -1453,6 +1563,30 @@ class PlatformAdapter(ABC):
         ("tag @agent when you need me") by default; a platform where tagging
         an agent does not reach it in this channel says what does."""
         return greeting
+
+    def replies_and_commands_hint(self) -> str:
+        """How to get a message to an agent in a channel that hands the bot
+        only replies, mentions of it and commands
+        (`sees_only_replies_and_commands`), as the sentence that ends the
+        no-agents notice there. By default a reply to the agent's message,
+        which is what reaches a Telegram bot in a group with Group Privacy
+        on."""
+        return (
+            "This chat shows me only replies and commands, so once an agent is "
+            "in the room, reply to its messages to talk to it."
+        )
+
+    def lobby_notice(self, command: str | None) -> str:
+        """What a direct message to the app is answered with: the app's
+        direct chat is never a room. `command` is the in-room command the
+        message ran, or None for an ordinary message.
+
+        Where there is no directory (Telegram), writing to the bot is how
+        Switch comes to know someone and Start is how they first do, so it is
+        answered as the hello it is; elsewhere it is pointed at a channel."""
+        if command == "start" or not self.supports_directory_search:
+            return LOBBY_HELLO
+        return LOBBY_DEPRECATION_NOTICE
 
     def take_further_refs(self, message_ref: str) -> list[str]:
         """The platform's other posts for the message just posted as
@@ -2522,6 +2656,43 @@ class PlatformAdapter(ABC):
             InboundChannelRemoved(channel_id=channel_id, deleted=deleted)
         )
 
+    def set_reaction_handler(
+        self, handler: Callable[[InboundReaction], Awaitable[None]]
+    ) -> None:
+        """Install the callback for a reaction added to a post or taken off
+        it. Reactions are only counted (`message_reaction`): nothing in a room
+        follows them.
+
+        An adapter reports them through `report_reaction`, on a platform that
+        delivers them to a bot, leaving out the marks its own bot adds."""
+        self._on_reaction = handler
+
+    async def report_reaction(
+        self,
+        channel_id: str,
+        message_ref: str,
+        *,
+        sender_id: str,
+        reaction: str,
+        custom: bool,
+        added: bool,
+    ) -> None:
+        """Tell the bridge `sender_id` added (`added`) or took off `reaction`
+        on the post `message_ref`, in the form `InboundMessage.message_ref`
+        carries."""
+        if self._on_reaction is None:
+            return
+        await self._on_reaction(
+            InboundReaction(
+                channel_id=channel_id,
+                message_ref=message_ref,
+                sender_id=sender_id,
+                reaction=reaction,
+                custom=custom,
+                added=added,
+            )
+        )
+
     def set_channel_rename_handler(
         self, handler: Callable[[str, str, str], Awaitable[None]]
     ) -> None:
@@ -2640,7 +2811,7 @@ class PlatformAdapter(ABC):
 
         `text` is Switch Markdown. It goes to the sender alone the way
         `notify_privately` reaches them, and otherwise into the channel the
-        command came from, threaded under it, as the bridge. A direct
+        command came from, as the bridge, where `answer_thread` says. A direct
         conversation is private already; a group DM is not. A platform with a
         private reply to the command itself, carried in `command.reply_ref`,
         overrides this to use it first.
@@ -2677,10 +2848,13 @@ class PlatformAdapter(ABC):
                     command.channel_id,
                     exc_info=True,
                 )
+        root_ref = command.root_id or command.message_ref
         await self.admin_message(
             command.channel_id,
             text,
-            command.root_id or command.message_ref,
+            None
+            if root_ref is None
+            else await self.answer_thread(command.channel_id, root_ref),
         )
 
     def direct_prompt_unavailable(self) -> str | None:

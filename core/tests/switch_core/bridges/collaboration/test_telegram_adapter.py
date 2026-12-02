@@ -916,7 +916,9 @@ def test_an_oversize_attachment_is_disclosed_not_dropped() -> None:
 
     assert seen[0].attachments == []
     assert seen[0].attachment_failures[0].filename == "huge.bin"
-    assert "exceeds" in seen[0].attachment_failures[0].reason
+    assert seen[0].attachment_failures[0].reason == (
+        "it is larger than 100 bytes, the size limit for files"
+    )
 
 
 def test_the_bot_api_download_ceiling_applies_even_when_the_bridge_allows_more() -> (
@@ -953,7 +955,9 @@ def test_a_failed_download_is_disclosed_not_dropped() -> None:
     )
 
     assert seen[0].attachments == []
-    assert "download failed" in seen[0].attachment_failures[0].reason
+    assert seen[0].attachment_failures[0].reason == (
+        "Switch couldn't download it from Telegram"
+    )
 
 
 # ── Outbound messaging ───────────────────────────────────────────────────────
@@ -1808,6 +1812,7 @@ def test_starting_begins_polling_and_learns_the_bot_id() -> None:
         "edited_channel_post",
         "my_chat_member",
         "callback_query",
+        "message_reaction",
     ]
 
 

@@ -282,6 +282,10 @@ class ServerAuditAction(StrEnum):
     # key), and what it had Switch Trust delete (`accounts/purge_elsewhere.py`).
     ORGANIZATION_PURGE_WORKOS = "organization.purge_workos"
     ORGANIZATION_PURGE_TRUST = "organization.purge_trust"
+    # The operator exported everything Switch holds for an organization at
+    # its owner's request (`accounts/organization_export.py`): the archive's
+    # digest and what it held. Changes nothing else.
+    ORGANIZATION_EXPORTED = "organization.exported"
     # WorkOS refused where the directory mirror had got to in its events, and
     # the mirror started again from now, with a full check of every linked
     # organization.
@@ -295,6 +299,12 @@ class ServerAuditAction(StrEnum):
     HOSTED_USER_PAUSED = "hosted.user_paused"
     HOSTED_USER_RESUMED = "hosted.user_resumed"
     HOSTED_BOX_RESTARTED = "hosted.box_restarted"
+    # A hosted agents v2 box asked its egress proxy for a host on a threat list
+    # (a policy `halt` host category): the box, the host, the list, and what
+    # Core did about it (`gateway/hosted_network.py`): its owner suspended by
+    # the operator and the box stopped, or why not. One per hit the box
+    # cluster reports; the security line it writes pages.
+    HOSTED_BOX_EGRESS_THREAT = "hosted.box_egress_threat"
     HOSTED_MACHINE_DRAINED = "hosted.machine_drained"
     HOSTED_ADMIN_CHANGE = "hosted.admin_change"
     # Core asks the provisioner for a new user's box; claims and the

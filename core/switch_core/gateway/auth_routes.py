@@ -82,6 +82,7 @@ from switch_core.gateway.auth import (
     signed_in_now,
     signup_refused_by_edge,
     tenants_held_by,
+    tenants_with_invitations_for,
     verify_password_off_loop,
 )
 from switch_core.gateway.dependencies import (
@@ -105,7 +106,9 @@ from switch_core.gateway.dependencies import (
     get_system_session,
     get_template_store,
     get_user_store,
+    telemetry_user_id,
 )
+from switch_core.gateway.email_domains import email_kind
 from switch_core.gateway.hosted_machines import (
     MachineUnavailable,
     ensure_machine,
@@ -147,6 +150,9 @@ from switch_core.organization_directory import OrganizationDirectory
 from switch_core.providers.hosted import HostedControllerSettings
 from switch_core.room_service import RoomService
 from switch_core.telemetry import emit_safely
+from switch_core.telemetry.ages import age_days
+from switch_core.telemetry.attribution import bind_person
+from switch_core.telemetry.catalogue import HEARD_FROM
 from switch_core.tenant_context import tenant_scope
 from switch_core.version import server_declaration
 from switch_core.visibility.box_provision import ask_for_box
@@ -154,6 +160,25 @@ from switch_core.visibility.guards import get_operator_list
 from switch_core.visibility.operators import OperatorList
 
 logger = logging.getLogger(__name__)
+
+# Where the link to the sign-up page came from, as the web dashboard read it
+# from the link's `utm_source` into one of `HEARD_FROM`'s categories. A header
+# rather than a field of the strict body, so a server without it ignores it.
+REFERRAL_HEADER = "x-switch-referral"
+
+
+def signup_referral(request: Request) -> str:
+    """The sign-up's `referral`: the category the dashboard sent, `none` when
+    it sent none, and `other` for a value that is not one, which no dashboard
+    of this server's sends."""
+    sent = request.headers.get(REFERRAL_HEADER)
+    if sent is None:
+        return "none"
+    if sent in HEARD_FROM.values:
+        return sent
+    logger.warning("A sign-up carried a referral that is not a category: %r", sent[:40])
+    return "other"
+
 
 router = APIRouter()
 
@@ -181,7 +206,13 @@ def _session_response(user: User) -> SessionUserResponse:
         created_at=str(user.created_at),
         has_password=user.password_hash is not None,
         server=_gateway_declaration(),
+        telemetry_user_id=telemetry_user_id(user.id),
     )
+
+
+def _telemetry_enabled() -> bool:
+    telemetry = current_telemetry()
+    return telemetry is not None and telemetry.enabled is True
 
 
 @router.get("/version")
@@ -251,6 +282,8 @@ async def login(
         details={"tenant_id": tenant_claim},
     )
     await session.commit()
+    bind_person(user.id)
+    emit_safely(current_telemetry(), "signed_in", {"method": "password"})
     set_session_cookie(
         response,
         user,
@@ -394,7 +427,25 @@ async def signup(
         await count_signup(session, config, address)
         await session.commit()
         logger.info("Signed up user %s", user.id)
-        emit_safely(current_telemetry(), "account_created", {"method": "signup"})
+        bind_person(user.id)
+        emit_safely(
+            current_telemetry(),
+            "account_created",
+            {
+                "method": "signup",
+                "email_kind": email_kind(user.email),
+                "with_invitation": bool(
+                    await tenants_with_invitations_for(session_factory, user.email)
+                ),
+                "referral": signup_referral(request),
+            },
+        )
+        if joins_tenant_zero:
+            emit_safely(
+                current_telemetry(),
+                "workspace_member_joined",
+                {"via": "default_workspace", "role": "member"},
+            )
 
         set_session_cookie(
             response,
@@ -646,6 +697,8 @@ async def auth_config(
         ],
         oidc_browser_handoff=config.gateway_sso_enabled,
         signup_mode=config.gateway_signup_mode,
+        telemetry_enabled=_telemetry_enabled(),
+        deployment_kind=config.deployment_kind,
     )
 
 
@@ -991,6 +1044,10 @@ async def delete_my_account(
     # not held through a deletion that opens sessions of its own per workspace,
     # nor while WorkOS is asked to end the account's sign-ins.
     await session.commit()
+    workspace_count = len(
+        await list_tenant_memberships(session_factory, user_store, user.id)
+    )
+    age = age_days(user.created_at)
     here = session_identity(request)
     this_browser = (
         None
@@ -1019,6 +1076,11 @@ async def delete_my_account(
     except AccountDeletionIncomplete as incomplete:
         await _tell_admins_of_incomplete_deletion(session, notices, incomplete)
         raise
+    emit_safely(
+        current_telemetry(),
+        "account_deleted",
+        {"age_days": age, "workspace_count": workspace_count},
+    )
     background.add_task(notices.send_all, changes)
     response.delete_cookie("switch_auth", path="/")
     # Its row went with the account; its AuthKit session is ended here, and

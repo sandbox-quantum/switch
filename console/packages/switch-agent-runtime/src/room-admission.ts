@@ -1,3 +1,4 @@
+import { agentFetch, RelayNotProvenError } from './relay-auth';
 import type { SwitchCredentials } from './types';
 
 /**
@@ -119,10 +120,9 @@ export class SwitchRoomAdmissions {
   ): Promise<unknown> {
     let response: Response;
     try {
-      response = await fetch(`${this.creds.apiEndpoint}/sessions/${path}`, {
+      response = await agentFetch(this.creds, `${this.creds.apiEndpoint}/sessions/${path}`, {
         method: body === undefined ? 'GET' : 'POST',
         headers: {
-          Authorization: `Bearer ${this.creds.token}`,
           ...(body === undefined ? {} : { 'Content-Type': 'application/json' }),
         },
         body: body === undefined ? undefined : JSON.stringify(body),
@@ -131,6 +131,10 @@ export class SwitchRoomAdmissions {
       });
     } catch (error) {
       if (signal.aborted) throw error;
+      // Answered, but not by a relay that proved itself: retried, as the port
+      // is the real relay's again once its controller is back.
+      if (error instanceof RelayNotProvenError)
+        throw new RoomAdmissionError('RELAY_NOT_PROVEN', error.message, true);
       throw new RoomAdmissionError('UNREACHABLE', `Switch is unreachable: ${String(error)}`, true);
     }
     if (!response.ok) {

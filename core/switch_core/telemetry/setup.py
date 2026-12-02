@@ -9,6 +9,7 @@ every call site would have to remember to check.
 from __future__ import annotations
 
 import logging
+import secrets
 from datetime import datetime
 
 import httpx
@@ -21,6 +22,7 @@ from switch_core.telemetry.deployment import (
     record_telemetry_switch,
     settle_from_evidence,
 )
+from switch_core.telemetry.pseudonyms import Pseudonyms
 from switch_core.telemetry.reporter import read_watermark
 from switch_core.telemetry.service import TelemetryService
 from switch_core.telemetry.sink import NullSink, OtlpRelaySink, TelemetrySink
@@ -81,7 +83,7 @@ async def build_telemetry(
     come out partial or not at all.
     """
     try:
-        generated_id, installed_at = await load_deployment_identity(session_factory)
+        identity = await load_deployment_identity(session_factory)
     except Exception:
         # Never fatal: refusing to serve over analytics is the one thing this
         # must not do. Disabled rather than given an invented id, which would
@@ -97,6 +99,9 @@ async def build_telemetry(
                 config,
                 NullSink(),
                 client_id="",
+                # Nothing is sent, so nobody's pseudonym is either; a key of
+                # this run's own keeps the service whole.
+                pseudonym_key=secrets.token_bytes(32),
                 version=version,
                 session_factory=session_factory,
                 installed_at=None,
@@ -110,7 +115,8 @@ async def build_telemetry(
     # Both streams send `switch_trust.client_id`, so a deployment reporting both must
     # be one subject downstream. The operator's value wins; the generated one
     # cannot be copied between deployments and carries the install date.
-    client_id = config.deployment_id or generated_id
+    client_id = config.deployment_id or identity.client_id
+    installed_at = identity.installed_at
 
     enabled_since: datetime | None = None
     if keeps_deployment_state:
@@ -148,6 +154,7 @@ async def build_telemetry(
                 config,
                 NullSink(),
                 client_id=client_id,
+                pseudonym_key=identity.pseudonym_key,
                 version=version,
                 session_factory=session_factory,
                 installed_at=installed_at,
@@ -171,7 +178,8 @@ async def build_telemetry(
     )
     logger.info(
         "Product telemetry is ON: usage counts and timings are reported to "
-        "%s. No room, tenant, agent, user or message is identified in them — "
+        "%s. No room, tenant, agent or message is identified in them, and a "
+        "person only by a pseudonym this deployment makes — "
         "see docs/old/telemetry-events.md for exactly what is sent. Set "
         "TELEMETRY_ENABLED=false to switch it off.",
         config.telemetry_endpoint,
@@ -181,6 +189,7 @@ async def build_telemetry(
             config,
             sink,
             client_id=client_id,
+            pseudonym_key=identity.pseudonym_key,
             version=version,
             session_factory=session_factory,
             installed_at=installed_at,
@@ -213,6 +222,7 @@ def _service(
     sink: TelemetrySink,
     *,
     client_id: str,
+    pseudonym_key: bytes,
     version: str | None,
     session_factory: async_sessionmaker[AsyncSession],
     installed_at: datetime | None,
@@ -229,6 +239,7 @@ def _service(
         telemetry_environment=telemetry_environment(config, version),
         telemetry_internal=config.telemetry_internal,
         deployment_kind=config.deployment_kind,
+        pseudonyms=Pseudonyms(pseudonym_key),
         session_factory=session_factory,
         installed_at=installed_at,
         enabled_since=enabled_since,

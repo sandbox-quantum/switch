@@ -19,6 +19,8 @@ import {
   readSignOutNotice,
   signedOutOnPurpose,
 } from "../../data/sessionState";
+import { failureReason } from "../../telemetry/failure";
+import { reportDone, reportFailed, useOnboardingPage } from "../../telemetry/onboarding";
 import { LicensePanel, useLicenseText } from "../onboarding/License";
 import AuthLayout, {
   CARD_INPUT,
@@ -82,6 +84,17 @@ function ProviderMark({ label }: { label: string }) {
 
 type Step = "start" | "password";
 
+/** Why signing in or up failed, as far as the server's answer says: a 403 on
+ * sign-up is sign-up being off here, or the country it came from. */
+function signInFailure(doing: "sign_in" | "sign_up", err: unknown) {
+  if (doing === "sign_in") return failureReason(err, { unauthorized: "invalid_credentials", forbidden: "disabled" });
+  const text = err instanceof Error ? err.message : "";
+  return failureReason(err, {
+    forbidden: /country/i.test(text) ? "country" : "disabled",
+    conflict: "email_taken",
+  });
+}
+
 export default function LoginPage() {
   const { login, signUp } = useAuth();
   const location = useLocation();
@@ -139,6 +152,7 @@ export default function LoginPage() {
 
   useEffect(() => {
     if (handOffTo === null) return;
+    reportDone("oidc_started");
     noteHandOff(Date.now());
     leaveFor(handOffTo);
   }, [handOffTo]);
@@ -165,10 +179,15 @@ export default function LoginPage() {
   };
 
   const switchMode = (toCreating: boolean) => {
+    reportDone("mode_switched");
     setCreating(toCreating);
     setPassword("");
     goTo("start");
   };
+
+  useOnboardingPage(
+    readingLicense ? "license_read" : step === "password" ? "password" : creating ? "sign_up" : "sign_in",
+  );
 
   const handleSubmit = useCallback(
     async (e: React.FormEvent) => {
@@ -179,10 +198,13 @@ export default function LoginPage() {
       }
       setSubmitting(true);
       setError(null);
+      const doing = creating ? "sign_up" : "sign_in";
       try {
         if (creating) await signUp({ email, password, name: name || null });
         else await login(email, password);
+        reportDone(doing);
       } catch (err) {
+        reportFailed(doing, signInFailure(doing, err));
         setError(
           err instanceof Error
             ? err.message
@@ -351,6 +373,7 @@ export default function LoginPage() {
                 variant="outline"
                 className={OUTLINE_BUTTON}
                 onClick={() => {
+                  reportDone("oidc_started");
                   noteHandOff(Date.now());
                   window.location.href = oidcLoginUrl(option.id, next);
                 }}

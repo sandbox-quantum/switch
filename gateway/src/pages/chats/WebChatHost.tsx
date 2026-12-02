@@ -10,14 +10,13 @@ import {
 import type { BridgeIcons } from "@switch-console/chat-ui/components/messaging-app-selector";
 import type { ParticipantMarks } from "@switch-console/chat-ui/components/participant-picker";
 import { pickAccent } from "@switch-console/chat-ui/model/agent-accent";
-import { resolveAgentAvatarSrc } from "@switch-console/chat-ui/model/agent-avatar";
 import { attachmentFilename } from "@switch-console/chat-ui/model/attachment-filename";
 import { findBuddy } from "@switch-console/chat-ui/model/buddy";
 import { configureFailures } from "@switch-console/chat-ui/model/failures";
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { type ReactNode, createContext, useContext, useEffect, useMemo, useState } from "react";
 import { useLocation, useNavigate } from "react-router";
-import AgentPicture from "../../components/AgentPicture";
+import AgentPicture, { agentPictureSrc } from "../../components/AgentPicture";
 import { useAuth } from "../../data/AuthContext";
 import { fetchAvatarSettings } from "../../data/api";
 import { agentsClient } from "../../data/useManagedAgent";
@@ -166,7 +165,7 @@ function useAgentAccent(
   _serverId: string | null
 ): string | null {
   const thirdParty = useThirdPartyAvatars();
-  const src = agent ? resolveAgentAvatarSrc(agent.iconUrl, agent.name, thirdParty) : null;
+  const src = agent ? agentPictureSrc(agent.iconUrl, agent.name, thirdParty) : null;
   const [loaded, setLoaded] = useState<{ src: string; accent: string | null } | null>(null);
   useEffect(() => {
     if (!src || settled.has(src)) return;

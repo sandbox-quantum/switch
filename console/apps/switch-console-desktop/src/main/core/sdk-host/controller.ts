@@ -9,11 +9,8 @@ import { sessionIssue, sessionStartupStatus } from './host-failures';
 import { transcriptSource } from './host-journal';
 import { placeSession } from './place-session';
 import { listReasoning } from './reasoning';
-import {
-  reconcileSessionCommand,
-  sessionCommandStatus,
-  submitSessionCommand,
-} from './session-commands';
+import { submitReportedSessionCommand } from './session-command-telemetry';
+import { reconcileSessionCommand, sessionCommandStatus } from './session-commands';
 import { manageAgentSidecar } from './sidecar-management';
 import { stopSharedSession } from './stop-shared-session';
 import { closeTranscript, openTranscript, sessionRetrySupport } from './transcripts';
@@ -39,7 +36,7 @@ export const sdkHostController = createRPCController({
   transcriptOpen: (agentId: string, sessionId: string) => openTranscript(agentId, sessionId),
   transcriptClose: (sessionId: string) => closeTranscript(sessionId),
   sessionSubmit: (agentId: string, command: ClientCommand) =>
-    submitSessionCommand(agentId, command),
+    submitReportedSessionCommand(agentId, command),
   sessionReconcile: (agentId: string, command: ClientCommand) =>
     reconcileSessionCommand(agentId, command),
   sessionCommandStatus: (agentId: string, sessionId: string, commandId: string) =>

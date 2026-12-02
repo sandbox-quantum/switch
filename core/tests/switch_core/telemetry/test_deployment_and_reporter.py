@@ -34,6 +34,7 @@ from switch_core.telemetry.deployment import (
     record_telemetry_switch,
     seconds_since_install,
 )
+from switch_core.telemetry.pseudonyms import Pseudonyms
 from switch_core.telemetry.reporter import SnapshotReporter
 from switch_core.telemetry.service import TelemetryService
 from switch_core.telemetry.sink import TelemetryRecord
@@ -87,10 +88,28 @@ class TestDeploymentIdentity:
     ) -> None:
         await _seed_identity(session_factory, installed_at=NOW)
 
-        client_id, installed_at = await load_deployment_identity(session_factory)
+        identity = await load_deployment_identity(session_factory)
 
-        assert uuid.UUID(client_id)
-        assert installed_at is not None
+        assert uuid.UUID(identity.client_id)
+        assert identity.installed_at is not None
+
+    async def test_the_database_makes_a_random_pseudonym_key(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        """Made by the database for whichever row exists, so no deployment runs
+        without one and none shares another's."""
+        await _seed_identity(session_factory, installed_at=NOW)
+        first = (await load_deployment_identity(session_factory)).pseudonym_key
+
+        async with session_factory() as session:
+            await session.execute(delete(DeploymentIdentity))
+            await session.commit()
+        await _seed_identity(session_factory, installed_at=NOW)
+        second = (await load_deployment_identity(session_factory)).pseudonym_key
+
+        assert len(first) == 32
+        assert len(second) == 32
+        assert first != second
 
     async def test_a_missing_identity_raises_rather_than_minting_one(
         self, session_factory: async_sessionmaker[AsyncSession]
@@ -179,6 +198,7 @@ class TestWhenTelemetryWasSwitchedOn:
                 telemetry_environment="prod",
                 telemetry_internal=False,
                 deployment_kind="self_hosted",
+                pseudonyms=Pseudonyms(bytes(32)),
                 installed_at=installed_at,
                 enabled_since=enabled_since,
             )
@@ -248,6 +268,7 @@ class TestEmitMilestone:
             telemetry_environment="prod",
             telemetry_internal=False,
             deployment_kind="self_hosted",
+            pseudonyms=Pseudonyms(bytes(32)),
             session_factory=session_factory,
             installed_at=installed_at,
         )
@@ -354,6 +375,7 @@ class TestTheInstallIsReportedWhenItHappened:
             telemetry_environment="prod",
             telemetry_internal=False,
             deployment_kind="self_hosted",
+            pseudonyms=Pseudonyms(bytes(32)),
             session_factory=session_factory,
             installed_at=NOW,
         )
@@ -403,6 +425,7 @@ class TestTheSnapshotSchedule:
             telemetry_environment="prod",
             telemetry_internal=False,
             deployment_kind="self_hosted",
+            pseudonyms=Pseudonyms(bytes(32)),
             session_factory=session_factory,
             installed_at=datetime.now(UTC) - timedelta(days=1),
         )

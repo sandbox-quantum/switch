@@ -8,7 +8,7 @@ from typing import Annotated, Literal, NamedTuple
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import JSONResponse
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -226,7 +226,12 @@ from switch_core.organization_directory import (
 from switch_core.private_channel_rooms import PrivateChannelRooms, notice_poster
 from switch_core.room_service import RoomService
 from switch_core.telemetry import emit_after_commit, emit_safely
-from switch_core.telemetry.ages import age_hours
+from switch_core.telemetry.ages import age_days, age_hours
+from switch_core.telemetry.people import (
+    report_workspace_join,
+    report_workspace_leave,
+    workspace_role,
+)
 from switch_core.tenant_context import current_tenant_id
 from switch_core.visibility.activity_names import member_names, names_for
 from switch_core.visibility.keyed_id import KeyedIdKey
@@ -812,6 +817,12 @@ async def delete_tenant(
     rule = await _deletion_rule(session_factory, tenant, linked=linked)
     if rule.is_last_open:
         raise HTTPException(status_code=409, detail=LAST_OPEN_WORKSPACE)
+    member_count = await session.scalar(
+        select(func.count())
+        .select_from(TenantMember)
+        .where(TenantMember.tenant_id == tenant_id)
+    )
+    age = age_days(tenant.created_at)
     try:
         key_hashes = await delete_workspace(
             session,
@@ -825,6 +836,11 @@ async def delete_tenant(
         raise HTTPException(status_code=409, detail=str(refused)) from None
     await session.commit()
     logger.info("Admin %s deleted workspace %s", user.id, tenant_id)
+    emit_safely(
+        current_telemetry(),
+        "workspace_deleted",
+        {"age_days": age, "member_count": member_count or 0},
+    )
 
     for key_hash in key_hashes:
         protocol.api_key_cache.invalidate(key_hash)
@@ -997,7 +1013,15 @@ async def mint_invitation(
         workspace_name=tenant.name,
         inviter_name=actor.name,
     )
-    emit_safely(current_telemetry(), "invitation_sent", {"delivery": delivery})
+    emit_safely(
+        current_telemetry(),
+        "invitation_sent",
+        {
+            "delivery": delivery,
+            "role": workspace_role(invitation.role),
+            "addressed": invitation.email is not None,
+        },
+    )
     return InvitationCreateResponse(
         token=token, email_delivery=delivery, **_invitation_fields(invitation)
     )
@@ -2142,11 +2166,23 @@ async def _join_through(
         # was already a member has joined nothing — reporting it would count
         # re-clicking a link, or a promotion, as onboarding. Once it commits:
         # the directory below can still refuse the join and roll it back.
+        joined = await user_store.get(session, caller.id)
         emit_after_commit(
             session,
             current_telemetry(),
             "invitation_accepted",
-            {"age_hours": age_hours(invitation.created_at)},
+            {
+                "age_hours": age_hours(invitation.created_at),
+                "role": workspace_role(role),
+                "new_account": joined is not None and _made_lately(joined.created_at),
+            },
+        )
+        report_workspace_join(
+            session,
+            current_telemetry(),
+            via="invitation" if invitation.email else "invite_link",
+            role=role,
+            person=caller.id,
         )
         await _record_organization_join(
             session,
@@ -2178,6 +2214,13 @@ async def _join_through(
         ),
         user,
     )
+
+
+def _made_lately(created_at: object) -> bool:
+    """Whether an account was made in the last hour: an invitation that
+    brought a person into Switch, as against one using it already."""
+    hours = age_hours(created_at)
+    return hours is not None and hours < 1
 
 
 def _outranks(role: str, held: str) -> bool:
@@ -2563,6 +2606,9 @@ async def join_tenant_by_domain(
                 role=role,
                 organization_role="member",
             )
+            report_workspace_join(
+                session, current_telemetry(), via="domain", role=role, person=caller.id
+            )
             await record_audit_event(
                 session,
                 tenant_id=tenant_id,
@@ -2936,6 +2982,12 @@ async def remove_member_from_workspace(
         actor_id=actor_id,
         details={},
         keep_agent_keys=False,
+    )
+    report_workspace_leave(
+        session,
+        current_telemetry(),
+        removed_by="self" if actor_id == user_id else "admin",
+        person=user_id,
     )
     tenant = await session.get(Tenant, tenant_id)
     if tenant is not None and tenant.organization_id is not None:

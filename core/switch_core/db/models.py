@@ -3136,6 +3136,11 @@ class BridgeMessageMap(TenantScoped, Base):
 # ── Telemetry bookkeeping ────────────────────────────────────────────────────
 
 
+# 32 bytes from two `gen_random_uuid()`s (a strong random source, built in
+# since PostgreSQL 13): 244 random bits, as no core function returns raw bytes.
+PSEUDONYM_KEY_DEFAULT = "decode(replace(gen_random_uuid()::text || gen_random_uuid()::text, '-', ''), 'hex')"
+
+
 class DeploymentIdentity(Base):
     """Who this installation is to the telemetry relay, and when it began.
 
@@ -3168,6 +3173,14 @@ class DeploymentIdentity(Base):
     )
     telemetry_enabled_since: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
+    )
+    # The key a person's telemetry pseudonyms are made with
+    # (`telemetry/pseudonyms.py`): 32 random bytes, made by the database, used
+    # for nothing else.
+    pseudonym_key: Mapped[bytes] = mapped_column(
+        LargeBinary,
+        nullable=False,
+        server_default=text(PSEUDONYM_KEY_DEFAULT),
     )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
@@ -4730,7 +4743,9 @@ class TurnStatusPost(TenantScoped, Base):
     `reaction_message_ref` is the asking message as posted on this platform,
     and `mark` the work marker this turn has put on it (`queued` / `working`),
     or null. `attention_post_id` is the separate message that says the turn is
-    stuck, on a platform that uses one.
+    stuck, on a platform that uses one. `removed_at` is set once the message
+    has been taken down because the turn ended well, on a platform that marks
+    the asking message instead of keeping the status as a record.
     """
 
     __tablename__ = "turn_status_posts"
@@ -4766,6 +4781,9 @@ class TurnStatusPost(TenantScoped, Base):
     reaction_message_ref: Mapped[str | None] = mapped_column(Text, nullable=True)
     mark: Mapped[str | None] = mapped_column(Text, nullable=True)
     attention_post_id: Mapped[str | None] = mapped_column(Text, nullable=True)
+    removed_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         server_default=func.now(),

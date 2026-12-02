@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
+import { agentFetch, RelayNotProvenError } from '@sandboxaq/switch-agent-runtime';
 import { commandSchema, hasOwnActivity } from '@switch-console/shared/session-v1';
 import type { Command, CommandStatus, Session, Snapshot } from '@switch-console/shared/session-v1';
 import { z } from 'zod';
@@ -286,7 +287,15 @@ export function actedInSwitch(name: string, result: unknown): boolean {
   );
 }
 
-class TransportError extends Error {}
+class TransportError extends Error {
+  constructor(
+    message: string,
+    /** Something answered without proving it is the relay, rather than nothing answering. */
+    readonly notProven = false
+  ) {
+    super(message);
+  }
+}
 class RequestError extends Error {
   constructor(
     readonly code: string,
@@ -364,15 +373,16 @@ export async function runSharedHost(
   ): Promise<unknown> => {
     let response: Response;
     try {
-      response = await fetch(`${origin}${route}`, {
+      response = await agentFetch({ token: options.token, agentId }, `${origin}${route}`, {
         method,
-        headers: { authorization: `Bearer ${options.token}`, 'content-type': 'application/json' },
+        headers: { 'content-type': 'application/json' },
         body: method === 'POST' ? JSON.stringify(body) : undefined,
         signal: AbortSignal.any([callSignal, AbortSignal.timeout(5000)]),
         redirect: 'error',
       });
     } catch (error) {
       if (callSignal.aborted) throw error;
+      if (error instanceof RelayNotProvenError) throw new TransportError(error.message, true);
       throw new TransportError(`Switch unavailable: ${String(error)}`);
     }
     if ([429, 500, 502, 503, 504].includes(response.status))
@@ -404,7 +414,7 @@ export async function runSharedHost(
         return result;
       } catch (error) {
         if (!(error instanceof TransportError)) throw error;
-        if (!disconnected) console.warn(error.message);
+        if (!disconnected) (error.notProven ? console.error : console.warn)(error.message);
         disconnected = true;
         await delay(500, undefined, { signal: callSignal });
       }
@@ -458,8 +468,7 @@ export async function runSharedHost(
       bytes: number
     ): Promise<{ data: Uint8Array; sha256: string }> => {
       const url = `${origin}/agents/${encodeURIComponent(agentId)}/rooms/${encodeURIComponent(source.roomId)}/media?mxc=${encodeURIComponent(source.mxc)}`;
-      const response = await fetch(url, {
-        headers: { authorization: `Bearer ${options.token}` },
+      const response = await agentFetch({ token: options.token, agentId }, url, {
         signal: AbortSignal.any([executionSignal, AbortSignal.timeout(15000)]),
         redirect: 'error',
       });
@@ -579,7 +588,13 @@ export async function runSharedHost(
             report.kind !== 'activity'
           )
             throw error;
-          if (report.row.usage) {
+          if (report.row.error_kind) {
+            const { error_kind: _errorKind, ...row } = report.row;
+            console.warn(
+              `Switch does not take why turn ${row.turn_id} failed, so its usage data says only that it did: ${error.message}`
+            );
+            report = { kind: 'activity', row };
+          } else if (report.row.usage) {
             const { usage: _usage, ...row } = report.row;
             console.warn(
               `Switch refused the usage of turn ${row.turn_id}, so it is not counted against the workspace: ${error.message}`
@@ -613,7 +628,8 @@ export async function runSharedHost(
         const reports = reporter.reports(
           event,
           (turnId) => host!.originOf(turnId),
-          (turnId) => host!.usageOf(turnId)
+          (turnId) => host!.usageOf(turnId),
+          (turnId) => host!.errorKindOf(turnId)
         );
         for (const item of reports) {
           try {

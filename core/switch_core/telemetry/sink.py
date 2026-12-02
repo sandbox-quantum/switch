@@ -68,6 +68,10 @@ class TelemetryRecord:
     properties: dict[str, PropertyValue]
     resource: dict[str, str]
     timestamp_ns: int
+    # The person the event is reported as, when there is one: the record
+    # attributes `Pseudonyms.attributes` makes. Empty for everything else,
+    # which the relay reports as the deployment's own.
+    identity: dict[str, str]
 
 
 class TelemetrySink(Protocol):
@@ -248,6 +252,7 @@ class OtlpRelaySink:
                             "event.name": record.name,
                             INSERT_ID_ATTRIBUTE: str(uuid.uuid4()),
                             **record.properties,
+                            **record.identity,
                         },
                     )
                     for record in records

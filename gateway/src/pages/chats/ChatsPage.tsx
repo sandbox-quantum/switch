@@ -18,6 +18,7 @@ import { NewRoomRow } from "@switch-console/chat-ui/components/new-room-row";
 import type { ChatSummary } from "@switch-console/chat-ui/contracts/chats";
 import { isBuddy } from "@switch-console/chat-ui/model/buddy";
 import { buddySetupCardsEnabled } from "@switch-console/chat-ui/model/buddy-setup-step";
+import { isBuddyWelcomeChatName } from "@switch-console/chat-ui/model/buddy-welcome-message";
 import { AgentAvatar, useChatHost, useOptionalChatHost } from "@switch-console/chat-ui/host";
 import {
   agentConversations,
@@ -488,7 +489,7 @@ function NotYourChat({ roomId }: { roomId: string }) {
 
 /** The buddy's Welcome chat, where its chat-app tiles are drawn: the direct chat named so, on no messaging app. */
 function isWelcomeChat(chat: ChatSummary | undefined): boolean {
-  return chat !== undefined && chat.name === "Welcome" && chat.bridgeType === null;
+  return chat !== undefined && isBuddyWelcomeChatName(chat.name) && chat.bridgeType === null;
 }
 
 const DirectChatHeader = observer(function DirectChatHeader({

@@ -90,11 +90,11 @@ async def test_an_addressed_message_is_reported_once(scene: _Scene) -> None:
         {
             "tenant_id": scene.room.tenant_id,
             "room_id": scene.room.id,
+            "agent_client_id": scene.agent.client_id,
             "sender_transport_user_id": scene.alice.transport_user_id,
             "from_platform": False,
             "from_app": False,
             "agent_metadata": None,
-            "agent_client_id": scene.agent.client_id,
             "agent_live": True,
             "has_attachment": False,
         }

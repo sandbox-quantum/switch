@@ -105,6 +105,7 @@ from switch_core.session_activity.listener import AgentSessionActivityListener
 from switch_core.session_activity.service import AgentSessionActivityService
 from switch_core.signals import SignalBus
 from switch_core.telemetry.messages import MessageTelemetry
+from switch_core.telemetry.pseudonyms import Pseudonyms
 from switch_core.telemetry.service import TelemetryService
 from switch_core.telemetry.sink import NullSink
 from switch_core.tenant_context import tenant_scope
@@ -355,7 +356,7 @@ class Harness:
         """Start every registered agent's client and await readiness.
 
         `start_all` connects each client's actor as a background task; the actor
-        only loads its Agent (so `get_by_agent_id` resolves) once that task has
+        only loads its Agent (so `get_tenant_agent` resolves) once that task has
         run. Poll until each is present and ready before returning.
         """
         await self.client_lifecycle.start_all()
@@ -367,14 +368,14 @@ class Harness:
     async def _await_client(self, agent_id: str, timeout: float) -> AgentActor:
         deadline = asyncio.get_event_loop().time() + timeout
         while asyncio.get_event_loop().time() < deadline:
-            client = self.client_lifecycle.get_by_agent_id(agent_id)
+            client = self.client_lifecycle.get_tenant_agent(agent_id, TENANT_ZERO_ID)
             if client is not None:
                 return client  # type: ignore[return-value]
             await asyncio.sleep(0.1)
         raise AssertionError(f"No running client for agent {agent_id} after {timeout}s")
 
     def client_for(self, agent_id: str) -> AgentActor:
-        client = self.client_lifecycle.get_by_agent_id(agent_id)
+        client = self.client_lifecycle.get_tenant_agent(agent_id, TENANT_ZERO_ID)
         if client is None:
             raise AssertionError(f"No running client for agent {agent_id}")
         return client  # type: ignore[return-value]
@@ -626,6 +627,7 @@ async def harness(
                 telemetry_environment="dev",
                 telemetry_internal=True,
                 deployment_kind="self_hosted",
+                pseudonyms=Pseudonyms(bytes(32)),
             ),
             session_factory=session_factory,
         )
@@ -645,6 +647,7 @@ async def harness(
                 connections=connections,
                 frontend_base_url=config.dashboard_base_url,
                 message_telemetry=message_telemetry,
+                telemetry=None,
             ),
             message_store=session_env.message_store,
             client_store=session_env.client_store,
@@ -749,7 +752,9 @@ async def harness(
                 config=config,
                 client_factory=client_factory,
                 session_activity_listener=session_activity_listener,
-                session_activity_service=AgentSessionActivityService(session_factory),
+                session_activity_service=AgentSessionActivityService(
+                    session_factory, None
+                ),
                 connections=connections,
                 ownership=ownership,
                 cursor_writer=cursor_writer,

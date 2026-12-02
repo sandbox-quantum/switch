@@ -45,6 +45,7 @@ from switch_core.organization_access import AccessRevocation
 from switch_core.organization_mirror import MirrorDependencies, apply_from_directory
 from tests.conftest import RLSHarness
 from tests.switch_core.test_workspace_creation import _add_is_blocked_by_lock
+from tests.telemetry_records import recording_telemetry
 
 pytestmark = pytest.mark.no_ambient_tenant
 
@@ -296,6 +297,24 @@ class TestTakingAway:
             "from_role": "org_admin",
             "role": None,
         }
+
+    async def test_a_removal_is_reported_as_the_person_leaving(
+        self, rls_harness: RLSHarness, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Once for the workspace whose row went, as Ada, and as the
+        directory's doing: nobody in Switch took her out."""
+        telemetry, sink = recording_telemetry()
+        monkeypatch.setattr(organization_mirror, "current_telemetry", lambda: telemetry)
+        owner = rls_harness.owner
+        world = await _World.make(owner)
+
+        await _apply(rls_harness, world, None)
+
+        assert sink.events("workspace_member_removed") == [{"removed_by": "directory"}]
+        (record,) = [
+            r for r in sink.sent if r.name == "switch_core.workspace_member_removed"
+        ]
+        assert record.identity["user_id"] == telemetry.person_ids(world.ada).user_id  # type: ignore[union-attr]
 
     async def test_a_demotion_ends_what_only_org_admin_reached(
         self, rls_harness: RLSHarness

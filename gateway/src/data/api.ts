@@ -21,6 +21,8 @@ import type { DefaultRoutingMode } from "@switch-console/chat-ui/contracts/room-
 import { type FeatureFlagState, type FeatureFlags, featureFlagsFrom } from "./featureFlags";
 import { LONG_REQUEST_TIMEOUT_MS, gatewayFetch } from "./gatewayFetch";
 import { BULK_ROOMS_MAX, ROOM_USERS_MAX, inChunks } from "./inBatches";
+import { learnTelemetryEnabled } from "../telemetry/report";
+import { signUpReferral } from "../telemetry/referral";
 
 const BASE = "/gateway";
 
@@ -1707,7 +1709,19 @@ export async function signUp(input: {
   password: string;
   display_name: string | null;
 }): Promise<UserInfo> {
-  return jsonRequest<UserInfo>("/auth/signup", "POST", input);
+  const referral = signUpReferral();
+  const res = await gatewayFetch(`${BASE}/auth/signup`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      // A header, not a body field: the body is strict, and an older server
+      // ignores a header it does not know.
+      ...(referral === null ? {} : { "X-Switch-Referral": referral }),
+    },
+    body: JSON.stringify(input),
+  });
+  if (!res.ok) throw await failure(res);
+  return (await res.json()) as UserInfo;
 }
 
 // Throws when the cookie wasn't cleared, so a failed sign-out never looks
@@ -1745,12 +1759,14 @@ export interface TeamSurveyAnswers {
   company_size: string;
   role: string;
   use_cases: string[];
+  /** "How did you hear about Switch?", which a person may leave. */
+  heard_from: string | null;
 }
 
 /** "Tell us about your team": the choices, which the server keeps, and the
  * signed-in person's answers once given. */
 export interface TeamSurvey {
-  choices: { [K in keyof TeamSurveyAnswers]: string[] };
+  choices: { [K in keyof TeamSurveyAnswers]-?: string[] };
   answers: TeamSurveyAnswers | null;
   answered_at: string | null;
   /** Whether the person is asked: they created an organization. Someone who
@@ -1950,6 +1966,11 @@ export interface AuthConfig {
    * `oidc_provider_label`. Absent from older servers. */
   oidc_login_options?: OidcLoginOption[];
   signup_mode: SignupMode;
+  /** Whether this server reports usage, so the dashboard sends it none when
+   * it does not; absent from older servers, which take none. */
+  telemetry_enabled?: boolean;
+  /** Which kind of server this is; absent from older servers. */
+  deployment_kind?: "switch_cloud" | "managed_by_console" | "self_hosted";
 }
 
 // ── Session and workspaces ──────────────────────────────────────────────────
@@ -2003,6 +2024,9 @@ export interface Session {
   // product shares, with one workspace, under its naming rules. Absent from a
   // server from before it said.
   organizations_in_directory?: boolean;
+  // Switch Trust's web app, which the product switcher opens. Absent from a
+  // server from before it said.
+  trust_url?: string;
   // Whether the caller's organizations in that account couldn't be read just
   // now, so creating one isn't offered until they can. Absent from a server
   // from before it said.
@@ -2520,6 +2544,44 @@ export async function removeOrganizationMember(
   );
 }
 
+/** An invitation to an organization whose members come from its account
+ * settings (WorkOS), as they have it: the email is sent there, and accepting
+ * it signs the person in to the organization. `state` is theirs: pending,
+ * accepted, revoked or expired. */
+export interface OrganizationInvitation {
+  id: string;
+  email: string;
+  role: OrganizationRole;
+  state: string;
+  created_at: string;
+  expires_at: string;
+}
+
+export async function fetchOrganizationInvitations(): Promise<OrganizationInvitation[]> {
+  return jsonRequest<OrganizationInvitation[]>("/organizations/current/invitations", "GET");
+}
+
+export async function inviteToOrganization(
+  email: string,
+  role: OrganizationRole,
+): Promise<OrganizationInvitation> {
+  return jsonRequest<OrganizationInvitation>("/organizations/current/invitations", "POST", {
+    email,
+    role,
+  });
+}
+
+export async function resendOrganizationInvitation(id: string): Promise<void> {
+  await noContentRequest(
+    `/organizations/current/invitations/${encodeURIComponent(id)}/resend`,
+    "POST",
+  );
+}
+
+export async function revokeOrganizationInvitation(id: string): Promise<void> {
+  await noContentRequest(`/organizations/current/invitations/${encodeURIComponent(id)}`, "DELETE");
+}
+
 // Mirrors `OrganizationIssueKind` in core/switch_core/db/audit.py, by hand.
 export type OrganizationIssueKind =
   | "no_org_admin"
@@ -2876,7 +2938,10 @@ export async function previewInvitation(token: string): Promise<InvitationPrevie
 
 // Unauthenticated: tells the login page which methods to offer.
 export async function fetchAuthConfig(): Promise<AuthConfig> {
-  return jsonRequest<AuthConfig>("/auth/config", "GET");
+  const config = await jsonRequest<AuthConfig>("/auth/config", "GET");
+  // Usage reporting needs the same answer, and need not ask for it again.
+  learnTelemetryEnabled(config.telemetry_enabled ?? false);
+  return config;
 }
 
 // Full-page navigation (not fetch): the IdP redirect round-trip must happen
@@ -2887,6 +2952,9 @@ export function oidcLoginUrl(provider: string | null, next: string | null): stri
   const query = new URLSearchParams();
   if (provider !== null) query.set("provider", provider);
   if (next !== null) query.set("next", next);
+  // Where the link that brought this tab came from, for a sign-in that makes an account.
+  const referral = signUpReferral();
+  if (referral !== null) query.set("referral", referral);
   const search = query.toString();
   return `${BASE}/auth/oidc/login${search === "" ? "" : `?${search}`}`;
 }

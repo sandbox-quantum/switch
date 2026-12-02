@@ -31,7 +31,8 @@ SLACK_CREATE_APP = "https://api.slack.com/apps"
 SLACK_APP_NAME = "Agent Switch"
 
 #: The events Switch reads: messages, with their edits and deletions, in every
-#: kind of conversation the bot is in, and a channel being deleted or archived.
+#: kind of conversation the bot is in, a channel being deleted or archived, and
+#: reactions, which are only counted (`message_reaction`) and never relayed.
 SLACK_BOT_EVENTS = (
     "message.channels",
     "message.groups",
@@ -41,6 +42,8 @@ SLACK_BOT_EVENTS = (
     "channel_archive",
     "group_deleted",
     "group_archive",
+    "reaction_added",
+    "reaction_removed",
 )
 
 #: Slack refuses a slash command description longer than this.

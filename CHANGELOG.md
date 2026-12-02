@@ -62,6 +62,90 @@ version of their own to them without also giving them a release of their own.
   see `docs/old/salesforce-setup.md`. Sign-ins come back to the server, so it
   needs `GATEWAY_PUBLIC_URL`. Disconnecting does not revoke the sign-in at
   Salesforce yet; Switch says where to revoke it there.
+- **Product telemetry says where each event came from, and counts people.**
+  Every event carries a `source`: Switch Console, the web dashboard, an agent,
+  a messaging app, another API caller, or Switch's own background work. An
+  event a signed-in person caused carries a pseudonym for them, made with a
+  key the deployment keeps in its own database, so analytics can count people
+  rather than servers; the account id itself is never sent, and the same
+  person on two servers is two unrelated ids. Signing in (`signed_in`),
+  signing up and the team survey answers (`team_survey_answered`) are
+  reported as the person. A migration adds the key
+  (`deployment_identity.pseudonym_key`), made by the database.
+  `GET /gateway/auth/config` now says whether the server reports telemetry and
+  what kind of server it is, and the signed-in user response carries the
+  person's `telemetry_user_id` so Switch Console reports them under the same
+  one. Nothing is sent with
+  `TELEMETRY_ENABLED` off, as before.
+- **The web dashboard reports onboarding and page views.** It posts what
+  people do to its own server (`POST /gateway/telemetry/events`), which checks
+  each event against a fixed catalogue, limits how many each address may send,
+  and sends them on as `switch_web.*`. Pages are reported by route, never by
+  URL.
+- **switch-buddy has its own funnel.** A buddy being created, a person
+  messaging it and its replies (with how long the person waited) are
+  reported as its owner's, as are the rooms and agents it makes, and
+  `message_sent` says whether a buddy is in the room.
+- **More of what people do is reported, and as them.** New events for
+  joining or leaving a workspace (and how), deleting a workspace or an
+  account, linking a chat account, running a template (which official one),
+  connecting a service or granting one to an agent, enrolling or removing a
+  device, starting or stopping a managed agent, and giving a machine a
+  provider login. Agent and session events say where the agent
+  runs (`placement`), sign-up says what kind of email it used, and
+  invitations say their role and whether they made a new account. Agent
+  sessions and cloud machines count toward their owner, messaging app
+  connections toward whoever connected them, and a confirmed linked chat
+  account's messages toward that person.
+- **Product telemetry follows each person's way in, and how agents' work
+  goes.** A person's milestones are reported once each, as theirs, with how
+  they got there (switch-buddy, a template, or by hand) and how long after
+  signing up: a provider connected, switch-buddy's first answer, their own
+  agent made and then used, their first room, a messaging app connected, and
+  a teammate's first post in a workspace they made. Messages carry how long a
+  person waited for an agent and how long an agent waited for a person, and
+  whether someone asking an agent owns it. New events report how each agent
+  turn ended (replied, no reply, interrupted or an error, with the provider's
+  kind of error) and which model family ran it, resets, compacts,
+  interrupts and retries, permission requests and how they were answered, a
+  device's provider login going missing or expiring, Switch refusing to put
+  a new agent on a device and why, adding people to a room no messaging app
+  carries, and emoji reactions on Slack, Mattermost, Discord, Teams and
+  Telegram, as a fixed set of names with what each usually means. The usage
+  periods count people talking to agents from a chat account no Switch account
+  has claimed, and linking one says how long after Switch first saw it. Sign-up
+  says where its link came from (`utm_source`, sent by the web dashboard as the
+  `X-Switch-Referral` header, or as `referral` on the link that starts a
+  single sign-on or AuthKit sign-in), and the web's team survey asks how
+  people heard of Switch. Sign-ins and new accounts through AuthKit report
+  as `authkit`, and joining a workspace through an organization the account
+  directory keeps reports as `organization`. Leaving a workspace is reported
+  as the person who left, once per workspace, including removal from a whole
+  organization and the account directory's own removals (`directory`); an
+  agent going offline is its owner's, like it coming online; disconnecting a
+  service says how long it was connected; and adding people to a room counts
+  only those who were not already in it. Only counts and fixed values are sent, never what anyone wrote.
+  The exact "I finished without replying." note a session host posts for an
+  agent is now Switch's, like its other notices: it is not metered, and not
+  counted as the agent's message. The longer note for a failed turn is
+  unchanged.
+- **Slack and Discord apps hear reactions.** The Slack app manifests subscribe
+  to `reaction_added` and `reaction_removed`, and Discord connections ask for
+  the reaction intents, which are not privileged. A workspace's own Slack app
+  made earlier needs both events added under Event Subscriptions, and a
+  reinstall, before its reactions are counted. Telegram reports reactions only
+  where the bot is an administrator.
+- **The dashboard invites people to an organization kept in WorkOS.** On
+  Organization settings › Users, Invite users asks for an e-mail address and
+  a role, Viewer or Org Admin, warning that an Org Admin also becomes Org
+  Admin in Switch Trust with billing permissions, and the pending
+  invitations are listed to resend or revoke. Accepting a workspace's own
+  invitation into such an organization, without its e-mail invitation, now
+  says to accept that first.
+- **The product switcher opens the Switch Trust this server pairs with.**
+  `TRUST_APP_URL` (`switchCore.trustAppUrl` in the Helm chart) names it, and
+  the session tells the dashboard (`trust_url`). Unset, it's the public app,
+  as before.
 - **An organization linked to WorkOS gets its workspace when a member signs
   in.** Under `ORGANIZATION_DIRECTORY=workos`, Switch makes a workspace named
   "Default" for a linked organization that has none. It counts against
@@ -74,6 +158,17 @@ version of their own to them without also giving them a release of their own.
   cannot set up the workspace still goes ahead; failures at sign-in and in the
   daily check are counted in `switch.workos.workspace_setup_failed`, by
   `stage`.
+- **A customer's organization is connected at the first sign-in of any of
+  its members.** Under `ORGANIZATION_DIRECTORY=workos`, a sign-in makes and
+  links a Switch organization for each WorkOS organization the person belongs
+  to that Switch does not follow yet, if Switch Trust made the organization.
+  The person lands in its Default workspace with their role, and the mirror
+  brings in the other members. A sign-in that cannot link still goes ahead.
+  Failures are counted in `switch.workos.link_failed`, and the no-workspace
+  page says "Switch Rooms couldn't connect your organization", with "Sign in
+  again".
+  `switch-link-workos organization` now refuses a WorkOS organization that
+  Switch Trust did not make.
 - **A linked organization's name stays the same in Switch and in its
   account settings.** An Org Admin's rename from the Organization General
   page goes to the organization's account service (`MEMBERS_SERVICE_URL`),
@@ -113,6 +208,67 @@ version of their own to them without also giving them a release of their own.
   breaker staying open and auto-route left turned off.
 
 #### Changed
+- **On Discord, what answers a channel message stays in the channel.** A turn's
+  status, a command's result, the replies Switch posts for an agent and its
+  notices no longer open a new thread under the message: they go beside it,
+  and into a thread only when the person wrote in one or a thread already
+  hangs from it. Threads Switch still opens are named in plain text and leave
+  the sidebar after an hour without a message. Slack and the other platforms
+  thread as before.
+- **A Discord turn's status is one line.** It says what the agent is doing and
+  for how long ("Thinking… (3s)", "Running `npm test` (30s)", "Waiting for
+  approval (12s)", "Queued: starts when the current turn ends"), with View
+  activity and Stop under it; a turn that failed ends as "Failed (12s)" in
+  Discord's small grey text, with any failed or declined tool calls counted.
+  It is posted as the agent starts, without a push notification, and redrawn
+  every ten seconds; past an hour it shows when the turn started as a
+  timestamp Discord keeps current, since Discord limits edits to older
+  messages. An attention post is taken down once nobody has to act.
+- **A finished Discord turn leaves no line behind.** Once a turn is done (or
+  stopped), its status is deleted and ✅ (or ⏹️) takes the place of 👀 on the
+  message that asked, so the channel reads question, answer. A turn that
+  failed keeps its line. The turn's activity is under the message's Apps menu
+  (right-click or long-press → Apps → View activity), privately, for any
+  message that asked an agent something. An agent's greeting in the channel, `!help`, and the log
+  opened from a running line each say where to find it.
+- **An answered Discord approval or question leaves a one-line record** ("Approved
+  by @kim · Allow once · request `A3`", "Expired before it was answered") in
+  place of the card, instead of disappearing. Cards whose options are on
+  buttons say to press one, or to reply with the button's number, on every
+  platform that draws them.
+- **On Discord, a notice about someone's typed answer to a card goes to them
+  alone,** by direct message, rather than to the channel with their name in
+  front; it is said beside the card, never in a new thread, only when they take
+  no direct messages.
+- **Discord servers that show Switch only messages mentioning it are taught the
+  forms that work there.** The agent greeting, the no-agents notice and the
+  self-mention guide say to mention the Switch app together with the agent,
+  and command examples in Switch's notices are written as slash commands. A
+  message that mentions the app and an agent no longer gets the self-mention
+  guide.
+- **Discord slash commands no longer open a thread.** The acknowledgement says
+  the command is running until Switch has it, then reads as the command
+  alone, and its result is posted in the channel (or the thread it was run
+  in). A failure says so in words, not as a raw error. Commands that change who
+  runs a room, act on every agent at once or delete an agent are hidden from
+  members without Manage Channels, arguments naming an agent autocomplete, and
+  commands are no longer offered in direct messages with the bot.
+- **Only `!` followed directly by a word is a command on Discord,** so "!!" or
+  "! nice" is an ordinary message rather than "Unknown command".
+- **A direct message to the Switch app is answered with where to talk to agents
+  at most once every ten minutes per person,** on every platform, and in
+  Discord's own words there; commands sent there are answered every time.
+- **The replies Switch posts for an agent, and the messages about stopping one,
+  say what's happening in plain words** ("I'm not running in this room right
+  now", "The agent had already finished that work, so nothing was stopped"),
+  without internal codes or terms like session, host and controller. An
+  attention post says the agent's owner can see what went wrong in Switch
+  Console, and an offline agent's says its request is on hold until it's back.
+- **A file that didn't come through is explained in plain words, and its sender
+  is told,** on every platform: the room's note and a private notice to the
+  person say it was too large or couldn't be downloaded, with any error kept
+  in the server log. On Discord, an agent name Discord won't accept is shown
+  with "discord" or "clyde" taken out rather than as a hex id.
 - **Without `MEMBERS_SERVICE_URL`, a linked organization can't be renamed from
   Switch.** Rename it in its account settings. Organizations nobody linked
   are unchanged.
@@ -336,8 +492,26 @@ version of their own to them without also giving them a release of their own.
   Microsoft Teams, Discord, Mattermost and Telegram raise and from HTTP
   statuses and transport failures on any platform. A revoked token and a rate
   limit are no longer the same series.
+- **Request bodies have a size limit.** switch-core answers 413 to a request
+  body over `REQUEST_BODY_MAX_BYTES` (default 32 MiB). The routes that take
+  attachments, where an agent can post several files at once, are held to
+  `ATTACHMENT_UPLOAD_MAX_BYTES` instead (default 256 MiB), which has to leave
+  room for one file of `AGENT_MEDIA_MAX_BYTES` or the server will not start.
+
+#### Changed
+- **`get_my_context` shows machines only to an agent that may manage
+  agents.** An agent without "can manage agents" now gets the rest of its
+  owner's context without `machines` or each agent's `managed` entry, the same
+  machine and managed-agent data `list_machines` and `list_managed_agents`
+  already refuse it.
 
 #### Fixed
+- **A request to a host with several unreachable addresses gives up in its
+  timeout.** Outbound calls gave each resolved address the whole connect
+  timeout in turn, so a name with three unreachable addresses took three
+  times as long, outlasting the dashboard's 30 seconds on a WorkOS rename and
+  several minutes on creating an organization. The timeout now bounds the
+  whole connect, and the caller gets the "couldn't be reached" error in time.
 - **A controller that hangs up before its connection is refused no longer logs
   an unhandled error.** The refusal it would have been sent is dropped and
   the socket handler returns quietly; it used to surface as "Exception in
@@ -355,6 +529,14 @@ version of their own to them without also giving them a release of their own.
   sign-in gets a new box. Before, starting over brought the old box back on its
   old disk, and a reset that deleted the account left the disk in the cluster
   with nothing to remove it.
+- **Raw HTML in a markdown message is shown as text.** A message's rendered
+  HTML passed any HTML in the body through as markup; it is now escaped, and
+  a mentioned id is escaped inside its link.
+- **A markdown message's rendered HTML keeps only safe markup.** Raw HTML in
+  the body is shown as text, a link keeps its target only when it points at
+  the web, mail or Matrix (a `javascript:` link becomes its text), and an
+  image becomes its description rather than loading from wherever the writer
+  chose. A mentioned id is escaped inside its link.
 - **`switch.hosted.provider_login_problems` counts only providers an agent on
   the machine runs.** Cloud machines have every provider installed, so a login
   nobody had given for a provider no agent used kept the "AI provider logins
@@ -376,6 +558,9 @@ version of their own to them without also giving them a release of their own.
   or skipped.
 
 #### Security
+- **The dashboard's react-router is 7.18.7,** past an advisory where a URL
+  with a long run of slashes made its route matching use excessive CPU
+  (GHSA-x8j4-g9rr-8j87).
 - **A Google Chat service account's `token_uri` must be Google's:
   `https://oauth2.googleapis.com/token`, or
   `https://accounts.google.com/o/oauth2/token` in older keys.** Any other value in the uploaded
@@ -390,6 +575,15 @@ version of their own to them without also giving them a release of their own.
   A message's file link is fetched only when it has the shape of a Zulip
   upload (`/user_uploads/<realm>/…/<name>`); any other is reported as a file
   that could not be relayed.
+- **A Google Chat bridge calls only Google's APIs, through the outbound
+  address guard.** The connection config no longer takes `api_base_url` or
+  `pubsub_base_url`; a stored value is ignored, so the service account's token
+  cannot be sent to another host.
+- **Matrix, Mattermost and Rocket.Chat credentials are checked through the
+  outbound address guard**, as the running bridges already connect, so the
+  server's name cannot resolve to an internal or metadata address between the
+  URL check and the token or password being sent. A Mattermost check now signs
+  in over the REST API rather than through the driver.
 - **A template param's `pattern` is checked in bounded time.** A match that
   takes longer than 0.1 s is refused as a validation error naming the param,
   so a backtracking pattern cannot hold the server. Saving or updating a
@@ -5664,6 +5858,25 @@ version of their own to them without also giving them a release of their own.
 
 #### Added
 
+- **Usage data tells Switch Cloud from a server you run, and covers the whole
+  first run.** Console asks each server what kind it is, falling back to its
+  address only for a server too old to say, and carries the answer on agent,
+  session, switch-buddy, Home and first-run events; a managed agent on your
+  Switch Cloud machine reports its location as `cloud`. Every step of the first
+  run now reports, including the intro, practice runs (marked as such), how
+  the first run ended, creating or joining a workspace, the cloud machine
+  warming up, provider sign-in results, and when switch-buddy is not offered.
+  Console names itself to every Switch server it calls (`X-Switch-Client`),
+  so the server can tell its requests from the web dashboard's.
+- **Usage about a Switch server is sent under the id that server counts you
+  under**, when the server reports usage itself: its own stable pseudonym for
+  you, never your account. Console forgets it when you sign out, remove the
+  server or turn sharing off, and the usage-data notice says so.
+- **Usage data covers what you do to a session from its view**: Stop, Reset,
+  Compact and Retry, and how you answered a permission request or a question.
+  An agent's session host also tells the Switch server what kind of error
+  ended a failed turn (rate limited, sign-in refused, overloaded, too large,
+  network), by its class and never its message.
 - **A Switch Cloud machine is never offered Codex's own sign-in.** Giving
   Codex a login on a cloud machine offers only an OpenAI API key, since Codex's
   sign-in can't work there; a machine of your own keeps both.
@@ -5705,6 +5918,10 @@ version of their own to them without also giving them a release of their own.
 - **The app window can call only the app's own requests into the main
   process.** Its bridge passed any channel name through; it now refuses every
   channel but those the app registers for its requests.
+
+- **The app window can send and listen to only the app's own events.** Its
+  bridge passed any channel name through for events too; it now refuses every
+  channel but those of the events the app defines.
 
 - **On Windows, a command for a `.cmd` or `.bat` CLI with a line break in an
   argument is refused.** Such a CLI runs through cmd.exe, which treats a line

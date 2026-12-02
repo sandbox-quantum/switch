@@ -12,36 +12,73 @@ it does for agents in rooms. A host is named only by the reporter's random id,
 never by its name. So Core gets one small request a minute per squid replica,
 however many boxes there are, and the log a line per box per replica a minute.
 
-Nothing is stored. Squid names a box by its proxy login, which is derived from
+Nothing is stored for a report. Squid names a box by its proxy login, which is derived from
 the box's namespace: `box-k1-…` for a box-keyed box (the box's keyed id) and
 `k1-…` for an older person-keyed one (the owner's keyed id). Core alone holds
 the key that turns a machine or person into those ids, so it resolves them
 here. A box it can't resolve (gone, or a pool box with no owner yet) is still
 logged, by its squid id.
+
+A threat-list hit is the exception, and the only place a host name reaches
+Core: a request squid refused because its host is on a list whose host category
+has the policy `halt` (the box cluster's threat lists: a feed of malicious
+domains in squid itself, and the DNS Firewall's managed lists, whose answers
+squid recognises by address). The reporter posts each such hit at once to
+`/hosted-network/threat`, on a second bearer of its own
+(`egress_threat_token`, accepted on that route alone). Core then, for the box's
+owner, does what `switch-suspend user` does: an operator's suspension, which no
+workspace or organization admin can lift, so their sessions end, their agents
+are suspended and their box stops at once; and it stops the box that asked, if
+that is another one of theirs. Each hit writes one server audit event,
+`hosted.box_egress_threat`, naming the box, its owner, the host and the list,
+and what came of it; its security line pages. An operator reviews and lifts the
+suspension with `switch-suspend user EMAIL --lift`.
+
+A halt is idempotent: a hit for an owner the operator has already suspended
+runs the suspension again, which finishes one that failed part-way (agents in
+a workspace not yet reached, the effects, the box) and suspends nothing new,
+and stops the box. It is bounded too: at most `MAX_HALTS_PER_HOUR` owners
+halted this way across the server in an hour. A new halt first takes a slot,
+a `halting` audit event, in a short transaction under an advisory lock, and
+the slots of the last hour are counted by distinct owner whatever came of
+each halt, so a stolen bearer can't shut everyone out, even when halts keep
+failing after the account is suspended. Past that, the hit is still recorded
+(and pages) and the call is refused with a 429 for a person to act on. A box
+Core can't name is recorded and refused with a 404, which pages too.
 """
 
 from __future__ import annotations
 
+import ipaddress
 import json
+import logging
+import re
 import secrets
 from collections.abc import AsyncIterator
+from datetime import UTC, datetime, timedelta
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends, Request, Response
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints
-from sqlalchemy import select
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StringConstraints
+from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from switch_core.db.models import CloudMachine
+from switch_core.accounts.suspension import Suspender, suspend_user
+from switch_core.db.audit import ServerAuditAction, record_server_audit_event
+from switch_core.db.models import CloudMachine, ServerAuditEvent, User
+from switch_core.db.stores.hosted_machine_store import stop_box_as_suspended
 from switch_core.gateway.dependencies import get_session_factory
 from switch_core.gateway.hosted_controller import _refuse
 from switch_core.gateway.hosted_machines import controller_settings
+from switch_core.gateway.suspension import installed_suspension_effects
 from switch_core.providers.hosted import HostedControllerSettings
 from switch_core.security_events import SecuritySignal, log_security_event
 from switch_core.tenant_context import no_tenant
 from switch_core.visibility.box_identity import box_keyed_id_at
 from switch_core.visibility.dependencies import process_keyed_id_key
 from switch_core.visibility.keyed_id import KeyedIdKind
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/hosted-network")
 
@@ -56,13 +93,14 @@ COUNT = Field(ge=0, le=1 << 50)
 
 
 # Requests by the box cluster's host category, each with the policy squid applied to it: `block` (refused, counted
-# in `denied` too), `watch` (let through, alerted on) or `allow` (let through). squid takes at most 32 categories.
-# Empty from a reporter that doesn't count them.
+# in `denied` too), `halt` (a threat list: refused like `block`, and each hit also posted to `/threat`), `watch` (let
+# through, alerted on) or `allow` (let through). squid takes at most 32 categories. Empty from a reporter that
+# doesn't count them.
 class CategoryCount(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     requests: int = COUNT
-    policy: Literal["block", "watch", "allow"]
+    policy: Literal["block", "halt", "watch", "allow"]
 
 
 Categories = Annotated[
@@ -187,8 +225,11 @@ async def report(
                     separators=(",", ":"),
                     sort_keys=True,
                 ),
-                # What the monitors sum: requests in block and in watch categories.
-                "blocked_total": _total(box.categories, "block"),
+                # What the monitors sum: requests refused by a category (threat lists' included), and in watch
+                # categories. Threat-list hits are also `halted_total`; each one was posted to `/threat` on its own.
+                "blocked_total": _total(box.categories, "block")
+                + _total(box.categories, "halt"),
+                "halted_total": _total(box.categories, "halt"),
                 "watched_total": _total(box.categories, "watch"),
                 "bytes_up": box.bytes_up,
                 "bytes_down": box.bytes_down,
@@ -215,3 +256,270 @@ async def report(
             },
         )
     return Response(status_code=204)
+
+
+# ── Threat-list hits ─────────────────────────────────────────────────────────
+
+# Owners this route may suspend across the server in an hour. A real outbreak
+# past it is a person's to handle: every hit still pages.
+MAX_HALTS_PER_HOUR = 10
+HALT_WINDOW = timedelta(hours=1)
+HALT_LOCK = "switch.hosted_network:egress_threat_halts"
+HALT_LOCK_TIMEOUT_S = 15
+# What the suspension says to whoever reads it (the person's workspace admins
+# among them); the host and the list are in the audit event only.
+HALT_REASON = (
+    "Automatic halt: this person's hosted box asked for a host on a threat "
+    "list. The server's operator reviews it and lifts the suspension."
+)
+OPERATOR = Suspender(user_id=None, role="operator")
+# A host as squid logs it for a CONNECT or a GET, never a URL: a name (or an
+# IPv4 address, which reads as one), or an IP literal, IPv6 bracketed or not.
+# The reporter checks a hit's host the same way before sending it
+# (`network_report.threat_host`).
+THREAT_NAME = re.compile(
+    r"^[a-z0-9_]([a-z0-9_-]{0,62})(\.[a-z0-9_]([a-z0-9_-]{0,62}))*\.?$"
+)
+
+
+def threat_host(value: str) -> str:
+    if THREAT_NAME.fullmatch(value):
+        return value
+    bracketed = value.startswith("[") and value.endswith("]")
+    literal = value[1:-1] if bracketed else value
+    try:
+        address = ipaddress.ip_address(literal)
+    except ValueError:
+        raise ValueError("not a host name or an IP address") from None
+    if (
+        "%" in literal
+        or literal != literal.lower()
+        or (bracketed and address.version != 6)
+    ):
+        raise ValueError("not a host name or an IP address")
+    return value
+
+
+class ThreatHit(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    box: str = Field(pattern=BOX_ID)
+    host: Annotated[str, Field(max_length=253), AfterValidator(threat_host)]
+    # The host category squid tagged the request with, under policy `halt`:
+    # which threat list matched.
+    list: str = Field(pattern=r"^[a-z0-9][a-z0-9-]{0,31}$")
+
+
+class ThreatOutcome(BaseModel):
+    machine_id: str
+    outcome: Literal["halted", "already_suspended"]
+    box_stopped: bool
+
+
+async def threat_factory(
+    request: Request,
+    settings: Annotated[HostedControllerSettings, Depends(controller_settings)],
+    factory: Annotated[async_sessionmaker[AsyncSession], Depends(get_session_factory)],
+) -> async_sessionmaker[AsyncSession]:
+    """Authenticate the reporter's threat bearer. With no
+    `egress_threat_token` configured, every call is refused."""
+    supplied = request.headers.get("authorization", "")
+    token = settings.egress_threat_token
+    if token is None or not secrets.compare_digest(
+        supplied, "Bearer " + token.get_secret_value()
+    ):
+        _refuse(request, supplied, route="hosted_network")
+    return factory
+
+
+async def _record_hit(
+    session: AsyncSession,
+    hit: ThreatHit,
+    machine_id: str | None,
+    owner_id: str | None,
+    outcome: str,
+    **more: object,
+) -> None:
+    await record_server_audit_event(
+        session,
+        actor_user_id=None,
+        action=ServerAuditAction.HOSTED_BOX_EGRESS_THREAT,
+        target_type="cloud_machine",
+        target_id=machine_id,
+        details={
+            "box": hit.box,
+            "owner_id": owner_id,
+            "host": hit.host,
+            "list": hit.list,
+            "outcome": outcome,
+            **more,
+        },
+    )
+
+
+async def _owners_halted_since(session: AsyncSession, since: datetime) -> set[str]:
+    """The owners this route took a halt slot for since `since`: every one it
+    set out to suspend, whether or not the halt then finished."""
+    return set(
+        await session.scalars(
+            select(ServerAuditEvent.details["owner_id"].astext)
+            .where(
+                ServerAuditEvent.action
+                == ServerAuditAction.HOSTED_BOX_EGRESS_THREAT.value,
+                ServerAuditEvent.occurred_at >= since,
+                ServerAuditEvent.details["halt_slot"].as_boolean().is_(True),
+            )
+            .distinct()
+        )
+    )
+
+
+async def _operator_suspended(session: AsyncSession, owner_id: str) -> bool:
+    row = (
+        await session.execute(
+            select(User.suspended_at, User.suspended_by_role).where(User.id == owner_id)
+        )
+    ).one_or_none()
+    return row is not None and row[0] is not None and row[1] == "operator"
+
+
+async def _stop(factory: async_sessionmaker[AsyncSession], machine_id: str) -> bool:
+    async with factory() as session:
+        stopped = await stop_box_as_suspended(session, machine_id, datetime.now(UTC))
+        await session.commit()
+    return stopped
+
+
+@router.post("/threat")
+async def threat(
+    hit: ThreatHit,
+    request: Request,
+    factory: Annotated[async_sessionmaker[AsyncSession], Depends(threat_factory)],
+) -> ThreatOutcome:
+    """A box asked for a host on a threat list: operator-suspend its owner and
+    stop the box, recording the hit. Idempotent, and at most
+    `MAX_HALTS_PER_HOUR` owners halted an hour across the server."""
+    if process_keyed_id_key() is None:
+        logger.error(
+            "Egress threat from box %s on list %s, and no keyed-id key to name "
+            "the box: nothing halted.",
+            hit.box,
+            hit.list,
+        )
+        raise HTTPException(503, "Core can't name boxes: no keyed-id key.")
+    with no_tenant():
+        machine_id, owner_id, halting = await _take_halt_slot(factory, hit)
+        outcome: Literal["halted", "already_suspended"] = (
+            "halted" if halting else "already_suspended"
+        )
+        # Run again for an owner already suspended, so a halt that failed
+        # part-way (some workspace's agents, the effects, the box) is finished.
+        try:
+            done = await suspend_user(
+                factory, user_id=owner_id, by=OPERATOR, reason=HALT_REASON
+            )
+            await installed_suspension_effects(request).committed(done.changes)
+            stopped = await _stop(factory, machine_id)
+        except Exception as error:
+            async with factory() as session:
+                suspended = halting and await _operator_suspended(session, owner_id)
+                await _record_hit(
+                    session,
+                    hit,
+                    machine_id,
+                    owner_id,
+                    "failed",
+                    owner_suspended=suspended,
+                    error=type(error).__name__,
+                )
+                await session.commit()
+            logger.exception(
+                "Egress threat from box %s (machine %s) on list %s: halting "
+                "its owner %s failed (suspended: %s)",
+                hit.box,
+                machine_id,
+                hit.list,
+                owner_id,
+                suspended,
+            )
+            raise
+        async with factory() as session:
+            await _record_hit(
+                session,
+                hit,
+                machine_id,
+                owner_id,
+                outcome,
+                owner_suspended=done.changed,
+                box_stopped=stopped,
+            )
+            await session.commit()
+    logger.warning(
+        "Egress threat from box %s (machine %s) on list %s: owner %s suspended by "
+        "the operator (%s), box stopped: %s",
+        hit.box,
+        machine_id,
+        hit.list,
+        owner_id,
+        outcome,
+        stopped,
+    )
+    return ThreatOutcome(machine_id=machine_id, outcome=outcome, box_stopped=stopped)
+
+
+async def _take_halt_slot(
+    factory: async_sessionmaker[AsyncSession], hit: ThreatHit
+) -> tuple[str, str, bool]:
+    """Name the hit's box and owner and, unless the operator has already
+    suspended the owner, take one of the hour's halt slots for them, in one
+    short transaction under the advisory lock: so two hits at once can't both
+    take the last slot, and no connection is held while the halt runs.
+    Returns the machine, the owner, and whether a slot was taken (a new halt).
+    Refuses an unknown box (404) or a full hour (429), recording the hit."""
+    async with factory() as session:
+        machine_id, owner_id = (await resolve_boxes(session, {hit.box})).get(
+            hit.box, (None, None)
+        )
+        if machine_id is None or owner_id is None:  # a pool box has no row yet
+            await _record_hit(session, hit, None, None, "box_unknown")
+            await session.commit()
+            logger.error(
+                "Egress threat from box %s on list %s, which names no live "
+                "box: nothing halted.",
+                hit.box,
+                hit.list,
+            )
+            raise HTTPException(404, "No live box has that id.")
+        await session.execute(
+            text(f"SET LOCAL lock_timeout = '{HALT_LOCK_TIMEOUT_S}s'")
+        )
+        await session.execute(
+            text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),
+            {"key": HALT_LOCK},
+        )
+        if await _operator_suspended(session, owner_id):
+            await session.commit()
+            return machine_id, owner_id, False
+        halted = await _owners_halted_since(session, datetime.now(UTC) - HALT_WINDOW)
+        if owner_id not in halted and len(halted) >= MAX_HALTS_PER_HOUR:
+            await _record_hit(session, hit, machine_id, owner_id, "rate_limited")
+            await session.commit()
+            logger.error(
+                "Egress threat from box %s (machine %s) on list %s: not halted, "
+                "%d owners already halted this hour. Suspend the owner %s and "
+                "stop the box by hand.",
+                hit.box,
+                machine_id,
+                hit.list,
+                MAX_HALTS_PER_HOUR,
+                owner_id,
+            )
+            raise HTTPException(
+                429,
+                "Too many automatic halts this hour; a person must act.",
+                headers={"Retry-After": str(int(HALT_WINDOW.total_seconds()))},
+            )
+        # The slot: counted for the hour whatever then comes of the halt.
+        await _record_hit(session, hit, machine_id, owner_id, "halting", halt_slot=True)
+        await session.commit()
+        return machine_id, owner_id, True

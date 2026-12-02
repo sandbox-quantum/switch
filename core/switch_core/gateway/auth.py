@@ -69,6 +69,7 @@ from switch_core.keys import Keyring, KeyringError, Purpose
 from switch_core.logging_context import log_context
 from switch_core.organization_directory import OrganizationDirectory
 from switch_core.room_policy import RoomAction, RoomCaller, RoomDecision
+from switch_core.telemetry.attribution import attributed_to_person, bind_person
 from switch_core.tenant_context import tenant_scope
 
 logger = logging.getLogger(__name__)
@@ -718,6 +719,7 @@ async def get_authenticated_user_id(
     so listing and switching have to authenticate independently of it.
     """
     payload = await _authenticate(request, session_factory, user_store, config)
+    bind_person(payload["sub"])
     return payload["sub"]  # type: ignore[no-any-return]
 
 
@@ -746,6 +748,7 @@ async def get_authenticated_session(
     it can raise.
     """
     payload = await _authenticate(request, session_factory, user_store, config)
+    bind_person(payload["sub"])
     return AuthenticatedSession(
         user_id=payload["sub"], tenant_claim=payload.get("tenant_id")
     )
@@ -857,6 +860,7 @@ async def get_authenticated_caller(
             raise HTTPException(status_code=401, detail="User not found")
         await _check_session(request, system_session, user.session_version, payload)
         refuse_suspended_account(user)
+    bind_person(user.id)
     return AuthenticatedCaller(
         id=user.id, email=user.email, is_operator=user.role == "admin"
     )
@@ -1664,6 +1668,7 @@ def describe_session_state(
         can_manage_connector_apps=can_manage_connector_apps,
         connector_apps_in_dashboard=connector_apps_in_dashboard,
         organizations_in_directory=config.organizations_created_in_directory,
+        trust_url=config.trust_app_url,
     )
 
 
@@ -1830,7 +1835,11 @@ async def _bound_user(
     _refuse_a_write_from_another_workspace(request, user_id, tenant_id)
     request.state.tenant_id = tenant_id
 
-    with tenant_scope(tenant_id), log_context(user_id=user_id, tenant_id=tenant_id):
+    with (
+        tenant_scope(tenant_id),
+        log_context(user_id=user_id, tenant_id=tenant_id),
+        attributed_to_person(user_id),
+    ):
         user = await user_store.get(session, user_id)
         if user is None:
             # Deleted between the two reads; rare, and still not a 500.
@@ -1904,6 +1913,7 @@ async def authenticate_socket(
         payload.get("tenant_id"),
         config.gateway_tenant_choice_enabled,
     )
+    bind_person(user_id)
     return SocketCaller(
         user_id=user_id,
         tenant_id=tenant_id,

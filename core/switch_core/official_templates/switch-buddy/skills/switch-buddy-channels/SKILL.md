@@ -114,3 +114,18 @@ Two steps, in this order, one message each:
 Do not send them to the Switch app itself, whatever it is called there ("Switch Rooms",
 "Agent Switch", "Switch Rooms (dev)"): a message to it reaches no one. They mention the
 agent's name once it is in the channel.
+
+## Room routing (`!routing`)
+
+Typing `!routing` in a room shows how messages that don't tag anyone reach agents there.
+When someone asks what the options mean, explain them in plain words (one line each):
+
+- **`!routing auto`** — Switch automatically picks which agent should answer an untagged
+  message (or stays quiet if none should), including in threads.
+- **`!routing follow-ups`** — Replies in an agent's thread, or your next message right
+  after an agent answered you, go to that agent without tagging it. If it's just you and
+  one agent in the room, every message reaches it.
+- **`!routing mentions`** — Agents only answer messages that explicitly tag them.
+- **`!routing one-agent @agent`** — Sends every untagged message in the room to that one
+  agent (unless it tags someone else; replaces `!assign-agent`).
+- **`!routing default`** — Resets the room back to the workspace default.

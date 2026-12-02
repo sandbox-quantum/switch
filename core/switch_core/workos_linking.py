@@ -4,10 +4,12 @@ the WorkOS directory (`workos_directory.py`).
 - `switch-link-workos organization ORGANIZATION_ID WORKOS_ORGANIZATION_ID
   [--replace]` makes a Switch organization follow one WorkOS organization.
   From then on its members are brought in from that organization when they
-  sign in, and its `org_admin`s are its Org Admins. Nothing a WorkOS
-  organization says about itself links it, so this is the only way one is
-  linked. `--replace` re-links one that follows another, for a server moving
-  to another WorkOS environment.
+  sign in, and its `org_admin`s are its Org Admins. Sign-in links a WorkOS
+  organization that no Switch organization follows by making a new one. This
+  command links an existing Switch organization. Both refuse a WorkOS organization
+  whose `external_id` is not a tenant id equal to `metadata.tenant_id`
+  (`applicable_customer_id`). `--replace` re-links one that follows another,
+  for a server moving to another WorkOS environment.
 - `switch-link-workos accounts [--apply] [--from-issuer ISSUER]` links
   existing accounts to their WorkOS users. Signing in through WorkOS never
   joins an existing account by address (`UserStore.get_or_create_oidc_user`),
@@ -51,7 +53,7 @@ from switch_core.db.stores.user_store import UserStore
 from switch_core.organization_directory import DirectoryError
 from switch_core.outbound import guarded_async_client
 from switch_core.tenant_context import no_tenant
-from switch_core.workos_directory import WorkOSDirectory, customer_id_of
+from switch_core.workos_directory import WorkOSDirectory, applicable_customer_id
 
 logger = logging.getLogger(__name__)
 
@@ -69,8 +71,7 @@ async def link_organization(
     replace: bool,
 ) -> str:
     """Make `organization_id` follow `workos_organization_id`, and say what
-    was done. Records the WorkOS organization's customer as
-    `customer_id` where it names one.
+    was done. Records the WorkOS organization's customer as `customer_id`.
 
     An organization following another WorkOS organization is refused, unless
     `replace`: for a server moving to another WorkOS environment, whose
@@ -79,7 +80,13 @@ async def link_organization(
     takes effect in each process as it next starts, which the move's own
     deploy does."""
     workos_organization = await directory.organization(workos_organization_id)
-    customer_id = customer_id_of(workos_organization)
+    customer_id = applicable_customer_id(workos_organization)
+    if customer_id is None:
+        raise LinkingError(
+            f"WorkOS organization {workos_organization_id} can't be linked "
+            "because its external_id is not a tenant id equal to its "
+            "metadata.tenant_id."
+        )
     async with organization_session(session_factory, organization_id) as session:
         organization = await session.get(Organization, organization_id)
         if organization is None:
@@ -102,9 +109,8 @@ async def link_organization(
             await session.flush()
         except IntegrityError as error:
             raise LinkingError(
-                f"Another organization already follows {workos_organization_id}"
-                + (f" or customer {customer_id}" if customer_id else "")
-                + "."
+                f"Another organization already follows {workos_organization_id} "
+                f"or customer {customer_id}."
             ) from error
         await record_organization_audit_event(
             session,
@@ -140,7 +146,7 @@ async def link_organization(
     )
     return (
         f"Organization {organization_id} now follows {workos_organization_id} "
-        f"(customer {customer_id or 'not named'}){replaced}."
+        f"(customer {customer_id}){replaced}."
     )
 
 

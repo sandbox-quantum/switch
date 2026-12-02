@@ -92,6 +92,12 @@ class HostedControllerSettings(BaseModel):
     # its own bearer, accepted only on `/hosted-network/report`. Unset, that
     # route refuses every call.
     network_report_token: SecretStr | None = Field(default=None, min_length=32)
+    # The same reporter's second bearer, for threat-list hits alone: accepted
+    # only on `/hosted-network/threat`, which operator-suspends the box's owner
+    # and stops the box. Separate from `network_report_token`, which only ever
+    # writes log lines, so the credential that can shut a person out is held
+    # and rotated on its own. Unset, that route refuses every call.
+    egress_threat_token: SecretStr | None = Field(default=None, min_length=32)
     # The move-over from the controller bearer: until this time (UTC) the two
     # operator routes also take the controller's `token`. Only with
     # `operator_token` set.
@@ -167,6 +173,7 @@ class HostedControllerSettings(BaseModel):
                 ("reaper_token", self.reaper_token),
                 ("remover_token", self.remover_token),
                 ("network_report_token", self.network_report_token),
+                ("egress_threat_token", self.egress_threat_token),
                 ("box_controller_token", self.box_controller_token),
             )
             if value is not None
@@ -343,6 +350,7 @@ def load_hosted_settings(path: str | None) -> HostedControllerSettings | None:
             "reaper_token",
             "remover_token",
             "network_report_token",
+            "egress_threat_token",
             "box_controller_token",
         )
         if getattr(settings, name) is not None
