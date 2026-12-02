@@ -6,7 +6,22 @@ import type { Session, TenantMembership } from "./data/api";
 import { AuthProvider } from "./data/AuthContext";
 import { gatewayFetch } from "./data/gatewayFetch";
 import type { FeatureFlagKey } from "./data/featureFlags";
-import { clearPendingInvite, storePendingInvite } from "./data/sessionState";
+import {
+  clearPendingInvite,
+  keepSignOutNotice,
+  markSignedOut,
+  noteHandOff,
+  readSignOutNotice,
+  signedOutOnPurpose,
+  storePendingInvite,
+} from "./data/sessionState";
+import { leaveFor } from "./pages/auth/handOff";
+
+// jsdom navigates nowhere; the tests watch where sign-in would have gone.
+vi.mock("./pages/auth/handOff", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./pages/auth/handOff")>()),
+  leaveFor: vi.fn(),
+}));
 import { OPERATOR_ELSEWHERE, keepLinkForSignIn } from "./data/workspaceLink";
 
 const acme: TenantMembership = {
@@ -1682,5 +1697,261 @@ describe("a link naming a workspace", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Account menu" }));
     fireEvent.click(await screen.findByRole("menuitem", { name: "Sign out" }));
     await waitFor(() => expect(window.sessionStorage.length).toBe(0));
+  });
+});
+
+const signedOut: Routes = { "/auth/session": [401, { detail: "Not authenticated" }] };
+
+describe("signing in", () => {
+  it("goes straight to the identity provider when it is the only way in, to come back to the page asked for", async () => {
+    mockFetch({
+      ...signedOut,
+      "/auth/config": [200, { ...authConfig, password_login_enabled: false, signup_mode: "invite_only" }],
+    });
+    renderAt("/rooms");
+    await waitFor(() =>
+      expect(leaveFor).toHaveBeenCalledWith("/gateway/auth/oidc/login?next=%2Frooms"),
+    );
+    expect(leaveFor).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("heading", { name: "Sign in to Switch" })).toBeNull();
+    expect(screen.getByLabelText("Signing you in")).toBeTruthy();
+  });
+
+  it("goes straight to the single configured login option", async () => {
+    mockFetch({
+      ...signedOut,
+      "/auth/config": [
+        200,
+        {
+          ...authConfig,
+          password_login_enabled: false,
+          oidc_login_options: [{ id: "google", label: "Google" }],
+        },
+      ],
+    });
+    renderAt("/");
+    await waitFor(() =>
+      expect(leaveFor).toHaveBeenCalledWith("/gateway/auth/oidc/login?provider=google"),
+    );
+  });
+
+  it("offers a choice instead of going anywhere when there is one to make", async () => {
+    mockFetch({
+      ...signedOut,
+      "/auth/config": [
+        200,
+        {
+          ...authConfig,
+          password_login_enabled: false,
+          oidc_login_options: [
+            { id: "google", label: "Google" },
+            { id: "microsoft", label: "Microsoft" },
+          ],
+        },
+      ],
+    });
+    renderAt("/");
+    expect(await screen.findByRole("button", { name: "Continue with Google" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Sign in" })).toBeNull();
+    expect(screen.queryByText("or")).toBeNull();
+    expect(leaveFor).not.toHaveBeenCalled();
+  });
+
+  it("does not hand someone who signed out back to the identity provider", async () => {
+    markSignedOut();
+    mockFetch({
+      ...signedOut,
+      "/auth/config": [200, { ...authConfig, password_login_enabled: false }],
+    });
+    renderAt("/");
+    expect(await screen.findByText("You're signed out.")).toBeTruthy();
+    expect(await screen.findByRole("button", { name: "Continue with Example SSO" })).toBeTruthy();
+    expect(leaveFor).not.toHaveBeenCalled();
+  });
+
+  it("remembers a sign-out, so the sign-in page that follows waits to be asked", async () => {
+    mockFetch({
+      ...signedInAs("member"),
+      "/auth/logout": [200, { ok: true }],
+      "/auth/config": [200, { ...authConfig, password_login_enabled: false }],
+    });
+    renderAt("/rooms");
+    fireEvent.click(await screen.findByRole("button", { name: "Account menu" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Sign out" }));
+    expect(await screen.findByText("You're signed out.")).toBeTruthy();
+    expect(signedOutOnPurpose()).toBe(true);
+    expect(leaveFor).not.toHaveBeenCalled();
+  });
+
+  it("forgets the sign-out once someone is signed in again", async () => {
+    markSignedOut();
+    mockFetch(signedInAs("member"));
+    renderAt("/rooms");
+    await railLabels();
+    expect(signedOutOnPurpose()).toBe(false);
+  });
+
+  it("stops handing off, and says so, when the last sign-in did not finish", async () => {
+    noteHandOff(Date.now());
+    mockFetch({
+      ...signedOut,
+      "/auth/config": [200, { ...authConfig, password_login_enabled: false }],
+    });
+    renderAt("/");
+    expect(await screen.findByText(/Signing in didn't finish, so you're back here/)).toBeTruthy();
+    expect(await screen.findByRole("button", { name: "Continue with Example SSO" })).toBeTruthy();
+    expect(leaveFor).not.toHaveBeenCalled();
+  });
+
+  it("says why the last sign-in failed, and waits to be asked rather than handing off again", async () => {
+    mockFetch({
+      ...signedOut,
+      "/auth/config": [200, { ...authConfig, password_login_enabled: false }],
+    });
+    renderAt("/login?sign_in_error=impersonation&next=%2Frooms");
+    expect(
+      await screen.findByText(
+        "Switch can't be signed in to on someone else's behalf. Sign in as yourself.",
+      ),
+    ).toBeTruthy();
+    // Said once: dropped from the address, so a reload hands off as usual.
+    await landsOn("/login?next=%2Frooms");
+    expect(await screen.findByRole("button", { name: "Continue with Example SSO" })).toBeTruthy();
+    expect(leaveFor).not.toHaveBeenCalled();
+  });
+
+  it("names a sign-in failure it has no words for", async () => {
+    mockFetch({ ...signedOut, "/auth/config": [200, authConfig] });
+    renderAt("/login?sign_in_error=something_new");
+    expect(await screen.findByText("Signing in didn't finish (something_new). Try again.")).toBeTruthy();
+  });
+
+  it("says what signing out could not end, once, on the sign-in page it comes back to", async () => {
+    keepSignOutNotice("2 sign-ins at WorkOS could not be ended.");
+    mockFetch({
+      ...signedOut,
+      "/auth/config": [200, { ...authConfig, password_login_enabled: false }],
+    });
+    renderAt("/login");
+    expect(await screen.findByText("2 sign-ins at WorkOS could not be ended.")).toBeTruthy();
+    expect(leaveFor).not.toHaveBeenCalled();
+    expect(readSignOutNotice()).toBeNull();
+  });
+
+  it("comes back to the page asked for after signing in with a password", async () => {
+    mockFetch({ ...signedOut, "/auth/config": [200, authConfig] });
+    renderAt("/rooms");
+    await landsOn("/login?next=%2Frooms");
+    mockFetch({ ...signedInAs("member"), "/auth/login": [200, { id: "u1" }] });
+    fireEvent.change(await screen.findByLabelText(/Email/), { target: { value: "ada@example.com" } });
+    fireEvent.click(screen.getByRole("button", { name: "Continue with email" }));
+    fireEvent.change(await screen.findByLabelText(/Password/), { target: { value: "pw" } });
+    fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
+    await landsOn("/rooms");
+  });
+
+  it("lands on the home page when told to come back somewhere off the dashboard", async () => {
+    mockFetch(signedInAs("member"));
+    renderAt("/login?next=%2F%2Felsewhere.example.test%2F");
+    await landsOn("/");
+  });
+
+  it("asks to choose an organization where each has one workspace", async () => {
+    mockFetch({
+      "/auth/session": [
+        200,
+        session({
+          state: "needs_selection",
+          tenants: [beta, acme],
+          organizations_in_directory: true,
+        }),
+      ],
+      "/feature-flags": [200, { flags: [] }],
+      "/organizations": [
+        200,
+        [
+          { id: "o1", slug: "acme-group", name: "Acme Group", role: "org_admin" },
+          { id: "o2", slug: "beta-holdings", name: "Beta Holdings", role: "member" },
+        ],
+      ],
+    });
+    renderAt("/");
+    expect(await screen.findByRole("heading", { name: "Choose an organization" })).toBeTruthy();
+    // The rows are the organizations, not their workspaces, under no heading.
+    expect(await screen.findByRole("button", { name: /Acme Group/ })).toBeTruthy();
+    expect(screen.getByRole("button", { name: /Beta Holdings/ })).toBeTruthy();
+    expect(screen.queryByText("Acme", { exact: true })).toBeNull();
+  });
+
+  it("signs out, and says what could not be ended, when some sign-ins elsewhere stay", async () => {
+    mockFetch({
+      ...signedInAs("member"),
+      "/auth/sessions/revoke": [
+        502,
+        { detail: "1 sign-in at WorkOS could not be ended.", end_session_url: null },
+      ],
+      "/auth/config": [200, authConfig],
+    });
+    renderAt("/rooms");
+    fireEvent.click(await screen.findByRole("button", { name: "Account menu" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Sign out of all devices" }));
+    expect(await screen.findByRole("heading", { name: "Sign in to Switch" })).toBeTruthy();
+    expect(await screen.findByText("1 sign-in at WorkOS could not be ended.")).toBeTruthy();
+    expect(signedOutOnPurpose()).toBe(true);
+  });
+});
+
+describe("signing out of a sign-in at WorkOS", () => {
+  const originalLocation = window.location;
+  const assign = vi.fn();
+
+  beforeEach(() => {
+    Object.defineProperty(window, "location", {
+      configurable: true,
+      writable: true,
+      value: { ...originalLocation, assign },
+    });
+  });
+
+  afterEach(() => {
+    assign.mockClear();
+    Object.defineProperty(window, "location", {
+      configurable: true,
+      writable: true,
+      value: originalLocation,
+    });
+  });
+
+  it("leaves for WorkOS to end it, coming back to a sign-in that hands straight off again", async () => {
+    // An invitation to follow, so the screen is the one before a workspace,
+    // which the next person to sign in must not inherit.
+    storePendingInvite("abc");
+    mockFetch({
+      ...signedInAs("org_admin"),
+      "/auth/logout": [200, { ok: true, end_session_url: "https://auth.example.test/logout" }],
+    });
+    renderAt("/");
+    fireEvent.click(await screen.findByRole("button", { name: "Sign out" }));
+    await waitFor(() => expect(assign).toHaveBeenCalledWith("https://auth.example.test/logout"));
+    expect(signedOutOnPurpose()).toBe(false);
+    expect(window.sessionStorage.getItem("switch.pendingInvite")).toBeNull();
+  });
+
+  it("keeps what signing out of every device could not end for the page it comes back to", async () => {
+    mockFetch({
+      ...signedInAs("member"),
+      "/auth/sessions/revoke": [
+        502,
+        {
+          detail: "1 sign-in at WorkOS could not be ended.",
+          end_session_url: "https://auth.example.test/logout",
+        },
+      ],
+    });
+    renderAt("/rooms");
+    fireEvent.click(await screen.findByRole("button", { name: "Account menu" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Sign out of all devices" }));
+    await waitFor(() => expect(assign).toHaveBeenCalledWith("https://auth.example.test/logout"));
+    expect(readSignOutNotice()).toBe("1 sign-in at WorkOS could not be ended.");
   });
 });

@@ -276,24 +276,49 @@ class TestCanChangeWorkspaceMember:
 
 class TestAdminByOwnMembership:
     def test_only_an_admin_membership_is(self) -> None:
-        assert admin_by_own_membership("admin")
-        assert not admin_by_own_membership("member")
-        assert not admin_by_own_membership(None)
+        assert admin_by_own_membership("admin", linked_org_admin=False)
+        assert not admin_by_own_membership("member", linked_org_admin=False)
+        assert not admin_by_own_membership(None, linked_org_admin=False)
+
+    @pytest.mark.parametrize("tenant_role", ["member", None])
+    def test_a_linked_organizations_org_admin_is(self, tenant_role: str | None) -> None:
+        assert admin_by_own_membership(tenant_role, linked_org_admin=True)
+
+
+def _can_delete(
+    tenant_role: str | None,
+    *,
+    linked_org_admin: bool = False,
+    is_default: bool = False,
+    is_last_open: bool = False,
+) -> bool:
+    return can_delete_workspace(
+        tenant_role=tenant_role,
+        linked_org_admin=linked_org_admin,
+        is_default=is_default,
+        is_last_open=is_last_open,
+    )
 
 
 class TestCanDeleteWorkspace:
     def test_an_admin_member_may_delete_it(self) -> None:
-        assert can_delete_workspace(tenant_role="admin", is_default=False)
+        assert _can_delete("admin")
 
     @pytest.mark.parametrize("tenant_role", ["member", None])
     def test_no_one_else_may_whatever_else_they_administer(
         self, tenant_role: str | None
     ) -> None:
         # An organization admin, or the operator, holds no admin row here.
-        assert not can_delete_workspace(tenant_role=tenant_role, is_default=False)
+        assert not _can_delete(tenant_role)
+
+    def test_a_linked_organizations_org_admin_may(self) -> None:
+        assert _can_delete("member", linked_org_admin=True)
 
     def test_nobody_may_delete_the_default_workspace(self) -> None:
-        assert not can_delete_workspace(tenant_role="admin", is_default=True)
+        assert not _can_delete("admin", is_default=True)
+
+    def test_nobody_may_delete_a_linked_organizations_last_open_one(self) -> None:
+        assert not _can_delete("admin", linked_org_admin=True, is_last_open=True)
 
 
 class TestCanDeleteApiKey:

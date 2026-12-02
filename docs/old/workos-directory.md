@@ -14,26 +14,33 @@ off by default; this page says what works today and what does not yet.
   create it under the AuthKit application in `WORKOS_CLIENT_ID`: WorkOS
   exchanges an application's sign-ins only with that application's own key,
   and the same key reads organizations, memberships, users and events.
-- The gateway's OIDC sign-in (`GATEWAY_OIDC_*`, see
-  [`GATEWAY_OIDC_SETUP.md`](GATEWAY_OIDC_SETUP.md)) set up against an AuthKit
-  application of the same environment. The sign-in's subject is the person's
-  WorkOS user id. `GATEWAY_OIDC_ISSUER_URL` must be exactly the issuer the
-  tokens name, trailing slash included: Switch looks people's WorkOS
-  identities up under it, so a sign-in whose token names another issuer is
-  refused, and the log says which one it named.
+- The gateway signing people in through the same environment's AuthKit
+  (`GATEWAY_SIGN_IN_PROVIDER=workos`, see
+  [`GATEWAY_OIDC_SETUP.md`](GATEWAY_OIDC_SETUP.md)), which shares the person's
+  sign-in with the environment's other applications. The server refuses to
+  start with the directory and any other sign-in, a WorkOS Connect
+  application included. Identities are kept under the fixed name
+  `https://api.workos.com/user_management`, and the sign-in's subject is the
+  person's WorkOS user id. The password form is off by default here; see the
+  table in `GATEWAY_OIDC_SETUP.md`. Accounts are WorkOS users:
+  `switch-accounts create` is refused, and a person joins an organization by
+  its invitation.
 - `GATEWAY_SIGNUP_MODE=invite_only` or `open`; the server refuses to start
   with `default_tenant`. Under `invite_only` nobody but the operator creates
   an organization. Under `open` someone with no workspace may create one
-  (up to `GATEWAY_MAX_WORKSPACES_PER_USER`), and it is Switch's own: nothing
-  is created in WorkOS, its members are managed in Switch, and it follows
-  WorkOS only once an operator links it (below).
+  (up to `GATEWAY_MAX_WORKSPACES_PER_USER`, or one in total under
+  `GATEWAY_ONE_ORGANIZATION_ONE_WORKSPACE`, on for Switch Cloud unless set).
+  With `MEMBERS_SERVICE_URL` set it is created in WorkOS too and linked at
+  once (see Creating an organization); without, it is Switch's own until an
+  operator links it (below).
 
 With the Helm chart (`deploy/remote/helm/switch`), set
 `switchCore.organizationDirectory.mode: workos` and `secrets.workosApiKey`
 (or `WORKOS_API_KEY` in `secrets.existingSecret`), next to `switchCore.oidc`
-and `switchCore.signup.mode` (`invite_only` or `open`); the settings for changes made from
-Switch (below) are under `switchCore.organizationDirectory` too. The render
-fails on a combination the server would refuse.
+and `switchCore.signIn.provider: workos`, and `switchCore.signup.mode`
+(`invite_only` or `open`); the settings for changes made from Switch (below)
+are under `switchCore.organizationDirectory` too. The render fails on a
+combination the server would refuse.
 
 ## Linking
 
@@ -47,6 +54,23 @@ switch-link-workos organization <switch organization id> <WorkOS organization id
 switch-link-workos accounts            # report only
 switch-link-workos accounts --apply    # write the links
 ```
+
+Two flags are for moving a server:
+
+- `accounts --from-issuer <issuer>` links each account that signs in under
+  that issuer (the server's sign-in before the move, such as a WorkOS Connect
+  application's `https://<slug>.authkit.app` before AuthKit) to the same
+  WorkOS user, where this environment has it. Its identity there is copied,
+  not moved, so the old sign-in keeps working until the move is deployed.
+  Run it with the settings the server signs in with after the move. An
+  account with no identity under that issuer is linked by address as usual.
+  The issuer must be spelt exactly as the old sign-in's identities are kept
+  (a trailing slash counts): one no account signs in under is refused, with
+  the issuers that are in use.
+- `organization ... --replace` re-links an organization that already follows
+  one WorkOS organization to another, for a server moving to another WorkOS
+  environment, whose organizations have other ids there. Each switch-core
+  process follows the new one once it next starts.
 
 - **Organizations.** Only the linked WorkOS organization counts: being in, or
   `org_admin` of, any other WorkOS organization, even one beneath the same
@@ -71,8 +95,72 @@ linked organization:
 
 Both are recorded in the organization's audit log. If WorkOS cannot be read,
 or Switch's rows cannot be written, the sign-in goes ahead with Switch's rows
-as they were, and the failure is logged. A sign-in never takes anything away;
-the mirror does.
+as they were, and the failure is logged. A sign-in never takes anything
+away; the mirror does.
+
+Then each linked organization that lists them gets its workspace if it has
+none, and they get a membership in it (see "First workspace"). If that
+fails, the sign-in still goes ahead. The failure is logged at `error` and
+counted in `switch.workos.workspace_setup_failed` with `stage` `sign_in`,
+and their next sign-in tries again. The mirror's full check adds every
+member to the organization's workspaces too; a failure there is counted
+with `stage` `daily_check`, and the next check tries again.
+
+## First workspace
+
+Switch makes a workspace named "Default" when a member of a linked
+organization signs in and the organization has no workspace. An archived
+workspace counts, because an Org Admin can restore it.
+
+Switch makes Default, not the person signing in. It does not count against
+anyone's `GATEWAY_MAX_WORKSPACES_PER_USER`, or as anyone's one organization
+under `GATEWAY_ONE_ORGANIZATION_ONE_WORKSPACE`. Nobody has an admin membership
+in it, because the organization's Org Admins administer all of its
+workspaces. Its URL slug is the organization's slug followed by `-default`.
+If two members sign in at once, only one Default is made. The second sign-in
+does not wait. That person gets their membership from the first sign-in, or
+at their next sign-in or the daily check.
+
+Every member of a linked organization is a Member of each of its open
+workspaces. Switch adds missing memberships when a member signs in, when the
+mirror adds someone, and at the daily check. Existing memberships, including
+admin ones, are not changed. Each added membership is recorded in the
+workspace's audit log and the organization's as made by Switch.
+
+Removing someone from a linked organization in Switch also removes them from
+its workspaces, with their personal API keys and service connections there.
+The removal is refused if they own agents in one of the workspaces or are
+the last admin of one. WorkOS is asked before anything is taken away in
+Switch, so if it refuses, nothing changes and the admin is told so. A
+sign-in or daily check during the removal cannot add a workspace back. If
+Switch can't finish taking them out of the workspaces after WorkOS has
+removed them, the admin is told, and the mirror finishes it when WorkOS
+reports the removal or at the daily check.
+
+## Workspaces
+
+A linked organization has one open workspace with every member in it. Switch
+refuses (409) any change to its workspaces or to who is in them:
+
+- adding a workspace, renaming one, or archiving one;
+- removing someone from a workspace, changing a workspace role, or adding an
+  org member to a workspace;
+- workspace invitations and join domains, and accepting an invitation or
+  joining through a domain made before the link. Previewing such an invitation
+  gives the same 409. Revoking an invitation and removing a join domain still
+  work.
+
+The platform operator is refused too. An archived workspace can be restored
+only while the organization has no open workspace.
+
+An Org Admin administers the workspace without an admin membership. They may
+erase people, set when messages are deleted, and delete it. Other members do
+not stop a deletion while another workspace is open, because they are in that
+one too. The last open workspace cannot be deleted. An organization linked
+with several workspaces is brought down to one by deleting the others.
+Nothing deletes a workspace automatically.
+
+The dashboard does not offer the refused actions.
 
 ## Roles
 
@@ -87,11 +175,12 @@ but Switch logs it at `warning`, with the WorkOS membership and organization.
 ## The mirror
 
 One switch-core process follows WorkOS's Events API, every 30 seconds, for
-changes to a linked organization's memberships, and applies them. It starts
-from when it first runs; once a day, and whenever it starts, it also compares
-every linked organization's members with WorkOS and applies the difference,
-which catches up anything from before it ran or missed since. It keeps its
-place in the database, so a restart resumes where it stopped.
+changes to a linked organization's memberships and name (see "Name"), and
+applies them. It starts from when it first runs; once a day, and whenever it
+starts, it also compares every linked organization's members with WorkOS and
+applies the difference, which catches up anything from before it ran or missed
+since. It keeps its place in the database, so a restart resumes where it
+stopped.
 
 A change that fails to apply is tried again on the next pass, up to five
 times. It is then passed over, and that organization is checked in full on
@@ -113,8 +202,13 @@ are collected (`docs/old/observability.md`):
   was last checked in full.
 
 Only that process reports them, so no reading means no process is running
-the mirror. `deploy/observability/monitors.json` alerts on each; import those
-monitors with `WORKOS_DIRECTORY=1` (see its README).
+the mirror. `switch.workos.workspace_setup_failed` counts linked
+organizations whose workspace setup failed, at sign-in (`stage` `sign_in`,
+from any process that signs people in) or in the full check (`daily_check`).
+Alert on each, and only on a deployment that runs the
+mirror: these gauges report nothing elsewhere, so a monitor that fires on no
+data would fire for ever there. Those monitors are maintained with the
+deployment's infrastructure, outside this repository.
 
 For each person it matches (by the WorkOS user their account signs in as):
 
@@ -125,7 +219,8 @@ For each person it matches (by the WorkOS user their account signs in as):
   sign-ins under way) is removed.
 - **Removed:** removed from the organization and from each of its workspaces,
   with their personal API keys, service connections and sign-ins under way
-  there.
+  there. Their organization row stays locked until it is deleted, so a
+  sign-in or the daily check cannot add them back to a workspace meanwhile.
 
 Each change is recorded in the organization's audit log, and each workspace
 change in that workspace's. WorkOS is the record, so a change is applied even
@@ -164,17 +259,16 @@ When several products share one WorkOS environment, one service usually owns
 each customer's account there, and every product changes its members through
 it, so its rules (nobody grants above their own role, the last `org_admin`
 stays) apply once for all of them. Switch can send its changes to such a
-service. Set all three, or none:
+service, with `MEMBERS_SERVICE_URL`:
 
-- `MEMBERS_SERVICE_URL`: the service. Switch calls, with the admin's token,
-  `PATCH /v1/auth/tenants/members/{id}` with `{"role": <slug>}` and
-  `DELETE /v1/auth/tenants/members/{id}`, each acting on the organization
-  the token was issued for, and reads a refusal's `{"error": ...}`. The
-  membership `id` is WorkOS's, which Switch reads with its API key.
-- `WORKOS_CLIENT_ID`: the AuthKit application Switch signs admins in to for
-  that token.
-- `WORKOS_REDIRECT_URL`: its callback, `.../gateway/auth/workos/callback`,
-  registered on that application.
+- Switch calls it, with the admin's token, `PATCH /v1/auth/tenants/members/{id}`
+  with `{"role": <slug>}` and `DELETE /v1/auth/tenants/members/{id}`, each
+  acting on the organization the token was issued for, and reads a refusal's
+  `{"error": ...}`. The membership `id` is WorkOS's, which Switch reads with
+  its API key.
+- The token is the admin's own, from the AuthKit application people sign in
+  through (`WORKOS_CLIENT_ID`), so the service must accept that
+  application's tokens.
 
 Then, on a linked organization, making a member Org Admin makes them
 `org_admin` in WorkOS, making an Org Admin a Member makes them `viewer`
@@ -183,25 +277,142 @@ lasts. Switch first reads the person's membership from WorkOS and sends only
 what WorkOS needs: someone WorkOS already has as `org_admin` is not made one
 again, someone it holds in another product's role keeps that role when made
 a Member, and someone it no longer lists, or who has no WorkOS identity, is
-changed in Switch alone. Switch uses no credential of its own for the change
-itself: the first time an admin makes one WorkOS needs, the dashboard sends them to sign in to the organization
-through the AuthKit application (usually without a prompt, while their
-AuthKit session lasts) and makes the change on their return. Switch keeps the
-access token that sign-in gives, encrypted in the browser's short-lived
-sign-in cookie, only for as long as the token lasts, and keeps no refresh
-token. A sign-in as another WorkOS user than the one the Switch account signs
-in as, or to another organization, is refused. Switch's own checks still run
-first; the service may refuse by its own rules, and its reason is shown. If
-the token runs out after a demotion or removal has already taken away the
-person's workspace access, the dashboard says so before sending the admin to
-sign in again to finish. If the service refuses a token that has not run
-out, it is not set up to accept this AuthKit application's tokens: Switch
-answers 503, says to make the change in the account settings, and logs an
-error, rather than sending the admin to sign in again. A platform operator restoring an Org Admin can't
-sign in there: unless WorkOS already has that person as `org_admin`, they are
+changed in Switch alone.
+
+Switch uses no credential of its own for the change itself. Each sign-in
+through AuthKit keeps its refresh token, encrypted, with the record of the
+person's AuthKit session; when a change has to reach WorkOS, Switch renews
+from it an access token for that organization alone, good for minutes, and
+keeps the refresh token WorkOS rotates it to. Nothing reaches the browser,
+and the admin never signs in a second time. Ending the session (signing out,
+a revoke, `switch-accounts sign-out`) ends the refresh token with it. When
+WorkOS won't renew it, because the session has ended there or the
+organization wants its own way of signing in (single sign-on, MFA), the
+dashboard sends the admin through the sign-in again, to that organization,
+and makes the change on their return; a session that ended at WorkOS ends
+in Switch too. Switch's own checks still run first; the service may refuse
+by its own rules, and its reason is shown. If a demotion has already
+taken away the person's workspace access when a sign-in is needed, the
+dashboard says so before sending the admin to sign in again to finish.
+If the service refuses a token that has not run out, it is not set up to
+accept this AuthKit application's tokens: Switch answers 503, says to make
+the change in the account settings, and logs an error, rather than sending
+the admin to sign in again. A platform operator restoring an Org Admin is no
+admin there: unless WorkOS already has that person as `org_admin`, they are
 told to have someone made one in the organization's account settings.
 
-Adding someone new to a linked organization from Switch is still refused.
+## Inviting people
+
+With `MEMBERS_SERVICE_URL` set, an Org Admin invites people to a linked
+organization through the service, with their own token as above:
+`POST /organizations/current/invitations` with an e-mail address and
+`member` or `org_admin` becomes the service's `POST
+/v1/auth/tenants/invitations`, inviting a Member as WorkOS's `viewer` and an
+Org Admin as `org_admin`. WorkOS sends the e-mail. `GET`, `POST
+…/{id}/resend` and `DELETE …/{id}` list, resend and revoke them. Each is
+recorded in the organization's audit log, and the service keeps its own rules
+(nobody invites above their own role, one pending invitation per address).
+For the link in the e-mail to open Switch rather than another product, the
+service has to send Switch's invitations with Switch's own AuthKit
+application key, and that application's User invitation URL in the WorkOS
+dashboard has to be Switch's `/gateway/auth/oidc/login`, which hands the
+invitation on to AuthKit. The e-mail's look is set once for the whole
+environment.
+
+Accepting signs the person in. Switch brings in their membership at sign-in,
+as for anyone the organization has in WorkOS, and they join each of its open
+workspaces as every member does.
+
+Invitations to one of a workspace's own links, which Switch sends itself,
+still can't add someone new to a linked organization.
+
+## Creating an organization
+
+With `MEMBERS_SERVICE_URL` set, an organization someone creates in Switch
+(`POST /organizations`, the dashboard's onboarding) is created through the
+service first, with the creator's own token renewed from their sign-in as
+above, on no organization yet: `POST /v1/auth/tenants` with `{"name": ...}`
+creates the customer's account, a WorkOS organization with the creator its
+`org_admin`, and answers its id. The service limits only what each person
+created: it answers someone who created one with that one, but makes anyone
+else a new one even if they're already in another. So before asking it,
+Switch reads the person's WorkOS memberships and refuses with 409 if they're
+in an organization and created none of them. Who created one is the
+service's own record, the organization's `created_by` metadata, or the one
+the service answered them with before (`users.created_directory_organization_id`).
+Someone who created their organization in Trust, which Switch doesn't follow
+yet, connects it by creating one here. `GET /auth/session` runs the same
+check for someone in no workspace, so creating is offered only when it would
+be allowed, and never to the operator.
+
+Switch reads the organization back with its API key and links it at once:
+the customer id from its `tenant_id` metadata and the WorkOS organization's
+own name. It then reads the creator's role there, a few times if WorkOS
+hasn't listed the new membership yet: an `org_admin` goes ahead, a member
+joins as a member, and someone no longer in it is refused with 409. The
+service creates one account per person and answers a second request with
+the first, whatever its name, so Switch uses the name WorkOS has, and opens
+it when Switch already follows it. Creating an account can take a minute
+while the service sets up the customer's resources; Switch waits up to 90
+seconds. If the read-back fails, Switch says the organization was created
+and that trying again connects it. Nothing is ever taken back from WorkOS
+(the service deletes no account): creating it again links the same one.
+
+A linked organization has exactly one workspace, as the other products
+sharing the environment have it. It is made with the organization, named
+`Default` whatever was asked, through the same locked path a sign-in uses
+(see "First workspace"), so the two can't make two. Its creator is a Member
+of it, administering it through the organization's role. Adding a workspace
+to a linked organization is refused, and so is deleting its last open one.
+An organization linked earlier with several workspaces keeps them.
+
+### Onboarding
+
+The dashboard's onboarding follows suit (`organizations_in_directory` in
+`GET /auth/session`). Someone signed in and in no organization yet who may
+create one is asked what Switch Trust asks, "What's your organization
+called?", held to the same rules (64 characters at most, no `"` or `\`).
+The license comes first: nothing is created in the shared account until the
+person has accepted the current one (`users.license_accepted_version`), and
+`POST /organizations` is refused with 409 until then, from Switch Console
+too, with a message saying to accept it in the dashboard. Where
+organizations are kept in Switch, the web sign-up asks for the license once
+the workspace is made, as before. Someone who may not create one is told
+why: they aren't in an organization yet, so to ask an admin; they're in one
+Switch doesn't follow yet (`in_unfollowed_organization`), so to get it
+connected; or WorkOS couldn't be read (`organizations_unreadable`), with a
+"Try again". They're offered to sign in again, which picks up an invitation
+or a membership made meanwhile. With several organizations, the picker says
+"Choose an organization", since each has its one workspace.
+
+## Name
+
+WorkOS holds a linked organization's name. With `MEMBERS_SERVICE_URL` set, an
+Org Admin renames it from the Organization General page. Switch sends
+`PATCH /v1/auth/tenants` with `{"name": ...}` and the admin's token, as for a
+member change, and keeps the name the service answers with. If that name breaks
+Switch's own name rules, Switch keeps the old name and answers 503. The slug does
+not change. The page checks the name as the admin types, and sends it
+NFC-normalized and trimmed, as it checked it. The service decides, and the page
+shows its 422 message unchanged. Without `MEMBERS_SERVICE_URL`, a rename is
+refused with 409 and the page says to rename the organization in its account
+settings.
+
+A rename made in WorkOS reaches Switch through the mirror, on
+`organization.updated` and in the daily check. Switch reads the WorkOS
+organization and takes a changed name, recorded in the audit log with no actor
+and `source` `directory_event` or `daily_check`. A name Switch's own rules
+refuse is logged as an error and not taken. If the organization's
+`external_id` no longer matches the customer recorded at the link, Switch takes
+no name, logs an error each time, and records one directory conflict (`kind`
+`directory_customer_changed`) for each value. The link stays. The name syncs
+again once `external_id` is corrected in WorkOS.
+
+A newly linked organization keeps its Switch name until the mirror next reads
+it: the next `organization.updated` event, or the daily check, which also runs
+when the mirror starts.
+
+An organization nobody linked keeps its name in Switch, as before.
 
 ## When a customer leaves
 
@@ -228,23 +439,23 @@ waiting for something outside Switch; run the same command again later.
 On a linked organization's Organization page, the Members section says that
 its members and Org Admins come from the organization's account settings
 (WorkOS). With changes sent to WorkOS (above), it offers every change but
-adding someone, and says the admin may be asked to confirm their sign-in
-there. Without, it does not offer making a member Org Admin; removing someone
+adding someone, and says the admin may be asked to sign in again. Without, it does not offer making a member Org Admin; removing someone
 or making an Org Admin a Member is still offered: it ends their access at
 once, and the page says it lasts only until WorkOS is read again (their next
 sign-in, or the daily check) unless the same change is made there. The
 platform operator, on a linked organization with no admin, is told the admin
-has to be made in WorkOS. A workspace's Invitations section says that only
-people already in the organization can accept, since accepting can't add
-anyone new to it.
+has to be made in WorkOS. The workspace pages and the organization's Users
+page offer no workspace changes (see Workspaces).
 
 ## Not done yet
 
-- **Adding someone to a linked organization from Switch is refused**, from
-  the dashboard or by invitation: add them in WorkOS. Without changes sent to
-  WorkOS (above), making someone Org Admin is refused too, and a removal or
-  demotion changes only Switch; whatever WorkOS still grants comes back at
-  the next sign-in or check.
-- A new organization created on the server, by an operator or by someone
-  signing up under `open`, is Switch's own until it is linked. Creating it in
-  WorkOS too is not built.
+- **Without `MEMBERS_SERVICE_URL`, adding someone to a linked organization
+  from Switch is refused**, from the dashboard or by invitation: add them in
+  WorkOS. Making someone Org Admin is refused too, and a removal or demotion
+  changes only Switch; whatever WorkOS still grants comes back at the next
+  sign-in or check.
+- The dashboard has no form for the organization invitations yet: the routes
+  are there for one.
+- Without `MEMBERS_SERVICE_URL`, a new organization created on the server,
+  by an operator or by someone signing up under `open`, is Switch's own until
+  it is linked.

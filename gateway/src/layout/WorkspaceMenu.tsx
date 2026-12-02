@@ -138,7 +138,7 @@ export default function WorkspaceMenu({
           );
         }),
       ])}
-      {capabilities.administersWorkspace && current !== null && [
+      {capabilities.administersWorkspace && !capabilities.membersFromDirectory && current !== null && [
         <Divider key="divider" sx={{ my: 0.5 }} />,
         <MenuItem key="invite" onClick={onInvite} sx={{ gap: 1, borderRadius: 1 }}>
           <UserPlus size={16} />

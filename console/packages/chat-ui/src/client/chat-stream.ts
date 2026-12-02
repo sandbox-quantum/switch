@@ -16,7 +16,8 @@ import {
  * catches every room up from its cursor and says `ready`; only then is the
  * feed `live`. A dropped feed reconnects with backoff from the cursors it
  * reached, so nothing between is lost and nothing already delivered is
- * delivered again. Pings carry no meaning beyond "the connection is alive":
+ * delivered again. A refused feed waits at least the `Retry-After` the server
+ * sent. Pings carry no meaning beyond "the connection is alive":
  * a feed silent for longer than {@link STALL_MS} is treated as dropped.
  */
 
@@ -42,8 +43,44 @@ export type ChatStreamDeps = {
   warn: (message: string, context: Record<string, unknown>) => void;
 };
 
+/**
+ * A doubling step with jitter: somewhere between half of it and all of it, so
+ * the feeds a lost server dropped at the same moment don't all come back at
+ * the same moment, and keep apart as the steps double.
+ */
 export function defaultBackoffMs(attempt: number): number {
-  return Math.min(30_000, 1000 * 2 ** attempt);
+  const step = Math.min(30_000, 1000 * 2 ** attempt);
+  return Math.round(step / 2 + Math.random() * (step / 2));
+}
+
+/** A feed the server refused, with how long it asked to be left alone, if it said. */
+export class FeedRefused extends Error {
+  constructor(
+    message: string,
+    readonly retryAfterMs: number | null
+  ) {
+    super(message);
+  }
+}
+
+/** The response's `Retry-After`, seconds or an HTTP date, in milliseconds from `now`; null without one. */
+export function retryAfterMs(response: Response, now: number): number | null {
+  const value = response.headers.get('Retry-After')?.trim();
+  if (!value) return null;
+  if (/^\d+$/.test(value)) return Number(value) * 1000;
+  const at = Date.parse(value);
+  return Number.isNaN(at) ? null : Math.max(0, at - now);
+}
+
+/** How long to wait before retry `attempt`: the backoff, or longer if the server asked. */
+export function retryWaitMs(
+  backoffMs: (attempt: number) => number,
+  attempt: number,
+  error: unknown
+): number {
+  const backoff = backoffMs(attempt);
+  const asked = error instanceof FeedRefused ? error.retryAfterMs : null;
+  return asked === null ? backoff : Math.max(backoff, asked);
 }
 
 type Frame = { event: string; data: string };
@@ -167,7 +204,7 @@ export class ChatStream {
             return;
           }
           this.setState('offline', detail);
-          const wait = this.deps.backoffMs(this.attempt++);
+          const wait = retryWaitMs(this.deps.backoffMs, this.attempt++, error);
           await new Promise<void>((resolve) => {
             let cancel = (): void => {};
             this.wake = () => {
@@ -206,7 +243,11 @@ export class ChatStream {
     try {
       armStall();
       const response = await this.deps.open(this.afterParam(), abort.signal);
-      if (!response.ok) throw new Error(`The live feed was refused (${response.status}).`);
+      if (!response.ok)
+        throw new FeedRefused(
+          `The live feed was refused (${response.status}).`,
+          retryAfterMs(response, Date.now())
+        );
       if (!response.body) throw new Error('The live feed has no body.');
       this.setState('catching-up', null);
       for await (const frame of sseFrames(bodyChunks(response.body), armStall)) {

@@ -80,6 +80,7 @@ class FakeTransport:
         progress: DeliveryProgress,
         *,
         row_types: frozenset[str] | None = None,
+        rooms_at_once: int = 1,
     ) -> None:
         return None
 

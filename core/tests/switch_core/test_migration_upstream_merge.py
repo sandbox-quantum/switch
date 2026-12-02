@@ -88,7 +88,7 @@ _AFTER_FIFTEENTH = (
     "c7e1a4b9d2f3",  # a box's claimed_at, for the onboarding grace
 )
 # Main's one revision after the fifteenth merge, and the sixteenth merge
-# joining it with ours: the head.
+# joining it with ours.
 _MAIN_SIXTEENTH = "8e3f1a6c2d94"  # users.organizations_created
 _SIXTEENTH_MERGE = "e4b9d1c7a2f5"
 # Ours after the sixteenth merge, in order; the last is the head.
@@ -98,6 +98,12 @@ _AFTER_SIXTEENTH = (
     "b3e7d1a9c4f2",  # server_settings
     "7b4d2e9c1a30",  # pending_decisions: posts of files
     "5f2c8e1a9d47",  # decision_settings: no model choice
+    "c4e1a7d93b52",  # identity sessions
+    "a1d7c3e9f402",  # users.created_directory_organization_id
+    "6ad4b2e3b0ea",  # lookups for the sweeps with work due
+    "6bd198b5da88",  # external_users by member client
+    "fe9cf47d119d",  # the session-activity writer announces
+    "5a3eb69967ad",  # the orphaned-file sweep's index
 )
 _HEAD = _AFTER_SIXTEENTH[-1]
 _EIGHTH_MAIN_MERGE = "97c1c62e3ca3"
