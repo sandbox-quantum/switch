@@ -19,6 +19,7 @@ import {
   type TurnActivity,
 } from '../model/activity-join';
 import { agentInitials } from '../model/agent-avatar';
+import { buddyPresetChatForName } from '../model/buddy-welcome-message';
 import { messageAnchorId, threadChip } from '../model/chat-threads';
 import { cn } from '../model/cn';
 import {
@@ -38,6 +39,7 @@ import type { AgentActivity } from '../stores/chat-activity-store';
 import type { ChatTimeline, PendingSend } from '../stores/chat-timeline-store';
 import { ChatMarkdown } from '../ui/chat-markdown';
 import { FailedIcon, WorkLogRow } from '../ui/work-log';
+import { BuddyPresetMessage } from './buddy-preset-message';
 import {
   AgentRow,
   ChatActivityBlock,
@@ -214,7 +216,24 @@ export const ChatTimelineView = observer(function ChatTimelineView({
   onReply,
   entrance,
 }: Props) {
-  const { isOwnBuddy } = useChatHost();
+  const { chats, isOwnBuddy, sent } = useChatHost();
+  const chat = chats.chat?.(timeline.roomId);
+  const preset =
+    chat?.channelType === 'direct' && chat.bridgeType === null
+      ? buddyPresetChatForName(chat.name)
+      : null;
+  const sendPresetPrompt = (body: string) => {
+    timeline.send({
+      body,
+      threadRootId: null,
+      mentionAgentIds: [],
+      mentionUserIds: [],
+      mentionSpans: [],
+      files: [],
+      requestId: null,
+    });
+    sent(serverId, timeline.roomId, body);
+  };
   // Your first message is chosen as the chat is first drawn: the one waiting
   // to be sent then, or already sent. It does not slide in again when the
   // server takes a waiting one and it is drawn as sent.
@@ -372,7 +391,7 @@ export const ChatTimelineView = observer(function ChatTimelineView({
           </Button>
         </div>
       )}
-      {timeline.messages.map((message) => {
+      {timeline.messages.map((message, index) => {
         const notice = isSessionStartingNotice(message);
         if (notice && !liveNotices.has(message.messageId)) return null;
         if (foldedNotices.has(message.messageId) || stopRows.has(message.messageId)) return null;
@@ -508,9 +527,22 @@ export const ChatTimelineView = observer(function ChatTimelineView({
                 >
                   <div className="flex flex-col gap-1">
                     {chip && <ThreadChipButton chip={chip} />}
-                    <div className="text-sm leading-relaxed">
-                      <ChatMarkdown>{messageText(message)}</ChatMarkdown>
-                    </div>
+                    {index === 0 &&
+                    !timeline.hasMore &&
+                    preset !== null &&
+                    message.sender.agentId !== null &&
+                    isOwnBuddy(serverId, message.sender.agentId) ? (
+                      <BuddyPresetMessage
+                        presetKey={preset.key}
+                        agentName={agent?.name ?? message.sender.name}
+                        image={preset.image}
+                        onSendPrompt={sendPresetPrompt}
+                      />
+                    ) : (
+                      <div className="text-sm leading-relaxed">
+                        <ChatMarkdown>{messageText(message)}</ChatMarkdown>
+                      </div>
+                    )}
                     <ChatAttachments
                       serverId={serverId}
                       roomId={timeline.roomId}

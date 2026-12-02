@@ -38,10 +38,17 @@ export function buddyWelcomeMessage({
   ].join('\n');
 }
 
+/** Stable key for each pre-loaded topic chat under switch-buddy. */
+export type BuddyPresetChatKey =
+  | 'how-to-use-switch-buddy'
+  | 'onboarding-agents'
+  | 'set-up-rooms'
+  | 'pro-tips';
+
 /** A pre-loaded direct chat seeded under switch-buddy on first open. */
 export type BuddyPresetChat = {
   /** Stable key used in the deterministic request id (`buddy-preset:<agentId>:<key>`). */
-  key: string;
+  key: BuddyPresetChatKey;
   /** Sidebar title of the direct chat. */
   name: string;
   /** Optional illustration rendered above the preset copy. */
@@ -49,6 +56,12 @@ export type BuddyPresetChat = {
   /** Markdown greeting posted as switch-buddy. */
   body: string;
 };
+
+/** Returns the preset chat matching `name`, or null for ordinary direct chats. */
+export function buddyPresetChatForName(name: string | null | undefined): BuddyPresetChat | null {
+  if (!name) return null;
+  return BUDDY_PRESET_CHATS.find((preset) => preset.name === name) ?? null;
+}
 
 /** Deterministic request id for a seeded preset chat, so retries never duplicate it. */
 export function buddyPresetChatRequestId(agentId: string, key: string): string {

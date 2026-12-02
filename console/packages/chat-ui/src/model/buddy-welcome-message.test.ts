@@ -3,6 +3,7 @@ import {
   BUDDY_PRESET_CHATS,
   BUDDY_WELCOME_CHAT_NAME,
   LEGACY_BUDDY_WELCOME_CHAT_NAME,
+  buddyPresetChatForName,
   buddyPresetChatGreeting,
   buddyPresetChatRequestId,
   buddyWelcomeMessage,
@@ -66,5 +67,12 @@ describe('BUDDY_PRESET_CHATS', () => {
         image: { src: 'https://example.com/buddy.svg', alt: 'Switch Buddy' },
       })
     ).toBe(`![Switch Buddy](https://example.com/buddy.svg)\n\n${preset.body}`);
+  });
+
+  it('resolves preset definitions by chat name', () => {
+    expect(buddyPresetChatForName('Set up rooms')?.key).toBe('set-up-rooms');
+    expect(buddyPresetChatForName('Pro-tips!')?.key).toBe('pro-tips');
+    expect(buddyPresetChatForName('Welcome!')).toBeNull();
+    expect(buddyPresetChatForName(null)).toBeNull();
   });
 });
