@@ -129,13 +129,13 @@ function InlineCode({ children }: { children: ReactNode }) {
 
 function PromptBox({ prompt, onSend }: { prompt: string; onSend: (prompt: string) => void }) {
   return (
-    <div className="flex items-center justify-between gap-3 rounded-xl border border-border bg-background px-3.5 py-2.5 shadow-2xs">
+    <div className="flex items-center justify-between gap-3 rounded-[20px] border border-(--composer-border) bg-background py-2 pr-2 pl-4 shadow-(--composer-shadow)">
       <p className="min-w-0 flex-1 text-sm leading-snug text-foreground">{prompt}</p>
       <button
         type="button"
         aria-label={`Send prompt: ${prompt}`}
         onClick={() => onSend(prompt)}
-        className="flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-full bg-background-neutral text-foreground-neutral transition-opacity hover:opacity-90 active:opacity-80"
+        className="flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-xl border-none bg-(--composer-send-bg) text-(--composer-send-fg) transition-colors hover:bg-(--composer-send-bg-hover) active:bg-(--composer-send-bg-active)"
       >
         <ArrowUp className="size-4" />
       </button>
