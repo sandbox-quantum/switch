@@ -1,8 +1,8 @@
 import { type Transition, motion, useAnimate, useReducedMotion } from 'motion/react';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { BuddyFace, useBuddyExpression } from './buddy-face';
-import { BuddyAvatar } from './buddy-mark';
 import { INTRO_BUBBLE_CLASS, IntroBubbles } from './buddy-intro-lines';
+import { BuddyAvatar } from './buddy-mark';
 
 /**
  * Meet switch-buddy's opening, as a short scene:
@@ -235,7 +235,7 @@ export function MeetBuddyIntro({
           {avatar && (
             <motion.span
               layoutId="buddy-avatar"
-              className="absolute -left-[72px] top-0 hidden sm:block"
+              className="absolute top-0 -left-[72px] hidden sm:block"
               initial={animated ? { opacity: 0, y: 4 } : false}
               animate={{ opacity: 1, y: 0 }}
               transition={{ duration: 0.4, ease: 'easeOut' }}

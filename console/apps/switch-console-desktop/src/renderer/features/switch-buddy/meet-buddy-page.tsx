@@ -1,5 +1,5 @@
-import { BuddyStartCard } from '@switch-console/chat-ui/components/buddy-start-card';
 import { buddyIntroLines } from '@switch-console/chat-ui/components/buddy-intro-lines';
+import { BuddyStartCard } from '@switch-console/chat-ui/components/buddy-start-card';
 import { MeetBuddyIntro } from '@switch-console/chat-ui/components/meet-buddy-intro';
 import { Button } from '@switch-console/chat-ui/primitives/button';
 import { TermInfo } from '@switch-console/chat-ui/primitives/term-info';

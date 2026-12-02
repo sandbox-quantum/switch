@@ -1,8 +1,8 @@
 import { act, cleanup, render, screen } from '@testing-library/react';
 import { StrictMode, useEffect, useRef, useState } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { MeetBuddyIntro } from './meet-buddy-intro';
 import { buddyIntroLines } from './buddy-intro-lines';
+import { MeetBuddyIntro } from './meet-buddy-intro';
 
 /** Holds "played" in a ref and re-renders on its own, like a page that polls. */
 function Host({ onPlayed }: { onPlayed: () => void }) {

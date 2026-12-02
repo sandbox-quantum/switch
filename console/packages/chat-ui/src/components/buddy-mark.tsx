@@ -13,10 +13,7 @@ export function BuddyMark({ size }: { size: number }) {
   const expression = useBuddyExpression(!reduced);
   const frame = size * FRAME_PER_TILE;
   return (
-    <span
-      className="relative block overflow-visible"
-      style={{ width: size, height: size }}
-    >
+    <span className="relative block overflow-visible" style={{ width: size, height: size }}>
       {/* Sized outright: shrink-to-fit would squeeze the frame to the room left of its offset, off centre. */}
       <span
         className="absolute"
