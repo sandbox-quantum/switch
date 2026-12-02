@@ -279,6 +279,9 @@ export default function WebChatHost({ children }: { children: ReactNode }) {
             setRenameRequest({ roomId, currentName, resolve });
           }),
         reconnectFeed: (serverId) => web.chats.connect(serverId),
+        answerFirstResultFeedback: async (_serverId, roomId, messageId, helpful) => {
+          await webChatsClient.answerFirstResultFeedback(roomId, messageId, helpful, "web");
+        },
         navigate: (target) => {
           if (target === "home") {
             navigate("/chats");

@@ -164,6 +164,17 @@ class ChatMessage(CamelModel):
     thread_last_reply_seq: int | None
     # Set on a template kickoff's request; None on everything else.
     kickoff: ChatKickoff | None = None
+    # Set on a first-result confirmation prompt; None on everything else.
+    feedback_prompt: ChatFeedbackPrompt | None = None
+
+
+class ChatFeedbackPrompt(CamelModel):
+    """Inline confirmation bar for a person's first Buddy-created agent."""
+
+    kind: Literal["first_result"]
+    agent_id: str
+    agent_name: str
+    answer: Literal["yes", "no"] | None = None
 
 
 class ChatMention(CamelModel):
@@ -468,6 +479,7 @@ async def chat_messages(
         kickoff = kickoffs.get(message.id) if kind == "system" else None
         if kickoff is not None and kickoff.agent_note is not None:
             body = body.split(TRACE_OPENING, 1)[0].rstrip()
+        feedback_prompt = _feedback_prompt(message, agent)
         out.append(
             ChatMessage(
                 message_id=message.transport_event_id,
@@ -507,9 +519,35 @@ async def chat_messages(
                 thread_reply_count=thread[0] if thread is not None else 0,
                 thread_last_reply_seq=thread[1] if thread is not None else None,
                 kickoff=kickoff,
+                feedback_prompt=feedback_prompt,
             )
         )
     return out
+
+
+def _feedback_prompt(
+    message: Message, agent: Agent | None
+) -> ChatFeedbackPrompt | None:
+    from switch_core.first_result_feedback import (
+        FIRST_RESULT_ANSWER_META,
+        FIRST_RESULT_FEEDBACK_KEY,
+    )
+
+    raw = (message.content or {}).get(FIRST_RESULT_FEEDBACK_KEY)
+    if not isinstance(raw, dict) or raw.get("kind") != "first_result":
+        return None
+    agent_id = raw.get("agent_id")
+    agent_name = raw.get("agent_name")
+    if not isinstance(agent_id, str) or not isinstance(agent_name, str):
+        return None
+    stored = (agent.metadata_ or {}).get(FIRST_RESULT_ANSWER_META) if agent else None
+    answer: Literal["yes", "no"] | None = stored if stored in ("yes", "no") else None
+    return ChatFeedbackPrompt(
+        kind="first_result",
+        agent_id=agent_id,
+        agent_name=agent_name,
+        answer=answer,
+    )
 
 
 def _kickoff(message: Message) -> ChatKickoff | None:

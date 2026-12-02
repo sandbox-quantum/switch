@@ -3726,6 +3726,40 @@ class CollaborationCore:
                 f"({_inert(str(answered['label']))})."
             )
             return
+        from switch_core.first_result_feedback import (
+            FIRST_RESULT_FEEDBACK_KEY,
+            FIRST_RESULT_NO_ID,
+            FIRST_RESULT_YES_ID,
+            first_result_settled_label,
+            record_first_result_feedback,
+        )
+
+        if isinstance(card.content.get(FIRST_RESULT_FEEDBACK_KEY), dict) and (
+            button.id in (FIRST_RESULT_YES_ID, FIRST_RESULT_NO_ID)
+        ):
+            helpful = button.id == FIRST_RESULT_YES_ID
+            async with self._session_factory() as session:
+                fresh_agent = await self._agent_store.get(session, author.id)
+                if fresh_agent is not None:
+                    await record_first_result_feedback(
+                        session,
+                        fresh_agent,
+                        helpful=helpful,
+                        surface=self._bridge_type,
+                        telemetry=self._telemetry,
+                    )
+                    await session.commit()
+            await self._adapter.settle_card_press(
+                interaction.model_copy(
+                    update={
+                        "sender_display_name": answerer_name(
+                            interaction.sender_display_name
+                        )
+                    }
+                ),
+                first_result_settled_label(helpful, agent_name),
+            )
+            return
         details = f"action: {button.id}" + (
             f", value: {button.value}" if button.value else ""
         )

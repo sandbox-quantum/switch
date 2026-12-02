@@ -43,6 +43,7 @@ import {
   addChatAgent,
   addChatMember,
   answerChatApproval,
+  answerFirstResultFeedback,
   archiveChat,
   createChat,
   fetchChatMedia,
@@ -371,6 +372,13 @@ export const chatsController = createRPCController({
     }),
   rename: (serverId: string, roomId: string, name: string): Promise<void> =>
     onServer(serverId, (server) => renameChat(server, roomId, name)),
+  answerFirstResultFeedback: (
+    serverId: string,
+    roomId: string,
+    messageId: string,
+    helpful: boolean
+  ): Promise<void> =>
+    onServer(serverId, (server) => answerFirstResultFeedback(server, roomId, messageId, helpful)),
   /** A short chat name from its first message, from the user's local Claude CLI. */
   title: (message: string): Promise<string> => generateChatTitle(message),
   /**

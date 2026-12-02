@@ -92,6 +92,14 @@ export const chatKickoffSchema = z.object({
 });
 export type ChatKickoff = z.infer<typeof chatKickoffSchema>;
 
+export const chatFeedbackPromptSchema = z.object({
+  kind: z.literal('first_result'),
+  agentId: z.string(),
+  agentName: z.string(),
+  answer: z.enum(['yes', 'no']).nullable().default(null),
+});
+export type ChatFeedbackPrompt = z.infer<typeof chatFeedbackPromptSchema>;
+
 export const chatMessageSchema = z.object({
   messageId: z.string(),
   seq: z.number().int(),
@@ -115,6 +123,8 @@ export const chatMessageSchema = z.object({
   threadLastReplySeq: z.number().int().nullable().default(null),
   /** Set on a template kickoff's request; null on everything else and from older servers. */
   kickoff: chatKickoffSchema.nullable().default(null),
+  /** Set on a first-result confirmation prompt; absent/null on everything else and from older servers. */
+  feedbackPrompt: chatFeedbackPromptSchema.nullable().optional(),
 });
 export type ChatMessage = z.infer<typeof chatMessageSchema>;
 

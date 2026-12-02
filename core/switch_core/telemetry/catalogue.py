@@ -509,6 +509,22 @@ CATALOGUE: Mapping[str, Mapping[str, PropertyType]] = {
         "known_agent_type": KNOWN_AGENT_TYPE,
         "start_source": one_of("user", "room", "automation", "unknown"),
     },
+    # Person clicked the confirmation prompt ("Was this first answer useful?")
+    # posted at the end of the first turn of their first Buddy-created agent.
+    "first_useful_result": {
+        "helpful": BOOLEAN,
+        "surface": one_of(
+            "console",
+            "web",
+            "slack",
+            "discord",
+            "teams",
+            "mattermost",
+            "telegram",
+            "google_chat",
+            "other",
+        ),
+    },
     # ── Lifecycle ────────────────────────────────────────────────────────────
     # The version is a resource attribute, so this is the upgrade curve.
     "deployment_started": {"tenant_count": NUMBER},

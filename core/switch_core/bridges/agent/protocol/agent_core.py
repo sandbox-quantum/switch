@@ -670,6 +670,36 @@ class AgentCore:
                 )
                 logger.info("Re-registered agent: %s (%s)", name, agent_id)
             else:
+                # Stamp the owner's first Buddy-created agent so Switch posts a
+                # one-time "Was this first answer useful?" prompt at the end of
+                # its first substantive turn.
+                _, acting_agent_id = request_actor()
+                if (
+                    acting_agent_id is not None
+                    and owner_id is not None
+                    and await is_buddy(session, acting_agent_id)
+                ):
+                    from sqlalchemy import select as sa_select
+
+                    from switch_core.db.models import Agent as AgentModel
+                    from switch_core.first_result_feedback import (
+                        BUDDY_FIRST_AGENT_META,
+                    )
+
+                    already_first = (
+                        await session.execute(
+                            sa_select(AgentModel.id)
+                            .where(AgentModel.owner_id == owner_id)
+                            .where(
+                                AgentModel.metadata_[BUDDY_FIRST_AGENT_META]
+                                .as_boolean()
+                                .is_(True)
+                            )
+                            .limit(1)
+                        )
+                    ).scalar_one_or_none()
+                    if already_first is None:
+                        metadata = {**(metadata or {}), BUDDY_FIRST_AGENT_META: True}
                 # New agents only: one registered under the name before it was
                 # reserved keeps reconnecting, and a room-wide mention in a
                 # room it belongs to is refused instead.
@@ -2800,6 +2830,91 @@ class AgentCore:
             detail=detail,
             anchor_event_id=anchor_event_id,
         )
+
+        if state == "idle":
+            await self._maybe_post_first_result_feedback(
+                agent_id=agent_id,
+                room_id=room.id,
+                transport_room_id=room.transport_room_id,
+                thread_id=thread_id,
+            )
+
+    async def _maybe_post_first_result_feedback(
+        self,
+        *,
+        agent_id: str,
+        room_id: str,
+        transport_room_id: str,
+        thread_id: str | None,
+    ) -> None:
+        """Post a one-time 'Was this first answer useful?' confirmation card at
+        the end of the first substantive turn of a person's first Buddy-created
+        agent."""
+        from sqlalchemy import select as sa_select
+        from sqlalchemy.orm.attributes import flag_modified
+
+        from switch_core.db.models import Message
+        from switch_core.first_result_feedback import (
+            BUDDY_FIRST_AGENT_META,
+            FIRST_RESULT_PROMPT_BODY,
+            FIRST_RESULT_PROMPTED_META,
+            build_first_result_extra_content,
+            is_substantive_first_reply,
+        )
+
+        async with self.session_factory() as session:
+            agent = await self.agent_store.get(session, agent_id)
+            if agent is None:
+                return
+            meta = dict(agent.metadata_ or {})
+            if not meta.get(BUDDY_FIRST_AGENT_META) or meta.get(
+                FIRST_RESULT_PROMPTED_META
+            ):
+                return
+            # Require at least one substantive reply from this agent in this room.
+            recent_bodies = (
+                await session.execute(
+                    sa_select(Message.body)
+                    .where(
+                        Message.room_id == room_id,
+                        Message.sender_client_id == agent.client_id,
+                        Message.event_type == "m.room.message",
+                    )
+                    .order_by(Message.seq.desc())
+                    .limit(10)
+                )
+            ).scalars()
+            if not any(is_substantive_first_reply(body) for body in recent_bodies):
+                return
+            meta[FIRST_RESULT_PROMPTED_META] = True
+            agent.metadata_ = meta
+            flag_modified(agent, "metadata_")
+            await session.commit()
+            sender_name = agent.name
+            display_name = agent.display_name or agent.name
+
+        client = self.client_lifecycle.get_by_agent_id(agent_id)
+        if client is None or client.transport is None:
+            return
+        try:
+            await client.transport.send_message(
+                transport_room_id,
+                FIRST_RESULT_PROMPT_BODY,
+                sender_name=sender_name,
+                metered=False,
+                thread_root_id=thread_id,
+                extra_content=build_first_result_extra_content(
+                    agent_id=agent_id,
+                    agent_name=display_name,
+                ),
+            )
+        except Exception:
+            logger.debug(
+                "Could not post first-result feedback prompt for agent %s in room %s",
+                agent_id,
+                room_id,
+                exc_info=True,
+            )
 
     async def _emit_runtime_state(
         self,
