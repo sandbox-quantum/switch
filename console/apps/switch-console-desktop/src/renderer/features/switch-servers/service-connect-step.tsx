@@ -401,9 +401,7 @@ function SignInChoicePickers({
           onValueChange={(next) => onPick(field.name, next ?? '')}
         >
           <SelectTrigger id={id} aria-label={field.label} className="w-full">
-            <SelectValue placeholder={`Choose ${field.label}`}>
-              {value || undefined}
-            </SelectValue>
+            <SelectValue placeholder={`Choose ${field.label}`}>{value || undefined}</SelectValue>
           </SelectTrigger>
           <SelectContent alignItemWithTrigger={false} align="start">
             {(field.choices ?? []).map((choice) => (
