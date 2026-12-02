@@ -462,9 +462,7 @@ class MatrixAdapter(PlatformAdapter):
         """
         config = MatrixConnectionConfig.model_validate(connection_config)
         api = HomeserverApi(
-            guarded_async_client(
-                outbound_policy, base_url=config.homeserver_url
-            ),
+            guarded_async_client(outbound_policy, base_url=config.homeserver_url),
             access_token=config.access_token,
         )
         try:
