@@ -28,10 +28,13 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Awaitable, Callable
+import time
+from collections import OrderedDict
+from collections.abc import Awaitable, Callable, Mapping
 from typing import TYPE_CHECKING, Any
 
 import discord
+from discord import app_commands
 
 from switch_core.bridges.agent.commands import Command as InRoomCommand
 from switch_core.bridges.collaboration.adapter import PlatformAdapter
@@ -48,7 +51,10 @@ from switch_core.bridges.collaboration.discord.members import (
     GuildMemberChange,
     PermissionChangeBatcher,
 )
-from switch_core.bridges.collaboration.discord.slash import build_app_commands
+from switch_core.bridges.collaboration.discord.slash import (
+    build_app_commands,
+    build_message_commands,
+)
 from switch_core.bridges.collaboration.install_service import (
     MessagingInstallService,
     WebhookBridgeUnavailable,
@@ -69,6 +75,13 @@ _PLATFORM = "discord"
 _INITIAL_RETRY_DELAY = 5.0
 _MAX_RETRY_DELAY = 300.0
 
+# Reactions only feed product telemetry, and in a busy guild there can be many
+# more of them than messages, in guilds that never installed Switch too. So the
+# bridge a guild resolves to is kept this long for reactions, rather than read
+# for each one. Messages and everything else are still resolved every time.
+_REACTION_ROUTE_TTL_SECONDS = 60.0
+_REACTION_ROUTES_MAX = 10_000
+
 
 class DiscordGatewayClient:
     def __init__(
@@ -79,8 +92,11 @@ class DiscordGatewayClient:
         members: bool,
         install_service: MessagingInstallService,
         on_connected: Callable[[DiscordConnection], Awaitable[None]],
+        feature_flags: Mapping[str, bool],
     ) -> None:
         self._message_content = message_content
+        # The deployment's: which commands are registered with Discord.
+        self._feature_flags = feature_flags
         self._members = members
         self._install_service = install_service
         # Fired once, after the first successful connect: boot walks the running
@@ -97,6 +113,11 @@ class DiscordGatewayClient:
         self._owned: OwnedKind | None = None
         # Channels whose update has been routed since this process started.
         self._channel_names_seen: set[int] = set()
+        # Each guild's bridge for reactions, or None for a guild with none, and
+        # when that was read (`_REACTION_ROUTE_TTL_SECONDS`).
+        self._reaction_routes: OrderedDict[int, tuple[float, DiscordAdapter | None]] = (
+            OrderedDict()
+        )
         # command_guild_id=None → commands register globally, once for the
         # application across every guild (decision #7); guild-scoped registration
         # is the self-registered adapter's, which serves one guild.
@@ -134,6 +155,8 @@ class DiscordGatewayClient:
         intents = discord.Intents.none()
         intents.guilds = True
         intents.guild_messages = True
+        # Not privileged. Reactions are only counted (`message_reaction`).
+        intents.guild_reactions = True
         intents.message_content = message_content
         intents.members = members
         return intents
@@ -166,13 +189,28 @@ class DiscordGatewayClient:
         self._connection.set_channel_update_handler(self._on_channel_update)
         self._connection.set_member_change_handler(self._member_changes.add)
         self._connection.set_permission_change_handler(self._permission_changes.add)
+        self._connection.set_takeback_handlers(
+            on_message_delete=self._on_message_delete,
+            on_bulk_message_delete=self._on_bulk_message_delete,
+            on_message_edit=self._on_message_edit,
+            on_channel_delete=self._on_channel_delete,
+            on_thread_delete=self._on_thread_delete,
+        )
+        self._connection.set_reaction_handler(self._on_reaction)
         self._connection.set_guild_lifecycle_handlers(
             on_remove=self._on_guild_remove,
             on_join=self._on_guild_join,
         )
         # Commands register globally, once for the application, and each
         # invocation is routed to a bridge by the guild it carries (decision #7).
-        await self._connection.connect(commands=build_app_commands(self._on_slash))
+        await self._connection.connect(
+            commands=[
+                *build_app_commands(
+                    self._on_slash, self._on_suggest, self._feature_flags
+                ),
+                *build_message_commands(self._on_view_activity),
+            ]
+        )
         logger.info(
             "Discord shared Gateway connection started (message_content=%s, "
             "members=%s)",
@@ -396,6 +434,78 @@ class DiscordGatewayClient:
             adapter.attach_shared_connection(self._connection)
             await adapter.dispatch_channel_update(before, after)
 
+    async def _on_message_delete(self, payload: discord.RawMessageDeleteEvent) -> None:
+        """Route a deleted message to its guild's bridge. The bot deleting its
+        own post, when discord.py still holds it, needs no resolution."""
+        if payload.guild_id is None:
+            return
+        cached = payload.cached_message
+        if cached is not None and cached.author.id == self._connection.bot_user_id:
+            return
+        with no_tenant():
+            adapter = await self._guild_adapter(payload.guild_id)
+            if adapter is not None:
+                await adapter.dispatch_message_delete(payload)
+
+    async def _on_bulk_message_delete(
+        self, payload: discord.RawBulkMessageDeleteEvent
+    ) -> None:
+        if payload.guild_id is None:
+            return
+        with no_tenant():
+            adapter = await self._guild_adapter(payload.guild_id)
+            if adapter is not None:
+                await adapter.dispatch_bulk_message_delete(payload)
+
+    async def _on_message_edit(self, payload: discord.RawMessageUpdateEvent) -> None:
+        if payload.guild_id is None:
+            return
+        if payload.message.author.id == self._connection.bot_user_id:
+            return
+        with no_tenant():
+            adapter = await self._guild_adapter(payload.guild_id)
+            if adapter is not None:
+                await adapter.dispatch_message_edit(payload)
+
+    async def _on_reaction(
+        self, payload: discord.RawReactionActionEvent, added: bool
+    ) -> None:
+        """Route a reaction to its guild's bridge, leaving out the bot's own."""
+        if payload.guild_id is None:
+            return
+        if payload.user_id == self._connection.bot_user_id:
+            return
+        with no_tenant():
+            adapter = await self._reaction_adapter(payload.guild_id)
+            if adapter is not None:
+                await adapter.dispatch_reaction(payload, added=added)
+
+    async def _reaction_adapter(self, guild_id: int) -> DiscordAdapter | None:
+        """`_guild_adapter` for a reaction, read at most once a minute per
+        guild."""
+        now = time.monotonic()
+        cached = self._reaction_routes.get(guild_id)
+        if cached is not None and now - cached[0] < _REACTION_ROUTE_TTL_SECONDS:
+            return cached[1]
+        adapter = await self._guild_adapter(guild_id)
+        self._reaction_routes.pop(guild_id, None)
+        self._reaction_routes[guild_id] = (now, adapter)
+        while len(self._reaction_routes) > _REACTION_ROUTES_MAX:
+            self._reaction_routes.popitem(last=False)
+        return adapter
+
+    async def _on_channel_delete(self, channel: discord.abc.GuildChannel) -> None:
+        with no_tenant():
+            adapter = await self._guild_adapter(channel.guild.id)
+            if adapter is not None:
+                await adapter.dispatch_channel_delete(channel)
+
+    async def _on_thread_delete(self, payload: discord.RawThreadDeleteEvent) -> None:
+        with no_tenant():
+            adapter = await self._guild_adapter(payload.guild_id)
+            if adapter is not None:
+                await adapter.dispatch_thread_delete(payload)
+
     async def _on_slash(
         self,
         interaction: discord.Interaction,
@@ -415,6 +525,35 @@ class DiscordGatewayClient:
             )
             if adapter is not None:
                 await adapter.dispatch_slash(interaction, command, values)
+
+    async def _on_view_activity(
+        self, interaction: discord.Interaction, message: discord.Message
+    ) -> None:
+        """Route one use of the Apps menu's View activity to the bridge its
+        guild resolves to, as a slash command is."""
+        with no_tenant():
+            adapter = await self._interaction_adapter(
+                interaction,
+                interaction.guild_id,
+                outside_a_server="This only works inside a server.",
+            )
+            if adapter is not None:
+                await adapter.view_activity_of(interaction, message)
+
+    async def _on_suggest(
+        self, interaction: discord.Interaction, current: str
+    ) -> list[app_commands.Choice[str]]:
+        """The agents to offer for an argument being typed, from the bridge
+        the interaction's guild resolves to, fresh and with no tenant bound
+        (G1). A guild with no install is offered none; Discord shows an empty
+        list rather than a failure for that."""
+        if interaction.guild_id is None:
+            return []
+        with no_tenant():
+            adapter = await self._guild_adapter(interaction.guild_id)
+            if adapter is None:
+                return []
+            return await adapter.suggest_agents(interaction, current)
 
     async def _on_interaction(self, interaction: discord.Interaction) -> None:
         """Route one press on a card's button to the bridge its guild resolves to.

@@ -39,7 +39,13 @@ from sqlalchemy.orm import aliased
 
 from switch_core import messaging_platforms
 from switch_core.chats import CHAT_OPERATION_ID_KEY, MEMBER_CLIENT_TYPE
-from switch_core.clients.admin_messages import AUTO_REPLY_FLAG, SENDER_IS_APP_MARKER
+from switch_core.clients.admin_messages import (
+    ADMIN_MARKER,
+    AUTO_REPLY_FLAG,
+    PLATFORM_MARKER,
+    SAID_FOR_AGENT_FLAG,
+    SENDER_IS_APP_MARKER,
+)
 from switch_core.db.models import (
     Agent,
     ApiKey,
@@ -61,7 +67,7 @@ from switch_core.db.models import (
 )
 from switch_core.db.session_scope import tenant_session
 from switch_core.db.tenant_lookup import all_tenant_ids
-from switch_core.telemetry.catalogue import connector_count_property
+from switch_core.telemetry.catalogue import KNOWN_RUNTIMES, connector_count_property
 from switch_core.telemetry.deployment import CONNECTOR_ADDED_PREFIX, claims_named
 from switch_core.telemetry.internal import internal_email_condition
 
@@ -87,6 +93,18 @@ PERSON_CLIENT_TYPES = (HUMAN_CLIENT_TYPE, MEMBER_CLIENT_TYPE)
 # the same table: arrivals, tool and LLM call reports, task transitions. A
 # command typed on a platform is something a person said.
 SPOKEN_EVENT_TYPES = ("m.room.message", "com.switch.command")
+
+# What Switch writes itself, whoever it is posted as: the auto-reply and
+# everything else it says under an agent's name (`SAID_FOR_AGENT_FLAG`), its
+# admin notices, and the platform's own messages (a template's kickoff, a
+# scheduled message, a run notice). None is anything a participant said, and
+# `message_sent` counts none of them.
+SWITCH_WRITTEN_MARKERS = (
+    AUTO_REPLY_FLAG,
+    SAID_FOR_AGENT_FLAG,
+    ADMIN_MARKER,
+    PLATFORM_MARKER,
+)
 
 _DAY = timedelta(days=1)
 # How far back the turn pairing looks for a message's predecessor. See
@@ -372,13 +390,14 @@ def _spoken() -> tuple[Any, ...]:
 
     Every durable event is a row in `messages`, so without this an agent
     joining a room or reporting a tool call reads as an agent message, and a
-    person being added to a room reads as that person being active. The
-    notice Switch posts under an agent's name when the agent cannot take a
-    request is excluded too: the agent did not say it.
+    person being added to a room reads as that person being active. What
+    Switch writes itself is excluded too (`SWITCH_WRITTEN_MARKERS`), even
+    under an agent's name: an agent that greeted a room it was added to and
+    was never run has said nothing.
     """
     return (
         Message.event_type.in_(SPOKEN_EVENT_TYPES),
-        ~Message.content.has_key(AUTO_REPLY_FLAG),
+        *(~Message.content.has_key(marker) for marker in SWITCH_WRITTEN_MARKERS),
     )
 
 
@@ -483,8 +502,9 @@ def _active_humans(
 
 def _identity_activity(
     tenant_id: str, since: datetime, until: datetime
-) -> Select[tuple[int, int]]:
-    """How many people, and how many integrations, used a room in
+) -> Select[tuple[int, int, int]]:
+    """How many people, how many integrations, and how many of the people on
+    a messaging platform no Switch account has claimed, used a room in
     `[since, until)`, in one read of the window's messages.
 
     An identity that posted as an app at least once in the window (a post the
@@ -494,10 +514,31 @@ def _identity_activity(
     no marker, and counting those as a person's would keep it in the people
     count until they age out. Every other identity is a person, on a messaging
     platform or in Switch Console.
+
+    Unclaimed is a platform person with no `ExternalUserClaim`: someone using
+    an agent without a Switch account linked to their chat account. A person
+    in Switch Console speaks as their account, so is never unclaimed.
     """
+    claimed = exists(
+        select(ExternalUserClaim.external_user_id)
+        .join(
+            ExternalUser,
+            and_(
+                ExternalUser.id == ExternalUserClaim.external_user_id,
+                ExternalUser.tenant_id == ExternalUserClaim.tenant_id,
+            ),
+        )
+        .where(
+            ExternalUser.client_id == Message.sender_client_id,
+            ExternalUser.tenant_id == tenant_id,
+        )
+    )
     per_identity = (
         select(
-            func.bool_or(Message.content.has_key(SENDER_IS_APP_MARKER)).label("is_bot")
+            func.bool_or(Message.content.has_key(SENDER_IS_APP_MARKER)).label("is_bot"),
+            func.bool_or(and_(Client.type == HUMAN_CLIENT_TYPE, ~claimed)).label(
+                "is_unclaimed"
+            ),
         )
         .join(Client, Client.id == Message.sender_client_id)
         .where(
@@ -512,6 +553,7 @@ def _identity_activity(
     return select(
         func.count().filter(~per_identity.c.is_bot),
         func.count().filter(per_identity.c.is_bot),
+        func.count().filter(~per_identity.c.is_bot, per_identity.c.is_unclaimed),
     ).select_from(per_identity)
 
 
@@ -1132,6 +1174,8 @@ class PeriodCounts:
     room_active: int = 0
     person_identity_active: int = 0
     bot_identity_active: int = 0
+    # Of `person_identity_active`, the platform people no account claims.
+    unlinked_person_active: int = 0
     account_ids: set[str] = field(default_factory=set)
     # The accounts that spoke in Switch Console chat, and of those, the ones
     # no platform account of theirs spoke for: people Switch reaches only
@@ -1179,7 +1223,7 @@ async def collect_period_counts(
                     session,
                     _human_interaction(tenant_id, start, end, PERSON_CLIENT_TYPES),
                 )
-                people, bots = (
+                people, bots, unlinked = (
                     await session.execute(_identity_activity(tenant_id, start, end))
                 ).one()
                 platform = set(
@@ -1210,6 +1254,7 @@ async def collect_period_counts(
         counts.room_active += rooms
         counts.person_identity_active += people
         counts.bot_identity_active += bots
+        counts.unlinked_person_active += unlinked
         counts.account_ids |= platform | console
         counts.platform_account_ids |= platform
         counts.console_account_ids |= console
@@ -1638,7 +1683,7 @@ def normalise_known_agent_type(metadata: dict | None) -> str:
     declared = metadata.get("known_agent_type")
     if declared is None:
         return "none"
-    if declared in ("claude-code", "codex", "opencode"):
+    if declared in KNOWN_RUNTIMES:
         return str(declared)
     return "other"
 

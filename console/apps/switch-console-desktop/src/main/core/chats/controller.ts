@@ -1,21 +1,10 @@
-import { listManagedAgentRecords } from '@main/core/agent-migration/managed-agents-store';
-import { getAgentLocation } from '@main/core/agents/agent-location';
-import { getAgents } from '@main/core/agents/getAgents';
-import { agentPlacements } from '@main/core/sdk-host/connection-health';
-import { localWatcherControl } from '@main/core/sdk-host/local-host';
-import { withSidecar } from '@main/core/sdk-host/sidecar-control';
-import { deleteRoom, fetchMe } from '@main/core/switch-servers/gateway-client';
-import { trackEvent } from '@main/core/telemetry/telemetry-service';
-import { withServerWorkspaceSession } from '@main/core/workspaces/workspace-session';
-import { requireWorkspaceForServer } from '@main/core/workspaces/workspaces-store';
-import { log } from '@main/lib/logger';
 import type {
   ChatActivityTarget,
   ChatApproval,
   ChatApprovalAnswer,
   ChatControlCommand,
   RoomActivity,
-} from '@shared/core/chats/activity';
+} from '@switch-console/chat-ui/contracts/activity';
 import type {
   ChatCommand,
   ChatMember,
@@ -26,7 +15,19 @@ import type {
   ChatUpload,
   ChatUploadInput,
   WorkspaceMember,
-} from '@shared/core/chats/chats';
+} from '@switch-console/chat-ui/contracts/chats';
+import { listManagedAgentRecords } from '@main/core/agent-migration/managed-agents-store';
+import { getAgentLocation } from '@main/core/agents/agent-location';
+import { getAgents } from '@main/core/agents/getAgents';
+import { agentPlacements } from '@main/core/sdk-host/connection-health';
+import { localWatcherControl } from '@main/core/sdk-host/local-host';
+import { withSidecar } from '@main/core/sdk-host/sidecar-control';
+import { deleteRoom, fetchMe } from '@main/core/switch-servers/gateway-client';
+import { getServer } from '@main/core/switch-servers/servers-store';
+import { trackEvent } from '@main/core/telemetry/telemetry-service';
+import { withServerWorkspaceSession } from '@main/core/workspaces/workspace-session';
+import { requireWorkspaceForServer } from '@main/core/workspaces/workspaces-store';
+import { log } from '@main/lib/logger';
 import type { RoomAccess, SwitchServer } from '@shared/core/switch-servers/switch-servers';
 import { createRPCController } from '@shared/lib/ipc/rpc';
 import { type ActivityDeps, resolveChatActivity } from './activity';
@@ -36,7 +37,7 @@ import {
   resetChatStream,
   resyncChatStream,
 } from './chat-streams';
-import { type ChatCallEmit, chatMentions, reportingChatCall } from './chat-telemetry';
+import { type ChatCallEmit, chatMessageShape, reportingChatCallOn } from './chat-telemetry';
 import { generateChatTitle } from './chat-title';
 import {
   addChatAgent,
@@ -64,6 +65,7 @@ import {
   uploadChatAttachment,
   warmChatAgent,
 } from './gateway';
+import { saveChatAttachment } from './save-attachment';
 
 const onServer = withServerWorkspaceSession;
 
@@ -145,9 +147,7 @@ function reported<T>(
   run: (server: SwitchServer) => Promise<T>,
   emit: ChatCallEmit<T>
 ): Promise<T> {
-  return onServer(serverId, (server) =>
-    reportingChatCall(server, requestId, () => run(server), emit)
-  );
+  return reportingChatCallOn({ onServer, getServer }, serverId, requestId, run, emit);
 }
 
 /**
@@ -190,6 +190,8 @@ export const chatsController = createRPCController({
     bridgeId?: string | null;
     kind?: 'group';
     resumeOnly?: boolean;
+    /** Pre-seeded Buddy preset chat: skip chat_created telemetry and eager warmup. */
+    preset?: boolean;
     /** The room's own settings, as the New room dialog offers them. */
     description?: string;
     instructions?: string;
@@ -202,21 +204,26 @@ export const chatsController = createRPCController({
       person_count: params.memberUserIds?.length ?? 0,
       on_messaging_app: Boolean(params.bridgeId),
     };
-    const chat = await (params.resumeOnly
+    const chat = await (params.resumeOnly || params.preset
       ? onServer(params.serverId, (server) => createChat(server, params))
       : reported(
           params.serverId,
           params.requestId,
           (server) => createChat(server, params),
-          (outcome, made) =>
-            trackEvent('chat_created', {
-              ...outcome,
-              ...asked,
-              kind: made === null ? 'unknown' : made.channelType === 'direct' ? 'direct' : 'group',
-            })
+          (outcome, made, about) =>
+            trackEvent(
+              'chat_created',
+              {
+                ...outcome,
+                ...asked,
+                kind:
+                  made === null ? 'unknown' : made.channelType === 'direct' ? 'direct' : 'group',
+              },
+              about
+            )
         ));
-    // A group's agent answers only when mentioned, so there is no first turn to get ready for.
-    if (agentIds.length === 1 && params.kind !== 'group')
+    // A group's agent answers only when mentioned, and seeded presets stay cold until opened.
+    if (agentIds.length === 1 && params.kind !== 'group' && !params.preset)
       void warmChat(
         { serverId: params.serverId, agentId: agentIds[0], roomId: chat.roomId },
         false
@@ -228,16 +235,24 @@ export const chatsController = createRPCController({
       params.serverId,
       null,
       (server) => addChatAgent(server, params.roomId, params.agentId),
-      (outcome) =>
-        trackEvent('chat_member_changed', { ...outcome, change: 'added', member_kind: 'agent' })
+      (outcome, _result, about) =>
+        trackEvent(
+          'chat_member_changed',
+          { ...outcome, change: 'added', member_kind: 'agent' },
+          about
+        )
     ),
   removeAgent: (params: { serverId: string; roomId: string; agentId: string }): Promise<void> =>
     reported(
       params.serverId,
       null,
       (server) => removeChatAgent(server, params.roomId, params.agentId),
-      (outcome) =>
-        trackEvent('chat_member_changed', { ...outcome, change: 'removed', member_kind: 'agent' })
+      (outcome, _result, about) =>
+        trackEvent(
+          'chat_member_changed',
+          { ...outcome, change: 'removed', member_kind: 'agent' },
+          about
+        )
     ),
   members: (serverId: string, roomId: string): Promise<ChatMember[]> =>
     onServer(serverId, (server) => listChatMembers(server, roomId)),
@@ -253,16 +268,24 @@ export const chatsController = createRPCController({
       params.serverId,
       null,
       (server) => addChatMember(server, params.roomId, params.userId),
-      (outcome) =>
-        trackEvent('chat_member_changed', { ...outcome, change: 'added', member_kind: 'person' })
+      (outcome, _result, about) =>
+        trackEvent(
+          'chat_member_changed',
+          { ...outcome, change: 'added', member_kind: 'person' },
+          about
+        )
     ),
   removeMember: (params: { serverId: string; roomId: string; userId: string }): Promise<void> =>
     reported(
       params.serverId,
       null,
       (server) => removeChatMember(server, params.roomId, params.userId),
-      (outcome) =>
-        trackEvent('chat_member_changed', { ...outcome, change: 'removed', member_kind: 'person' })
+      (outcome, _result, about) =>
+        trackEvent(
+          'chat_member_changed',
+          { ...outcome, change: 'removed', member_kind: 'person' },
+          about
+        )
     ),
   /** The people of a workspace on the server, who a chat can be opened to. */
   workspaceMembers: (params: { serverId: string; tenantId: string }): Promise<WorkspaceMember[]> =>
@@ -293,11 +316,7 @@ export const chatsController = createRPCController({
     ),
   send: (input: ChatSendInput): Promise<ChatMessage[]> => {
     // The input crosses IPC unvalidated, so absent fields must not throw here.
-    const shape = {
-      has_attachment: (input.uploadIds?.length ?? 0) > 0,
-      in_thread: input.threadRootId != null,
-      mentions: chatMentions(input),
-    };
+    const shape = chatMessageShape(input);
     return reported(
       input.serverId,
       input.requestId,
@@ -311,7 +330,7 @@ export const chatsController = createRPCController({
           mentionUserIds: input.mentionUserIds,
           mentionSpans: input.mentionSpans,
         }),
-      (outcome) => trackEvent('chat_message_sent', { ...outcome, ...shape })
+      (outcome, _result, about) => trackEvent('chat_message_sent', { ...outcome, ...shape }, about)
     );
   },
   threadMessages: (params: {
@@ -348,6 +367,23 @@ export const chatsController = createRPCController({
     );
     return { mimeType: media.mimeType, data: Buffer.from(media.bytes).toString('base64') };
   },
+  /**
+   * Save a room attachment where the person picks: the saved path, or null
+   * when they cancel. The dialog is open before the workspace session is
+   * taken, so a dialog left open holds up nothing else on the server.
+   */
+  saveAttachment: (params: {
+    serverId: string;
+    roomId: string;
+    uri: string;
+    filename: string;
+  }): Promise<string | null> =>
+    saveChatAttachment(params.filename, async () => {
+      const media = await onServer(params.serverId, (server) =>
+        fetchChatMedia(server, params.roomId, params.uri)
+      );
+      return media.bytes;
+    }),
   archive: (serverId: string, roomId: string): Promise<void> =>
     onServer(serverId, (server) => archiveChat(server, roomId)),
   unarchive: (serverId: string, roomId: string): Promise<void> =>
@@ -394,7 +430,8 @@ export const chatsController = createRPCController({
           command: params.command,
           messageId: params.messageId,
         }),
-      (outcome) => trackEvent('chat_control_sent', { ...outcome, command: params.command })
+      (outcome, _result, about) =>
+        trackEvent('chat_control_sent', { ...outcome, command: params.command }, about)
     ),
   answerApproval: (params: {
     serverId: string;
@@ -407,6 +444,6 @@ export const chatsController = createRPCController({
       params.serverId,
       `${params.agentId}:${params.sessionId}:${params.requestId}`,
       (server) => answerChatApproval(server, params, params.answer),
-      (outcome) => trackEvent('chat_approval_answered', outcome)
+      (outcome, _result, about) => trackEvent('chat_approval_answered', outcome, about)
     ),
 });

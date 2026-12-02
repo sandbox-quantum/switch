@@ -1,3 +1,17 @@
+import { Button } from '@switch-console/chat-ui/primitives/button';
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from '@switch-console/chat-ui/primitives/dropdown-menu';
+import { SegmentedControl } from '@switch-console/chat-ui/primitives/segmented-control';
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from '@switch-console/chat-ui/primitives/tooltip';
 import { Bot, ExternalLink, MoreVertical, RotateCcw, Server, Trash2 } from 'lucide-react';
 import { observer } from 'mobx-react-lite';
 import { useConfirmDeleteAgent } from '@renderer/features/locations/hooks/use-confirm-delete-agent';
@@ -9,6 +23,7 @@ import {
   getLocationStore,
   locationViewKind,
 } from '@renderer/features/locations/stores/location-selectors';
+import { navigateHome } from '@renderer/features/switch-servers/home-target';
 import { openServerPage } from '@renderer/features/switch-servers/open-server-page';
 import { ServerStatusPill } from '@renderer/features/switch-servers/server-presentation';
 import { switchRoomsStore } from '@renderer/features/switch-servers/switch-rooms-store';
@@ -20,19 +35,9 @@ import { TitlebarBreadcrumb } from '@renderer/lib/components/titlebar/titlebar-b
 import { resetAgentErrorText } from '@renderer/lib/errors/reset-agent-error';
 import { useToast } from '@renderer/lib/hooks/use-toast';
 import { rpc } from '@renderer/lib/ipc';
-import { useNavigate, useParams } from '@renderer/lib/layout/navigation-provider';
+import { useParams } from '@renderer/lib/layout/navigation-provider';
 import { useShowModal } from '@renderer/lib/modal/modal-provider';
 import { useAgentIconUrl } from '@renderer/lib/stores/use-workspace-agents';
-import { Button } from '@renderer/lib/ui/button';
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuSeparator,
-  DropdownMenuTrigger,
-} from '@renderer/lib/ui/dropdown-menu';
-import { SegmentedControl } from '@renderer/lib/ui/segmented-control';
-import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/lib/ui/tooltip';
 import type { Agent } from '@shared/core/agents/agents';
 
 /**
@@ -53,6 +58,7 @@ const AgentCrumb = observer(function AgentCrumb({ agent }: { agent: Agent | null
           // not what a crumb naming one agent is for.
           icon: agent ? (
             <AgentAvatar
+              agentId={agent.switchAgentId}
               name={label}
               iconUrl={iconUrl}
               serverId={agent.serverId}
@@ -108,7 +114,6 @@ const AgentActionsMenu = observer(function AgentActionsMenu({
   agent: Agent | null;
   sshHost: string | null;
 }) {
-  const { navigate } = useNavigate();
   const showConfirmReset = useShowModal('resetAgentModal');
   const confirmDeleteAgent = useConfirmDeleteAgent();
   const { toastPromise } = useToast();
@@ -164,7 +169,7 @@ const AgentActionsMenu = observer(function AgentActionsMenu({
               locationId,
               agentId: agent?.id,
               locationLabel: label,
-              onDeleted: () => navigate('home'),
+              onDeleted: () => navigateHome(),
             });
           }}
         >

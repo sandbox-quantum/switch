@@ -15,12 +15,3 @@ export type ProviderLoginExit = {
   exitCode: number | null;
   error: string | null;
 };
-
-const URL_PATTERN = /https?:\/\/[^\s"'<>)\]]+/g;
-
-/** The links a sign-in command printed, in order and without repeats. */
-export function linksIn(lines: readonly string[]): string[] {
-  const seen = new Set<string>();
-  for (const line of lines) for (const match of line.matchAll(URL_PATTERN)) seen.add(match[0]);
-  return [...seen];
-}

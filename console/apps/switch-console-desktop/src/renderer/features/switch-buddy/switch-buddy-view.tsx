@@ -1,3 +1,7 @@
+import { BUDDY_PRESET_CHATS } from '@switch-console/chat-ui/model/buddy-welcome-message';
+import { BUDDY_ICON_URL } from '@switch-console/chat-ui/model/switch-buddy';
+import { Button } from '@switch-console/chat-ui/primitives/button';
+import { SidebarMenuRow } from '@switch-console/chat-ui/primitives/sidebar';
 import { ChevronDown, Laptop, MessageSquare } from 'lucide-react';
 import { observer } from 'mobx-react-lite';
 import { type ReactNode, useEffect } from 'react';
@@ -5,14 +9,12 @@ import type { GuardResult, ViewDefinition } from '@renderer/app/view-registry';
 import { AgentProfile } from '@renderer/features/managed-agents/agent-profile';
 import { agentSections } from '@renderer/features/managed-agents/agent-sections';
 import { useManagedAgents } from '@renderer/features/managed-agents/use-managed-agents';
-import { SidebarMenuRow } from '@renderer/features/sidebar/sidebar-primitives';
+import { homeRedirect } from '@renderer/features/switch-servers/home-target';
 import { workspacesStore } from '@renderer/features/workspaces/workspaces-store';
 import { Titlebar } from '@renderer/lib/components/titlebar/Titlebar';
 import { useFeatureFlags } from '@renderer/lib/hooks/useFeatureFlags';
 import { useParams } from '@renderer/lib/layout/navigation-provider';
 import { showModal } from '@renderer/lib/modal/modal-provider';
-import { Button } from '@renderer/lib/ui/button';
-import { BUDDY_ICON_URL } from '@shared/core/agents/switch-buddy';
 import { expectedBuddyName, findBuddy, firstNameOf } from './buddy-identity';
 import { buddyPerson } from './buddy-person';
 import { reportBuddyStep } from './buddy-telemetry';
@@ -62,16 +64,16 @@ const SwitchBuddyPanel = observer(function SwitchBuddyPanel() {
   const serviceConnections = useFeatureFlags(serverId).service_connections;
 
   useEffect(() => {
-    if (buddy) void openBuddyChat(serverId, buddy);
+    if (buddy) void openBuddyChat(serverId, buddy, 'in-place');
   }, [buddy, serverId]);
 
   const connect = () => {
     if (workspaceId === null) return;
-    reportBuddyStep('setup_opened', null);
+    reportBuddyStep('setup_opened', null, serverId);
     showModal('buddySetupModal', {
       serverId,
       workspaceId,
-      onSuccess: (agent) => void openBuddyChat(serverId, agent),
+      onSuccess: (agent) => void openBuddyChat(serverId, agent, 'in-place'),
     });
   };
 
@@ -79,6 +81,7 @@ const SwitchBuddyPanel = observer(function SwitchBuddyPanel() {
     <div className="flex h-full min-h-0">
       <div className="flex w-[300px] shrink-0 flex-col overflow-y-auto border-r border-border p-2">
         <AgentProfile
+          agentId={null}
           name={expectedBuddyName(person)}
           iconUrl={BUDDY_ICON_URL}
           serverId={serverId}
@@ -100,6 +103,14 @@ const SwitchBuddyPanel = observer(function SwitchBuddyPanel() {
             </span>
             <span className="min-w-0 flex-1 truncate">{BUDDY_CHAT_NAME}</span>
           </SidebarMenuRow>
+          {BUDDY_PRESET_CHATS.map((preset) => (
+            <SidebarMenuRow key={preset.key} isActive={false} onClick={() => {}}>
+              <span className="flex size-6 shrink-0 items-center justify-center">
+                <MessageSquare className="size-4 text-foreground-muted" />
+              </span>
+              <span className="min-w-0 flex-1 truncate">{preset.name}</span>
+            </SidebarMenuRow>
+          ))}
         </Section>
         <Section title="Rooms">
           <p className="px-2 py-1 text-xs text-foreground-muted">Not in any room yet.</p>
@@ -147,8 +158,7 @@ export const switchBuddyView = {
   MainPanel: SwitchBuddyPanel,
   canActivate: (params: unknown): GuardResult => {
     const value = (params ?? {}) as Partial<Record<keyof SwitchBuddyParams, unknown>>;
-    if (typeof value.serverId !== 'string')
-      return { ok: false, redirect: 'home', discardParams: true };
+    if (typeof value.serverId !== 'string') return { ...homeRedirect(), discardParams: true };
     return { ok: true };
   },
 } satisfies ViewDefinition<SwitchBuddyParams>;

@@ -1,19 +1,23 @@
-import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Search, X } from 'lucide-react';
-import { observer } from 'mobx-react-lite';
-import { useState } from 'react';
-import { workspaceRosterQuery } from '@renderer/features/chats/chat-people';
-import { chatFailure } from '@renderer/features/chats/stores/chat-errors';
-import { chatsStore } from '@renderer/features/chats/stores/chats';
-import { switchServersStore } from '@renderer/features/switch-servers/switch-servers-store';
-import { workspacesStore } from '@renderer/features/workspaces/workspaces-store';
-import { AgentAvatar } from '@renderer/lib/components/agent-avatar';
-import { ParticipantPicker } from '@renderer/lib/components/participant-picker';
+import { type ChatSummary } from '@switch-console/chat-ui/contracts/chats';
 import {
   agentParticipant,
   type Participant,
   personParticipant,
-} from '@renderer/lib/components/participant-search';
+} from '@switch-console/chat-ui/model/participant-search';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { Search, X } from 'lucide-react';
+import { observer } from 'mobx-react-lite';
+import { useState } from 'react';
+import { chatFailure } from '@renderer/features/chats/chat-errors';
+import { workspaceRosterQuery } from '@renderer/features/chats/chat-people';
+import { chatsStore } from '@renderer/features/chats/stores/chats';
+import { forgetBuddyChat } from '@renderer/features/switch-buddy/buddy-chat';
+import { isOwnBuddy } from '@renderer/features/switch-buddy/own-buddies';
+import { switchServersStore } from '@renderer/features/switch-servers/switch-servers-store';
+import { administersWorkspaceById } from '@renderer/features/switch-servers/workspace-admin';
+import { workspacesStore } from '@renderer/features/workspaces/workspaces-store';
+import { AgentAvatar } from '@renderer/lib/components/agent-avatar';
+import { ParticipantPicker } from '@renderer/lib/components/participant-picker';
 import { failureText } from '@renderer/lib/errors/describe-failure';
 import { rpc } from '@renderer/lib/ipc';
 import { useShowModal } from '@renderer/lib/modal/modal-provider';
@@ -30,11 +34,9 @@ import {
   InputGroupInput,
 } from '@renderer/lib/ui/input-group';
 import { cn } from '@renderer/utils/utils';
-import { type ChatSummary } from '@shared/core/chats/chats';
 import { knownAgentTypeDisplayName } from '@shared/core/providers/agent-provider-registry';
 import { runsOnThisComputer } from '@shared/core/switch-servers/switch-servers';
 import type { RemoteRoomDetail } from '@shared/core/switch-servers/switch-servers';
-import { administersWorkspace } from '@shared/core/workspaces/workspaces';
 import { addableAgents, addableBridgePeople, addablePeople } from './room-labels';
 import { agentKindFor, localAgentFor, PersonMark, roomDetailKey } from './room-participants';
 
@@ -54,15 +56,14 @@ export async function addToChat(
   | { kind: 'agent'; chat: ChatSummary }
   | { kind: 'person'; members: Awaited<ReturnType<typeof rpc.chats.addMember>> }
 > {
-  if (participant.kind === 'agent')
-    return {
-      kind: 'agent',
-      chat: await api.addAgent({ serverId, roomId, agentId: participant.id }),
-    };
-  return {
-    kind: 'person',
-    members: await api.addMember({ serverId, roomId, userId: participant.id }),
-  };
+  if (participant.kind === 'agent') {
+    const chat = await api.addAgent({ serverId, roomId, agentId: participant.id });
+    forgetBuddyChat(serverId, roomId);
+    return { kind: 'agent', chat };
+  }
+  const members = await api.addMember({ serverId, roomId, userId: participant.id });
+  forgetBuddyChat(serverId, roomId);
+  return { kind: 'person', members };
 }
 
 const ADD_PARTICIPANT_INPUT = 'chat-add-participant';
@@ -133,7 +134,11 @@ export const ChatAddParticipantPanel = observer(function ChatAddParticipantPanel
   const [refused, setRefused] = useState<string[]>([]);
   const candidates = [
     ...addableAgents(agents.data ?? [], allowed.data ?? []).map((agent) =>
-      agentParticipant(agent, knownAgentTypeDisplayName(agent.knownAgentType) ?? 'Agent')
+      agentParticipant(
+        agent,
+        knownAgentTypeDisplayName(agent.knownAgentType) ?? 'Agent',
+        isOwnBuddy(serverId, agent.id)
+      )
     ),
     ...addablePeople(roster.data ?? [], memberIds).map(personParticipant),
   ];
@@ -202,36 +207,28 @@ export const ChatAddParticipantPanel = observer(function ChatAddParticipantPanel
           </p>
         )
       )}
-      <InviteHint workspaceId={workspaceId} canInvite={canInvite(serverId, workspaceId)} />
+      <InviteHint serverId={serverId} workspaceId={workspaceId} />
     </div>
   );
 });
 
-/** Whether the viewer may invite people to the workspace, as the workspace menu decides it. */
-function canInvite(serverId: string, workspaceId: string | null): boolean {
-  const workspace = workspacesStore.workspaces.find((each) => each.id === workspaceId) ?? null;
-  const server = switchServersStore.servers.find((each) => each.id === serverId) ?? null;
-  return (
-    workspace !== null &&
-    server !== null &&
-    administersWorkspace(workspace) &&
-    !runsOnThisComputer(server)
-  );
-}
-
 /** Where to go for someone the roster does not have yet. */
-export function InviteHint({
+export const InviteHint = observer(function InviteHint({
+  serverId,
   workspaceId,
-  canInvite,
 }: {
+  serverId: string;
   workspaceId: string | null;
-  canInvite: boolean;
 }) {
   const showInvitePeopleModal = useShowModal('invitePeopleModal');
+  const server = switchServersStore.serverById(serverId);
+  const onThisComputer = server !== null && runsOnThisComputer(server);
   return (
     <p className="px-1 text-xs text-foreground-muted">
       Don&apos;t see someone?{' '}
-      {canInvite && workspaceId !== null ? (
+      {onThisComputer ? (
+        'To invite new people, use a Switch server they can reach. This server runs on your computer.'
+      ) : workspaceId !== null && server !== null && administersWorkspaceById(workspaceId) ? (
         <button
           type="button"
           className="cursor-pointer underline hover:text-foreground"
@@ -244,7 +241,7 @@ export function InviteHint({
       )}
     </p>
   );
-}
+});
 
 /**
  * Invite people to a bridged room from the messaging app's users Switch knows.
@@ -507,7 +504,13 @@ export const AddAgentPanel = observer(function AddAgentPanel({
           id: agent.id,
           name: agent.name,
           mark: (
-            <AgentAvatar name={agent.name} iconUrl={agent.iconUrl} serverId={serverId} size={22} />
+            <AgentAvatar
+              agentId={agent.id}
+              name={agent.name}
+              iconUrl={agent.iconUrl}
+              serverId={serverId}
+              size={22}
+            />
           ),
           detail: [
             localAgentFor(agent.id, workspaceId) ||

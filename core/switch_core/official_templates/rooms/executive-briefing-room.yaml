@@ -26,7 +26,7 @@ params:
     required: false
   bypass:
     type: boolean
-    label: Go ahead without asking
+    label: Agents can bypass permissions
     description: Let the agents run every command and file change without asking anyone first. Unsafe; off by default, so they ask before anything risky.
     default: false
     input: advanced
@@ -95,6 +95,7 @@ resources:
     name: "{org} - Exec Briefing"
     description: "{cadence} executive briefing room for {org}. Status updates, decisions, and strategic alignment."
     bridge: "{bridge}"
+    channel_type: channel_private
     agents: [briefing_compiler, decision_tracker]
     users:
       - {if: "{bridge}", value: ["{$creator}"]}

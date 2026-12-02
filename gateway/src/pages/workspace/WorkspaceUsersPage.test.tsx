@@ -8,6 +8,7 @@ vi.mock("../../components/DataTable", () => import("../../test/FakeDataTable"));
 const auth = vi.hoisted(() => ({
   administers: false,
   organizationAdmin: false,
+  membersFromDirectory: false,
   tenant: { id: "t1", name: "Acme" },
   refresh: async () => {},
 }));
@@ -24,6 +25,7 @@ vi.mock("../../data/AuthContext", () => ({
         organization_id: "o1",
       },
       invite_email_enabled: false,
+      can_manage_connector_apps: false,
     },
     capabilities: {
       isOperator: false,
@@ -32,6 +34,8 @@ vi.mock("../../data/AuthContext", () => ({
       inOrganization: true,
       canDeleteWorkspace: false,
       canManageDataProtection: false,
+      membersFromDirectory: auth.membersFromDirectory,
+      canManageConnectorApps: false,
       features: {},
     },
     refresh: () => auth.refresh(),
@@ -65,8 +69,6 @@ function stubFetch(answer: (url: string, init?: RequestInit) => Promise<Response
     if (answered !== null) return answered;
     if (url.includes("/members")) return new Response(JSON.stringify(ROSTER));
     if (url.includes("/invitations")) return new Response("[]");
-    if (url.includes("/organizations/current"))
-      return new Response(JSON.stringify({ members_from_directory: false }));
     return new Response("{}");
   });
   vi.stubGlobal("fetch", fetchMock);
@@ -85,6 +87,7 @@ describe("WorkspaceUsersPage", () => {
   beforeEach(() => {
     auth.tenant = { id: "t1", name: "Acme" };
     auth.refresh = async () => {};
+    auth.membersFromDirectory = false;
   });
 
   afterEach(() => {
@@ -92,29 +95,40 @@ describe("WorkspaceUsersPage", () => {
     vi.unstubAllGlobals();
   });
 
-  it("shows a member the roster alone, and who to ask for an invitation", async () => {
+  it("shows a member the roster alone", async () => {
     auth.administers = false;
     const fetchMock = stubFetch();
     renderPage();
 
     expect(await screen.findByText("me@example.com")).toBeTruthy();
-    expect(screen.getByText(/Ask a workspace admin to invite someone/)).toBeTruthy();
+    expect(screen.getByText("Everyone in Acme.")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Invite users" })).toBeNull();
-    expect(screen.queryByText("Invite links")).toBeNull();
+    expect(screen.queryByText("Invitations")).toBeNull();
     // A member is never asked for what only an admin may read.
     expect(fetchMock.mock.calls.some(([url]) => String(url).includes("/invitations"))).toBe(false);
   });
 
-  it("gives an admin the invite button and the invite links", async () => {
+  it("offers no invite in an organization whose members come from a directory", async () => {
+    auth.administers = true;
+    auth.membersFromDirectory = true;
+    const fetchMock = stubFetch();
+    renderPage();
+
+    expect(await screen.findByText("me@example.com")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Invite users" })).toBeNull();
+    expect(screen.queryByText("Invitations")).toBeNull();
+    expect(fetchMock.mock.calls.some(([url]) => String(url).includes("/invitations"))).toBe(false);
+  });
+
+  it("gives an admin the invite button and the invitations", async () => {
     auth.administers = true;
     stubFetch();
     renderPage();
 
     expect(await screen.findByText("me@example.com")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Invite users" })).toBeTruthy();
-    expect(screen.getByText("Invite links")).toBeTruthy();
-    expect(await screen.findByText("No active invite links")).toBeTruthy();
-    expect(screen.queryByText(/Ask a workspace admin/)).toBeNull();
+    expect(screen.getByText("Invitations")).toBeTruthy();
+    expect(await screen.findByText("No active invitations")).toBeTruthy();
   });
 
   it("after leaving, starts again on the next workspace and still says what happened", async () => {

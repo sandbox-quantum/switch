@@ -20,7 +20,7 @@ params:
     required: false
   bypass:
     type: boolean
-    label: Go ahead without asking
+    label: Agents can bypass permissions
     description: Let the agents run every command and file change without asking anyone first. Unsafe; off by default, so they ask before anything risky.
     default: false
     input: advanced
@@ -95,6 +95,7 @@ resources:
     name: "Budget - {cycle}"
     description: "Budget planning for {cycle}. Department submissions, scenario modeling, and consolidated review."
     bridge: "{bridge}"
+    channel_type: channel_private
     agents: [budget_compiler, forecast_modeler]
     users:
       - {if: "{bridge}", value: ["{$creator}"]}

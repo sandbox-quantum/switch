@@ -40,16 +40,26 @@ from switch_core.db.stores.media_store import MediaStore
 from switch_core.db.stores.message_store import MessageStore
 from switch_core.db.stores.room_store import RoomStore
 from switch_core.db.stores.usage_store import UsageStore
+from switch_core.delivery.send_limits import (
+    SWITCH_ADDITIONS_MAX_CHARS,
+    MessageTooLong,
+    SendLimits,
+    SendRateLimited,
+)
+from switch_core.events import COMMAND_EVENT_TYPE
+from switch_core.observability.catalogue import MESSAGES_REFUSED
 from switch_core.observability.metrics import MetricsRegistry, install, uninstall
 from switch_core.observability.throttle import WarningThrottle
 from switch_core.provisioning.postgres import PostgresProvisioning
 from switch_core.tenant_context import current_tenant_id, tenant_scope
 from switch_core.transport import (
+    DeliveryDeferred,
     InboundCustomEvent,
     InboundMedia,
     InboundMembership,
     InboundMessage,
     MessageTransport,
+    RoomRef,
     TransportError,
     TransportHandlers,
 )
@@ -63,8 +73,13 @@ from switch_core.transport.observer import (
     ParticipantMessage,
     ParticipantMessageObserver,
 )
-from switch_core.transport.postgres import DELIVERY_PAGE, PostgresTransport
+from switch_core.transport.postgres import (
+    DELIVERY_PAGE,
+    ExtraRooms,
+    PostgresTransport,
+)
 from switch_core.transport.room_cache import RoomCacheLimits, RoomDeliveryCache
+from switch_core.trust.client import TrustCheckResult, trust_annotation
 from tests.conftest import RLSHarness
 from tests.routing import router_on
 
@@ -232,6 +247,8 @@ def _transport(
     invites: InviteBus | None = None,
     actor_role: str = "agent",
     message_observer: ParticipantMessageObserver | None = None,
+    send_limits: SendLimits | None = None,
+    extra_rooms: ExtraRooms | None = None,
 ) -> PostgresTransport:
     """A transport for `client_id`, acting in `tenant_id`.
 
@@ -259,7 +276,8 @@ def _transport(
         ephemeral=ephemeral or EphemeralBus(),
         room_cache=_room_cache(session_factory),
         message_observer=message_observer or IgnoreParticipantMessages(),
-        router=router_on(session_factory),
+        router=router_on(session_factory, send_limits=send_limits),
+        extra_rooms=extra_rooms or ExtraRooms(8),
     )
 
 
@@ -269,6 +287,343 @@ class TestConformsToThePort:
     ) -> None:
         transport = _transport(session_factory, client_id="c", user_id="@a:test")
         assert isinstance(transport, MessageTransport)
+
+
+class TestSendLimits:
+    """What a person or an agent sends is admitted where it enters Switch
+    (`admit_message`), refused there when it is too long or comes too fast,
+    and held to the length again before it reaches the router; whatever else
+    writes to a room is held to the same length by the router itself."""
+
+    async def _bodies(
+        self, session_factory: async_sessionmaker[AsyncSession], room_id: str
+    ) -> list[str | None]:
+        async with session_factory() as session:
+            rows = await session.scalars(
+                select(Message).where(Message.room_id == room_id).order_by(Message.seq)
+            )
+            return [r.body for r in rows]
+
+    async def test_a_message_over_the_length_limit_is_refused_and_nothing_written(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        async with session_factory() as session:
+            room_id, transport_room_id, client_id, user_id = await _make_room(session)
+            await session.commit()
+        transport = _transport(
+            session_factory,
+            client_id=client_id,
+            user_id=user_id,
+            send_limits=_limits(max_message_chars=10, burst=100),
+        )
+
+        with pytest.raises(MessageTooLong, match="11 characters long"):
+            await transport.send_message(
+                transport_room_id, "x" * 11, sender_name="a", metered=True
+            )
+        await transport.send_message(
+            transport_room_id, "x" * 10, sender_name="a", metered=True
+        )
+
+        assert await self._bodies(session_factory, room_id) == ["x" * 10]
+
+    async def test_a_write_no_participant_sent_is_held_to_the_length_too(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        async with session_factory() as session:
+            room_id, transport_room_id, client_id, user_id = await _make_room(session)
+            await session.commit()
+        transport = _transport(
+            session_factory,
+            client_id=client_id,
+            user_id=user_id,
+            actor_role="system",
+            send_limits=_limits(max_message_chars=10, burst=100),
+        )
+
+        row_limit = 10 + SWITCH_ADDITIONS_MAX_CHARS
+        with pytest.raises(MessageTooLong, match=f"at most {row_limit:,}"):
+            await transport.send_message(
+                transport_room_id, "x" * (row_limit + 1), sender_name="a", metered=False
+            )
+
+        assert await self._bodies(session_factory, room_id) == []
+
+    async def test_what_switch_writes_into_a_message_is_not_counted_against_its_sender(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        """A pasted log just under the limit, checked by Switch Trust only in
+        part, carries the note that says so, past the limit as stored."""
+        async with session_factory() as session:
+            room_id, transport_room_id, client_id, user_id = await _make_room(session)
+            await session.commit()
+        transport = _transport(
+            session_factory,
+            client_id=client_id,
+            user_id=user_id,
+            actor_role="human",
+            send_limits=_limits(max_message_chars=65_536, burst=100),
+        )
+        written = "x" * 65_496
+        note = trust_annotation(
+            TrustCheckResult(
+                outcome="ok",
+                policy_id=None,
+                policy_name=None,
+                checked_part="the first 20,000 characters",
+            )
+        )
+        body = f"{written}\n\n{note}"
+        assert len(body) == 65_599
+
+        await transport.send_message(
+            transport_room_id, body, sender_name="a", metered=True, authored=written
+        )
+
+        assert await self._bodies(session_factory, room_id) == [body]
+
+    async def test_what_the_sender_wrote_is_still_held_to_the_limit(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        async with session_factory() as session:
+            room_id, transport_room_id, client_id, user_id = await _make_room(session)
+            await session.commit()
+        transport = _transport(
+            session_factory,
+            client_id=client_id,
+            user_id=user_id,
+            send_limits=_limits(max_message_chars=10, burst=100),
+        )
+
+        with pytest.raises(MessageTooLong, match="11 characters long"):
+            await transport.send_message(
+                transport_room_id,
+                "x" * 11 + "\n\nnote",
+                sender_name="a",
+                metered=True,
+                authored="x" * 11,
+            )
+        # Past the room for Switch's additions too, the row is refused.
+        with pytest.raises(MessageTooLong):
+            await transport.send_message(
+                transport_room_id,
+                "x" * 10 + "n" * (SWITCH_ADDITIONS_MAX_CHARS + 1),
+                sender_name="a",
+                metered=True,
+                authored="x" * 10,
+            )
+
+        assert await self._bodies(session_factory, room_id) == []
+
+    async def test_a_sender_past_its_burst_is_refused_on_admission_and_others_are_not(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        async with session_factory() as session:
+            room_id, transport_room_id, client_id, user_id = await _make_room(session)
+            other_id, other_user = await _make_client(session, "other")
+            session.add(ClientRoom(client_id=other_id, room_id=room_id))
+            await session.commit()
+        limits = _limits(max_message_chars=100, burst=3)
+        flooder = _transport(
+            session_factory, client_id=client_id, user_id=user_id, send_limits=limits
+        )
+        other = _transport(
+            session_factory, client_id=other_id, user_id=other_user, send_limits=limits
+        )
+        other._router = flooder._router
+        for n in range(3):
+            flooder.admit_message(f"m{n}")
+            await flooder.send_message(
+                transport_room_id, f"m{n}", sender_name="a", metered=True
+            )
+
+        with pytest.raises(SendRateLimited, match="3 at once") as refused:
+            flooder.admit_message("m3")
+        assert refused.value.first
+        with pytest.raises(SendRateLimited) as again:
+            flooder.admit_message("m4")
+        assert not again.value.first
+
+        other.admit_message("theirs")
+        await other.send_message(
+            transport_room_id, "theirs", sender_name="b", metered=True
+        )
+        # Switch's own writes as the same client are not a participant's.
+        await flooder.send_message(
+            transport_room_id, "notice", sender_name="a", metered=False
+        )
+
+        assert await self._bodies(session_factory, room_id) == [
+            "m0",
+            "m1",
+            "m2",
+            "theirs",
+            "notice",
+        ]
+
+    async def test_the_allowance_refills_with_time(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        async with session_factory() as session:
+            _, transport_room_id, client_id, user_id = await _make_room(session)
+            await session.commit()
+        now = [0.0]
+        transport = _transport(
+            session_factory,
+            client_id=client_id,
+            user_id=user_id,
+            send_limits=SendLimits(
+                max_message_chars=100, burst=1, per_second=2.0, clock=lambda: now[0]
+            ),
+        )
+        transport.admit_message("one")
+        with pytest.raises(SendRateLimited) as refused:
+            transport.admit_message("two")
+        assert refused.value.retry_after == pytest.approx(0.5)
+
+        now[0] = 0.5
+        transport.admit_message("two")
+
+    async def test_an_admitted_message_takes_no_second_turn_as_it_is_written(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        """Admitted before Switch Trust checks it, so a refusal costs no
+        check; written after, without being charged again."""
+        async with session_factory() as session:
+            room_id, transport_room_id, client_id, user_id = await _make_room(session)
+            await session.commit()
+        transport = _transport(
+            session_factory,
+            client_id=client_id,
+            user_id=user_id,
+            send_limits=_limits(max_message_chars=100, burst=1),
+        )
+
+        transport.admit_message("one")
+        await transport.send_message(
+            transport_room_id, "one", sender_name="a", metered=True
+        )
+        with pytest.raises(SendRateLimited):
+            transport.admit_message("two")
+
+        assert await self._bodies(session_factory, room_id) == ["one"]
+
+    async def test_a_room_command_takes_a_turn_and_a_stop_never_waits(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        """A `!` command a person types on a platform is written as a command
+        event, which sets Switch to work as a message does."""
+        async with session_factory() as session:
+            room_id, transport_room_id, client_id, user_id = await _make_room(session)
+            await session.commit()
+        transport = _transport(
+            session_factory,
+            client_id=client_id,
+            user_id=user_id,
+            actor_role="human",
+            send_limits=_limits(max_message_chars=100, burst=2),
+        )
+
+        def command(name: str) -> dict[str, object]:
+            return {"command": name, "args": "@helper", "user_id": user_id}
+
+        await transport.send_event(
+            transport_room_id, COMMAND_EVENT_TYPE, command("invite-agent")
+        )
+        transport.admit_message("hello")
+        await transport.send_message(
+            transport_room_id, "hello", sender_name="a", metered=True
+        )
+        with pytest.raises(SendRateLimited):
+            await transport.send_event(
+                transport_room_id, COMMAND_EVENT_TYPE, command("set-alias")
+            )
+        await transport.send_event(
+            transport_room_id, COMMAND_EVENT_TYPE, command("interrupt")
+        )
+
+        async with session_factory() as session:
+            rows = await session.scalars(
+                select(Message).where(Message.room_id == room_id).order_by(Message.seq)
+            )
+            written = [(r.event_type, (r.content or {}).get("command")) for r in rows]
+        assert written == [
+            (COMMAND_EVENT_TYPE, "invite-agent"),
+            ("m.room.message", None),
+            (COMMAND_EVENT_TYPE, "interrupt"),
+        ]
+
+    async def test_the_files_of_one_post_take_one_turn(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        async with session_factory() as session:
+            room_id, transport_room_id, client_id, user_id = await _make_room(session)
+            await session.commit()
+        transport = _transport(
+            session_factory,
+            client_id=client_id,
+            user_id=user_id,
+            send_limits=_limits(max_message_chars=100, burst=1),
+        )
+        transport.admit_message(None)
+        for index in range(3):
+            await transport.send_media(
+                transport_room_id,
+                f"mxc://test/{index}",
+                f"f{index}.txt",
+                "text/plain",
+                1,
+                sender_name="a",
+                metered=True,
+                msgtype="m.file",
+                group={"id": "post-1", "index": index, "total": 3},
+            )
+        with pytest.raises(SendRateLimited):
+            transport.admit_message("next")
+
+        assert len(await self._bodies(session_factory, room_id)) == 3
+
+    async def test_each_refusal_is_counted_by_reason_and_sender(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        async with session_factory() as session:
+            _, transport_room_id, client_id, user_id = await _make_room(session)
+            await session.commit()
+        registry = MetricsRegistry()
+        install(registry)
+        try:
+            transport = _transport(
+                session_factory,
+                client_id=client_id,
+                user_id=user_id,
+                send_limits=_limits(max_message_chars=5, burst=1),
+            )
+            with pytest.raises(MessageTooLong):
+                await transport.send_message(
+                    transport_room_id, "too long", sender_name="a", metered=True
+                )
+            transport.admit_message("ok")
+            with pytest.raises(SendRateLimited):
+                transport.admit_message("ok")
+            counted = sorted(
+                (dict(point.attributes)["reason"], dict(point.attributes)["actor"])
+                for payload in registry.collect()
+                if payload.name == MESSAGES_REFUSED.name
+                for point in payload.numbers
+            )
+        finally:
+            uninstall()
+        assert counted == [("rate_limited", "agent"), ("too_long", "agent")]
+
+
+def _limits(*, max_message_chars: int, burst: int) -> SendLimits:
+    """Limits whose allowance does not refill during a test."""
+    return SendLimits(
+        max_message_chars=max_message_chars,
+        burst=burst,
+        per_second=0.001,
+        clock=lambda: 0.0,
+    )
 
 
 class TestMetering:
@@ -881,6 +1236,7 @@ class TestMedia:
                 room_cache=_room_cache(session_factory),
                 message_observer=IgnoreParticipantMessages(),
                 router=router_on(session_factory),
+                extra_rooms=ExtraRooms(0),
             )
 
 
@@ -1316,7 +1672,7 @@ class TestOneClientCannotStallAnother:
         await transport._on_room_advanced(switch_room_id)
 
         assert received.events == []
-        assert transport._pending == {switch_room_id}
+        assert list(transport._pending) == [switch_room_id]
 
         await _settled(transport)
         assert [event.body for event in received.events] == ["hello"]
@@ -1352,6 +1708,263 @@ class TestOneClientCannotStallAnother:
         await _settled(transport)
 
         assert [event.body for event in received.events] == ["hello"]
+
+
+class TestOneRoomCannotStallAnother:
+    """A client may be handed several of its rooms at once, each in order.
+
+    A bridge posts every room of its workspace through one client, and a
+    channel the platform is slow with, or throttling, would otherwise hold up
+    every other channel behind it.
+    """
+
+    @pytest.fixture(autouse=True)
+    def _cleanup(self) -> Iterator[None]:
+        self._tasks: list[asyncio.Task] = []
+        yield
+        for task in self._tasks:
+            task.cancel()
+
+    async def _reading(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        *,
+        rooms: int,
+        rooms_at_once: int,
+        on_message: object,
+        extra_rooms: ExtraRooms | None = None,
+    ) -> tuple[PostgresTransport, list[str]]:
+        """A client in `rooms` rooms, receiving. Returns it and its rooms'
+        transport ids, in the order made."""
+        async with session_factory() as session:
+            made = [await _make_room(session) for _ in range(rooms)]
+            await session.commit()
+        _, _, client_id, user_id = made[0]
+        transport = _transport(
+            session_factory,
+            client_id=client_id,
+            user_id=user_id,
+            extra_rooms=extra_rooms,
+        )
+        transport.register_handlers(_Received().handlers(on_message=on_message))
+        for _, room, _, _ in made:
+            await transport.join_room(room)
+        self._tasks.append(
+            asyncio.create_task(
+                transport.receive_forever(
+                    FromHead(MessageStore()), rooms_at_once=rooms_at_once
+                )
+            )
+        )
+        async with asyncio.timeout(5):
+            while len(transport._cursors) < rooms:
+                await asyncio.sleep(0.01)
+        await _settled(transport)
+        return transport, [room for _, room, _, _ in made]
+
+    @staticmethod
+    async def _wake(transport: PostgresTransport, room: str) -> None:
+        for switch_room_id, transport_room_id in transport._watching.items():
+            if transport_room_id == room:
+                await transport._on_room_advanced(switch_room_id)
+
+    async def test_a_room_stuck_in_its_handler_does_not_hold_up_another(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        stuck = asyncio.Event()
+        handed: list[str] = []
+
+        async def on_message(room: RoomRef, event: InboundMessage) -> None:
+            if event.body == "held up":
+                await stuck.wait()
+            handed.append(event.body)
+
+        transport, (slow, other) = await self._reading(
+            session_factory, rooms=2, rooms_at_once=2, on_message=on_message
+        )
+        await transport.send_message(slow, "held up", sender_name="a", metered=False)
+        await transport.send_message(other, "on time", sender_name="a", metered=False)
+        await self._wake(transport, slow)
+        await self._wake(transport, other)
+
+        async with asyncio.timeout(5):
+            while "on time" not in handed:
+                await asyncio.sleep(0.01)
+        assert handed == ["on time"]
+
+        stuck.set()
+        await _settled(transport)
+        assert handed == ["on time", "held up"]
+
+    async def test_each_room_is_handed_its_rows_in_order_and_once(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        """Woken again and again while it is being read, a room is still read
+        by one pass at a time, and never more rooms at once than allowed."""
+        handed: dict[str, list[str]] = {}
+        in_room: dict[str, int] = {}
+        widest = {"rooms": 0, "in_one_room": 0}
+        # Nothing is handed over until two rooms are in hand at once, which a
+        # client taking its rooms one at a time never gets to.
+        two_at_once = asyncio.Event()
+
+        async def on_message(room: RoomRef, event: InboundMessage) -> None:
+            in_room[room.room_id] = in_room.get(room.room_id, 0) + 1
+            widest["in_one_room"] = max(widest["in_one_room"], in_room[room.room_id])
+            in_hand = sum(1 for n in in_room.values() if n)
+            widest["rooms"] = max(widest["rooms"], in_hand)
+            if in_hand >= 2:
+                two_at_once.set()
+            await asyncio.wait_for(two_at_once.wait(), 5)
+            await asyncio.sleep(0.002)
+            handed.setdefault(room.room_id, []).append(event.body)
+            in_room[room.room_id] -= 1
+
+        transport, rooms = await self._reading(
+            session_factory, rooms=3, rooms_at_once=2, on_message=on_message
+        )
+        said = {room: [f"{room} {n}" for n in range(12)] for room in rooms}
+        for n in range(12):
+            for room in rooms:
+                await transport.send_message(
+                    room, said[room][n], sender_name="a", metered=False
+                )
+        for _ in range(3):
+            for room in rooms:
+                await self._wake(transport, room)
+            await asyncio.sleep(0.005)
+        await _settled(transport)
+
+        assert handed == said
+        assert widest == {"rooms": 2, "in_one_room": 1}
+
+    async def test_clients_of_one_process_share_one_cap_on_extra_rooms(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        """Two bridges each allowed two rooms at once, in a process that
+        allows one room beyond each client's first: three rooms in hand, not
+        four, until the one holding the place gives it back."""
+        shared = ExtraRooms(1)
+        gates: dict[str, asyncio.Event] = {}
+        in_hand: dict[str, str] = {}
+
+        async def on_message(room: RoomRef, event: InboundMessage) -> None:
+            in_hand[room.room_id] = event.body
+            await gates[room.room_id].wait()
+
+        first, first_rooms = await self._reading(
+            session_factory,
+            rooms=2,
+            rooms_at_once=2,
+            on_message=on_message,
+            extra_rooms=shared,
+        )
+        second, second_rooms = await self._reading(
+            session_factory,
+            rooms=2,
+            rooms_at_once=2,
+            on_message=on_message,
+            extra_rooms=shared,
+        )
+        for transport, rooms in ((first, first_rooms), (second, second_rooms)):
+            for room in rooms:
+                gates[room] = asyncio.Event()
+                await transport.send_message(room, room, sender_name="a", metered=False)
+        for transport, rooms in ((first, first_rooms), (second, second_rooms)):
+            for room in rooms:
+                await self._wake(transport, room)
+
+        async with asyncio.timeout(5):
+            while len(in_hand) < 3:
+                await asyncio.sleep(0.01)
+        await asyncio.sleep(0.1)
+        assert len(in_hand) == 3
+        wide = first if len(first._draining) == 2 else second
+        assert {len(first._draining), len(second._draining)} == {1, 2}
+
+        # The wider client's rooms end, and its place goes to the other.
+        for room in wide._draining.copy():
+            gates[wide._watching[room]].set()
+        async with asyncio.timeout(5):
+            while len(in_hand) < 4:
+                await asyncio.sleep(0.01)
+
+        for gate in gates.values():
+            gate.set()
+        await _settled(first)
+        await _settled(second)
+        assert sorted(in_hand) == sorted(first_rooms + second_rooms)
+
+    async def test_a_deferral_does_not_rewind_a_subscription_made_since(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        """The room is dropped and put back while the handler runs, the new
+        subscription starting at the very row in hand. The old subscription's
+        deferral is not the new one's to act on: the row is not handed over
+        again."""
+        tried: list[str] = []
+        reading: dict[str, PostgresTransport] = {}
+
+        async def on_message(room: RoomRef, event: InboundMessage) -> None:
+            tried.append(event.body)
+            if tried == ["one"]:
+                transport = reading["transport"]
+                (room_id,) = list(transport._watching)
+                joined_at = transport._joined_at[room_id]
+                seq = transport._cursors[room_id]
+                transport._release_claim(room_id, room.room_id)
+                transport._watching[room_id] = room.room_id
+                transport._subscribe_room(room_id, room.room_id, seq, joined_at)
+                raise DeliveryDeferred(0.05)
+
+        transport, (room,) = await self._reading(
+            session_factory, rooms=1, rooms_at_once=2, on_message=on_message
+        )
+        reading["transport"] = transport
+        await transport.send_message(room, "one", sender_name="a", metered=False)
+        await self._wake(transport, room)
+        await _settled(transport)
+        await asyncio.sleep(0.3)  # past the deferral's delay
+        await _settled(transport)
+        await transport.send_message(room, "two", sender_name="a", metered=False)
+        await self._wake(transport, room)
+        await _settled(transport)
+
+        assert tried == ["one", "two"]
+
+    async def test_a_deferred_row_is_handed_over_again_ahead_of_later_ones(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        tried: list[str] = []
+        handed: list[str] = []
+
+        async def on_message(room: RoomRef, event: InboundMessage) -> None:
+            tried.append(event.body)
+            if tried == ["one"]:
+                raise DeliveryDeferred(0.5)
+            handed.append(event.body)
+
+        transport, (room,) = await self._reading(
+            session_factory, rooms=1, rooms_at_once=2, on_message=on_message
+        )
+        await transport.send_message(room, "one", sender_name="a", metered=False)
+        await self._wake(transport, room)
+        await _settled(transport)
+        assert (tried, handed) == (["one"], [])
+
+        # Woken before the delay is up, the room is left alone: reading it
+        # now would only be refused again.
+        await transport.send_message(room, "two", sender_name="a", metered=False)
+        await self._wake(transport, room)
+        assert not transport._pending
+        await _settled(transport)
+        assert (tried, handed) == (["one"], [])
+
+        async with asyncio.timeout(5):
+            while len(handed) < 2:
+                await asyncio.sleep(0.01)
+        assert tried == ["one", "one", "two"]
+        assert handed == ["one", "two"]
 
 
 class TestJoiningARoomAlreadyRecorded:
@@ -2419,13 +3032,12 @@ class TestBeingRemovedFromARoom:
         )
 
         await asyncio.wait_for(kicked.wait(), timeout=5)
-        # Let the rest of the startup path run and decide what to subscribe
-        # to. Bailing out the moment it subscribes keeps a regression fast to
-        # see rather than making every run wait out the window.
-        for _ in range(100):
-            await asyncio.sleep(0.01)
-            if room_id in removed._watching:
-                break
+        # The startup read holds this lock until it has decided what to
+        # subscribe to. Polling `_watching` instead caught the room's claim,
+        # which is taken before the membership read and released after it.
+        async with asyncio.timeout(5):
+            async with removed._reading_rooms:
+                pass
         assert room_id not in removed._watching
         assert room_id not in removed._cursors
 

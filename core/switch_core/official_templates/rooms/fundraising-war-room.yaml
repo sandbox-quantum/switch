@@ -20,7 +20,7 @@ params:
     required: false
   bypass:
     type: boolean
-    label: Go ahead without asking
+    label: Agents can bypass permissions
     description: Let the agents run every command and file change without asking anyone first. Unsafe; off by default, so they ask before anything risky.
     default: false
     input: advanced
@@ -91,6 +91,8 @@ resources:
     description: "Fundraising coordination for {round}. Investor pipeline, term sheets, and due diligence management."
     bridge: "{bridge}"
     channel_type: channel_private
+    # Private even for someone with no linked account, who is refused.
+    require_private: true
     agents: [investor_tracker, diligence_coordinator]
     users:
       - {if: "{bridge}", value: ["{$creator}"]}

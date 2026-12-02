@@ -7,13 +7,20 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from switch_core.db.models import TENANT_ZERO_ID, OidcIdentity, TenantMember, User
+from switch_core.db.models import (
+    TENANT_ZERO_ID,
+    OidcIdentity,
+    OrganizationMember,
+    TenantMember,
+    User,
+)
 from switch_core.db.stores.user_store import (
     OidcIdentityConflictError,
     OidcIdentityRaceError,
     SignupRefusedError,
     UserStore,
 )
+from switch_core.tenant_context import tenant_scope
 
 _ISS = "https://idp.example.com"
 
@@ -37,6 +44,7 @@ class TestGetOrCreateOidcUser:
                 join_tenant=True,
                 link_by_email=True,
                 create_allowed=True,
+                match_legacy=True,
             )
             await session.commit()
 
@@ -52,10 +60,13 @@ class TestGetOrCreateOidcUser:
                     join_tenant=True,
                     link_by_email=False,
                     create_allowed=True,
+                    match_legacy=True,
                 )
         async with session_factory() as session:
             assert (
-                await store.get_by_oidc_identity(session, iss=_ISS, sub="user_SHARED")
+                await store.get_by_oidc_identity(
+                    session, iss=_ISS, sub="user_SHARED", match_legacy=True
+                )
                 is None
             )
             assert (
@@ -77,6 +88,7 @@ class TestGetOrCreateOidcUser:
                 join_tenant=True,
                 link_by_email=True,
                 create_allowed=True,
+                match_legacy=True,
             )
             await session.commit()
             assert created is True
@@ -84,7 +96,9 @@ class TestGetOrCreateOidcUser:
             assert user.password_hash is None
             assert user.metadata_ is None
 
-            again = await store.get_by_oidc_identity(session, iss=_ISS, sub="okta|9")
+            again = await store.get_by_oidc_identity(
+                session, iss=_ISS, sub="okta|9", match_legacy=True
+            )
             assert again is not None and again.id == user.id
 
             returning, created_again = await store.get_or_create_oidc_user(
@@ -97,6 +111,7 @@ class TestGetOrCreateOidcUser:
                 join_tenant=True,
                 link_by_email=True,
                 create_allowed=True,
+                match_legacy=True,
             )
             assert (returning.id, created_again) == (user.id, False)
 
@@ -116,12 +131,15 @@ class TestGetOrCreateOidcUser:
                     join_tenant=True,
                     link_by_email=True,
                     create_allowed=False,
+                    match_legacy=True,
                 )
             await session.rollback()
         async with session_factory() as session:
             assert await store.get_by_email(session, "far.away@example.com") is None
             assert (
-                await store.get_by_oidc_identity(session, iss=_ISS, sub="okta|refused")
+                await store.get_by_oidc_identity(
+                    session, iss=_ISS, sub="okta|refused", match_legacy=True
+                )
                 is None
             )
 
@@ -140,6 +158,7 @@ class TestGetOrCreateOidcUser:
                 join_tenant=True,
                 link_by_email=True,
                 create_allowed=True,
+                match_legacy=True,
             )
             await session.commit()
             again, created = await store.get_or_create_oidc_user(
@@ -152,6 +171,7 @@ class TestGetOrCreateOidcUser:
                 join_tenant=True,
                 link_by_email=True,
                 create_allowed=False,
+                match_legacy=True,
             )
             assert (again.id, created) == (user.id, False)
 
@@ -178,6 +198,7 @@ class TestGetOrCreateOidcUser:
                 join_tenant=True,
                 link_by_email=True,
                 create_allowed=False,
+                match_legacy=True,
             )
             assert (linked.id, created) == (existing.id, False)
 
@@ -199,6 +220,7 @@ class TestGetOrCreateOidcUser:
                 join_tenant=True,
                 link_by_email=True,
                 create_allowed=True,
+                match_legacy=True,
             )
             await session.commit()
             assert user.email == "new.person@example.com"
@@ -218,6 +240,7 @@ class TestGetOrCreateOidcUser:
                 join_tenant=True,
                 link_by_email=True,
                 create_allowed=True,
+                match_legacy=True,
             )
             await session.commit()
             first.role = "admin"
@@ -233,6 +256,7 @@ class TestGetOrCreateOidcUser:
                 join_tenant=True,
                 link_by_email=True,
                 create_allowed=True,
+                match_legacy=True,
             )
             assert again.id == first.id
             assert again.role == "admin"
@@ -264,6 +288,7 @@ class TestGetOrCreateOidcUser:
                 join_tenant=True,
                 link_by_email=True,
                 create_allowed=True,
+                match_legacy=True,
             )
             await session.commit()
 
@@ -274,9 +299,55 @@ class TestGetOrCreateOidcUser:
             assert linked.password_hash == "bcrypt-hash"
 
             by_identity = await store.get_by_oidc_identity(
-                session, iss=_ISS, sub="okta|42"
+                session, iss=_ISS, sub="okta|42", match_legacy=True
             )
             assert by_identity is not None and by_identity.id == existing.id
+
+    async def test_linking_an_operator_in_no_workspace_joins_as_a_member(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        """An operator the platform operator added starts in no workspace;
+        signing in through the identity provider on a server that places
+        newcomers in the default workspace puts them there as a member, and
+        a member of its organization: the server's role is no workspace's."""
+        store = UserStore()
+        async with session_factory() as session:
+            operator = User(name="Op", email="op@example.com", role="admin")
+            await store.create_without_membership(session, operator)
+            await session.commit()
+
+            with tenant_scope(TENANT_ZERO_ID):
+                linked, _ = await store.get_or_create_oidc_user(
+                    session,
+                    iss=_ISS,
+                    email="op@example.com",
+                    name="Op",
+                    sub="okta|op",
+                    email_verified=True,
+                    join_tenant=True,
+                    link_by_email=True,
+                    create_allowed=True,
+                    match_legacy=True,
+                )
+                await session.commit()
+
+            assert linked.id == operator.id
+            roles = (
+                await session.execute(
+                    select(TenantMember.tenant_id, TenantMember.role).where(
+                        TenantMember.user_id == operator.id
+                    )
+                )
+            ).all()
+            organization_roles = list(
+                await session.scalars(
+                    select(OrganizationMember.role).where(
+                        OrganizationMember.user_id == operator.id
+                    )
+                )
+            )
+            assert [tuple(row) for row in roles] == [(TENANT_ZERO_ID, "member")]
+            assert organization_roles == ["member"]
 
     async def test_verified_email_links_case_insensitively(
         self, session_factory: async_sessionmaker[AsyncSession]
@@ -304,6 +375,7 @@ class TestGetOrCreateOidcUser:
                 join_tenant=True,
                 link_by_email=True,
                 create_allowed=True,
+                match_legacy=True,
             )
             await session.commit()
 
@@ -366,6 +438,7 @@ class TestGetOrCreateOidcUser:
                 join_tenant=True,
                 link_by_email=True,
                 create_allowed=True,
+                match_legacy=True,
             )
             await session.commit()
 
@@ -379,15 +452,20 @@ class TestGetOrCreateOidcUser:
                 join_tenant=True,
                 link_by_email=True,
                 create_allowed=True,
+                match_legacy=True,
             )
             await session.commit()
 
             assert second.id == first.id
             assert (
-                await store.get_by_oidc_identity(session, iss=_ISS, sub="okta|1")
+                await store.get_by_oidc_identity(
+                    session, iss=_ISS, sub="okta|1", match_legacy=True
+                )
             ).id == first.id  # type: ignore[union-attr]
             assert (
-                await store.get_by_oidc_identity(session, iss=_ISS, sub="okta|2")
+                await store.get_by_oidc_identity(
+                    session, iss=_ISS, sub="okta|2", match_legacy=True
+                )
             ).id == first.id  # type: ignore[union-attr]
 
     async def test_unverified_email_collision_with_different_identity_is_refused(
@@ -417,6 +495,7 @@ class TestGetOrCreateOidcUser:
                     join_tenant=True,
                     link_by_email=True,
                     create_allowed=True,
+                    match_legacy=True,
                 )
 
     async def test_identity_already_bound_elsewhere_is_never_relinked(
@@ -437,6 +516,7 @@ class TestGetOrCreateOidcUser:
                 join_tenant=True,
                 link_by_email=True,
                 create_allowed=True,
+                match_legacy=True,
             )
             await session.commit()
 
@@ -459,6 +539,7 @@ class TestGetOrCreateOidcUser:
                 join_tenant=True,
                 link_by_email=True,
                 create_allowed=True,
+                match_legacy=True,
             )
             assert again.id == owner.id
 
@@ -490,6 +571,7 @@ class TestGetOrCreateOidcUser:
                 join_tenant=True,
                 link_by_email=True,
                 create_allowed=True,
+                match_legacy=True,
             )
             assert got.id == legacy_user.id
 
@@ -530,6 +612,7 @@ class TestGetOrCreateOidcUser:
                 join_tenant=True,
                 link_by_email=True,
                 create_allowed=True,
+                match_legacy=True,
             )
             assert got.id == legacy_admin.id
             assert got.role == "admin"
@@ -555,6 +638,7 @@ class TestGetOrCreateOidcUser:
                     join_tenant=True,
                     link_by_email=True,
                     create_allowed=True,
+                    match_legacy=True,
                 )
                 await session.commit()
 
@@ -623,12 +707,15 @@ class TestGetOrCreateOidcUser:
                 join_tenant=True,
                 link_by_email=True,
                 create_allowed=True,
+                match_legacy=True,
             )
             await winner_session.commit()
 
         async with session_factory() as session:
 
-            async def always_misses(sess: AsyncSession, *, iss: str, sub: str):
+            async def always_misses(
+                sess: AsyncSession, *, iss: str, sub: str, match_legacy: bool
+            ):
                 return None
 
             monkeypatch.setattr(store, "get_by_oidc_identity", always_misses)
@@ -644,6 +731,7 @@ class TestGetOrCreateOidcUser:
                     join_tenant=True,
                     link_by_email=True,
                     create_allowed=True,
+                    match_legacy=True,
                 )
 
     async def test_concurrent_creation_of_the_same_identity_resolves_to_the_winner(
@@ -666,6 +754,7 @@ class TestGetOrCreateOidcUser:
                 join_tenant=True,
                 link_by_email=True,
                 create_allowed=True,
+                match_legacy=True,
             )
             await winner_session.commit()
 
@@ -674,12 +763,14 @@ class TestGetOrCreateOidcUser:
             calls = {"n": 0}
 
             async def lookup_that_misses_once(
-                sess: AsyncSession, *, iss: str, sub: str
+                sess: AsyncSession, *, iss: str, sub: str, match_legacy: bool
             ):
                 calls["n"] += 1
                 if calls["n"] == 1:
                     return None
-                return await original_lookup(sess, iss=iss, sub=sub)
+                return await original_lookup(
+                    sess, iss=iss, sub=sub, match_legacy=match_legacy
+                )
 
             monkeypatch.setattr(store, "get_by_oidc_identity", lookup_that_misses_once)
 
@@ -693,6 +784,7 @@ class TestGetOrCreateOidcUser:
                 join_tenant=True,
                 link_by_email=True,
                 create_allowed=True,
+                match_legacy=True,
             )
             assert resolved.id == winner.id
 
@@ -716,6 +808,7 @@ class TestGetOrCreateOidcUser:
                 join_tenant=True,
                 link_by_email=True,
                 create_allowed=True,
+                match_legacy=True,
             )
             await winner_session.commit()
 
@@ -741,11 +834,14 @@ class TestGetOrCreateOidcUser:
                 join_tenant=True,
                 link_by_email=True,
                 create_allowed=True,
+                match_legacy=True,
             )
             assert resolved.id == winner.id
 
             for sub in ("okta|first", "okta|second"):
-                identity = await store.get_by_oidc_identity(session, iss=_ISS, sub=sub)
+                identity = await store.get_by_oidc_identity(
+                    session, iss=_ISS, sub=sub, match_legacy=True
+                )
                 assert identity is not None and identity.id == winner.id
 
 
@@ -777,11 +873,12 @@ class TestProvisioningWithoutJoiningATenant:
                 join_tenant=False,
                 link_by_email=True,
                 create_allowed=True,
+                match_legacy=True,
             )
             await session.commit()
 
             again = await store.get_by_oidc_identity(
-                session, iss=_ISS, sub="okta|loose"
+                session, iss=_ISS, sub="okta|loose", match_legacy=True
             )
             assert again is not None and again.id == user.id
             assert await _membership_count(session, user.id) == 0
@@ -805,6 +902,7 @@ class TestProvisioningWithoutJoiningATenant:
                 join_tenant=False,
                 link_by_email=True,
                 create_allowed=True,
+                match_legacy=True,
             )
             await session.commit()
 

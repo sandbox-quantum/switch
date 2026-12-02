@@ -1,22 +1,23 @@
+import { LIST_PAGE_WIDTH, ListToolbar } from '@switch-console/chat-ui/components/list-toolbar';
+import { ServerPage, ServerTableEmpty } from '@switch-console/chat-ui/components/server-page';
+import { Button } from '@switch-console/chat-ui/primitives/button';
+import { SegmentedControl } from '@switch-console/chat-ui/primitives/segmented-control';
 import { useQuery } from '@tanstack/react-query';
 import { FileText, Library, Link2, Package, Plus, Shapes } from 'lucide-react';
 import { observer } from 'mobx-react-lite';
 import { useEffect, useState } from 'react';
 import type { GuardResult, ViewDefinition } from '@renderer/app/view-registry';
-import { ServerPage, ServerTableEmpty } from '@renderer/features/switch-servers/server-page';
+import { homeRedirect } from '@renderer/features/switch-servers/home-target';
 import { ServerSectionTitlebar } from '@renderer/features/switch-servers/server-section-titlebar';
 import { switchServersStore } from '@renderer/features/switch-servers/switch-servers-store';
 import { administersWorkspaceInScope } from '@renderer/features/switch-servers/workspace-admin';
 import { workspacesStore } from '@renderer/features/workspaces/workspaces-store';
 import { FilterSelect } from '@renderer/lib/components/filter-select';
-import { LIST_PAGE_WIDTH, ListToolbar } from '@renderer/lib/components/list-toolbar';
 import { failureText } from '@renderer/lib/errors/describe-failure';
 import { rpc } from '@renderer/lib/ipc';
 import { useNavigate, useParams } from '@renderer/lib/layout/navigation-provider';
 import { useShowModal } from '@renderer/lib/modal/modal-provider';
-import { Button } from '@renderer/lib/ui/button';
 import { SearchInput } from '@renderer/lib/ui/search-input';
-import { SegmentedControl } from '@renderer/lib/ui/segmented-control';
 import type { LibraryItem, LibraryKind } from '@shared/core/switch-servers/library';
 import { LibraryCard } from './library-card';
 import {
@@ -241,7 +242,7 @@ export const libraryView = {
       typeof params === 'object' && params !== null
         ? (params as { serverId?: unknown }).serverId
         : undefined;
-    if (typeof serverId !== 'string') return { ok: false, redirect: 'home' };
+    if (typeof serverId !== 'string') return homeRedirect();
     return { ok: true };
   },
 } satisfies ViewDefinition<{ serverId: string; kind?: LibraryKind }>;

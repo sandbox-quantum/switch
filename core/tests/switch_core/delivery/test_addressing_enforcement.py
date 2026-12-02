@@ -609,8 +609,12 @@ def _gate_client(  # type: ignore[no-untyped-def]
     def _sender_handle(_event):  # type: ignore[no-untyped-def]
         return "human"
 
+    async def _hosted_block(_session, _agent):  # type: ignore[no-untyped-def]
+        return None  # not a paused or turned-off hosted agent
+
     client = SimpleNamespace(
         agent=SimpleNamespace(id="agent-1", name="fixer"),
+        _hosted_block=_hosted_block,
         tenant_id="tenant-1",
         _budget_guard=BudgetGuard(_FakeBudgetStore(budgets or [])),  # type: ignore[arg-type]
         _addressing_allowed=_addressing_allowed,

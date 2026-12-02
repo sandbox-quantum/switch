@@ -28,7 +28,7 @@ vi.mock("../../data/api", async (importOriginal) => {
 });
 
 // The page's other sections fetch on their own; they are not under test here.
-vi.mock("./AddressingPolicySection", () => ({ default: () => null }));
+vi.mock("./AgentAddressingSetting", () => ({ default: () => null }));
 vi.mock("./AgentManagementSection", () => ({ default: () => null }));
 vi.mock("./ServiceAccessSection", () => ({ default: () => null }));
 
@@ -73,7 +73,9 @@ const agent: AgentDetail = {
   can_edit_options: true,
   can_transfer: true,
   transfer_blocked_reason: null,
+  suspension: null,
   can_change_manage_agents: true,
+  can_widen_addressing: true,
   can_grant_services: true,
 };
 

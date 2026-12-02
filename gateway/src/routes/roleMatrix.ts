@@ -7,15 +7,18 @@
  * - `roleMatrix.test.ts` asks the route table, with each role's
  *   capabilities, and runs on every gateway change;
  * - the browser lane of the end-to-end harness (`console/tooling-e2e`) signs
- *   in as a real account in each role, on a server with the new layout off
- *   and on, and opens every page here.
+ *   in as a real account in each role and opens every page here.
  *
- * Adding or building a page means adding or updating its row here, in the
- * same change: the first test fails until the two agree.
+ * Adding a page means adding its row here, in the same change: the first
+ * test fails until the two agree.
  *
  * Plain data with no imports, because the harness reads it too. Every page
- * assumes the server has `agent_management`, `service_connections` and
- * `organization_connector_apps` on, as the harness's stack does. */
+ * assumes the server has `agent_management`, `service_connections`,
+ * `organization_connector_apps`, `gateway_chats` and `gateway_onboarding` on,
+ * as the harness's stack does, and more than one organization: the server's
+ * default one and the harness's own. A page that needs a flag beyond those
+ * names it (`MatrixPage.flag`, `MENU_FLAGS`), and is held to the dashboard
+ * with the flag on and off. */
 
 /** The roles, each a real account in the harness:
  *
@@ -25,8 +28,6 @@
  * - `operator`: the platform operator, entered into a workspace of an
  *   organization it has no role in. */
 export type Persona = "orgAdmin" | "workspaceAdmin" | "member" | "operator";
-
-export type MatrixLayout = "current" | "v2";
 
 export const PERSONAS: readonly Persona[] = ["orgAdmin", "workspaceAdmin", "member", "operator"];
 
@@ -39,13 +40,22 @@ const ORGANIZATION_ADMIN_OR_OPERATOR: readonly Persona[] = ["orgAdmin", "operato
 const ORGANIZATION_ADMIN: readonly Persona[] = ["orgAdmin"];
 const OPERATOR: readonly Persona[] = ["operator"];
 
+/** Pages that fill the window, with no rail or top bar, as Console's first
+ * run does. The shell draws them bare, and the harness, which follows the
+ * rail from page to page, comes back to one with a rail after each. */
+export const FULL_WINDOW: readonly string[] = ["/get-started"];
+
 export interface MatrixPage {
   /** The route's own path, `:name` parameters included. */
   path: string;
   /** Who may open it. Everyone else is shown the no-access page. */
   open: readonly Persona[];
-  /** Built, or a slot of the new layout still showing "isn't built yet". */
-  status: "built" | "planned";
+  /** A flag the page needs beyond the ones every page assumes. Where it is
+   * off, whoever `open` admits is told the page is not turned on. */
+  flag?: string;
+  /** A page it moves on to by itself once its data loads, when there is one
+   * to show: Chats opens the first agent. */
+  opens?: string;
 }
 
 /** A settings area's own URL, which opens a page of the area. */
@@ -62,179 +72,144 @@ export interface MatrixRedirect {
   to: string;
 }
 
-function built(path: string, open: readonly Persona[]): MatrixPage {
-  return { path, open, status: "built" };
+function page(path: string, open: readonly Persona[], flag?: string): MatrixPage {
+  return flag === undefined ? { path, open } : { path, open, flag };
 }
 
-function planned(path: string, open: readonly Persona[]): MatrixPage {
-  return { path, open, status: "planned" };
+function pageOpening(path: string, open: readonly Persona[], opens: string): MatrixPage {
+  return { path, open, opens };
 }
 
-export const PAGES: Record<MatrixLayout, readonly MatrixPage[]> = {
-  current: [
-    built("/ecosystem", EVERYONE),
-    built("/rooms", EVERYONE),
-    built("/rooms/new", EVERYONE),
-    built("/rooms/groups", EVERYONE),
-    built("/rooms/graph", EVERYONE),
-    built("/rooms/:roomId", EVERYONE),
-    built("/rooms/:roomId/documents/:documentId", EVERYONE),
-    built("/resources", EVERYONE),
-    built("/resources/references/:id", EVERYONE),
-    built("/resources/documents/:id", EVERYONE),
-    built("/resources/packages/:id", EVERYONE),
-    built("/resources/templates/:id", EVERYONE),
-    built("/agents", EVERYONE),
-    built("/agents/:agentId", EVERYONE),
-    built("/connectors", OPERATOR),
-    built("/machines", EVERYONE),
-    built("/collaborations", EVERYONE),
-    built("/registration-keys", EVERYONE),
-    built("/workspace", EVERYONE),
-    built("/workspace/private-channel-rooms", ADMINS),
-    // Every workspace is in an organization, and today's page shows it to
-    // anyone in one; what it lets them do is the page's own business.
-    built("/organization", EVERYONE),
-    built("/usage", ADMINS),
-    built("/users", OPERATOR),
-    built("/operator/workspaces", OPERATOR),
-  ],
-  v2: [
-    built("/overview", EVERYONE),
-    built("/ecosystem", EVERYONE),
-    built("/rooms", EVERYONE),
-    built("/rooms/new", EVERYONE),
-    built("/rooms/groups", EVERYONE),
-    built("/rooms/graph", EVERYONE),
-    built("/rooms/:roomId", EVERYONE),
-    built("/rooms/:roomId/documents/:documentId", EVERYONE),
-    built("/resources", EVERYONE),
-    built("/resources/references/:id", EVERYONE),
-    built("/resources/documents/:id", EVERYONE),
-    built("/resources/packages/:id", EVERYONE),
-    built("/templates", EVERYONE),
-    built("/templates/:id", EVERYONE),
-    built("/agents", EVERYONE),
-    built("/agents/:agentId", EVERYONE),
-    built("/connectors", EVERYONE),
-    built("/connectors/:connectorId", EVERYONE),
+export const PAGES: readonly MatrixPage[] = [
+  page("/overview", EVERYONE),
+  page("/ecosystem", EVERYONE),
+  page("/get-started", EVERYONE),
+  pageOpening("/chats", EVERYONE, "/chats/agents/:agentId"),
+  page("/chats/agents/:agentId", EVERYONE),
+  page("/chats/rooms/:roomId", EVERYONE),
+  page("/chats/:roomId", EVERYONE),
+  page("/rooms/:roomId/manage", EVERYONE),
+  page("/rooms/:roomId/documents/:documentId", EVERYONE),
+  page("/resources", EVERYONE),
+  page("/resources/references/:id", EVERYONE),
+  page("/resources/documents/:id", EVERYONE),
+  page("/resources/packages/:id", EVERYONE),
+  page("/templates", EVERYONE),
+  page("/templates/:id", EVERYONE),
+  page("/agents", EVERYONE),
+  page("/agents/:agentId/manage", EVERYONE),
+  page("/connectors", EVERYONE),
+  page("/connectors/:connectorId", EVERYONE),
 
-    built("/settings/general", EVERYONE),
-    built("/workspace/private-channel-rooms", ADMINS),
-    built("/settings/users", EVERYONE),
-    built("/settings/messaging-apps", EVERYONE),
-    built("/settings/connectors", EVERYONE),
-    built("/settings/api-keys", EVERYONE),
-    built("/settings/guardrails", EVERYONE),
-    built("/settings/devices", EVERYONE),
-    built("/usage", ADMINS),
-    built("/settings/account", EVERYONE),
+  page("/settings/general", EVERYONE),
+  page("/settings/general/private-channel-rooms", ADMINS),
+  page("/settings/users", EVERYONE),
+  page("/settings/room-groups", EVERYONE),
+  page("/settings/room-graph", EVERYONE),
+  page("/settings/messaging-apps", EVERYONE),
+  page("/settings/connectors", EVERYONE),
+  page("/settings/api-keys", EVERYONE),
+  page("/settings/guardrails", EVERYONE),
+  page("/settings/message-routing", ADMINS, "decision_routing"),
+  page("/settings/ai-providers", EVERYONE),
+  page("/settings/devices", EVERYONE),
+  page("/settings/devices/:deviceId", EVERYONE),
+  page("/settings/account", EVERYONE),
 
-    built("/settings/org/general", ORGANIZATION_ADMIN_OR_OPERATOR),
-    built("/settings/org/workspaces", ORGANIZATION_ADMIN_OR_OPERATOR),
-    built("/settings/org/users", ORGANIZATION_ADMIN_OR_OPERATOR),
-    built("/settings/org/connectors", ORGANIZATION_ADMIN),
-    planned("/settings/org/guardrails", ORGANIZATION_ADMIN),
-    planned("/settings/org/devices", ORGANIZATION_ADMIN),
-    built("/settings/org/audit-log", ORGANIZATION_ADMIN),
-
-    built("/platform/workspaces", OPERATOR),
-    built("/platform/users", OPERATOR),
-    built("/platform/connectors", OPERATOR),
-  ],
-};
-
-export const AREAS: Record<MatrixLayout, readonly MatrixArea[]> = {
-  current: [],
-  v2: [
-    { path: "/settings", open: EVERYONE, first: "/settings/general" },
-    { path: "/settings/org", open: ORGANIZATION_ADMIN_OR_OPERATOR, first: "/settings/org/general" },
-    { path: "/platform", open: OPERATOR, first: "/platform/workspaces" },
-  ],
-};
-
-/** Every moved page's old URL in the new layout, and every new URL in
- * today's, so a link from Console or the docs works with the flag either way. */
-export const REDIRECTS: Record<MatrixLayout, readonly MatrixRedirect[]> = {
-  current: [
-    { from: "/", to: "/rooms" },
-    { from: "/overview", to: "/" },
-    { from: "/templates", to: "/resources?tab=templates" },
-    { from: "/templates/:id", to: "/resources/templates/:id" },
-    { from: "/settings", to: "/workspace" },
-    { from: "/settings/general", to: "/workspace" },
-    { from: "/settings/users", to: "/workspace" },
-    { from: "/settings/messaging-apps", to: "/collaborations" },
-    { from: "/settings/api-keys", to: "/registration-keys" },
-    { from: "/settings/devices", to: "/machines" },
-    { from: "/settings/org", to: "/organization" },
-    { from: "/settings/org/general", to: "/organization" },
-    { from: "/settings/org/workspaces", to: "/organization" },
-    { from: "/settings/org/users", to: "/organization" },
-    { from: "/settings/org/connectors", to: "/organization" },
-    { from: "/settings/org/audit-log", to: "/organization" },
-    { from: "/platform", to: "/operator/workspaces" },
-    { from: "/platform/workspaces", to: "/operator/workspaces" },
-    { from: "/platform/users", to: "/users" },
-    { from: "/platform/connectors", to: "/connectors" },
-  ],
-  v2: [
-    { from: "/", to: "/overview" },
-    { from: "/resources/templates/:id", to: "/templates/:id" },
-    { from: "/machines", to: "/settings/devices" },
-    { from: "/collaborations", to: "/settings/messaging-apps" },
-    { from: "/registration-keys", to: "/settings/api-keys" },
-    { from: "/workspace", to: "/settings/users" },
-    { from: "/organization", to: "/settings/org" },
-    { from: "/users", to: "/platform/users" },
-    { from: "/operator/workspaces", to: "/platform/workspaces" },
-  ],
-};
-
-const CURRENT_RAIL_MEMBER = [
-  "Ecosystem",
-  "Rooms",
-  "Resources",
-  "Agents",
-  "Apps",
-  "API keys",
-  "Workspace",
-  "Organization",
-  "Devices",
+  page("/settings/org/general", ORGANIZATION_ADMIN_OR_OPERATOR),
+  page("/settings/org/workspaces", ORGANIZATION_ADMIN_OR_OPERATOR),
+  page("/settings/org/users", ORGANIZATION_ADMIN_OR_OPERATOR),
+  page("/settings/org/connectors", ORGANIZATION_ADMIN),
+  // The deployment's connector apps. An organization's admin may set them up
+  // only on a deployment with no other organization, which this is not.
+  page("/settings/org/connector-apps", OPERATOR),
+  page("/settings/org/guardrails", ORGANIZATION_ADMIN),
+  page("/settings/org/devices", ORGANIZATION_ADMIN),
+  page("/settings/org/audit-log", ORGANIZATION_ADMIN),
+  page("/settings/org/billing", ORGANIZATION_ADMIN),
 ];
-// The ecosystem graph has no rail item of its own: Overview links to it.
-const V2_RAIL = ["Overview", "Agents", "Rooms", "Templates", "Connectors", "Resources", "Settings"];
+
+export const AREAS: readonly MatrixArea[] = [
+  { path: "/settings", open: EVERYONE, first: "/settings/general" },
+  { path: "/settings/org", open: ORGANIZATION_ADMIN_OR_OPERATOR, first: "/settings/org/general" },
+];
+
+/** Every moved page's old URL, so a link from an older Switch Console, the
+ * docs or a bookmark still lands on it. */
+export const REDIRECTS: readonly MatrixRedirect[] = [
+  { from: "/", to: "/overview" },
+  { from: "/resources/templates/:id", to: "/templates/:id" },
+  { from: "/machines", to: "/settings/devices" },
+  { from: "/collaborations", to: "/settings/messaging-apps" },
+  { from: "/registration-keys", to: "/settings/api-keys" },
+  { from: "/workspace", to: "/settings/users" },
+  { from: "/workspace/private-channel-rooms", to: "/settings/general/private-channel-rooms" },
+  { from: "/organization", to: "/settings/org" },
+  { from: "/rooms", to: "/chats?tab=rooms" },
+  { from: "/rooms/new", to: "/chats?tab=rooms&new=room" },
+  { from: "/rooms/:roomId", to: "/chats/rooms/:roomId" },
+  { from: "/agents/:agentId", to: "/chats/agents/:agentId" },
+  { from: "/rooms/groups", to: "/settings/room-groups" },
+  { from: "/rooms/graph", to: "/settings/room-graph" },
+  { from: "/usage", to: "/settings" },
+  { from: "/users", to: "/settings/org/users" },
+  { from: "/operator/workspaces", to: "/settings/org/workspaces" },
+  { from: "/platform", to: "/settings/org/workspaces" },
+  { from: "/platform/workspaces", to: "/settings/org/workspaces" },
+  { from: "/platform/users", to: "/settings/org/users" },
+  { from: "/platform/connectors", to: "/settings/org/connector-apps" },
+];
+
+// The ecosystem graph has no rail item of its own: Home links to it. Nor do
+// rooms where there are Chats: they are opened from there. Nor does Get
+// started: a first visit opens it, and Home leads back while setup is unfinished.
+const RAIL_EVERYONE = [
+  "Home",
+  "Chats",
+  "Agents",
+  "Templates",
+  "Connectors",
+  "Resources",
+  "Settings",
+];
 
 /** The navigation rail's labels, in order. */
-export const RAIL: Record<MatrixLayout, Record<Persona, readonly string[]>> = {
-  current: {
-    orgAdmin: [...CURRENT_RAIL_MEMBER, "Usage"],
-    workspaceAdmin: [...CURRENT_RAIL_MEMBER, "Usage"],
-    member: CURRENT_RAIL_MEMBER,
-    operator: [...CURRENT_RAIL_MEMBER, "Usage", "All workspaces", "Users", "Connectors"],
-  },
-  v2: {
-    orgAdmin: V2_RAIL,
-    workspaceAdmin: V2_RAIL,
-    member: V2_RAIL,
-    operator: [...V2_RAIL, "Platform"],
-  },
+export const RAIL: Record<Persona, readonly string[]> = {
+  orgAdmin: RAIL_EVERYONE,
+  workspaceAdmin: RAIL_EVERYONE,
+  member: RAIL_EVERYONE,
+  operator: RAIL_EVERYONE,
 };
 
-export type MatrixSettingsArea = "workspace" | "organization" | "platform";
+export type MatrixSettingsArea = "workspace" | "organization";
 
-const WORKSPACE_MENU_MEMBER = [
+const WORKSPACE_MENU_EVERYONE = [
   "General",
   "Users",
+  "Room groups",
+  "Rooms graph",
   "Messaging apps",
   "Connectors",
   "API keys",
   "Guardrails",
-  "Devices",
 ];
-const WORKSPACE_MENU_ADMIN = [...WORKSPACE_MENU_MEMBER, "Usage & budget", "Your account"];
+const WORKSPACE_MENU_MEMBER = [...WORKSPACE_MENU_EVERYONE, "AI providers", "Devices", "Your account"];
+const WORKSPACE_MENU_ADMIN = [
+  ...WORKSPACE_MENU_EVERYONE,
+  "Message routing",
+  "AI providers",
+  "Devices",
+  "Your account",
+];
 
-/** Each settings area's menu in the new layout, in order: the pages it
+/** The menu rows that need a flag beyond the ones every page assumes, by
+ * label, and the flag: where it is off, the menu leaves the row out. */
+export const MENU_FLAGS: Record<MatrixSettingsArea, Readonly<Record<string, string>>> = {
+  workspace: { "Message routing": "decision_routing" },
+  organization: {},
+};
+
+/** Each settings area's menu, in order, with every flag on: the pages it
  * lists, not the link across to the other area. Null where the role may not
  * enter the area. */
 export const SETTINGS_MENUS: Record<MatrixSettingsArea, Record<Persona, readonly string[] | null>> =
@@ -242,7 +217,7 @@ export const SETTINGS_MENUS: Record<MatrixSettingsArea, Record<Persona, readonly
     workspace: {
       orgAdmin: WORKSPACE_MENU_ADMIN,
       workspaceAdmin: WORKSPACE_MENU_ADMIN,
-      member: [...WORKSPACE_MENU_MEMBER, "Your account"],
+      member: WORKSPACE_MENU_MEMBER,
       operator: WORKSPACE_MENU_ADMIN,
     },
     organization: {
@@ -250,19 +225,43 @@ export const SETTINGS_MENUS: Record<MatrixSettingsArea, Record<Persona, readonly
         "General",
         "Workspaces",
         "Users",
-        "Connectors and apps",
+        "Connectors",
         "Guardrails",
         "Devices",
         "Audit log",
+        "Plans & billing",
       ],
       workspaceAdmin: null,
       member: null,
-      operator: ["General", "Workspaces", "Users"],
-    },
-    platform: {
-      orgAdmin: null,
-      workspaceAdmin: null,
-      member: null,
-      operator: ["All workspaces", "Users", "Connectors"],
+      operator: ["General", "Workspaces", "Users", "Connector apps"],
     },
   };
+
+/** What a role is shown at a page or area: the page, the no-access page, or
+ * the page saying a flag it needs is off, which only someone it would admit
+ * is told. */
+export type MatrixState = "page" | "refused" | "not-enabled";
+
+export function stateAt(
+  row: MatrixPage | MatrixArea,
+  persona: Persona,
+  flags: ReadonlySet<string>,
+): MatrixState {
+  if (!row.open.includes(persona)) return "refused";
+  return "flag" in row && row.flag !== undefined && !flags.has(row.flag) ? "not-enabled" : "page";
+}
+
+/** A role's menu in a settings area on a server with `flags` on, or null
+ * where it may not enter the area. */
+export function settingsMenu(
+  area: MatrixSettingsArea,
+  persona: Persona,
+  flags: ReadonlySet<string>,
+): readonly string[] | null {
+  const menu = SETTINGS_MENUS[area][persona];
+  if (menu === null) return null;
+  return menu.filter((label) => {
+    const flag = MENU_FLAGS[area][label];
+    return flag === undefined || flags.has(flag);
+  });
+}

@@ -131,6 +131,7 @@ describe('ownedMachines', () => {
         ],
         workspacesDir: '/data/workspaces',
         os: null,
+        lastSeenAt: null,
         local: { kind: 'this-computer' },
         acceptsLogins: false,
         cloud: false,
@@ -143,6 +144,7 @@ describe('ownedMachines', () => {
         providers: [],
         workspacesDir: null,
         os: null,
+        lastSeenAt: null,
         local: { kind: 'ssh-host', sshHost: 'devbox' },
         acceptsLogins: false,
         cloud: false,
@@ -155,11 +157,20 @@ describe('ownedMachines', () => {
         providers: [],
         workspacesDir: null,
         os: null,
+        lastSeenAt: null,
         local: null,
         acceptsLogins: true,
         cloud: false,
       },
     ]);
+  });
+
+  it('offers no login to this computer, whatever key Switch reports for it', () => {
+    const [laptop] = ownedMachines(
+      [controller({ id: 'laptop', kind: 'console', sealingKey: { key: 'a2V5', keyId: 'id' } })],
+      { thisComputer: 'laptop', sshHosts: [] }
+    );
+    expect(laptop?.acceptsLogins).toBe(false);
   });
 
   it('marks the owner’s Switch Cloud machine', () => {
@@ -192,6 +203,7 @@ describe('thisComputerReport', () => {
       cloud: false,
       workspacesDir: null,
       os: null,
+      lastSeenAt: null,
       local: { kind: 'this-computer' },
       ...patch,
     };

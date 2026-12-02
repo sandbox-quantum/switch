@@ -63,6 +63,7 @@ def _gateway(install_service: Any) -> DiscordGatewayClient:
         members=False,
         install_service=install_service,
         on_connected=_noop_on_connected,
+        feature_flags={},
     )
 
 
@@ -271,6 +272,40 @@ async def test_a_slash_with_no_guild_is_refused() -> None:
     await gateway._on_slash(interaction, _command(), {})
 
     assert len(interaction.response.refusals) == 1
+
+
+async def test_an_agent_argument_is_suggested_by_its_guilds_bridge() -> None:
+    """Asked as someone types, from the bridge the guild resolves to, with no
+    tenant bound (G1), like every other event on the shared socket."""
+    adapter = _shared_adapter()
+    seen: dict[str, Any] = {}
+
+    async def fake_suggest(interaction: Any, current: str) -> list[Any]:
+        seen["tenant_during"] = current_tenant_id()
+        seen["current"] = current
+        return ["reviewer"]
+
+    adapter.suggest_agents = fake_suggest  # type: ignore[method-assign]
+    gateway = _gateway(_FakeInstallService(target=_target(adapter)))
+
+    with tenant_scope("tenant-somebody-else"):
+        suggested = await gateway._on_suggest(_interaction(GUILD_ID), "rev")
+
+    assert suggested == ["reviewer"]
+    assert seen == {"tenant_during": None, "current": "rev"}
+
+
+async def test_a_guild_with_no_install_is_suggested_nothing() -> None:
+    """An autocomplete answer is a list, so an empty one is the refusal: there
+    is no message to show, and Discord shows "no options"."""
+    gateway = _gateway(
+        _FakeInstallService(error=WebhookWorkspaceUnknown("no tenant holds it"))
+    )
+    interaction = _interaction(GUILD_ID)
+
+    assert await gateway._on_suggest(interaction, "rev") == []
+    assert await gateway._on_suggest(_interaction(None), "rev") == []
+    assert interaction.response.refusals == []
 
 
 async def test_the_shared_connection_takes_presses_on_cards() -> None:

@@ -1,6 +1,7 @@
 import { contractRange } from './artifacts';
 import { furthest, OWN_EVENTS, type Position, readPosition } from './positions';
 import { ReattachFence } from './reattach-fence';
+import { agentFetch, isRelayToken } from './relay-auth';
 import type { AgentBridgeEvent, SwitchCredentials } from './types';
 import { RUNTIME_ARTIFACT, RUNTIME_VERSION } from './version';
 
@@ -162,6 +163,16 @@ export function busyRetryAfterMs(status: number, body: string): number | null {
   } catch {
     return null;
   }
+}
+
+/**
+ * A backoff step with jitter: somewhere between half of it and all of it, so
+ * the agents that lost the same server at the same moment (a box's, a busy
+ * hour's) don't all come back at the same moment, and keep apart as the
+ * steps double.
+ */
+export function jittered(backoffMs: number): number {
+  return Math.round(backoffMs / 2 + Math.random() * (backoffMs / 2));
 }
 
 /** Waits `ms`, or less if any of these signals aborts first, and leaves no timer behind. */
@@ -717,10 +728,9 @@ export class SwitchEventStream {
 
   private post(path: string, body: unknown, timeoutMs = REQUEST_TIMEOUT_MS) {
     const { creds } = this.deps;
-    return fetch(`${creds.apiEndpoint}/agents/${creds.agentId}/${path}`, {
+    return agentFetch(creds, `${creds.apiEndpoint}/agents/${creds.agentId}/${path}`, {
       method: 'POST',
       headers: {
-        Authorization: `Bearer ${creds.token}`,
         'Content-Type': 'application/json',
       },
       body: JSON.stringify(body),
@@ -759,7 +769,7 @@ export class SwitchEventStream {
         await new Promise((r) => setTimeout(r, wait));
         return;
       }
-      await new Promise((r) => setTimeout(r, backoff));
+      await new Promise((r) => setTimeout(r, jittered(backoff)));
       backoff = Math.min(backoff * 2, MAX_BACKOFF_MS);
     };
 
@@ -900,6 +910,11 @@ export class SwitchEventStream {
         `this runtime needs Node 22 or newer to connect to Switch (it has ${process.version}, with no WebSocket)`
       );
     }
+    // An agent controller's relay serves no event stream, and its token is never sent as it is.
+    if (isRelayToken(this.deps.creds.token))
+      throw new Error(
+        'this agent host holds an agent controller relay token, which hears its events on the controller hub, not on a Switch event stream; restart the agent host'
+      );
     const socket = new Socket(url, {
       headers: { Authorization: `Bearer ${this.deps.creds.token}` },
     });

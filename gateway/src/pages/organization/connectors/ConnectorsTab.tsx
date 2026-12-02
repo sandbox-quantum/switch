@@ -1,5 +1,4 @@
-import CheckOutlined from "@mui/icons-material/CheckOutlined";
-import MoreHorizOutlined from "@mui/icons-material/MoreHorizOutlined";
+import { Check, Ellipsis } from "lucide-react";
 import {
   Alert,
   Button,
@@ -26,7 +25,6 @@ import {
   clearOrganizationService,
   setOrganizationService,
 } from "../../../data/api";
-import { reachText } from "../OrganizationServicesSection";
 import {
   POLICIES,
   type Policy,
@@ -34,9 +32,11 @@ import {
   available,
   needsConfirming,
   offConfirmation,
+  policyChanged,
   policyChip,
   policyForSwitch,
   policyOf,
+  reachText,
   settingOf,
   setupNeed,
 } from "./orgConnectors";
@@ -67,7 +67,7 @@ function PolicyMenu({
         onClick={(event) => setAnchor(event.currentTarget)}
         sx={{ width: 32, height: 32 }}
       >
-        <MoreHorizOutlined fontSize="small" />
+        <Ellipsis size={18} />
       </IconButton>
       <Menu
         anchorEl={anchor}
@@ -88,7 +88,7 @@ function PolicyMenu({
             sx={{ alignItems: "flex-start", maxWidth: 340, whiteSpace: "normal" }}
           >
             <ListItemIcon sx={{ mt: 0.25 }}>
-              {option.value === policy && <CheckOutlined fontSize="small" />}
+              {option.value === policy && <Check size={18} />}
             </ListItemIcon>
             <ListItemText primary={option.label} secondary={option.detail} />
           </MenuItem>
@@ -133,8 +133,7 @@ export default function ConnectorsTab({
         ? await clearOrganizationService(service.slug)
         : await setOrganizationService(service.slug, setting);
     setWarning(left);
-    const label = POLICIES.find((p) => p.value === to)!.label;
-    onChanged(`${service.name}: ${label.toLowerCase()}.`);
+    onChanged(policyChanged(service.name, to));
   };
 
   const choose = async (service: OrganizationService, to: Policy) => {
@@ -195,7 +194,7 @@ export default function ConnectorsTab({
                 meta={reachText(service, services.workspaces)}
                 onOpen={() =>
                   navigate(`/connectors/${service.slug}`, {
-                    state: { back: { label: "Connectors and apps", to: "/settings/org/connectors" } },
+                    state: { back: { label: "Connectors", to: "/settings/org/connectors" } },
                   })
                 }
                 trailing={
@@ -217,7 +216,7 @@ export default function ConnectorsTab({
                         available={available(policy)}
                         connectorName={service.name}
                         scopeName={organizationName}
-                        turnedOffBy={null}
+                        blocked={null}
                         onChange={(on) => void choose(service, policyForSwitch(on))}
                       />
                       <PolicyMenu

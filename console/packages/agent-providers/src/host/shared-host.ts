@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
+import { agentFetch, RelayNotProvenError } from '@sandboxaq/switch-agent-runtime';
 import { commandSchema, hasOwnActivity } from '@switch-console/shared/session-v1';
 import type { Command, CommandStatus, Session, Snapshot } from '@switch-console/shared/session-v1';
 import { z } from 'zod';
@@ -10,12 +11,18 @@ import { readStagedAttachment, stageAttachment, MAX_ATTACHMENT_BYTES } from './a
 import { cliToolsBase, pinnedBinary } from './cli-binaries';
 import { HostWaker } from './handoff';
 import { agentHasOwnUser } from './host-permissions';
+import { describeToolsFor } from './mcp-tool-descriptions';
+import type { TicketJudge } from './ownership-lock';
 import { Redactions } from './redaction';
 import {
   followupCommandId,
+  RESET_ACCEPTED_LINE,
+  RESET_FAILED_LINE,
+  RESET_RESTING_LINE,
   retryRefusal,
   roomControlFollowup,
   roomControlRefusal,
+  SESSION_READY_MS,
 } from './room-control-followup';
 import { SharedRoomInbox, type roomConnectionSchema } from './room-inbox';
 import {
@@ -39,7 +46,7 @@ import {
   type ParentChannel,
   type ParentPort,
 } from './session-channel';
-import { HostedSession } from './session-host';
+import { HostedSession, type SessionHostBox } from './session-host';
 import { startSessionMcp } from './session-mcp';
 import { owedSessionStart, settleSessionStart, type OwedSessionStart } from './session-start';
 import {
@@ -113,6 +120,29 @@ export type SharedHostOptions = {
   redactions: Redactions;
   /** Its services falling back to the machine's own sign-in, shown in the session once it is up. */
   serviceNotices: ServiceNotices;
+  /** Box mode only; absent, the host behaves as on Console's own hosts. */
+  box?: SharedHostBox;
+};
+
+/**
+ * What a box's session host does beyond Console's (`box/shared-host-box`):
+ * its session's restart lines and copy-free reads, judged owner ids for its
+ * state lock, the reset lines in a room, waiting for a resting session that
+ * was started to take a reset, and parking early when its box is short of
+ * memory. Given only in box mode.
+ */
+export type SharedHostBox = {
+  session: SessionHostBox;
+  /** `boxFenceDeadOwner`: fences a dead owner of `lock`, judging the record first. */
+  fenceDeadOwner: (
+    pid: number,
+    group: number | null,
+    startedAt: number | null,
+    lock: string
+  ) => Promise<void>;
+  ticketJudge: TicketJudge;
+  /** How long a reset waits for the session to finish starting; `SESSION_READY_MS` unless a test says otherwise. */
+  sessionReadyMs?: number;
 };
 
 /** How long a session sits idle before its host parks, unless the environment says otherwise. */
@@ -152,7 +182,7 @@ export type ResetHold = 'none' | 'holding' | 'ended';
  * ended, such as background subagents, counts as a running turn.
  */
 export function sessionBusy(
-  snapshot: Snapshot,
+  snapshot: Readonly<Snapshot>,
   reset: ResetHold,
   roomsPending: number,
   backgroundWork: boolean
@@ -257,7 +287,15 @@ export function actedInSwitch(name: string, result: unknown): boolean {
   );
 }
 
-class TransportError extends Error {}
+class TransportError extends Error {
+  constructor(
+    message: string,
+    /** Something answered without proving it is the relay, rather than nothing answering. */
+    readonly notProven = false
+  ) {
+    super(message);
+  }
+}
 class RequestError extends Error {
   constructor(
     readonly code: string,
@@ -270,6 +308,12 @@ class RequestError extends Error {
 
 /** How a room control names the session's current generation and turn. */
 const CURRENT = 'current';
+
+/** The leading code of a refusal (`SESSION_STARTING`, `SESSION_BUSY`, ...), or its first word: never the rest. */
+export function refusalCode(message: string | null | undefined): string {
+  const text = (message ?? '').replace(/^Error: /, '');
+  return /^[A-Z][A-Z0-9_]+(?=:|$|\s)/.exec(text)?.[0] ?? /^[A-Za-z_]+/.exec(text)?.[0] ?? 'UNKNOWN';
+}
 
 const approvalOutcomesSchema = z.array(
   z.object({
@@ -317,6 +361,9 @@ export async function runSharedHost(
   let failure: unknown = null;
   let shutdown: Promise<void> | null = null;
   let reporting: Promise<void> | null = null;
+  let finalReport: (() => Promise<void>) | null = null;
+  // Calls to Switch end with execution, except the one last report after it.
+  let callSignal = executionSignal;
   let stopHearingTools: (() => void) | null = null;
 
   const callOnce = async (
@@ -326,15 +373,16 @@ export async function runSharedHost(
   ): Promise<unknown> => {
     let response: Response;
     try {
-      response = await fetch(`${origin}${route}`, {
+      response = await agentFetch({ token: options.token, agentId }, `${origin}${route}`, {
         method,
-        headers: { authorization: `Bearer ${options.token}`, 'content-type': 'application/json' },
+        headers: { 'content-type': 'application/json' },
         body: method === 'POST' ? JSON.stringify(body) : undefined,
-        signal: AbortSignal.any([executionSignal, AbortSignal.timeout(5000)]),
+        signal: AbortSignal.any([callSignal, AbortSignal.timeout(5000)]),
         redirect: 'error',
       });
     } catch (error) {
-      if (executionSignal.aborted) throw error;
+      if (callSignal.aborted) throw error;
+      if (error instanceof RelayNotProvenError) throw new TransportError(error.message, true);
       throw new TransportError(`Switch unavailable: ${String(error)}`);
     }
     if ([429, 500, 502, 503, 504].includes(response.status))
@@ -359,16 +407,16 @@ export async function runSharedHost(
   const agentSessions = async (path: string, method: 'GET' | 'POST', body: unknown) => {
     let disconnected = false;
     while (true) {
-      executionSignal.throwIfAborted();
+      callSignal.throwIfAborted();
       try {
         const result = await callOnce(`/agent-sessions${path}`, method, body);
         if (disconnected) console.info('Connection to Switch restored.');
         return result;
       } catch (error) {
         if (!(error instanceof TransportError)) throw error;
-        if (!disconnected) console.warn(error.message);
+        if (!disconnected) (error.notProven ? console.error : console.warn)(error.message);
         disconnected = true;
-        await delay(500, undefined, { signal: executionSignal });
+        await delay(500, undefined, { signal: callSignal });
       }
     }
   };
@@ -420,8 +468,7 @@ export async function runSharedHost(
       bytes: number
     ): Promise<{ data: Uint8Array; sha256: string }> => {
       const url = `${origin}/agents/${encodeURIComponent(agentId)}/rooms/${encodeURIComponent(source.roomId)}/media?mxc=${encodeURIComponent(source.mxc)}`;
-      const response = await fetch(url, {
-        headers: { authorization: `Bearer ${options.token}` },
+      const response = await agentFetch({ token: options.token, agentId }, url, {
         signal: AbortSignal.any([executionSignal, AbortSignal.timeout(15000)]),
         redirect: 'error',
       });
@@ -454,10 +501,12 @@ export async function runSharedHost(
         ...(parentChannel && options.roomConnection
           ? {
               replyToRoom: async (reply) => {
-                await parentChannel.ask({ type: 'room-reply', ...reply });
+                const answer = await parentChannel.ask({ type: 'room-reply', ...reply });
+                return isAlready(answer) ? 'already' : 'posted';
               },
             }
           : {}),
+        ...(options.box ? { box: options.box.session } : {}),
         session: options.session,
         input: options.input,
         importHistory: options.importHistory,
@@ -539,7 +588,13 @@ export async function runSharedHost(
             report.kind !== 'activity'
           )
             throw error;
-          if (report.row.usage) {
+          if (report.row.error_kind) {
+            const { error_kind: _errorKind, ...row } = report.row;
+            console.warn(
+              `Switch does not take why turn ${row.turn_id} failed, so its usage data says only that it did: ${error.message}`
+            );
+            report = { kind: 'activity', row };
+          } else if (report.row.usage) {
             const { usage: _usage, ...row } = report.row;
             console.warn(
               `Switch refused the usage of turn ${row.turn_id}, so it is not counted against the workspace: ${error.message}`
@@ -564,6 +619,7 @@ export async function runSharedHost(
     // One report at a time: the loop below and the last one before a fault share the cursor.
     let reportChain: Promise<void> = Promise.resolve();
     const reportInTurn = () => (reportChain = reportChain.catch(() => {}).then(report));
+    finalReport = reportInTurn;
     const report = async () => {
       if (reportingUnsupported) return;
       const { events } = host!.replay(reporter.cursor);
@@ -572,7 +628,8 @@ export async function runSharedHost(
         const reports = reporter.reports(
           event,
           (turnId) => host!.originOf(turnId),
-          (turnId) => host!.usageOf(turnId)
+          (turnId) => host!.usageOf(turnId),
+          (turnId) => host!.errorKindOf(turnId)
         );
         for (const item of reports) {
           try {
@@ -595,7 +652,7 @@ export async function runSharedHost(
     const applyOutcomes = async (force: boolean) => {
       if (reportingUnsupported) return;
       const woken = waker.takeApprovalWake();
-      const waiting = host!.snapshot().requests.some((r) => r.state === 'open');
+      const waiting = host!.view().requests.some((r) => r.state === 'open');
       // The watcher's wake is the prompt route; the interval only covers a
       // wake that was lost, and only while a person's answer is awaited.
       if (!force && !woken && !(waiting && performance.now() - outcomesCheckedAt >= 5000)) return;
@@ -708,7 +765,7 @@ export async function runSharedHost(
           },
         },
         null,
-        false
+        { told: true, resting: false, direct: false }
       );
     };
     /** Tells the parent whenever the session's busy state changes. */
@@ -724,7 +781,7 @@ export async function runSharedHost(
     };
     const busyNow = (): BusyState =>
       sessionBusy(
-        host!.snapshot(),
+        host!.view(),
         resetHold(),
         rooms?.pending().length ?? 0,
         host!.backgroundWorkRunning
@@ -804,11 +861,41 @@ export async function runSharedHost(
         return { note: roomInstructionsUnreadNote(roomId, reason), instructions: null };
       }
     };
-    /** Runs a command, answering with what the host recorded for it, or why it did not run. */
+    /**
+     * The session is to park as soon as it is idle: its machine is short of
+     * memory, or it was started only to take a reset while resting.
+     */
+    let parkRequested = false;
+    let parkWhy = 'the machine is short of memory';
+    /**
+     * Waits, up to `limitMs`, for a session that is still starting to finish:
+     * true once it has, false if it is still starting at the limit.
+     */
+    const startedWithin = (limitMs: number): Promise<boolean> => {
+      const starting = () => host!.view().session.status === 'starting';
+      if (!starting()) return Promise.resolve(true);
+      return new Promise((resolve) => {
+        const finish = () => {
+          clearTimeout(timer);
+          off();
+          resolve(!starting());
+        };
+        const off = host!.onPublished(() => {
+          if (!starting()) finish();
+        });
+        const timer = setTimeout(finish, limitMs);
+      });
+    };
+    /**
+     * Runs a command, answering with what the host recorded for it, or why it
+     * did not run. `room` says how a room control reached it: whether Switch
+     * already told the room, and whether the session was resting; both are
+     * read in box mode only.
+     */
     const run = async (
       value: unknown,
       requesterName: string | null,
-      direct: boolean
+      room: { told: boolean; resting: boolean; direct: boolean }
     ): Promise<CommandStatus | string> => {
       executionSignal.throwIfAborted();
       active();
@@ -827,13 +914,31 @@ export async function runSharedHost(
       // about a conversation a reset or a restart has since replaced.
       if (command.epoch !== host!.snapshot().session.epoch)
         return 'STALE_EPOCH: the session has been reset or restarted since this command was made.';
-      const owed = followupFor(command, requesterName, direct);
+      const control = followupFor(command, requesterName, room.direct);
+      // Box mode: a resting session's reset is answered with a line, not a
+      // turn: its next reply starts the fresh conversation.
+      const restingReset = options.box !== undefined && room.resting && control?.action === 'reset';
+      const owed = restingReset ? null : control;
       if (owed && !followups().some((record) => record.commandId === command.commandId))
         await state.journal.append(owed);
       const repeated = host!
         .snapshot()
         .commandStatuses.some((entry) => entry.commandId === command.commandId);
+      // Box mode: a session started to take this reset (it was resting)
+      // reports ready a moment after its host is up; handed the reset before
+      // then, the host turned it away as busy and the room read "while I'm
+      // working on a turn". It waits, and one still starting at the limit is
+      // refused with a reason that reads as "couldn't reset".
+      const ready =
+        !options.box ||
+        command.body.type !== 'session.reset' ||
+        repeated ||
+        (await startedWithin(options.box.sessionReadyMs ?? SESSION_READY_MS));
       try {
+        if (!ready)
+          throw new Error(
+            'SESSION_STARTING: the session did not finish starting in time to take the reset.'
+          );
         await host!.command(command);
       } catch (error) {
         await host!.reject(command, error);
@@ -841,9 +946,54 @@ export async function runSharedHost(
       const status = host!
         .snapshot()
         .commandStatuses.find((entry) => entry.commandId === command.commandId);
-      if (owed && status?.status === 'applied') await sendFollowup(owed);
+      if (options.box) {
+        // A refused reset leaves a trace beyond the room line: ids and the
+        // reason's code only, never the message's own text.
+        if (command.body.type === 'session.reset' && status?.status === 'rejected' && !repeated)
+          console.warn(
+            `Reset ${command.commandId} of session ${command.sessionId} was refused: ${refusalCode(status.message)}.`
+          );
+        /** Says `body` in the room the control was typed in, as the agent. */
+        const tell = (body: string, what: string): Promise<void> =>
+          control && !repeated && parentChannel && options.roomConnection
+            ? parentChannel
+                .ask({
+                  type: 'room-reply',
+                  roomId: control.roomId,
+                  threadId: control.threadId,
+                  body,
+                })
+                .then(
+                  () => undefined,
+                  (error: unknown) =>
+                    console.warn(
+                      `Could not tell room ${control.roomId} that ${what}: ${String(error)}`
+                    )
+                )
+            : Promise.resolve();
+        if (control && status?.status === 'applied') {
+          if (restingReset) {
+            // Said before going back to rest, so the line is not cut off with the host.
+            await tell(RESET_RESTING_LINE, 'its resting session was reset');
+            parkRequested = true;
+            parkWhy = 'it was started only to take a reset while resting';
+            waker.nudge();
+          } else if (control.action === 'reset' && !room.told)
+            void tell(RESET_ACCEPTED_LINE, 'its reset was taken');
+        }
+        if (owed && status?.status === 'applied') await sendFollowup(owed);
+        // A refusal is answered in the room the control was typed in.
+        if (control && status?.status === 'rejected')
+          void tell(
+            control.action === 'reset'
+              ? RESET_FAILED_LINE
+              : roomControlRefusal(control.action, status.message),
+            `its ${control.action} was refused`
+          );
+      } else if (owed && status?.status === 'applied') await sendFollowup(owed);
       // Switch already told the room the control is under way; a refusal is answered there too.
       if (
+        !options.box &&
         owed &&
         status?.status === 'rejected' &&
         !repeated &&
@@ -939,7 +1089,7 @@ export async function runSharedHost(
         // Taken by the host before the delivery is acknowledged: the host's
         // inbox is durable, so a crash between the two runs the message once
         // rather than losing it.
-        const outcome = await run(command, null, false);
+        const outcome = await run(command, null, { told: true, resting: false, direct: false });
         if (typeof outcome !== 'string' && outcome.status !== 'rejected') {
           if (instructionsNote !== null) await instructionsTold();
           if (room.instructions !== null)
@@ -974,7 +1124,7 @@ export async function runSharedHost(
           body: { type: 'session.reset' },
         },
         null,
-        false
+        { told: true, resting: false, direct: false }
       );
       if (typeof outcome === 'string')
         throw new Error(`Could not start a fresh conversation for a room message: ${outcome}`);
@@ -991,8 +1141,13 @@ export async function runSharedHost(
     parent?.serve({
       // Busy is announced before the reply, so a parent that has the reply has
       // already heard any change the command made.
-      command: async ({ command, requesterName, direct }) => {
-        const outcome = await run(command, requesterName, direct === true);
+      command: async ({ command, requesterName, roomTold, resting, direct }) => {
+        const outcome = await run(command, requesterName, {
+          // What a box's watcher says of the room; off a box, as Switch always did.
+          told: !options.box || roomTold !== false,
+          resting: options.box !== undefined && resting === true,
+          direct: direct === true,
+        });
         announceBusy();
         if (typeof outcome === 'string') throw new Error(outcome);
         return outcome;
@@ -1007,6 +1162,23 @@ export async function runSharedHost(
       },
       snapshot: async () => host!.snapshot(),
       reasoning: async ({ turnIds }) => host!.reasoning(turnIds),
+      ...(options.box
+        ? {
+            park: async () => {
+              const parking =
+                !host!.backgroundWorkRunning &&
+                host!.view().session.status === 'ready' &&
+                !busyNow().busy;
+              if (parking) {
+                parkRequested = true;
+                parkWhy = 'the machine is short of memory';
+                waker.nudge();
+              }
+              return { parking };
+            },
+            'restart-replies': async () => ({ owed: host!.retryOwedRestartReplies() }),
+          }
+        : {}),
       approvals: async () => {
         active();
         waker.approvalsWaiting();
@@ -1036,8 +1208,11 @@ export async function runSharedHost(
         active();
         return false;
       }
-      if (performance.now() - lastActive < options.parkAfterMs) return false;
-      return host!.snapshot().session.status === 'ready' && !busyNow().busy;
+      if (!parkRequested && performance.now() - lastActive < options.parkAfterMs) return false;
+      const idle = host!.view().session.status === 'ready' && !busyNow().busy;
+      // Work arrived after the request: it is no longer this session's turn to go.
+      if (!idle) parkRequested = false;
+      return idle;
     };
     for (const owed of followups()) {
       const applied = host
@@ -1107,7 +1282,7 @@ export async function runSharedHost(
     let heldForDecision = false;
     while (!executionSignal.aborted) {
       if (reportingFailure) throw reportingFailure;
-      const status = host.snapshot().session.status;
+      const status = host.view().session.status;
       if (status === 'stopped') break;
       if (status === 'error' && !host.resetDecisionPending) {
         // What faulted it, and the turn that ended with it, are what Switch most
@@ -1135,7 +1310,9 @@ export async function runSharedHost(
       announceBusy();
       if (idleEnough()) {
         console.info(
-          `Parking session ${options.session.sessionId} after ${Math.round(options.parkAfterMs! / 1000)} s idle.`
+          parkRequested
+            ? `Parking session ${options.session.sessionId} early: ${parkWhy}.`
+            : `Parking session ${options.session.sessionId} after ${Math.round(options.parkAfterMs! / 1000)} s idle.`
         );
         // Stops answering first: a request that arrives now waits for the
         // exit, which the parent reads as the host being gone and starts it again.
@@ -1153,6 +1330,13 @@ export async function runSharedHost(
     await reporting;
     try {
       await stopExecution();
+      // Stopping ended the open turn; Switch would otherwise show it running until the next start.
+      if (finalReport) {
+        callSignal = AbortSignal.timeout(FINAL_REPORT_MS);
+        await finalReport().catch((error: unknown) =>
+          console.warn(`Could not report this session's last events: ${String(error)}`)
+        );
+      }
       await state.journal.append({ type: 'quiesced' });
     } catch (error) {
       if (failure)
@@ -1188,11 +1372,16 @@ export async function hostSessionProcess(input: {
   servicesChange: string | null;
   /** This host's bundle, which the session's service helpers run from. */
   entrypoint: string;
+  /** Box mode (`box-mode.ts`), passed down from `shared-daemon`; absent is desktop and self-installed machines. */
+  box?: boolean;
   signal: AbortSignal;
 }): Promise<void> {
   const { config } = input;
+  // Box mode's own modules load here and only here, so Console's hosts never load them.
+  const box = input.box ? await import('./box/shared-host-box') : null;
   const parent = connectParent(input.port);
-  const mcp = await startSessionMcp(parent);
+  const describeTools = describeToolsFor(config.start.provider);
+  const mcp = await startSessionMcp(parent, describeTools);
   const redactions = new Redactions();
   parent.onRedactions((values) => redactions.addListed(values));
   const serviceNotices = new ServiceNotices();
@@ -1211,6 +1400,7 @@ export async function hostSessionProcess(input: {
       listTimeoutMs: LIST_TIMEOUT_MS,
       callTimeoutMs: CALL_TIMEOUT_MS,
       fetch,
+      describe: describeTools,
     });
     clis = await startVendorClis({
       grants,
@@ -1258,7 +1448,8 @@ export async function hostSessionProcess(input: {
       input.services,
       endpoint && { endpoint, execPath: process.execPath, entrypoint: input.entrypoint },
       { ...vendors.specs, ...clis.specs },
-      (secret) => redactions.add(secret)
+      (secret) => redactions.add(secret),
+      box?.sharedConfigBox
     );
     for (const notice of prepared.notices) serviceNotices.raise(notice);
     // The people watching see it as a notice; the agent reads it with the
@@ -1288,6 +1479,7 @@ export async function hostSessionProcess(input: {
         instructions: config.execution?.instructions ?? null,
         redactions,
         serviceNotices,
+        ...(box ? { box: box.sharedHostBox } : {}),
       },
       input.adapter,
       input.signal
@@ -1298,4 +1490,13 @@ export async function hostSessionProcess(input: {
     await endpoint?.close();
     await mcp.close();
   }
+}
+
+/** Whether the parent found a `once` room reply already in the room and did not post it. */
+function isAlready(answer: unknown): boolean {
+  return (
+    typeof answer === 'object' &&
+    answer !== null &&
+    (answer as { posted?: unknown }).posted === false
+  );
 }

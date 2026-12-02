@@ -8,6 +8,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from starlette.types import ASGIApp, Receive, Scope, Send
 
+from switch_core.announcer import Announcer
 from switch_core.bridges.agent.api.activity_routes import router as activity_router
 from switch_core.bridges.agent.api.handlers import router as api_router
 from switch_core.bridges.agent.api.operations import router as operations_router
@@ -42,6 +43,7 @@ from switch_core.logging_context import log_context
 from switch_core.observability.http import MetricsMiddleware, route_label
 from switch_core.open_gate import OpenGate
 from switch_core.refusal_breaker import RefusalBreaker
+from switch_core.request_body_limit import RequestBodyLimit
 from switch_core.request_context import RequestContextMiddleware
 from switch_core.request_validation import public_errors
 from switch_core.room_service import RoomService
@@ -50,6 +52,7 @@ from switch_core.session_activity.outcomes import ApprovalOutcomes
 from switch_core.sessions.errors import SessionError
 from switch_core.sessions.http import session_error_response
 from switch_core.telemetry import TelemetryService
+from switch_core.telemetry.attribution import TelemetryAttributionMiddleware
 from switch_core.trust.client import TrustClient
 
 logger = logging.getLogger(__name__)
@@ -120,6 +123,7 @@ def create_agent_bridge_app(
     connections: AgentConnectionRegistry | None = None,
     room_access: RoomAccessCache | None = None,
     telemetry: TelemetryService | None = None,
+    announcer: Announcer | None = None,
 ) -> tuple[FastAPI, AgentCore]:
     # One registry for the whole process: the live connection set is the source
     # of truth for reachability, so every service must see the same one. The
@@ -156,6 +160,7 @@ def create_agent_bridge_app(
         trust_client=trust_client,
         room_access=room_access,
         telemetry=telemetry,
+        announcer=announcer,
     )
 
     # The one `init_dependencies` just built, not a second of its own. Every
@@ -209,6 +214,14 @@ def create_agent_bridge_app(
     # a cookie and no agent key; inside the metrics, so page loads are counted.
     if gateway_ui is not None:
         app.add_middleware(GatewayUiMiddleware, ui=gateway_ui, router=app.router)
+    # Outside everything that reads a body, so none of them reads more than the
+    # limit; inside the exception middleware, which would otherwise count the
+    # disconnect an oversized body raises as an unhandled error.
+    app.add_middleware(
+        RequestBodyLimit,
+        max_bytes=config.request_body_max_bytes,
+        upload_max_bytes=config.attachment_upload_max_bytes,
+    )
     # Outside the bearer middleware, so a request rejected for bad credentials
     # is still counted and timed — an authentication failure is traffic, and a
     # spike of it is the thing you most want a dashboard to show.
@@ -219,6 +232,9 @@ def create_agent_bridge_app(
     # Tags every log line of an agent request as the agent bridge's, as a
     # field. Only agent paths: the gateway is mounted on this same app.
     app.add_middleware(AgentBridgeLogContextMiddleware)
+    # Outside the bearer middleware, which attributes an agent's requests to
+    # the agent in its place.
+    app.add_middleware(TelemetryAttributionMiddleware)
     # Added last, so it wraps the bearer middleware: a request rejected for bad
     # credentials is logged with a request id like any other.
     app.add_middleware(RequestContextMiddleware)

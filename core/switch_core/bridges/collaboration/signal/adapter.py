@@ -58,6 +58,7 @@ from switch_core.bridges.collaboration.models import (
     InboundMessage,
     InboundUserJoin,
 )
+from switch_core.outbound import OutboundPolicy
 
 logger = logging.getLogger(__name__)
 
@@ -362,7 +363,12 @@ class SignalAdapter(PlatformAdapter):
             ) from exc
 
     @classmethod
-    async def verify_credentials(cls, connection_config: dict[str, object]) -> None:
+    async def verify_credentials(
+        cls,
+        connection_config: dict[str, object],
+        *,
+        outbound_policy: OutboundPolicy,
+    ) -> None:
         config = SignalConnectionConfig.model_validate(connection_config)
         try:
             async with cls._client(config, timeout=10.0) as client:
@@ -650,9 +656,7 @@ class SignalAdapter(PlatformAdapter):
             size = int(item.get("size") or 0)
             if size > self._max_attachment_bytes:
                 failures.append(
-                    AttachmentFailure(
-                        filename=name, reason="It is larger than Switch accepts."
-                    )
+                    AttachmentFailure.too_large(name, self._max_attachment_bytes)
                 )
                 continue
             try:
@@ -666,18 +670,12 @@ class SignalAdapter(PlatformAdapter):
                     )
                 data = base64.b64decode(encoded, validate=True)
             except (BridgeOperationError, binascii.Error, httpx.TransportError) as exc:
-                failures.append(
-                    AttachmentFailure(
-                        filename=name,
-                        reason=f"Could not download it from Signal: {exc}",
-                    )
-                )
+                logger.warning("Could not download Signal attachment %s: %s", name, exc)
+                failures.append(AttachmentFailure.not_downloaded(name, "Signal"))
                 continue
             if len(data) > self._max_attachment_bytes:
                 failures.append(
-                    AttachmentFailure(
-                        filename=name, reason="It is larger than Switch accepts."
-                    )
+                    AttachmentFailure.too_large(name, self._max_attachment_bytes)
                 )
                 continue
             fetched.append(

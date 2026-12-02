@@ -20,7 +20,7 @@ params:
     required: false
   bypass:
     type: boolean
-    label: Go ahead without asking
+    label: Agents can bypass permissions
     description: Let the agents run every command and file change without asking anyone first. Unsafe; off by default, so they ask before anything risky.
     default: false
     input: advanced
@@ -99,6 +99,7 @@ resources:
     name: "{market} - Competitive Intel"
     description: "Competitive intelligence for the {market} market. Signal tracking, analysis, and battle card updates."
     bridge: "{bridge}"
+    channel_type: channel_private
     agents: [competitor_monitor, intel_synthesizer]
     users:
       - {if: "{bridge}", value: ["{$creator}"]}

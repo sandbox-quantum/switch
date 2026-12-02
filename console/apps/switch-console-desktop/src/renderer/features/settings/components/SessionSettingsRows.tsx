@@ -1,7 +1,7 @@
+import { InfoTooltip } from '@switch-console/chat-ui/primitives/info-tooltip';
+import { Switch } from '@switch-console/chat-ui/primitives/switch';
 import React from 'react';
 import { useSessionSettings } from '@renderer/features/sessions/hooks/useSessionSettings';
-import { Switch } from '@renderer/lib/ui/switch';
-import { InfoTooltip } from './InfoTooltip';
 import { ResetToDefaultButton } from './ResetToDefaultButton';
 import { SettingRow } from './SettingRow';
 

@@ -3,6 +3,7 @@ import { and, desc, eq, isNull, ne, or, sql } from 'drizzle-orm';
 import { encryptedAppSecretsStore } from '@main/core/secrets/encrypted-app-secrets-store';
 import type { TelemetryServerKind } from '@main/core/telemetry/events';
 import { forgetSessionAccount, recordSessionAccount } from '@main/core/telemetry/internal-account';
+import { forgetServerUserId } from '@main/core/telemetry/server-user-ids';
 import { trackEvent } from '@main/core/telemetry/telemetry-service';
 import { forgetServerSession } from '@main/core/workspaces/workspace-session';
 import {
@@ -29,7 +30,9 @@ import {
   type UpdateServerParams,
 } from '@shared/core/switch-servers/switch-servers';
 import { workspaceUnavailability } from '@shared/core/workspaces/workspaces';
+import { clearDashboardWindowSession } from './dashboard-window-sessions';
 import { deleteManagedClaudeCredential } from './managed-claude-credential';
+import { deploymentKindOf, forgetServerDeploymentKind } from './server-deployment-kind';
 import { switchCloudEndpoint } from './switch-cloud';
 
 // Keyed to the server, not the workspace: one gateway session cookie covers
@@ -258,11 +261,15 @@ export async function ensureManagedServer(
   // Only the insert: this function also runs on every restart of a stack that
   // already exists, and that is not a server being added.
   if (inserted) {
-    trackEvent('server_added', {
-      server_kind: ref.kind === 'remote' ? 'remote_managed' : 'local',
-      outcome: 'success',
-      failure_reason: 'none',
-    });
+    trackEvent(
+      'server_added',
+      {
+        server_kind: ref.kind === 'remote' ? 'remote_managed' : 'local',
+        outcome: 'success',
+        failure_reason: 'none',
+      },
+      { serverId: server.id }
+    );
   }
   return server;
 }
@@ -426,12 +433,14 @@ export async function removeServer(id: string): Promise<void> {
 
   await deleteManagedClaudeCredential(id);
   await deleteSessionCookie(id);
+  await clearDashboardWindowSession(id);
   // Before the delete, while the server's workspaces are still readable.
   await clearActiveWorkspaceOnServer(id);
   // Deleting the server takes its workspaces with it and unlinks their agents,
   // both by foreign key: workspaces cascade, agents are set null.
   await db.delete(switchServers).where(eq(switchServers.id, id));
   forgetServerSession(id);
+  if (server) forgetServerDeploymentKind(server.url);
 
   // Removing an already-absent server is not a server being removed.
   if (server) trackEvent('server_removed', { server_kind: serverKindOf(server) });
@@ -441,11 +450,18 @@ export async function removeServer(id: string): Promise<void> {
  * The reported kind of a server, in the same terms `server_added` uses. Takes
  * the three fields it reads, so an address that failed to register can be
  * described the same way as a row.
+ *
+ * A server that has said which kind it is (`server-deployment-kind.ts`) is
+ * taken at its word: Switch Cloud is `cloud` whichever build reports it, and
+ * any other server it does not run is `external`. Only a server that has not
+ * said is told by its address, as before.
  */
 export function serverKindOf(
   server: Pick<SwitchServer, 'managed' | 'managementKind' | 'url'>
 ): TelemetryServerKind {
   if (server.managed) return server.managementKind === 'remote' ? 'remote_managed' : 'local';
+  const declared = deploymentKindOf(server.url);
+  if (declared !== null) return declared === 'switch_cloud' ? 'cloud' : 'external';
   return addressedServerKind(server.url);
 }
 
@@ -524,5 +540,10 @@ export async function deleteSessionCookie(serverId: string): Promise<void> {
   await encryptedAppSecretsStore.deleteSecret(cookieSecretKey(serverId));
   await forgetSessionAccount(serverId).catch((error: unknown) => {
     log.warn('switch-servers: could not forget whether the account was internal', { error });
+  });
+  await forgetServerUserId(serverId).catch((error: unknown) => {
+    log.warn('switch-servers: could not forget the id the server reported the person under', {
+      error,
+    });
   });
 }

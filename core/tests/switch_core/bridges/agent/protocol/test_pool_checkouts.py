@@ -302,6 +302,9 @@ class TestSendMessage:
         class _Client:
             agent = SimpleNamespace(name="member")
 
+            def admit_message(self, authored: str | None) -> None:
+                return None
+
             async def send_message(
                 self, transport_room_id: str, content: str, **_kwargs: Any
             ) -> str:
@@ -309,7 +312,7 @@ class TestSendMessage:
                 return "$event"
 
         svc.client_lifecycle = SimpleNamespace(  # type: ignore[assignment]
-            get_by_agent_id=lambda _agent_id: _Client()
+            get_tenant_agent=lambda _agent_id, _tenant_id: _Client()
         )
 
         sent_message = await svc.send_message(member_id, room_id, "hello")

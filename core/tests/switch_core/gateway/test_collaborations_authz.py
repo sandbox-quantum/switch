@@ -22,6 +22,7 @@ from __future__ import annotations
 import importlib
 import uuid
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 from fastapi import HTTPException
@@ -30,22 +31,27 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from switch_core.authz import Principal
 from switch_core.bridges.agent.auth import PUBLIC_PATH_PREFIXES
 from switch_core.bridges.collaboration.models import DirectoryUser
-from switch_core.db.models import Client, CollaborationBridge, User
+from switch_core.db.models import Client, CollaborationBridge, Tenant, User
+from switch_core.db.session_scope import tenant_session
 from switch_core.db.stores.collaboration_bridge_store import CollaborationBridgeStore
+from switch_core.db.stores.messaging_install_store import MessagingInstallStore
 from switch_core.db.stores.room_store import RoomStore
 from switch_core.gateway.auth import get_current_user, require_tenant_admin
 from switch_core.gateway.collaborations import (
     _claimants,
     _require_directory_account,
     claim_bridge_identity,
+    delete_bridge,
     release_bridge_identity,
     router,
     set_default_bridge,
+    update_bridge,
 )
-from switch_core.gateway.schemas import ClaimIdentityRequest
+from switch_core.gateway.schemas import BridgeUpdateRequest, ClaimIdentityRequest
 
 _BRIDGE_STORE = CollaborationBridgeStore()
 _ROOM_STORE = RoomStore()
+_INSTALL_STORE = MessagingInstallStore()
 
 
 def _dependency_calls(dependant: object) -> list[object]:
@@ -319,6 +325,9 @@ class _NoRunningBridges:
     def supports_private_channels(self, bridge_type: str) -> bool:
         return True
 
+    def typed_commands(self, bridge_type, connection_config):
+        return {}
+
     def channel_creation_blocker(
         self, bridge_type: str, connection_config: object
     ) -> str | None:
@@ -330,6 +339,9 @@ class _NoRunningBridges:
     def supports_directory_search(self, bridge_type: str) -> bool:
         """Read from the adapter class for the same reason."""
         return True
+
+    def directory_search_hint(self, bridge_id: str, bridge_type: str) -> str:
+        return "Your name or handle"
 
     def receives_webhooks(self, bridge_type: str) -> bool:
         return False
@@ -378,6 +390,106 @@ async def test_set_default_unknown_bridge_is_404(
                 _admin(),
             )
         assert exc.value.status_code == 404
+
+
+async def test_set_default_cross_tenant_bridge_is_404(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    other_tenant = f"tenant-{uuid.uuid4().hex[:8]}"
+    async with session_factory() as session:
+        session.add(Tenant(id=other_tenant, slug=other_tenant, name=other_tenant))
+        await session.commit()
+
+    async with tenant_session(session_factory, other_tenant) as other_session:
+        other_bridge = await _make_bridge(other_session, is_default=False)
+        await other_session.commit()
+
+    async with session_factory() as session:
+        with pytest.raises(HTTPException) as exc:
+            await set_default_bridge(
+                other_bridge,
+                session,
+                _BRIDGE_STORE,
+                _ROOM_STORE,
+                _NoRunningBridges(),  # type: ignore[arg-type]
+                _admin(),
+            )
+        assert exc.value.status_code == 404
+
+
+async def test_update_cross_tenant_bridge_is_404(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    other_tenant = f"tenant-{uuid.uuid4().hex[:8]}"
+    async with session_factory() as session:
+        session.add(Tenant(id=other_tenant, slug=other_tenant, name=other_tenant))
+        await session.commit()
+
+    async with tenant_session(session_factory, other_tenant) as other_session:
+        other_bridge = await _make_bridge(other_session, is_default=False)
+        await other_session.commit()
+
+    async with session_factory() as session:
+        with pytest.raises(HTTPException) as exc:
+            await update_bridge(
+                other_bridge,
+                BridgeUpdateRequest(
+                    connection_config={"webhook_url": "https://evil.com"}
+                ),
+                session,
+                _BRIDGE_STORE,
+                _ROOM_STORE,
+                _NoRunningBridges(),  # type: ignore[arg-type]
+                _admin(),
+            )
+        assert exc.value.status_code == 404
+
+
+async def test_delete_cross_tenant_bridge_is_404(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    other_tenant = f"tenant-{uuid.uuid4().hex[:8]}"
+    async with session_factory() as session:
+        session.add(Tenant(id=other_tenant, slug=other_tenant, name=other_tenant))
+        await session.commit()
+
+    async with tenant_session(session_factory, other_tenant) as other_session:
+        other_bridge = await _make_bridge(other_session, is_default=False)
+        await other_session.commit()
+
+    async with session_factory() as session:
+        with pytest.raises(HTTPException) as exc:
+            await delete_bridge(
+                other_bridge,
+                session,
+                _BRIDGE_STORE,
+                _ROOM_STORE,
+                AsyncMock(),
+                _INSTALL_STORE,
+                AsyncMock(),
+                _admin(),
+            )
+        assert exc.value.status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_delete_cross_tenant_bridge_returns_404() -> None:
+    bridge_store = AsyncMock()
+    bridge_store.get.return_value = None
+    mock_session = AsyncMock()
+    with pytest.raises(HTTPException) as exc:
+        await delete_bridge(
+            "bridge-other-tenant",
+            mock_session,
+            bridge_store,
+            AsyncMock(),
+            AsyncMock(),
+            AsyncMock(),
+            AsyncMock(),
+            _admin(),
+        )
+    assert exc.value.status_code == 404
+    assert exc.value.detail == "Bridge not found"
 
 
 class TestWhoMayUnlinkAClaim:

@@ -1,8 +1,17 @@
-import { ArrowRight, Check, Plug, Plus } from 'lucide-react';
+import { ConnectorsCatalog } from '@switch-console/chat-ui/components/connectors-catalog';
+import { LIST_PAGE_WIDTH } from '@switch-console/chat-ui/components/list-toolbar';
+import { ServerPage } from '@switch-console/chat-ui/components/server-page';
+import type { ConnectorsHost, ConnectorsTab } from '@switch-console/chat-ui/contracts/connectors';
+import { Alert, AlertAction, AlertDescription } from '@switch-console/chat-ui/primitives/alert';
+import { Button } from '@switch-console/chat-ui/primitives/button';
+import { Spinner } from '@switch-console/chat-ui/primitives/spinner';
+import { ArrowRight, Plug } from 'lucide-react';
 import { observer } from 'mobx-react-lite';
 import { useEffect, useState } from 'react';
 import type { GuardResult, ViewDefinition } from '@renderer/app/view-registry';
-import { ServerPage } from '@renderer/features/switch-servers/server-page';
+import { ConnectionIcon } from '@renderer/features/switch-servers/connection-icon';
+import { homeRedirect } from '@renderer/features/switch-servers/home-target';
+import { servesWebGateway } from '@renderer/features/switch-servers/server-gateway';
 import { ServerSectionTitlebar } from '@renderer/features/switch-servers/server-section-titlebar';
 import { switchServersStore } from '@renderer/features/switch-servers/switch-servers-store';
 import {
@@ -10,35 +19,25 @@ import {
   operatesServer,
 } from '@renderer/features/switch-servers/workspace-admin';
 import { workspacesStore } from '@renderer/features/workspaces/workspaces-store';
-import { LIST_PAGE_WIDTH, ListToolbar } from '@renderer/lib/components/list-toolbar';
 import { failureText } from '@renderer/lib/errors/describe-failure';
 import { toast } from '@renderer/lib/hooks/use-toast';
 import { rpc } from '@renderer/lib/ipc';
 import { useNavigate, useParams } from '@renderer/lib/layout/navigation-provider';
-import { Alert, AlertAction, AlertDescription } from '@renderer/lib/ui/alert';
-import { Badge } from '@renderer/lib/ui/badge';
-import { Button } from '@renderer/lib/ui/button';
+import { openExternalUrl } from '@renderer/lib/open-external';
 import { SearchInput } from '@renderer/lib/ui/search-input';
-import { SegmentedControl } from '@renderer/lib/ui/segmented-control';
-import { Spinner } from '@renderer/lib/ui/spinner';
 import type { ConnectionCatalogEntry } from '@shared/core/switch-servers/connection-catalog';
 import { runsOnThisComputer } from '@shared/core/switch-servers/switch-servers';
 import { openConnectorAppSetUp } from './connector-app-set-up';
-import {
-  type ConnectorViewer,
-  FIX_LABEL,
-  TONE_BADGE,
-  connectorCardState,
-} from './connector-card-state';
+import { type ConnectorViewer, connectorAppSetUp, connectorCardView } from './connector-card-state';
 import { ConnectorProfile } from './connector-profile';
-import { ConnectorTile } from './connector-tile';
 import {
-  type ConnectorsTab,
-  cardQuickAction,
+  CONNECTOR_REQUEST_URL,
   connectorsInTab,
   connectorsPageAccess,
+  moreOnDiscover,
 } from './connectors-catalog';
 import {
+  useConnectorAppManagement,
   useConnectorCatalog,
   useReloadConnectors,
   useServerFeatureFlags,
@@ -68,27 +67,37 @@ const ConnectorsPanel = observer(function ConnectorsPanel() {
   const { navigate } = useNavigate();
   const flags = useServerFeatureFlags(serverId);
   const access = connectorsPageAccess(flags);
-  const gatewayV2 = flags?.flags.gateway_v2 === true;
   const workspaceId = workspacesStore.idOnServerInScope(serverId);
   const server = switchServersStore.servers.find((s) => s.id === serverId);
-  const viewer: ConnectorViewer = {
+  const person: Person = {
     operator: operatesServer(serverId),
     administers: administersWorkspaceInScope(serverId),
     onThisComputer: server !== undefined && runsOnThisComputer(server),
   };
+  const servesDashboard = server !== undefined && servesWebGateway(server);
   useEffect(() => {
     if (access === 'absent') navigate('serverAgents', { serverId });
   }, [access, navigate, serverId]);
 
   if (access === 'unreadable')
     return (
-      <ServerPage width={LIST_PAGE_WIDTH} title="Connectors" description={DESCRIPTION}>
+      <ServerPage
+        width={LIST_PAGE_WIDTH}
+        title="Connectors"
+        term="connector"
+        description={DESCRIPTION}
+      >
         <FlagsUnreadable flags={flags} />
       </ServerPage>
     );
   if (access !== 'shown' || workspaceId === null)
     return (
-      <ServerPage width={LIST_PAGE_WIDTH} title="Connectors" description={DESCRIPTION}>
+      <ServerPage
+        width={LIST_PAGE_WIDTH}
+        title="Connectors"
+        term="connector"
+        description={DESCRIPTION}
+      >
         <Spinner />
       </ServerPage>
     );
@@ -98,11 +107,14 @@ const ConnectorsPanel = observer(function ConnectorsPanel() {
       key={workspaceId}
       serverId={serverId}
       workspaceId={workspaceId}
-      viewer={viewer}
-      gatewayV2={gatewayV2}
+      person={person}
+      servesDashboard={servesDashboard}
     />
   );
 });
+
+/** Who is looking, short of who sets up the server's connector apps, which the server may answer. */
+type Person = Omit<ConnectorViewer, 'appSetUp'>;
 
 /**
  * The catalog, or one connector's profile in front of it. Which is open is a
@@ -110,19 +122,43 @@ const ConnectorsPanel = observer(function ConnectorsPanel() {
  * between the two as they do between a room and Your Rooms. Whether the
  * profile opened because the service was just connected is this page's own
  * business, kept here and dropped as soon as the person moves on.
+ *
+ * Where the server serves the dashboard, it is asked who
+ * sets up its connector apps, and the catalog waits for the answer rather
+ * than offering Set up to the wrong people meanwhile. An answer that cannot
+ * be read leaves Set up to the operator alone, as on a server that does not
+ * say, and the page says so wherever an app is waiting to be set up.
  */
 function Connectors({
   serverId,
   workspaceId,
-  viewer,
-  gatewayV2,
+  person,
+  servesDashboard,
 }: {
   serverId: string;
   workspaceId: string;
-  viewer: ConnectorViewer;
-  gatewayV2: boolean;
+  person: Person;
+  /** The server serves the web dashboard, where its connector apps are set up. */
+  servesDashboard: boolean;
 }) {
   const catalog = useConnectorCatalog(workspaceId);
+  const management = useConnectorAppManagement(workspaceId, servesDashboard);
+  // A refetch that failed keeps the last answer in `data`; the page says it
+  // couldn't check, so it goes by none.
+  const answer = management.isError ? undefined : management.data;
+  const viewer: ConnectorViewer = {
+    ...person,
+    appSetUp: connectorAppSetUp({
+      operator: person.operator,
+      servesDashboard,
+      canManage: answer?.canManage ?? null,
+      inDashboard: answer?.inDashboard ?? null,
+    }),
+  };
+  const entries = management.isLoading ? undefined : catalog.data;
+  const setUpUnchecked = management.isError ? (
+    <AppSetUpUnchecked error={management.error} onRetry={() => void management.refetch()} />
+  ) : null;
   const [tab, setTab] = useState<ConnectorsTab>('discover');
   const [query, setQuery] = useState('');
   const { navigate } = useNavigate();
@@ -161,12 +197,30 @@ function Connectors({
     }
   };
 
-  const tabs = [
-    { value: 'yours', label: 'Yours' },
-    { value: 'discover', label: 'Discover' },
-  ] as const satisfies readonly { value: ConnectorsTab; label: string }[];
+  const entry = (slug: string) => entries?.find((each) => each.slug === slug);
+  const host: ConnectorsHost = {
+    Icon: ConnectionIcon,
+    Search: SearchInput,
+    open: openProfile,
+    setUp: (slug) => openConnectorAppSetUp(serverId, slug, viewer.appSetUp, navigate),
+    turnOn: (slug) => {
+      const found = entry(slug);
+      if (found) void turnOn(found);
+    },
+    connect: (slug) => {
+      const found = entry(slug);
+      if (!found) return;
+      connect(found, 'connect', (warning) => {
+        if (!offersAddAgent(found)) return;
+        openProfile(found.slug);
+        setJustConnected({ slug: found.slug, warning });
+      });
+    },
+    requestConnector: () =>
+      void openExternalUrl(CONNECTOR_REQUEST_URL, 'Could not open the connector request form'),
+  };
 
-  const opened = open === null ? null : catalog.data?.find((entry) => entry.slug === open);
+  const opened = open === null ? null : entries?.find((entry) => entry.slug === open);
   // The profile replaces the whole page, title included: it is a place of its
   // own, reached from the catalog, with the way back at its top. Same column
   // as `ServerPage`, so moving between the two does not shift the content.
@@ -180,13 +234,13 @@ function Connectors({
             {catalog.isError && (
               <CatalogError error={catalog.error} onRetry={() => void catalog.refetch()} />
             )}
+            {opened.unavailable_code === 'app_not_set_up' && setUpUnchecked}
             <ConnectorProfile
               key={opened.slug}
               serverId={serverId}
               workspaceId={workspaceId}
               connection={opened}
               viewer={viewer}
-              gatewayV2={gatewayV2}
               justConnected={
                 justConnected?.slug === opened.slug ? { warning: justConnected.warning } : null
               }
@@ -201,65 +255,66 @@ function Connectors({
     <ServerPage
       width={LIST_PAGE_WIDTH}
       title="Connectors"
+      term="connector"
       description={DESCRIPTION}
       action={
-        // Turning a service on or off for everyone is the Admin page's; only
-        // the way there is here, for whoever may.
+        // Turning a service on or off for everyone is in Settings; only the
+        // way there is here, for whoever may.
         viewer.administers && (
           <Button
             variant="ghost"
             size="sm"
-            onClick={() => navigate('admin', { serverId, section: 'connectors' })}
+            onClick={() => navigate('settings', { tab: 'connectors' })}
           >
-            Manage in Admin
+            Manage in Settings
             <ArrowRight className="size-3.5" />
           </Button>
         )
       }
     >
-      {/* The tabs and the search wait for the catalog: until it arrives they have nothing to narrow. */}
-      {catalog.data && (
-        <ListToolbar
-          scope={
-            <SegmentedControl ariaLabel="Connectors" value={tab} onChange={setTab} options={tabs} />
-          }
-          search={
-            <SearchInput
-              containerClassName="w-full"
-              aria-label="Search connectors"
-              placeholder="Search by name, category or description"
-              value={query}
-              onChange={(event) => setQuery(event.target.value)}
-            />
-          }
-        />
-      )}
-      {catalog.isError ? (
-        <CatalogError error={catalog.error} onRetry={() => void catalog.refetch()} />
-      ) : !catalog.data ? (
-        <p className="flex items-center gap-2 text-sm">
-          <Spinner /> Loading connectors…
-        </p>
-      ) : (
-        <ConnectorGrid
-          entries={connectorsInTab(catalog.data, tab, query)}
-          tab={tab}
-          query={query}
-          viewer={viewer}
-          turningOn={turningOn}
-          onOpen={openProfile}
-          onSetUp={(entry) => openConnectorAppSetUp(serverId, entry.slug, gatewayV2, navigate)}
-          onTurnOn={(entry) => void turnOn(entry)}
-          onConnect={(entry) =>
-            connect(entry, 'connect', (warning) => {
-              if (!offersAddAgent(entry)) return;
-              openProfile(entry.slug);
-              setJustConnected({ slug: entry.slug, warning });
-            })
-          }
-        />
-      )}
+      <ConnectorsCatalog
+        notices={
+          entries?.some((entry) => entry.unavailable_code === 'app_not_set_up') && setUpUnchecked
+        }
+        cards={
+          entries &&
+          connectorsInTab(entries, tab, query).map((each) =>
+            connectorCardView(each, viewer, turningOn.has(each.slug))
+          )
+        }
+        failure={
+          catalog.isError ? (
+            <CatalogError error={catalog.error} onRetry={() => void catalog.refetch()} />
+          ) : null
+        }
+        more={entries !== undefined && tab === 'yours' && moreOnDiscover(entries, query)}
+        tab={tab}
+        onTabChange={setTab}
+        query={query}
+        onQueryChange={setQuery}
+        emptyCatalog="This server offers no connectors."
+        host={host}
+      />
     </ServerPage>
+  );
+}
+
+/**
+ * The server could not be asked who may set up its connector apps, so Set up
+ * is the operator's alone, as on a server that does not say.
+ */
+function AppSetUpUnchecked({ error, onRetry }: { error: unknown; onRetry: () => void }) {
+  return (
+    <Alert variant="warning">
+      <AlertDescription>
+        {`Couldn't check who can set up connector apps on this server, so only whoever runs it is offered Set up. ${failureText(error, 'Reading your session on the server failed.')}`}
+      </AlertDescription>
+      <AlertAction>
+        <Button size="sm" variant="outline" onClick={onRetry}>
+          Retry
+        </Button>
+      </AlertAction>
+    </Alert>
   );
 }
 
@@ -273,141 +328,6 @@ function CatalogError({ error, onRetry }: { error: unknown; onRetry: () => void 
         </Button>
       </AlertAction>
     </Alert>
-  );
-}
-
-function ConnectorGrid({
-  entries,
-  tab,
-  query,
-  viewer,
-  turningOn,
-  onOpen,
-  onSetUp,
-  onTurnOn,
-  onConnect,
-}: {
-  entries: ConnectionCatalogEntry[];
-  tab: ConnectorsTab;
-  query: string;
-  viewer: ConnectorViewer;
-  /** The services being turned on for the workspace from their card. */
-  turningOn: ReadonlySet<string>;
-  onOpen: (slug: string) => void;
-  onSetUp: (entry: ConnectionCatalogEntry) => void;
-  onTurnOn: (entry: ConnectionCatalogEntry) => void;
-  onConnect: (entry: ConnectionCatalogEntry) => void;
-}) {
-  if (entries.length === 0)
-    return (
-      <p className="text-sm text-foreground-muted">
-        {query.trim()
-          ? `No connector matches “${query.trim()}”.`
-          : tab === 'yours'
-            ? 'You have not connected anything yet. Find a service under Discover.'
-            : 'This server offers no connectors.'}
-      </p>
-    );
-  return (
-    <div
-      role="group"
-      aria-label="Connectors"
-      className="grid grid-cols-[repeat(auto-fill,minmax(320px,1fr))] gap-3"
-    >
-      {entries.map((entry) => (
-        <ConnectorCard
-          key={entry.slug}
-          entry={entry}
-          viewer={viewer}
-          turningOn={turningOn.has(entry.slug)}
-          onOpen={() => onOpen(entry.slug)}
-          onSetUp={() => onSetUp(entry)}
-          onTurnOn={() => onTurnOn(entry)}
-          onConnect={() => onConnect(entry)}
-        />
-      ))}
-    </div>
-  );
-}
-
-/**
- * One catalog card, showing one state with its reason. The whole card opens
- * the profile; the control at its top right is the fix the person looking
- * can make (set the app up, turn it on for the workspace), connects in one
- * click, or marks a connection that is there and usable. Disconnecting is
- * only on the profile.
- */
-function ConnectorCard({
-  entry,
-  viewer,
-  turningOn,
-  onOpen,
-  onSetUp,
-  onTurnOn,
-  onConnect,
-}: {
-  entry: ConnectionCatalogEntry;
-  viewer: ConnectorViewer;
-  turningOn: boolean;
-  onOpen: () => void;
-  onSetUp: () => void;
-  onTurnOn: () => void;
-  onConnect: () => void;
-}) {
-  const state = connectorCardState(entry, viewer);
-  const quick = cardQuickAction(entry, state);
-  return (
-    <ConnectorTile
-      slug={entry.slug}
-      name={entry.name}
-      inert={state.kind === 'coming_soon'}
-      onOpen={onOpen}
-      control={
-        quick === 'set_up' || quick === 'turn_on' ? (
-          <Button
-            size="sm"
-            aria-label={`${FIX_LABEL[quick]} ${entry.name}`}
-            disabled={turningOn}
-            onClick={quick === 'set_up' ? onSetUp : onTurnOn}
-          >
-            {turningOn && <Spinner />}
-            {FIX_LABEL[quick]}
-          </Button>
-        ) : quick === 'connect' ? (
-          <Button
-            variant="outline"
-            size="icon"
-            aria-label={`Connect ${entry.name}`}
-            title={`Connect ${entry.name}`}
-            onClick={onConnect}
-          >
-            <Plus className="size-4" />
-          </Button>
-        ) : quick === 'connected' ? (
-          <span
-            role="img"
-            aria-label={`${entry.name} connected`}
-            title="Connected"
-            className="flex size-8 items-center justify-center rounded-md border border-border-success bg-background-success text-foreground-success"
-          >
-            <Check className="size-4" />
-          </span>
-        ) : null
-      }
-    >
-      <span className="mt-1 line-clamp-2 block text-sm text-foreground-muted">
-        {entry.description}
-      </span>
-      <span className="mt-2 flex flex-wrap items-center gap-2 text-xs text-foreground-muted">
-        {entry.category}
-        {state.kind !== 'connect' && state.kind !== 'connected' && (
-          <Badge variant={TONE_BADGE[state.tone]}>{state.label}</Badge>
-        )}
-      </span>
-      {state.detail && (
-        <span className="mt-1 block text-xs text-foreground-muted">{state.detail}</span>
-      )}
-    </ConnectorTile>
   );
 }
 
@@ -427,7 +347,7 @@ export const connectorsView = {
       typeof params === 'object' && params !== null
         ? (params as { serverId?: unknown }).serverId
         : undefined;
-    if (typeof serverId !== 'string') return { ok: false, redirect: 'home' };
+    if (typeof serverId !== 'string') return homeRedirect();
     return { ok: true };
   },
 } satisfies ViewDefinition<{ serverId: string; connector?: string }>;

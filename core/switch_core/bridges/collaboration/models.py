@@ -136,15 +136,39 @@ class OutboundAttachment(BaseModel):
     data: bytes
 
 
+def readable_size(size: int) -> str:
+    """A byte count as a person reads it: `20 MB`, `1.5 GB`, `512 bytes`."""
+    for unit, scale in (("GB", 1024**3), ("MB", 1024**2), ("KB", 1024)):
+        if size >= scale:
+            return f"{size / scale:.3g} {unit}"
+    return f"{size} bytes"
+
+
 class AttachmentFailure(BaseModel):
     """An inbound attachment that could not be relayed, and why.
 
     Carried alongside the successful attachments so the bridge can disclose the
-    failure in the room. An attachment that fails must never vanish silently.
+    failure in the room and to the person who sent it. An attachment that
+    fails must never vanish silently. `reason` is read by that person, so it
+    is a plain clause ("Switch couldn't download it from Slack") and never a raw
+    error, which belongs in the log.
     """
 
     filename: str
     reason: str
+
+    @classmethod
+    def too_large(cls, filename: str, limit_bytes: int) -> Self:
+        return cls(
+            filename=filename,
+            reason=f"it is larger than {readable_size(limit_bytes)}, the size limit for files",
+        )
+
+    @classmethod
+    def not_downloaded(cls, filename: str, platform: str) -> Self:
+        return cls(
+            filename=filename, reason=f"Switch couldn't download it from {platform}"
+        )
 
 
 class DirectoryUser(BaseModel):
@@ -162,6 +186,20 @@ class DirectoryUser(BaseModel):
     username: str
     display_name: str
     email: str | None = None
+    # False where the platform gave this person no handle and `username` is
+    # one Switch made up to address them by (a Telegram account without a
+    # username), so it is not shown as if it were theirs.
+    has_handle: bool = True
+
+
+@dataclass(frozen=True)
+class KnownUserLabel:
+    """How a person Switch has seen is shown in an account search: the name
+    the platform shows for them, and whether their stored name is a handle
+    they chose rather than one Switch made up."""
+
+    display_name: str
+    has_handle: bool
 
 
 class InboundMessage(BaseModel):
@@ -193,6 +231,12 @@ class InboundMessage(BaseModel):
     # delivers another bot's posts, and Teams does not mark them, so both leave
     # this False and their cards accept the answer.
     sender_is_app: bool = False
+    # The message is a reply to one the Switch app posted: an agent's message,
+    # a card or a notice. Set by a platform where a reply is addressed to the
+    # one message it answers (Telegram), so it reaches the agent that posted
+    # that message as a mention would, even where the platform delivers the
+    # bot nothing else. False everywhere replies are threads.
+    replies_to_app: bool = False
     # Content keys for the room message, beside its body.
     extra_content: dict[str, object] = {}
 
@@ -336,6 +380,51 @@ class InboundAppJoin(BaseModel):
     added_by_external_user_id: str | None = None
 
 
+class InboundMessageDeleted(BaseModel):
+    """A post was deleted on the platform, by its author or a moderator.
+
+    `message_ref` is in the form `InboundMessage.message_ref` uses, so it
+    names the post the bridge recorded when the message came in."""
+
+    channel_id: str
+    message_ref: str
+
+
+class InboundMessageEdited(BaseModel):
+    """A post's words were changed on the platform. `content` is the whole new
+    text, as `InboundMessage.content` would carry it."""
+
+    channel_id: str
+    message_ref: str
+    content: str
+
+
+class InboundReaction(BaseModel):
+    """Someone added a reaction to a post on the platform, or took one off.
+
+    `reaction` is how the platform names it, a short name (`thumbsup`,
+    `+1`) or the emoji itself, and is read only into product telemetry's
+    closed set (`telemetry/reactions.py`): it is never kept or relayed.
+    `custom` is a workspace's own emoji, where the platform says so.
+    `message_ref` is in the form `InboundMessage.message_ref` uses, so it
+    names the post the bridge recorded, whichever way it went."""
+
+    channel_id: str
+    message_ref: str
+    sender_id: str
+    reaction: str
+    custom: bool
+    added: bool
+
+
+class InboundChannelRemoved(BaseModel):
+    """A channel was taken away on the platform: deleted, or archived where the
+    platform can bring an archived channel back (`deleted` False)."""
+
+    channel_id: str
+    deleted: bool
+
+
 class BridgeInstallLink(BaseModel):
     """A link that adds this bridge's app to a channel in one step.
 
@@ -360,6 +449,44 @@ class BridgeInstallLink(BaseModel):
 FailureReason = Literal[
     "auth_failed", "network", "platform_error", "config_invalid", "unknown"
 ]
+
+#: What kind of error a bridge operation raised, as `switch.bridge.errors`
+#: counts it: the credentials themselves invalid or revoked (`auth`), the
+#: credentials accepted but this action or conversation refused — a bot
+#: removed from a chat, a missing channel permission or scope (`forbidden`), a
+#: rate limit (`rate_limited`), the channel or chat addressed gone
+#: (`not_found`), the platform unreachable
+#: (`network`), the platform failing on its side (`platform_error`), and
+#: everything else (`other`). `PlatformAdapter.classify_error` answers with one
+#: of these for its own SDK's exceptions; `error_kind.classify_bridge_error`
+#: decides the rest. A closed set: an error nobody recognises is `other`.
+BridgeErrorKind = Literal[
+    "auth",
+    "forbidden",
+    "rate_limited",
+    "not_found",
+    "network",
+    "platform_error",
+    "other",
+]
+
+
+def error_kind_for_status(status: int) -> BridgeErrorKind | None:
+    """The kind an HTTP status says, or None for one that says none of them
+    (a 400, a 409): the rest of the exception decides, else `other`."""
+    if status == 401:
+        return "auth"
+    if status == 403:
+        return "forbidden"
+    if status == 429:
+        return "rate_limited"
+    if status in (404, 410):
+        return "not_found"
+    if status == 408:
+        return "network"
+    if 500 <= status < 600:
+        return "platform_error"
+    return None
 
 
 class BridgeConnectionConfig(BaseModel):

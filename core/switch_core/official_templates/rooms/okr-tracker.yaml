@@ -25,7 +25,7 @@ params:
     required: false
   bypass:
     type: boolean
-    label: Go ahead without asking
+    label: Agents can bypass permissions
     description: Let the agents run every command and file change without asking anyone first. Unsafe; off by default, so they ask before anything risky.
     default: false
     input: advanced
@@ -93,6 +93,7 @@ resources:
     name: "{org} - OKRs {quarter}"
     description: "OKR tracking for {org} in {quarter}. Progress updates, at-risk flagging, and dependency coordination."
     bridge: "{bridge}"
+    channel_type: channel_private
     agents: [okr_analyst, dependency_mapper]
     users:
       - {if: "{bridge}", value: ["{$creator}"]}

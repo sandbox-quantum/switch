@@ -1,10 +1,4 @@
-import AddLinkOutlined from "@mui/icons-material/AddLinkOutlined";
-import AddOutlined from "@mui/icons-material/AddOutlined";
-import ContentCopyOutlined from "@mui/icons-material/ContentCopyOutlined";
-import DeleteOutline from "@mui/icons-material/DeleteOutline";
-import GroupsOutlined from "@mui/icons-material/GroupsOutlined";
-import OpenInNewOutlined from "@mui/icons-material/OpenInNewOutlined";
-import VerifiedUserOutlined from "@mui/icons-material/VerifiedUserOutlined";
+import { Copy, ExternalLink, Link, Plus, ShieldCheck, Trash2, Users } from "lucide-react";
 import {
   Alert,
   Box,
@@ -21,6 +15,7 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useState } 
 import ConfirmDialog from "../../components/ConfirmDialog";
 import InfoTip from "../../components/InfoTip";
 import DataTable, { type TableColumn, TableEmptyState } from "../../components/DataTable";
+import PageHeader from "../../components/PageHeader";
 import RowActionsMenu, { type RowAction } from "../../components/RowActionsMenu";
 import {
   type BridgeDetail,
@@ -58,6 +53,7 @@ type Notice = { severity: "success" | "error"; text: string };
 const WAITING_POLL_MS = 10_000;
 
 const PINNED = ["actions"];
+const BUSIEST_FIRST = { field: "room_count", sort: "desc" } as const;
 
 const SEARCH = {
   label: "Search apps",
@@ -83,7 +79,7 @@ function useRowControls(): RowControls {
 }
 
 /**
- * Workspace settings › Messaging apps, in the new layout.
+ * Workspace settings › Messaging apps.
  *
  * Two sections with two owners. The table is the workspace's messaging apps
  * and their settings, so it is for whoever administers the workspace; a
@@ -127,21 +123,22 @@ export default function MessagingAppsPage() {
 
   return (
     <Box>
-      <Stack direction="row" alignItems="flex-start" spacing={2} mb={3}>
-        <Box sx={{ flexGrow: 1 }}>
-          <Typography variant="h5">Messaging apps</Typography>
+      <PageHeader
+        sx={{ mb: 3 }}
+        title={<Typography variant="h5">Messaging apps</Typography>}
+        description={
           <Typography variant="body2" color="text.secondary" mt={0.5}>
-            {isAdmin
-              ? `The messaging apps connected to ${workspaceName}, and who you are inside them.`
-              : `Who you are in the messaging apps connected to ${workspaceName}.`}
+            {`The messaging apps available to people in ${workspaceName}. Admins control which messaging apps are enabled and members link their own accounts.`}
           </Typography>
-        </Box>
-        {isAdmin && (
-          <Button variant="contained" startIcon={<AddOutlined />} onClick={() => setRegisterOpen(true)}>
-            Add messaging app
-          </Button>
-        )}
-      </Stack>
+        }
+        actions={
+          isAdmin && (
+            <Button variant="contained" startIcon={<Plus size="1em" />} onClick={() => setRegisterOpen(true)}>
+              Add messaging app
+            </Button>
+          )
+        }
+      />
 
       {isAdmin && (
         <ConnectedApps
@@ -172,6 +169,7 @@ export default function MessagingAppsPage() {
 
       <RegisterMessagingAppDialog
         open={registerOpen}
+        initialType=""
         onClose={() => setRegisterOpen(false)}
         onSuccess={refreshAll}
       />
@@ -211,7 +209,8 @@ function ConnectedApps({
   const [olderTarget, setOlderTarget] = useState<{ app: BridgeDetail; links: UnconfirmedLink[] } | null>(null);
   const [olderLinks, setOlderLinks] = useState<OlderLinks>({});
 
-  // Sorted busiest first, as the design has it; a header click re-sorts.
+  // Busiest first, as the table opens with its arrow on Rooms; by name among
+  // apps with as many rooms, an order the table's sort keeps.
   const rows = useMemo<AppRow[]>(
     () =>
       [...(bridges ?? [])]
@@ -305,14 +304,14 @@ function ConnectedApps({
       if (row.can_manage && row.team_placement_supported) {
         actions.push({
           label: "Manage Microsoft Teams…",
-          icon: <GroupsOutlined fontSize="small" />,
+          icon: <Users size={18} />,
           onClick: () => setTeamsTarget(row),
         });
       }
       if (row.can_manage && (row.install_links ?? []).length > 0) {
         actions.push({
           label: "Add to a chat…",
-          icon: <AddLinkOutlined fontSize="small" />,
+          icon: <Link size={18} />,
           onClick: () => setInstallTarget(row),
         });
       }
@@ -320,7 +319,7 @@ function ConnectedApps({
         const url = row.home_url;
         actions.push({
           label: `Open in ${platform}`,
-          icon: <OpenInNewOutlined fontSize="small" />,
+          icon: <ExternalLink size={18} />,
           onClick: () => window.open(url, "_blank", "noopener,noreferrer"),
         });
       }
@@ -328,7 +327,7 @@ function ConnectedApps({
         const url = row.webhook_url;
         actions.push({
           label: "Copy webhook address",
-          icon: <ContentCopyOutlined fontSize="small" />,
+          icon: <Copy size={18} />,
           onClick: () => url && void copyWebhook(row, url),
           disabledReason:
             url === null
@@ -341,14 +340,14 @@ function ConnectedApps({
         if ("error" in older) {
           actions.push({
             label: "Require confirmation for older links…",
-            icon: <VerifiedUserOutlined fontSize="small" />,
+            icon: <ShieldCheck size={18} />,
             onClick: () => {},
             disabledReason: `Could not check for older links: ${older.error}`,
           });
         } else if (older.links.length > 0) {
           actions.push({
             label: `Require confirmation for older links (${older.links.length})…`,
-            icon: <VerifiedUserOutlined fontSize="small" />,
+            icon: <ShieldCheck size={18} />,
             onClick: () => void reviewOlderLinks(row),
           });
         }
@@ -356,7 +355,7 @@ function ConnectedApps({
       if (row.can_delete) {
         actions.push({
           label: "Delete…",
-          icon: <DeleteOutline fontSize="small" />,
+          icon: <Trash2 size={18} />,
           destructive: true,
           onClick: () => setDeleteTarget(row),
         });
@@ -494,6 +493,7 @@ function ConnectedApps({
             columns={columns}
             height={480}
             search={SEARCH}
+            initialSort={BUSIEST_FIRST}
             pinnedRight={PINNED}
             emptyState={
               <TableEmptyState title="No messaging apps yet">

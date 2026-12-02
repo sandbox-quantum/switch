@@ -3,6 +3,7 @@ import { readFile } from 'node:fs/promises';
 import { hostname, release } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
+import { readDevicePolicy } from '@switch-console/agent-providers';
 import { app } from 'electron';
 import { listManagedAgentRecords } from '@main/core/agent-migration/managed-agents-store';
 import {
@@ -14,9 +15,14 @@ import { encryptedAppSecretsStore } from '@main/core/secrets/encrypted-app-secre
 import { getServer } from '@main/core/switch-servers/servers-store';
 import { events } from '@main/lib/events';
 import { log } from '@main/lib/logger';
-import { embeddedControllerStateChannel } from '@shared/events/embeddedControllerEvents';
 import {
+  embeddedControllerConsentChannel,
+  embeddedControllerStateChannel,
+} from '@shared/events/embeddedControllerEvents';
+import {
+  changeControllerPolicy,
   controllerDataDir,
+  DeviceConsentDenialFile,
   EnrollmentFile,
   turnOffWatchers,
   wipeControllerIdentity,
@@ -49,6 +55,36 @@ async function controllerVersion(bundle: string): Promise<string> {
 }
 
 const controllerLog = log.child({ component: 'embedded-agent-controller' });
+
+/**
+ * This machine, OS account and Console data folder (`root`) as the controller
+ * names them (`--device-id`), so the server takes over the device this
+ * Console already was here rather than adding another. Null when it cannot
+ * tell, and this computer enrolls as a new device, as it always did; a
+ * controller that fails to say is logged.
+ */
+async function controllerDeviceId(bundle: string, root: string): Promise<string | null> {
+  try {
+    const { stdout } = await execute(
+      process.execPath,
+      [bundle, '--device-id', '--device-root', root],
+      {
+        env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' },
+        timeout: 15_000,
+      }
+    );
+    const id = stdout.trim();
+    if (/^[0-9a-f]{64}$/.test(id)) return id;
+    if (id)
+      controllerLog.warn('The agent controller named this computer oddly; enrolling without it');
+    return null;
+  } catch (error) {
+    controllerLog.warn('Could not ask the agent controller which computer this is', {
+      error: error instanceof Error ? error.message : String(error),
+    });
+    return null;
+  }
+}
 
 /**
  * The name people know this computer by: on a Mac the computer name from its
@@ -123,16 +159,24 @@ export const embeddedControllerService = new EmbeddedControllerService({
     dataDir: (serverId) => controllerDataDir(base(), serverId),
     turnOffWatchers,
     wipeIdentity: wipeControllerIdentity,
+    readPolicy: readDevicePolicy,
+    changePolicy: changeControllerPolicy,
   },
   bundles: {
     controller: resolveAgentControllerBundlePath,
     sharedHost: resolveSharedHostBundlePath,
   },
   controllerVersion,
+  controllerDeviceId,
+  // This Console's own data folder: one device per Console, wherever its
+  // per-server controller data lives inside it.
+  deviceRoot: () => app.getPath('userData'),
   spawn: (command, args, options) => spawn(command, args, options),
   execPath: process.execPath,
   env: () => process.env,
   emit: (event) => events.emit(embeddedControllerStateChannel, event),
+  emitConsent: (event) => events.emit(embeddedControllerConsentChannel, event),
+  denials: new DeviceConsentDenialFile(() => join(base(), 'device-consent-denials.json')),
   log: {
     info: (message, fields) => log.info(message, { event: 'embedded_controller', ...fields }),
     warn: (message, fields) => log.warn(message, { event: 'embedded_controller', ...fields }),

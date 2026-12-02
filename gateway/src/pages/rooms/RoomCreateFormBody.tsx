@@ -22,8 +22,7 @@ import {
   TextField,
   Typography,
 } from "@mui/material";
-import AddIcon from "@mui/icons-material/Add";
-import DeleteOutline from "@mui/icons-material/DeleteOutline";
+import { Plus, Trash2 } from "lucide-react";
 import { useCallback, useEffect, useId, useMemo, useState } from "react";
 import { useNavigate } from "react-router";
 import { type RoomRoleSpec, createRoom, invitableAgents } from "../../data/api";
@@ -33,10 +32,12 @@ import {
   useAgents,
   useBridges,
   useBridgeUsers,
+  useMyIdentities,
   useRoomAgentCandidates,
   useRoomGroups,
 } from "../../data/hooks";
 import { useAuth } from "../../data/AuthContext";
+import { platformLabel } from "../../theme/format";
 import { flattenTree } from "./groupTree";
 import {
   ROOM_ACCESS_HELPERS,
@@ -47,13 +48,24 @@ import {
 
 type ChannelSource = "existing" | "new";
 
-export default function RoomCreateFormBody() {
+/** A messaging app with the platform it is on, which an app named after its
+ *  platform needs no second time: "Slack", not "Slack (Slack)". */
+function bridgeOptionLabel(displayName: string, bridgeType: string): string {
+  const platform = platformLabel(bridgeType);
+  return displayName === platform ? platform : `${displayName} (${platform})`;
+}
+
+export default function RoomCreateFormBody({
+  preselectedAgentId,
+}: {
+  preselectedAgentId: string | null;
+}) {
   const navigate = useNavigate();
-  const { data: agents } = useAgents();
+  const { data: agents, error: agentsError } = useAgents();
   // Only the agents the server's invite rule lets the viewer put in a new room.
-  const { data: candidates } = useRoomAgentCandidates();
-  const { data: bridges } = useBridges();
-  const { data: groups } = useRoomGroups();
+  const { data: candidates, error: candidatesError } = useRoomAgentCandidates();
+  const { data: bridges, error: bridgesError } = useBridges();
+  const { data: groups, error: groupsError } = useRoomGroups();
   // Only a workspace admin may put a room in a group.
   const { canAdminTenant } = useAuth();
 
@@ -65,8 +77,13 @@ export default function RoomCreateFormBody() {
   const [externalChannelId, setExternalChannelId] = useState("");
   const [newChannelType, setNewChannelType] = useState<
     "channel_public" | "channel_private"
-  >("channel_public");
-  const [agentIds, setAgentIds] = useState<string[]>([]);
+  >("channel_private");
+  // Whether the person picked the channel type on this connection themselves.
+  const [channelTypeChosen, setChannelTypeChosen] = useState(false);
+  const { data: myIdentities } = useMyIdentities();
+  const [agentIds, setAgentIds] = useState<string[]>(
+    preselectedAgentId !== null ? [preselectedAgentId] : [],
+  );
   // Per-agent opt-in: ids of selected agents whose subagents to also add.
   const [includeSubagentsFor, setIncludeSubagentsFor] = useState<string[]>([]);
   // Per-agent opt-in: ids of selected agents that should receive room_join and room_leave
@@ -78,7 +95,22 @@ export default function RoomCreateFormBody() {
   const [groupId, setGroupId] = useState("");
   const [roles, setRoles] = useState<RoomRoleSpec[]>([]);
 
-  const { data: bridgeUsers } = useBridgeUsers(bridgeId || undefined);
+  const { data: bridgeUsers, error: bridgeUsersError } = useBridgeUsers(bridgeId || undefined);
+
+  // What the form could not load, said rather than offered as an empty
+  // choice: no agents, no messaging apps or no groups would read as there
+  // being none.
+  const loadErrors = (
+    [
+      ["the agents", agentsError],
+      ["which agents you may add", candidatesError],
+      ["the messaging apps", bridgesError],
+      ["the room groups", canAdminTenant ? groupsError : null],
+      // With no messaging app chosen there are no people to load, and the
+      // hook reports that as a failure.
+      ["the messaging app's people", bridgeId ? bridgeUsersError : null],
+    ] satisfies [string, string | null][]
+  ).filter((entry): entry is [string, string] => entry[1] !== null);
 
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -89,7 +121,7 @@ export default function RoomCreateFormBody() {
   // A room on a messaging app takes its access from its channel (the server
   // asks the platform about an existing one), so only a room with no channel
   // is asked; its owner or an admin can change it later in its settings.
-  const access: RoomAccessLevel = accessChoice ?? "public";
+  const access: RoomAccessLevel = accessChoice ?? "private";
 
   const selectedBridge = useMemo(
     () => (bridges ?? []).find((b) => b.bridge_id === bridgeId),
@@ -118,9 +150,22 @@ export default function RoomCreateFormBody() {
     selectedBridge?.private_channel_needs_linked_account ?? false;
   const publicChannelAddsCreator =
     selectedBridge?.public_channel_adds_creator ?? false;
+  // Whether the person has a confirmed account linked on this connection;
+  // null while unknown.
+  const linkedHere =
+    !selectedBridge || myIdentities == null
+      ? null
+      : myIdentities.some((i) => i.bridge_id === bridgeId && i.verified);
+  // A new channel is private, but a private channel needs its creator's linked
+  // account: without one, and with no type picked, it is offered as public.
+  const pickedChannelType = channelTypeChosen
+    ? newChannelType
+    : linkedHere === false
+      ? "channel_public"
+      : "channel_private";
   // A private choice the chosen connection cannot make is sent as public.
   const effectiveChannelType = privateChannelsSupported
-    ? newChannelType
+    ? pickedChannelType
     : "channel_public";
 
   const channelCreationBlockedReason = useMemo(() => {
@@ -223,7 +268,7 @@ export default function RoomCreateFormBody() {
           channelType = effectiveChannelType;
         }
       } else {
-        channelType = "channel_public";
+        channelType = access === "public" ? "channel_public" : "channel_private";
       }
 
       const room = await createRoom({
@@ -255,7 +300,7 @@ export default function RoomCreateFormBody() {
                   exclusive: r.exclusive,
                 }))
             : undefined,
-        ...(!hasBridge && accessChoice ? { read_visibility: accessChoice } : {}),
+        ...(!hasBridge ? { read_visibility: access } : {}),
       });
       navigate(`/rooms/${room.id}`);
     } catch (err) {
@@ -276,7 +321,7 @@ export default function RoomCreateFormBody() {
     joinEventListeners,
     bridgeId,
     userNames,
-    accessChoice,
+    access,
     groupId,
     roles,
     navigate,
@@ -285,6 +330,11 @@ export default function RoomCreateFormBody() {
   return (
     <Stack spacing={2}>
       {error && <Alert severity="error">{error}</Alert>}
+      {loadErrors.map(([what, message]) => (
+        <Alert key={what} severity="error">
+          Couldn't load {what}: {message}
+        </Alert>
+      ))}
       <TextField
         label="Name"
         value={name}
@@ -387,7 +437,7 @@ export default function RoomCreateFormBody() {
                   aria-label={`Remove role ${role.name || idx + 1}`}
                   sx={{ height: 36 }}
                 >
-                  <DeleteOutline fontSize="small" />
+                  <Trash2 size={18} />
                 </IconButton>
               </Stack>
               <TextField
@@ -407,7 +457,7 @@ export default function RoomCreateFormBody() {
         <Button
           size="small"
           variant="outlined"
-          startIcon={<AddIcon />}
+          startIcon={<Plus size="1em" />}
           onClick={addRole}
           sx={{ alignSelf: "flex-start" }}
         >
@@ -422,6 +472,7 @@ export default function RoomCreateFormBody() {
         value={bridgeId}
         onChange={(e) => {
           setBridgeId(e.target.value);
+          setChannelTypeChosen(false);
           if (!e.target.value) {
             setChannelSource("new");
             setExternalChannelId("");
@@ -432,7 +483,7 @@ export default function RoomCreateFormBody() {
         <MenuItem value="">None (internal only)</MenuItem>
         {(bridges ?? []).map((b) => (
           <MenuItem key={b.bridge_id} value={b.bridge_id}>
-            {b.display_name} ({b.bridge_type})
+            {bridgeOptionLabel(b.display_name, b.bridge_type)}
           </MenuItem>
         ))}
       </TextField>
@@ -482,11 +533,12 @@ export default function RoomCreateFormBody() {
               select
               label="Channel type"
               value={effectiveChannelType}
-              onChange={(e) =>
+              onChange={(e) => {
                 setNewChannelType(
                   e.target.value as "channel_public" | "channel_private",
-                )
-              }
+                );
+                setChannelTypeChosen(true);
+              }}
               fullWidth
               helperText={
                 effectiveChannelType === "channel_private" &&
@@ -495,6 +547,10 @@ export default function RoomCreateFormBody() {
                     ? `You become the channel's owner through your linked ${selectedBridge?.display_name ?? ""} account, so link one first.`
                     : `Switch adds you to the channel through your linked ${selectedBridge?.display_name ?? ""} account, so link one first.`
                   : effectiveChannelType === "channel_public" &&
+                      privateChannelsSupported &&
+                      linkedHere === false
+                    ? "Link your account to make it private, in Messaging apps."
+                    : effectiveChannelType === "channel_public" &&
                       publicChannelAddsCreator
                     ? `Switch adds you to the channel through your linked ${selectedBridge?.display_name ?? ""} account, if you have one.`
                     : undefined

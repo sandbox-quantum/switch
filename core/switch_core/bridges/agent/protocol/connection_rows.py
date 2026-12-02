@@ -52,6 +52,7 @@ would have given the agent's session.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -59,6 +60,7 @@ from dataclasses import dataclass
 from datetime import timedelta
 from typing import TYPE_CHECKING, Any
 
+from switch_core.archived_workspace import is_archived
 from switch_core.bridges.agent.protocol.agent_connections import (
     AGENT_DELETED,
     ENDINGS,
@@ -88,6 +90,7 @@ from switch_core.tenant_context import current_tenant_id, no_tenant
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+    from switch_core.ownership import Fence, OwnedKind, Ownership
     from switch_core.signals import SignalBus
 
 logger = logging.getLogger(__name__)
@@ -189,12 +192,16 @@ class SharedConnections:
         self._relays_owed = bus.pending_work(
             "relayed session commands", self._take_relays
         )
+        # Each tenant's rows as the last full read here found them
+        # (`AgentConnectionStore.tenant_fingerprint`), which the periodic
+        # re-check compares first.
+        self._fingerprints: dict[str, tuple[int, ...]] = {}
         bus.handle(CHANGED_SIGNAL, self._on_changed)
         bus.handle(BEATS_SIGNAL, self._on_beats)
         bus.handle(SESSION_COMMAND_SIGNAL, self._on_session_command)
         bus.handle(WARM_SIGNAL, self._on_warm)
         bus.on_resync(self.reload_all)
-        bus.on_recheck(self.reload_all)
+        bus.on_recheck(self.recheck_all)
         registry.use_rows(self)
 
     # ── What the registry asks of its rows ────────────────────────────────
@@ -385,6 +392,9 @@ class SharedConnections:
         self._versions[agent_id] = self._versions.get(agent_id, 0) + 1
 
     async def _refresh(self, tenant_id: str, agent_id: str) -> None:
+        # What a signal changed here, the next re-check reads in full once, so
+        # a change undone before that re-check is not mistaken for none.
+        self._fingerprints.pop(tenant_id, None)
         async with self._registry.slots(agent_id):
             async with tenant_session(self._session_factory, tenant_id) as session:
                 rows = await self._read_agent(session, agent_id)
@@ -413,34 +423,112 @@ class SharedConnections:
                         exc_info=True,
                     )
 
+    async def recheck_all(self) -> None:
+        """The bus's periodic re-check: `reload_all`, but a tenant whose rows
+        read as they did at its last full read here is not read again. Asking
+        costs one row per tenant and writes nothing."""
+        with no_tenant():
+            for tenant_id in await all_tenant_ids(self._session_factory):
+                try:
+                    async with tenant_session(
+                        self._session_factory, tenant_id
+                    ) as session:
+                        fingerprint = await self._store.tenant_fingerprint(
+                            session,
+                            tenant_id,
+                            process_id=self.process_id,
+                            lease_ttl=LEASE_TTL,
+                        )
+                    if fingerprint != self._fingerprints.get(tenant_id):
+                        await self._reload_tenant(tenant_id)
+                except asyncio.CancelledError:
+                    raise
+                except Exception:
+                    logger.error(
+                        "Could not read tenant %s's agent connections again",
+                        tenant_id,
+                        exc_info=True,
+                    )
+
     async def _reload_tenant(self, tenant_id: str) -> None:
+        # Kept again only by a pass that finishes having applied all it read.
+        self._fingerprints.pop(tenant_id, None)
         versions = dict(self._versions)
         async with tenant_session(self._session_factory, tenant_id) as session:
-            pruned = await self._store.prune(
-                session, tenant_id, closed_before=PRUNE_AFTER, relays_before=RELAY_KEPT
+            # Before the rows, so a change between the two makes the next
+            # re-check read again rather than miss it.
+            fingerprint = await self._store.tenant_fingerprint(
+                session, tenant_id, process_id=self.process_id, lease_ttl=LEASE_TTL
             )
             found = await self._store.read_tenant(
                 session, tenant_id, process_id=self.process_id, lease_ttl=LEASE_TTL
             )
             relayed = await self._store.take_relays(
-                session, tenant_id, process_id=self.process_id, agent_id=None
+                session,
+                tenant_id,
+                process_id=self.process_id,
+                agent_id=None,
+                kept=RELAY_KEPT,
             )
+            # An archived workspace's agents hold no connection. Archiving ends
+            # those there are (`workspace_archive.py`), but one opened as it
+            # happened, on a key another process remembered a moment longer
+            # (`bridges/agent/auth.py`), is written after: it is ended here,
+            # by whichever process reads it first.
+            archived = (
+                list(found) if found and await is_archived(session, tenant_id) else []
+            )
+            for agent_id in archived:
+                await self._store.delete_agent(
+                    session, tenant_id=tenant_id, agent_id=agent_id
+                )
+            # The same for a suspended agent (`accounts/suspension.py`).
+            suspended = (
+                []
+                if archived or not found
+                else await self._store.suspended_among(session, tenant_id, found)
+            )
+            for agent_id in suspended:
+                await self._store.delete_agent(
+                    session, tenant_id=tenant_id, agent_id=agent_id
+                )
             await session.commit()
-        if pruned:
-            logger.info(
-                "Pruned %d agent connection row(s) in tenant %s closed or held by a "
-                "process long gone",
-                pruned,
+        for agent_id in archived:
+            logger.warning(
+                "[CONN] agent=%s held a connection in archived workspace %s; ended",
+                agent_id,
                 tenant_id,
             )
+            self._endings[agent_id] = "workspace_archived"
+            found.pop(agent_id)
+        for agent_id in suspended:
+            logger.warning(
+                "[CONN] suspended agent=%s held a connection in tenant %s; ended",
+                agent_id,
+                tenant_id,
+            )
+            self._endings[agent_id] = "suspended"
+            found.pop(agent_id)
+        skipped = False
         for agent_id in set(found) | self._registry.agents_recorded_in(tenant_id):
             async with self._registry.slots(agent_id):
                 if self._versions.get(agent_id, 0) != versions.get(agent_id, 0):
                     # Moved or read again since this pass read the rows, so
                     # what it holds is newer than what this pass found.
+                    skipped = True
                     continue
                 self._apply(agent_id, tenant_id, found.get(agent_id, _EMPTY))
+        for agent_id in archived:
+            self._publish_changed(tenant_id, agent_id, [], ending="workspace_archived")
+        for agent_id in suspended:
+            self._registry.ended_elsewhere(agent_id)
+            self._publish_changed(tenant_id, agent_id, [], ending="suspended")
         self._deliver(relayed)
+        # Only what this pass read and applied in full may stand in for a read:
+        # an agent it skipped holds state from after the fingerprint, and the
+        # commands it took are in the fingerprint but no longer waiting.
+        if not skipped and not relayed:
+            self._fingerprints[tenant_id] = fingerprint
 
     def _deliver(self, relayed: list[tuple[str, dict[str, Any]]]) -> None:
         for agent_id, frame in relayed:
@@ -502,7 +590,11 @@ class SharedConnections:
         tenant_id, agent_id = key
         async with tenant_session(self._session_factory, tenant_id) as session:
             relayed = await self._store.take_relays(
-                session, tenant_id, process_id=self.process_id, agent_id=agent_id
+                session,
+                tenant_id,
+                process_id=self.process_id,
+                agent_id=agent_id,
+                kept=RELAY_KEPT,
             )
             await session.commit()
         self._deliver(relayed)
@@ -685,15 +777,23 @@ class SharedConnections:
         }
         lost = lapsed - shut_down
         if shut_down:
-            agents = self._registry.drop_copies_held_by(shut_down)
+            moving_until = {
+                process_id: until
+                for process_id in shut_down
+                if (until := leases.move_ends(process_id)) is not None
+            }
+            agents = self._registry.drop_copies_held_by(
+                shut_down, moving_until=moving_until
+            )
             logger.info(
                 "Switch-core process(es) %s shut down; their connections of %d "
-                "agent(s) no longer count",
+                "agent(s) no longer count, but for the machines still moving to "
+                "another process",
                 ", ".join(sorted(shut_down)),
                 len(agents),
             )
         if lost:
-            agents = self._registry.drop_copies_held_by(lost)
+            agents = self._registry.drop_copies_held_by(lost, moving_until={})
             logger.warning(
                 "Switch-core process(es) %s stopped holding their lease without "
                 "shutting down; their connections of %d agent(s) no longer count",
@@ -703,3 +803,105 @@ class SharedConnections:
         # The placements those processes held go with them too, which only a
         # read of the rows can tell apart.
         await self.reload_all()
+
+
+# ── Pruning ───────────────────────────────────────────────────────────────
+
+# How often the rows nobody needs any more are deleted: connections closed
+# `PRUNE_AFTER` ago or held by a process whose lease row is gone, with their
+# claims and placements, and session commands nobody took in `RELAY_KEPT`.
+PRUNE_EVERY_SECONDS = 300.0
+
+# Owned work (`ownership.py`): one process prunes every tenant, and the next
+# takes over when it stops, rather than every process deleting on its re-check.
+PRUNE_KIND = "agent_connection_prune"
+PRUNE_KEY = "all"
+
+
+async def prune_once(
+    session_factory: async_sessionmaker[AsyncSession], store: AgentConnectionStore
+) -> None:
+    """Prune every tenant's connection rows, one tenant at a time."""
+    with no_tenant():
+        for tenant_id in await all_tenant_ids(session_factory):
+            try:
+                async with tenant_session(session_factory, tenant_id) as session:
+                    pruned = await store.prune(
+                        session,
+                        tenant_id,
+                        closed_before=PRUNE_AFTER,
+                        relays_before=RELAY_KEPT,
+                    )
+                    await session.commit()
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                # One tenant's failure must not stop the others' pruning.
+                logger.error(
+                    "Could not prune tenant %s's agent connections",
+                    tenant_id,
+                    exc_info=True,
+                )
+                continue
+            if pruned:
+                logger.info(
+                    "Pruned %d agent connection row(s) in tenant %s closed or "
+                    "held by a process long gone",
+                    pruned,
+                    tenant_id,
+                )
+
+
+async def prune_loop(
+    session_factory: async_sessionmaker[AsyncSession], store: AgentConnectionStore
+) -> None:
+    """`prune_once` every `PRUNE_EVERY_SECONDS`, for as long as it is owned here."""
+    while True:
+        await asyncio.sleep(PRUNE_EVERY_SECONDS)
+        try:
+            await prune_once(session_factory, store)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.error("Agent connection pruning failed", exc_info=True)
+
+
+def own_prune(
+    ownership: Ownership,
+    session_factory: async_sessionmaker[AsyncSession],
+    store: AgentConnectionStore,
+) -> OwnedKind:
+    """Register the pruning as owned work, wanted by this process; it runs
+    here only while it holds it."""
+    running: dict[str, asyncio.Task[None]] = {}
+
+    def launch(key: str) -> None:
+        task = asyncio.create_task(
+            prune_loop(session_factory, store), name="agent-connection-prune"
+        )
+        running[key] = task
+        task.add_done_callback(lambda done: ended(key, done))
+
+    def ended(key: str, task: asyncio.Task[None]) -> None:
+        if task.cancelled() or running.get(key) is not task:
+            return
+        logger.error(
+            "Agent connection pruning stopped unexpectedly; restarting",
+            exc_info=task.exception(),
+        )
+        launch(key)
+
+    async def start(key: str, fence: Fence) -> None:
+        launch(key)
+
+    async def stop(key: str) -> None:
+        task = running.pop(key, None)
+        if task is None:
+            return
+        task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await task
+
+    kind = ownership.kind(PRUNE_KIND, start=start, stop=stop)
+    kind.want(PRUNE_KEY)
+    return kind

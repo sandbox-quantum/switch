@@ -57,13 +57,15 @@ def _signed_in(
             tenant_id="t1",
             expires_at=time.time() + expires_in,
             session_version=0,
+            session_id="session-1",
+            identity_session=None,
         )
 
     async def _current(*_: Any) -> bool:
         return not sessions_ended
 
     monkeypatch.setattr(changes, "authenticate_socket", _authenticate)
-    monkeypatch.setattr(changes, "session_is_current", _current)
+    monkeypatch.setattr(changes, "session_still_enters", _current)
 
 
 @pytest.fixture

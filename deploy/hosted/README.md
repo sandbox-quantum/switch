@@ -1,50 +1,53 @@
-# Switch Cloud machines on EC2
+# Switch Cloud machines
 
-A Switch Cloud machine is an EC2 VM, one per user whatever workspaces they
-use it in, that runs the standard `switch-agent-controller`, the program a
-laptop or an SSH host runs agents with, once per workspace. The user's managed
-agents placed on it run there, each as a Linux user of its own. Each machine
-has a retained, encrypted EBS data disk.
+Every new Switch Cloud machine is a box. Hosted agents v1, where a machine is
+an EC2 VM the v1 hosted controller runs (`chart/`, `machine/`, `terraform/`),
+is frozen: a person who already has a v1 machine keeps it, running, waking and
+managed as before, and no new v1 machine is made. v1 is being removed: its
+code goes once its last machine has moved to a box (`switch-hosted-migration`).
+The rest of this section describes boxes.
 
-This directory holds what runs the machines:
+A box is a Kubernetes StatefulSet named `box` in a
+namespace of its own (`agents-user-<keyed id>`) on the box cluster, one per
+user whatever workspaces they use it in. It runs the standard
+`switch-agent-controller`, the program a laptop or an SSH host runs agents
+with, in box mode (`--box` and the image's `/etc/switch/box` marker). The user's managed agents placed on it run there, each as a Linux
+user of its own. Each box keeps its agents' disk on a volume (a PVC) that
+sleeping never touches.
 
-- `controller/`: the hosted controller, a Python service on the existing EKS
-  cluster that creates, starts, stops and deletes the VMs and their disks. It
-  keeps desired and observed state in SQLite, behind an exclusive
-  reconciliation lock. Operator commands queue desired state for it; it exposes
-  no web API.
-- `machine/`: the machine image and its boot. See [its README](machine/README.md)
-  for how a machine enrolls its controller and starts.
-- `terraform/`: a separate VPC, a private subnet with NAT egress and no inbound
-  access, the machines' one instance role, which holds no permissions, and an
-  IRSA role for the hosted controller.
-- `chart/`: the hosted controller's chart: a digest-pinned image, one replica
-  with a Recreate rollout, a private retained volume for its database, and no
-  exposed port.
+This directory holds what runs the boxes:
 
-Machines never join the cluster. They reach Switch over its public,
-authenticated HTTPS API, as any agent controller does.
+- `controller/`: the hosted controller package. Its box operator makes a
+  user's box from one fixed template when Core asks; its box scaler scales the
+  box to match the state Core wants and reports back; its egress lists, node
+  gate, placer and remover keep each box to its own network allowances,
+  machines and lifetime.
+- `box/image/`: the box image and the controller update image.
+- `contract/`: what the deployment repository checks its cluster manifests
+  against.
+
+The box cluster's own manifests and policies live in the deployment
+repository. Boxes reach Switch over its public, authenticated HTTPS API, as any
+agent controller does.
 
 ## How a user gets a machine
 
 Picking "Switch Cloud" in Switch Console claims the user's machine
-(`POST /gateway/hosted-machines/ensure`), or joins it from this workspace when
-the user already has one, and creates a managed agent on the machine's
-controller for this workspace once it has reported. A machine serves up to 8
-workspaces. Self sign-up claims one too, so it warms
-while the user signs in. The hosted controller polls Core for the machines that
-should exist, creates the data volume, and launches the VM with a bundle as its
-user data. The machine runs one agent controller per workspace seated on it,
-and the bundle (version 5) lists them in Core's order, each under its seat key
-with either the controller it enrolled as or a one-time enrollment code. The
-machine enrolls each controller with its code, and their status reports are
-its heartbeat from then on. The machine sleeps only once every controller on it reports no session,
-and its disk is retained only once no workspace has an agent on it. An
-instance's user data is set when it launches:
-when a controller must enroll again or a workspace joins the machine, the hosted controller stops the instance if it is running, terminates
-it and launches a new one with the new bundle, on the same data volume. A
-bundle that only names the controllers enrolled with the codes the instance
-already holds does not replace the instance.
+(`POST /gateway/hosted-machines/ensure`) and creates a managed agent on the
+machine's controller for this workspace once it has reported. Someone who
+already has a live v1 machine is served by it, as before, and never gets a box.
+Anyone else gets a box; on a server with no box cluster (no `provisioner_token`
+in the hosted controller config, or no keyed-id key) the claim says "Hosted
+agents aren't available here yet." With a warm pool (`HOSTED_POOL_SIZE`), the claim takes a box made
+ahead of time; otherwise Core writes a provision action and the box operator
+makes the box (`HOSTED_BOX_PROVISIONING`, capped by
+`HOSTED_PROVISIONS_PER_MINUTE` and `HOSTED_BOX_CEILING`). A box is given only to
+someone who presses start: neither sign-up nor sign-in claims one when a warm
+pool is configured. The box scaler gives the box a one-time enrollment code from Core and starts
+it; the controller enrolls with it, and its status reports are the machine's
+heartbeat from then on. The machine sleeps only once every controller on it
+reports no session, and its disk is retained only once no workspace has an
+agent on it.
 
 Provider logins are given to the machine on demand from Switch Console, sealed
 to its controller's own key: Core relays only ciphertext.
@@ -52,21 +55,46 @@ to its controller's own key: Core relays only ciphertext.
 ## Enable cloud machines
 
 Switch Console offers cloud machines on a server whose `hosted_agents` feature
-flag is on. The server runs them only once it is set up as below, which needs
-agent management too: `FEATURE_FLAGS_ENABLED=hosted_agents,agent_management`,
-with `CONTROLLER_TOKEN_SECRET` set. Core refuses to start with
-`HOSTED_LAUNCH_CAPACITY` above 0 without agent management. A server with the
+flag is on. The server runs them only once it is set up as below. A server with the
 flag on and nothing set up answers a claim with "This server does not support
 cloud agents."
 
 Mount a private JSON file through `HOSTED_CONTROLLER_CONFIG_PATH` with
 `allowed_tenant_ids`, a dedicated `token` of at least 32 characters and the
 HTTPS `agent_api_endpoint` the machines enroll against. `allowed_tenant_ids`
-lists the workspaces whose members may use cloud machines, or is `null` for
-every workspace. Core refuses unknown keys, the old `tenant_id` among them.
+lists the workspaces whose members may use cloud machines, and the optional
+`allowed_user_ids` the accounts within them. **With hosted agents v2 off,**
+as before: `null` (or leaving `allowed_user_ids` out) means every one, and a
+list means whom it names. **With hosted agents v2 on**
+(`HOSTED_BOX_PROVISIONING`), `null` or a missing list admits **nobody**, and
+`"*"` (alone, as `"*"` or `["*"]`) means every one: a server turning v2 on
+must name its workspaces and accounts, or set `"*"`, on both lists. Core
+warns at start when a list is unset, and refuses `"*"` beside other entries.
+An empty list admits nobody either way. Core refuses unknown keys, the old
+`tenant_id` among them.
+
+The optional `management_tenant_ids` is separate: when set, only the listed
+workspaces may use agent management at all (`/v1/management`,
+`/v1/controllers` and the gateway's `/management` routes). Every other
+workspace is refused with 403 `workspace_not_enabled`, its own computers
+included. Left out or `null`, agent management is open to every workspace, as
+before. Set it only when turning agent management on for the first time:
+setting it later cuts off every unlisted workspace's existing machines. One
+limit, for now: the setting lives in this hosted controller file, which also
+needs `token`, `agent_api_endpoint` and `allowed_tenant_ids`. So a server that
+runs agent management without cloud machines has to write a full hosted config
+to set it (with `HOSTED_LAUNCH_CAPACITY` left at 0, nothing else changes).
 `HOSTED_LAUNCH_CAPACITY` is how many machines may exist at once across the
 server, one per user, 0–100; 0
-means the server cannot run them. Keep it no higher than the hosted controller's
+means the server cannot run them. **With hosted agents v2 on,**
+`HOSTED_LAUNCH_CAPACITY_PER_WORKSPACE` (0 or more) caps the live machines serving
+any one workspace under that, so one workspace can't take them all; a box
+serving several workspaces counts in each. 0 means no per-workspace limit, and
+Core warns at start. A person has one box in each workspace they use hosted
+agents in, and `HOSTED_BOXES_PER_PERSON` (0–100, default 3, 0 for no limit)
+caps how many they may have across workspaces, so making more workspaces can't
+get them more boxes; a new box past it is refused at once. Choose it, with the allow-lists, before v2 serves more
+than one workspace. With v2 off it's ignored. Keep it no higher than the hosted controller's
 `max_machines`. The backend chart exposes
 `switchCore.hostedControllerSecret` (file `controller.json`),
 `switchCore.hostedLaunchCapacity`, `switchCore.hostedIdleStopMinutes` and
@@ -134,6 +162,28 @@ cloud or provider readiness.
 
 The hosted controller may change only the data retention of the instances it
 tagged as its own, never their user data or security groups.
+
+## Box eviction alerts (Kubernetes boxes)
+
+The box scaler (`box_scaler.py`) also notices when a user's box is pushed off
+its machine: a node-pressure eviction, a preemption, a taint-based eviction, a
+drain or scale-down, or the machine going away (`evictions.py`). Each eviction
+is alerted once, with ids and a fixed reason code only:
+
+- one WARN line in the scaler's log;
+- a Warning event `BoxPushedOff` on the user's `box` StatefulSet;
+- a per-machine count in the scaler's owner-only status file;
+- when `SWITCH_SCALER_REPORT_EVICTIONS=1`, the number of evictions since Core's
+  last accepted observation, in the next observation (`evictions`). Core logs
+  one WARN for it and stores nothing.
+
+**Rollout order:** deploy a Core that accepts the `evictions` field **first**,
+and only then set `SWITCH_SCALER_REPORT_EVICTIONS=1` on the scaler. An older
+Core refuses unknown observation fields, so turning it on early would make
+every observation from that box fail. The other three alerts need no setting.
+
+The scaler's Role in each box namespace needs `events: list, create` on top of
+its `pods: list`, and nothing cluster-wide.
 
 ## Operator commands
 
@@ -272,19 +322,25 @@ stays until you delete it.
 
 ## Machine lifecycle
 
-When the last managed agent leaves a user's machine, its instance is
-terminated and its disk kept for `HOSTED_DISK_RETENTION_DAYS`. A new agent in
-that time starts the machine again on the kept disk; after it, the disk is
-deleted and the machine with it.
+When the last managed agent leaves a user's machine, its box is scaled to
+zero, or a v1 machine's instance terminated, and its disk kept for
+`HOSTED_DISK_RETENTION_DAYS`. A new agent in that time starts the machine again
+on the kept disk; after it, the disk is deleted and the machine with it.
 
 An idle machine is put to sleep after `HOSTED_IDLE_STOP_MINUTES`: its
 controller reports no running session and nothing kept it active. A message
 addressed to one of its agents wakes it, and the room is told so. A machine its
 owner stopped stays stopped.
 
+A box is never rebooted by the agent; a new box image is rolled out by the
+platform. A v1 machine installs security updates every day and reboots itself
+within 7 days of one that needs a reboot, a new kernel say, even while sessions
+run ([machine/README.md](machine/README.md), "Security updates and reboots");
+its controllers stop reporting for the minute or two the reboot takes.
+
 | Setting | Default | Meaning |
 |---|---|---|
-| `HOSTED_LAUNCH_CAPACITY` | 0 | Machines at once, at most 100. 0 disables. |
+| `HOSTED_LAUNCH_CAPACITY` | 0 | Boxes at once. 0 disables. v1 machines are not counted. |
 | `HOSTED_IDLE_STOP_MINUTES` | 30 | Idle minutes before a machine sleeps. 0 disables. At most 1440. |
 | `HOSTED_DISK_RETENTION_DAYS` | 7 | Days a disk is kept after its last agent leaves. 1–90. |
 
@@ -326,11 +382,129 @@ Before upgrading an installation that has cloud machines:
 ## GitHub connections
 
 GitHub connections are not part of cloud machines. To let users link their
-GitHub account and grant agents repositories, set up the GitHub App under
-Connectors in the Switch dashboard, or in the chart with
+GitHub account and grant agents repositories, set up the GitHub App with
+`switch-connector-apps` (see "Accounts, organizations and connector apps"),
+or in the chart with
 `switchCore.githubConnectionsSecret` and `switchCore.githubAppPrivateKeyPath`
 ([GitHub App setup](../../docs/old/github-app-setup.md)). Register
 `<GATEWAY_PUBLIC_URL>/gateway/provider-connections/github/callback` as the
 App's callback, with expiring user tokens. Sign-in flows live in the Switch
 API process, so run it with one replica. Keep query strings out of every
 access log in front of the callback: its URL carries a single-use OAuth code.
+
+## The cluster report and box facts
+
+Two switches on the box scaler, both off by default, for the operator's
+Machines tab and its alerts. Turn each on only once Core accepts it.
+
+- **`SWITCH_SCALER_REPORT_BOX_FACTS=1`**: each observation also carries the
+  box's container restarts since Core last accepted one, and the node it runs
+  on. It needs the eviction watch, and reuses the pods the watch lists. The run
+  script passes `restart_counter_from_env(env)` to `box_scaler.run(box_facts=...)`.
+- **`SWITCH_CLUSTER_REPORT=on`**: every 30 s the scaler posts
+  `/hosted-controller/cluster`. That's each agents machine's zone, memory used
+  (metrics-server) and booked (box pods' requests) as shares of allocatable,
+  and its safety-check state. It also covers the listed shared services' ready
+  and wanted copies. It needs `SWITCH_CLUSTER_PROXY_NAMESPACE` and
+  `SWITCH_CLUSTER_OPERATOR_NAMESPACE`, and optionally
+  `SWITCH_CLUSTER_OPERATOR_DEPLOYMENT` (the operator's Deployment name, by
+  default `hosted-controller`) and `SWITCH_CLUSTER_DATADOG_NAMESPACE` (lists
+  kube-state-metrics). The run script passes
+  `cluster_watch_from_env(kube._call, core, env, box_pods=...)` to
+  `box_scaler.run(cluster=...)`, where `box_pods` returns the pods the eviction
+  watch listed this pass (`watch.last_pods`). Booked memory then needs no
+  cluster-wide pod read.
+
+A listed service is read from its Deployment's own `spec.replicas` and
+`readyReplicas`. The autoscaler and kube-state-metrics exist only in some
+clusters, so a 404 on either leaves it out of the report. A 404 on any other
+service is reported as short.
+
+The extra reads are in `placer/cluster-report-rbac.PROPOSED.yaml` in the deployment repository, for review
+before they're applied. They're for the hosted controller's account
+(`switch-hosted-controller` in `switch-hosted`):
+- `list` on nodes, and `get` on node totals in `metrics.k8s.io`;
+- `get` on each listed Deployment by name, one Role per namespace.
+
+Nothing is written, there's no cluster-wide pod read, and there's no `list`
+on Deployments.
+
+## Accounts, organizations and connector apps
+
+The dashboard has no pages for the platform operator. What spans the whole
+deployment, rather than one organization, is done with commands in a Switch
+Core pod, as `switch-cloud-machine` is, with the same configuration. Each
+change goes in the server's audit log as made by a platform operator
+command, with no account named. Below, `core` stands for
+`kubectl exec -it <core-pod> --`; use `-i` without `-t` to pipe something
+in.
+
+- `switch-orgs list` prints every organization: its id, slug and name, its
+  organization admins' e-mails, and its workspaces with their ids and how
+  many people each has. It changes nothing.
+
+  ```sh
+  core switch-orgs list
+  ```
+
+- `switch-accounts` lists, creates and deletes accounts, signs one out
+  everywhere, and makes one a platform operator or a regular account again.
+  `create` puts the account in no workspace: it signs in to an empty start
+  page until an invitation or a domain join places it. The password is read
+  from standard input, or from `--password-file`, never from the command
+  line; on a terminal it is asked for twice.
+
+  ```sh
+  core switch-accounts list --operators
+  printf '%s' "$PASSWORD" | kubectl exec -i <core-pod> -- switch-accounts create <email> --name "<name>"
+  core switch-accounts sign-out <email>
+  core switch-accounts grant-operator <email>
+  core switch-accounts revoke-operator <email>
+  ```
+
+  `delete` is a dry run unless given `--execute`: it shows the workspaces
+  the account leaves, the organizations it stops being an admin of, and in
+  each workspace its agents, devices, open chats, API keys and service
+  connections, and what passes to another admin. It refuses while the
+  account owns agents, devices or open chats, which only a running server
+  can remove: an admin of the workspace, or the person, removes them
+  first. With `--execute` you type the account's e-mail to confirm, on a
+  terminal; `--yes` skips that. Either way it looks again just before
+  deleting, and deletes nothing if the account has changed since it was
+  shown.
+
+  ```sh
+  core switch-accounts delete <email>
+  core switch-accounts delete <email> --execute
+  ```
+
+- `switch-connector-apps` sets up the apps connectors sign in through, for
+  every workspace. On a deployment with one organization its admins can do
+  this in the dashboard too; with several, this is the way. `set` checks the
+  app with the vendor and saves it only if the vendor accepts it. Its JSON
+  file, `app.json` below, holds `client_id`, the secrets the app has
+  (`client_secret`, and for GitHub `private_key`) and `replace`, true to
+  switch to a different app. Pipe it in rather than copying it into the
+  pod. Nothing the command prints is a secret.
+
+  ```sh
+  core switch-connector-apps list
+  kubectl exec -i <core-pod> -- switch-connector-apps set github --file /dev/stdin < app.json
+  core switch-connector-apps remove <service>
+  ```
+
+  `set` and `remove` take effect in every Core pod at once; there is no dry
+  run.
+
+- `switch-promote-org-admin` is break-glass: it makes someone an admin of an
+  organization whose admins can't, for example when none is left who can
+  sign in. They must already be in one of its workspaces. It is a dry run
+  unless given `--execute`, and needs `--reason`, which the organization's
+  admins read in its audit log, where the change is recorded as platform
+  access. They, and the person promoted, are e-mailed. An organization whose
+  admins are kept in WorkOS is refused: make them an admin there.
+
+  ```sh
+  core switch-promote-org-admin <organization-id-or-slug> <email> --reason "<why>"
+  core switch-promote-org-admin <organization-id-or-slug> <email> --reason "<why>" --execute
+  ```

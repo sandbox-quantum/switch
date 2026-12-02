@@ -9,12 +9,20 @@ class Agent(BaseModel):
     role: str | None = None
 
 
+class Attachment(BaseModel):
+    name: str
+    kind: Literal["image", "file"]
+
+
 class Message(BaseModel):
     sender: str
     sender_kind: Literal["person", "agent"] = "person"
     text: str
     # Who this message addressed by name (@mentions or targeted messages).
     addressed: list[str] = Field(default_factory=list)
+    # The files posted with it. A post of files alone carries their names as
+    # its text.
+    attachments: list[Attachment] = Field(default_factory=list)
 
 
 class Room(BaseModel):
@@ -26,6 +34,7 @@ class Incoming(BaseModel):
     sender: str
     text: str
     thread_id: str | None = None
+    attachments: list[Attachment] = Field(default_factory=list)
 
 
 class DecideRequest(BaseModel):
@@ -54,6 +63,16 @@ class DecideResponse(BaseModel):
     lead: float | None = None
     reason: str
     model: str
-    # The backend that answered: the configured one, or the per-request override.
+    # The backend that answered: the configured one, the per-request
+    # override, or the fallback.
     backend: str
+    # The answering backend's own call time.
     latency_ms: int
+    # How the fallback race went: not_needed, won, lost or primary_failed;
+    # None when the backend asked has no fallback.
+    fallback: Literal["not_needed", "won", "lost", "primary_failed"] | None
+    # The backend whose answer this is (the same as `backend`).
+    answered_by: str
+    # What the answering call cost, when its backend reports it.
+    prompt_tokens: int | None
+    output_tokens: int | None

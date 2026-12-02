@@ -51,8 +51,10 @@ from switch_core.connections.loader import ChoicesError
 from switch_core.db.models import ServiceConnection, Tenant, User, require_tenant_id
 from switch_core.db.session_scope import tenant_session
 from switch_core.db.stores.user_store import UserStore
+from switch_core.gateway.admission import writes_on_get
 from switch_core.gateway.auth import get_current_user, session_belongs_to
 from switch_core.gateway.dependencies import (
+    current_telemetry,
     get_config,
     get_session,
     get_session_factory,
@@ -60,6 +62,7 @@ from switch_core.gateway.dependencies import (
 )
 from switch_core.gateway.service_connections import STORE, service_refusal
 from switch_core.loopback import secure_cookie
+from switch_core.telemetry.people import as_person, report_service_connected
 
 logger = logging.getLogger(__name__)
 
@@ -361,7 +364,7 @@ async def authorize(
     return response
 
 
-@router.get("/callback")
+@router.get("/callback", dependencies=[Depends(writes_on_get)])
 async def callback(
     service: str,
     request: Request,
@@ -528,7 +531,20 @@ async def complete(
         raise HTTPException(400, str(error)) from None
     except ServiceUnavailableError as error:
         raise HTTPException(503, str(error)) from None
-    return await _connect(session, broker, flows, flow, exchange, user.id)
+    try:
+        return await _connect(session, broker, flows, flow, exchange, user.id)
+    except Exception:
+        # The flow fails with why, as the web's does, rather than read as
+        # pending until it expires.
+        logger.exception(
+            "Writing a %s connection from Switch Console failed: tenant=%s user=%s",
+            service,
+            flow.tenant_id,
+            user.id,
+        )
+        await flows.failed(exchange.flow, not_saved(flow.name))
+        await session.rollback()
+        return JSONResponse(status_code=500, content={"detail": not_saved(flow.name)})
 
 
 async def _connect(
@@ -608,6 +624,8 @@ async def _connect(
     except ServiceError as error:
         await flows.failed(exchange.flow, error.message)
         return service_refusal(error)
+    with as_person(user_id):
+        report_service_connected(current_telemetry(), service, "oauth")
     await flows.connected(exchange, warning)
     logger.info(
         "Service account linked: tenant=%s user=%s service=%s",

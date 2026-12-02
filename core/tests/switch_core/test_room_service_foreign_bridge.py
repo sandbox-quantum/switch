@@ -115,6 +115,9 @@ class _FakeLifecycle:
     def get(self, bridge_id: str) -> Any:
         return self._bridges.get(bridge_id)
 
+    def typed_commands(self, bridge_type, connection_config):
+        return {}
+
     def channel_creation_blocker(
         self, bridge_type: str, connection_config: object
     ) -> str | None:
@@ -122,7 +125,7 @@ class _FakeLifecycle:
 
 
 class _NoRunningClients:
-    def get_by_agent_id(self, agent_id: str) -> Any:
+    def get_tenant_agent(self, agent_id: str, tenant_id: str) -> Any:
         return None
 
     def get_by_type(self, client_type: str, tenant_id: str) -> list[Any]:

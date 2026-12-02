@@ -1,5 +1,4 @@
-import ArrowBack from "@mui/icons-material/ArrowBack";
-import DeleteOutline from "@mui/icons-material/DeleteOutline";
+import { ArrowLeft, Trash2 } from "lucide-react";
 import {
   Alert,
   Box,
@@ -17,6 +16,7 @@ import { useNavigate, useParams } from "react-router";
 import ConfirmDialog from "../../components/ConfirmDialog";
 import { detachDocumentFromRoom } from "../../data/api";
 import { useRoomDocument } from "../../data/hooks";
+import { mayBeInAnotherWorkspace } from "../../data/workspaceLink";
 
 export default function RoomScopedDocumentView() {
   const { roomId, documentId } = useParams<{
@@ -24,7 +24,7 @@ export default function RoomScopedDocumentView() {
     documentId: string;
   }>();
   const navigate = useNavigate();
-  const { data: doc, loading, error } = useRoomDocument(roomId, documentId);
+  const { data: doc, loading, error, errorStatus } = useRoomDocument(roomId, documentId);
   const [confirming, setConfirming] = useState(false);
 
   if (loading) {
@@ -39,13 +39,18 @@ export default function RoomScopedDocumentView() {
     return (
       <Box>
         <Button
-          startIcon={<ArrowBack />}
+          startIcon={<ArrowLeft size="1em" />}
           onClick={() => navigate(`/rooms/${roomId ?? ""}`)}
         >
           Back to room
         </Button>
         <Alert severity="error" sx={{ mt: 2 }}>
           {error ?? "Document not found"}
+          {mayBeInAnotherWorkspace(errorStatus) !== null && (
+            <Box component="span" sx={{ display: "block", mt: 0.5 }}>
+              {mayBeInAnotherWorkspace(errorStatus)}
+            </Box>
+          )}
         </Alert>
       </Box>
     );
@@ -64,8 +69,8 @@ export default function RoomScopedDocumentView() {
   return (
     <Box>
       <Stack direction="row" alignItems="center" spacing={1} mb={2}>
-        <IconButton onClick={() => navigate(`/rooms/${roomId}`)} size="small" aria-label="Back">
-          <ArrowBack />
+        <IconButton onClick={() => navigate(`/rooms/${roomId}`)} size="small" aria-label="Back to room">
+          <ArrowLeft size="1em" />
         </IconButton>
         <Typography variant="h5" sx={{ flexGrow: 1 }}>
           {doc.name || "Document"}
@@ -127,7 +132,7 @@ export default function RoomScopedDocumentView() {
           {doc.can_remove && (
             <Stack direction="row" justifyContent="flex-end">
               {isRoomScoped ? (
-                <Button color="error" startIcon={<DeleteOutline />} onClick={() => setConfirming(true)}>
+                <Button color="error" startIcon={<Trash2 size="1em" />} onClick={() => setConfirming(true)}>
                   Delete
                 </Button>
               ) : (

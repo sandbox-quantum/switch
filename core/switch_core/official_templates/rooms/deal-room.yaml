@@ -25,7 +25,7 @@ params:
     required: false
   bypass:
     type: boolean
-    label: Go ahead without asking
+    label: Agents can bypass permissions
     description: Let the agents run every command and file change without asking anyone first. Unsafe; off by default, so they ask before anything risky.
     default: false
     input: advanced
@@ -99,6 +99,7 @@ resources:
     name: "Deal - {customer}"
     description: "Enterprise deal coordination for {customer}: {opportunity}. Stakeholder tracking, proposal building, and deal strategy."
     bridge: "{bridge}"
+    channel_type: channel_private
     agents: [deal_tracker, proposal_builder]
     users:
       - {if: "{bridge}", value: ["{$creator}"]}

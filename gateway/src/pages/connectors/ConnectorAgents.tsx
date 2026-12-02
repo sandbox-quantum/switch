@@ -1,5 +1,4 @@
-import AddOutlined from "@mui/icons-material/AddOutlined";
-import SmartToyOutlined from "@mui/icons-material/SmartToyOutlined";
+import { Bot, Check, Eye, Pencil, Plus } from "lucide-react";
 import {
   Alert,
   Autocomplete,
@@ -14,7 +13,7 @@ import {
   TextField,
   Typography,
 } from "@mui/material";
-import { useState } from "react";
+import { type ReactElement, useState } from "react";
 import {
   type GitHubConnection,
   type GrantedAgent,
@@ -23,6 +22,7 @@ import {
   type ServiceGrant,
   removeServiceGrant,
   setServiceGrant,
+  githubThroughApp,
 } from "../../data/api";
 import { GitHubGrantForm, REMOVED_NOTE, repositoryNames } from "../agents/ServiceAccessSection";
 import { grantLabel, openAgentNote } from "./connectorProfile";
@@ -44,6 +44,13 @@ function repositoryNamesIfKnown(github: GitHubConnection | null, grant: ServiceG
     names.every((name) => installation.repositories.some((r) => r.name === name))
     ? names
     : null;
+}
+
+/** The access badge's icon, beside the level it names: a pencil for writing,
+ * an eye for reading, a tick for one handed the owner's own token. */
+function grantIcon(grant: Pick<ServiceGrant, "access">, passThrough: boolean): ReactElement {
+  if (passThrough) return <Check size="1em" />;
+  return grant.access === "write" ? <Pencil size="1em" /> : <Eye size="1em" />;
 }
 
 interface Entry {
@@ -84,6 +91,7 @@ function entriesOf(
 
 function AgentCard({
   entry,
+  agentType,
   connection,
   github,
   busy,
@@ -91,15 +99,18 @@ function AgentCard({
   onRemove,
 }: {
   entry: Entry;
+  /** What the agent is ("Codex CLI"); null where the agent list didn't say. */
+  agentType: string | null;
   connection: ServiceConnection;
   github: GitHubConnection | null;
   busy: boolean;
   onManage: (() => void) | null;
   onRemove: (() => void) | null;
 }) {
-  const repositories = connection.slug === "github" ? repositoryNamesIfKnown(github, entry.grant) : null;
+  const repositories = githubThroughApp(connection) ? repositoryNamesIfKnown(github, entry.grant) : null;
   const count = repositoryCount(entry.grant);
   const detail = [
+    agentType,
     entry.ownerName,
     repositories?.length === 1
       ? repositories[0]
@@ -131,14 +142,19 @@ function AgentCard({
           color: "var(--sw-muted-foreground)",
         }}
       >
-        <SmartToyOutlined fontSize="small" />
+        <Bot size={18} />
       </Box>
       <Box sx={{ flex: 1, minWidth: 0 }}>
         <Stack direction="row" spacing={1} sx={{ alignItems: "center" }}>
           <Typography variant="body2" sx={{ fontWeight: 600 }} noWrap>
             {entry.name}
           </Typography>
-          <Chip size="small" variant="outlined" label={grantLabel(entry.grant, connection.pass_through)} />
+          <Chip
+            size="small"
+            variant="outlined"
+            icon={grantIcon(entry.grant, connection.pass_through)}
+            label={grantLabel(entry.grant, connection.pass_through)}
+          />
         </Stack>
         {detail.length > 0 && (
           <Typography variant="body2" color="text.secondary" noWrap title={repositories?.join(", ")}>
@@ -180,6 +196,7 @@ export default function ConnectorAgents({
   connection,
   own,
   workspace,
+  agentTypes,
   meId,
   workspaceName,
   github,
@@ -190,6 +207,8 @@ export default function ConnectorAgents({
   own: ServiceAgent[];
   /** Every agent granted it in the workspace, for an admin; null for anyone else. */
   workspace: GrantedAgent[] | null;
+  /** Each agent's type, by its id. */
+  agentTypes: ReadonlyMap<string, string>;
   meId: string;
   workspaceName: string;
   github: GitHubConnection | null;
@@ -201,7 +220,7 @@ export default function ConnectorAgents({
   const [adding, setAdding] = useState(false);
   const [chosen, setChosen] = useState<ServiceAgent | null>(null);
   const [managing, setManaging] = useState<Entry | null>(null);
-  const isGitHub = connection.slug === "github";
+  const isGitHub = githubThroughApp(connection);
   const entries = entriesOf(own, workspace, meId);
   const addable = own.filter((agent) => !agent.granted && agent.grantable);
   const usable =
@@ -236,7 +255,7 @@ export default function ConnectorAgents({
           {entries.length === 1 ? "1 agent" : `${entries.length} agents`}
         </Typography>
         {usable && addable.length > 0 && (
-          <Button variant="outlined" size="small" startIcon={<AddOutlined />} onClick={() => setAdding(true)}>
+          <Button variant="outlined" size="small" startIcon={<Plus size="1em" />} onClick={() => setAdding(true)}>
             Add agent
           </Button>
         )}
@@ -258,6 +277,7 @@ export default function ConnectorAgents({
             <AgentCard
               key={entry.agentId}
               entry={entry}
+              agentType={agentTypes.get(entry.agentId) ?? null}
               connection={connection}
               github={github}
               busy={busy}

@@ -34,6 +34,11 @@ from tests.db_buffer import QuietRooms
 _GATEWAY_SRC = Path(__file__).resolve().parents[4] / "gateway/src"
 _APP_TSX = _GATEWAY_SRC / "App.tsx"
 _ROUTE_TABLE = _GATEWAY_SRC / "routes/routeTable.tsx"
+_REPO = Path(__file__).resolve().parents[4]
+_NGINX_CONFIGS = (
+    _REPO / "deploy/shared_resources/gateway-nginx.conf",
+    _REPO / "deploy/remote/helm/switch/templates/gateway/configmap-nginx.yaml",
+)
 
 _INDEX = "<!doctype html><title>dashboard</title>"
 _SCRIPT = "console.log('dashboard')"
@@ -173,6 +178,8 @@ def _agent_bridge_app(gateway_ui: GatewayUi | None) -> FastAPI:
         agent_auth_cache_ttl_seconds = 1
         agent_auth_cache_max_entries = 16
         agent_open_limit = 8
+        request_body_max_bytes = 32 * 1024 * 1024
+        attachment_upload_max_bytes = 256 * 1024 * 1024
         keyring = Keyring.parse("test:" + "x" * 40, legacy_secret=None)
         oauth_issuer_url = None
         oauth_audience = None
@@ -330,6 +337,48 @@ def test_a_get_the_dashboard_does_not_own_reaches_the_api(
     assert response.json() == {"detail": "unauthorized"}
 
 
+@pytest.mark.parametrize(
+    "headers",
+    [
+        {"accept": "text/html,application/xhtml+xml,*/*;q=0.8"},
+        {"sec-fetch-mode": "navigate"},
+    ],
+)
+def test_a_browser_at_a_path_nothing_answers_gets_the_dashboard_with_a_404(
+    dist: Path, headers: dict[str, str]
+) -> None:
+    response = _client(dist).get("/settings/no-such-page", headers=headers)
+    assert response.status_code == 404
+    assert response.text == _INDEX
+    assert response.headers["cache-control"] == "no-cache"
+
+
+def test_a_browser_at_an_api_path_still_reaches_the_api(dist: Path) -> None:
+    response = _client(dist).get("/rooms/special", headers={"accept": "text/html"})
+    assert response.status_code == 401
+
+
+def test_an_api_call_to_a_path_nothing_answers_is_not_given_a_page(dist: Path) -> None:
+    response = _client(dist).get(
+        "/settings/no-such-page", headers={"accept": "application/json"}
+    )
+    assert response.status_code == 401
+    assert response.json() == {"detail": "unauthorized"}
+
+
+@pytest.mark.parametrize("path", ["/", "/rooms", "/assets/index-3f9a1c.js"])
+def test_every_dashboard_answer_refuses_framing_and_foreign_script(
+    dist: Path, path: str
+) -> None:
+    headers = _client(dist).get(path).headers
+    assert headers["x-frame-options"] == "DENY"
+    assert headers["x-content-type-options"] == "nosniff"
+    policy = headers["content-security-policy"]
+    assert "frame-ancestors 'none'" in policy
+    assert "script-src 'self'" in policy
+    assert "unsafe-eval" not in policy
+
+
 @pytest.mark.parametrize("method", ["POST", "PUT", "DELETE", "PATCH"])
 def test_only_a_read_is_answered_at_a_page_path(dist: Path, method: str) -> None:
     # `/agents` is where an agent registers, with a POST.
@@ -391,3 +440,18 @@ def test_every_page_load_is_counted_under_one_label(
     }
     # A label per page would be a series per room id.
     assert counts == {GATEWAY_UI_ROUTE: 4.0}
+
+
+@pytest.mark.parametrize("config", _NGINX_CONFIGS, ids=lambda p: p.name)
+def test_the_gateway_containers_nginx_caches_like_switch_core(config: Path) -> None:
+    """A deploy that serves the dashboard from the gateway container's nginx
+    must revalidate index.html too, or a browser holding the last build's
+    index.html asks for chunks the deploy removed."""
+    text = config.read_text()
+    assert re.search(
+        r"map \$uri \$gateway_cache_control \{\s*"
+        r'~\^/assets/ "public, max-age=31536000, immutable";\s*'
+        r'default "no-cache";\s*\}',
+        text,
+    )
+    assert "add_header Cache-Control $gateway_cache_control always;" in text

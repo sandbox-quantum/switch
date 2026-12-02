@@ -1,11 +1,5 @@
-import AddIcon from "@mui/icons-material/Add";
+import { Archive, ArchiveRestore, ArrowLeft, BellRing, Plus, Trash2, X } from "lucide-react";
 import TransferOwnershipSection from "../../components/TransferOwnershipSection";
-import ArchiveOutlined from "@mui/icons-material/ArchiveOutlined";
-import ArrowBack from "@mui/icons-material/ArrowBack";
-import Close from "@mui/icons-material/Close";
-import DeleteOutline from "@mui/icons-material/DeleteOutline";
-import NotificationsActiveOutlined from "@mui/icons-material/NotificationsActiveOutlined";
-import UnarchiveOutlined from "@mui/icons-material/UnarchiveOutlined";
 import {
   Alert,
   Box,
@@ -27,10 +21,11 @@ import {
   Typography,
 } from "@mui/material";
 import ConfirmDialog from "../../components/ConfirmDialog";
+import { agentPath } from "../../data/agentPaths";
 import SearchablePickerDialog, {
   type PickerOption,
 } from "../../components/SearchablePickerDialog";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { Suspense, lazy, useCallback, useEffect, useMemo, useState } from "react";
 import { useNavigate, useParams } from "react-router";
 import {
   type RoomDetail,
@@ -51,6 +46,7 @@ import {
 } from "../../data/api";
 import { useAgents, useBridgeUsers, useRoom, useRoomAgentCandidates } from "../../data/hooks";
 import { useAuth } from "../../data/AuthContext";
+import { mayBeInAnotherWorkspace } from "../../data/workspaceLink";
 import { AccessSelect } from "../../components/AccessControls";
 import type { AccessLevel } from "../../data/visibility";
 import {
@@ -61,14 +57,20 @@ import {
   sentenceCase,
 } from "../../theme/format";
 import RoomAdminsSection from "./RoomAdminsSection";
-import RoomAutoRouteSection from "./RoomAutoRouteSection";
 import RoomGroupSection from "./RoomGroupSection";
 import RoomGraphView from "./RoomGraphView";
 import RoomLinkedRoomsSection from "./RoomLinkedRoomsSection";
 import RoomResourcesSection from "./RoomResourcesSection";
+import RoomRoutingPanel from "./RoomRoutingPanel";
 import ExportRoomYamlDialog from "./ExportRoomYamlDialog";
-import type { RoomsNotice } from "./RoomsPage";
 import { RoomAccessChip } from "./RoomAccessChip";
+import { useRoomsListPath } from "./roomsListPath";
+import {
+  ROOM_STANDING_LABELS,
+  type RoomViewer,
+  roomStanding,
+  roomStandingText,
+} from "./roomStanding";
 import {
   ROOM_ACCESS_HELPERS,
   ROOM_ACCESS_LEVELS,
@@ -84,14 +86,25 @@ import {
   retireChannelLabel,
 } from "./roomDeleteWording";
 
+/** A notice the room's page leaves for the room list it sends someone to,
+ * such as a room's platform channel that could not be cleaned up. */
+export interface RoomsNotice {
+  notice: string;
+}
+
+// Loaded apart from the page: it reads the chat stores, which only a server
+// with chats in the dashboard loads.
+const OpenChatButton = lazy(() => import("../chats/OpenChatButton"));
+
 export default function RoomDetailPage() {
   const { roomId } = useParams<{ roomId: string }>();
   const navigate = useNavigate();
-  const { canAdminTenant, session } = useAuth();
+  const { canAdminTenant, capabilities, session } = useAuth();
+  const roomsList = useRoomsListPath();
   // Who is looking, to offer taking out their own agent and unlinking their
   // own resources: the server allows those by ownership alone.
   const viewerId = session?.user.id ?? null;
-  const { data: room, loading, error, refetch } = useRoom(roomId);
+  const { data: room, loading, error, errorStatus, refetch } = useRoom(roomId);
   const [exportOpen, setExportOpen] = useState(false);
 
   if (loading) {
@@ -105,11 +118,16 @@ export default function RoomDetailPage() {
   if (error || !room) {
     return (
       <Box>
-        <Button startIcon={<ArrowBack />} onClick={() => navigate("/rooms")}>
+        <Button startIcon={<ArrowLeft size="1em" />} onClick={() => navigate(roomsList)}>
           Back to rooms
         </Button>
         <Alert severity="error" sx={{ mt: 2 }}>
           {error ?? "Room not found"}
+          {mayBeInAnotherWorkspace(errorStatus) !== null && (
+            <Box component="span" sx={{ display: "block", mt: 0.5 }}>
+              {mayBeInAnotherWorkspace(errorStatus)}
+            </Box>
+          )}
         </Alert>
       </Box>
     );
@@ -121,10 +139,10 @@ export default function RoomDetailPage() {
   return (
     <Box>
       <Stack direction="row" alignItems="center" spacing={1} mb={2}>
-        <IconButton onClick={() => navigate("/rooms")} size="small" aria-label="Back">
-          <ArrowBack />
+        <IconButton onClick={() => navigate(roomsList)} size="small" aria-label="Back to rooms">
+          <ArrowLeft size="1em" />
         </IconButton>
-        <Typography variant="h5" sx={{ flexGrow: 1 }}>
+        <Typography variant="h5" sx={{ flexGrow: 1, minWidth: 0, overflowWrap: "anywhere" }}>
           {room.name}
         </Typography>
         {room.archived && (
@@ -136,13 +154,31 @@ export default function RoomDetailPage() {
         {room.bridge_display_name && (
           <Chip label={room.bridge_display_name} size="small" />
         )}
-        <Button variant="outlined" size="small" onClick={() => setExportOpen(true)}>
+        <Suspense fallback={null}>
+          <OpenChatButton roomId={room.id} />
+        </Suspense>
+        <Button
+          variant="outlined"
+          size="small"
+          onClick={() => setExportOpen(true)}
+          sx={{ flexShrink: 0 }}
+        >
           Export to YAML
         </Button>
       </Stack>
 
       <Stack spacing={4}>
-        <RoomInfoSection room={room} />
+        <RoomInfoSection
+          room={room}
+          viewer={{
+            id: viewerId,
+            administersOrganization: capabilities.administersOrganization,
+            isOperator: capabilities.isOperator,
+            adminMember:
+              session?.tenants.some((t) => t.id === session.tenant?.id && t.role === "admin") ??
+              false,
+          }}
+        />
         <Divider />
         <RoomGroupSection
           room={room}
@@ -153,9 +189,10 @@ export default function RoomDetailPage() {
         <Divider />
         <RolesSection room={room} canWrite={canWrite} onChanged={refetch} />
         <Divider />
-        {room.auto_route && (
+        {/* Absent from a server that predates one routing mode per room. */}
+        {room.routing && (
           <>
-            <RoomAutoRouteSection room={room} autoRoute={room.auto_route} canWrite={canWrite} />
+            <RoomRoutingPanel room={{ ...room, routing: room.routing }} canWrite={canWrite} onChanged={refetch} />
             <Divider />
           </>
         )}
@@ -170,6 +207,7 @@ export default function RoomDetailPage() {
           room={room}
           canWrite={canWrite}
           viewerId={viewerId}
+          capabilities={capabilities}
           onChanged={refetch}
         />
         {showRoomAdmins(room) && (
@@ -221,7 +259,10 @@ export default function RoomDetailPage() {
             <DangerSection
               room={room}
               onDeleted={(notice) =>
-                navigate("/rooms", notice ? { state: { notice } satisfies RoomsNotice } : undefined)
+                navigate(
+                  roomsList,
+                  notice ? { state: { notice } satisfies RoomsNotice } : undefined,
+                )
               }
             />
           </>
@@ -269,7 +310,8 @@ const BRIDGED_ROOM_ACCESS_HELPERS: Partial<Record<AccessLevel, string>> = Object
   ]),
 );
 
-function RoomInfoSection({ room }: { room: RoomDetail }) {
+function RoomInfoSection({ room, viewer }: { room: RoomDetail; viewer: RoomViewer }) {
+  const standing = roomStanding(room, viewer);
   return (
     <Stack spacing={1}>
       <Typography variant="overline" sx={{ color: "text.secondary", display: "block" }}>
@@ -277,6 +319,11 @@ function RoomInfoSection({ room }: { room: RoomDetail }) {
       </Typography>
       <Stack direction="row" spacing={2} flexWrap="wrap" alignItems="center">
         <RoomAccessChip room={room} />
+        <InfoChip
+          label="Owner"
+          value={ownerLabel(room)}
+          mono={room.owner_id !== null && room.owner_name === null}
+        />
         {room.channel_type && (
           <InfoChip
             label="Channel type"
@@ -293,8 +340,18 @@ function RoomInfoSection({ room }: { room: RoomDetail }) {
           />
         )}
       </Stack>
+      <Typography variant="body2" color="text.secondary">
+        <strong>Your access:</strong> {ROOM_STANDING_LABELS[standing]}.{" "}
+        {roomStandingText(room, standing)}
+      </Typography>
     </Stack>
   );
+}
+
+/** An owner with no name shows by id, as the rooms list shows them. */
+function ownerLabel(room: RoomDetail): string {
+  if (room.owner_id === null) return "No owner";
+  return room.owner_name ?? room.owner_id;
 }
 
 function InfoChip({
@@ -388,7 +445,7 @@ function RolesSection({
         <Button
           size="small"
           variant="outlined"
-          startIcon={<AddIcon />}
+          startIcon={<Plus size="1em" />}
           onClick={() => setAdding(true)}
           sx={{ alignSelf: "flex-start" }}
         >
@@ -569,7 +626,7 @@ function RoleRow({
               onClick={() => setDeleting(true)}
               aria-label={`Delete role ${role.name}`}
             >
-              <DeleteOutline fontSize="small" />
+              <Trash2 size={18} />
             </IconButton>
           )}
         </Stack>
@@ -688,11 +745,7 @@ function EditableFieldsSection({
       <Typography variant="overline" sx={{ color: "text.secondary", display: "block" }}>
         Settings
       </Typography>
-      {!canWrite && (
-        <Alert severity="info">
-          Only this room's owner, its room admins and workspace admins can change these settings.
-        </Alert>
-      )}
+      {!canWrite && <Alert severity="info">{settingsNotice(room)}</Alert>}
       {error && <Alert severity="error">{error}</Alert>}
       <TextField
         label="Name"
@@ -750,22 +803,37 @@ function EditableFieldsSection({
   );
 }
 
+/** Who may change the settings, naming the owner as Switch Console does. */
+function settingsNotice(room: RoomDetail): string {
+  if (room.owner_id === null) {
+    return "This room has no owner, so only its room admins and workspace admins can change these settings.";
+  }
+  const owner = room.owner_name ?? "this room's owner";
+  return `Only ${owner}, a room admin or a workspace admin can change these settings.`;
+}
+
 // ── Participants ─────────────────────────────────────────────────────────────
 
 function ParticipantsSection({
   room,
   canWrite,
   viewerId,
+  capabilities,
   onChanged,
 }: {
   room: RoomDetail;
   canWrite: boolean;
   viewerId: string | null;
+  capabilities: import("../../data/capabilities").Capabilities;
   onChanged: () => void;
 }) {
-  const { data: allAgents, loading: agentsLoading } = useAgents();
+  const { data: allAgents, loading: agentsLoading, error: agentsError } = useAgents();
   // Only the agents the server's invite rule lets the viewer bring in.
-  const { data: candidates, loading: candidatesLoading } = useRoomAgentCandidates(room.id);
+  const {
+    data: candidates,
+    loading: candidatesLoading,
+    error: candidatesError,
+  } = useRoomAgentCandidates(room.id);
   const [addUserOpen, setAddUserOpen] = useState(false);
   const [addAgentOpen, setAddAgentOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -895,6 +963,11 @@ function ParticipantsSection({
         Participants
       </Typography>
       {error && <Alert severity="error">{error}</Alert>}
+      {agentsError && (
+        <Alert severity="error">
+          Couldn't load the agents, so those in the room show by id: {agentsError}
+        </Alert>
+      )}
 
       <Box>
         <Typography variant="body2" gutterBottom>
@@ -908,6 +981,7 @@ function ParticipantsSection({
               name={agentNameById.get(id) ?? id}
               status={room.agent_statuses[id]}
               receivesJoinEvents={room.join_event_listeners.includes(id)}
+              capabilities={capabilities}
               onToggleJoinEvents={
                 // Whoever may change the room, or the agent's own owner.
                 !(canWrite || ownAgentIds.has(id)) || working
@@ -930,7 +1004,7 @@ function ParticipantsSection({
             <Button
               size="small"
               variant="outlined"
-              startIcon={<AddIcon />}
+              startIcon={<Plus size="1em" />}
               onClick={() => setAddAgentOpen(true)}
               sx={{ alignSelf: "flex-start" }}
             >
@@ -943,6 +1017,7 @@ function ParticipantsSection({
               submitLabel="Add"
               options={addableAgentOptions}
               loading={agentsLoading || candidatesLoading}
+              loadError={agentsError ?? candidatesError}
               subToggleCount={(id) => childCountByParent.get(id) ?? 0}
               subToggleLabel={(n) => `Also add ${n} subagent(s)`}
               onClose={() => setAddAgentOpen(false)}
@@ -998,7 +1073,7 @@ function ParticipantsSection({
               <Button
                 size="small"
                 variant="outlined"
-                startIcon={<AddIcon />}
+                startIcon={<Plus size="1em" />}
                 onClick={() => setAddUserOpen(true)}
                 sx={{ alignSelf: "flex-start" }}
               >
@@ -1033,7 +1108,7 @@ function BridgeUserPicker({
   onClose: () => void;
   onSubmit: (names: string[]) => Promise<void>;
 }) {
-  const { data: bridgeUsers, loading } = useBridgeUsers(bridgeId);
+  const { data: bridgeUsers, loading, error } = useBridgeUsers(bridgeId);
   const options = useMemo<PickerOption[]>(
     () =>
       (bridgeUsers ?? [])
@@ -1054,6 +1129,7 @@ function BridgeUserPicker({
       submitLabel="Add"
       options={options}
       loading={loading}
+      loadError={error}
       onClose={onClose}
       onSubmit={onSubmit}
     />
@@ -1093,6 +1169,7 @@ function AgentRow({
   name,
   status,
   receivesJoinEvents,
+  capabilities,
   onToggleJoinEvents,
   onRemove,
 }: {
@@ -1100,6 +1177,7 @@ function AgentRow({
   name: string;
   status: string | undefined;
   receivesJoinEvents: boolean;
+  capabilities: import("../../data/capabilities").Capabilities;
   // Absent while the switch cannot be changed; it still shows the setting.
   onToggleJoinEvents?: (next: boolean) => void;
   onRemove?: () => void;
@@ -1115,7 +1193,7 @@ function AgentRow({
       direction="row"
       alignItems="center"
       spacing={1.5}
-      onClick={() => navigate(`/agents/${agentId}`)}
+      onClick={() => navigate(agentPath(agentId, capabilities))}
       sx={{
         px: 1.5,
         py: 0.75,
@@ -1158,9 +1236,7 @@ function AgentRow({
           }
           label={
             <Stack direction="row" spacing={0.5} alignItems="center">
-              <NotificationsActiveOutlined
-                sx={{ fontSize: 15, color: "text.secondary" }}
-              />
+              <BellRing size={15} style={{ color: "var(--mui-palette-text-secondary)" }} />
               <Typography variant="caption" color="text.secondary">
                 Notify on join &amp; leave
               </Typography>
@@ -1177,7 +1253,7 @@ function AgentRow({
           }}
           aria-label={`Remove ${name}`}
         >
-          <Close fontSize="small" />
+          <X size={18} />
         </IconButton>
       )}
     </Stack>
@@ -1255,7 +1331,7 @@ function ArchiveSection({
       <Box>
         <Button
           variant="outlined"
-          startIcon={room.archived ? <UnarchiveOutlined /> : <ArchiveOutlined />}
+          startIcon={room.archived ? <ArchiveRestore size="1em" /> : <Archive size="1em" />}
           onClick={room.archived ? unarchive : () => setConfirming(true)}
           disabled={saving}
         >
@@ -1321,7 +1397,7 @@ function DangerSection({
         <Button
           variant="outlined"
           color="error"
-          startIcon={<DeleteOutline />}
+          startIcon={<Trash2 size="1em" />}
           onClick={() => {
             setRetire(false);
             setOpen(true);

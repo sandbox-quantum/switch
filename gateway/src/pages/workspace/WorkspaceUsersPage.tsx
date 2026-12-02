@@ -1,6 +1,7 @@
-import Add from "@mui/icons-material/Add";
+import { Plus } from "lucide-react";
 import { Alert, Box, Button, CircularProgress, Stack, Typography } from "@mui/material";
 import { useCallback, useState } from "react";
+import PageHeader from "../../components/PageHeader";
 import { useAuth } from "../../data/AuthContext";
 import { type Session, type TenantMembership, fetchMembers } from "../../data/api";
 import { type Capabilities, organizationAdmins } from "../../data/capabilities";
@@ -10,7 +11,7 @@ import UsersTable from "./UsersTable";
 import { useLoad } from "./useLoad";
 
 /** Workspace settings › Users: everyone in the workspace, and for those who
- * administer it, the invite links that bring people in. A member sees the
+ * administer it, the invitations that bring people in. A member sees the
  * roster read-only. */
 export default function WorkspaceUsersPage() {
   const { session, capabilities, refresh } = useAuth();
@@ -27,33 +28,26 @@ export default function WorkspaceUsersPage() {
 
   const tenant = session?.tenant ?? null;
   if (!session || !tenant) return <CircularProgress />;
-  const administers = capabilities.administersWorkspace;
+  const invites = capabilities.administersWorkspace && !capabilities.membersFromDirectory;
 
   return (
     <Box>
-      <Stack
-        direction="row"
-        spacing={2}
-        sx={{ alignItems: "flex-start", justifyContent: "space-between", mb: 3 }}
-      >
-        <Stack spacing={0.5}>
-          <Typography variant="h5">Users</Typography>
-          <Typography variant="body2" color="text.secondary">
+      <PageHeader
+        sx={{ mb: 3 }}
+        title={<Typography variant="h5">Users</Typography>}
+        description={
+          <Typography variant="body2" color="text.secondary" sx={{ mt: 0.5 }}>
             Everyone in {tenant.name}.
-            {!administers && " Ask a workspace admin to invite someone."}
           </Typography>
-        </Stack>
-        {administers && (
-          <Button
-            variant="contained"
-            startIcon={<Add />}
-            onClick={() => setInviteOpen(true)}
-            sx={{ flexShrink: 0 }}
-          >
-            Invite users
-          </Button>
-        )}
-      </Stack>
+        }
+        actions={
+          invites && (
+            <Button variant="contained" startIcon={<Plus size="1em" />} onClick={() => setInviteOpen(true)}>
+              Invite users
+            </Button>
+          )
+        }
+      />
       {(notice !== null || warning !== null) && (
         <Stack spacing={1.5} sx={{ mb: 3 }}>
           {notice !== null && (
@@ -80,10 +74,11 @@ export default function WorkspaceUsersPage() {
         onRemoved={onRemoved}
         onSessionChanged={refresh}
       />
-      {administers && (
+      {invites && (
         <CreateInvitationDialog
           open={inviteOpen}
           tenantId={tenant.id}
+          fromOrganization={false}
           workspaceName={tenant.name}
           emailEnabled={session.invite_email_enabled}
           onClose={() => setInviteOpen(false)}
@@ -134,10 +129,9 @@ function Roster({
           />
         )
       )}
-      {administers && (
+      {administers && !capabilities.membersFromDirectory && (
         <InviteLinksSection
           tenantId={tenant.id}
-          inOrganization={tenant.organization_id !== null}
           members={members.data}
         />
       )}

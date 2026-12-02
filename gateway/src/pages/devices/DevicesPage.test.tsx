@@ -1,91 +1,14 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { MemoryRouter, Route, Routes, useLocation } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { CloudMachine, WorkspaceDevice, WorkspaceManagedAgent } from "../../data/management";
+import { ALL_OFF } from "../../data/featureFlags";
 import { answer, signedInAs } from "../../test/signedIn";
-import DevicesPage, { withCloud } from "./DevicesPage";
+import { providersQueryClient } from "../ai-providers/DeviceProviders";
+import DevicesPage from "./DevicesPage";
+import { THEIRS, cloud, controller, device, managed, serve } from "./testFixtures";
 
 vi.mock("../../data/AuthContext", () => ({ useAuth: vi.fn() }));
 vi.mock("../../components/DataTable", () => import("../../test/FakeDataTable"));
-
-function device(id: string, extra: Partial<WorkspaceDevice> = {}): WorkspaceDevice {
-  return {
-    id,
-    name: id,
-    description: null,
-    kind: "console",
-    type: "computer",
-    platform: { os: "macos", arch: "arm64", os_version: "15" },
-    version: "0.9.14",
-    state: "online",
-    last_seen_at: "2026-11-12T10:00:00Z",
-    created_at: "2026-11-01T10:00:00Z",
-    owner_id: "u1",
-    owner_name: "Ada",
-    providers: ["claude"],
-    agents_total: 1,
-    agents_running: 1,
-    can_edit: true,
-    can_recheck: true,
-    can_remove: true,
-    ...extra,
-  };
-}
-
-function managed(id: string, extra: Partial<WorkspaceManagedAgent> = {}): WorkspaceManagedAgent {
-  return {
-    agent_id: id,
-    name: id,
-    display_name: null,
-    provider: "claude",
-    controller_id: "laptop",
-    controller_name: "laptop",
-    controller_kind: "console",
-    controller_state: "online",
-    desired_state: "running",
-    process: "running",
-    owner_id: "u1",
-    owner_name: "Ada",
-    can_edit: true,
-    can_delete: true,
-    ...extra,
-  };
-}
-
-function cloud(extra: Partial<CloudMachine> = {}): CloudMachine {
-  return {
-    machine_id: "m1",
-    state: "ready",
-    desired_state: "running",
-    stop_reason: null,
-    stopped_by_admin: false,
-    sleeping: false,
-    revision: 3,
-    error: null,
-    error_code: null,
-    retain_until: null,
-    heartbeat_at: "2026-11-12T10:00:00Z",
-    controller_id: null,
-    ...extra,
-  };
-}
-
-const THEIRS = device("grace-laptop", {
-  owner_id: "u2",
-  owner_name: "Grace",
-  can_edit: false,
-  can_recheck: false,
-});
-
-function serve(devices: WorkspaceDevice[], agents: WorkspaceManagedAgent[] = [], machines: CloudMachine[] = []) {
-  return answer({
-    "GET /management/workspace": [200, { devices, managed_agents: agents, operations: [] }],
-    "GET /hosted-machines": [200, { available: machines.length > 0, machines }],
-    "GET /management/providers": [200, { providers: [{ id: "claude", label: "Claude Code", advanced_fields: [] }] }],
-    "DELETE /management/controllers/grace-laptop": [200, { ok: true }],
-    "DELETE /agents/theirs": [200, { ok: true, bridge_cleanup_failures: [] }],
-    "POST /management/operations": [201, { id: "op1" }],
-  });
-}
 
 /** The items of a row's "…" menu: each label, with its reason when it is unavailable. */
 async function menuOf(rowId: string, name: string): Promise<string[]> {
@@ -95,30 +18,66 @@ async function menuOf(rowId: string, name: string): Promise<string[]> {
     .map((item) => item.textContent ?? "");
 }
 
+function Where() {
+  const location = useLocation();
+  return <p>At {location.pathname}</p>;
+}
+
+function renderAt(path = "/settings/devices") {
+  return render(
+    <MemoryRouter initialEntries={[path]}>
+      <Routes>
+        <Route path="/settings/devices" element={<DevicesPage />} />
+        <Route path="/settings/devices/:deviceId" element={<Where />} />
+      </Routes>
+    </MemoryRouter>,
+  );
+}
+
+/** A device's card, by the name on it. */
+async function card(name: string): Promise<HTMLElement> {
+  const label = await screen.findByText(name, { selector: "div" });
+  return label.closest('[role="button"]') as HTMLElement;
+}
+
 describe("DevicesPage", () => {
   afterEach(() => {
     cleanup();
+    providersQueryClient.clear();
     vi.unstubAllGlobals();
   });
 
-  it("shows an admin everyone's devices, removing anyone's and refreshing their own", async () => {
+  it("shows an admin everyone's devices as Switch Console's cards, each with its owner, opening its page", async () => {
     signedInAs("admin");
-    serve([device("laptop"), THEIRS]);
-    render(<DevicesPage />);
+    serve([device("laptop"), THEIRS], [managed("helper")]);
+    renderAt();
 
-    expect(await screen.findByText("The devices that run agents in Acme.")).toBeTruthy();
-    expect(within(screen.getByTestId("row-grace-laptop")).getByText("Grace")).toBeTruthy();
-    expect(within(screen.getByTestId("row-laptop")).getByText("1 of 1 running")).toBeTruthy();
-    expect(await menuOf("grace-laptop", "grace-laptop")).toEqual(["Remove"]);
+    expect(await screen.findByText("Devices that host agents in Acme, yours and everyone else's.")).toBeTruthy();
+    expect(within(await card("grace-laptop")).getByText("Grace · No agents")).toBeTruthy();
+    expect(within(await card("laptop")).getByText("Ada · 1 agent")).toBeTruthy();
+    fireEvent.click(await card("grace-laptop"));
+    expect(await screen.findByText("At /settings/devices/grace-laptop")).toBeTruthy();
   });
 
-  it("removes someone else's device, saying whose it is", async () => {
+  it("shows a member their own devices, without owners, and the removed ones folded away", async () => {
+    signedInAs("member");
+    serve([device("laptop")], [], [], [controller(device("old-box"), { state: "revoked", revoked_at: "2026-11-01T10:00:00Z" })]);
+    renderAt();
+
+    expect(await screen.findByText("Devices that host your agents in Acme.")).toBeTruthy();
+    expect(within(await card("laptop")).getByText("No agents")).toBeTruthy();
+    expect(screen.queryByText("old-box")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: /Removed/ }));
+    expect(await card("old-box")).toBeTruthy();
+  });
+
+  it("removes someone else's device from its card, saying whose it is", async () => {
     signedInAs("admin");
     const calls = serve([THEIRS]);
-    render(<DevicesPage />);
+    renderAt();
 
-    await menuOf("grace-laptop", "grace-laptop");
-    fireEvent.click(screen.getByRole("menuitem", { name: /Remove/ }));
+    fireEvent.click(within(await card("grace-laptop")).getByRole("button", { name: "grace-laptop actions" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: /Remove/ }));
     const dialog = await screen.findByRole("dialog");
     expect(within(dialog).getByText(/Grace's device grace-laptop stops running agents/)).toBeTruthy();
     expect(within(dialog).getByText(/The agent on it stops, and runs again once it's put on another device/)).toBeTruthy();
@@ -128,108 +87,59 @@ describe("DevicesPage", () => {
     expect(calls.some((call) => call.method === "DELETE" && call.path === "/management/controllers/grace-laptop")).toBe(true);
   });
 
-  it("says why an offline device can't be refreshed", async () => {
+  it("renames your own device from its card", async () => {
     signedInAs("member");
-    serve([device("laptop", { state: "offline" })]);
-    render(<DevicesPage />);
+    serve([device("laptop")]);
+    renderAt();
 
-    expect(await screen.findByText("Your devices that run agents in Acme.")).toBeTruthy();
-    expect(await menuOf("laptop", "laptop")).toEqual(["Refreshlaptop is offline.", "Edit", "Remove"]);
+    fireEvent.click(within(await card("laptop")).getByRole("button", { name: "laptop actions" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: /Rename/ }));
+    expect(await screen.findByRole("dialog")).toBeTruthy();
+    expect(screen.getByDisplayValue("laptop")).toBeTruthy();
   });
 
-  it("asks an online device to report in", async () => {
-    signedInAs("member");
-    const calls = serve([device("laptop")]);
-    render(<DevicesPage />);
+  it("shows your cloud device while Switch sets it up, and filters by it where Switch Cloud is offered", async () => {
+    signedInAs("member", { ...ALL_OFF, hosted_agents: true });
+    serve([device("laptop")], [], [cloud({ state: "provisioning" })]);
+    renderAt();
 
-    await menuOf("laptop", "laptop");
-    fireEvent.click(screen.getByRole("menuitem", { name: /Refresh/ }));
-
-    expect(await screen.findByText("Asked laptop to report in.")).toBeTruthy();
-    const asked = calls.filter((call) => call.method === "POST" && call.path === "/management/operations");
-    expect(asked.map((call) => call.body)).toEqual([
-      { controller_id: "laptop", agent_id: null, kind: "provider.recheck", params: { provider: "claude" } },
-    ]);
+    expect(await card("Switch Cloud")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Switch Cloud" }));
+    await waitFor(() => expect(screen.queryByText("laptop", { selector: "div" })).toBeNull());
+    expect(await card("Switch Cloud")).toBeTruthy();
   });
 
-  it("shows the owner's cloud device as Switch Console does, with nothing of it to rename or remove", async () => {
+  it("offers no Switch Cloud filter where Switch Cloud is not offered", async () => {
     signedInAs("member");
-    serve(
-      [device("cloud-1", { name: "Switch cloud", kind: "ec2", type: "cloud", can_edit: false, can_remove: false })],
-      [],
-      [cloud({ controller_id: "cloud-1", sleeping: true })],
-    );
-    render(<DevicesPage />);
+    serve([device("laptop")]);
+    renderAt();
 
-    const row = within(await screen.findByTestId("row-cloud-1"));
-    expect(row.getByText("Sleeping")).toBeTruthy();
-    expect(row.getByText("Cloud")).toBeTruthy();
-    expect(await menuOf("cloud-1", "Switch cloud")).toEqual([
-      "Refresh",
-      "Stop",
-      "EditSwitch manages cloud devices.",
-      "RemoveSwitch manages cloud devices.",
-    ]);
+    expect(await card("laptop")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Switch Cloud" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Computers" })).toBeTruthy();
   });
 
-  it("offers an admin nothing to do with someone else's cloud device", async () => {
-    signedInAs("admin");
-    serve([
-      device("grace-cloud", {
-        name: "Switch cloud",
-        kind: "ec2",
-        type: "cloud",
-        owner_id: "u2",
-        owner_name: "Grace",
-        can_edit: false,
-        can_recheck: false,
-        can_remove: false,
-      }),
-    ]);
-    render(<DevicesPage />);
+  it("opens the device's page from a link to the old details", async () => {
+    signedInAs("member");
+    serve([device("laptop")]);
+    renderAt("/settings/devices?device=laptop");
 
-    const row = within(await screen.findByTestId("row-grace-cloud"));
-    expect(row.getByText("Cloud")).toBeTruthy();
-    expect(row.getByText("Online")).toBeTruthy();
-    expect(row.queryByRole("button")).toBeNull();
+    expect(await screen.findByText("At /settings/devices/laptop")).toBeTruthy();
   });
 
-  it("holds the cloud device's actions while one is on its way", async () => {
+  it("opens Add device", async () => {
     signedInAs("member");
-    serve([], [], [cloud({ state: "ready" })]);
-    const answered = vi.mocked(fetch);
-    let release: (response: Response) => void = () => {};
-    const served = answered.getMockImplementation();
-    answered.mockImplementation(async (input, init) =>
-      String(input).endsWith("/lifecycle")
-        ? new Promise<Response>((resolve) => {
-            release = resolve;
-          })
-        : (served as typeof fetch)(input, init),
-    );
-    render(<DevicesPage />);
+    serve([device("laptop")], [], [], [], { "POST /management/enrollment-codes": [201, { code: "ABCD-1234", expires_at: "2026-11-12T11:00:00Z", server_url: null }] });
+    renderAt();
 
-    await menuOf("cloud:m1", "Switch cloud");
-    fireEvent.click(screen.getByRole("menuitem", { name: /Stop/ }));
-    expect(await menuOf("cloud:m1", "Switch cloud")).toContain("StopWaiting for your cloud device to answer.");
-    release(new Response(JSON.stringify({ machine: cloud({ desired_state: "stopped" }) }), { status: 200 }));
-    expect(await screen.findByText("Stopping your cloud device.")).toBeTruthy();
-  });
-
-  it("shows a cloud device still being set up", async () => {
-    signedInAs("member");
-    serve([], [], [cloud({ state: "provisioning" })]);
-    render(<DevicesPage />);
-
-    const row = within(await screen.findByTestId("row-cloud:m1"));
-    expect(row.getByText("Switch cloud")).toBeTruthy();
-    expect(row.getByText("Provisioning")).toBeTruthy();
+    fireEvent.click(await screen.findByRole("button", { name: "Add device" }));
+    expect(await screen.findByRole("dialog")).toBeTruthy();
   });
 
   it("disables what an agent on an offline device can't do, with the reason", async () => {
     signedInAs("member");
     serve([device("laptop", { state: "offline" })], [managed("helper", { controller_state: "offline" })]);
-    render(<DevicesPage />);
+    renderAt();
 
     // Pausing is kept for when the device is back; restarting is only for now.
     expect(await menuOf("helper", "helper")).toEqual([
@@ -256,7 +166,7 @@ describe("DevicesPage", () => {
       "GET /management/providers": [200, { providers: [] }],
       "PATCH /management/agents/helper": [200, {}],
     });
-    render(<DevicesPage />);
+    renderAt();
 
     await menuOf("helper", "helper");
     fireEvent.click(screen.getByRole("menuitem", { name: /Pause/ }));
@@ -265,35 +175,13 @@ describe("DevicesPage", () => {
     expect(calls.find((call) => call.method === "PATCH")?.body).toEqual({ desired_state: "stopped" });
   });
 
-  it("says why a removal was refused when the device went in the meantime", async () => {
-    signedInAs("admin");
-    answer({
-      "GET /management/workspace": [200, { devices: [THEIRS], managed_agents: [], operations: [] }],
-      "GET /hosted-machines": [200, { available: false, machines: [] }],
-      "GET /management/providers": [200, { providers: [] }],
-      "DELETE /management/controllers/grace-laptop": [
-        404,
-        { error: { code: "not_found", message: "Controller not found.", retryable: false } },
-      ],
-    });
-    render(<DevicesPage />);
-
-    await menuOf("grace-laptop", "grace-laptop");
-    fireEvent.click(screen.getByRole("menuitem", { name: /Remove/ }));
-    const dialog = await screen.findByRole("dialog");
-    fireEvent.click(within(dialog).getByRole("button", { name: "Remove" }));
-
-    expect(await within(dialog).findByText("Controller not found.")).toBeTruthy();
-    expect(screen.queryByText("Removed grace-laptop.")).toBeNull();
-  });
-
   it("lets an admin stop managing or delete someone else's agent, and nothing more", async () => {
     signedInAs("admin");
     const calls = serve(
       [THEIRS],
       [managed("theirs", { owner_id: "u2", owner_name: "Grace", controller_id: "grace-laptop", controller_name: "grace-laptop", can_edit: false })],
     );
-    render(<DevicesPage />);
+    renderAt();
 
     expect(await menuOf("theirs", "theirs")).toEqual(["Stop managing", "Delete"]);
     fireEvent.click(screen.getByRole("menuitem", { name: /Delete/ }));
@@ -312,25 +200,9 @@ describe("DevicesPage", () => {
       "GET /hosted-machines": [200, { available: false, machines: [] }],
       "GET /management/providers": [200, { providers: [] }],
     });
-    render(<DevicesPage />);
+    renderAt();
 
-    await waitFor(() => expect(screen.getByText(/Couldn't load the devices: boom/)).toBeTruthy());
-  });
-});
-
-describe("withCloud", () => {
-  const owner = { id: "u1", name: "Ada" };
-
-  it("puts the machine on the row of the controller it enrolled as", () => {
-    const rows = withCloud([device("cloud-1", { kind: "ec2", type: "cloud" })], [cloud({ controller_id: "cloud-1" })], owner, 0);
-    expect(rows.map((row) => [row.id, row.cloud?.label])).toEqual([["cloud-1", "Ready"]]);
-  });
-
-  it("gives a machine that has not enrolled yet a row of its own", () => {
-    const rows = withCloud([device("laptop")], [cloud()], owner, 0);
-    expect(rows.map((row) => [row.id, row.type, row.owner_name])).toEqual([
-      ["laptop", "computer", "Ada"],
-      ["cloud:m1", "cloud", "Ada"],
-    ]);
+    // The list is read once more before it is given up on.
+    await waitFor(() => expect(screen.getByText(/Couldn.t load the devices: boom/)).toBeTruthy(), { timeout: 3000 });
   });
 });

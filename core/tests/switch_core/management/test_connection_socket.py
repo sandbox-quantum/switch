@@ -45,7 +45,10 @@ class _AuthenticatedAs:
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         scope["controller"] = ControllerPrincipal(
-            controller_id=CONTROLLER, owner_id="owner-1", tenant_id="tenant-1"
+            controller_id=CONTROLLER,
+            owner_id="owner-1",
+            tenant_id="tenant-1",
+            key_id=None,
         )
         await self.app(scope, receive, send)
 
@@ -188,6 +191,67 @@ def test_a_refused_attach_is_a_refused_frame_then_4000_plus_the_status(
     assert refused["data"]["status"] == 404
     assert refused["data"]["detail"]["code"] == "unknown_connection"
     assert closed.value.code == 4404
+
+
+class _GoneBeforeAnySend:
+    """A controller that hung up as soon as the socket was accepted: every
+    send fails the way uvicorn's does once the peer has closed."""
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        async def failing_send(message: dict[str, Any]) -> None:
+            if message["type"] in ("websocket.send", "websocket.close"):
+                raise OSError("client disconnected")
+            await send(message)
+
+        await self.app(scope, receive, failing_send)
+
+
+async def test_a_refusal_to_a_controller_already_gone_is_not_an_error(
+    calls: _Calls, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def attach_stream(**kwargs: Any) -> AsyncGenerator[dict[str, Any]]:
+        raise controller_routes._connection_refusal(
+            UnknownControllerConnectionError("c1")
+        )
+
+    monkeypatch.setattr(controller_routes, "attach_stream", attach_stream)
+    app = FastAPI()
+    app.include_router(controller_routes.router)
+    app.dependency_overrides[get_protocol] = lambda: None
+    app.dependency_overrides[get_authenticator] = lambda: None
+    app.dependency_overrides[get_management] = lambda: None
+    app.dependency_overrides[get_management_session_factory] = lambda: None
+    asgi = _AuthenticatedAs(_GoneBeforeAnySend(app))
+
+    sent: list[dict[str, Any]] = []
+    incoming = iter([{"type": "websocket.connect"}])
+
+    async def receive() -> dict[str, Any]:
+        return next(incoming, {"type": "websocket.disconnect", "code": 1000})
+
+    async def send(message: dict[str, Any]) -> None:
+        sent.append(message)
+
+    scope: dict[str, Any] = {
+        "type": "websocket",
+        "asgi": {"version": "3.0"},
+        "path": f"/v1/controllers/{CONTROLLER}/connection/ws",
+        "raw_path": f"/v1/controllers/{CONTROLLER}/connection/ws".encode(),
+        "query_string": b"connection_id=c1&generation=7",
+        "headers": [],
+        "scheme": "ws",
+        "server": ("test", 80),
+        "client": ("test", 1234),
+        "root_path": "",
+        "subprotocols": [],
+    }
+
+    await asgi(scope, receive, send)  # returns rather than raising
+
+    assert [message["type"] for message in sent] == ["websocket.accept"]
 
 
 def test_a_controller_speaking_protocol_1_is_refused(client: TestClient) -> None:

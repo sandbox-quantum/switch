@@ -1,6 +1,4 @@
-import CheckCircleOutline from "@mui/icons-material/CheckCircleOutline";
-import ContentCopyOutlined from "@mui/icons-material/ContentCopyOutlined";
-import OpenInNewOutlined from "@mui/icons-material/OpenInNewOutlined";
+import { CircleCheck, Copy, ExternalLink } from "lucide-react";
 import { Alert, Box, Button, CircularProgress, Stack, Typography } from "@mui/material";
 import { Fragment, useCallback, useEffect, useRef, useState } from "react";
 import {
@@ -266,7 +264,7 @@ export default function LinkConfirmation({
     }
   };
 
-  const handle = accountHandle(target.username);
+  const handle = target.displayName ?? accountHandle(target.username);
   // The whole command, since that is what gets posted: the code alone would
   // be retyped around.
   const command = code === null ? null : (commandsIn(code.code.instructions)[0] ?? code.code.code);
@@ -345,7 +343,7 @@ export default function LinkConfirmation({
   if (confirmed) {
     return (
       <Stack direction="row" spacing={1} alignItems="center" sx={{ color: "var(--sw-success-text)" }}>
-        <CheckCircleOutline fontSize="small" />
+        <CircleCheck size={18} />
         <Typography ref={lead} tabIndex={-1} variant="body2" sx={{ ...LEAD_SX, color: "inherit", fontWeight: 600 }}>
           {linkedText}
         </Typography>
@@ -437,7 +435,7 @@ export default function LinkConfirmation({
       <Button
         variant="outlined"
         size="small"
-        startIcon={<ContentCopyOutlined fontSize="small" />}
+        startIcon={<Copy size={18} />}
         disabled={command === null || expired}
         onClick={() => void copy()}
         sx={{ flexShrink: 0 }}
@@ -459,7 +457,7 @@ export default function LinkConfirmation({
     openUrl && (
       <Button
         variant={expired ? "outlined" : emphasis}
-        startIcon={<OpenInNewOutlined fontSize="small" />}
+        startIcon={<ExternalLink size={18} />}
         href={openUrl}
         target="_blank"
         rel="noreferrer noopener"

@@ -25,7 +25,7 @@ params:
     required: false
   bypass:
     type: boolean
-    label: Go ahead without asking
+    label: Agents can bypass permissions
     description: Let the agents run every command and file change without asking anyone first. Unsafe; off by default, so they ask before anything risky.
     default: false
     input: advanced
@@ -99,6 +99,7 @@ resources:
     name: "Event - {event}"
     description: "Event planning for {event} on {date}. Logistics, speaker coordination, and attendee tracking."
     bridge: "{bridge}"
+    channel_type: channel_private
     agents: [event_coordinator, attendee_analyst]
     users:
       - {if: "{bridge}", value: ["{$creator}"]}

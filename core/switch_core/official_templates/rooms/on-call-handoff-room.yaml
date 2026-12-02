@@ -20,7 +20,7 @@ params:
     required: false
   bypass:
     type: boolean
-    label: Go ahead without asking
+    label: Agents can bypass permissions
     description: Let the agent run every command and file change without asking anyone first. Unsafe; off by default, so it asks before anything risky.
     default: false
     input: advanced
@@ -60,6 +60,7 @@ resources:
     name: "{team} - On-Call Handoff"
     description: "On-call shift handoffs for {team}. Passing context on active issues and known risks."
     bridge: "{bridge}"
+    channel_type: channel_private
     agents: [handoff_summarizer]
     users:
       - {if: "{bridge}", value: ["{$creator}"]}

@@ -22,6 +22,7 @@ from fastapi import FastAPI
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from switch_core.box_cluster import box_cluster_on
 from switch_core.db.models import (
     TENANT_ZERO_ID,
     AgentController,
@@ -41,7 +42,12 @@ from switch_core.db.stores.hosted_machine_store import (
     workspace_on,
     workspaces_on,
 )
-from switch_core.gateway import cloud_controllers, hosted_controller, hosted_machines
+from switch_core.gateway import (
+    cloud_controllers,
+    hosted_controller,
+    hosted_machines,
+    hosted_sweep,
+)
 from switch_core.gateway.auth import get_current_user
 from switch_core.gateway.cloud_controllers import (
     set_cloud_enrollment,
@@ -61,7 +67,12 @@ from switch_core.observability.metrics import MetricsRegistry, install, uninstal
 from switch_core.process_lease import ProcessLeases
 from switch_core.providers.hosted import HostedControllerSettings
 from switch_core.tenant_context import tenant_scope
-from tests.switch_core.hosted_machine_helpers import add_tenant
+from tests.switch_core.hosted_machine_helpers import (
+    add_tenant,
+    box_takes_its_workspace,
+    no_revoke,
+    place_managed_agent,
+)
 from tests.switch_core.management.harness import (
     TEST_KEYRING,
     Harness,
@@ -123,6 +134,7 @@ def _hosted_app(
     app = FastAPI()
     app.state.hosted_controller_settings = HostedControllerSettings(
         allowed_tenant_ids=[require_tenant_id()],
+        allowed_user_ids=["*"] if box_cluster_on() else None,
         token=TOKEN,
         agent_api_endpoint=API_ENDPOINT,
     )
@@ -132,7 +144,14 @@ def _hosted_app(
         keyring=TEST_KEYRING,
         hosted_idle_stop_minutes=30,
         hosted_disk_retention_days=7,
+        # No onboarding grace unless a test asks: today's rules.
+        hosted_onboarding_grace_hours=0,
         hosted_launch_capacity=1,
+        hosted_launch_capacity_per_workspace=0,
+        hosted_boxes_per_person=0,
+        hosted_pool_size=0,
+        hosted_provisions_per_minute=5,
+        hosted_box_ceiling=50,
         hosted_agents_enabled=True,
         third_party_avatars_enabled=True,
     )
@@ -153,9 +172,23 @@ def _hosted_app(
     )
 
 
+async def _swept(
+    session_factory: async_sessionmaker[AsyncSession], hosted: httpx.AsyncClient
+) -> None:
+    """Core's own pass of the sweep (`hosted_sweep`), with the hosted app's
+    config and settings: the controller's poll itself sweeps nothing."""
+    app = hosted._transport.app  # type: ignore[attr-defined]
+    config = app.dependency_overrides[get_config]()
+    settings = app.state.hosted_controller_settings
+    assert await hosted_sweep.sweep_once(session_factory, config, lambda: settings)
+
+
 async def _claim(
     session_factory: async_sessionmaker[AsyncSession], owner: User
 ) -> CloudMachine:
+    """The owner's v1 machine, from before the freeze: these tests drive the
+    v1 controller's own flow, which existing v1 machines keep (no claim makes
+    one now, so the row is marked v1 after it)."""
     async with session_factory() as session:
         await lock_claims(session)
         claimed = await CloudMachineStore().claim(
@@ -164,8 +197,13 @@ async def _claim(
             owner_id=owner.id,
             capacity=1,
             now=datetime.now(UTC),
+            revoke=no_revoke,
+            per_workspace=0,
+            per_person=0,
+            pool_pick=None,
         )
         machine = claimed.machine
+        machine.backend = "vm"
         await session.commit()
         return machine
 
@@ -207,6 +245,7 @@ async def _update(
         assert machine is not None
         for key, value in values.items():
             setattr(machine, key, value)
+        await box_takes_its_workspace(session_factory, machine)
         await session.commit()
 
 
@@ -498,7 +537,8 @@ class TestControllerMachines:
                 )
                 await report_status(client, controller, 4)  # type: ignore[arg-type]
                 assert reported.events("cloud_machine_ready")[1] == {
-                    "new_machine": False
+                    "new_machine": False,
+                    "backend": "vm",
                 }
                 # A's metric agrees: the second ready is a restart.
                 restarted = [
@@ -651,6 +691,7 @@ class TestControllerMachines:
             heartbeat_at=now - heartbeat_age,
         )
         async with _hosted_app(harness.session_factory, owner) as hosted:
+            await _swept(harness.session_factory, hosted)
             listed = await hosted.get("/hosted-controller/machines", headers=HEADERS)
         assert listed.status_code == 200, listed.text
         after = await _machine(harness.session_factory, machine.id)
@@ -692,6 +733,7 @@ class TestControllerMachines:
                 heartbeat=_heartbeat(workspace.id, now, 0),
                 heartbeat_at=now,
             )
+            await _swept(harness.session_factory, hosted)
             listed = await hosted.get("/hosted-controller/machines", headers=HEADERS)
         assert listed.status_code == 200, listed.text
         after = await _machine(harness.session_factory, machine.id)
@@ -781,6 +823,7 @@ class TestControllerMachines:
                         desired_state=row.desired_state,
                         heartbeat=row.heartbeat,
                         heartbeat_at=row.heartbeat_at,
+                        backend=row.backend,
                     )
                 ],
                 datetime.now(UTC),
@@ -828,7 +871,8 @@ class TestControllerMachines:
                     "provisioning",
                     "running",
                 )
-                assert gauges(booting) == ({"vm": 0}, {"vm": 0})
+                kind = booting.backend
+                assert gauges(booting) == ({"vm": 0, "box": 0}, {"vm": 0, "box": 0})
 
                 # The reconciler sees it running at the new revision, then its
                 # controller's first report makes it ready.
@@ -840,7 +884,9 @@ class TestControllerMachines:
                 await report_status(client, controller, 1)  # type: ignore[arg-type]
                 ready = await _machine(harness.session_factory, machine.id)
                 assert ready.state == "ready"
-                assert gauges(ready) == ({"vm": 1}, {"vm": 1})
+                expected, reporting = gauges(ready)
+                assert expected[kind] == 1
+                assert reporting[kind] == 1
 
     async def test_a_login_problem_is_logged_once_when_it_first_shows(
         self,
@@ -850,13 +896,15 @@ class TestControllerMachines:
     ) -> None:
         """A provider login that is missing or expired is counted in the kept
         summary on every report, but logged only on the first report showing
-        it, with fixed words and the machine id."""
+        it, with fixed words and the machine id. Only a provider an agent on
+        the controller runs counts: the others' logins are nobody's problem."""
         owner = await add_member(harness.session_factory, "ada")
         machine = await _claim(harness.session_factory, owner)
         providers = [
             provider("claude", auth="expired"),
             provider("codex", installed=False, auth="missing"),
-            provider("cursor"),
+            provider("cursor", auth="missing"),
+            provider("opencode"),
         ]
         async with _hosted_app(harness.session_factory, owner) as hosted:
             code = (await _prepare(hosted, machine.id))["controllers"][0][
@@ -877,6 +925,14 @@ class TestControllerMachines:
                     harness=harness,
                     headers=bearer(token.json()["access_token"]),
                 )
+                async with harness.session_factory() as session:
+                    await place_managed_agent(
+                        session,
+                        owner_id=owner.id,
+                        controller_id=enrolled["controller_id"],
+                        name="claude-agent",
+                    )
+                    await session.commit()
                 with caplog.at_level(logging.INFO, logger=cloud_controllers.__name__):
                     for seq in (1, 2):
                         response = await report_status(
@@ -1024,7 +1080,7 @@ async def test_a_controller_machine_needs_agent_management(
             f"/hosted-controller/machines/{machine.id}/prepare", headers=HEADERS
         )
     assert response.status_code == 409, response.text
-    assert "agent_management feature flag" in response.json()["detail"]
+    assert "need agent management" in response.json()["detail"]
 
 
 def test_a_waking_machine_is_judged_by_its_last_report() -> None:
@@ -1039,7 +1095,7 @@ def test_a_waking_machine_is_judged_by_its_last_report() -> None:
         last_seen_at=now - timedelta(hours=2),
         status={"providers": [{"provider": "claude", "installed": True, "auth": "ok"}]},
     )
-    leases = ProcessLeases(read_at=now, leases={})
+    leases = ProcessLeases(read_at=now, leases={}, read_mono=0.0)
     asleep = placement_refusal(
         controller, "claude", leases=leases, now=now, interval_seconds=60, waking=False
     )

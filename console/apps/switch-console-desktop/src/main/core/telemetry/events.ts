@@ -17,7 +17,7 @@ import type {
  * `unknown` is sent rather than guessed when the record that would say has gone
  * — a wrong answer here would be indistinguishable from a real one.
  */
-export type TelemetryLocationKind = 'local' | 'remote' | 'unknown';
+export type TelemetryLocationKind = 'local' | 'remote' | 'cloud' | 'unknown';
 
 /**
  * Which kind of launch an event belongs to: `new` on an installation's very
@@ -143,6 +143,7 @@ export type TelemetryCliFailure =
   | 'permission_denied'
   | 'command_failed'
   | 'process_open_failed'
+  | 'missing_prerequisite'
   | 'not_detected_after_install'
   | 'not_detected_after_update'
   | 'still_present'
@@ -188,7 +189,23 @@ export type TelemetryBridgePlatform =
   | 'unknown'
   | (string & { readonly [platformKeyBrand]: true });
 
-export type TelemetryBridgeFailure = 'none' | 'unauthenticated' | 'forbidden' | 'invalid' | 'error';
+/**
+ * Why connecting a messaging app failed. `unreachable` is the server's host
+ * known to be down before anything was asked of it.
+ */
+export type TelemetryBridgeFailure =
+  | 'none'
+  | 'unauthenticated'
+  | 'forbidden'
+  | 'invalid'
+  | 'unreachable'
+  | 'error';
+
+/**
+ * How a messaging app was connected: `credentials`, its own app's tokens
+ * pasted in; `app_install`, the server's own app approved in the browser.
+ */
+export type TelemetryBridgeMethod = 'credentials' | 'app_install';
 
 /**
  * How linking a messaging account came out. `pending` is a link the server is
@@ -255,6 +272,13 @@ export type TelemetryChatKind = 'direct' | 'group' | 'unknown';
 
 /** Whom a message named: nobody, an agent, a person, or both. Never which. */
 export type TelemetryChatMentions = 'none' | 'agent' | 'person' | 'both';
+
+/**
+ * Whether a message went to the person's own switch-buddy, in a direct chat.
+ * `unknown` when the chat could not be read to say: the chats list does not
+ * hold it and the server's own list could not be read in time.
+ */
+export type TelemetryToBuddy = 'yes' | 'no' | 'unknown';
 
 /** How a room came to be made: the Create room dialog, or a template run. */
 export type TelemetryRoomCreateSource = 'dialog' | 'template';
@@ -353,23 +377,62 @@ export type TelemetrySessionProvisionTrigger = Exclude<SessionProvisionTrigger, 
 
 /**
  * Which setting was changed. The keys of the app's settings, and nothing else,
- * less the two the app writes as it goes rather than a person setting them:
+ * less the one the app writes as it goes rather than a person setting it:
  * `telemetry`, which the first-run notice records the moment it is shown and
- * whose own answer is `telemetry_consent_changed`, and `onboarding`.
+ * whose own answer is `telemetry_consent_changed`.
  */
-export type TelemetrySettingKey = Exclude<AppSettingsKeyName, 'telemetry' | 'onboarding'>;
+export type TelemetrySettingKey = Exclude<AppSettingsKeyName, 'telemetry'>;
 
 /** How a search ended. The search's own union, reused rather than restated. */
 export type TelemetrySearchStatus = SearchStatus;
 
 /**
- * The kinds of server this install can hold. Named once, used by six events.
- * `cloud` is Switch Cloud, the server this build offers by name; `external` is
- * any other server someone registered by address. `unknown` is a server
- * registered by address while this build names a Cloud whose address it cannot
- * read, so neither of those two could be told apart.
+ * The kinds of server this install can hold. Named once, used by every event
+ * about a server. `cloud` is Switch Cloud: a server that says it is
+ * (`deployment_kind` on its `/gateway/auth/config`), or before it has said,
+ * the address this build names for it. `external` is any other server someone
+ * registered by address. `unknown` is a server that has not said, registered
+ * while this build names a Cloud whose address it cannot read, so neither of
+ * those two could be told apart, or a server an event could not find.
  */
 export type TelemetryServerKind = 'local' | 'remote_managed' | 'external' | 'cloud' | 'unknown';
+
+/**
+ * What was done with a person's cloud machine on Switch Cloud: warmed as they
+ * sign in (`warm`), started, stopped or retried from its card, or started by
+ * the server as a sign-up made the account (`sign_up`).
+ */
+export type TelemetryCloudMachineAction = 'warm' | 'start' | 'stop' | 'retry' | 'sign_up';
+
+/**
+ * Why a cloud machine call failed. `not_offered`: the server does not turn
+ * cloud machines on. `unavailable`: a sign-up the server did not start a
+ * machine for. The rest as for other calls to a server.
+ */
+export type TelemetryCloudMachineFailure =
+  | 'none'
+  | 'not_offered'
+  | 'unavailable'
+  | 'unauthenticated'
+  | 'refused'
+  | 'unreachable'
+  | 'server_error'
+  | 'error';
+
+/**
+ * Why creating or joining a workspace failed. `conflict` is the server's 409:
+ * a name taken, or the account already has the organization it may create.
+ * `refused` its other refusals, an invitation used or expired among them.
+ */
+export type TelemetryWorkspaceFailure =
+  | 'none'
+  | 'conflict'
+  | 'refused'
+  | 'not_found'
+  | 'unauthenticated'
+  | 'unreachable'
+  | 'server_error'
+  | 'error';
 
 /**
  * Why registering a server by address failed: the address is already another
@@ -435,6 +498,8 @@ export type TelemetryEventMap = {
     outcome: TelemetryOutcome;
     failure_reason: TelemetryAgentCreateFailure;
     entry_point: TelemetryEntryPoint;
+    /** The server the agent is on, or `unknown` for one that is linked to none. */
+    server_kind: TelemetryServerKind;
   };
   /**
    * An agent already set up in a directory on a host was loaded into this app
@@ -464,6 +529,8 @@ export type TelemetryEventMap = {
     has_initial_prompt: boolean;
     /** Whether a Switch room was chosen before the session was created. */
     connected_to_room: boolean;
+    /** The server the session's agent is on, or `unknown`. */
+    server_kind: TelemetryServerKind;
   };
   /**
    * A session this app found on a host rather than started: the poll that
@@ -546,9 +613,14 @@ export type TelemetryEventMap = {
   update_install_started: {
     outcome: 'failure';
   };
-  /** A messaging platform was connected to a server. */
+  /**
+   * A messaging platform was connected to a server. An app install finishes in
+   * the browser, so its success is reported when the new connection shows up
+   * while Switch Console waits for it; one never finished reports nothing.
+   */
   bridge_connected: {
     bridge_platform: TelemetryBridgePlatform;
+    method: TelemetryBridgeMethod;
     outcome: TelemetryOutcome;
     failure_reason: TelemetryBridgeFailure;
   };
@@ -691,6 +763,38 @@ export type TelemetryEventMap = {
     server_kind: TelemetryServerKind;
   };
   /**
+   * Something was done with the person's cloud machine on Switch Cloud, and
+   * how it went: the machine every agent of theirs runs on there, so a warm-up
+   * that fails is a first run that cannot finish.
+   */
+  cloud_machine_action: {
+    action: TelemetryCloudMachineAction;
+    server_kind: TelemetryServerKind;
+    outcome: TelemetryOutcome;
+    failure_reason: TelemetryCloudMachineFailure;
+  };
+  /**
+   * A workspace was created, or creating one failed: with an organization of
+   * its own (`new_organization`, as the first run does) or added to the
+   * organization of the workspace open (`added_to_organization`).
+   */
+  workspace_created: {
+    kind: 'new_organization' | 'added_to_organization';
+    server_kind: TelemetryServerKind;
+    outcome: TelemetryOutcome;
+    failure_reason: TelemetryWorkspaceFailure;
+  };
+  /**
+   * A workspace was joined, or joining failed: from an invite link, from an
+   * invitation to the account's address, or as one open to its domain.
+   */
+  workspace_joined: {
+    via: 'invite_link' | 'invitation' | 'domain';
+    server_kind: TelemetryServerKind;
+    outcome: TelemetryOutcome;
+    failure_reason: TelemetryWorkspaceFailure;
+  };
+  /**
    * A step of a remote host's setup was run.
    *
    * A skip is worth counting separately from a failure: it is someone deciding
@@ -721,6 +825,12 @@ export type TelemetryEventMap = {
   managed_server_action: {
     action: TelemetryManagedServerAction;
     target: 'local' | 'remote';
+    /**
+     * `user`: someone asked for it. `automatic`: Switch Console did it by
+     * itself, starting a server that was running when it last quit, or
+     * bringing one up to date at launch.
+     */
+    trigger: 'user' | 'automatic';
     outcome: TelemetryOutcome;
     failure_reason: TelemetryManagedServerFailure;
     docker_available: TelemetryDockerAvailability;
@@ -744,14 +854,17 @@ export type TelemetryEventMap = {
   };
   /**
    * A message was sent in a chat. Nothing of the message: whether it carried
-   * files, whether it was a thread reply, and whether it named an agent or a
-   * person — never which.
+   * files, whether it was a thread reply, whether it named an agent or a
+   * person — never which — and whether it went to the person's own
+   * switch-buddy in a direct chat (`to_buddy`), the last step of the first
+   * run's funnel.
    */
   chat_message_sent: {
     server_kind: TelemetryServerKind;
     has_attachment: boolean;
     in_thread: boolean;
     mentions: TelemetryChatMentions;
+    to_buddy: TelemetryToBuddy;
     outcome: TelemetryOutcome;
     failure_reason: TelemetryChatFailure;
   };
@@ -781,6 +894,39 @@ export type TelemetryEventMap = {
     failure_reason: TelemetryChatFailure;
   };
   /**
+   * Stop, Reset, Compact or Retry sent to an agent's session from the session
+   * view, which goes to the session's host directly: the Switch server sees
+   * the same commands from a room or a chat, and reports those itself, but
+   * never these. Reported where the command is sent, never by the interface,
+   * so it cannot be reported for something nobody did. `failure_reason` is
+   * `rejected` when the host refused it and `error` when it could not be
+   * delivered.
+   */
+  session_control: {
+    action: 'interrupt' | 'reset' | 'compact' | 'retry';
+    agent_type: TelemetryAgentType;
+    server_kind: TelemetryServerKind;
+    outcome: TelemetryOutcome;
+    failure_reason: 'none' | 'rejected' | 'error';
+  };
+  /**
+   * A permission request or a question an agent's session put to the person,
+   * answered in the session view. The server learns only that it closed, so
+   * the decision is reported here: which kind of option was chosen for an
+   * approval (`accept`, `accept_for_session`, `decline`, `cancel`), `answered`
+   * for questions, or `unknown` when the request could not be read back to
+   * tell. Never its title, the tool it asked about, its arguments or any
+   * answer typed.
+   */
+  approval_answered: {
+    kind: 'approval' | 'questions';
+    decision: 'accept' | 'accept_for_session' | 'decline' | 'cancel' | 'answered' | 'unknown';
+    agent_type: TelemetryAgentType;
+    server_kind: TelemetryServerKind;
+    outcome: TelemetryOutcome;
+    failure_reason: 'none' | 'rejected' | 'error';
+  };
+  /**
    * The events from here to `renderer_crashed` are reported by the interface,
    * through the one gate in `./renderer-events`. They are here because they are
    * catalogue events like any other — the same consent check, the same property
@@ -791,7 +937,16 @@ export type TelemetryEventMap = {
   deeplink_opened: RendererTelemetryEvents['deeplink_opened'];
   add_server_step: RendererTelemetryEvents['add_server_step'];
   onboarding_page: RendererTelemetryEvents['onboarding_page'];
-  buddy_step: RendererTelemetryEvents['buddy_step'];
+  /**
+   * These three are about the server the interface named with them, and
+   * carry which kind it is, read here from the server it named
+   * (`./renderer-events`); the interface supplies the rest.
+   */
+  onboarding_action: RendererTelemetryEvents['onboarding_action'] & {
+    server_kind: TelemetryServerKind;
+  };
+  buddy_step: RendererTelemetryEvents['buddy_step'] & { server_kind: TelemetryServerKind };
+  home_action: RendererTelemetryEvents['home_action'] & { server_kind: TelemetryServerKind };
   /** A screen failed. A count, with nothing of what failed or where. */
   renderer_crashed: RendererTelemetryEvents['renderer_crashed'];
   /**
@@ -875,7 +1030,14 @@ export type TelemetryEvent = {
  */
 export const TELEMETRY_EVENT_PROPERTIES = {
   app_launched: ['install_kind', 'from_version', 'update_trigger'],
-  agent_created: ['agent_type', 'location', 'outcome', 'failure_reason', 'entry_point'],
+  agent_created: [
+    'agent_type',
+    'location',
+    'outcome',
+    'failure_reason',
+    'entry_point',
+    'server_kind',
+  ],
   agent_attached: ['agent_type', 'location'],
   subagent_adopted: ['agent_type', 'location'],
   session_started: [
@@ -887,6 +1049,7 @@ export const TELEMETRY_EVENT_PROPERTIES = {
     'start_source',
     'has_initial_prompt',
     'connected_to_room',
+    'server_kind',
   ],
   session_discovered: ['agent_type', 'location'],
   session_ended: ['agent_type', 'location', 'outcome'],
@@ -896,7 +1059,7 @@ export const TELEMETRY_EVENT_PROPERTIES = {
   update_download_started: [],
   update_downloaded: ['outcome'],
   update_install_started: ['outcome'],
-  bridge_connected: ['bridge_platform', 'outcome', 'failure_reason'],
+  bridge_connected: ['bridge_platform', 'method', 'outcome', 'failure_reason'],
   bridge_disconnected: ['bridge_platform', 'outcome'],
   bridge_identity_claimed: ['bridge_platform', 'outcome'],
   bridge_identity_confirmed: ['bridge_platform', 'link_kind'],
@@ -948,24 +1111,39 @@ export const TELEMETRY_EVENT_PROPERTIES = {
     'has_attachment',
     'in_thread',
     'mentions',
+    'to_buddy',
     'outcome',
     'failure_reason',
   ],
   chat_member_changed: ['server_kind', 'change', 'member_kind', 'outcome', 'failure_reason'],
   chat_control_sent: ['server_kind', 'command', 'outcome', 'failure_reason'],
   chat_approval_answered: ['server_kind', 'outcome', 'failure_reason'],
+  session_control: ['action', 'agent_type', 'server_kind', 'outcome', 'failure_reason'],
+  approval_answered: ['kind', 'decision', 'agent_type', 'server_kind', 'outcome', 'failure_reason'],
   server_sign_in: ['auth_method', 'server_kind', 'outcome', 'failure_reason'],
   server_sign_out: ['server_kind'],
+  cloud_machine_action: ['action', 'server_kind', 'outcome', 'failure_reason'],
+  workspace_created: ['kind', 'server_kind', 'outcome', 'failure_reason'],
+  workspace_joined: ['via', 'server_kind', 'outcome', 'failure_reason'],
   host_setup_step: ['step_kind', 'agent_type', 'action', 'outcome'],
   host_onboarded: ['outcome', 'picked_from_ssh_config'],
   host_removed: ['outcome'],
-  managed_server_action: ['action', 'target', 'outcome', 'failure_reason', 'docker_available'],
+  managed_server_action: [
+    'action',
+    'target',
+    'trigger',
+    'outcome',
+    'failure_reason',
+    'docker_available',
+  ],
   view_opened: ['view_id'],
   command_executed: ['command_id', 'invoked_by'],
   deeplink_opened: ['resolved', 'cold_start'],
-  add_server_step: ['step', 'choice', 'first_run'],
-  onboarding_page: ['page', 'path'],
-  buddy_step: ['action', 'provider'],
+  add_server_step: ['step', 'choice', 'first_run', 'rehearsal'],
+  onboarding_page: ['page', 'path', 'rehearsal'],
+  onboarding_action: ['action', 'outcome', 'rehearsal', 'server_kind'],
+  buddy_step: ['action', 'provider', 'rehearsal', 'server_kind'],
+  home_action: ['action', 'chip', 'server_kind'],
   renderer_crashed: [],
   telemetry_consent_changed: ['source', 'install_kind'],
 } as const satisfies { [K in TelemetryEventName]: readonly (keyof TelemetryEventMap[K])[] };
@@ -992,13 +1170,18 @@ void _everyPropertyIsAllowListed;
 
 /** Which events, if any, declare a property the emitter also adds. */
 type EventsDeclaringAmbientProperty = {
-  [K in TelemetryEventName]: 'build' extends keyof TelemetryEventMap[K] ? K : never;
+  [K in TelemetryEventName]: 'build' | 'user_id' extends infer A
+    ? A extends keyof TelemetryEventMap[K]
+      ? K
+      : never
+    : never;
 }[TelemetryEventName];
 
 /**
- * `build` is added to every payload by the emitter, and added last, so an event
- * declaring one of its own would have it silently overwritten. This fails to
- * compile rather than letting that happen quietly.
+ * `build` and `user_id` are added to payloads by the emitter, after the
+ * event's own properties, so an event declaring one of its own would have it
+ * silently overwritten — or, for `user_id`, could send a person's id the server
+ * never gave. This fails to compile rather than letting that happen quietly.
  */
 const _buildIsReserved: [EventsDeclaringAmbientProperty] extends [never] ? true : never = true;
 void _buildIsReserved;

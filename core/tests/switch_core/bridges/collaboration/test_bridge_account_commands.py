@@ -8,6 +8,7 @@ through the adapter, and no room is made for wherever the command was typed.
 
 from __future__ import annotations
 
+import logging
 import uuid
 from types import SimpleNamespace
 
@@ -23,6 +24,7 @@ from switch_core.bridges.collaboration.models import (
     DirectPrompt,
     InboundCommand,
     InboundInteraction,
+    KnownUserLabel,
 )
 from switch_core.bridges.collaboration.session.renderers import position_action
 from switch_core.chat_account_links import CODE_REFUSED, LINK_USAGE, NOT_LINKED
@@ -35,6 +37,7 @@ from switch_core.db.models import (
     User,
 )
 from switch_core.db.stores.external_user_store import ExternalUserStore
+from switch_core.db.stores.messaging_event_store import MessagingEventReceiptStore
 from switch_core.db.stores.user_store import UserStore
 
 from .dummy_platform.adapter import (
@@ -51,6 +54,11 @@ class _Adapter:
 
     async def answer_command(self, command: InboundCommand, text: str) -> None:
         self.answers.append((command, text))
+
+    def known_user_label(
+        self, external_user_id: str, external_username: str
+    ) -> KnownUserLabel:
+        return KnownUserLabel(display_name=external_username, has_handle=True)
 
 
 class _World:
@@ -112,15 +120,21 @@ def _bridge(world: _World) -> tuple[SimpleNamespace, _Adapter]:
     async def _no_room(**_kwargs: object) -> None:
         raise AssertionError("an account command must not create a room")
 
+    async def _remember_nobody(sender_id: str, sender_name: str) -> None:
+        return None
+
     bridge = SimpleNamespace(
         _bridge_id=world.bridge_id,
+        _bridge_type="slack",
         _bridge_tenant_id=TENANT_ZERO_ID,
         _session_factory=world.session_factory,
         _external_user_store=_STORE,
         _user_store=UserStore(),
+        _receipts=MessagingEventReceiptStore(),
         _adapter=adapter,
         _channel_to_room={},
         _create_room_for_channel=_no_room,
+        _remember_lobby_sender=_remember_nobody,
     )
     bridge._handle_account_command = CollaborationCore._handle_account_command.__get__(
         bridge
@@ -188,6 +202,25 @@ class TestLinkAccount:
         assert answered.reply_ref == "https://hooks.slack.com/commands/T1/1/x"
         assert "Linked this Acme Slack account (ada)" in text
 
+    async def test_an_account_without_a_handle_is_named_as_the_platform_names_it(
+        self, world: _World
+    ) -> None:
+        """A Telegram account with no username is stored under a handle Switch
+        made up; the confirmation names the person, as the search does."""
+        code = await _code(world)
+        bridge, adapter = _bridge(world)
+        adapter.known_user_label = lambda _id, _name: KnownUserLabel(  # type: ignore[method-assign]
+            display_name="Ada L", has_handle=False
+        )
+
+        await CollaborationCore._handle_inbound_command(
+            bridge, _command("link-account", code)
+        )
+
+        [(_answered, text)] = adapter.answers
+        assert "Linked this Acme Slack account (Ada L)" in text
+        assert "(ada)" not in text
+
     async def test_a_wrong_code_confirms_nothing(self, world: _World) -> None:
         await _code(world)
         bridge, adapter = _bridge(world)
@@ -212,6 +245,78 @@ class TestLinkAccount:
         assert not await _verified(world)
         assert adapter.answers[0][1] == CODE_REFUSED
 
+    async def test_a_code_already_used_is_refused_when_posted_again(
+        self, world: _World
+    ) -> None:
+        """A replayed code links nothing a second time: the request it was
+        issued on is spent once the link is confirmed."""
+        code = await _code(world)
+        bridge, adapter = _bridge(world)
+        await CollaborationCore._handle_inbound_command(
+            bridge, _command("link-account", code)
+        )
+        assert await _verified(world)
+
+        await CollaborationCore._handle_inbound_command(
+            bridge, _command("link-account", code)
+        )
+
+        assert [text for _, text in adapter.answers][1] == CODE_REFUSED
+
+    async def test_a_code_posted_from_another_account_is_refused(
+        self, world: _World
+    ) -> None:
+        """Bob, whom Switch knows, posting the code issued for Ada's account
+        links neither account, and Ada's code still works afterwards."""
+        async with world.session_factory() as session:
+            bob = ExternalUser(
+                bridge_id=world.bridge_id,
+                external_user_id="U-bob",
+                external_username="bob",
+                client_id=await _client(session, "external_user"),
+            )
+            session.add(bob)
+            await session.commit()
+            bob_id = bob.id
+        code = await _code(world)
+        bridge, adapter = _bridge(world)
+
+        await CollaborationCore._handle_inbound_command(
+            bridge, _command("link-account", code, sender="U-bob")
+        )
+
+        assert not await _verified(world)
+        assert adapter.answers[0][1] == CODE_REFUSED
+        async with world.session_factory() as session:
+            assert await _STORE.get_claim(session, bob_id, world.ada.id) is None
+
+        await CollaborationCore._handle_inbound_command(
+            bridge, _command("link-account", code)
+        )
+        assert await _verified(world)
+
+    async def test_no_code_reaches_the_log_on_success_or_failure(
+        self, world: _World, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        caplog.set_level(logging.DEBUG)
+        marker = "ZQ9X-7MKP"
+        code = await _code(world)
+        bridge, _adapter = _bridge(world)
+
+        await CollaborationCore._handle_inbound_command(
+            bridge, _command("link-account", marker)
+        )
+        await CollaborationCore._handle_inbound_command(
+            bridge, _in_channel("link-account", marker, sender="U-stranger")
+        )
+        await CollaborationCore._handle_inbound_command(
+            bridge, _command("link-account", code)
+        )
+
+        assert await _verified(world)
+        assert marker not in caplog.text
+        assert code not in caplog.text
+
     async def test_no_code_gets_the_usage(self, world: _World) -> None:
         bridge, adapter = _bridge(world)
 
@@ -220,6 +325,73 @@ class TestLinkAccount:
         )
 
         assert adapter.answers[0][1] == LINK_USAGE
+
+
+class TestACommandPostRunsOnce:
+    """A command post is handed on again when its bridge reads its channel
+    back after moving between processes, or when the platform sends it again.
+    The first run used the code up, so a second would refuse it."""
+
+    @staticmethod
+    def _posted(code: str) -> InboundCommand:
+        return InboundCommand(
+            channel_id="D-self",
+            channel_type="lobby",
+            sender_id="U-ada",
+            sender_name="ada",
+            command="link-account",
+            args=code,
+            message_ref="D-self:5.0",
+        )
+
+    async def test_a_command_post_handed_on_again_runs_once(
+        self, world: _World
+    ) -> None:
+        bridge, adapter = _bridge(world)
+        posted = self._posted(await _code(world))
+
+        await CollaborationCore._handle_inbound_command(bridge, posted)
+        await CollaborationCore._handle_inbound_command(bridge, posted)
+
+        assert await _verified(world)
+        [(_, text)] = adapter.answers
+        assert "Linked this Acme Slack account (ada)" in text
+
+    async def test_a_command_post_whose_run_failed_runs_again(
+        self, world: _World, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The post is claimed with the work, so a run that fails before it
+        commits does not leave the post claimed and the command never run."""
+        bridge, adapter = _bridge(world)
+        posted = self._posted(await _code(world))
+        confirm = collaboration_core.confirm_with_code
+
+        async def the_database_goes_away(*args: object, **kwargs: object) -> None:
+            raise RuntimeError("the database went away")
+
+        monkeypatch.setattr(
+            collaboration_core, "confirm_with_code", the_database_goes_away
+        )
+        with pytest.raises(RuntimeError):
+            await CollaborationCore._handle_inbound_command(bridge, posted)
+        monkeypatch.setattr(collaboration_core, "confirm_with_code", confirm)
+        await CollaborationCore._handle_inbound_command(bridge, posted)
+
+        assert await _verified(world)
+        [(_, text)] = adapter.answers
+        assert "Linked this Acme Slack account (ada)" in text
+
+    async def test_a_command_with_no_post_runs_each_time(self, world: _World) -> None:
+        bridge, adapter = _bridge(world)
+
+        await CollaborationCore._handle_inbound_command(
+            bridge, _command("link-account")
+        )
+        await CollaborationCore._handle_inbound_command(
+            bridge, _command("link-account")
+        )
+
+        assert [text for _, text in adapter.answers] == [LINK_USAGE, LINK_USAGE]
 
 
 class TestOnlyTheServerWithTheLinkAnswers:
@@ -462,14 +634,17 @@ class TestPromptPresses:
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         answered: list[InboundInteraction] = []
+        bound_to: list[object] = []
 
-        async def _answer(interaction: InboundInteraction, **_kwargs: object) -> None:
+        async def _answer(interaction: InboundInteraction, **kwargs: object) -> None:
             answered.append(interaction)
+            bound_to.append(kwargs.get("bridge_id"))
 
         monkeypatch.setattr(collaboration_core, "answer_prompt", _answer)
         bridge = SimpleNamespace(
             _adapter=object(),
             _session_factory=object(),
+            _bridge_id="bridge-1",
             _bridge_tenant_id=TENANT_ZERO_ID,
             _external_user_store=_STORE,
             _user_store=UserStore(),
@@ -488,3 +663,5 @@ class TestPromptPresses:
         await CollaborationCore._handle_inbound_interaction(bridge, press)
 
         assert answered == [press]
+        # Bound to the connection it arrived on, one workspace of the platform.
+        assert bound_to == ["bridge-1"]

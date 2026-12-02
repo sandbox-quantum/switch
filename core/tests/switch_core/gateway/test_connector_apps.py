@@ -1,6 +1,7 @@
-"""The operator's connector-app routes, against Postgres and fake vendors.
+"""The deployment's connector-app routes, against Postgres and fake vendors.
 
-Only the server's operator reaches them; a save is checked with the vendor
+Only the server's operator reaches them, and the admins of its only
+organization while it has one; a save is checked with the vendor
 and stored only when the vendor accepts it; it is in use at once; and no
 secret leaves in a response, an audit row or a log line beyond its last four
 characters.
@@ -35,13 +36,16 @@ from switch_core.connections.loader import CATALOG, Connection
 from switch_core.connections.registry import ClientRegistration, build_adapters
 from switch_core.connections.sign_in_flows import SignInFlows
 from switch_core.db.models import (
+    TENANT_ZERO_ID,
+    Organization,
+    OrganizationMember,
     ServerAuditEvent,
     ServiceAppCredential,
     Tenant,
     TenantMember,
     User,
 )
-from switch_core.db.session_scope import tenant_session
+from switch_core.db.session_scope import organization_session, tenant_session
 from switch_core.db.stores.service_app_credential_store import (
     ServiceAppCredentialStore,
 )
@@ -357,6 +361,76 @@ async def operator(session_factory) -> User:
     return await _user(session_factory, "operator", role="admin")
 
 
+async def _org_admin(session_factory: async_sessionmaker[AsyncSession]) -> User:
+    """An `org_admin` of the default workspace's organization, the only one
+    the test database starts with, and a plain member of the workspace."""
+    user = await _user(session_factory, "org-admin")
+    async with organization_session(session_factory, TENANT_ZERO_ID) as session:
+        session.add(
+            OrganizationMember(
+                organization_id=TENANT_ZERO_ID, user_id=user.id, role="org_admin"
+            )
+        )
+        await session.commit()
+    return user
+
+
+class TestTheOnlyOrganizationsAdmins:
+    """On a deployment with one organization, its `org_admin`s manage the
+    deployment's apps, asked again on every request: once a second
+    organization exists, they are refused at once."""
+
+    async def test_they_read_and_save_and_the_audit_log_says_how(
+        self, world: World, session_factory
+    ) -> None:
+        await world.install()
+        admin = await _org_admin(session_factory)
+        async with world.harness.client() as client:
+            cookies = cookies_for(admin)
+            listed = await client.get(APPS, cookies=cookies)
+            saved = await client.put(
+                f"{APPS}/{GOOGLE}", json=_google_body(), cookies=cookies
+            )
+        assert listed.status_code == 200, listed.text
+        assert saved.status_code == 200, saved.text
+        [event] = await _audit(session_factory)
+        assert event.action == "connector_app.saved"
+        assert event.actor_user_id == admin.id
+        assert event.details is not None
+        assert event.details["as_admin_of_only_organization"] == TENANT_ZERO_ID
+
+    async def test_a_second_organization_refuses_them_on_every_route(
+        self, world: World, session_factory
+    ) -> None:
+        await world.install()
+        admin = await _org_admin(session_factory)
+        async with world.harness.client() as client:
+            cookies = cookies_for(admin)
+            before = await client.get(APPS, cookies=cookies)
+            async with organization_session(session_factory, "org-second") as session:
+                session.add(
+                    Organization(id="org-second", slug="org-second", name="Second")
+                )
+                await session.commit()
+            answers = [
+                await client.get(APPS, cookies=cookies),
+                await client.put(
+                    f"{APPS}/{GOOGLE}", json=_google_body(), cookies=cookies
+                ),
+                await client.post(f"{APPS}/{GOOGLE}/import", cookies=cookies),
+                await client.post(f"{APPS}/{GOOGLE}/check", cookies=cookies),
+                await client.get(
+                    f"{APPS}/{GOOGLE}/impact",
+                    params={"client_id": "x"},
+                    cookies=cookies,
+                ),
+                await client.delete(f"{APPS}/{GOOGLE}", cookies=cookies),
+            ]
+        assert before.status_code == 200, before.text
+        assert [answer.status_code for answer in answers] == [403] * 6
+        assert await _rows(session_factory) == []
+
+
 class TestOnlyTheOperator:
     @pytest.mark.parametrize("member_role", ["member", "admin"])
     async def test_everyone_else_is_refused_on_every_route(
@@ -408,12 +482,12 @@ class TestOnlyTheOperator:
         assert apps[AIRTABLE]["redirect_uris"] == [AIRTABLE_CALLBACK]
         assert apps[AIRTABLE]["redirect_uri"] == AIRTABLE_CALLBACK
         assert apps[AIRTABLE]["needs_public_url"] is True
-        # GitLab's application lists the scopes of both levels, which the
-        # operator ticks when creating it.
+        # GitLab's application lists the scopes a sign-in asks for, which
+        # the operator ticks when creating it.
         gitlab = f"{PUBLIC}/gateway/service-connections/gitlab/flows/callback"
         assert apps["gitlab"]["redirect_uris"] == [gitlab]
         assert apps["gitlab"]["needs_public_url"] is True
-        assert apps["gitlab"]["scopes"] == ["mcp", "read_api", "read_user", "api"]
+        assert apps["gitlab"]["scopes"] == ["mcp", "api", "read_user"]
         assert apps[AIRTABLE]["scopes"] == [
             "data.records:read",
             "schema.bases:read",
@@ -671,7 +745,7 @@ class TestGitHub:
 READ_ONLY = (
     "Switch's GitHub App lets agents read only, so GitHub can't be granted "
     "for writing. Whoever runs Switch can change that in Switch Console, under "
-    "Admin → Connector apps."
+    "Settings → Connector apps."
 )
 
 
@@ -897,12 +971,16 @@ class TestGitHubNeedsHttps:
             )
         assert listed.status_code == 200, listed.text
         services = {entry["slug"]: entry for entry in listed.json()["connections"]}
-        assert services["github"]["unavailable_code"] == "needs_https"
-        assert services["github"]["unavailable_reason"] == (
+        # Its App can't work here, but a pasted token still connects it.
+        github = services["github"]
+        assert github["unavailable_code"] is None
+        assert github["connectable"] is True
+        assert github["web_sign_in"] is False
+        assert github["sign_in_unavailable_reason"] == (
             "GitHub can't be used here: it needs Switch to have an https address, "
             "or an http one on your own computer (localhost or 127.0.0.1)."
         )
-        assert services["github"]["server_setup_needed"] is False
+        assert github["server_setup_needed"] is False
         assert services[GOOGLE]["unavailable_code"] == "app_not_set_up"
         assert services[GOOGLE]["server_setup_needed"] is True
 
@@ -988,8 +1066,14 @@ class TestGitHubOnThisComputer:
         assert apps["github"]["setup_blocked"] is None
         assert apps["github"]["redirect_uris"] == [self.CALLBACK]
         services = {entry["slug"]: entry for entry in catalog.json()["connections"]}
-        assert services["github"]["unavailable_code"] == "app_not_set_up"
-        assert services["github"]["server_setup_needed"] is True
+        github = services["github"]
+        assert github["unavailable_code"] is None
+        assert github["connectable"] is True
+        assert github["sign_in_unavailable_reason"] == (
+            "GitHub's connector app isn't set up on this server yet. "
+            "Whoever runs Switch can set it up."
+        )
+        assert github["server_setup_needed"] is True
 
     async def test_a_github_app_is_saved_and_called_back_there(
         self, loopback_world: World, operator, session_factory

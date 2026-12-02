@@ -92,6 +92,11 @@ bot events are identical to the self-registered app's, because the app does
 the same job once installed — the differences are all in `settings` and
 `oauth_config`.
 
+`/auto-route` belongs only on an app whose server has the `decision_routing`
+feature flag on. A server with it off does not have the command, and answers
+it with "Unknown command", so leave it out of that server's app until
+auto-route is turned on there.
+
 ```json
 {
     "display_information": {
@@ -129,6 +134,7 @@ the same job once installed — the differences are all in `settings` and
             { "command": "/unlink-account", "url": "https://HOST/messaging/slack/commands", "description": "List or remove the Switch users this chat account is linked to", "usage_hint": "[name]", "should_escape": true },
             { "command": "/rename-agent", "url": "https://HOST/messaging/slack/commands", "description": "Rename an agent (owner or admin)", "usage_hint": "@agent-name new-name [Display Name]", "should_escape": true },
             { "command": "/delete-agent", "url": "https://HOST/messaging/slack/commands", "description": "Delete an agent (owner or admin)", "usage_hint": "@agent-name [confirm]", "should_escape": true },
+            { "command": "/agent-change", "url": "https://HOST/messaging/slack/commands", "description": "Confirm or drop a change an agent asked to make to one of your agents", "usage_hint": "@agent-name [confirm|drop]", "should_escape": true },
             { "command": "/agents-greet", "url": "https://HOST/messaging/slack/commands", "description": "Have agents in the room introduce themselves", "should_escape": false },
             { "command": "/room-url", "url": "https://HOST/messaging/slack/commands", "description": "Show the frontend URL for this room", "should_escape": false },
             { "command": "/follow-ups", "url": "https://HOST/messaging/slack/commands", "description": "Turn follow-ups without an @ on or off for this room", "usage_hint": "on | off", "should_escape": false },
@@ -176,7 +182,13 @@ the same job once installed — the differences are all in `settings` and
                 "message.groups",
                 "message.im",
                 "message.mpim",
-                "subteam_updated"
+                "subteam_updated",
+                "channel_deleted",
+                "channel_archive",
+                "group_deleted",
+                "group_archive",
+                "reaction_added",
+                "reaction_removed"
             ]
         },
         "interactivity": {

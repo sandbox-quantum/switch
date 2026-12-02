@@ -20,7 +20,7 @@ params:
     required: false
   bypass:
     type: boolean
-    label: Go ahead without asking
+    label: Agents can bypass permissions
     description: Let the agents run every command and file change without asking anyone first. Unsafe; off by default, so they ask before anything risky.
     default: false
     input: advanced
@@ -123,6 +123,7 @@ resources:
     name: "{team} - Sprint Room"
     description: "Daily engineering coordination for {team}. Standups, blockers, PRs, and sprint tracking."
     bridge: "{bridge}"
+    channel_type: channel_private
     agents: [sprint_tracker, code_assistant, qa_assistant]
     users:
       - {if: "{bridge}", value: ["{$creator}"]}

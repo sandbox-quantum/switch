@@ -1,6 +1,5 @@
 import type { BrowserContext, ConsoleMessage, Locator, Page, Request, Response } from 'playwright';
 import { expect } from 'vitest';
-import type { MatrixLayout } from '../../../../gateway/src/routes/roleMatrix.ts';
 import type { SwitchEnv } from '../core/env.ts';
 import type { IssuedSecrets } from '../core/secrets.ts';
 
@@ -19,20 +18,26 @@ const SETTLE_TIMEOUT_MS = 15_000;
 const STREAMING = new Set(['eventsource', 'websocket']);
 
 /**
+ * The server's live feeds the dashboard's chats read with `fetch` rather than
+ * an EventSource (to resume from where they reached), which stay open the same.
+ */
+const STREAMING_PATHS = new Set(['/gateway/chats/events', '/gateway/chats/activity/events']);
+
+/**
  * How each browser reports a request it cancelled itself: the page navigated
  * away mid-request, or a component unmounted and aborted its fetch. Nothing
  * went wrong on the server.
  */
 const ABORTED = /net::ERR_ABORTED|NS_BINDING_ABORTED|cancelled/i;
 
-/** Where signing in lands, in each layout of the dashboard. */
-const LANDING: Record<MatrixLayout, string> = { current: '/rooms', v2: '/overview' };
+/** Where signing in lands. */
+const LANDING = '/overview';
 
 /**
  * What a page of the dashboard shows: the page itself, or one of the app's
  * own status pages in its place (`gateway/src/routes/StatusPages.tsx`).
  */
-export type PageState = 'page' | 'refused' | 'not-enabled' | 'planned' | 'not-found';
+export type PageState = 'page' | 'refused' | 'not-enabled' | 'not-found';
 
 /** Routes the server mounts only behind a feature flag; the organization page
  * hides the section on a 404, so a server without the flag is not an error. */
@@ -54,8 +59,6 @@ const FLAG_GATED_ROUTES = /^\/gateway\/organizations\/current\/(services|connect
  */
 export class GatewayUi {
   readonly page: Page;
-  /** The dashboard's layout on this server: `v2` when `gateway_v2` is on. */
-  readonly layout: MatrixLayout;
   private readonly context: BrowserContext;
   private readonly baseUrl: string;
   private readonly credentials: SwitchEnv;
@@ -70,20 +73,18 @@ export class GatewayUi {
     context: BrowserContext,
     page: Page,
     baseUrl: string,
-    layout: MatrixLayout,
     credentials: SwitchEnv,
     secrets: IssuedSecrets
   ) {
     this.context = context;
     this.page = page;
-    this.layout = layout;
     this.baseUrl = baseUrl;
     this.credentials = credentials;
     this.secrets = secrets;
     page.on('pageerror', (error) => this.problems.push(`page error: ${error.message}`));
     page.on('console', (entry) => this.onConsole(entry));
     page.on('request', (request) => {
-      if (!this.isGatewayApi(request.url()) || STREAMING.has(request.resourceType())) return;
+      if (!this.isGatewayApi(request.url()) || this.isStream(request)) return;
       this.inFlight.set(request, this.path());
       this.lastActivityMs = Date.now();
     });
@@ -143,19 +144,14 @@ export class GatewayUi {
     await this.open('/');
   }
 
-  /**
-   * Open the workspace switcher: the top bar's breadcrumb in the new layout.
-   * Today's layout lists the other workspaces in the account menu instead.
-   */
+  /** Open the workspace switcher: the top bar's breadcrumb. */
   private async openSwitcher(): Promise<Locator> {
-    if (this.layout === 'v2') {
-      await this.page.locator('button[aria-haspopup="menu"]').click();
-      const menu = this.page.getByRole('menu', { name: 'Workspaces' });
-      await expect.poll(() => menu.isVisible(), { timeout: 15_000 }).toBe(true);
-      return menu;
-    }
-    await this.page.getByRole('button', { name: 'Account menu' }).click();
-    const menu = this.page.getByRole('menu');
+    // The product badge before it ("Rooms") opens a menu too.
+    await this.page
+      .locator('button[aria-haspopup="menu"]')
+      .filter({ hasNotText: /^Rooms$/ })
+      .click();
+    const menu = this.page.getByRole('menu', { name: 'Workspaces' });
     await expect.poll(() => menu.isVisible(), { timeout: 15_000 }).toBe(true);
     return menu;
   }
@@ -172,10 +168,7 @@ export class GatewayUi {
   async switchWorkspace(workspace: { id: string; name: string }): Promise<void> {
     await this.quiet();
     const menu = await this.openSwitcher();
-    const item =
-      this.layout === 'v2'
-        ? menu.getByRole('menuitem').filter({ hasText: workspace.name })
-        : menu.getByRole('menuitem', { name: `Switch to ${workspace.name}`, exact: true });
+    const item = menu.getByRole('menuitem').filter({ hasText: workspace.name });
     if ((await item.count()) !== 1) {
       const offered = (await menu.getByRole('menuitem').allInnerTexts()).map((t) => t.trim());
       throw new Error(
@@ -194,7 +187,7 @@ export class GatewayUi {
     await this.settled();
   }
 
-  /** Whether the new layout's switcher offers to invite people to the current workspace. */
+  /** Whether the switcher offers to invite people to the current workspace. */
   async switcherOffersInvite(): Promise<boolean> {
     const menu = await this.openSwitcher();
     const offers = (await menu.getByRole('menuitem', { name: /^Invite people to / }).count()) > 0;
@@ -202,19 +195,23 @@ export class GatewayUi {
     return offers;
   }
 
-  /** The organizations the new layout's switcher groups workspaces under, by name. */
+  /** The organizations the switcher lists, by name: a heading over several
+   * workspaces, or the one row an organization with a single workspace is. */
   async switcherOrganizations(): Promise<string[]> {
     const menu = await this.openSwitcher();
     const headings = (await menu.locator('.MuiListSubheader-root').allInnerTexts()).map((t) =>
       t.trim()
     );
+    const rows = (await menu.getByRole('menuitem').allInnerTexts()).map(
+      (t) => t.trim().split('\n')[0]?.trim() ?? ''
+    );
     await this.closeMenu(menu);
-    return headings;
+    return [...headings, ...rows];
   }
 
-  /** The page signing in lands on in this layout. */
+  /** The page signing in lands on. */
   get landing(): string {
-    return LANDING[this.layout];
+    return LANDING;
   }
 
   /** Sign in through the login form as the gateway admin, and land on the start page. */
@@ -233,11 +230,64 @@ export class GatewayUi {
     await this.goto('/');
     await expect.poll(() => this.path(), { timeout: 15_000 }).toBe('/login');
     await this.page.getByLabel('Email').fill(account.email);
+    await this.page.getByRole('button', { name: 'Continue with email', exact: true }).click();
     await this.page.getByLabel('Password').fill(account.password);
-    await this.page.getByRole('button', { name: 'Sign in' }).click();
+    await this.page.getByRole('button', { name: 'Sign in', exact: true }).click();
+    await this.finishFirstRunSteps();
+    // Where cloud machines are offered, a first visit to a workspace with no
+    // agents opens Get started once, before the page is drawn.
+    await expect
+      .poll(() => this.page.getByRole('main').isVisible(), { timeout: 15_000 })
+      .toBe(true);
+    if (this.path() === '/get-started') {
+      await this.page.getByRole('button', { name: 'Finish later', exact: true }).click();
+    }
     await expect.poll(() => this.path(), { timeout: 15_000 }).toBe(this.landing);
     await this.recordSessionCookie();
     this.signedIn = true;
+  }
+
+  /**
+   * Where the dashboard onboards people (gateway_onboarding), a first sign-in
+   * asks for the license to be accepted and, of someone who set up their
+   * organization, about their team before the app opens: accept, and answer
+   * the first choice of each question, in whichever order they come.
+   */
+  private async finishFirstRunSteps(): Promise<void> {
+    const survey = this.page.getByRole('heading', { name: 'Tell us about your team' });
+    const accept = this.page.getByRole('button', {
+      name: 'I have reviewed and accept the license',
+    });
+    const step = async (): Promise<'survey' | 'license' | 'app' | null> =>
+      (await survey.isVisible())
+        ? 'survey'
+        : (await accept.isVisible())
+          ? 'license'
+          : this.path() !== '/login'
+            ? 'app'
+            : null;
+    await expect.poll(step, { timeout: 30_000 }).not.toBeNull();
+    for (const done = new Set<string>(); ; ) {
+      const now = await step();
+      if (now !== 'survey' && now !== 'license') return;
+      if (done.has(now)) throw new Error(`The ${now} step came back after it was done.`);
+      done.add(now);
+      if (now === 'survey') {
+        for (const question of ['Company size', 'Your role']) {
+          await this.page.getByRole('radiogroup', { name: question }).getByRole('radio').first().click();
+        }
+        await this.page
+          .getByRole('group', { name: 'Primary use cases' })
+          .getByRole('checkbox')
+          .first()
+          .check();
+        await this.page.getByRole('button', { name: 'Continue', exact: true }).click();
+      } else {
+        await expect.poll(() => accept.isEnabled(), { timeout: 15_000 }).toBe(true);
+        await accept.click();
+      }
+      await expect.poll(step, { timeout: 15_000 }).not.toBe(now);
+    }
   }
 
   async signOut(): Promise<void> {
@@ -292,20 +342,18 @@ export class GatewayUi {
     if (await heading("You don't have access to this page")) return 'refused';
     if (await heading('Not turned on')) return 'not-enabled';
     if (await heading("There's no page here")) return 'not-found';
-    const planned = this.page
-      .getByRole('alert')
-      .filter({ hasText: "This page is part of the new layout and isn't built yet." });
-    if (await planned.isVisible()) return 'planned';
     return 'page';
   }
 
-  /** The links in a navigation landmark, by label, in order. */
+  /** The links in a navigation landmark, by label, in order. A link shown
+   * as a glyph alone, such as the rail's Settings, is labelled by its
+   * accessible name. */
   async linksIn(nav: Locator): Promise<{ label: string; path: string }[]> {
     await expect.poll(() => nav.getByRole('link').count(), { timeout: 15_000 }).toBeGreaterThan(0);
     const links: { label: string; path: string }[] = [];
     for (const link of await nav.getByRole('link').all()) {
       const href = await link.getAttribute('href');
-      const label = (await link.innerText()).trim();
+      const label = (await link.getAttribute('aria-label')) ?? (await link.innerText()).trim();
       if (href !== null && href.startsWith('/')) links.push({ label, path: href });
     }
     return links;
@@ -404,6 +452,10 @@ export class GatewayUi {
     this.problems.push(
       `${response.request().method()} ${this.pathOf(response.url())} answered ${status} on ${from}`
     );
+  }
+
+  private isStream(request: Request): boolean {
+    return STREAMING.has(request.resourceType()) || STREAMING_PATHS.has(this.pathOf(request.url()));
   }
 
   private isGatewayApi(url: string): boolean {

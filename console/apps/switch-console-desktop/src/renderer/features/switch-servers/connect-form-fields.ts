@@ -1,41 +1,26 @@
-import type { BridgeConfigField } from '@shared/core/switch-servers/switch-servers';
+import type { MessagingAppWords } from '@switch-console/chat-ui/components/connect-messaging-app';
+import { privateAddress } from '@switch-console/chat-ui/model/connect-messaging-app';
+import { runsOnThisComputer, type SwitchServer } from '@shared/core/switch-servers/switch-servers';
 
-/** Fields a server's own app cannot work without, asked for as required even
- * where an older server's schema leaves them optional: a Discord bridge with no
- * bot token opens no connection and receives nothing. */
-const OWN_APP_REQUIRED_FIELDS: Record<string, readonly string[]> = {
-  discord: ['bot_token'],
-};
-
-/** The platform's fields, with the ones the form insists on marked required
- * whatever the schema says. `alsoRequired` is what a setup guide adds. */
-export function connectFormFields(
-  platform: string,
-  fields: readonly BridgeConfigField[],
-  alsoRequired: readonly string[]
-): BridgeConfigField[] {
-  const forced = [...alsoRequired, ...(OWN_APP_REQUIRED_FIELDS[platform] ?? [])];
-  return fields.map((field) => (forced.includes(field.key) ? { ...field, required: true } : field));
-}
-
-/** A required field still left blank. `false` is an answer, not an omission —
- * only a blank string is missing. */
-export function isMissingRequired(
-  field: BridgeConfigField,
-  config: Record<string, string | boolean>
+/**
+ * Whether Microsoft could not reach this server, so Teams, which delivers
+ * every message to the server's own address, cannot work with it: one Switch
+ * Console runs on this computer, or one at a loopback, private or `.local`
+ * address.
+ */
+export function unreachableFromInternet(
+  server: Pick<SwitchServer, 'managed' | 'managementKind' | 'url'>
 ): boolean {
-  if (!field.required) return false;
-  const value = config[field.key];
-  if (typeof value === 'boolean') return false;
-  return !(value ?? '').trim();
+  return runsOnThisComputer(server) || privateAddress(server.url);
 }
 
-/** What is still needed before the form can be submitted, or null when nothing is. */
-export function missingFieldsMessage(
-  fields: readonly BridgeConfigField[],
-  config: Record<string, string | boolean>
-): string | null {
-  const labels = fields.filter((field) => isMissingRequired(field, config)).map((f) => f.label);
-  if (labels.length === 0) return null;
-  return `${labels.join(', ')} ${labels.length === 1 ? 'is' : 'are'} required to connect.`;
-}
+/** How Console names Switch and what is added to it, in the connect dialog. */
+export const CONSOLE_MESSAGING_APP_WORDS: MessagingAppWords = {
+  thisServer: 'this server',
+  thisSwitchServers: 'this Switch server’s',
+  yourServers: 'your server’s',
+  currentDefault: 'the server’s current default',
+  onTheServer: 'on the server',
+  connection: 'connection',
+  appName: 'Switch Console',
+};

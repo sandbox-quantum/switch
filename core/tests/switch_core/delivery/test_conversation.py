@@ -17,6 +17,7 @@ from switch_core.clients.admin_messages import (
     SENDER_IS_APP_MARKER,
 )
 from switch_core.db.stores.room_store import RoomStore
+from switch_core.decision.routing import RoutingMode
 from switch_core.delivery.conversation import (
     ConversationMessage,
     ConversationSettings,
@@ -26,6 +27,7 @@ from switch_core.delivery.conversation import (
 from tests.switch_core.delivery.world import (
     CHANNEL,
     MAIN,
+    ONE_TO_ONE,
     T0,
     THREAD,
     World,
@@ -48,7 +50,9 @@ def _msg(body: str = "what next?", **content: object) -> ConversationMessage:
 
 class TestMayFollow:
     def test_off_unless_the_flag_is_on(self) -> None:
-        off = ConversationSettings(enabled=False, window_seconds=300)
+        off = ConversationSettings(
+            enabled=False, window_seconds=300, default_routing=RoutingMode.FOLLOW_UPS
+        )
         assert not may_follow(off, channel_type=None, message=_msg())
 
     def test_a_mention_always_wins(self) -> None:
@@ -383,16 +387,22 @@ class TestChannelFollowUp:
         assert await world.route("helper", follow_up) == CHANNEL
 
 
-# ── Rule 3: main-agent rooms ────────────────────────────────────────────────
+# ── One agent rooms ─────────────────────────────────────────────────────────
 
 
-class TestMainAgent:
-    async def test_every_message_reaches_the_main_agent(self, world: World) -> None:
+AUTO = RoutingMode.AUTO_ROUTE
+FOLLOW_UPS = RoutingMode.FOLLOW_UPS
+MENTIONS = RoutingMode.MENTIONS_ONLY
+
+
+class TestOneAgent:
+    async def test_every_message_reaches_the_one_agent(self, world: World) -> None:
         await world.assign("helper")
         question = await world.post("bob", "anyone know why the deploy failed?", at=0)
 
         decision = await world.decide("helper", question)
         assert decision.route == MAIN
+        assert decision.reason == "the room's one agent"
         assert await world.route("reviewer", question) is None
 
     async def test_including_small_talk(self, world: World) -> None:
@@ -401,41 +411,51 @@ class TestMainAgent:
 
         assert await world.route("helper", thanks) == MAIN
 
-    async def test_a_follow_up_is_named_as_such(self, world: World) -> None:
+    async def test_including_a_reply_in_another_agent_s_thread(
+        self, world: World
+    ) -> None:
+        """No follow-up applies: the reply goes to the one agent, not to the
+        agent that spoke last in the thread."""
         await world.assign("helper")
-        answer = await world.post("helper", "Done", at=0)
-        reply = await world.post("alice", "why?", at=30, thread=answer)
+        answer = await world.post("reviewer", "One nit", at=0)
+        reply = await world.post("alice", "which nit?", at=30, thread=answer)
 
-        assert await world.route("helper", reply) == THREAD
+        assert await world.route("helper", reply) == MAIN
+        decision = await world.decide("reviewer", reply)
+        assert decision.route is None
+        assert decision.reason == "the room sends every message to its one agent"
 
-    async def test_unassigned_goes_back_to_follow_ups_only(self, world: World) -> None:
+    async def test_not_from_another_agent(self, world: World) -> None:
+        await world.assign("helper")
+        note = await world.post("reviewer", "a note for the room", at=0)
+
+        assert await world.route("helper", note) is None
+
+    async def test_unassigned_goes_back_to_the_default(self, world: World) -> None:
         await world.assign("helper")
         await world.assign(None)
         question = await world.post("bob", "anyone know why the deploy failed?", at=0)
 
         assert await world.route("helper", question) is None
 
-    async def test_leaving_the_room_clears_it(self, world: World) -> None:
+    async def test_leaving_the_room_returns_it_to_the_default(
+        self, world: World
+    ) -> None:
         await world.assign("helper")
         async with world.session_factory() as session:
             await RoomStore().remove_agents(
                 session, world.room_id, [world.agents["helper"].id]
             )
             await session.commit()
-            assert await RoomStore().main_agent_id(session, world.room_id) is None
+            assert await RoomStore().routing_choice(session, world.room_id) is None
 
 
-# ── A room that turned follow-ups off ───────────────────────────────────────
+# ── Mentions only ───────────────────────────────────────────────────────────
 
 
-class TestFollowUpsOff:
-    async def _off(self, world: World) -> None:
-        async with world.session_factory() as session:
-            await RoomStore().set_follow_ups_enabled(session, world.room_id, False)
-            await session.commit()
-
+class TestMentionsOnly:
     async def test_no_thread_follow_up(self, world: World) -> None:
-        await self._off(world)
+        await world.set_routing(MENTIONS)
         answer = await world.post("helper", "It starts the stack", at=0)
         reply = await world.post(
             "alice", "why two database roles?", at=30, thread=answer
@@ -443,34 +463,49 @@ class TestFollowUpsOff:
 
         decision = await world.decide("helper", reply)
         assert decision.route is None
-        assert decision.reason == "follow-ups are switched off in this room"
+        assert decision.reason == "the room is set to Mentions only"
 
     async def test_no_channel_follow_up(self, world: World) -> None:
-        await self._off(world)
+        await world.set_routing(MENTIONS)
         await world.post("alice", "@helper first", at=0)
         await world.post("helper", "answer", at=20)
         follow_up = await world.post("alice", "and then?", at=40)
 
         assert (await world.decide("helper", follow_up)).reason == (
-            "follow-ups are switched off in this room"
+            "the room is set to Mentions only"
         )
 
-    async def test_the_main_agent_still_gets_everything(self, world: World) -> None:
-        await self._off(world)
-        await world.assign("helper")
-        question = await world.post("bob", "anyone know why the deploy failed?", at=0)
+    async def test_no_one_to_one(self, world: World) -> None:
+        await world.remove_agent("reviewer")
+        await world.join("alice")
+        await world.set_routing(MENTIONS)
+        question = await world.post("alice", "can you look at the logs?", at=0)
 
-        assert await world.route("helper", question) == MAIN
+        assert await world.route("helper", question) is None
 
-    async def test_back_on_restores_follow_ups(self, world: World) -> None:
-        await self._off(world)
-        async with world.session_factory() as session:
-            await RoomStore().set_follow_ups_enabled(session, world.room_id, True)
-            await session.commit()
+    async def test_back_to_follow_ups_restores_them(self, world: World) -> None:
+        await world.set_routing(MENTIONS)
+        await world.set_routing(FOLLOW_UPS)
         answer = await world.post("helper", "It starts the stack", at=0)
         reply = await world.post("alice", "why?", at=30, thread=answer)
 
         assert await world.route("helper", reply) == THREAD
+
+    async def test_the_older_follow_ups_off_switch_reads_as_mentions_only(
+        self, world: World
+    ) -> None:
+        """A room written by a release from before routing modes: auto-route
+        off with follow-ups off."""
+        async with world.session_factory() as session:
+            room = await RoomStore().get(session, world.room_id)
+            assert room is not None
+            room.metadata_ = {"auto_route_on": False, "follow_ups_off": True}
+            await session.commit()
+        await world.post("alice", "@helper first", at=0)
+        await world.post("helper", "answer", at=20)
+        follow_up = await world.post("alice", "and then?", at=40)
+
+        assert await world.route("helper", follow_up) is None
 
 
 # ── A room routing by decision ──────────────────────────────────────────────
@@ -487,7 +522,7 @@ class TestAutoRouteOn:
             "alice", "why two database roles?", at=30, thread=answer
         )
 
-        decision = await world.decide("helper", reply, auto_route_on=True)
+        decision = await world.decide("helper", reply, mode=AUTO)
         assert decision.route is None
         assert decision.reason == (
             "thread follow-ups are off while automatic routing is on"
@@ -499,15 +534,90 @@ class TestAutoRouteOn:
         await world.post("helper", "answer", at=20)
         follow_up = await world.post("alice", "and then?", at=40)
 
-        assert await world.route("helper", follow_up, auto_route_on=True) == CHANNEL
+        assert await world.route("helper", follow_up, mode=AUTO) == CHANNEL
 
-    async def test_the_main_agent_still_gets_thread_replies(self, world: World) -> None:
-        await world.assign("helper")
-        answer = await world.post("reviewer", "One nit", at=0)
-        reply = await world.post("alice", "which nit?", at=30, thread=answer)
 
-        assert await world.route("helper", reply, auto_route_on=True) == MAIN
-        assert await world.route("reviewer", reply, auto_route_on=True) is None
+# ── One person and one agent ────────────────────────────────────────────────
+
+
+class TestOneToOne:
+    """In an Auto-route or Follow-ups room whose only person sent the message
+    and that has one agent, the agent gets every untagged message without a
+    decision."""
+
+    async def _one_to_one(self, world: World) -> None:
+        await world.remove_agent("reviewer")
+        await world.join("alice")
+
+    async def test_a_channel_message_reaches_the_only_agent(self, world: World) -> None:
+        await self._one_to_one(world)
+        question = await world.post("alice", "can you look at the logs?", at=0)
+
+        decision = await world.decide("helper", question, mode=AUTO)
+        assert decision.route == ONE_TO_ONE
+        assert decision.reason == "the only agent in a room with one person"
+
+    async def test_in_a_follow_ups_room_too(self, world: World) -> None:
+        await self._one_to_one(world)
+        question = await world.post("alice", "can you look at the logs?", at=0)
+
+        assert await world.route("helper", question, mode=FOLLOW_UPS) == ONE_TO_ONE
+
+    async def test_but_not_in_a_mentions_only_room(self, world: World) -> None:
+        await self._one_to_one(world)
+        question = await world.post("alice", "can you look at the logs?", at=0)
+
+        assert await world.route("helper", question, mode=MENTIONS) is None
+
+    async def test_so_does_a_thread_reply(self, world: World) -> None:
+        await self._one_to_one(world)
+        root = await world.post("alice", "a question", at=0)
+        reply = await world.post("alice", "and another", at=900, thread=root)
+
+        assert await world.route("helper", reply, mode=AUTO) == ONE_TO_ONE
+        assert await world.route("helper", reply, mode=FOLLOW_UPS) == ONE_TO_ONE
+
+    async def test_and_small_talk(self, world: World) -> None:
+        await self._one_to_one(world)
+        thanks = await world.post("alice", "thanks", at=0)
+
+        assert await world.route("helper", thanks, mode=AUTO) == ONE_TO_ONE
+
+    async def test_a_follow_up_is_still_named_as_such(self, world: World) -> None:
+        await self._one_to_one(world)
+        answer = await world.post("helper", "Done", at=0)
+        reply = await world.post("alice", "why?", at=30, thread=answer)
+
+        assert await world.route("helper", reply) == THREAD
+
+    async def test_not_with_a_second_person(self, world: World) -> None:
+        await self._one_to_one(world)
+        await world.join("bob")
+        question = await world.post("alice", "can you look at the logs?", at=0)
+
+        assert await world.route("helper", question, mode=AUTO) is None
+
+    async def test_not_with_a_second_agent(self, world: World) -> None:
+        await world.join("alice")
+        question = await world.post("alice", "can you look at the logs?", at=0)
+
+        assert await world.route("helper", question, mode=AUTO) is None
+        assert await world.route("reviewer", question, mode=AUTO) is None
+
+    async def test_not_for_someone_who_is_not_the_one_person(
+        self, world: World
+    ) -> None:
+        await self._one_to_one(world)
+        question = await world.post("bob", "can you look at the logs?", at=0)
+
+        assert await world.route("helper", question, mode=AUTO) is None
+
+    async def test_switch_s_own_clients_are_not_people(self, world: World) -> None:
+        await self._one_to_one(world)
+        await world.join("admin")
+        question = await world.post("alice", "can you look at the logs?", at=0)
+
+        assert await world.route("helper", question, mode=AUTO) == ONE_TO_ONE
 
 
 # ── Fixes from review ───────────────────────────────────────────────────────

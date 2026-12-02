@@ -10,7 +10,10 @@ for real.
 
 from __future__ import annotations
 
+import asyncio
+import time
 import uuid
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -20,6 +23,8 @@ from fastapi import HTTPException
 from sqlalchemy import insert, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from switch_core import official_templates as official_rooms
+from switch_core.addressing import owner_only_policy
 from switch_core.agent_runs import AgentOrigin
 from switch_core.authz import Principal
 from switch_core.bridges.resource.service import ResourceService
@@ -55,10 +60,13 @@ from switch_core.db.stores.room_group_store import RoomGroupStore
 from switch_core.db.stores.room_link_store import RoomLinkStore
 from switch_core.db.stores.room_role_store import RoomRoleStore
 from switch_core.db.stores.room_store import RoomStore
+from switch_core.room_invites import InviteRefused, not_addressable_refusal
 from switch_core.room_policy import visibility_for_channel
 from switch_core.room_service import RoomCreateConfig, RoomCreateResult
 from switch_core.rooms_yaml import (
     CONSOLE_ROOM,
+    PARAM_PATTERN_MAX_LENGTH,
+    PARAM_PATTERN_VALUE_MAX_LENGTH,
     ConsoleRooms,
     ExistingPackageById,
     ExistingPackageByName,
@@ -67,9 +75,11 @@ from switch_core.rooms_yaml import (
     ParamSpec,
     RoomReader,
     RoomYamlService,
+    coerce_param,
     interpolate,
     resolve_params,
 )
+from tests.switch_core.test_template_yaml import alias_bomb
 from tests.telemetry_records import recording_telemetry
 
 
@@ -185,9 +195,8 @@ class FakeConsoleRooms:
     async def require_can_join(self, tenant_id: str, user_id: str) -> None:
         return None
 
-    def wiring(self, enabled: bool) -> ConsoleRooms:
+    def wiring(self) -> ConsoleRooms:
         return ConsoleRooms(
-            enabled=enabled,
             add_member=self.add_member,
             require_can_join=self.require_can_join,
         )
@@ -247,7 +256,7 @@ async def env(session_factory: async_sessionmaker[AsyncSession]):
         session_factory=session_factory,
         room_group_store=RoomGroupStore(),
         telemetry=None,
-        console_rooms=console.wiring(enabled=True),
+        console_rooms=console.wiring(),
     )
 
     async with session_factory() as session:
@@ -290,7 +299,8 @@ def test_parse_minimal(env):
         """
     )
     assert spec.name == "Room A"
-    assert spec.channel_type == "channel_public"
+    # Left unset, so the room is made private (`RoomService.create_room`).
+    assert spec.channel_type is None
     assert spec.references == []
 
 
@@ -353,6 +363,39 @@ def test_parse_rejects_missing_room_key(env):
 def test_parse_rejects_malformed_yaml(env):
     with pytest.raises(ValueError, match="Invalid YAML"):
         _svc(env).parse("room: [unclosed\n")
+
+
+def test_parse_refuses_an_alias_bomb_before_walking_it(env):
+    """Ten nested aliases, six wide, stand for 60 million strings in 410
+    bytes; walking them for placeholders held the event loop for half a
+    minute."""
+    started = time.monotonic()
+    with pytest.raises(
+        ValueError, match="Invalid YAML: a template cannot use YAML anchors"
+    ):
+        _svc(env).parse_template(
+            alias_bomb(depth=10, width=6), inputs=None, builtins={"$creator": "zoe"}
+        )
+    assert time.monotonic() - started < 0.1
+
+
+@pytest.mark.asyncio
+async def test_reading_a_template_runs_off_the_event_loop(env, monkeypatch):
+    on_loop = []
+
+    def parse(text, inputs, builtins):
+        try:
+            asyncio.get_running_loop()
+            on_loop.append(True)
+        except RuntimeError:
+            on_loop.append(False)
+        return "parsed"
+
+    monkeypatch.setattr(_svc(env), "parse_template", parse)
+    assert (
+        await _svc(env).read_template("room: {}", inputs=None, builtins={}) == "parsed"
+    )
+    assert on_loop == [False]
 
 
 def test_parse_inline_ref_missing_value_fails(env):
@@ -516,6 +559,70 @@ async def test_provision_no_agents_or_users(env):
     assert result.room_name == "Agentless"
     assert len(result.created_document_ids) == 1
     assert result.failed_attachments == []
+
+
+@pytest.mark.asyncio
+async def test_a_room_that_names_no_channel_type_leaves_it_to_the_server(env):
+    """The server makes such a room private (`RoomService.create_room`); the
+    template passes no channel type rather than a public one."""
+    spec, _ = _svc(env).parse(
+        """
+        room:
+          name: "Unsaid"
+          description: "no channel type"
+        """
+    )
+    await _svc(env).provision(spec, user_id=env["user_id"], is_admin=False)
+    assert env["rooms"].configs[-1].channel_type is None
+
+
+@pytest.mark.asyncio
+async def test_a_room_that_asks_for_a_public_channel_gets_one(env):
+    spec, _ = _svc(env).parse(
+        """
+        room:
+          name: "Open"
+          description: "asked for public"
+          channel_type: channel_public
+        """
+    )
+    await _svc(env).provision(spec, user_id=env["user_id"], is_admin=False)
+    assert env["rooms"].configs[-1].channel_type == "channel_public"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("extra", "is_default"), [("", True), ("require_private: true", False)]
+)
+async def test_a_templates_private_channel_is_a_default_unless_required(
+    env, extra, is_default
+):
+    """The flag the room service reads; a template's room never falls back to
+    public whatever it says (`test_room_service_channel_checks`)."""
+    spec, _ = _svc(env).parse(
+        f"""
+        room:
+          name: "Hush"
+          description: "private"
+          channel_type: channel_private
+          {extra}
+        """
+    )
+    await _svc(env).provision(spec, user_id=env["user_id"], is_admin=False)
+    config = env["rooms"].configs[-1]
+    assert config.channel_type == "channel_private"
+    assert config.channel_type_is_default is is_default
+
+
+@pytest.mark.parametrize("slug", ["fundraising-war-room", "hiring-pipeline"])
+def test_the_rooms_that_were_private_before_require_it(slug):
+    path = Path(official_rooms.__file__).parent / "rooms" / f"{slug}.yaml"
+    room = yaml.safe_load(path.read_text())["resources"]
+    assert any(
+        entry.get("require_private") is True
+        for entry in (room.values() if isinstance(room, dict) else room)
+        if isinstance(entry, dict)
+    )
 
 
 @pytest.mark.asyncio
@@ -916,6 +1023,135 @@ async def test_provision_users_without_bridge_fails(env):
     )
     with pytest.raises(ValueError, match="without a bridge|no bridge"):
         await _svc(env).provision(spec, user_id=env["user_id"], is_admin=False)
+
+
+# ── the invite rule ──────────────────────────────────────────────────────────
+
+
+async def _agent_of(env, name: str, owner_id: str, policy: dict | None) -> Agent:
+    async with env["session_factory"]() as session:
+        agent = await _make_agent(session, name, owner_id)
+        agent.owner_id = owner_id
+        agent.addressing_policy = policy
+        await session.commit()
+        return agent
+
+
+async def _bob(env) -> str:
+    async with env["session_factory"]() as session:
+        bob = User(name="bob", email="bob@example.com", role="member")
+        session.add(bob)
+        await session.commit()
+        return bob.id
+
+
+async def _room_names(env) -> list[str]:
+    async with env["session_factory"]() as session:
+        return list((await session.execute(select(Room.name))).scalars().all())
+
+
+def _room_naming(agent_name: str) -> str:
+    return f"""
+        room:
+          name: "Mine"
+          description: "d"
+          agents: ["claude-code.alice", "{agent_name}"]
+        """
+
+
+async def test_a_room_from_a_template_holds_no_agent_its_maker_may_not_address(env):
+    """The rule `POST /rooms` keeps: the maker owns the new room, and still
+    may not put in somebody else's agent that takes no requests from them."""
+    bob = await _bob(env)
+    private = await _agent_of(
+        env, "bobs-private", bob, owner_only_policy([]).model_dump()
+    )
+    await _agent_of(env, "bobs-open", bob, None)
+    svc = _svc(env)
+
+    spec, _ = svc.parse(_room_naming("bobs-private"))
+    with pytest.raises(InviteRefused) as refused:
+        await svc.provision(spec, user_id=env["user_id"], is_admin=True)
+    assert str(refused.value) == not_addressable_refusal(private)
+    assert await _room_names(env) == []
+
+    spec, _ = svc.parse(_room_naming("bobs-open"))
+    await svc.provision(spec, user_id=env["user_id"], is_admin=False)
+    assert await _room_names(env) == ["Mine"]
+
+
+async def test_an_agent_making_a_room_from_a_template_is_judged_as_for_create_room(
+    env,
+):
+    """As its owner, or as itself where the target trusts it by name."""
+    bob = await _bob(env)
+    runner = await _agent_of(env, "alice-runner", env["user_id"], None)
+    await _agent_of(env, "bobs-private", bob, owner_only_policy([]).model_dump())
+    await _agent_of(
+        env, "bobs-trusting", bob, owner_only_policy([runner.id]).model_dump()
+    )
+    origin = AgentOrigin(
+        agent_id=runner.id,
+        agent_name=runner.name,
+        owner_id=env["user_id"],
+        owner_name="alice",
+        parent_room_id=None,
+        run_id=None,
+    )
+    svc = _svc(env)
+
+    spec, _ = svc.parse(_room_naming("bobs-private"))
+    with pytest.raises(InviteRefused, match="bobs-private"):
+        await svc.provision(spec, user_id=env["user_id"], is_admin=False, origin=origin)
+    spec, _ = svc.parse(_room_naming("bobs-trusting"))
+    await svc.provision(spec, user_id=env["user_id"], is_admin=False, origin=origin)
+    assert await _room_names(env) == ["Mine"]
+
+
+async def test_a_group_naming_an_agent_its_maker_may_not_address_makes_nothing(env):
+    """Refused before the group exists, not reported as one failed room."""
+    bob = await _bob(env)
+    await _agent_of(env, "bobs-private", bob, owner_only_policy([]).model_dump())
+    spec = _group(
+        env,
+        """\
+group:
+  name: "G"
+rooms:
+  - name: "A"
+    description: "d"
+    agents: ["claude-code.alice"]
+  - name: "B"
+    description: "d"
+    agents: ["bobs-private"]
+""",
+    )
+
+    with pytest.raises(InviteRefused, match="bobs-private"):
+        await _svc(env).provision_group(spec, user_id=env["user_id"], is_admin=True)
+    async with env["session_factory"]() as session:
+        assert (await session.execute(select(RoomGroup))).scalars().all() == []
+    assert await _room_names(env) == []
+
+
+async def test_check_invites_leaves_names_no_agent_has_yet_to_provisioning(env):
+    """A run's own new agents do not exist when it is checked, and will be
+    its runner's."""
+    bob = await _bob(env)
+    await _agent_of(env, "bobs-private", bob, owner_only_policy([]).model_dump())
+    svc = _svc(env)
+
+    await svc.check_invites(
+        svc.parse_template(_room_naming("made-by-the-run")),
+        user_id=env["user_id"],
+        agent_id=None,
+    )
+    with pytest.raises(InviteRefused, match="bobs-private"):
+        await svc.check_invites(
+            svc.parse_template(_room_naming("bobs-private")),
+            user_id=env["user_id"],
+            agent_id=None,
+        )
 
 
 # ── export ───────────────────────────────────────────────────────────────────
@@ -1557,15 +1793,16 @@ class FakeAgentClient:
 class FakeLifecycle:
     def __init__(self, admin: SystemActor | None) -> None:
         self.admin = admin
-        self.agent_clients: dict[str, FakeAgentClient] = {}
+        # By (tenant, agent): the real registry answers only for the tenant asked.
+        self.agent_clients: dict[tuple[str, str], FakeAgentClient] = {}
 
     def get_by_type(self, client_type: str, tenant_id: str) -> list:
         if self.admin is not None and client_type == "admin":
             return [self.admin]
         return []
 
-    def get_by_agent_id(self, agent_id: str):
-        return self.agent_clients.get(agent_id)
+    def get_tenant_agent(self, agent_id: str, tenant_id: str):
+        return self.agent_clients.get((tenant_id, agent_id))
 
 
 def _with_kickoff(
@@ -1663,7 +1900,7 @@ async def test_provision_kickoff_waits_for_agents_and_reports_the_late(env):
     svc, lifecycle = _with_kickoff(env, admin)
     async with env["session_factory"]() as session:
         agent = await AgentStore().get_by_name(session, "claude-code.alice")
-    lifecycle.agent_clients[agent.id] = FakeAgentClient(joined=False)
+    lifecycle.agent_clients[(agent.tenant_id, agent.id)] = FakeAgentClient(joined=False)
     spec, kickoff = svc.parse(KICKOFF_TEMPLATE, inputs={"coder": "claude-code.alice"})
     result = await svc.provision(
         spec, kickoff=kickoff, user_id=env["user_id"], is_admin=False
@@ -1671,6 +1908,25 @@ async def test_provision_kickoff_waits_for_agents_and_reports_the_late(env):
     assert [f["error"] for f in result.failed_attachments] == [
         "did not join the room in time to see the kickoff: claude-code.alice"
     ]
+    assert len(admin.sent) == 2
+
+
+@pytest.mark.asyncio
+async def test_provision_kickoff_does_not_wait_on_another_tenants_client(env):
+    """A running client of the same agent id under another tenant is not the
+    room's agent, so it is neither waited for nor reported late."""
+    admin = FakeSystemActor()
+    svc, lifecycle = _with_kickoff(env, admin)
+    async with env["session_factory"]() as session:
+        agent = await AgentStore().get_by_name(session, "claude-code.alice")
+    lifecycle.agent_clients[("another-tenant", agent.id)] = FakeAgentClient(
+        joined=False
+    )
+    spec, kickoff = svc.parse(KICKOFF_TEMPLATE, inputs={"coder": "claude-code.alice"})
+    result = await svc.provision(
+        spec, kickoff=kickoff, user_id=env["user_id"], is_admin=False
+    )
+    assert result.failed_attachments == []
     assert len(admin.sent) == 2
 
 
@@ -2041,6 +2297,38 @@ def test_pattern_and_bounds_are_enforced(env):
         ParamSpec(type="number", pattern="x")
     with pytest.raises(ValueError, match="not a valid regular expression"):
         ParamSpec(type="string", pattern="(")
+
+
+def test_a_stored_pattern_longer_than_the_save_cap_still_loads_and_matches():
+    """The length caps are held when a template is saved (`template_lint`),
+    not when one is read, so a template stored before them keeps working."""
+    pattern = "(?:" + "a" * (PARAM_PATTERN_MAX_LENGTH + 100) + ")|b+"
+    spec = ParamSpec(type="string", pattern=pattern)
+    assert coerce_param("bbb", spec, "p") == "bbb"
+    with pytest.raises(ValueError, match="does not match the pattern"):
+        coerce_param("c", spec, "p")
+
+
+def test_a_value_too_long_to_check_against_its_pattern_is_refused():
+    spec = ParamSpec(type="string", pattern=".*")
+    longest = "x" * PARAM_PATTERN_VALUE_MAX_LENGTH
+    assert coerce_param(longest, spec, "p") == longest
+    with pytest.raises(ValueError, match="characters long"):
+        coerce_param(longest + "x", spec, "p")
+
+
+def test_a_catastrophically_backtracking_pattern_is_cut_off_and_refused():
+    spec = ParamSpec(type="string", pattern="(x+x+)+y")
+    started = time.monotonic()
+    with pytest.raises(ValueError, match="took too long"):
+        coerce_param("x" * 5000, spec, "p")
+    assert time.monotonic() - started < 5
+
+
+def test_a_pattern_default_that_backtracks_is_refused_at_resolution():
+    params = {"p": ParamSpec(type="string", pattern="(x+x+)+y", default="x" * 5000)}
+    with pytest.raises(ValueError, match="took too long"):
+        resolve_params(params, {})
 
 
 def test_label_and_the_new_fields_ride_into_the_schema(env):
@@ -2781,7 +3069,7 @@ CONSOLE_TEXT = (
 
 def _without_console(env) -> RoomYamlService:
     svc = _svc(env)
-    svc._console_rooms = env["console"].wiring(enabled=False)
+    svc._console_rooms = None
     return svc
 
 
@@ -2800,7 +3088,7 @@ async def test_a_switch_console_room_is_internal_with_its_runner_in_it(env):
 
 
 @pytest.mark.asyncio
-async def test_switch_console_is_offered_last_only_with_group_chats(env):
+async def test_switch_console_is_offered_last_only_with_a_chat_service(env):
     reader = _reader(env)
     async with env["session_factory"]() as session:
         offered = await _svc(env)._names_of(session, "bridge", reader)
@@ -2810,14 +3098,14 @@ async def test_switch_console_is_offered_last_only_with_group_chats(env):
 
 
 @pytest.mark.asyncio
-async def test_switch_console_is_refused_without_group_chats(env):
+async def test_switch_console_is_refused_without_a_chat_service(env):
     svc = _without_console(env)
     parsed = svc.parse_template(CONSOLE_TEXT, inputs={"bridge": CONSOLE_ROOM})
-    with pytest.raises(ValueError, match="param 'bridge'.*group_chats"):
+    with pytest.raises(ValueError, match="param 'bridge'.*Switch Console rooms"):
         await svc.check_entity_params(parsed, reader=_reader(env))
-    with pytest.raises(ValueError, match="group_chats"):
+    with pytest.raises(ValueError, match="Switch Console rooms"):
         await svc.check_bridges(parsed, creator="alice")
-    with pytest.raises(ValueError, match="group_chats"):
+    with pytest.raises(ValueError, match="Switch Console rooms"):
         await svc.provision(parsed.spec, user_id=env["user_id"], is_admin=False)
     assert env["rooms"].configs == []
 

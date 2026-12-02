@@ -17,7 +17,7 @@ params:
     default: [$first]
   bypass:
     type: boolean
-    label: Go ahead without asking
+    label: Agents can bypass permissions
     description: Let the agents run every command and file change without asking anyone first. Unsafe; off by default, so they ask before anything risky.
     default: false
     input: advanced
@@ -60,6 +60,7 @@ resources:
     name: "{project} - Product Trio"
     description: "Product trio collaboration for {project} - PM, designer, and tech lead working from discovery through delivery."
     bridge: "{bridge}"
+    channel_type: channel_private
     agents: [pm, designer, tech_lead]
     users:
       - {if: "{bridge}", value: ["{$creator}"]}

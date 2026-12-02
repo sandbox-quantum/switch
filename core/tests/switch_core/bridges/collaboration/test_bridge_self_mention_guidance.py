@@ -13,14 +13,17 @@ from switch_core.bridges.collaboration.models import InboundMessage
 
 
 def _msg(
-    *, self_mention_token: str | None, root_id: str | None = None
+    *,
+    self_mention_token: str | None,
+    root_id: str | None = None,
+    content: str = "hey <@UBOT>",
 ) -> InboundMessage:
     return InboundMessage(
         channel_id="C123",
         channel_type="channel_public",
         sender_id="U1",
         sender_name="alice",
-        content="hey <@UBOT>",
+        content=content,
         message_ref="C123:500.5",
         root_id=root_id,
         self_mention_token=self_mention_token,
@@ -35,8 +38,15 @@ class _FakeSession:
         return False
 
 
-def _fake_bridge(*, alias_agent: str | None, agents: dict[str, SimpleNamespace]):  # noqa: ANN202
+def _fake_bridge(  # noqa: ANN202
+    *,
+    alias_agent: str | None,
+    agents: dict[str, SimpleNamespace],
+    threads_answers: bool = True,
+    mention_only: bool = False,
+):
     notices: list[tuple[str, str, str | None]] = []
+    asked: list[tuple[str, str]] = []
 
     class _RoomStore:
         async def get_agent_id_by_alias(
@@ -58,6 +68,18 @@ def _fake_bridge(*, alias_agent: str | None, agents: dict[str, SimpleNamespace])
             # differently overrides it — that is the point of the hook.
             return f"<@{token}>"
 
+        async def answer_thread(self, channel_id: str, root_ref: str) -> str | None:
+            # Threads answers like Slack, or answers beside a channel message
+            # like Discord with no thread under it.
+            asked.append((channel_id, root_ref))
+            return root_ref if threads_answers else None
+
+        def translate_inbound(self, raw_message: str) -> str:
+            return raw_message
+
+        async def sees_only_replies_and_commands(self, channel_id: str) -> bool:
+            return mention_only
+
         async def admin_message(
             self,
             channel_id: str,
@@ -75,6 +97,7 @@ def _fake_bridge(*, alias_agent: str | None, agents: dict[str, SimpleNamespace])
         _agent_store=_AgentStore(),
         _adapter=_Adapter(),
         notices=notices,
+        asked=asked,
     )
 
 
@@ -103,6 +126,58 @@ async def test_unaliased_self_mention_posts_guidance() -> None:
     # Shows the full set-alias command on its own line (copy-paste friendly),
     # with the app mention as the target.
     assert "\n!set-alias @agent_name <@UBOT>" in content
+
+
+async def test_a_self_mention_that_also_names_an_agent_here_posts_nothing() -> None:
+    """The message reaches the agent it names, so being told the app is not
+    linked to one is noise. Where the bot sees only the messages that mention
+    it (a Discord server whose app may not read messages), tagging the app
+    with the agent is how a message gets through at all."""
+    bridge = _fake_bridge(
+        alias_agent=None,
+        agents={"a1": _agent("agent-a"), "a2": _agent("agent-b")},
+    )
+
+    await CollaborationCore._maybe_guide_self_mention(
+        bridge,
+        _msg(self_mention_token="UBOT", content="<@UBOT> @agent-b please look"),
+        "room-uuid",
+    )
+
+    assert bridge.notices == []
+
+
+async def test_a_self_mention_naming_an_agent_elsewhere_is_still_guided() -> None:
+    bridge = _fake_bridge(
+        alias_agent=None,
+        agents={"a1": _agent("agent-a"), "a2": _agent("agent-b")},
+    )
+
+    await CollaborationCore._maybe_guide_self_mention(
+        bridge,
+        _msg(self_mention_token="UBOT", content="<@UBOT> @agent-z please look"),
+        "room-uuid",
+    )
+
+    assert len(bridge.notices) == 1
+
+
+async def test_where_the_bot_sees_only_mentions_it_says_to_mention_both() -> None:
+    """There a tag of the agent alone never arrives, so "agents you can tag
+    directly" would send people to the one form that does not work."""
+    bridge = _fake_bridge(
+        alias_agent=None,
+        agents={"a1": _agent("agent-a"), "a2": _agent("agent-b")},
+        mention_only=True,
+    )
+
+    await CollaborationCore._maybe_guide_self_mention(
+        bridge, _msg(self_mention_token="UBOT"), "room-uuid"
+    )
+
+    content = bridge.notices[0][1]
+    assert "**Mention <@UBOT> together with one of these agents:**" in content
+    assert "tag directly" not in content
 
 
 async def test_aliased_self_mention_posts_nothing() -> None:
@@ -136,6 +211,31 @@ async def test_self_mention_threads_under_existing_thread_root() -> None:
     )
 
     assert bridge.notices[0][2] == "C123:100.1"
+
+
+async def test_guidance_goes_where_the_platform_puts_an_answer() -> None:
+    # Discord: no thread is opened under the message for the guidance, which
+    # sits beside it in the channel.
+    bridge = _fake_bridge(
+        alias_agent=None, agents={"a1": _agent("agent-a")}, threads_answers=False
+    )
+
+    await CollaborationCore._maybe_guide_self_mention(
+        bridge, _msg(self_mention_token="UBOT"), "room-uuid"
+    )
+
+    assert bridge.asked == [("C123", "C123:500.5")]
+    assert bridge.notices[0][2] is None
+
+
+async def test_guidance_in_a_thread_asks_about_that_thread() -> None:
+    bridge = _fake_bridge(alias_agent=None, agents={"a1": _agent("agent-a")})
+
+    await CollaborationCore._maybe_guide_self_mention(
+        bridge, _msg(self_mention_token="UBOT", root_id="C123:100.1"), "room-uuid"
+    )
+
+    assert bridge.asked == [("C123", "C123:100.1")]
 
 
 async def test_guidance_omits_set_alias_for_non_alias_safe_token() -> None:

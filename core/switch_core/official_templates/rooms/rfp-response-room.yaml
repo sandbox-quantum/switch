@@ -25,7 +25,7 @@ params:
     required: false
   bypass:
     type: boolean
-    label: Go ahead without asking
+    label: Agents can bypass permissions
     description: Let the agents run every command and file change without asking anyone first. Unsafe; off by default, so they ask before anything risky.
     default: false
     input: advanced
@@ -99,6 +99,7 @@ resources:
     name: "RFP - {rfp}"
     description: "RFP response coordination for {rfp}, due {deadline}. Section tracking, drafting, and assembly."
     bridge: "{bridge}"
+    channel_type: channel_private
     agents: [rfp_coordinator, response_drafter]
     users:
       - {if: "{bridge}", value: ["{$creator}"]}

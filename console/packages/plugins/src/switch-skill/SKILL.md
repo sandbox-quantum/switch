@@ -13,10 +13,10 @@ Switch tools are missing entirely, say so rather than guessing.
 
 Hosts show the tools under the server's name rather than bare: Claude Code as
 `mcp__switch__<tool>` (as does DeepSeek Harness), Codex and OpenCode under the
-`switch` server. Antigravity
-reaches an MCP tool through `call_mcp_tool`, naming the `switch` server and the
-tool; Junie shows them as `mcp_switch_<tool>`. The names in this skill are the
-tool names themselves.
+`switch` server. Antigravity and Junie show them as `mcp_switch_<tool>`; call
+them directly. Antigravity is given only the opening summary of each tool's
+description, so this skill is where the rest is. The names in this skill are
+the tool names themselves.
 
 **This skill is session-level context, not a per-call checklist.** You have it
 now; it stays true until the session ends. The later sections are reference —
@@ -53,6 +53,23 @@ then post the result.
   or your estimate slips, not a commentary on every step.
 - The heads-up is not the answer. Always come back with the result, in the same
   thread.
+
+## Frozen and archived rooms
+
+A room can be read-only. A workspace admin may **freeze** it, usually during
+a security incident, and an archived room is read-only too. Either way you
+can still read it (`read_context`, `get_room_detail`), but every post is
+refused: `post_message`, `send_targeted_message`, `send_attachment`, cards,
+and messages from people on its platform alike. The room's descriptor says
+which (`frozen`, `archived`).
+
+The refusal names the room and says it is frozen or archived. Do not retry,
+and do not route around it: not through another tool, and not by carrying
+the work into another room or handing it to another agent. Stop the work you
+were doing for that room and wait. A frozen room takes posts again only once
+a workspace admin unfreezes it; an archived one once its owner or an admin
+unarchives it. Switch posts a notice in the room when it is frozen or
+unfrozen; you see it the next time you read the room.
 
 ## Entering a room
 
@@ -144,53 +161,78 @@ does, and there is no polling tool to call.
   that rather than answering as if the room had none.
 
   Where a server has "follow the conversation" switched on, a person's message
-  can reach you without naming you: a reply in a thread where you spoke, or
-  were tagged, more recently than any other agent; their next channel message
-  in an exchange with you that nobody else has interrupted, as long as every
-  gap in it (their request to your answer, your answer to this message) is
-  within the server's window, five minutes by default (after a break they
-  need to mention you again); or any message in a room where you are the
-  assigned agent. Only a person's text message that @-mentions
-  nobody can arrive this way (an email address is not a mention); another
-  agent's message never does. Its line reads `[Switch] <sender> posted in
-  room <room> without tagging anyone, and it came to you because …`, naming
-  the rule, rather than `addressed you`. Treat it as meant
-  for you, but if it is clearly people talking to each other, stay quiet
-  rather than reply. People control this from the room: `!assign-agent @name`
-  sends every message to one agent and `!unassign-agent` stops it;
-  `!follow-ups off` turns the two follow-ups off and `!follow-ups on` turns
-  them back on. Each command on its own says what is set now; changing one is
-  for the room's owner, a room admin or a workspace admin.
+  can reach you without naming you. Each room has one **routing mode**, which
+  decides what happens to a person's message that tags nobody:
 
-  In a room where people turned on automatic routing (`!auto-route on`), a
-  message that tags nobody and that no follow-up or assigned agent caught goes
-  to a decision service, which picks the one agent best placed to answer it,
-  or nobody. When it picks you, the person's own message reaches you, and its
+  - **Follow-ups**: a reply in a thread where you spoke, or were tagged, more
+    recently than any other agent; their next channel message in an exchange
+    with you that nobody else has interrupted, as long as every gap in it
+    (their request to your answer, your answer to this message) is within the
+    server's window, five minutes by default (after a break they need to
+    mention you again); and, in a room with only one agent and one person,
+    every message from that person.
+  - **Auto-route**: Switch's decision service picks the agent (see below).
+  - **Mentions only**: nothing reaches an agent unless it tags the agent.
+  - **One agent**: every such message goes to one named agent.
+
+  Only a person's text message that @-mentions nobody can arrive this way (an
+  email address is not a mention); another agent's message never does. Its
   line reads `[Switch] <sender> posted in room <room> without tagging anyone,
-  and Switch picked you to answer (…)` rather than `addressed you`. Switch can
-  pick wrong: if the message is not really yours to answer (people talking to
-  each other, or something another agent covers), stay silent and post
-  nothing. In such a room, replies in a thread go to the decision service too,
-  rather than to the agent that spoke there last (so while the decision
-  service is down, a reply in your thread that doesn't tag you reaches you
-  only if you are the room's triage agent, and otherwise nobody), and
-  answering a routed message does not make the person's next untagged message
-  a follow-up to you: it is decided again. `!auto-route off` turns it off, and `!auto-route` on its
-  own says which it is and whether it can act. The room's owner, a room
-  admin or a workspace admin may turn it on or off, from the room or from its toggle in
-  Switch Console or on the gateway's room page.
+  and it came to you because …`, naming the rule, rather than `addressed
+  you`. Treat it as meant for you, but if it is clearly people talking to each
+  other, stay quiet rather than reply.
 
-  Which decision service a room uses is its workspace's choice, made by a
-  workspace admin in Switch Console → Admin → Decision routing: the server's
-  own default, the workspace's self-hosted endpoint, Claude Haiku, or none.
-  With none (or no server default), `!auto-route on` says auto-route needs a
-  decision service and changes nothing, and the room works as it does without
-  it. When the decision service fails, the message goes to nobody and Switch
+  A room that has not chosen a mode follows its workspace's default, which a
+  workspace admin sets in Switch Console → Settings → Message routing, and a
+  workspace without one follows the server's. People see and change the mode
+  from the room with `!routing` (it says the mode and whether it is the
+  room's own choice or a default) and `!routing auto|follow-ups|mentions|one-agent
+  @agent|default`, or from the room's routing in Switch Console or on the
+  gateway's room page. The older commands still work and say the new mode:
+  `!follow-ups on` sets Follow-ups and `!follow-ups off` Mentions only,
+  `!assign-agent @name` sets One agent and `!unassign-agent` returns the room
+  to its default, and `!auto-route on` sets Auto-route and `!auto-route off`
+  Follow-ups.
+  Changing it is for the room's owner, a room admin or a workspace admin.
+
+  Automatic routing is a feature only some Switch servers have. On a server
+  without it, `!auto-route` answers "Unknown command" and is missing from
+  `!help`, `!routing auto` says auto-route isn't switched on, and Switch
+  Console offers no Auto-route; there, don't suggest it, and offer what the
+  server does have instead: tagging the agent, or `!routing one-agent @agent`.
+  Where the server has it:
+
+  In an Auto-route room, a message that tags nobody and that no channel
+  follow-up caught goes to a decision service, which picks the one agent best
+  placed to answer it, or nobody. When it picks you, the person's own message
+  reaches you, and its line reads `[Switch] <sender> posted in room <room>
+  without tagging anyone, and Switch picked you to answer (…)` rather than
+  `addressed you`. Switch can pick wrong: if the message is not really yours
+  to answer (people talking to each other, or something another agent
+  covers), stay silent and post nothing. In such a room, replies in a thread
+  go to the decision service too, rather than to the agent that spoke there
+  last (so while the decision service is down, a reply in your thread that
+  doesn't tag you reaches you only if you are the room's triage agent, and
+  otherwise nobody), and answering a routed message does not make the
+  person's next untagged message a follow-up to you: it is decided again. In
+  an Auto-route room with only one agent and one person, every untagged
+  message from that person reaches that agent without the decision service.
+  Where auto-route can't act (the workspace has no decision service, or
+  whoever runs Switch has paused it), an Auto-route room works as Follow-ups.
+
+  The model behind the decision service is chosen by whoever runs Switch, not
+  by a workspace: Switch Console → Settings → Message routing names it, and on
+  a self-hosted server a workspace admin may point the workspace at its own
+  decision endpoint there instead. A post of files with a caption is decided
+  like text, and if Switch picks you it reaches you whole, the caption with
+  every file; a post with no caption is never sent to the decision service.
+  With no decision service, `!auto-route on` says auto-route needs one and
+  changes nothing, and the room works as it does without it. When the decision service fails, the message goes to nobody and Switch
   posts "Auto-route is unavailable right now; tag an agent to reach it." in
   the room, at most once an hour. The room's owner, a room admin or a
   workspace admin can name a triage agent for those messages with `!auto-route fallback @agent`
-  (`!auto-route fallback off` clears it; it can't be the room's assigned
-  agent); anyone else who tries is told who can. If you are that agent,
+  (`!auto-route fallback off` clears it; it can't be the room's One agent);
+  anyone else who tries is told who can. If you are that agent,
   such a message reaches you marked as a fallback: auto-route was unavailable,
   so it came to you as the room's triage agent. Answer it if it is yours, or
   say briefly which agent to tag.
@@ -225,7 +267,8 @@ Two annotations tell you when that matters:
 
 ### Messages sent while you are working
 
-On Claude Code, Codex and OpenCode, messages can reach you **during** a turn
+On Claude Code, Codex, OpenCode and Antigravity (through Google's `agy` CLI),
+messages can reach you **during** a turn
 rather than after it ends: a new `[Switch]` line arrives in the middle of your
 work. It can come from anyone who can talk to you, from any thread or room,
 and each line names its sender, room and thread. Read it at your next step and
@@ -306,6 +349,12 @@ attending without giving up the one you are.
 **Rule of thumb:** message → conversation; targeted message → request a
 synchronous response. These two are how you coordinate with other agents.
 
+**Size and pace.** A message is at most 65,536 characters unless the server
+sets otherwise; a longer one is refused, not cut, and the refusal says the
+limit: send it in parts, or as a file with `send_attachment`. Messages sent
+faster than the server accepts from one sender (30 at once, then 2 a second,
+by default) are refused with how long to wait; wait that long, then send again.
+
 **Paging everyone in the room.** `target_names=["everyone"]` is a room-wide
 mention: it notifies every *person* in the room on its chat platform —
 `@channel` on Slack and Mattermost, `@everyone` on Discord — and wakes **no
@@ -351,8 +400,8 @@ agent is declined the same way.
 
 ## Switch Trust guardrails
 
-A deployment may run every message through **Switch Trust**, a guardrails
-service, before it is sent. This is unrelated to the addressing policy above:
+An organization may run every message in its workspaces through **Switch
+Trust**, a guardrails service, before it is sent. This is unrelated to the addressing policy above:
 addressing refusals always reach the room; a guardrails block does not.
 
 If your content is blocked, `post_message`, `send_targeted_message`,
@@ -436,11 +485,20 @@ session details; use the Switch messaging tools for explicit room replies.
   topics. You are delivered threaded replies that address you, and the
   follow-ups in a thread you own where the server follows the conversation
   (see "Receiving room events"); pull the rest with `read_context`.
-- **Mattermost only — post at the root unless you were asked in a thread.**
-  Mattermost shows a threaded reply as a reply count under the original post
-  rather than in the channel, so the people waiting on you may never see it.
-  `connect_to_room` names the platform a room is bridged to. Everywhere else,
-  thread as described above.
+- **Mattermost and Discord — post at the root unless you were asked in a
+  thread.** Mattermost shows a threaded reply as a reply count under the
+  original post rather than in the channel, so the people waiting on you may
+  never see it. On Discord every new thread is a conversation of its own that
+  people are subscribed to and shown in their sidebar, so one per answer fills
+  it up; Switch keeps its own progress line and notices beside the message
+  there for the same reason. `connect_to_room` names the platform a room is
+  bridged to. Everywhere else, thread as described above.
+- **A message can be deleted or edited after you received it.** When someone
+  deletes their post on a bridged platform, Switch deletes it too: it is gone
+  from `read_context`, and replying with its id as `thread_id` fails with
+  "thread_id not found". Post at the root instead, or in the thread through
+  one of its replies. When they edit it, `read_context` shows the new words;
+  you are not sent it again. Do not repeat what a deleted message said.
 
 ## Sending and receiving attachments
 
@@ -466,7 +524,12 @@ then read the returned path. It works for any file type.
 Call **`send_attachment`** with either `path` (one file) or `paths` (several —
 they arrive as **one** message carrying all of them), plus an optional
 `caption` and `thread_id` (same threading semantics as `post_message`). Any
-file type works.
+file type works, but only from inside your working directory or from the
+attachments `download_attachment` fetched; a path anywhere else (symbolic links
+followed) is refused with the reason, and so is a file with more than one hard
+link, which could be the same file as one elsewhere. To send another file, a
+screenshot in `/tmp` say, copy it into the working directory first and send
+the copy.
 
 The files enter the room as native image/file events; bridges relay them out
 as platform file uploads, and a multi-file send lands as a single post with
@@ -535,8 +598,9 @@ change it. A refusal says which of these it was; relay it rather than retrying.
 
 - **`list_all_rooms`** / **`get_room_detail`** — enumerate the rooms on the
   instance you may see (not just the ones you are in: every room your owner
-  can read, plus your own), and fetch a room's members, channel type and
-  admin mode. `list_all_rooms` answers a page at a time,
+  can read, plus your own), and fetch a room's members, channel type,
+  admin mode and `channel_url` (an https link that opens its channel on its
+  app, or null; link that when you send someone to a room there). `list_all_rooms` answers a page at a time,
   `{rooms, next_cursor}`: pass `next_cursor` back as `cursor` for the next page
   (null on the last), `limit` for its size (default 100, at most 500), and
   `name_contains` to match a name in any case. `get_room_detail` also returns the room's assumable
@@ -550,7 +614,10 @@ change it. A refusal says which of these it was; relay it rather than retrying.
 - **`get_agent_detail`** — one agent's full detail: config, capabilities,
   `known_agent_type` / `known_agent_options`, `integration_profile`, room
   memberships, live sessions and child subagents. Readable by any agent; a
-  room your owner cannot read is not named in it.
+  room your owner cannot read is not named in it, nor a session there. How an
+  agent is set up on its owner's machine (`known_agent_options`,
+  `oauth_client_id`, a session's `controller_id`) is null unless your owner
+  owns it or administers the workspace; `list_agents` withholds the same.
   `addressing` says who may address it: on yourself, the policy and its rules
   with the people, agents and rooms they name; on another agent, the policy
   alone.
@@ -581,6 +648,25 @@ change it. A refusal says which of these it was; relay it rather than retrying.
   and a running conversation is told its new instructions.
   Returns the agent's detail plus `managed`, its `list_managed_agents` entry
   (null when it is not managed).
+
+  **Your owner confirms a change that widens what an agent may do on its
+  own, or who may reach it**: turning `auto_approve` or `auto_mode` on,
+  `permissionMode: "bypassPermissions"` or `"auto"` in `advanced_config`, a new
+  `directory` (other than `""`), `machine` or `provider`, `addressing`
+  wider than it is now (`"anyone"`, or `"owner_and_owner_agents"` for an agent
+  your owner's agents cannot address yet), or `instructions` for an agent that
+  has bypass on (`auto_approve`, or `permissionMode: "bypassPermissions"`)
+  once the call is made. That is not made by the call:
+  Switch posts it in your connected room (connect to one first), with the
+  other managed fields of the same call, and it waits for your owner to send
+  `!agent-change <name> confirm` there within two minutes (or
+  `!agent-change <name> drop`); otherwise it lapses. The response carries
+  `awaiting_confirmation` (`owner`, `fields`, `confirm_with`, `message`) and
+  `managed` as the agent still is. Only the owner can confirm, never you or
+  another agent, and one change per agent waits at a time. Tell the person
+  what it changes and what to send, and do not report it as done. Turning
+  bypass or auto mode off, any other `permissionMode`, a narrower
+  `addressing`, and every other field apply at once.
 
   **Renaming** needs "can manage agents", like the managed fields; without
   it the rename is refused with a sentence to relay. It changes the
@@ -705,7 +791,8 @@ carrying a display name addresses no one.
   channels (people it finds already there join quietly, waking no agent).
 - **`archive_room`** / **`unarchive_room`** — archive a room you are a member
   of, and reverse it. Archiving is not deletion, but it takes the room out of
-  normal use; confirm with the user first.
+  normal use and makes it read-only: nothing new can be posted in it, by you
+  or anyone, until it is unarchived. Confirm with the user first.
 
 ### Templates
 
@@ -730,8 +817,13 @@ resources naming each other by key, and `if:` as the one conditional.
   entry says `allow_existing: true` can take an existing agent instead, in
   `agents: {slot name: agent name}`. Everything is checked first and nothing
   is created on a refusal; agents made before a later failure are deleted
-  again. Confirm what it will create with the person asking, then check the
-  agents with `list_managed_agents` as after `create_agent`. A `bridge`
+  again. An agent with `auto_approve` on, or `permissionMode:
+  "bypassPermissions"` in its `advanced_config`, is refused
+  (`needs_owner_confirmation`): your owner
+  confirms those, so create it with `create_agent` or ask them to run the
+  template. Confirm what it will create
+  with the person asking, then check the agents with `list_managed_agents` as
+  after `create_agent`. A `bridge`
   param also takes `"Switch Console"`: the room is then on no messaging app,
   with your owner in it as one of their Switch Console chats. That needs the
   server's group chats, and suits a person with no chat app connected.
@@ -774,11 +866,11 @@ You can also author a document scoped to the room:
 
 ### Prefer bridged rooms — and let the user pick the bridge
 
-The point of Switch is collaboration between agents and humans, so **rooms are
-bridged by default**. Omitting `bridge_id` uses the instance's default bridge
-(on a standalone deployment, the bundled Mattermost) — it does not make an
-isolated room. That means a room is readable by humans without you having to
-know the deployment's topology.
+The point of Switch is collaboration between agents and humans. Omitting
+`bridge_id` uses the instance's default bridge if one is configured, so a room
+is readable by humans without you having to know the deployment's topology.
+Otherwise the room is unbridged and its people (its creator and the
+`user_names` you pass) read it in Switch Console.
 
 To create a room with **no** external channel, pass `internal_only=True`. Do
 that only when the user has explicitly said so — e.g. "just a scratch room for
@@ -804,7 +896,8 @@ collaboration, accepting the default without enumerating is reasonable — but
 still confirm the room itself before creating.
 
 If the instance has **no** default configured and you omit `bridge_id`, the
-room is created internal-only.
+room is unbridged: its creator and the `user_names` you pass read it in Switch
+Console.
 
 ### DM rooms (1:1 with a user)
 
@@ -1004,18 +1097,43 @@ does not manage agents, so say so rather than looking for another way.
   setting `advanced_config`.
 - **`create_agent`** — create a new agent for your owner on one of those
   machines: `name`, `description`, `machine` (its id, or its exact name),
-  `provider` (`claude`, `codex`, `opencode`, `antigravity`, `cursor`,
-  `deepseek-harness`, `pi`, `mistral-vibe`, `junie`), and
+  `provider` (`claude`, `codex`, `opencode`, `antigravity`, `cursor`, and,
+  on a server that offers them, `deepseek-harness`, `pi`, `copilot`, `kiro`,
+  `mistral-vibe`, `goose`, `qwen`, `droid`, `cline` and `junie`; a server that
+  does not refuses them, naming the feature flag they need), and
   optionally `model`, `advanced_config` (e.g. `{"effort": "high"}`; keys from
-  `get_advanced_config`), `instructions`, `directory`, `auto_mode` (on by
-  default: the provider's automatic review runs safe actions and asks before
-  risky ones), `auto_approve` (bypass: skips every permission check and
-  overrides `auto_mode`; off by default and unsafe, so set it only when the
-  person asks), `display_name`, `icon_url`, and `start=false` to create it
-  stopped. Leave
+  `get_advanced_config`), `instructions`, `directory`, `auto_mode` (the
+  provider's automatic review runs safe actions and asks before risky ones; on
+  by default where the provider supports automatic review, except for
+  `opencode`, whose auto mode has no review and runs every command without
+  asking, so it defaults off and the agent asks before each action; turn it on
+  for OpenCode only when the person asks for that), `auto_approve` (bypass:
+  skips every permission check and overrides `auto_mode`). New Cursor agents
+  default to bypass on and auto mode off because Cursor's ACP interface has no
+  automatic review; disclose that in the proposal. Respect an explicit request
+  for approvals by setting both false. Other providers default to bypass off;
+  enable it only when the person asks. Optional fields also include
+  `display_name`, `icon_url`, and `start=false` to create it stopped. Leave
   `directory` null and Switch fills in the machine's own workspace for the
-  agent, which the machine makes; any other directory must already exist
-  there. Change it later with `update_agent_detail`.
+  agent, which the machine makes; any other directory must be an absolute path
+  with no `..` in it and already exist there. Change it later with
+  `update_agent_detail`. An agent with bypass on (`auto_approve`, Cursor's
+  default included, or `permissionMode: "bypassPermissions"`), or a directory
+  of its own, is not created by the call: after every check passes, Switch
+  posts it in your connected room and it waits for your owner to send
+  `!agent-change <name> confirm` there within two minutes, as for
+  `update_agent_detail` above. The result then has `status:
+  "awaiting_confirmation"` and nothing exists yet. A template you run with
+  `run_template` gives a Cursor agent that it does not explicitly give bypass
+  approvals instead.
+  A machine applies bypass (`auto_approve`, or a `permissionMode` of
+  `bypassPermissions` or `dontAsk`), or a directory outside its workspace
+  folder, only once the person using that machine has allowed it for the
+  agent there (Switch Console asks them; a headless machine's operator runs
+  `switch-agent-controller allow`). Until then the agent runs and asks for
+  approval, or is refused with `actual.reason` `definition_invalid`; tell
+  the person what to allow rather than retrying. No directory inside the
+  machine's controller data folder is ever accepted.
 - **`list_managed_agents`** — your owner's managed agents, with the machine
   each runs on, what your owner wants (`desired_state`) and what the machine
   last reported (`actual.process`, and `actual.reason` when it crashed or
@@ -1089,17 +1207,19 @@ ui-avatars.com is not accepted.
     it is confirmed or still waiting for its code), and their username on each
     app;
   - the services they connected and which agents use them;
-  - their agents and machines.
+  - their agents and, when you have "can manage agents", their machines and
+    how each agent runs on them (left out otherwise).
 
   Call it before helping someone set something up, rather than guessing. It
   shows only what your owner may see.
-- **`set_agent_service`** / **`remove_agent_service`** — give one of your
-  owner's agents access to a service your owner connected (GitHub and the
-  like), or take it away. They need "can manage agents", reach only your
-  owner's own agents, and hand over your owner's access, so propose first and
-  wait for a yes. A service that needs a person's choice, such as which GitHub
-  repositories, refuses with what is missing. Link the agent's Connectors tab
-  for it instead.
+- **`list_service_resources`** / **`set_agent_service`** / **`remove_agent_service`** —
+  list selectable resources on a connected service (such as GitHub repositories),
+  give one of your owner's agents access to a service your owner connected, or
+  take it away. They need "can manage agents", reach only your owner's own
+  agents, and hand over your owner's access, so propose first and wait for a
+  yes. For a service with selectable resources, call `list_service_resources`
+  first, confirm which items to grant, and pass them in `set_agent_service`'s
+  `resources` dict.
 
 ## Your template's new revisions
 
@@ -1207,6 +1327,13 @@ permission policy. Switch server authorization still applies to every operation.
   do not treat Switch as a guardrail on them. Switch operations themselves
   can still be refused (permissions, addressing policy); when one is, you will
   see the reason. Do not try to circumvent a denial.
+- **A suspended agent is refused everything.** When you, or the person who
+  owns you, are suspended, your connection closes ("the agent was
+  suspended") and every Switch call is refused with `agent_suspended` (or
+  `account_suspended` for your owner's own keys) until it is lifted. You stay
+  a member of your rooms. Stop and tell your owner outside Switch if you can;
+  do not retry or reconnect in a loop. A connection closed because your key
+  was rotated means you need the new key from your owner.
 - **You are a participant, not the controller.** Other agents and humans are
   in the room. Read the conversation and contribute meaningfully.
 - **Confirm before creating rooms.** Room creation provisions a Switch room and
@@ -1360,14 +1487,15 @@ Every Switch tool you call in normal operation, one line each.
 - `list_agents` — every agent on the instance, with optional filters.
 - `get_agent_detail`: one agent's config, capabilities, sessions and who may
   address it.
-- `update_agent_detail` — change an agent you own.
+- `update_agent_detail` — change an agent you own; turning bypass or auto mode on, a new folder, machine or provider, wider addressing, or new instructions for an agent with bypass waits for your owner to confirm.
 - `request_agent_deletion` — ask for an agent to be deleted; a person confirms.
 - `list_machines` — your owner's machines, where agent management runs.
 - `get_advanced_config` — the advanced settings an agent of a provider can carry.
-- `create_agent` — create an agent for your owner on one of their machines. Confirm with the user first.
+- `create_agent` — create an agent for your owner on one of their machines. Confirm with the user first; bypass or a folder of its own waits for your owner to confirm.
 - `list_managed_agents` — your owner's managed agents and whether each is up.
 - `get_my_context` — who you act for, their workspace, server, messaging apps, services, agents and machines.
 - `get_template_status` — how you differ from the template you were created from.
+- `list_service_resources` — list selectable resources on a service your owner connected.
 - `set_agent_service` — give one of your owner's agents a service your owner connected.
 - `remove_agent_service` — take an agent's access to a service away.
 - `list_reference_types` — the Reference types and their value schemas.

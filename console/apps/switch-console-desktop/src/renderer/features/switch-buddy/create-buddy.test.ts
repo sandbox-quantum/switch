@@ -1,4 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { RpcError } from '@shared/lib/ipc/rpc-error';
+import { createBuddy } from './create-buddy';
 
 const list = vi.hoisted(() => vi.fn());
 const getTemplateDetail = vi.hoisted(() => vi.fn());
@@ -13,11 +15,12 @@ vi.mock('@renderer/lib/ipc', () => ({
   },
 }));
 vi.mock('@renderer/lib/telemetry/report', () => ({ report }));
+vi.mock('@renderer/features/onboarding/onboarding-store', () => ({
+  onboardingStore: { rehearsal: false },
+}));
 vi.mock('@renderer/features/workspaces/workspaces-store', () => ({
   workspacesStore: { idOnServerInScope: () => 'ws-1' },
 }));
-
-const { BuddyNotCreated, createBuddy } = await import('./create-buddy');
 
 const input = {
   serverId: 'srv-1',
@@ -115,10 +118,11 @@ describe('createBuddy', () => {
     await expect(createBuddy(input)).rejects.toThrow(/Every name tried/);
     expect(runTemplateDocument).toHaveBeenCalledTimes(5);
     expect(recordTemplateRun).not.toHaveBeenCalled();
-    expect(report).toHaveBeenCalledWith('buddy_step', {
-      action: 'create_failed',
-      provider: 'claude',
-    });
+    expect(report).toHaveBeenCalledWith(
+      'buddy_step',
+      { action: 'create_failed', provider: 'claude', rehearsal: false },
+      expect.anything()
+    );
   });
 
   it("fails with the server's own reasons for any other refusal", async () => {
@@ -130,7 +134,7 @@ describe('createBuddy', () => {
     );
 
     const error = await createBuddy(input).catch((e: unknown) => e);
-    expect(error).toBeInstanceOf(BuddyNotCreated);
+    expect(error).toBeInstanceOf(Error);
     expect((error as Error).message).toBe('Your computer is offline. Sign in to Claude.');
     expect(runTemplateDocument).toHaveBeenCalledTimes(1);
   });
@@ -146,9 +150,29 @@ describe('createBuddy', () => {
 
     await expect(createBuddy({ ...input, provider: 'something-new' })).rejects.toThrow();
 
-    expect(report).toHaveBeenCalledWith('buddy_step', {
-      action: 'create_failed',
-      provider: 'none',
+    expect(report).toHaveBeenCalledWith(
+      'buddy_step',
+      { action: 'create_failed', provider: 'none', rehearsal: false },
+      expect.anything()
+    );
+  });
+
+  it('rethrows a failed template run as the same error, so its code and details reach the person', async () => {
+    const rpcError = new RpcError({
+      __switchConsoleRpcError: true,
+      code: 'GatewayError',
+      message: 'HTTP 401 Unauthorized',
+      data: { kind: 'unauthorized', status: 401, detail: 'Session expired' },
     });
+    runTemplateDocument.mockRejectedValue(rpcError);
+
+    const caught = await createBuddy(input).catch((e: unknown) => e);
+
+    expect(caught).toBe(rpcError);
+    expect(report).toHaveBeenCalledWith(
+      'buddy_step',
+      { action: 'create_failed', provider: 'claude', rehearsal: false },
+      expect.anything()
+    );
   });
 });

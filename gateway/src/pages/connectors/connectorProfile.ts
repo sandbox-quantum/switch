@@ -4,6 +4,7 @@
  * connector is off in the workspace and who can change that, and the lines
  * its facts and lists read.
  */
+import type { ConnectorCardView } from "@switch-console/chat-ui/contracts/connectors";
 import type {
   ConnectedPerson,
   ServiceConnection,
@@ -11,6 +12,7 @@ import type {
   ServicePasteMethod,
   SignInOutcome,
 } from "../../data/api";
+import { githubThroughApp } from "../../data/api";
 
 /** Connected in any state: a connection that needs a fresh sign-in is still theirs. */
 export function isConnected(connection: Pick<ServiceConnection, "status">): boolean {
@@ -65,6 +67,56 @@ export function pastedLasts(name: string, expires: ServicePasteMethod["expires"]
   return expires === "vendor" ? `Expires on the date you set in ${name}.` : `Never expires; only ${name} can revoke it.`;
 }
 
+const PERMISSION_NAMES: Record<string, string> = {
+  contents: "Code",
+  pull_requests: "Pull requests",
+  issues: "Issues",
+  workflows: "Workflows",
+};
+
+/** What a vendor's prefilled form for a new token asks for, read off its
+ * link: each permission and level, then how long it lasts. */
+export function prefilledAccess(createUrl: string): string[] {
+  const params = new URL(createUrl).searchParams;
+  const said: string[] = [];
+  params.forEach((level, key) => {
+    if (["name", "description", "target_name", "expires_in"].includes(key)) return;
+    const name = PERMISSION_NAMES[key] ?? key.replaceAll("_", " ");
+    said.push(`${name}: ${level === "write" ? "read and write" : level}`);
+  });
+  const days = params.get("expires_in");
+  if (days && days !== "none") said.push(`Expires in ${days} days`);
+  return said;
+}
+
+/** How each way of connecting a service differs, where the page sets them
+ * side by side: by the service's slug. */
+export interface ConnectChoice {
+  title: string;
+  points: string[];
+}
+
+export const CONNECT_CHOICES: Record<string, { signIn: ConnectChoice; token: ConnectChoice }> = {
+  github: {
+    signIn: {
+      title: "Switch GitHub App",
+      points: [
+        "You pick the repositories each agent can use",
+        "Agents act as the Switch app, not as you",
+        "Access lasts an hour at a time, and Switch can revoke it",
+      ],
+    },
+    token: {
+      title: "Personal access token",
+      points: [
+        "For when the App isn't installed in your organization",
+        "Agents act as you, wherever the token reaches",
+        "It ends on the date you set; only GitHub can revoke it",
+      ],
+    },
+  },
+};
+
 export const CONSOLE_SIGN_IN_NOTE =
   "To sign in with your account instead, connect it from Switch Console on your computer.";
 
@@ -73,10 +125,17 @@ export const CONSOLE_CONNECT_NOTE =
 
 /** Said under "Connected as" when the connection no longer works; null while it does. */
 export function brokenLine(
-  connection: Pick<ServiceConnection, "status" | "auth_type" | "web_sign_in" | "method" | "reconnect_reason">,
+  connection: Pick<
+    ServiceConnection,
+    "status" | "auth_type" | "web_sign_in" | "method" | "reconnect_code" | "reconnect_reason"
+  >,
 ): string | null {
   if (connection.status === "active" || connection.status === "not_connected") return null;
   if (connection.auth_type === "api_key") return "Its key needs replacing before agents can use it again.";
+  // Signed in through an app this server no longer has: no sign-in can mend
+  // it, only a pasted token.
+  if (connection.reconnect_code === "sign_in_unavailable" && connection.reconnect_reason)
+    return connection.reconnect_reason;
   if (isPasted(connection))
     return (
       connection.reconnect_reason ??
@@ -141,9 +200,29 @@ export function offNotice(
   return { text: `${why} ${after} A workspace admin can turn it on.`, fixedIn: "workspace" };
 }
 
-export function signInLabel(connection: Pick<ServiceConnection, "auth_type" | "slug" | "publisher" | "name">): string {
+export function signInLabel(
+  connection: Pick<
+    ServiceConnection,
+    | "auth_type"
+    | "slug"
+    | "publisher"
+    | "name"
+    | "pass_through"
+    | "method"
+    | "status"
+    | "paste"
+    | "sign_in_unavailable_reason"
+  >,
+): string {
   if (connection.auth_type === "api_key") return "A key you paste";
-  if (connection.slug === "github") return "Sign in with GitHub, through the Switch GitHub App";
+  if (connection.method === "token") return "A token you pasted";
+  if (connection.method === "keys") return "Keys you pasted";
+  if (githubThroughApp(connection))
+    return connection.sign_in_unavailable_reason !== null
+      ? "A personal access token (the Switch GitHub App isn't set up here)"
+      : connection.status !== "active" && connection.paste.some((way) => way.method === "token")
+      ? "The Switch GitHub App, or a personal access token"
+      : "Sign in with GitHub, through the Switch GitHub App";
   return `Sign in at ${connection.publisher ?? connection.name}`;
 }
 
@@ -176,6 +255,18 @@ export function personLine(person: ConnectedPerson, format: (iso: string) => str
   return `Connected ${format(person.connected_at)} · ${agents} using it`;
 }
 
+/** What disconnecting your own connection costs: how many of your agents
+ * lose it, where that was read (null where it wasn't), and that their grants
+ * go with it. */
+export function disconnectDescription(connector: string, grantedAgents: number | null): string {
+  if (grantedAgents === null)
+    return `Your agents lose ${connector}: their grants on it are removed, and what was handed out to them is revoked.`;
+  if (grantedAgents === 0) return `No agent of yours is using ${connector}.`;
+  if (grantedAgents === 1)
+    return "The agent you granted access loses it immediately: its grant is removed, and what was handed out to it is revoked.";
+  return `All ${grantedAgents} agents you granted access lose it immediately: their grants are removed, and what was handed out to them is revoked.`;
+}
+
 export function revokeConfirmation(
   person: Pick<ConnectedPerson, "name" | "agents">,
   connector: string,
@@ -194,4 +285,59 @@ export function revokeConfirmation(
  * act as its owner, the viewer (null) or someone else, by name. */
 export function openAgentNote(ownerName: string | null): string {
   return `Others can address it; it would act as ${ownerName ?? "you"}.`;
+}
+
+/** Who is looking, as far as a connector's card cares: whether they turn
+ * services on for the workspace, and whether they set up connector apps. */
+export interface CardViewer {
+  administers: boolean;
+  setsUpApps: boolean;
+}
+
+/**
+ * A connector's card as Switch Console's catalog draws it: one state, with
+ * its reason, and the one control the person looking can use. When several
+ * apply, the first of these wins: not built yet, not usable here (except an
+ * app not set up yet waits on the workspace's switch first), off in this
+ * workspace, needing a fresh sign-in, connected, and otherwise ready to
+ * connect where that can start from here.
+ */
+export function connectorCardView(
+  connection: ServiceConnection,
+  viewer: CardViewer,
+  meta: string,
+  busy: boolean,
+): ConnectorCardView {
+  const base = {
+    slug: connection.slug,
+    name: connection.name,
+    description: connection.description,
+    meta,
+    comingSoon: !connection.enabled,
+    blocked: !connection.workspace_enabled || !connection.connectable,
+    busy,
+  };
+  const muted = (label: string, detail: string | null, quick: ConnectorCardView["quick"]) => ({
+    ...base,
+    badge: { label, tone: "muted" as const },
+    detail,
+    quick,
+  });
+  if (!connection.enabled) return muted("Coming soon", null, null);
+  const setUpLater = connection.unavailable_code === "app_not_set_up" && !connection.workspace_enabled;
+  if (connection.unavailable_reason !== null && !setUpLater)
+    return connection.unavailable_code === "app_not_set_up" && viewer.setsUpApps
+      ? muted("Needs setup", `Set up its app once, and everyone here can connect ${connection.name}.`, "set_up")
+      : muted("Unavailable", connection.unavailable_reason, null);
+  if (!connection.workspace_enabled)
+    return connection.organization_locked
+      ? muted("Off in this workspace", "Set by your organization.", null)
+      : viewer.administers
+        ? muted("Off in this workspace", "Turn it on so people in this workspace can connect it.", "turn_on")
+        : muted("Off in this workspace", "Ask a workspace admin to turn it on.", null);
+  if (connection.status === "needs_reauthorization")
+    return { ...base, badge: { label: "Reconnect needed", tone: "problem" }, detail: brokenLine(connection), quick: null };
+  if (connection.status === "active") return { ...base, badge: null, detail: null, quick: "connected" };
+  const way = connectWay(connection);
+  return { ...base, badge: null, detail: null, quick: way === "web" || way === "key" || way === "paste" ? "connect" : null };
 }

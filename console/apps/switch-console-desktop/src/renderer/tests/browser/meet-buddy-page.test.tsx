@@ -19,12 +19,14 @@ type Reported = { provider: string; ready: boolean; problem: string | null; deta
 
 const state = vi.hoisted(() => ({
   computer: { kind: 'starting' } as
+    | { kind: 'off' }
     | { kind: 'starting' }
     | { kind: 'ready'; machine: { id: string; providers: Reported[] } }
     | { kind: 'failed'; error: string },
   early: null as Reported[] | null,
   agents: [] as { agentId: string; name: string }[],
   createBuddy: vi.fn(),
+  turnOn: vi.fn(async () => {}),
 }));
 
 vi.mock('@renderer/features/switch-buddy/use-this-computer', () => ({
@@ -32,6 +34,8 @@ vi.mock('@renderer/features/switch-buddy/use-this-computer', () => ({
     state: state.computer,
     recheck: vi.fn(),
     earlyProviders: state.early,
+    retry: vi.fn(),
+    turnOn: state.turnOn,
   }),
 }));
 vi.mock('@renderer/features/switch-buddy/create-buddy', () => ({
@@ -41,10 +45,13 @@ vi.mock('@renderer/features/managed-agents/use-managed-agents', () => ({
   useManagedAgents: () => ({ data: state.agents }),
 }));
 vi.mock('@renderer/features/switch-servers/switch-servers-store', () => ({
-  switchServersStore: { statusFor: () => ({ user: { name: 'Max Tam', email: null } }) },
+  switchServersStore: {
+    statusFor: () => ({ user: { name: 'Max Tam', email: null } }),
+    serverById: () => ({ name: 'Acme', url: 'https://switch.example.com' }),
+  },
 }));
-vi.mock('@renderer/features/switch-buddy/meet-buddy-intro', () => ({
-  MeetBuddyIntro: () => <p>intro</p>,
+vi.mock('@switch-console/chat-ui/components/meet-buddy-intro', () => ({
+  MeetBuddyIntro: ({ after }: { after: React.ReactNode }) => <div>{after}</div>,
 }));
 vi.mock('@renderer/lib/components/agent-icon', () => ({
   AgentIcon: ({ id }: { id: string }) => <span data-provider-icon={id} />,
@@ -83,6 +90,7 @@ beforeEach(() => {
   state.early = null;
   state.agents = [];
   state.createBuddy.mockReset();
+  state.turnOn.mockClear();
   onCreated.mockReset();
 });
 
@@ -114,8 +122,19 @@ async function render() {
   );
 }
 
+function click(text: string) {
+  const found = [...container!.querySelectorAll('button')].find((b) =>
+    b.textContent?.startsWith(text)
+  );
+  if (!found) throw new Error(`No button "${text}" in: ${container!.textContent}`);
+  return act(async () => found.click());
+}
+
+/** Every button but the heading's explanation of what a provider is. */
 function buttons(): string[] {
-  return [...container!.querySelectorAll('button')].map((b) => b.textContent ?? '');
+  return [...container!.querySelectorAll('button')]
+    .filter((b) => !b.closest('h2'))
+    .map((b) => b.textContent ?? '');
 }
 
 describe('MeetBuddyPage', () => {
@@ -128,24 +147,24 @@ describe('MeetBuddyPage', () => {
     // Claude ready and Codex known: decided, without waiting for the others.
     state.computer = machine(ready('claude'), signedOut('codex'));
     await render();
-    expect(buttons()).toEqual(['Claude Code', 'Use other AI providers']);
+    expect(buttons()).toEqual(['Claude CodeSigned in locally', 'use other providers']);
 
     // Codex signs in afterwards: the row stays as it first was.
     state.computer = machine(ready('claude'), ready('codex'));
     await render();
-    expect(buttons()).toEqual(['Claude Code', 'Use other AI providers']);
+    expect(buttons()).toEqual(['Claude CodeSigned in locally', 'use other providers']);
   });
 
   it('offers to set one up, or skip, when none is ready', async () => {
     state.computer = machine(...agentProviders().map((provider) => signedOut(provider.id)));
     await render();
-    expect(buttons()).toEqual(['Skip', 'Set up AI provider']);
+    expect(buttons()).toEqual(['Set up AI provider', 'Skip']);
   });
 
   it("goes by Console's own early check until this computer reports", async () => {
     state.early = [ready('codex'), signedOut('claude')];
     await render();
-    expect(buttons()).toEqual(['Codex', 'Use other AI providers']);
+    expect(buttons()).toEqual(['OpenAI CodexSigned in locally', 'use other providers']);
   });
 
   it('starts a provider chosen before this computer is ready, once it is', async () => {
@@ -155,7 +174,7 @@ describe('MeetBuddyPage', () => {
 
     await act(async () =>
       [...container!.querySelectorAll('button')]
-        .find((b) => b.textContent === 'Claude Code')!
+        .find((b) => b.textContent?.startsWith('Claude Code'))!
         .click()
     );
     expect(state.createBuddy).not.toHaveBeenCalled();
@@ -169,13 +188,65 @@ describe('MeetBuddyPage', () => {
     expect(onCreated).toHaveBeenCalledWith({ agentId: 'a-1', name: 'switch-buddy-max-tam' });
   });
 
+  it('asks to turn this computer on when a provider is picked while it is off, then starts it', async () => {
+    state.computer = { kind: 'off' };
+    state.early = [ready('claude'), signedOut('codex')];
+    state.createBuddy.mockResolvedValue({ agentId: 'a-1', name: 'switch-buddy-max-tam' });
+    await render();
+
+    await click('Claude Code');
+    expect(container!.textContent).toContain('Run managed agents on this computer?');
+    expect(container!.textContent).toContain(
+      'Acme (switch.example.com) can then start, change and stop agents on this computer'
+    );
+    // One question at a time: the page's own turn-on button waits behind it.
+    expect(buttons()).not.toContain('Run managed agents on this computer');
+    expect(state.turnOn).not.toHaveBeenCalled();
+    expect(state.createBuddy).not.toHaveBeenCalled();
+
+    await click('Turn on and start');
+    expect(state.turnOn).toHaveBeenCalledTimes(1);
+    expect(state.createBuddy).not.toHaveBeenCalled();
+
+    state.computer = { kind: 'starting' };
+    await render();
+    state.computer = machine(ready('claude'), signedOut('codex'));
+    await render();
+    expect(state.createBuddy).toHaveBeenCalledWith(
+      expect.objectContaining({ machineId: 'm-1', provider: 'claude' })
+    );
+    expect(onCreated).toHaveBeenCalledWith({ agentId: 'a-1', name: 'switch-buddy-max-tam' });
+  });
+
+  it('starts nothing when the person will not turn this computer on, and still offers to', async () => {
+    state.computer = { kind: 'off' };
+    state.early = [ready('claude'), signedOut('codex')];
+    await render();
+
+    await click('Claude Code');
+    await click('Cancel');
+    expect(state.turnOn).not.toHaveBeenCalled();
+    expect(container!.textContent).not.toContain('Run managed agents on this computer?');
+    // No spinner left on the tile: it can be picked again.
+    const tile = [...container!.querySelectorAll('button')].find((b) =>
+      b.textContent?.startsWith('Claude Code')
+    )!;
+    expect(tile.disabled).toBe(false);
+    expect(tile.querySelector('[data-provider-icon="claude"]')).not.toBeNull();
+    expect(buttons()).toContain('Run managed agents on this computer');
+
+    state.computer = machine(ready('claude'), signedOut('codex'));
+    await render();
+    expect(state.createBuddy).not.toHaveBeenCalled();
+  });
+
   it('tells the page holding it when the person opens the other providers', async () => {
     state.computer = machine(ready('claude'), signedOut('codex'));
     await render();
 
     await act(async () =>
       [...container!.querySelectorAll('button')]
-        .find((b) => b.textContent === 'Use other AI providers')!
+        .find((b) => b.textContent === 'use other providers')!
         .click()
     );
 

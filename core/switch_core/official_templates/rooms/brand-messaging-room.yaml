@@ -20,7 +20,7 @@ params:
     required: false
   bypass:
     type: boolean
-    label: Go ahead without asking
+    label: Agents can bypass permissions
     description: Let the agents run every command and file change without asking anyone first. Unsafe; off by default, so they ask before anything risky.
     default: false
     input: advanced
@@ -94,6 +94,7 @@ resources:
     name: "{brand} - Brand & Messaging"
     description: "Brand consistency and messaging strategy for {brand}. Content review, positioning updates, and messaging analysis."
     bridge: "{bridge}"
+    channel_type: channel_private
     agents: [brand_reviewer, messaging_analyst]
     users:
       - {if: "{bridge}", value: ["{$creator}"]}

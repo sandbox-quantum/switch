@@ -4,17 +4,22 @@ import { err, ok, type Result } from '@switch-console/shared';
 import { BrowserWindow, session as electronSession, shell } from 'electron';
 import { z } from 'zod';
 import { appReturnUrl, bringToFront } from '@main/app/deeplinks';
+import { DEVTOOLS_ENABLED } from '@main/app/devtools';
 import { LOCAL_SERVER_ADMIN_EMAIL } from '@main/core/managed-switch-server/constants';
 import { managedServerSecretsKey } from '@main/core/managed-switch-server/host/host-for-server';
 import { readSecrets } from '@main/core/managed-switch-server/secrets';
+import { forgetServerUserId, keepServerUserIdFrom } from '@main/core/telemetry/server-user-ids';
 import { log } from '@main/lib/logger';
+import { registerServerPageLinkHandlers } from '@main/utils/externalLinks';
 import {
   dashboardOrigin,
   type SignupResult,
   type SwitchServer,
   type SwitchUser,
 } from '@shared/core/switch-servers/switch-servers';
+import { CLIENT_HEADERS } from './client-header';
 import { consoleIdentityHeaders } from './console-identity';
+import { describeNetworkFailure } from './network-failure';
 import { keepSeparateDashboard } from './server-address';
 import { getSessionCookie, setSessionCookie } from './servers-store';
 
@@ -25,6 +30,10 @@ const OIDC_LOGIN_TIMEOUT_MS = 300_000;
 
 export type LoginError =
   | { kind: 'invalid_credentials'; message: string }
+  // The server paused password sign-in for this email or network.
+  | { kind: 'paused'; message: string }
+  // The server never answered: the request did not reach it.
+  | { kind: 'unreachable'; message: string }
   | { kind: 'cancelled'; message: string }
   | { kind: 'failed'; message: string };
 
@@ -105,7 +114,12 @@ async function postCredentials(
     return ok(
       await fetch(gatewayUrl(server, path), {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', Accept: 'application/json', ...identity },
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+          ...CLIENT_HEADERS,
+          ...identity,
+        },
         body: JSON.stringify(body),
         redirect: 'manual',
         signal: AbortSignal.timeout(30_000),
@@ -114,7 +128,7 @@ async function postCredentials(
   } catch (cause) {
     return err({
       kind: 'failed',
-      message: `Could not reach ${server.url}. Check that the address is right and that the server is running. (${cause instanceof Error ? cause.message : String(cause)})`,
+      message: describeNetworkFailure(server.url, cause),
     });
   }
 }
@@ -123,6 +137,34 @@ async function postCredentials(
  * sentence; unbounded, that lands in the form as a wall of markup. */
 function boundedBody(text: string): string {
   return text.replace(/\s+/g, ' ').trim().slice(0, 200);
+}
+
+/**
+ * Keep a session the server has just handed over. The server has accepted the
+ * sign-in by now, so a failure here is Console's own — the operating system's
+ * secure storage refused or is missing — and it is said as much rather than
+ * left to look like a sign-in that never finished.
+ */
+async function saveSession(
+  server: SwitchServer,
+  jwt: string,
+  action: string
+): Promise<Result<true, TransportError>> {
+  try {
+    await setSessionCookie(server.id, jwt);
+  } catch (cause) {
+    log.error('Switch session could not be saved after the server accepted it', {
+      server: server.id,
+      action,
+      cause: cause instanceof Error ? cause.message : String(cause),
+    });
+    const detail = cause instanceof Error ? `: ${cause.message}` : '';
+    return err({
+      kind: 'failed',
+      message: `${action} succeeded, but Switch Console could not save the session securely${detail}${detail ? '' : '.'} Check that the operating system keychain is available, then sign in again.`,
+    });
+  }
+  return ok(true);
 }
 
 /** Read the `switch_auth` cookie off a successful auth response and persist it. */
@@ -138,16 +180,7 @@ async function persistSessionCookie(
       message: `${action} succeeded but the gateway did not return a session cookie.`,
     });
   }
-  try {
-    await setSessionCookie(server.id, jwt);
-  } catch (cause) {
-    const detail = cause instanceof Error ? `: ${cause.message}` : '';
-    return err({
-      kind: 'failed',
-      message: `${action} succeeded, but Switch Console could not save the session securely${detail}${detail ? '' : '.'} Check that the operating system keychain is available, then sign in again.`,
-    });
-  }
-  return ok(true);
+  return saveSession(server, jwt, action);
 }
 
 /**
@@ -162,11 +195,20 @@ export async function passwordLogin(
   password: string
 ): Promise<Result<SwitchUser, LoginError>> {
   const posted = await postCredentials(server, '/auth/login', { email, password });
-  if (!posted.success) return posted;
+  if (!posted.success) return err({ kind: 'unreachable', message: posted.error.message });
   const response = posted.data;
 
   if (response.status === 401) {
     return err({ kind: 'invalid_credentials', message: 'Invalid email or password.' });
+  }
+  if (response.status === 429) {
+    // Password sign-in is paused for this email or network: the server's
+    // own sentence says for how long and what still works.
+    const refusal = signupRefusal(await response.text().catch(() => ''));
+    return err({
+      kind: 'paused',
+      message: refusal ?? 'Too many sign-in attempts. Wait a few minutes, then try again.',
+    });
   }
   if (!response.ok) {
     const detail = await response.text().catch(() => '');
@@ -181,6 +223,7 @@ export async function passwordLogin(
   const stored = await persistSessionCookie(server, response, 'Login');
   if (!stored.success) return stored;
   const user = (await response.json()) as SwitchUser;
+  await keepServerUserIdFrom(server.id, user);
   return ok(user);
 }
 
@@ -261,6 +304,7 @@ export async function signup(
   const stored = await persistSessionCookie(server, response, 'Sign-up');
   if (!stored.success) return stored;
   const { machine, ...user } = (await response.json()) as SwitchUser & { machine: unknown };
+  await keepServerUserIdFrom(server.id, user);
   const parsedMachine = signupMachineSchema.safeParse(machine);
   if (!parsedMachine.success) {
     log.warn('Switch sign-up response carried no readable machine status', {
@@ -302,6 +346,7 @@ export async function refreshSession(
       headers: {
         Accept: 'application/json',
         Cookie: `${SWITCH_AUTH_COOKIE}=${currentJwt}`,
+        ...CLIENT_HEADERS,
         ...(await consoleIdentityHeaders(server)),
       },
       redirect: 'manual',
@@ -344,9 +389,40 @@ export async function refreshSession(
  *
  * Reads the stored credentials and never makes them: minted ones would match no
  * running stack, and would then be kept as though they were the stack's.
+ *
+ * Calls made while one is signing in share it, and once the server refuses the
+ * stored password it is not tried again for `SILENT_LOGIN_HOLD_MS`: those calls
+ * answer null at once.
  */
-export async function reauthenticateManagedServer(server: SwitchServer): Promise<string | null> {
-  if (!server.managed) return null;
+export function reauthenticateManagedServer(server: SwitchServer): Promise<string | null> {
+  if (!server.managed) return Promise.resolve(null);
+  const held = silentLoginHeldUntil.get(server.id);
+  if (held !== undefined && Date.now() < held) return Promise.resolve(null);
+  // Every call that finds the session gone asks at once; one sign-in answers them all.
+  let running = silentLogins.get(server.id);
+  if (!running) {
+    running = signInWithStoredPassword(server).finally(() => silentLogins.delete(server.id));
+    silentLogins.set(server.id, running);
+  }
+  return running;
+}
+
+/**
+ * How long a managed server's silent re-login waits after the server refuses
+ * the stored password, or pauses its password sign-in. Each refusal is a failed
+ * password sign-in, and the server pauses an email's
+ * password sign-in after a handful of them: retrying on every call that finds
+ * the session gone would lock the account within a minute, the server's only
+ * admin included. A stored password that is wrong stays wrong, and a pause
+ * lasts minutes, so the next try waits this long and the person can still sign
+ * in by hand meanwhile.
+ */
+export const SILENT_LOGIN_HOLD_MS = 5 * 60_000;
+
+const silentLogins = new Map<string, Promise<string | null>>();
+const silentLoginHeldUntil = new Map<string, number>();
+
+async function signInWithStoredPassword(server: SwitchServer): Promise<string | null> {
   const secrets = await readSecrets({ secretsKey: managedServerSecretsKey(server) });
   if (secrets === null) {
     log.warn('Managed Switch server has no stored credentials to sign in with', {
@@ -360,12 +436,18 @@ export async function reauthenticateManagedServer(server: SwitchServer): Promise
     secrets.gatewayAdminPassword
   );
   if (!result.success) {
-    log.warn('Managed Switch server silent re-login failed; falling back to sign-in', {
+    // Only a refusal counts toward the server's pause; a server that did not
+    // answer, or failed for its own reasons, is tried again on the next call.
+    const refused = result.error.kind === 'invalid_credentials' || result.error.kind === 'paused';
+    if (refused) silentLoginHeldUntil.set(server.id, Date.now() + SILENT_LOGIN_HOLD_MS);
+    log.warn('Managed Switch server silent re-login failed', {
       server: server.id,
       error: result.error,
+      retryInMs: refused ? SILENT_LOGIN_HOLD_MS : 0,
     });
     return null;
   }
+  silentLoginHeldUntil.delete(server.id);
   return getSessionCookie(server.id);
 }
 
@@ -381,6 +463,15 @@ export async function oidcLogin(
   provider: string | null,
   browserHandoff: boolean
 ): Promise<Result<true, LoginError>> {
+  // A sign-in may be someone else's: the id kept for the last one must not
+  // ride on this one's events. Queued, not awaited: every read of the ids
+  // waits for the writes before it, and the id this sign-in brings back is
+  // kept after this. The next status check reads it where a sign-in gives none.
+  void forgetServerUserId(server.id).catch((error: unknown) => {
+    log.warn('telemetry: could not forget the id the last sign-in was reported under', {
+      error: String(error),
+    });
+  });
   return browserHandoff ? oidcBrowserLogin(server, provider) : oidcWindowLogin(server, provider);
 }
 
@@ -483,7 +574,10 @@ async function oidcBrowserLogin(
           kind: 'failed',
           message: `${server.url} refused the sign-in with HTTP ${posted.data.status}. Try again.`,
         });
-      return persistSessionCookie(server, posted.data, 'Sign-in');
+      const stored = await persistSessionCookie(server, posted.data, 'Sign-in');
+      if (stored.success)
+        await keepServerUserIdFrom(server.id, await posted.data.json().catch(() => null));
+      return stored;
     };
 
     const finish = (result: Result<true, LoginError>) => {
@@ -545,6 +639,7 @@ async function browserCallbackHost(server: SwitchServer): Promise<string | null>
   let location: string | null;
   try {
     const response = await fetch(startUrl, {
+      headers: { ...CLIENT_HEADERS },
       redirect: 'manual',
       signal: AbortSignal.timeout(10_000),
     });
@@ -557,6 +652,15 @@ async function browserCallbackHost(server: SwitchServer): Promise<string | null>
     return null;
   }
   return location === null ? null : callbackHostHop(startUrl, new URL(location, startUrl).href);
+}
+
+/** The origin of `url`, or null for one that cannot be read. */
+function originOf(url: string): string | null {
+  try {
+    return new URL(url).origin;
+  } catch {
+    return null;
+  }
 }
 
 /** Keep the host a sign-in was followed to as the server's dashboard address.
@@ -585,8 +689,14 @@ async function oidcWindowLogin(
     height: 720,
     title: `Sign in to ${server.name}`,
     autoHideMenuBar: true,
-    webPreferences: { partition, nodeIntegration: false, contextIsolation: true },
+    webPreferences: {
+      partition,
+      nodeIntegration: false,
+      contextIsolation: true,
+      devTools: DEVTOOLS_ENABLED,
+    },
   });
+  registerServerPageLinkHandlers(win.webContents);
 
   const login =
     provider === null
@@ -596,6 +706,19 @@ async function oidcWindowLogin(
   // Set when the window follows the server to the host its identity provider
   // returns to; see `callbackHostHop`.
   let callbackOrigin: string | null = null;
+  // The window's requests to the server say they are Console's, as every
+  // other request this app makes to it does; requests to the identity
+  // provider are left exactly as the browser makes them.
+  const serverOrigins = new Set([originOf(gatewayUrl(server, '/')), originOf(startUrl)]);
+  ses.webRequest.onBeforeSendHeaders((details, callback) => {
+    const origin = originOf(details.url);
+    const toServer = origin !== null && (serverOrigins.has(origin) || origin === callbackOrigin);
+    callback({
+      requestHeaders: toServer
+        ? { ...details.requestHeaders, ...CLIENT_HEADERS }
+        : details.requestHeaders,
+    });
+  });
 
   const result = await new Promise<Result<true, LoginError>>((resolve) => {
     let settled = false;
@@ -611,14 +734,24 @@ async function oidcWindowLogin(
       finish(err({ kind: 'failed', message: 'OIDC sign-in timed out.' }));
     }, OIDC_LOGIN_TIMEOUT_MS);
 
+    // Run from navigation events nobody awaits, so it settles the sign-in
+    // itself, failure included, rather than leaving the window to time out.
     const tryCapture = async () => {
       if (settled) return;
-      const cookies = await ses.cookies.get({ name: SWITCH_AUTH_COOKIE });
-      const cookie = cookies[0];
-      if (cookie?.value) {
-        await setSessionCookie(server.id, cookie.value);
-        finish(ok(true));
+      let jwt: string | undefined;
+      try {
+        jwt = (await ses.cookies.get({ name: SWITCH_AUTH_COOKIE }))[0]?.value;
+      } catch (cause) {
+        finish(
+          err({
+            kind: 'failed',
+            message: `Could not read the session from the sign-in window: ${cause instanceof Error ? cause.message : String(cause)}`,
+          })
+        );
+        return;
       }
+      if (!jwt || settled) return;
+      finish(await saveSession(server, jwt, 'Sign-in'));
     };
 
     // The cookie is set right before the gateway's final redirect to the SPA,

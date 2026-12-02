@@ -4,7 +4,8 @@ import {
   RAIL,
   REDIRECTS,
   SETTINGS_MENUS,
-  type MatrixLayout,
+  settingsMenu,
+  stateAt,
   type MatrixSettingsArea,
   type Persona,
 } from '../../../../../gateway/src/routes/roleMatrix.ts';
@@ -18,8 +19,14 @@ import type { PageObjects } from './world.ts';
  * run lists everything a change broke.
  */
 
-/** A catalogue slug for the connector detail page, which is not built yet. */
+/** A catalogue slug for the connector detail page. */
 const CONNECTOR = 'github';
+
+/**
+ * A device for the device page: no persona enrolls one, and the page opens
+ * for whoever may see Devices, saying the device is not one of theirs.
+ */
+const DEVICE = 'no-such-device';
 
 /** The object an `:id` parameter names, by what the path starts with. */
 const ID_BY_PREFIX: readonly [string, Exclude<keyof PageObjects, 'names'>][] = [
@@ -36,7 +43,8 @@ export function fill(path: string, objects: PageObjects): string {
     .replace(':roomId', objects.roomId)
     .replace(':documentId', objects.documentId)
     .replace(':agentId', objects.agentId)
-    .replace(':connectorId', CONNECTOR);
+    .replace(':connectorId', CONNECTOR)
+    .replace(':deviceId', DEVICE);
   if (filled.includes(':id')) {
     const entry = ID_BY_PREFIX.find(([prefix]) => path.startsWith(prefix));
     if (entry === undefined) {
@@ -52,40 +60,67 @@ export function fill(path: string, objects: PageObjects): string {
   return filled;
 }
 
+/**
+ * A query parameter a page acts on and then drops from the address, by what it
+ * opens: the title of the dialog it opens.
+ */
+const DIALOG_PARAMS: Readonly<Record<string, string>> = { 'new=room': 'New room' };
+
 /** Where the app should end up when `persona` opens a URL, and what it should show there. */
 export interface Landing {
   path: string;
   /** A query the landing carries, as `key=value`, when it must. */
   query: string | null;
   state: PageState;
+  /** A dialog open on arrival, opened by a query parameter now gone from the address. */
+  dialog: { param: string; title: string } | null;
 }
 
 /**
- * Where opening `path` lands `persona` in `layout`: following redirects, then
- * into a settings area's first page, then onto the page or its refusal.
+ * The landing of a redirect's query: what it keeps in the address, and a
+ * dialog a parameter it drops opens.
  */
-export function landingOf(layout: MatrixLayout, persona: Persona, path: string): Landing {
+function queryLanding(search: string | null): Pick<Landing, 'query' | 'dialog'> {
+  if (search === null) return { query: null, dialog: null };
+  const kept: string[] = [];
+  let dialog: Landing['dialog'] = null;
+  for (const param of search.split('&')) {
+    const title = DIALOG_PARAMS[param];
+    if (title === undefined) kept.push(param);
+    else dialog = { param: param.split('=')[0]!, title };
+  }
+  return { query: kept.length === 0 ? null : kept.join('&'), dialog };
+}
+
+/**
+ * Where opening `path` lands `persona`, on a server with `flags` on:
+ * following redirects, then into a settings area's first page, then onto the
+ * page or what it shows in the page's place.
+ */
+export function landingOf(persona: Persona, path: string, flags: ReadonlySet<string>): Landing {
   let target = path;
-  let query: string | null = null;
+  let search: string | null = null;
   for (let hops = 0; ; hops += 1) {
     if (hops > 10) throw new Error(`The matrix's redirects from ${path} go round in a circle.`);
-    const redirect = REDIRECTS[layout].find((row) => row.from === target);
+    const redirect = REDIRECTS.find((row) => row.from === target);
     if (redirect === undefined) break;
-    const [to, search] = redirect.to.split('?', 2) as [string, string | undefined];
+    const [to, query] = redirect.to.split('?', 2) as [string, string | undefined];
     target = to;
-    if (search !== undefined) query = search;
+    if (query !== undefined) search = query;
   }
-  const area = AREAS[layout].find((row) => row.path === target);
+  const { query, dialog } = queryLanding(search);
+  const area = AREAS.find((row) => row.path === target);
   if (area !== undefined) {
-    if (!area.open.includes(persona)) return { path: target, query, state: 'refused' };
+    const state = stateAt(area, persona, flags);
+    if (state !== 'page') return { path: target, query, state, dialog: null };
     target = area.first;
   }
-  const page = PAGES[layout].find((row) => row.path === target);
+  const page = PAGES.find((row) => row.path === target);
   if (page === undefined) {
     throw new Error(`The matrix sends ${path} to ${target}, which it has no row for.`);
   }
-  if (!page.open.includes(persona)) return { path: target, query, state: 'refused' };
-  return { path: target, query, state: page.status === 'planned' ? 'planned' : 'page' };
+  const state = stateAt(page, persona, flags);
+  return { path: target, query, state, dialog: state === 'page' ? dialog : null };
 }
 
 /** `landing` with its path's parameters filled in from `objects`. */
@@ -108,11 +143,24 @@ export async function openAndCompare(
   await ui.open(url);
   const at = new URL(ui.page.url());
   const state = await ui.pageState();
-  const wrongPath = at.pathname !== expected.path;
-  const wrongQuery = expected.query !== null && !at.search.includes(expected.query);
-  if (!wrongPath && !wrongQuery && state === expected.state) return null;
-  const query = expected.query === null ? '' : `?${expected.query}`;
-  return `${url}: wanted ${expected.path}${query} (${expected.state}), got ${at.pathname}${at.search} (${state})`;
+  const opens = PAGES.find((row) => row.path === expected.path)?.opens;
+  const openedOnItsOwn =
+    opens !== undefined && new RegExp(`^${opens.replace(/:[^/]+/g, '[^/]+')}$`).test(at.pathname);
+  const wrongPath = at.pathname !== expected.path && !openedOnItsOwn;
+  const wrongQuery =
+    (expected.query !== null && !at.search.includes(expected.query)) ||
+    (expected.dialog !== null && at.searchParams.has(expected.dialog.param));
+  if (wrongPath || wrongQuery || state !== expected.state) {
+    const query = expected.query === null ? '' : `?${expected.query}`;
+    return `${url}: wanted ${expected.path}${query} (${expected.state}), got ${at.pathname}${at.search} (${state})`;
+  }
+  if (expected.dialog === null) return null;
+  const dialog = ui.page.getByRole('dialog', { name: expected.dialog.title, exact: true });
+  const open = await dialog.waitFor({ state: 'visible', timeout: 5_000 }).then(
+    () => true,
+    () => false
+  );
+  return open ? null : `${url}: the ${expected.dialog.title} dialog is not open`;
 }
 
 /**
@@ -132,18 +180,19 @@ async function missingObject(
   return shown ? null : `${url}: the page does not show ${name}`;
 }
 
-/** Every page and settings area of the layout, opened by URL. */
+/** Every page and settings area, opened by URL. */
 export async function checkPages(
   ui: GatewayUi,
   persona: Persona,
+  flags: ReadonlySet<string>,
   objects: PageObjects,
   log: (message: string) => void
 ): Promise<string[]> {
-  const paths = [...AREAS[ui.layout], ...PAGES[ui.layout]].map((row) => row.path);
+  const paths = [...AREAS, ...PAGES].map((row) => row.path);
   const wrong: string[] = [];
   for (const path of paths) {
     const url = fill(path, objects);
-    const expected = filled(landingOf(ui.layout, persona, path), objects);
+    const expected = filled(landingOf(persona, path, flags), objects);
     const problem = await openAndCompare(ui, url, expected);
     if (problem !== null) wrong.push(problem);
     else if (expected.state === 'page') {
@@ -155,57 +204,59 @@ export async function checkPages(
   return wrong;
 }
 
-/** Every redirect of the layout, followed to where it lands. */
+/** Every redirect, followed to where it lands. */
 export async function checkRedirects(
   ui: GatewayUi,
   persona: Persona,
+  flags: ReadonlySet<string>,
   objects: PageObjects,
   log: (message: string) => void
 ): Promise<string[]> {
   const wrong: string[] = [];
-  for (const { from } of REDIRECTS[ui.layout]) {
+  for (const { from } of REDIRECTS) {
     const problem = await openAndCompare(
       ui,
       fill(from, objects),
-      filled(landingOf(ui.layout, persona, from), objects)
+      filled(landingOf(persona, from, flags), objects)
     );
     if (problem !== null) wrong.push(problem);
   }
-  log(`followed ${REDIRECTS[ui.layout].length} redirects`);
+  log(`followed ${REDIRECTS.length} redirects`);
   return wrong;
 }
 
 /** The rail's labels, in order. */
 export async function checkRail(ui: GatewayUi, persona: Persona): Promise<string[]> {
   const rail = (await ui.navLinks()).map((link) => link.label);
-  const expected = RAIL[ui.layout][persona];
+  const expected = RAIL[persona];
   return sameList(rail, expected) ? [] : [`rail: wanted ${list(expected)}, got ${list(rail)}`];
 }
 
 /** Each settings area's landmark, by the title it is labelled with. */
 const AREA_TITLE: Record<MatrixSettingsArea, string> = {
-  workspace: 'Workspace settings',
+  workspace: 'Settings',
   organization: 'Organization settings',
-  platform: 'Platform',
 };
 
 const AREA_PATH: Record<MatrixSettingsArea, string> = {
   workspace: '/settings',
   organization: '/settings/org',
-  platform: '/platform',
 };
 
 /**
- * Each settings area's menu in the new layout, and the link across from the
+ * Each settings area's menu, and the link across from the
  * workspace's settings to the organization's. An area the role may not enter
  * is the page checks' business.
  */
-export async function checkSettingsMenus(ui: GatewayUi, persona: Persona): Promise<string[]> {
-  if (ui.layout !== 'v2') return [];
+export async function checkSettingsMenus(
+  ui: GatewayUi,
+  persona: Persona,
+  flags: ReadonlySet<string>
+): Promise<string[]> {
   const wrong: string[] = [];
   const areaPaths = new Set(Object.values(AREA_PATH));
-  for (const area of ['workspace', 'organization', 'platform'] as const) {
-    const expected = SETTINGS_MENUS[area][persona];
+  for (const area of ['workspace', 'organization'] as const) {
+    const expected = settingsMenu(area, persona, flags);
     if (expected === null) continue;
     await ui.open(AREA_PATH[area]);
     const links = await ui.linksIn(
@@ -219,9 +270,7 @@ export async function checkSettingsMenus(ui: GatewayUi, persona: Persona): Promi
       const across = links.some((link) => link.path === AREA_PATH.organization);
       const allowed = SETTINGS_MENUS.organization[persona] !== null;
       if (across !== allowed) {
-        wrong.push(
-          `Workspace settings menu: wanted ${allowed ? 'a' : 'no'} link to Organization settings`
-        );
+        wrong.push(`Settings menu: wanted ${allowed ? 'a' : 'no'} link to Organization settings`);
       }
     }
   }

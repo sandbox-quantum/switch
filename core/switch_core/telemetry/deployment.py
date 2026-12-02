@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Literal
 
@@ -82,14 +83,19 @@ class DeploymentIdentityMissingError(RuntimeError):
     """
 
 
+@dataclass(frozen=True)
+class LoadedIdentity:
+    client_id: str
+    # None for a deployment that predates this telemetry.
+    installed_at: datetime | None
+    # The key its people's pseudonyms are made with (`telemetry/pseudonyms.py`).
+    pseudonym_key: bytes
+
+
 async def load_deployment_identity(
     session_factory: async_sessionmaker[AsyncSession],
-) -> tuple[str, datetime | None]:
-    """The deployment's client id and install date.
-
-    Returns `(client_id, installed_at)`, where `installed_at` is `None` for a
-    deployment that predates this telemetry.
-    """
+) -> LoadedIdentity:
+    """The deployment's client id, install date and pseudonym key."""
     async with session_factory() as session:
         row = (
             await session.execute(select(DeploymentIdentity).limit(1))
@@ -101,7 +107,11 @@ async def load_deployment_identity(
             "server. It is not recreated here because only the migration ran "
             "early enough to tell a new deployment from an existing one."
         )
-    return row.client_id, row.installed_at
+    return LoadedIdentity(
+        client_id=row.client_id,
+        installed_at=row.installed_at,
+        pseudonym_key=row.pseudonym_key,
+    )
 
 
 async def record_telemetry_switch(

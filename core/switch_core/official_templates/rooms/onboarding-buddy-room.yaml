@@ -25,7 +25,7 @@ params:
     required: false
   bypass:
     type: boolean
-    label: Go ahead without asking
+    label: Agents can bypass permissions
     description: Let the agent run every command and file change without asking anyone first. Unsafe; off by default, so it asks before anything risky.
     default: false
     input: advanced
@@ -70,6 +70,7 @@ resources:
     name: "Onboarding - {new_hire}"
     description: "Onboarding room for {new_hire} joining {team}. Questions, checklist tracking, and buddy support."
     bridge: "{bridge}"
+    channel_type: channel_private
     agents: [onboarding_guide]
     users:
       - {if: "{bridge}", value: ["{$creator}"]}

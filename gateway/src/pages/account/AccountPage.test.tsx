@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Me } from "../../data/api";
 import { useAuth } from "../../data/AuthContext";
 import AccountPage from "./AccountPage";
+import { WAIT_LIMIT_MS, WAIT_POLL_MS, WAIT_SLOW_MS } from "./DeleteAccountDialog";
 
 vi.mock("../../data/AuthContext", () => ({ useAuth: vi.fn() }));
 
@@ -10,6 +11,7 @@ const auth = {
   logout: vi.fn(async () => {}),
   logoutEverywhere: vi.fn(async () => {}),
   recheck: vi.fn(async () => {}),
+  finishSignOut: vi.fn(),
 };
 
 function signedIn() {
@@ -29,6 +31,7 @@ const me = (overrides: Partial<Me> = {}): Me => ({
 interface Call {
   method: string;
   path: string;
+  query: string;
   body: unknown;
 }
 
@@ -38,13 +41,20 @@ function answer(routes: Record<string, unknown>): Call[] {
   vi.stubGlobal(
     "fetch",
     vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-      const path = String(input).replace(/^\/gateway/, "").split("?")[0];
+      const [path, query = ""] = String(input).replace(/^\/gateway/, "").split("?");
       const method = init?.method ?? "GET";
-      calls.push({ method, path, body: init?.body ? JSON.parse(String(init.body)) : undefined });
+      calls.push({
+        method,
+        path,
+        query,
+        body: init?.body ? JSON.parse(String(init.body)) : undefined,
+      });
       const key = `${method} ${path}`;
       if (!(key in routes))
         return new Response(JSON.stringify({ detail: `unmocked ${key}` }), { status: 404 });
-      const route = routes[key];
+      const found = routes[key];
+      // A function answers each call afresh: a deletion that waits, then finishes.
+      const route = typeof found === "function" ? (found as () => unknown)() : found;
       const [status, body] = Array.isArray(route) ? route : [200, route];
       return new Response(JSON.stringify(body), { status });
     }),
@@ -77,6 +87,22 @@ describe("Your account", () => {
       false,
     );
     expect(screen.getByRole("button", { name: "Change password" })).toBeTruthy();
+  });
+
+  it("lets a card's buttons wrap onto their own lines on a narrow window, each kept whole", async () => {
+    signedIn();
+    answer({ "GET /auth/me": me() });
+    render(<AccountPage />);
+    const signOutEverywhere = await screen.findByRole("button", { name: "Sign out of all devices" });
+    const row = signOutEverywhere.parentElement as HTMLElement;
+    expect(within(row).getByRole("button", { name: "Sign out" })).toBeTruthy();
+    expect(getComputedStyle(row).flexWrap).toBe("wrap");
+    expect(getComputedStyle(row).flexShrink).toBe("0");
+    expect(getComputedStyle(row).maxWidth).toBe("100%");
+    expect(getComputedStyle(signOutEverywhere).whiteSpace).toBe("nowrap");
+    // The text gives way to the buttons only down to about 320px; then they
+    // drop below it rather than squeezing it a word to a line.
+    expect(getComputedStyle(row.previousElementSibling as HTMLElement).flexBasis).toBe("320px");
   });
 
   it("offers no password change to an account made through single sign-on", async () => {
@@ -162,7 +188,9 @@ describe("Your account", () => {
     expect((await card.findByRole("alert")).textContent).toBe(
       "Couldn't sign out of every device: Internal Server Error",
     );
-    const again = card.getByRole("button", { name: "Sign out of all devices" }) as HTMLButtonElement;
+    const again = card.getByRole("button", {
+      name: "Sign out of all devices",
+    }) as HTMLButtonElement;
     expect(again.disabled).toBe(false);
     fireEvent.click(again);
     expect(auth.logoutEverywhere).toHaveBeenCalledTimes(2);
@@ -184,7 +212,58 @@ describe("Your account", () => {
 });
 
 describe("Deleting your account", () => {
-  it("says up front what stands in the way, in place of the form", async () => {
+    it("finishes signing out where the deletion says, ending the WorkOS sign-in too", async () => {
+    signedIn();
+    answer({
+      "GET /auth/me": me(),
+      "GET /auth/me/deletion": { refusal: null },
+      "DELETE /auth/me": {
+        ok: true,
+        finished: true,
+        waiting: null,
+        end_session_url: "https://auth.example.test/logout",
+      },
+    });
+    render(<AccountPage />);
+    const dialog = within(await openDelete());
+    fireEvent.change(await dialog.findByLabelText("Type ada@example.test to confirm"), {
+      target: { value: "ada@example.test" },
+    });
+    fireEvent.click(dialog.getByRole("button", { name: "Delete account" }));
+    fireEvent.click(await dialog.findByRole("button", { name: "Done" }));
+    expect(auth.finishSignOut).toHaveBeenCalledWith({
+      endSessionUrl: "https://auth.example.test/logout",
+      notice: null,
+    });
+  });
+
+  it("finishes signing out where a test-account reset says", async () => {
+    signedIn();
+    answer({
+      "GET /auth/config": { password_login_enabled: true, test_account_reset_enabled: true },
+      "GET /auth/me": me(),
+      "GET /auth/me/deletion": { refusal: null },
+      "POST /auth/me/reset-test-account": {
+        finished: true,
+        waiting: null,
+        end_session_url: "https://auth.example.test/logout",
+      },
+    });
+    render(<AccountPage />);
+    fireEvent.click(await screen.findByRole("button", { name: "Reset test account" }));
+    const dialog = within(await screen.findByRole("dialog"));
+    fireEvent.change(await dialog.findByLabelText("Type ada@example.test to confirm"), {
+      target: { value: "ada@example.test" },
+    });
+    fireEvent.click(dialog.getByRole("button", { name: "Reset test account" }));
+    fireEvent.click(await dialog.findByRole("button", { name: "Done" }));
+    expect(auth.finishSignOut).toHaveBeenCalledWith({
+      endSessionUrl: "https://auth.example.test/logout",
+      notice: null,
+    });
+  });
+
+it("says up front what stands in the way, in place of the form", async () => {
     signedIn();
     const reason =
       "You're the only organization admin of Acme Group, which has other users. Make one of them an organization admin first.";
@@ -219,7 +298,7 @@ describe("Deleting your account", () => {
       fireEvent.keyDown(field, { key: "Enter" });
       fireEvent.keyDown(field, { key: "Enter" });
     });
-    expect(await dialog.findByText("Your account is deleted")).toBeTruthy();
+    expect(await dialog.findByText("Your account has been deleted")).toBeTruthy();
     expect(calls.filter((c) => c.method === "DELETE")).toHaveLength(1);
   });
 
@@ -233,9 +312,10 @@ describe("Deleting your account", () => {
     render(<AccountPage />);
     const dialog = within(await openDelete());
     const field = await dialog.findByLabelText("Type ada@example.test to confirm");
-    expect(
-      dialog.getByText(/A workspace only you are in is deleted too, unless something is still in it/),
-    ).toBeTruthy();
+    expect(dialog.getByText("This permanently deletes your Switch account.")).toBeTruthy();
+    // No cloud machine: no machine lines.
+    expect(dialog.queryByText(/all its files will be removed/)).toBeNull();
+    expect(dialog.getByText("This can't be undone.")).toBeTruthy();
     const confirm = dialog.getByRole("button", { name: "Delete account" }) as HTMLButtonElement;
     expect(confirm.disabled).toBe(true);
     fireEvent.change(field, { target: { value: "ada@example" } });
@@ -243,39 +323,85 @@ describe("Deleting your account", () => {
     fireEvent.change(field, { target: { value: " ADA@example.test " } });
     expect(confirm.disabled).toBe(false);
     fireEvent.click(confirm);
-    expect(await dialog.findByText("Your account is deleted")).toBeTruthy();
+    expect(await dialog.findByText("Your account has been deleted")).toBeTruthy();
     expect(calls.find((c) => c.method === "DELETE")?.body).toEqual({ email: "ADA@example.test" });
-    expect(auth.logout).not.toHaveBeenCalled();
+    // It asks for progress, so a deletion still waiting is never read as done.
+    expect(calls.find((c) => c.method === "DELETE")?.query).toBe("progress=1");
+    expect(calls.find((c) => c.path === "/auth/me/deletion")?.query).toBe("");
+    expect(auth.finishSignOut).not.toHaveBeenCalled();
     fireEvent.click(dialog.getByRole("button", { name: "Done" }));
-    expect(auth.logout).toHaveBeenCalledTimes(1);
+    expect(auth.finishSignOut).toHaveBeenCalledWith({ endSessionUrl: null, notice: null });
   });
 
-  it("leaves the page by loading the app again when signing out afterwards fails", async () => {
+  it("resets a test account on a test server, then signs out on closing", async () => {
     signedIn();
-    auth.logout.mockRejectedValueOnce(new Error("Network down"));
-    const assign = vi.fn();
-    vi.stubGlobal("location", { ...window.location, assign });
-    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-    answer({
+    const calls = answer({
+      "GET /auth/config": { password_login_enabled: true, test_account_reset_enabled: true },
       "GET /auth/me": me(),
       "GET /auth/me/deletion": { refusal: null },
-      "DELETE /auth/me": { ok: true },
+      "POST /auth/me/reset-test-account": { ok: true },
     });
     render(<AccountPage />);
-    const dialog = within(await openDelete());
+    fireEvent.click(await screen.findByRole("button", { name: "Reset test account" }));
+    const dialog = within(await screen.findByRole("dialog"));
     fireEvent.change(await dialog.findByLabelText("Type ada@example.test to confirm"), {
       target: { value: "ada@example.test" },
     });
-    fireEvent.click(dialog.getByRole("button", { name: "Delete account" }));
-    fireEvent.click(await dialog.findByRole("button", { name: "Done" }));
-    await waitFor(() => expect(assign).toHaveBeenCalledWith("/"));
-    expect(warn).toHaveBeenCalled();
-    warn.mockRestore();
+    fireEvent.click(dialog.getByRole("button", { name: "Reset test account" }));
+    expect(await dialog.findByText("Your test account is reset")).toBeTruthy();
+    expect(calls.find((c) => c.path === "/auth/me/reset-test-account")?.body).toEqual({
+      email: "ada@example.test",
+    });
+    // The reset's own check: a cloud machine doesn't stop a reset, which tears it down.
+    expect(calls.find((c) => c.path === "/auth/me/deletion")?.query).toBe("mode=reset");
+    expect(calls.some((c) => c.method === "DELETE")).toBe(false);
+    fireEvent.click(dialog.getByRole("button", { name: "Done" }));
+    expect(auth.finishSignOut).toHaveBeenCalledWith({ endSessionUrl: null, notice: null });
+  });
+
+  it("finishes a test-account reset by itself while it waits, keeping the session meanwhile", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    signedIn();
+    let asked = 0;
+    const calls = answer({
+      "GET /auth/config": { password_login_enabled: true, test_account_reset_enabled: true },
+      "GET /auth/me": me(),
+      "GET /auth/me/deletion": { refusal: null, machine: "box" },
+      "POST /auth/me/reset-test-account": () =>
+        ++asked < 2
+          ? { finished: false, waiting: "Your cloud box and its files are still being removed." }
+          : { finished: true, waiting: null },
+    });
+    render(<AccountPage />);
+    fireEvent.click(await screen.findByRole("button", { name: "Reset test account" }));
+    const dialog = within(await screen.findByRole("dialog"));
+    fireEvent.change(await dialog.findByLabelText("Type ada@example.test to confirm"), {
+      target: { value: "ada@example.test" },
+    });
+    fireEvent.click(dialog.getByRole("button", { name: "Reset test account" }));
+    expect(await dialog.findByText(/Removing your Switch Cloud box and files first/)).toBeTruthy();
+    expect(dialog.queryByRole("alert")).toBeNull();
+    expect(auth.finishSignOut).not.toHaveBeenCalled();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(WAIT_POLL_MS);
+    });
+    expect(await dialog.findByText("Your test account is reset")).toBeTruthy();
+    expect(calls.filter((c) => c.path === "/auth/me/reset-test-account")).toHaveLength(2);
+    vi.useRealTimers();
+  });
+
+  it("offers no test-account reset outside test servers", async () => {
+    signedIn();
+    answer({ "GET /auth/me": me() });
+    render(<AccountPage />);
+    await screen.findByRole("button", { name: "Delete account" });
+    expect(screen.queryByRole("button", { name: "Reset test account" })).toBeNull();
   });
 
   it("shows a refusal from the deletion itself as it shows the check's, in place of the form", async () => {
     signedIn();
-    const reason = "You're the only admin of Acme, which has other users. Make one of them an admin first.";
+    const reason =
+      "You're the only admin of Acme, which has other users. Make one of them an admin first.";
     answer({
       "GET /auth/me": me(),
       "GET /auth/me/deletion": { refusal: null },
@@ -292,7 +418,7 @@ describe("Deleting your account", () => {
     expect(dialog.queryByRole("textbox")).toBeNull();
     expect(dialog.queryByRole("button", { name: "Delete account" })).toBeNull();
     expect(dialog.getByRole("button", { name: "OK" })).toBeTruthy();
-    expect(auth.logout).not.toHaveBeenCalled();
+    expect(auth.finishSignOut).not.toHaveBeenCalled();
   });
 
   it("keeps the form, with the reason under it, when the deletion fails for another reason", async () => {
@@ -329,7 +455,7 @@ describe("Deleting your account", () => {
       target: { value: "ada@example.test" },
     });
     fireEvent.click(dialog.getByRole("button", { name: "Delete account" }));
-    expect(await dialog.findByText("Your account is deleted")).toBeTruthy();
+    expect(await dialog.findByText("Your account has been deleted")).toBeTruthy();
   });
 
   it("asks again each time it opens", async () => {
@@ -347,5 +473,203 @@ describe("Deleting your account", () => {
     await waitFor(() =>
       expect(calls.filter((c) => c.path === "/auth/me/deletion")).toHaveLength(2),
     );
+  });
+});
+
+describe("Deleting your account removes your cloud machine first", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  async function confirmDeletion() {
+    render(<AccountPage />);
+    const dialog = within(await openDelete());
+    fireEvent.change(await dialog.findByLabelText("Type ada@example.test to confirm"), {
+      target: { value: "ada@example.test" },
+    });
+    fireEvent.click(dialog.getByRole("button", { name: "Delete account" }));
+    return dialog;
+  }
+
+  it("says the Switch Cloud box and its files go, and to save what's wanted first", async () => {
+    signedIn();
+    answer({
+      "GET /auth/me": me(),
+      "GET /auth/me/deletion": { refusal: null, machine: "box", moved_recently: true },
+    });
+    render(<AccountPage />);
+    const dialog = within(await openDelete());
+    expect(await dialog.findByText("Delete your account?")).toBeTruthy();
+    expect(dialog.getByText(/Your Switch Cloud box and all its files will be removed,/)).toBeTruthy();
+    expect(dialog.getByText(/along with your agents and their AI sign-ins/)).toBeTruthy();
+    expect(
+      dialog.getByText(
+        "A copy of your files kept from before your move to a cloud box is deleted soon after.",
+      ),
+    ).toBeTruthy();
+    expect(
+      dialog.getByText("Save anything you want to keep first, for example to GitHub."),
+    ).toBeTruthy();
+  });
+
+  it("names a v1 machine a cloud device, as the dashboard does, leaving out the move line when there was none", async () => {
+    signedIn();
+    answer({
+      "GET /auth/me": me(),
+      "GET /auth/me/deletion": { refusal: null, machine: "cloud_machine", moved_recently: false },
+    });
+    render(<AccountPage />);
+    const dialog = within(await openDelete());
+    expect(await dialog.findByText(/Your cloud device and all its files will be removed,/)).toBeTruthy();
+    expect(dialog.queryByText(/kept from before your move/)).toBeNull();
+  });
+
+  it("carries on by itself while the box is removed, with no way to stop it, then signs out", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    signedIn();
+    let asked = 0;
+    const calls = answer({
+      "GET /auth/me": me(),
+      "GET /auth/me/deletion": { refusal: null, machine: "box" },
+      "DELETE /auth/me": () =>
+        ++asked < 3
+          ? { ok: false, finished: false, waiting: "Still removing." }
+          : { ok: true, finished: true, waiting: null },
+    });
+    const dialog = await confirmDeletion();
+    expect(await dialog.findByText("Deleting your account…")).toBeTruthy();
+    const status = dialog.getByRole("status");
+    expect(status.textContent).toContain(
+      "Removing your Switch Cloud box and files first. This usually takes about a minute. You can keep this window open.",
+    );
+    // No Cancel, no Delete again, and the close icon held: it can't be stopped half-way.
+    expect(dialog.queryByRole("button", { name: "Cancel" })).toBeNull();
+    expect(dialog.queryByRole("button", { name: "Delete account" })).toBeNull();
+    expect((dialog.getByRole("button", { name: "Close" }) as HTMLButtonElement).disabled).toBe(true);
+    for (let i = 0; i < 2; i++)
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(WAIT_POLL_MS);
+      });
+    expect(await dialog.findByText("Your account has been deleted")).toBeTruthy();
+    expect(
+      dialog.getByText(/Your Switch Cloud box and files have been removed\. Thanks for using Switch\./),
+    ).toBeTruthy();
+    expect(calls.filter((c) => c.method === "DELETE")).toHaveLength(3);
+    expect(auth.finishSignOut).not.toHaveBeenCalled();
+    fireEvent.click(dialog.getByRole("button", { name: "Done" }));
+    expect(auth.finishSignOut).toHaveBeenCalledWith({ endSessionUrl: null, notice: null });
+  });
+
+  it("says it's taking longer after 3 minutes, and stops after 10 with the account kept and Try again", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    signedIn();
+    let finish = false;
+    const calls = answer({
+      "GET /auth/me": me(),
+      "GET /auth/me/deletion": { refusal: null, machine: "box" },
+      "DELETE /auth/me": () =>
+        finish
+          ? { ok: true, finished: true, waiting: null }
+          : { ok: false, finished: false, waiting: "Still removing." },
+    });
+    const dialog = await confirmDeletion();
+    await dialog.findByText("Deleting your account…");
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(WAIT_SLOW_MS + WAIT_POLL_MS);
+    });
+    expect(dialog.getByRole("status").textContent).toContain(
+      "Still removing your Switch Cloud box. This can take a few minutes. Nothing else is deleted until it's gone.",
+    );
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(WAIT_LIMIT_MS);
+    });
+    expect(await dialog.findByText("We couldn't finish deleting your account")).toBeTruthy();
+    expect(
+      dialog.getByText(
+        "Your account hasn't been deleted yet, because your Switch Cloud box isn't fully removed. Try again to finish. If it keeps happening, contact support.",
+      ),
+    ).toBeTruthy();
+    expect(auth.finishSignOut).not.toHaveBeenCalled();
+    const before = calls.filter((c) => c.method === "DELETE").length;
+    finish = true;
+    fireEvent.click(dialog.getByRole("button", { name: "Try again" }));
+    expect(await dialog.findByText("Your account has been deleted")).toBeTruthy();
+    expect(calls.filter((c) => c.method === "DELETE")).toHaveLength(before + 1);
+  });
+
+  it("shows a refusal that arrives while it waits in place of everything, as any refusal", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    signedIn();
+    let asked = 0;
+    const reason = "Your Switch Cloud box is also used in a workspace you're not a member of.";
+    answer({
+      "GET /auth/me": me(),
+      "GET /auth/me/deletion": { refusal: null, machine: "box" },
+      "DELETE /auth/me": () =>
+        ++asked < 2
+          ? { ok: false, finished: false, waiting: "Still removing." }
+          : [409, { detail: reason }],
+    });
+    const dialog = await confirmDeletion();
+    await dialog.findByText("Deleting your account…");
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(WAIT_POLL_MS);
+    });
+    expect(await dialog.findByText(reason)).toBeTruthy();
+    expect(dialog.getByRole("button", { name: "OK" })).toBeTruthy();
+  });
+});
+
+describe("Deleting your account with a cloud box in each workspace", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("says all your cloud boxes go, in every line", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    signedIn();
+    let asked = 0;
+    answer({
+      "GET /auth/me": me(),
+      "GET /auth/me/deletion": { refusal: null, machine: "box", machines: 3 },
+      "DELETE /auth/me": () =>
+        ++asked < 2
+          ? { ok: false, finished: false, waiting: "Still removing." }
+          : { ok: true, finished: true, waiting: null },
+    });
+    render(<AccountPage />);
+    const dialog = within(await openDelete());
+    expect(
+      await dialog.findByText(
+        "Your cloud boxes in all your workspaces, and all their files, will be removed,",
+      ),
+    ).toBeTruthy();
+    expect(dialog.queryByText(/Your Switch Cloud box and all its files/)).toBeNull();
+    fireEvent.change(dialog.getByLabelText("Type ada@example.test to confirm"), {
+      target: { value: "ada@example.test" },
+    });
+    fireEvent.click(dialog.getByRole("button", { name: "Delete account" }));
+    expect((await dialog.findByRole("status")).textContent).toContain(
+      "Removing your cloud boxes and files first.",
+    );
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(WAIT_POLL_MS);
+    });
+    expect(
+      await dialog.findByText(/Your cloud boxes and files have been removed\./),
+    ).toBeTruthy();
+  });
+
+  it("keeps the singular for one box", async () => {
+    signedIn();
+    answer({
+      "GET /auth/me": me(),
+      "GET /auth/me/deletion": { refusal: null, machine: "box", machines: 1 },
+    });
+    render(<AccountPage />);
+    const dialog = within(await openDelete());
+    expect(
+      await dialog.findByText(/Your Switch Cloud box and all its files will be removed,/),
+    ).toBeTruthy();
   });
 });

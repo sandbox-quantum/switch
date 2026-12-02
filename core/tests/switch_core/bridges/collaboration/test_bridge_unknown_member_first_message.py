@@ -2,8 +2,10 @@ from __future__ import annotations
 
 import asyncio
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.bridges.collaboration import (
     collaboration_core as collaboration_core_module,
@@ -11,6 +13,12 @@ from switch_core.bridges.collaboration import (
 from switch_core.bridges.collaboration.collaboration_core import CollaborationCore
 from switch_core.bridges.collaboration.models import InboundMessage
 from switch_core.trust.client import NullTrustClient
+
+
+async def _not_handed_in(_msg: object) -> bool:
+    """No post is in its room yet: these tests are not about second copies."""
+    return False
+
 
 # CHOO-1781: the first message from a channel member not yet known to the room
 # must not be dropped. Provisioning invites the external user's human actor and
@@ -52,6 +60,9 @@ class _FakeHumanActor:
         self._joined = asyncio.Event()
         self.sent: list[tuple[str, str]] = []
         self.wait_joined_calls: list[tuple[str, float]] = []
+
+    def admit_message(self, authored: str | None) -> None:
+        return None
 
     async def wait_ready(self) -> None:
         return None
@@ -173,7 +184,9 @@ async def test_app_sender_human_actor_is_provisioned_then_awaited() -> None:
     ]
 
 
-async def test_first_message_from_app_sender_is_relayed() -> None:
+async def test_first_message_from_app_sender_is_relayed(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
     # End-to-end for the guaranteed case: a third-party app posts into a channel
     # for the first time (bot-id sender, no human actor anywhere) and the post must
     # land in the room rather than being swallowed.
@@ -198,6 +211,7 @@ async def test_first_message_from_app_sender_is_relayed() -> None:
         _bridge_id="bridge-1",
         _repair_placeholder_username=_noop_repair,
         _is_registered_agent=_is_registered_agent,
+        _already_handed_in=_not_handed_in,
         _ensure_human_in_room=_ensure_human_in_room,
         _record_message_map=_record_message_map,
         _adapter=SimpleNamespace(translate_inbound=lambda text: text),
@@ -205,6 +219,8 @@ async def test_first_message_from_app_sender_is_relayed() -> None:
         _channel_to_room={"chan-1": ("room-uuid", TRANSPORT_ROOM_ID)},
         _channel_locks={},
         _trust_client=NullTrustClient(),
+        _session_factory=session_factory,
+        _room_tenant=AsyncMock(return_value="tenant-1"),
     )
 
     await CollaborationCore._handle_inbound_message(
@@ -226,7 +242,9 @@ async def test_first_message_from_app_sender_is_relayed() -> None:
     assert relayed == [("$event-1", "slack-post-1")]
 
 
-async def test_first_message_from_unknown_member_is_relayed() -> None:
+async def test_first_message_from_unknown_member_is_relayed(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
     human_actor = _FakeHumanActor()
     relayed: list[tuple[str, str]] = []
 
@@ -245,6 +263,7 @@ async def test_first_message_from_unknown_member_is_relayed() -> None:
         _bridge_id="bridge-1",
         _repair_placeholder_username=_noop_repair,
         _is_registered_agent=_is_registered_agent,
+        _already_handed_in=_not_handed_in,
         _ensure_human_in_room=_ensure_human_in_room,
         _record_message_map=_record_message_map,
         _adapter=SimpleNamespace(translate_inbound=lambda text: text),
@@ -252,6 +271,8 @@ async def test_first_message_from_unknown_member_is_relayed() -> None:
         _channel_to_room={"chan-1": ("room-uuid", TRANSPORT_ROOM_ID)},
         _channel_locks={},
         _trust_client=NullTrustClient(),
+        _session_factory=session_factory,
+        _room_tenant=AsyncMock(return_value="tenant-1"),
     )
 
     await CollaborationCore._handle_inbound_message(

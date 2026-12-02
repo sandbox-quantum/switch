@@ -7,14 +7,15 @@ import { getPlugin } from '@main/core/providers/plugin-registry';
 import { autoSessionWatcher } from '@main/core/switch-rooms/auto-session-watcher';
 import { readSwitchAgentCredentials } from '@main/core/switch-rooms/switch-credentials';
 import { agentExistsOnServer, GatewayError } from '@main/core/switch-servers/gateway-client';
+import { serverKindById } from '@main/core/switch-servers/server-kind';
 import { getServer } from '@main/core/switch-servers/servers-store';
 import { agentTypeOf } from '@main/core/telemetry/agent-type';
 import type { TelemetryAgentCreateFailure } from '@main/core/telemetry/events';
-import { trackEvent } from '@main/core/telemetry/telemetry-service';
+import { trackEventAt } from '@main/core/telemetry/telemetry-service';
 import { withWorkspaceSession } from '@main/core/workspaces/workspace-session';
 import { requireWorkspaceForServer } from '@main/core/workspaces/workspaces-store';
 import { log } from '@main/lib/logger';
-import { NEW_AGENT_PERMISSIONS } from '@shared/core/agents/agents';
+import { newAgentPermissions } from '@shared/core/agents/agents';
 import type {
   OnboardAgentError,
   OnboardAgentParams,
@@ -70,13 +71,22 @@ function reportFailedOnboard(
   params: OnboardAgentParams,
   error: OnboardAgentError
 ): OnboardAgentResult {
-  trackEvent('agent_created', {
-    agent_type: agentTypeOf(params.providerId),
-    location: params.sshHost ? 'remote' : 'local',
-    outcome: 'failure',
-    failure_reason: ONBOARD_AGENT_FAILURE_REASON[error.type],
-    entry_point: ONBOARD_ENTRY_POINT,
-  });
+  const at = Date.now();
+  void serverKindById(params.serverId).then((server_kind) =>
+    trackEventAt(
+      'agent_created',
+      {
+        agent_type: agentTypeOf(params.providerId),
+        location: params.sshHost ? 'remote' : 'local',
+        outcome: 'failure',
+        failure_reason: ONBOARD_AGENT_FAILURE_REASON[error.type],
+        entry_point: ONBOARD_ENTRY_POINT,
+        server_kind,
+      },
+      at,
+      { serverId: params.serverId }
+    )
+  );
   return err(error);
 }
 
@@ -220,8 +230,8 @@ export async function onboardAgent(params: OnboardAgentParams): Promise<OnboardA
     switchAgentId: switchAgent.agentId,
     apiEndpoint: switchAgent.apiEndpoint,
     workspaceId: targetWorkspace.id,
-    autoApprove: params.autoApprove ?? NEW_AGENT_PERMISSIONS.autoApprove,
-    autoMode: params.autoMode ?? NEW_AGENT_PERMISSIONS.autoMode,
+    autoApprove: params.autoApprove ?? newAgentPermissions(params.providerId).autoApprove,
+    autoMode: params.autoMode ?? newAgentPermissions(params.providerId).autoMode,
   });
 
   // Mirror the agent's credentials into its provider-neutral per-agent file

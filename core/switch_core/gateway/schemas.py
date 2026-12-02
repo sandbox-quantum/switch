@@ -1,35 +1,44 @@
 from __future__ import annotations
 
-import unicodedata
 from datetime import datetime
+from enum import StrEnum
 from typing import Annotated, Any, Literal
 from urllib.parse import urlsplit
 
 from pydantic import (
     AfterValidator,
     BaseModel,
+    BeforeValidator,
     ConfigDict,
     Field,
     StringConstraints,
+    TypeAdapter,
+    ValidationError,
     field_validator,
     model_validator,
 )
 from pydantic_core import PydanticCustomError
 
 from switch_core.addressing import AddressingKind, AddressingPolicy
-from switch_core.bridges.agent.protocol.types import OverallStatus
+from switch_core.box_cluster import box_cluster_on
+from switch_core.bridges.agent.protocol.types import SUBAGENTS_MAX, OverallStatus
 from switch_core.bridges.collaboration.models import (
     BridgeInstallLink,
     ChannelRetirement,
     RetireOutcome,
 )
+from switch_core.config import DeploymentKind
 from switch_core.db.audit import OrganizationIssueKind
 from switch_core.db.models import (
+    BUDGET_METRICS,
     MAX_BUDGET_AMOUNT,
     MAX_BUDGET_PERIOD_HOURS,
     MAX_MESSAGE_RETENTION_DAYS,
+    PER_MODEL_METRICS,
     UsageMetric,
 )
+from switch_core.names import Name, OneLineName, no_hidden_characters
+from switch_core.template_use_cases import USE_CASES, UseCase, is_use_case
 
 # ── Rooms ─────────────────────────────────────────────────────────────────────
 
@@ -93,6 +102,8 @@ class RoomSummary(BaseModel):
     last_message_at: str | None = None
     # True when the room is archived (hidden from the default active list).
     archived: bool = False
+    # Frozen by a workspace admin: read-only until they unfreeze it.
+    frozen: bool = False
     # The caller owns the room, is in it (in Switch Console or through a
     # platform account they claimed), or owns an agent in it.
     viewer_is_member: bool = False
@@ -145,18 +156,76 @@ class RoomAutoRoute(BaseModel):
     the same one `!auto-route` sets; `available` whether it can act in the
     room (the server's flag and the workspace's decision backend), with
     `reason` saying why not and who can fix it; `fallback_agent` the id of
-    the room's triage agent, if any, and `fallback_agent_name` its name."""
+    the room's triage agent, if any, and `fallback_agent_name` its name;
+    `assigned_agent` and `assigned_agent_name` the room's One agent, while
+    its routing mode is One agent. Deprecated for the room's `routing`, from
+    which it is derived: `on` while the mode is Auto-route."""
 
     on: bool
     available: bool
     reason: str | None
     fallback_agent: str | None
     fallback_agent_name: str | None
+    assigned_agent: str | None
+    assigned_agent_name: str | None
+
+
+class RoutingAgentRef(BaseModel):
+    id: str
+    # Null for an agent that no longer exists.
+    name: str | None
+
+
+class RoomRoutingDetail(BaseModel):
+    """A room's routing mode (`decision/routing.py`), the same one `!routing`
+    shows and sets. `mode` is what the room follows; `source` whether that is
+    its own choice or a default; `agent` the One agent; `fallback_agent` the
+    triage agent auto-route uses while the decision service is failing.
+    `default_mode` is what the room follows without a choice of its own, and
+    `default_source` whose default that is. `available` is whether
+    auto-route can act in the room, and `reason` why not (as the older
+    `auto_route.available` and `reason`): an Auto-route room acts as
+    Follow-ups while it cannot, and setting Auto-route is refused."""
+
+    mode: Literal["auto_route", "follow_ups", "mentions_only", "one_agent"]
+    agent: RoutingAgentRef | None
+    source: Literal["own", "workspace_default", "server_default"]
+    fallback_agent: RoutingAgentRef | None
+    default_mode: Literal["auto_route", "follow_ups", "mentions_only"]
+    default_source: Literal["workspace_default", "server_default"]
+    available: bool
+    reason: str | None
+
+
+class RoomRoutingRequest(BaseModel):
+    """`PUT /rooms/{id}/routing`. `default` returns the room to its
+    workspace's default. `agent` names the One agent (its name, alias here or
+    id), and is required for `one_agent` and refused otherwise."""
+
+    mode: Literal["auto_route", "follow_ups", "mentions_only", "one_agent", "default"]
+    agent: str | None = None
+
+
+class DefaultRoutingRequest(BaseModel):
+    """`PUT /decision-settings/default-routing`: the mode rooms in the
+    workspace follow until they choose their own; null follows the server's
+    default."""
+
+    mode: Literal["auto_route", "follow_ups", "mentions_only"] | None
+
+
+class DefaultRoutingResponse(BaseModel):
+    """The workspace's default routing mode, null while it follows the
+    server's, and the server's default (`DECISION_DEFAULT_ROUTING`)."""
+
+    mode: Literal["auto_route", "follow_ups", "mentions_only"] | None
+    server_default: Literal["auto_route", "follow_ups", "mentions_only"]
 
 
 class RoomAutoRouteRequest(BaseModel):
-    """`PUT /rooms/{id}/auto-route`. Either field may be left out to leave it
-    as it is. `fallback_agent` is the id of an agent in the room (its name
+    """`PUT /rooms/{id}/auto-route`, kept for a release: `on` sets the room's
+    routing mode to Auto-route, off to Follow-ups. Either field may be left
+    out to leave it as it is. `fallback_agent` is the id of an agent in the room (its name
     or alias here is accepted too); null clears it."""
 
     on: bool | None = None
@@ -180,6 +249,22 @@ class RoomAdminEntry(BaseModel):
     granted_at: str
 
 
+class RoomFreezeState(BaseModel):
+    """Since when a room has been frozen. Who froze it and why are filled
+    only for a workspace admin."""
+
+    frozen_at: str
+    frozen_by: str | None
+    reason: str | None
+
+
+class RoomFreezeRequest(BaseModel):
+    """`POST /rooms/{id}/freeze`. The reason is kept for admins and in the
+    audit log; the room is only told it was frozen."""
+
+    reason: str
+
+
 class RoomDetail(RoomSummary):
     transport_room_id: str
     # Deprecated alias of `transport_room_id`, sent for the compatibility
@@ -196,7 +281,6 @@ class RoomDetail(RoomSummary):
     room_admin_candidates: list[RoomPerson] = []
     external_channel_id: str | None
     instructions: str | None
-    protection_config: dict[str, Any] | None
     observe_config: dict[str, Any] | None
     agent_ids: list[str]
     agent_statuses: dict[str, str]
@@ -205,6 +289,8 @@ class RoomDetail(RoomSummary):
     join_event_listeners: list[str] = []
     # ISO timestamp of when the room was archived, or null if active.
     archived_at: str | None = None
+    # Set while the room is frozen.
+    freeze: RoomFreezeState | None = None
     # What deleting the room will do to its platform channel ("archived",
     # "deleted", "left", "kept"), or null when the room has no channel.
     channel_on_delete: ChannelRetirement | None = None
@@ -212,11 +298,14 @@ class RoomDetail(RoomSummary):
     # when it has not seen one. A room not named after its channel can take
     # it with `POST /rooms/{id}/sync-name`.
     linked_channel_name: str | None = None
-    auto_route: RoomAutoRoute
+    # Null on a server with the `decision_routing` flag off, where rooms have
+    # no auto-route to show. Deprecated for `routing`, and derived from it.
+    auto_route: RoomAutoRoute | None
+    routing: RoomRoutingDetail
 
 
 class RoomCreateRequest(BaseModel):
-    name: str
+    name: Name
     description: str
     instructions: str | None = None
     channel_type: str | None = None
@@ -244,7 +333,7 @@ class RoomCreateRequest(BaseModel):
 
 
 class RoomUpdateRequest(BaseModel):
-    name: str | None = None
+    name: Name | None = None
     description: str | None = None
     instructions: str | None = None
     admin_mode: bool | None = None
@@ -272,8 +361,19 @@ class RoomAgentUpdateRequest(BaseModel):
     receives_join_events: bool
 
 
+# The most rooms one bulk request may name. The request is answered once
+# every room is done, so its size is how long it runs.
+BULK_ROOMS_MAX = 200
+# Fewer to delete: each room is emptied one member at a time, and its
+# channel may be retired on its platform.
+BULK_DELETE_MAX = 25
+# The most people one request may add to or take out of a room: one
+# platform call each.
+ROOM_USERS_MAX = 200
+
+
 class RoomUsersRequest(BaseModel):
-    user_names: list[str]
+    user_names: list[str] = Field(max_length=ROOM_USERS_MAX)
 
 
 class RoomUsersRemoved(BaseModel):
@@ -287,20 +387,25 @@ class RoomUsersRemoved(BaseModel):
     platform_refused: list[str] = []
 
 
-class RoomProtectionRequest(BaseModel):
-    protection_config: dict[str, Any]
-
-
 class RoomObserveRequest(BaseModel):
     observe_config: dict[str, Any]
 
 
 class BulkDeleteRequest(BaseModel):
-    room_ids: list[str]
+    room_ids: list[str] = Field(max_length=BULK_DELETE_MAX)
     # Also archive, delete or leave each room's platform channel, as its
     # platform allows. Off unless asked: deleting a room is often about taking
     # the agents out of a channel people keep using.
     retire_channel: bool = False
+
+
+class SignOutResponse(BaseModel):
+    """A sign-out's answer. `end_session_url` is where the browser goes next
+    when the session stood on a WorkOS AuthKit session, to end that too, as
+    other applications sharing it do; None for any other sign-in."""
+
+    ok: bool
+    end_session_url: str | None
 
 
 class RoomDeleteResponse(BaseModel):
@@ -311,21 +416,31 @@ class RoomDeleteResponse(BaseModel):
     channel: RetireOutcome | None
 
 
+class BulkRoomRefusal(BaseModel):
+    """A room a bulk action left alone, and why: in the words the route for
+    that one room would refuse it with."""
+
+    room_id: str
+    reason: str
+
+
 class BulkDeleteResponse(BaseModel):
     deleted: int
     # Per deleted room id, what became of its platform channel. Rooms without
     # one are absent.
     channels: dict[str, RetireOutcome]
+    refused: list[BulkRoomRefusal]
 
 
 class BulkArchiveRequest(BaseModel):
-    room_ids: list[str]
+    room_ids: list[str] = Field(max_length=BULK_ROOMS_MAX)
     # True archives the rooms, False unarchives them.
     archived: bool
 
 
 class BulkArchiveResponse(BaseModel):
     updated: int
+    refused: list[BulkRoomRefusal]
 
 
 # ── Room groups ───────────────────────────────────────────────────────────────
@@ -343,7 +458,7 @@ class RoomGroupDetail(BaseModel):
 
 
 class RoomGroupCreateRequest(BaseModel):
-    name: str
+    name: Name
     description: str | None = None
     color: str | None = None
     parent_group_id: str | None = None
@@ -352,7 +467,7 @@ class RoomGroupCreateRequest(BaseModel):
 class RoomGroupAssignRequest(BaseModel):
     # Rooms to (re)assign into the group. Rooms already in another group are
     # moved; rooms already in this group are a no-op.
-    room_ids: list[str]
+    room_ids: list[str] = Field(max_length=BULK_ROOMS_MAX)
 
 
 class RoomGroupAssignResponse(BaseModel):
@@ -364,7 +479,7 @@ class RoomGroupUpdateRequest(BaseModel):
     # the request body, so callers can reparent to a group, reparent to top-level
     # (`null`), or leave the parent unchanged (omit the key entirely). The
     # endpoint distinguishes these via `model_fields_set`.
-    name: str | None = None
+    name: Name | None = None
     description: str | None = None
     color: str | None = None
     parent_group_id: str | None = None
@@ -373,7 +488,21 @@ class RoomGroupUpdateRequest(BaseModel):
 # ── Agents ────────────────────────────────────────────────────────────────────
 
 
+class AgentSuspension(BaseModel):
+    """An agent's suspension (`accounts/suspension.py`). `by_role` is who
+    made it (`owner`, `admin` or `operator`), which decides who may lift it;
+    `with_owner` says it came from suspending the agent's owner, and is lifted
+    with theirs."""
+
+    suspended_at: datetime
+    reason: str | None
+    by_role: str
+    with_owner: bool
+
+
 class AgentSummary(BaseModel):
+    # Null unless the agent is suspended.
+    suspension: AgentSuspension | None
     id: str
     name: str
     description: str
@@ -435,6 +564,16 @@ class AgentRoomMembership(BaseModel):
     archived: bool
     status: str
     room_role: str | None
+    # Whether the agent has had a turn in this room: someone addressed it there
+    # and one of its sessions took the message up.
+    answered_here: bool
+
+
+class AgentRooms(BaseModel):
+    """One agent's rooms, as `GET /agents/{agent_id}` lists them in `rooms`."""
+
+    agent_id: str
+    rooms: list[AgentRoomMembership]
 
 
 class AgentSessionDetail(BaseModel):
@@ -486,7 +625,8 @@ class AgentCapabilities(BaseModel):
     """
 
     # Edit its icon, display name, description and who may address it, and
-    # delete it: its owner or a workspace admin.
+    # delete it: its owner or a workspace admin. Only its owner lets more
+    # people or agents address it (`can_widen_addressing`).
     can_manage: bool
     # Edit its options: `can_manage`, for an agent Switch Console runs from a
     # spec it knows. Any other agent has no options to edit.
@@ -540,6 +680,9 @@ class GatewayAgentDetail(AgentDetail, AgentCapabilities):
     # Its owner only, not an admin: turning on that it may manage its
     # owner's agents.
     can_change_manage_agents: bool
+    # Its owner only: letting more people or agents address it. Anyone with
+    # `can_manage` may narrow who can.
+    can_widen_addressing: bool
     # Granting it service access: its owner only, since a grant is made on
     # the owner's own connections, while service connections are switched on,
     # and for an agent Switch Console runs from a spec it knows, since nothing
@@ -730,7 +873,7 @@ class RegisterKnownSubagentsRequest(BaseModel):
     agent_type: str
     parent_agent_id: str
     options: dict[str, Any] = {}
-    subagents: list[BulkSubagentSpec]
+    subagents: list[BulkSubagentSpec] = Field(max_length=SUBAGENTS_MAX)
     overwrite: bool = False
 
 
@@ -810,7 +953,7 @@ class ApiKeyDetail(BaseModel):
     agent_name: str | None
     # What the caller may do with it: reveal and copy it, their own only; and
     # delete it, their own, or as an admin anyone's key for adding agents,
-    # unless an agent still signs in with it (`authz.can_delete_api_key`).
+    # unless an agent still holds it (`authz.can_delete_api_key`).
     can_reveal: bool
     can_delete: bool
 
@@ -895,12 +1038,21 @@ class BridgeDetail(BaseModel):
     # nobody has used yet — a question worth not asking rather than asking
     # badly.
     directory_search_supported: bool = True
+    # What the account search can find a person by on this connection, as its
+    # field's placeholder ("Your name or handle"). Only what really matches:
+    # Slack offers email only when the app may read addresses.
+    directory_search_hint: str
     # Whether this connection receives its platform's events on an address of
     # its own, and that address — the one the operator gives the platform. The
     # address is None where the deployment has not set `MESSAGING_PUBLIC_URL`,
     # which is then what stands between this connection and its events.
     receives_webhooks: bool = False
     webhook_url: str | None = None
+    # The commands a person is told to type here, keyed by command name, as
+    # this platform spells them, with `{agent}` (an agent's name) and `{code}`
+    # (a link code) left for the client to fill in. Clients show these rather
+    # than keeping a per-platform list of their own.
+    commands: dict[str, str]
     # What the caller may do with it: change its settings, Teams placement
     # and confirmation rules, or delete it — a workspace admin. That chats
     # still connected through it must be disconnected first is answered when
@@ -964,7 +1116,7 @@ class BridgeCreateRequest(BaseModel):
     # for a platform that cannot, rather than storing a claim it cannot honour.
     channel_creation_enabled: bool = True
     # Registered by the deployment's own setup step rather than by a person.
-    # Set by the headless standalone bootstrap for the Mattermost it bundles,
+    # Set by a deployment's setup step for a connector it bundles,
     # so onboarding telemetry measures a person connecting their platform
     # rather than the deployment booting. Everyone else leaves it off.
     preconfigured: bool = False
@@ -1031,6 +1183,16 @@ class ExternalUserSummary(BaseModel):
     bridge_id: str
     external_user_id: str
     external_username: str
+    # When Switch first saw this account, so a client waiting for someone to
+    # say hello to the bot can tell a new arrival from the people it knew.
+    first_seen_at: str
+    # How to name the person, as the platform's adapter names them, and
+    # whether `external_username` is a handle of theirs. False where Switch
+    # made the handle up (a Telegram account with no username): show
+    # `display_name` alone, never `@external_username`. Left at the username
+    # where the bridge is not running to ask.
+    display_name: str | None = None
+    has_handle: bool = True
     # Everyone who has claimed this platform account. A list, not one user:
     # claiming is not exclusive, so an account shared by several Switch users
     # satisfies an owner rule for any of them.
@@ -1048,6 +1210,10 @@ class DirectoryUserSummary(BaseModel):
     username: str
     display_name: str
     email: str | None = None
+    # False where `username` is a handle Switch made up for a person the
+    # platform gave none (a Telegram account without a username): shown by
+    # `display_name` alone, never as `@username`.
+    has_handle: bool = True
     # Set when this person has already spoken on the bridge and so has an
     # ExternalUser row; claiming reuses it rather than creating a duplicate.
     known_external_user_id: str | None = None
@@ -1115,6 +1281,12 @@ class LinkedIdentity(BaseModel):
     bridge_type: str
     external_user_id: str
     external_username: str
+    # How to name the account: the person's name as the platform shows it,
+    # and whether `external_username` is a handle of theirs rather than one
+    # Switch made up (a Telegram account without a username), which is then
+    # never shown as `@external_username`.
+    external_display_name: str
+    has_handle: bool
     # False for a link made before accounts had to confirm them: it works,
     # and Console asks its owner to confirm it.
     verified: bool
@@ -1141,6 +1313,9 @@ class PendingIdentity(BaseModel):
     bridge_type: str
     external_user_id: str
     external_username: str
+    # As on `LinkedIdentity`.
+    external_display_name: str
+    has_handle: bool
     # Who started it, when that was someone else (an admin); null when it was
     # the user themselves or the admin has since been deleted.
     requested_by_name: str | None
@@ -1234,24 +1409,6 @@ Email = Annotated[
 ]
 
 
-class OperatorUserResponse(UserResponse):
-    """An account as the deployment operator manages it. `can_delete`: not
-    their own, which they delete from their account settings, and not the
-    server's administrator account (`accounts.deletion.is_server_administrator`).
-    What else stands in the way is answered when it is asked."""
-
-    can_delete: bool
-
-
-class CreateUserRequest(BaseModel):
-    name: str
-    email: Email
-    password: Password
-    # Only the exact string "admin" grants operator rights (`require_admin`),
-    # so anything else would create an account claiming a role it lacks.
-    role: Literal["user", "admin"] = "user"
-
-
 class ChangePasswordRequest(BaseModel):
     current_password: str
     new_password: Password
@@ -1263,7 +1420,9 @@ class UpdateMeRequest(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
     name: Annotated[
-        str, StringConstraints(strip_whitespace=True, min_length=1, max_length=255)
+        str,
+        StringConstraints(strip_whitespace=True, min_length=1, max_length=255),
+        AfterValidator(no_hidden_characters),
     ]
 
 
@@ -1274,11 +1433,47 @@ class DeleteAccountRequest(BaseModel):
     email: str
 
 
+class DeleteAccountProgress(BaseModel):
+    """`DELETE /auth/me`: `finished` (and `ok`, which older clients read) once
+    the account is deleted and signed out. With `progress=1`, a deletion still
+    removing the account's cloud machine answers `finished: false`, `waiting`
+    saying what it waits on, having deleted nothing yet; asking again carries
+    on. `end_session_url`, once finished, is where the browser goes next when
+    the session stood on a WorkOS AuthKit session, to end it there too
+    (`SignOutResponse`)."""
+
+    ok: bool
+    finished: bool
+    waiting: str | None
+    end_session_url: str | None
+
+
+class StartOverResponse(BaseModel):
+    """`POST /auth/me/start-over` and `POST /auth/me/reset-test-account`:
+    `finished` once the account is wiped and signed out; otherwise `waiting`
+    says what it waits on, to ask again. `end_session_url`, once finished,
+    is where the browser goes next when the session stood on a WorkOS
+    AuthKit session, to end it there too (`SignOutResponse`)."""
+
+    finished: bool
+    waiting: str | None
+    end_session_url: str | None
+
+
 class AccountDeletionCheck(BaseModel):
     """Whether `DELETE /auth/me` would go ahead now. `refusal` is the sentence
-    it would refuse with, saying what to do first, or None."""
+    it would refuse with, saying what to do first, or None. `machine` is the
+    cloud machine the deletion removes with the account, for the dialog to
+    name it: `box` (a Switch Cloud box), `cloud_machine` (a v1 machine), or
+    None when there is none. `moved_recently`: the person moved from a v1
+    machine to a box and the copy kept from before the move still exists; it
+    is deleted too."""
 
     refusal: str | None
+    machine: Literal["box", "cloud_machine"] | None = None
+    # How many: a person has a box in each workspace they use (a v1 machine is one).
+    machines: int = 0
+    moved_recently: bool = False
 
 
 class SignupRequest(BaseModel):
@@ -1287,7 +1482,9 @@ class SignupRequest(BaseModel):
     password: Password
     display_name: (
         Annotated[
-            str, StringConstraints(strip_whitespace=True, min_length=1, max_length=255)
+            str,
+            StringConstraints(strip_whitespace=True, min_length=1, max_length=255),
+            AfterValidator(no_hidden_characters),
         ]
         | None
     ) = None
@@ -1318,6 +1515,54 @@ class TenantMembershipResponse(BaseModel):
     # None only for a workspace from before organizations that no migration
     # has given one yet.
     organization_id: str | None
+    # When the workspace was archived, None while it is not. Only its
+    # organization's `org_admin`s, and the operator, are told of one: nobody
+    # else may enter it (`workspace_archive.py`).
+    archived_at: str | None
+
+
+class OrganizationWorkspaceResponse(TenantMembershipResponse):
+    """One of the organization's workspaces, as its Workspaces page lists it:
+    when it was made, how many people, agents and rooms it has, each counted
+    as its own list counts them, and the names of its admins by membership.
+    The organization's `org_admin`s administer every workspace and are not
+    among them."""
+
+    created_at: str
+    users: int
+    agents: int
+    rooms: int
+    admins: list[str]
+    # Whether the caller may archive it now, and why not when they may not;
+    # restoring an archived one is any of the organization's admins'.
+    can_archive: bool
+    archive_blocked_reason: str | None
+    can_restore: bool
+
+
+class WorkspaceAdminsRequest(BaseModel):
+    """Who should be a workspace's admins among its members who are not its
+    organization's `org_admin`s; every other such member becomes a member."""
+
+    user_ids: list[str]
+
+
+class WorkspaceAdminsResponse(BaseModel):
+    """A workspace's admins by membership once chosen, by name, its
+    organization's `org_admin`s left out."""
+
+    id: str
+    name: str
+    admins: list[str]
+
+
+class WorkspaceArchiveResponse(BaseModel):
+    """A workspace archived or restored: when it was archived, None once
+    restored."""
+
+    id: str
+    name: str
+    archived_at: str | None
 
 
 class WorkspaceCountsResponse(BaseModel):
@@ -1330,16 +1575,6 @@ class WorkspaceCountsResponse(BaseModel):
     agents: int
 
 
-class OperatorWorkspaceResponse(BaseModel):
-    """One workspace on the server, as the platform operator's list shows it."""
-
-    id: str
-    slug: str
-    name: str
-    organization_id: str | None
-    organization_name: str | None
-
-
 class CurrentTenantResponse(TenantMembershipResponse):
     """The tenant this request is bound to. `administers` is whether the
     caller may manage it — an `admin` membership, `org_admin` of its
@@ -1349,21 +1584,25 @@ class CurrentTenantResponse(TenantMembershipResponse):
     `can_manage_data_protection` is whether they may set its messages to be
     deleted, list the people seen in it and erase them: by their own admin
     membership too (`authz.admin_by_own_membership`); reading and clearing
-    its retention window takes `administers` only."""
+    its retention window takes `administers` only. `members_from_directory`
+    says whether its organization's members come from a directory
+    (`OrganizationDirectory.keeps_members_of`). Then its workspaces and their
+    members are not changed here."""
 
     administers: bool
     can_delete: bool
     can_manage_data_protection: bool
+    members_from_directory: bool
 
 
 class TenantCreateRequest(BaseModel):
-    name: str
+    name: OneLineName
 
 
 class OrganizationCreateRequest(BaseModel):
-    name: str
+    name: OneLineName
     # The first workspace's name; the organization's when left out.
-    workspace_name: str | None = None
+    workspace_name: OneLineName | None = None
 
 
 class OrganizationSummary(BaseModel):
@@ -1375,13 +1614,21 @@ class OrganizationSummary(BaseModel):
     role: str
 
 
+class OrganizationWithoutWorkspace(BaseModel):
+    """An organization the caller is still a member of, though in none of
+    its workspaces, which they may leave."""
+
+    id: str
+    name: str
+
+
 class CurrentOrganizationResponse(BaseModel):
     """The bound workspace's organization, and the caller's role in it: None
     for the platform operator there on the operator flag alone.
     `members_from_directory`: its members and `org_admin`s come from a
     directory kept outside Switch (`OrganizationDirectory.keeps_members_of`);
-    `directory_takes_changes`: changes made here to them are made there too
-    (`OrganizationDirectory.sends_changes_for`)."""
+    `directory_takes_changes`: changes made here to them, and to its name,
+    are made there too (`OrganizationDirectory.sends_changes_for`)."""
 
     id: str
     slug: str
@@ -1432,7 +1679,7 @@ class OrganizationCreateResponse(BaseModel):
 
 
 class WorkspaceCreateRequest(BaseModel):
-    name: str
+    name: OneLineName
 
 
 class TenantDeleteRequest(BaseModel):
@@ -1440,27 +1687,17 @@ class TenantDeleteRequest(BaseModel):
     name: str
 
 
-def _shown_on_one_line(name: str) -> str:
-    """A name shown on one line, as a breadcrumb or a switcher shows it: with
-    a character in it that can be seen, so it is never blank there, and no
-    control character, such as a line break, to break the line."""
-    if any(unicodedata.category(char) == "Cc" for char in name):
-        raise PydanticCustomError(
-            "control_character", "A name can't contain a line break or a tab."
-        )
-    if not any(char.isprintable() and not char.isspace() for char in name):
-        raise PydanticCustomError(
-            "nothing_visible", "A name needs at least one visible character."
-        )
-    return name
-
-
 class TenantRenameRequest(BaseModel):
-    name: Annotated[
-        str,
-        StringConstraints(strip_whitespace=True, min_length=1, max_length=255),
-        AfterValidator(_shown_on_one_line),
-    ]
+    name: OneLineName
+
+
+class OrganizationRenameRequest(BaseModel):
+    name: OneLineName
+
+
+class OrganizationRenameResponse(BaseModel):
+    id: str
+    name: str
 
 
 class TenantRenameResponse(BaseModel):
@@ -1475,6 +1712,14 @@ class SessionStateUser(BaseModel):
     # The deployment operator (`users.role == "admin"`), who administers every
     # workspace and the deployment-wide user list.
     is_operator: bool
+    # On Core's Switch operator list (`visibility/operators.py`), the only
+    # thing that admits someone to the hosted operator routes. Never derived
+    # from `is_operator`. A hint for showing Hosted in the web's navigation:
+    # each operator route still checks the list itself. Left out of the answer
+    # without a box cluster.
+    hosted_operator: bool | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
 
 class SessionStateResponse(BaseModel):
@@ -1502,14 +1747,64 @@ class SessionStateResponse(BaseModel):
     can_create_workspace: bool
     # Whether the caller may add a workspace to the bound workspace's
     # organization (`POST /organizations/current/workspaces`): its
-    # `org_admin`, within their allowance. False with no workspace bound.
+    # `org_admin`, within their allowance. False with no workspace bound, in a
+    # linked organization, or under `one_organization_one_workspace`.
     can_add_workspace: bool
+    # Whether no organization may get another workspace from the caller
+    # (`GATEWAY_ONE_ORGANIZATION_ONE_WORKSPACE`), whichever organization they
+    # run: `can_add_workspace` answers for the bound one alone.
+    one_workspace_per_organization: bool
     # Whether an invitation addressed to an e-mail is sent there, or only
     # minted for the admin to share.
     invite_email_enabled: bool
+    # Whether the caller may set up the deployment's connector apps
+    # (`gateway/connector_apps.py`): the platform operator, or an `org_admin`
+    # of the deployment's only organization (`auth.deployment_manager`).
+    can_manage_connector_apps: bool
+    # Whether those apps are set up in the dashboard by the admins of the
+    # deployment's organization, which has exactly one; with several, only
+    # the platform operator sets them up, with `switch-connector-apps`
+    # (`auth.connector_apps_in_dashboard`). Says, to someone who may not,
+    # whom to ask.
+    connector_apps_in_dashboard: bool
+    # Whether a new organization is created in the account every product
+    # sharing the WorkOS environment has (`members_service.py`), with one
+    # workspace, under that account's naming rules.
+    organizations_in_directory: bool
+    # Switch Trust's web app, which the product switcher opens
+    # (`SwitchConfig.trust_app_url`).
+    trust_url: str
+    # Whether the caller's organizations in that account couldn't be read, so
+    # creating one isn't offered until they can (`can_create_workspace`).
+    organizations_unreadable: bool
+    # Whether the caller, in no workspace yet, is already in an organization
+    # in that account that Switch doesn't follow yet: creating one is
+    # refused, and onboarding says why.
+    in_unfollowed_organization: bool
 
 
 MAX_INVITATION_USES = 100
+
+
+class OrganizationInvitationCreateRequest(BaseModel):
+    """Someone to invite to an organization kept in a directory, which sends
+    the invitation: they join it, and its one workspace, by accepting."""
+
+    email: Email
+    role: Literal["member", "org_admin"] = "member"
+
+
+class OrganizationInvitationResponse(BaseModel):
+    """An invitation to the organization, as the directory has it: `role` in
+    Switch's terms, `state` the directory's (pending, accepted, revoked,
+    expired)."""
+
+    id: str
+    email: str
+    role: Literal["member", "org_admin"]
+    state: str
+    created_at: datetime
+    expires_at: datetime
 
 
 class InvitationCreateRequest(BaseModel):
@@ -1553,6 +1848,24 @@ class InvitationAcceptRequest(BaseModel):
     token: str
 
 
+class InvitationAcceptResponse(TenantMembershipResponse):
+    """The workspace an accepted invitation is for, and the caller's standing
+    there. `already_member`: they were in it already with a role at least the
+    invitation's, so nothing changed and nothing was spent."""
+
+    already_member: bool
+
+
+class InvitationPreviewResponse(BaseModel):
+    """What an invitation is to, for the person about to accept it: nothing
+    beyond these three."""
+
+    workspace_name: str
+    # None only for a workspace from before organizations.
+    organization_name: str | None
+    role: str
+
+
 class AddressedInvitation(BaseModel):
     """An invitation waiting for the signed-in caller, as they are shown it.
 
@@ -1583,6 +1896,14 @@ class AuditEventDetail(BaseModel):
     target_type: str
     target_id: str | None
     details: dict[str, Any] | None
+
+
+class NamedAuditEventDetail(AuditEventDetail):
+    """An audit entry with the names of the workspace's members."""
+
+    # The workspace's own members only; never an operator.
+    actor_name: str | None = None
+    target_name: str | None = None
 
 
 class JoinDomainDetail(BaseModel):
@@ -1695,6 +2016,23 @@ class MemberUpdateRequest(BaseModel):
     role: str
 
 
+class OrganizationMemberWorkspace(BaseModel):
+    """One of the organization's workspaces someone holds a membership in, and
+    their role there."""
+
+    id: str
+    name: str
+    role: str
+    archived: bool
+
+
+class OrganizationMemberAddRequest(BaseModel):
+    """Someone already in the organization, added to one of its workspaces."""
+
+    user_id: str
+    role: Literal["admin", "member"]
+
+
 class OrganizationMemberDetail(BaseModel):
     user_id: str
     name: str
@@ -1704,16 +2042,30 @@ class OrganizationMemberDetail(BaseModel):
     # What could not be revoked at a vendor when a demotion took away what
     # they held in workspaces they were in only as `org_admin`.
     warning: str | None
+    # The account agents added with the shared registration token are owned
+    # by: not a person, and never an admin of anything.
+    service_account: bool
     # What the caller may do with them, their own row included:
     # `can_change_role` for whoever passes the role route's gate, the
     # operator restoring an `org_admin` included;
     # `can_grant_org_admin` too, unless the organization's members come from
     # a directory Switch cannot change; `can_remove` for its `org_admin` only.
-    # The last `org_admin`, someone still in a workspace, and a directory that
-    # wants a sign-in first are answered when it is asked.
+    # Neither for the last `org_admin`, which the `_blocked_reason` beside
+    # each says. Someone still in a workspace, and a directory that wants a
+    # sign-in first, are answered when it is asked.
     can_change_role: bool
+    change_role_blocked_reason: str | None
     can_grant_org_admin: bool
     can_remove: bool
+    remove_blocked_reason: str | None
+
+
+class OrganizationMemberListEntry(OrganizationMemberDetail):
+    """`OrganizationMemberDetail`, with the organization's workspaces the
+    person holds a membership in, as the Users page lists them. An
+    `org_admin` in none is in the organization as a whole."""
+
+    workspaces: list[OrganizationMemberWorkspace]
 
 
 class OrganizationMemberUpdateRequest(BaseModel):
@@ -1733,7 +2085,13 @@ class AuthConfigResponse(BaseModel):
     # response served without a session, and version disclosure is
     # authenticated everywhere (CHOO-1865).
     password_login_enabled: bool
+    # Sign-up that lands the account in a workspace, which Console offers.
     signup_enabled: bool
+    # Whether the web dashboard's sign-in page offers sign-up too, behind
+    # `gateway_onboarding`: also under "open" sign-up, where the account
+    # starts in no workspace and the dashboard has it create one.
+    web_signup_enabled: bool
+    test_account_reset_enabled: bool
     oidc_enabled: bool
     oidc_provider_label: str | None
     # The sign-in buttons for the OIDC provider (`id`, `label`); empty for one
@@ -1745,6 +2103,12 @@ class AuthConfigResponse(BaseModel):
     # Where a first sign-in lands (`SwitchConfig.gateway_signup_mode`), so the
     # page can say whether signing in also creates an account of your own.
     signup_mode: Literal["default_tenant", "invite_only", "open"]
+    # Whether this server reports product telemetry, so a client reporting
+    # through it (the web dashboard) sends nothing when it does not, and which
+    # kind of server it is (`SwitchConfig.deployment_kind`), so Switch Console
+    # can tell Switch Cloud from a server someone runs.
+    telemetry_enabled: bool
+    deployment_kind: DeploymentKind
 
 
 class ContractRangeResponse(BaseModel):
@@ -1781,6 +2145,11 @@ class SessionUserResponse(UserResponse):
     # made through single sign-on, which signs in without one. Added later and
     # defaulted, so the frozen authentication surface stays compatible.
     has_password: bool = True
+    # The id this person's telemetry is reported under on this server
+    # (`telemetry/pseudonyms.py`), so Switch Console reports theirs under the
+    # same; None while the server reports nothing. Added later and defaulted,
+    # as above.
+    telemetry_user_id: str | None = None
 
 
 class SignupResponse(SessionUserResponse):
@@ -1799,8 +2168,9 @@ class ReferenceDetail(BaseModel):
     type: str
     name: str
     description: str
-    instructions: str
-    value: dict[str, Any]
+    # Null when `can_read` is false: what is in it is withheld.
+    instructions: str | None
+    value: dict[str, Any] | None
     attached_rooms_count: int = 0
     # Of `attached_rooms_count`, rooms the caller may not read, which are
     # never named to them. Counted only for whoever may manage the resource
@@ -1811,13 +2181,16 @@ class ReferenceDetail(BaseModel):
     # Resolved server-side, unfiltered by the type's visibility: the caller can
     # already read the raw slug. Null when the slug resolves to no type at all.
     type_display_name: str | None = None
-    # What the caller may do with it (`switch_core.authz`). `can_read`: open
-    # it — its owner, an admin, or anyone when it is publicly readable. Every
-    # route returns only what the caller may read, except a package's or a
-    # room's list, which names a private item to everyone who may read the
-    # package or room. `can_edit`: change it — its owner, an admin, or anyone
-    # when it is publicly writable. `can_manage`: delete it, change who may see
-    # or edit it, transfer it — its owner or an admin.
+    # What the caller may do with it (`switch_core.authz`). `can_read`: what
+    # is in it came with it, and its own page opens for them — true wherever it
+    # is returned whole, false only where that is withheld. Its owner, an
+    # admin, and anyone when it is publicly readable read it; so does whoever
+    # may read a room it is attached to, or a package that shares it
+    # (`can_read_in_package`). Only a package's list withholds it: someone
+    # else's private item in it, which the package's owner cannot share.
+    # `can_edit`: change it — its owner, an admin, or anyone when it is
+    # publicly writable. `can_manage`: delete it, change who may see or edit
+    # it, transfer it — its owner or an admin.
     can_read: bool
     can_edit: bool
     can_manage: bool
@@ -1827,7 +2200,7 @@ class ReferenceCreateRequest(BaseModel):
     read_visibility: str = "private"
     write_visibility: str = "private"
     type: str
-    name: str
+    name: Name
     description: str
     instructions: str
     value: dict[str, Any]
@@ -1836,7 +2209,7 @@ class ReferenceCreateRequest(BaseModel):
 class ReferenceUpdateRequest(BaseModel):
     read_visibility: str | None = None
     write_visibility: str | None = None
-    name: str | None = None
+    name: Name | None = None
     description: str | None = None
     instructions: str | None = None
     value: dict[str, Any] | None = None
@@ -2031,9 +2404,8 @@ class DocumentDetail(BaseModel):
     created_at: str
     # As on `ReferenceDetail`, and `can_transfer`, which `can_manage` gives.
     # Those three are false for a room's own document, which is changed and
-    # removed in its room, not through the library. `can_read` is whether the
-    # library opens it; the room routes say otherwise for a room's own document
-    # (`RoomDocumentDetail`).
+    # removed in its room, not through the library. A detail is always
+    # returned whole, so its `can_read` is true.
     can_read: bool
     can_edit: bool
     can_manage: bool
@@ -2046,10 +2418,9 @@ class DocumentDetail(BaseModel):
 
 
 class RoomDocumentDetail(DocumentDetail):
-    """A document as seen from a room it is in. Its `can_read` is true for a
-    room's own document, which the room opens for everyone who may read the
-    room; an attached library document keeps the library's rule, which says
-    whether its own page opens."""
+    """A document as seen from a room it is in: the room shares what is in
+    it, whether the room's own or attached, with everyone who may read the
+    room."""
 
     can_remove: bool
 
@@ -2062,7 +2433,8 @@ class DocumentSummary(BaseModel):
     write_visibility: str
     name: str
     description: str
-    instructions: str
+    # Null when `can_read` is false: what is in it is withheld.
+    instructions: str | None
     attached_rooms_count: int = 0
     # Of `attached_rooms_count`, rooms the caller may not read, which are
     # never named to them. Counted only for whoever may manage the resource
@@ -2082,7 +2454,7 @@ class DocumentSummary(BaseModel):
 
 
 class RoomDocumentSummary(DocumentSummary):
-    """A document as listed in a room it is in. `can_read` as on
+    """A document as listed in a room it is in, whole, as on
     `RoomDocumentDetail`."""
 
     can_remove: bool
@@ -2091,7 +2463,7 @@ class RoomDocumentSummary(DocumentSummary):
 class DocumentCreateRequest(BaseModel):
     read_visibility: str = "private"
     write_visibility: str = "private"
-    name: str
+    name: Name
     description: str
     instructions: str
     content: str
@@ -2100,7 +2472,7 @@ class DocumentCreateRequest(BaseModel):
 class DocumentUpdateRequest(BaseModel):
     read_visibility: str | None = None
     write_visibility: str | None = None
-    name: str | None = None
+    name: Name | None = None
     description: str | None = None
     instructions: str | None = None
     content: str | None = None
@@ -2132,10 +2504,9 @@ class PackageDetail(BaseModel):
     # (`gateway/resource_rooms.py`); for anyone else those rooms are left out.
     hidden_rooms_count: int = 0
     created_at: str
-    # Whether the caller may open the package. Every route returns only
-    # packages the caller may read, except a room's package list: a private
-    # package its owner attached is listed to every reader of the room, and the
-    # Gateway shows that one without a link.
+    # Whether the caller may open the package. Every route returns a package
+    # whole, and only to whoever may open it: those who may read it, and
+    # readers of a room it is attached to, which shares it.
     can_read: bool
     # As on `ReferenceDetail`.
     can_edit: bool
@@ -2145,7 +2516,7 @@ class PackageDetail(BaseModel):
 class PackageCreateRequest(BaseModel):
     read_visibility: str = "private"
     write_visibility: str = "private"
-    name: str
+    name: Name
     description: str
     instructions: str
 
@@ -2153,7 +2524,7 @@ class PackageCreateRequest(BaseModel):
 class PackageUpdateRequest(BaseModel):
     read_visibility: str | None = None
     write_visibility: str | None = None
-    name: str | None = None
+    name: Name | None = None
     description: str | None = None
     instructions: str | None = None
 
@@ -2192,6 +2563,12 @@ class TemplateSummary(BaseModel):
     name: str
     description: str
     kind: str
+    # What it is for (see `template_use_cases`); None when nobody said.
+    use_case: UseCase | None
+    # How many agents and rooms the document describes, conditional ones
+    # included; None for a document that does not parse.
+    agent_count: int | None
+    room_count: int | None
     read_visibility: str
     write_visibility: str
     # Comes with Switch: served by the server on every workspace, and changed
@@ -2206,8 +2583,9 @@ class TemplateSummary(BaseModel):
     # greyed Run; None when nothing stands in the way. Advice, not a refusal.
     run_blocked_reason: str | None
     # How many times it has been run in this workspace, by people and agents,
-    # since runs were first counted.
+    # since runs were first counted, and when last; None if never.
     run_count: int
+    last_run_at: datetime | None
     version: int
     size_bytes: int
     created_at: str
@@ -2221,6 +2599,9 @@ class TemplateDetail(TemplateSummary):
 class TemplateRunRecorded(BaseModel):
     template_id: str
     run_count: int
+    # False when a run of it was already counted for the caller a moment ago
+    # (`REPORTED_RUN_WINDOW`), so this report was not.
+    counted: bool
 
 
 # The document has its own budget (TEMPLATE_MAX_BYTES); these are the labels
@@ -2232,6 +2613,21 @@ TEMPLATE_DESCRIPTION_MAX = 2000
 TEMPLATE_KIND_MAX = 64
 
 
+def _known_use_case(value: object) -> object:
+    """Refuse a use case outside the list, naming the list: the type alone
+    would answer with a message that does not say which field it means."""
+    if value is not None and not is_use_case(value):
+        raise PydanticCustomError(
+            "unknown_use_case",
+            "'{value}' is not a use case. Use one of: {known}, or null for none.",
+            {"value": value, "known": ", ".join(USE_CASES)},
+        )
+    return value
+
+
+TemplateUseCase = Annotated[UseCase | None, BeforeValidator(_known_use_case)]
+
+
 class TemplateCreateRequest(BaseModel):
     # Same stance as the update request: a body naming a field this does not
     # have is a caller expecting something, and ignoring it silently answers
@@ -2241,6 +2637,7 @@ class TemplateCreateRequest(BaseModel):
     name: str = Field(min_length=1, max_length=TEMPLATE_NAME_MAX)
     description: str = Field(default="", max_length=TEMPLATE_DESCRIPTION_MAX)
     kind: str = Field(default="room", min_length=1, max_length=TEMPLATE_KIND_MAX)
+    use_case: TemplateUseCase = None
     # Shared with the workspace and changed by the owner or an admin, unless said otherwise.
     read_visibility: str = "public"
     write_visibility: str = "private"
@@ -2254,6 +2651,8 @@ class TemplateUpdateRequest(BaseModel):
     description: str | None = Field(default=None, max_length=TEMPLATE_DESCRIPTION_MAX)
     kind: str | None = Field(default=None, min_length=1, max_length=TEMPLATE_KIND_MAX)
     content: str | None = Field(default=None, min_length=1)
+    # Sent as null to clear it; left out to leave it as it is.
+    use_case: TemplateUseCase = None
     read_visibility: str | None = None
     write_visibility: str | None = None
 
@@ -2291,6 +2690,18 @@ class TemplateValidateResponse(BaseModel):
     warnings: list[TemplateFinding]
 
 
+#: The metrics a server with no box cluster offers: hosted agents' own aren't
+#: among them, so their budgets are refused there exactly as before boxes.
+_V1Metric = StrEnum(  # type: ignore[misc]
+    "UsageMetric",
+    {
+        m.name: m.value
+        for m in UsageMetric
+        if m not in (UsageMetric.AWAKE_MINUTES, UsageMetric.HOSTED_AI_CALLS)
+    },
+)
+
+
 class BudgetCreateRequest(BaseModel):
     """A new budget. `agent_id` null covers every agent in the workspace;
     `model` empty covers every model."""
@@ -2301,9 +2712,28 @@ class BudgetCreateRequest(BaseModel):
     amount_limit: int = Field(gt=0, le=MAX_BUDGET_AMOUNT)
     period_hours: int = Field(gt=0, le=MAX_BUDGET_PERIOD_HOURS)
 
+    @field_validator("metric", mode="before")
+    @classmethod
+    def _no_hosted_metrics_without_a_box_cluster(cls, value: Any) -> Any:
+        """Without a box cluster, hosted agents' metrics don't exist. Refused as
+        a field error, so the 422 lists the same errors, in the same order and
+        before the handler runs, as before boxes."""
+        if box_cluster_on():
+            return value
+        try:
+            TypeAdapter(_V1Metric).validate_python(value)
+        except ValidationError as error:
+            first = error.errors()[0]
+            raise PydanticCustomError(
+                first["type"], first["msg"], first.get("ctx")
+            ) from None
+        return value
+
     @model_validator(mode="after")
     def _model_only_on_token_metrics(self) -> BudgetCreateRequest:
-        if self.model and self.metric in (UsageMetric.MESSAGES, UsageMetric.TURNS):
+        if self.metric not in BUDGET_METRICS:
+            raise ValueError(f"A {self.metric.value} budget can't be set here")
+        if self.model and self.metric not in PER_MODEL_METRICS:
             raise ValueError(
                 f"A {self.metric.value} budget cannot name a model: "
                 f"{self.metric.value} are not counted per model"
@@ -2335,63 +2765,45 @@ class BudgetResponse(BaseModel):
 # ── Switch Trust ──────────────────────────────────────────────────────────────
 
 
-DecisionBackendName = Literal["none", "endpoint", "haiku_anthropic", "haiku_bedrock"]
+DecisionChoice = Literal["server_default", "endpoint"]
 
 
-class DecisionEffective(BaseModel):
-    """What a workspace's rooms use now: its own choice, or the server
-    default, or nothing. `available` folds in the server's flag."""
+class DecisionServerDefault(BaseModel):
+    """The server's decision service as it describes its default in
+    `/health`: the label people see and the model. Both null when it does not
+    say, there is none, or it could not be read."""
 
-    backend: DecisionBackendName
+    label: str | None
+    model: str | None
+
+
+class DecisionSettingsResponse(BaseModel):
+    """What a workspace's rooms use: the server's decision service, or (on a
+    self-hosted server, `endpoint_allowed`) the workspace's own `endpoint`.
+    The key is never returned, only whether one is stored. The model is the
+    operator's choice; `server_default` names it.
+
+    `available` is whether auto-route can act in the workspace now (the
+    server's flag and a decision service to ask), and `reason` why not."""
+
+    backend: DecisionChoice
     endpoint: str | None
+    has_key: bool
     threshold: float | None
+    endpoint_allowed: bool
+    server_default: DecisionServerDefault
     available: bool
     reason: str | None
 
 
-class DecisionWorkspaceSettings(BaseModel):
-    """The workspace's saved choice. The key is never returned: only whether
-    one is set, its last four characters, and whether this server can still
-    decrypt it."""
-
-    backend: DecisionBackendName
-    endpoint: str | None
-    threshold: float | None
-    has_api_key: bool
-    api_key_last4: str | None
-    api_key_unreadable: bool
-    updated_at: str
-
-
-class DecisionServerDefault(BaseModel):
-    configured: bool
-    endpoint: str | None
-    has_api_key: bool
-
-
-class DecisionOptions(BaseModel):
-    """Which Haiku backends the server offers: both need the server's
-    decision service, and Bedrock also `DECISION_BEDROCK_ENABLED`."""
-
-    haiku_anthropic: bool
-    haiku_bedrock: bool
-
-
-class DecisionSettingsResponse(BaseModel):
-    source: Literal["workspace", "server_default"]
-    effective: DecisionEffective
-    workspace: DecisionWorkspaceSettings | None
-    server_default: DecisionServerDefault
-    options: DecisionOptions
-
-
 class DecisionSettingsUpdateRequest(BaseModel):
-    """`api_key` omitted keeps the stored key when the backend, and for an
-    `endpoint` its URL, stay the same; moving a keyed endpoint to another URL
-    needs a new key or `clear_api_key`, which drops it. A key is the bearer token for an
-    `endpoint`, and the Anthropic key for `haiku_anthropic`."""
+    """`backend` is `server_default` or `endpoint`; anything else is refused
+    by the route with `backend_not_offered`, since the model is the server's
+    choice. `api_key` omitted keeps the stored key while the endpoint's URL
+    stays the same; moving a keyed endpoint to another URL needs a new key or
+    `clear_api_key`, which drops it. A key is the endpoint's bearer token."""
 
-    backend: DecisionBackendName
+    backend: str = Field(max_length=64)
     endpoint: str | None = None
     api_key: str | None = None
     clear_api_key: bool = False
@@ -2419,17 +2831,15 @@ class DecisionSettingsUpdateRequest(BaseModel):
 
 
 class DecisionSettingsTestRequest(DecisionSettingsUpdateRequest):
-    """The PUT body, or `backend: "default"` to test the server default with
-    the server's own endpoint and key, never the workspace's."""
-
-    backend: DecisionBackendName | Literal["default"]  # type: ignore[assignment]
+    """The PUT body with `backend: "endpoint"`, or `backend: "default"` (or
+    `server_default`) to test the server's decision service with the server's
+    own endpoint and key, never the workspace's."""
 
 
 TestErrorCode = Literal[
     "unreachable",
     "timeout",
     "unauthorized",
-    "key_refused",
     "bad_answer",
     "backend_unavailable",
     "not_configured",
@@ -2455,80 +2865,45 @@ class DecisionTestResponse(BaseModel):
     error: DecisionTestError | None
 
 
-class TrustSettingsResponse(BaseModel):
-    """Switch Trust's one server-global settings row. The API key itself is
-    never returned — `has_api_key`/`api_key_last4` only confirm one is set,
-    the way the stored secret is surfaced everywhere else in the gateway."""
+class OrganizationGuardrailsResponse(BaseModel):
+    """The Switch Trust policy the organization connected, as its admins see
+    it: never the API key, only its last four characters, None when it can't
+    be read. `policy_name` is Switch Trust's name for the policy when it gave
+    one; `policy_url` where Switch Trust shows it, when Switch knows."""
 
-    endpoint: str
+    connected: bool
     policy_id: str | None
-    has_api_key: bool
+    policy_name: str | None
+    policy_url: str | None
     api_key_last4: str | None
-    enabled: bool
+    connected_by_name: str | None
+    connected_at: str | None
 
 
 class WorkspaceGuardrails(BaseModel):
     """The Switch Trust policy that checks the bound workspace's messages, as
     anyone in it may read it: which policy, never the key it is checked with.
-    `policy_id` is null when nothing checks them; `policy_url`, where the
-    policy is shown on Switch Trust, is null too when it is on an endpoint
-    Switch cannot link into."""
+    `policy_id` is null when nothing checks them; `policy_name` is Switch
+    Trust's name for it, when it gave one; `policy_url`, where the policy is
+    shown on Switch Trust, is null too when it is on an endpoint Switch
+    cannot link into."""
 
     checking: bool
     policy_id: str | None
+    policy_name: str | None
     policy_url: str | None
 
 
-class TrustSettingsUpdateRequest(BaseModel):
-    """`api_key` omitted (or null) leaves whatever key is already stored
-    untouched, so changing the endpoint or policy id doesn't force re-entering
-    the secret. Use `DELETE /trust-settings` to turn Switch Trust off.
+class OrganizationGuardrailsConnectRequest(BaseModel):
+    """A policy and its API key, both from Switch Trust. Switch Trust's
+    address is not asked for: it is Switch's own."""
 
-    No `timeout_seconds` here: unlike the rest of Switch Trust's settings,
-    the check timeout is fixed at deploy time (`SwitchConfig.
-    switch_trust_timeout_seconds`), not admin-editable."""
-
-    endpoint: str
-    policy_id: str | None
-    api_key: str | None = None
-
-    @model_validator(mode="after")
-    def _validate_endpoint(self) -> TrustSettingsUpdateRequest:
-        value = self.endpoint
-        if value != value.strip():
-            raise ValueError("endpoint has leading or trailing whitespace")
-        parts = urlsplit(value)
-        if parts.scheme not in ("http", "https"):
-            raise ValueError("endpoint must be an http(s) URL")
-        if not parts.netloc:
-            raise ValueError("endpoint must include a host")
-        if parts.path.strip("/"):
-            raise ValueError(
-                "endpoint is the service's base URL — /guardrails/check is "
-                "appended to it, so it must have no path of its own"
-            )
-        if parts.query or parts.fragment:
-            raise ValueError(
-                "endpoint must be a bare base URL: a query or fragment is "
-                "dropped when /guardrails/check is appended, so it would "
-                "silently never be sent"
-            )
-        return self
-
-    @model_validator(mode="after")
-    def _validate_api_key(self) -> TrustSettingsUpdateRequest:
-        if self.api_key is not None and not self.api_key.strip():
-            raise ValueError(
-                "api_key must not be blank; omit it to leave the stored key "
-                "unchanged, or use DELETE /trust-settings to turn Switch "
-                "Trust off"
-            )
-        return self
-
-    @field_validator("policy_id")
-    @classmethod
-    def _blank_policy_id_is_unset(cls, value: str | None) -> str | None:
-        return value.strip() if value and value.strip() else None
+    policy_id: Annotated[
+        str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)
+    ]
+    api_key: Annotated[
+        str, StringConstraints(strip_whitespace=True, min_length=1, max_length=1000)
+    ]
 
 
 # ── Feature flags ────────────────────────────────────────────────────────────
@@ -2716,3 +3091,43 @@ class ErasureDetail(BaseModel):
     requested_by_user_id: str | None
     created_at: datetime
     completed_at: datetime | None
+
+
+class RoomFreezeResult(BaseModel):
+    room: RoomDetail
+    # Why the room could not be told it was frozen or unfrozen, or null when
+    # it was. The change holds either way.
+    notice_error: str | None
+
+
+# ── Suspension and key rotation ──────────────────────────────────────────────
+
+
+class SuspendRequest(BaseModel):
+    """Why the agent or person is suspended, kept on it and in the audit log."""
+
+    reason: str = Field(min_length=1, max_length=2000)
+
+
+class AgentSuspensionResponse(BaseModel):
+    agent_id: str
+    # Null once the agent is no longer suspended.
+    suspension: AgentSuspension | None
+
+
+class PersonSuspensionResponse(BaseModel):
+    user_id: str
+    suspended: bool
+    suspended_at: datetime | None
+    reason: str | None
+    by_role: str | None
+    # The agents suspended, or let back in, with the person, by workspace.
+    agents: dict[str, list[str]]
+
+
+class RotateAgentKeyResponse(BaseModel):
+    """The agent's new key, shown this once as when the agent was registered.
+    Every connection made with the old key has been closed."""
+
+    agent_id: str
+    api_key: str

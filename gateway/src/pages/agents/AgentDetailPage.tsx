@@ -1,7 +1,6 @@
-import ArrowBack from "@mui/icons-material/ArrowBack";
+import { ArrowLeft, Pencil } from "lucide-react";
 import PageBanner from "../../components/PageBanner";
 import TransferOwnershipSection from "../../components/TransferOwnershipSection";
-import EditOutlined from "@mui/icons-material/EditOutlined";
 import {
   Alert,
   Box,
@@ -16,6 +15,7 @@ import {
 } from "@mui/material";
 import { useEffect, useMemo, useState } from "react";
 import { useNavigate, useParams } from "react-router";
+import { agentPath } from "../../data/agentPaths";
 import {
   type AgentDetail,
   type AgentRoomMembership,
@@ -31,13 +31,15 @@ import {
   sentenceCase,
 } from "../../theme/format";
 import { useAuth } from "../../data/AuthContext";
-import AddressingPolicySection from "./AddressingPolicySection";
+import ChatWithAgentButton from "../chats/ChatWithAgentButton";
+import { mayBeInAnotherWorkspace } from "../../data/workspaceLink";
 import RenameAgentDialog from "./RenameAgentDialog";
-import AgentManagementSection from "./AgentManagementSection";
-import MidTurnDeliverySection from "./MidTurnDeliverySection";
-import ServiceAccessSection from "./ServiceAccessSection";
 import { extractDefaults, renderOptionFields } from "./optionFields";
 import { sessionPlace, sessionRunner } from "./sessionLabels";
+import AgentAddressingSetting from "./AgentAddressingSetting";
+import MidTurnDeliverySection from "./MidTurnDeliverySection";
+import AgentManagementSection from "./AgentManagementSection";
+import ServiceAccessSection from "./ServiceAccessSection";
 
 // Presence of an agent within a room — mirrors the room detail page so the two
 // views report status identically.
@@ -76,7 +78,7 @@ export default function AgentDetailPage() {
   const { agentId } = useParams<{ agentId: string }>();
   const navigate = useNavigate();
   const { capabilities } = useAuth();
-  const { data: agent, loading, error, refetch } = useAgent(agentId);
+  const { data: agent, loading, error, errorStatus, refetch } = useAgent(agentId);
   const [renameOpen, setRenameOpen] = useState(false);
   const [renameNotice, setRenameNotice] = useState<{
     severity: "success" | "warning";
@@ -94,18 +96,24 @@ export default function AgentDetailPage() {
   if (error || !agent) {
     return (
       <Box>
-        <Button startIcon={<ArrowBack />} onClick={() => navigate("/agents")}>
+        <Button startIcon={<ArrowLeft size="1em" />} onClick={() => navigate("/agents")}>
           Back to agents
         </Button>
         <Alert severity="error" sx={{ mt: 2 }}>
           {error ?? "Agent not found"}
+          {mayBeInAnotherWorkspace(errorStatus) !== null && (
+            <Box component="span" sx={{ display: "block", mt: 0.5 }}>
+              {mayBeInAnotherWorkspace(errorStatus)}
+            </Box>
+          )}
         </Alert>
       </Box>
     );
   }
 
-  // Every control follows the server's answer for this agent. Who may address
-  // it is open to whoever may manage it (its owner or an admin); agent
+  // Every control follows the server's answer for this agent. Whoever may
+  // manage it (its owner or an admin) may narrow who may address it, and only
+  // its owner may widen that; agent
   // management and service access stay with the owner alone, because the
   // agent then acts on the owner's own machines and credentials. Service
   // access shows only to its owner: the server answers anyone else's request
@@ -116,9 +124,11 @@ export default function AgentDetailPage() {
     <Box>
       <Stack direction="row" alignItems="center" spacing={1} mb={2}>
         <IconButton onClick={() => navigate("/agents")} size="small" aria-label="Back to agents">
-          <ArrowBack />
+          <ArrowLeft size="1em" />
         </IconButton>
-        <Typography variant="h5">{agent.name}</Typography>
+        <Typography variant="h5" sx={{ minWidth: 0, overflowWrap: "anywhere" }}>
+          {agent.name}
+        </Typography>
         {agent.can_rename && (
           <Tooltip title="Rename agent">
             <IconButton
@@ -126,11 +136,12 @@ export default function AgentDetailPage() {
               aria-label="Rename agent"
               onClick={() => setRenameOpen(true)}
             >
-              <EditOutlined fontSize="small" />
+              <Pencil size={18} />
             </IconButton>
           </Tooltip>
         )}
         <Box sx={{ flexGrow: 1 }} />
+        <ChatWithAgentButton agentId={agent.id} />
         <Chip label={agent.connector_type} size="small" variant="outlined" />
         {agent.connection_model && (
           <Chip
@@ -176,6 +187,30 @@ export default function AgentDetailPage() {
         <InfoSection agent={agent} />
         <Divider />
         <CapabilitiesSection agent={agent} />
+        <Divider />
+        <Typography variant="h6">Permissions</Typography>
+        <AgentAddressingSetting agent={agent} canEdit={agent.can_manage} onUpdated={refetch} />
+        <MidTurnDeliverySection
+          agent={agent}
+          canEdit={agent.can_manage}
+          onUpdated={refetch}
+        />
+        <AgentManagementSection
+          agent={agent}
+          canEdit={agent.can_change_manage_agents}
+          onUpdated={refetch}
+        />
+        {capabilities.features.service_connections && (
+          <>
+            <Divider />
+            <Typography variant="h6">Service Access</Typography>
+            <ServiceAccessSection
+              agent={agent}
+              canGrant={agent.can_grant_services}
+              onAgentUpdated={refetch}
+            />
+          </>
+        )}
         {agent.known_agent_type && (
           <>
             <Divider />
@@ -185,29 +220,6 @@ export default function AgentDetailPage() {
               onUpdated={refetch}
             />
           </>
-        )}
-        <Divider />
-        <AddressingPolicySection
-          agent={agent}
-          canEdit={canManage}
-          onUpdated={refetch}
-        />
-        <MidTurnDeliverySection
-          agent={agent}
-          canEdit={canManage}
-          onUpdated={refetch}
-        />
-        <AgentManagementSection
-          agent={agent}
-          canEdit={agent.can_change_manage_agents}
-          onUpdated={refetch}
-        />
-        {capabilities.features.service_connections && (
-          <ServiceAccessSection
-            agent={agent}
-            canGrant={agent.can_grant_services}
-            onAgentUpdated={refetch}
-          />
         )}
         {(agent.can_transfer || agent.transfer_blocked_reason !== null) && (
           <>
@@ -241,7 +253,7 @@ export default function AgentDetailPage() {
         {agent.children.length > 0 && (
           <>
             <Divider />
-            <SubagentsSection children={agent.children} />
+            <SubagentsSection children={agent.children} capabilities={capabilities} />
           </>
         )}
       </Stack>
@@ -294,7 +306,8 @@ function InfoSection({ agent }: { agent: AgentDetail }) {
         label="Availability"
         value={agent.connection_model ? sentenceCase(agent.connection_model) : null}
       />
-      <InfoLine label="OAuth client" value={agent.oauth_client_id} mono />
+      {/* How it is set up is its owner's and admins' to see; anyone else is sent none. */}
+      {agent.can_manage && <InfoLine label="OAuth client" value={agent.oauth_client_id} mono />}
       <InfoLine label="Created" value={formatDateTime(agent.created_at)} />
     </Stack>
   );
@@ -328,7 +341,7 @@ function OptionsSection({
   canEdit: boolean;
   onUpdated: () => void;
 }) {
-  const { data: knownTypes } = useKnownAgentTypes();
+  const { data: knownTypes, loading: typesLoading, error: typesError } = useKnownAgentTypes();
   const spec = knownTypes?.find((t) => t.key === agent.known_agent_type);
 
   const initial = useMemo(() => {
@@ -373,7 +386,19 @@ function OptionsSection({
       <Typography variant="overline" sx={{ color: "text.secondary", display: "block" }}>
         Options
       </Typography>
-      {!spec ? (
+      {!agent.can_manage ? (
+        // The server sends its options, which hold where it runs on its
+        // owner's machine, to its owner and admins alone.
+        <Typography variant="body2" color="text.secondary">
+          Only the agent's owner and admins can see its options.
+        </Typography>
+      ) : typesLoading ? (
+        <CircularProgress size={20} />
+      ) : typesError !== null ? (
+        <Alert severity="error">
+          Couldn't load the agent types, so this agent's options can't be shown: {typesError}
+        </Alert>
+      ) : !spec ? (
         <Alert severity="warning">
           Unknown agent type "{agent.known_agent_type}" — Switch no longer
           describes its options.
@@ -617,7 +642,13 @@ function ListSection({
   );
 }
 
-function SubagentsSection({ children }: { children: AgentSummary[] }) {
+function SubagentsSection({
+  children,
+  capabilities,
+}: {
+  children: AgentSummary[];
+  capabilities: import("../../data/capabilities").Capabilities;
+}) {
   const navigate = useNavigate();
   return (
     <Stack spacing={1}>
@@ -631,7 +662,7 @@ function SubagentsSection({ children }: { children: AgentSummary[] }) {
             label={child.name}
             size="small"
             variant="outlined"
-            onClick={() => navigate(`/agents/${child.id}`)}
+            onClick={() => navigate(agentPath(child.id, capabilities))}
             sx={{ cursor: "pointer" }}
           />
         ))}

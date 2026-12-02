@@ -37,6 +37,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core import room_admins, room_policy
+from switch_core.archived_workspace import is_archived
 from switch_core.authz import Principal
 from switch_core.clients.actor import SystemActor
 from switch_core.clients.admin_messages import OnBehalfOf
@@ -47,9 +48,13 @@ from switch_core.db.stores.agent_store import AgentStore
 from switch_core.db.stores.room_schedule_store import RoomScheduleStore
 from switch_core.db.stores.room_store import RoomStore
 from switch_core.db.stores.user_store import UserStore
-from switch_core.db.tenant_lookup import all_tenant_ids
+from switch_core.db.tenant_lookup import tenants_with_room_schedules_due
 from switch_core.ownership import Fence, OwnedKind, Ownership
 from switch_core.room_policy import RoomCaller
+from switch_core.room_read_only import read_only_state
+from switch_core.telemetry import TelemetryService, emit_after_commit, emit_safely
+from switch_core.telemetry.ages import age_days
+from switch_core.telemetry.origins import is_buddy
 from switch_core.tenant_context import no_tenant
 
 logger = logging.getLogger(__name__)
@@ -149,10 +154,95 @@ def scheduled_text(
     )
 
 
+async def skip_missed_runs(
+    session: AsyncSession, schedules: RoomScheduleStore, now: datetime
+) -> int:
+    """Move every schedule of the bound workspace that came due while nothing
+    could send it on to its next run after `now`, as resuming a paused one
+    does: a recurring schedule to its next time, and a one-off that has gone
+    by to none, unsent. For a workspace restored after being archived, whose
+    schedules did not fire meanwhile (`RoomScheduler.fire_due`). Returns how
+    many were moved; the caller commits."""
+    missed = await schedules.due(session, now)
+    for schedule in missed:
+        schedule.next_run_at = (
+            next_cron_run(schedule.cron, schedule.timezone, now)
+            if schedule.cron is not None
+            else None
+        )
+    await session.flush()
+    return len(missed)
+
+
+def schedule_kind(schedule: RoomSchedule) -> str:
+    """`recurring` for a cron rule, `once` for a set moment (telemetry)."""
+    return "recurring" if schedule.cron is not None else "once"
+
+
+async def _set_by_buddy(session: AsyncSession, schedule: RoomSchedule) -> bool:
+    """Whether a switch-buddy set the schedule up, for telemetry; False when it
+    cannot be read, which must never fail the change being reported."""
+    try:
+        return await is_buddy(session, schedule.author_agent_id)
+    except Exception:
+        logger.warning(
+            "Could not read whether schedule %s's agent is a switch-buddy",
+            schedule.id,
+            exc_info=True,
+        )
+        return False
+
+
+async def report_schedule_created(
+    session: AsyncSession, telemetry: TelemetryService | None, schedule: RoomSchedule
+) -> None:
+    """`room_schedule_created`, once `session` commits."""
+    if telemetry is None or not telemetry.enabled:
+        return
+    emit_after_commit(
+        session,
+        telemetry,
+        "room_schedule_created",
+        {
+            "schedule_kind": schedule_kind(schedule),
+            "set_by": "agent" if schedule.author_agent_id is not None else "user",
+            "by_buddy": await _set_by_buddy(session, schedule),
+            "agent_count": len(schedule.agent_ids),
+        },
+    )
+
+
+async def report_schedule_removed(
+    session: AsyncSession,
+    telemetry: TelemetryService | None,
+    schedule: RoomSchedule,
+    *,
+    change: str,
+    removed_by: str,
+) -> None:
+    """`room_schedule_removed` (`change` deleted or paused), once `session`
+    commits. Read before a delete, while the row is still there."""
+    if telemetry is None or not telemetry.enabled:
+        return
+    emit_after_commit(
+        session,
+        telemetry,
+        "room_schedule_removed",
+        {
+            "change": change,
+            "removed_by": removed_by,
+            "schedule_kind": schedule_kind(schedule),
+            "by_buddy": await _set_by_buddy(session, schedule),
+            "age_days": age_days(schedule.created_at),
+        },
+    )
+
+
 def own_room_schedules(
     ownership: Ownership,
     session_factory: async_sessionmaker[AsyncSession],
     client_lifecycle: ClientLifecycleService,
+    telemetry: TelemetryService | None = None,
 ) -> OwnedKind:
     """Register the scheduler as owned work, wanted by this process; it runs
     here only while this process holds it.
@@ -162,7 +252,7 @@ def own_room_schedules(
     posted, so the moment two processes overlap as ownership moves posts it
     once.
     """
-    scheduler = RoomScheduler(session_factory, client_lifecycle)
+    scheduler = RoomScheduler(session_factory, client_lifecycle, telemetry)
     running: dict[str, asyncio.Task[None]] = {}
 
     def launch(key: str) -> None:
@@ -202,9 +292,11 @@ class RoomScheduler:
         self,
         session_factory: async_sessionmaker[AsyncSession],
         client_lifecycle: ClientLifecycleService,
+        telemetry: TelemetryService | None = None,
     ) -> None:
         self._sessions = session_factory
         self._lifecycle = client_lifecycle
+        self._telemetry = telemetry
         self._schedules = RoomScheduleStore()
         self._rooms = RoomStore()
         self._agents = AgentStore()
@@ -240,8 +332,9 @@ class RoomScheduler:
             return (await db.execute(select(func.now()))).scalar_one()
 
     async def fire_due(self, now: datetime) -> None:
-        """One pass over every tenant: post each run due by `now` that this process claims."""
-        for tenant_id in await all_tenant_ids(self._sessions):
+        """One pass over every tenant with a run due by `now`: post each one
+        this process claims."""
+        for tenant_id in await tenants_with_room_schedules_due(self._sessions, now):
             admin = next(
                 (
                     client
@@ -255,6 +348,10 @@ class RoomScheduler:
             if admin is None:
                 continue
             async with tenant_session(self._sessions, tenant_id) as db:
+                # An archived workspace's schedules wait; the runs missed are
+                # skipped when it is restored (`skip_missed_runs`).
+                if await is_archived(db, tenant_id):
+                    continue
                 due = await self._schedules.due(db, now)
             for schedule in due:
                 try:
@@ -278,6 +375,10 @@ class RoomScheduler:
             else None
         )
         async with tenant_session(self._sessions, tenant_id) as db:
+            # Asked again where the run is claimed: the workspace may have
+            # been archived since `fire_due` read it.
+            if await is_archived(db, tenant_id):
+                return
             if not await self._schedules.claim(
                 db, schedule.id, due_at=due_at, next_run_at=following, fired_at=now
             ):
@@ -307,6 +408,11 @@ class RoomScheduler:
                 if agent_id in present
                 and (agent := await self._agents.get(db, agent_id)) is not None
             ]
+            by_buddy = (
+                await _set_by_buddy(db, schedule)
+                if self._telemetry is not None and self._telemetry.enabled
+                else False
+            )
             if not may_speak or setter_gone or not names:
                 stored = await self._schedules.get(db, schedule.id)
                 assert stored is not None
@@ -316,6 +422,22 @@ class RoomScheduler:
             raise RuntimeError(
                 f"Schedule {schedule.id} lost its room or its author after claiming a run"
             )
+        state = read_only_state(room)
+        if state is not None:
+            # The run is claimed and not posted: a frozen or archived room
+            # takes no kickoff (`room_read_only.py`), and the schedule picks up
+            # again at its next run once the room takes posts.
+            logger.warning(
+                "Skipped the run of room schedule %s due at %s: room %s is %s",
+                schedule.id,
+                due_at.isoformat(),
+                room.id,
+                state,
+            )
+            self._report_fired(
+                schedule, by_buddy, "skipped", "room_read_only", due_at, now
+            )
+            return
         if not may_speak:
             logger.warning(
                 "Paused room schedule %s: its author %s may no longer manage room %s",
@@ -328,6 +450,9 @@ class RoomScheduler:
                 f"Paused a schedule: {creator.name}, who it speaks for, may no longer "
                 "manage this room. Someone who may can edit it to take it over, then resume it.",
             )
+            self._report_fired(
+                schedule, by_buddy, "paused", "author_lost_room", due_at, now
+            )
             return
         if setter_gone:
             logger.warning(
@@ -339,6 +464,7 @@ class RoomScheduler:
                 room.transport_room_id,
                 "Paused a schedule: the agent that set it up is no longer in this room.",
             )
+            self._report_fired(schedule, by_buddy, "paused", "setter_left", due_at, now)
             return
         if not names:
             logger.warning(
@@ -350,6 +476,7 @@ class RoomScheduler:
                 room.transport_room_id,
                 "Paused a schedule: none of the agents it was for are in this room any more.",
             )
+            self._report_fired(schedule, by_buddy, "paused", "no_agents", due_at, now)
             return
         await admin.send_platform_message(
             room.transport_room_id,
@@ -359,4 +486,27 @@ class RoomScheduler:
                 if setter is not None
                 else OnBehalfOf(creator.id, creator.name)
             ),
+        )
+        self._report_fired(schedule, by_buddy, "posted", "none", due_at, now)
+
+    def _report_fired(
+        self,
+        schedule: RoomSchedule,
+        by_buddy: bool,
+        outcome: str,
+        reason: str,
+        due_at: datetime,
+        now: datetime,
+    ) -> None:
+        """`room_schedule_fired`, for a run already claimed and acted on."""
+        emit_safely(
+            self._telemetry,
+            "room_schedule_fired",
+            {
+                "outcome": outcome,
+                "reason": reason,
+                "schedule_kind": schedule_kind(schedule),
+                "by_buddy": by_buddy,
+                "late": now - due_at > LATE_AFTER,
+            },
         )

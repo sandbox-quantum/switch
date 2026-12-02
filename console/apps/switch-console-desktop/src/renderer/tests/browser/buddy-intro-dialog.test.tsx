@@ -19,7 +19,7 @@ vi.hoisted(() => {
 const state = vi.hoisted(() => ({
   flags: { switch_buddy: true, agent_management: true },
   agents: [] as { name: string }[] | undefined,
-  viewId: 'home',
+  viewId: 'noServer',
   workspaceId: 'ws-1' as string | null,
   serverId: 'srv-1' as string | null,
   answered: new Set<string>(),
@@ -67,7 +67,7 @@ let root: Root | null = null;
 beforeEach(() => {
   state.flags = { switch_buddy: true, agent_management: true };
   state.agents = [];
-  state.viewId = 'home';
+  state.viewId = 'noServer';
   state.workspaceId = 'ws-1';
   state.serverId = 'srv-1';
   state.answered = new Set();
@@ -91,7 +91,7 @@ async function render() {
 }
 
 function shown(): boolean {
-  return document.body.textContent?.includes('Your first AI assistant in Switch') ?? false;
+  return document.body.textContent?.includes('Your first AI assistant in Switch Rooms') ?? false;
 }
 
 function button(label: string): HTMLButtonElement {
@@ -129,10 +129,11 @@ describe('BuddyIntroDialog', () => {
 
     expect(state.navigate).toHaveBeenCalledWith('switchBuddy', { serverId: 'srv-1' });
     expect(state.answered.has('ws-1')).toBe(true);
-    expect(state.report).toHaveBeenCalledWith('buddy_step', {
-      action: 'intro_opened',
-      provider: 'none',
-    });
+    expect(state.report).toHaveBeenCalledWith(
+      'buddy_step',
+      { action: 'intro_opened', provider: 'none', rehearsal: false },
+      'srv-1'
+    );
   });
 
   it('Not now is the answer too, and opens nothing', async () => {
@@ -141,9 +142,10 @@ describe('BuddyIntroDialog', () => {
 
     expect(state.navigate).not.toHaveBeenCalled();
     expect(state.answered.has('ws-1')).toBe(true);
-    expect(state.report).toHaveBeenCalledWith('buddy_step', {
-      action: 'intro_dismissed',
-      provider: 'none',
-    });
+    expect(state.report).toHaveBeenCalledWith(
+      'buddy_step',
+      { action: 'intro_dismissed', provider: 'none', rehearsal: false },
+      'srv-1'
+    );
   });
 });
