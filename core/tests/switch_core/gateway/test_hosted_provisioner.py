@@ -74,8 +74,8 @@ async def _owner_and_machine(factory, *, email: str, state: str = "provisioning"
             desired_state="running",
             stop_reason=None,
             revision=1,
+            backend="box",
         )
-        machine.backend = "box"  # box provisioning made it
         await session.commit()
         return owner, machine.id
 
@@ -126,6 +126,7 @@ async def provisioner_app(session_factory):
         hosted_onboarding_grace_hours=0,
         hosted_launch_capacity=5,
         hosted_launch_capacity_per_workspace=0,
+        hosted_boxes_per_person=0,
         hosted_pool_size=0,
         hosted_agents_enabled=True,
         hosted_provisions_per_minute=5,

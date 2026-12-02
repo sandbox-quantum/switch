@@ -62,6 +62,7 @@ def _config(pool: int = 0) -> SimpleNamespace:
         hosted_disk_retention_days=7,
         hosted_launch_capacity=20,
         hosted_launch_capacity_per_workspace=0,
+        hosted_boxes_per_person=0,
         hosted_pool_size=pool,
         hosted_agents_enabled=True,
         hosted_provisions_per_minute=5,
@@ -180,6 +181,7 @@ async def test_the_pool_hands_out_nothing_while_the_person_is_being_reset(
                 now=datetime.now(UTC),
                 revoke=no_revoke,
                 per_workspace=0,
+                per_person=0,
                 pool_pick=pool_pick_for(_config(1), _settings(require_tenant_id())),  # type: ignore[arg-type]
             )
         await session.rollback()

@@ -2,6 +2,7 @@ import { ProviderChoiceCard } from '@switch-console/chat-ui/components/provider-
 import { Button } from '@switch-console/chat-ui/primitives/button';
 import { Input } from '@switch-console/chat-ui/primitives/input';
 import { Spinner } from '@switch-console/chat-ui/primitives/spinner';
+import { asksForCode, linksIn } from '@switch-console/plugins/provider-login';
 import { CircleAlert, ExternalLink } from 'lucide-react';
 import { useState } from 'react';
 import { TurnOnMachine } from '@renderer/features/machines/turn-on-machine';
@@ -9,7 +10,6 @@ import { LogTail } from '@renderer/features/switch-servers/log-tail';
 import { AgentIcon } from '@renderer/lib/components/agent-icon';
 import { openExternalUrl } from '@renderer/lib/open-external';
 import { requireProvider } from '@shared/core/providers/agent-provider-registry';
-import { asksForCode, linksIn } from '@shared/core/providers/provider-login';
 import type { BuddyProvider } from './buddy-providers';
 import type { Login, SetupBusy } from './use-provider-setup';
 import type { ThisComputer } from './use-this-computer';
