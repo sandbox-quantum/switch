@@ -56,7 +56,8 @@ Each item below is gated on box mode, with a test for box on and one showing box
     `~/.config/cursor/auth.json`, agy's `~/.gemini/antigravity-cli/antigravity-oauth-token` and
     `~/.config/antigravity/credential-user-scope`) are put in the agents' home (`kept-logins.ts`): `/data/home` on an
     unsplit box, and on a split box `/data/agents/home`, written by the launcher (`keep-login` order). Both are on
-    the box's data volume, so the login outlives a restart. Switch holds nothing of it, so it is not a given login:
+    the box's data volume, so the login outlives a restart and an automatic image update (which changes only the
+    box's images, never its volumes). Switch holds nothing of it, so it is not a given login:
     the provider's check reads it like a login made on the machine (`auth_source: local`). **These two deliberately
     relax the gateway's rule**: every agent on the box can read the real login, so a prompt-injected agent could
     take it. Accepted because a box is one person's. Withdrawing it from Switch is not possible, as Switch holds
@@ -67,8 +68,9 @@ Each item below is gated on box mode, with a test for box on and one showing box
   agent, and keeps each rotation with Switch, sealed again, in place of the revision it came from. It is held per
   person who gave the login (`sealed_by`), and the gateway fronts a login only for agents whose owner (`owner_id` in
   the assignment) is that person; Switch keeps a rotation only over that person's own login. Every login and agent on
-  a box is its one owner's today (Core places agents and takes logins only on the caller's own controllers), so this
-  is a check, not a split that happens. Codex reads its
+  a box is its one owner's today (Core places agents and takes logins only on the caller's own controllers, and a
+  box is one person's box in one workspace), so this is a check, not a split that happens. The same person's box in
+  another workspace is another controller: a login given to one is never seen by the other. Codex reads its
   base URL from configuration only, so a gateway-backed Codex login reaches its sessions as a `switch_gateway`
   provider in their configuration plus the agent's token in `OPENAI_API_KEY`; a split box's sign-in check of it is
   answered by the gateway, as Codex's own check can't carry that configuration. OpenCode reaches it through its
