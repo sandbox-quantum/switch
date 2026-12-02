@@ -133,7 +133,7 @@ def test_the_pool_and_per_workspace_limit_render_only_when_set() -> None:
     env = core_env(render(*ON))
     assert env["HOSTED_POOL_SIZE"] == "10"
     assert "HOSTED_LAUNCH_CAPACITY_PER_WORKSPACE" not in env  # 0 is the default
-    assert env["HOSTED_BOXES_PER_PERSON"] == "8"
+    assert env["HOSTED_BOXES_PER_PERSON"] == "3"
     env = core_env(
         render(
             *ON,

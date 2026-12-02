@@ -471,7 +471,7 @@ class SwitchConfig(BaseSettings):
     # hosted agents in, so making more workspaces can't be used to get more
     # boxes. A claim for a new box past it is refused at once (waiting won't
     # free one). 0 means no per-person limit.
-    hosted_boxes_per_person: int = Field(default=8, ge=0, le=100)
+    hosted_boxes_per_person: int = Field(default=3, ge=0, le=100)
     # The warm pool: how many boxes wait, made ahead, for the
     # next person's first start. 0 makes none (and retires any waiting). Its
     # size is the deployment's to set, with no maximum here: the box ceiling
