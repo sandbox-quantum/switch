@@ -563,16 +563,17 @@ class CollaborationBridgeLifecycleService:
         """Tell a running bridge that one of its people was erased. A bridge
         that is not running has nothing in memory, and loads from the database
         when it starts."""
-        bridge = self._bridges.get(bridge_id)
+        bridge = self.get(bridge_id)
         if bridge is not None:
             await bridge.forget_human(external_user_id, transport_user_id)
 
     def get_adapter(self, bridge_id: str) -> PlatformAdapter | None:
-        """The live adapter for a running bridge, or None if it isn't running.
+        """The live adapter for a running bridge, if it is the bound tenant's,
+        or None if it isn't running.
 
         Used to ask a platform for a channel deeplink without the caller having
         to know the platform specifics."""
-        bridge = self._bridges.get(bridge_id)
+        bridge = self.get(bridge_id)
         return bridge.adapter if bridge is not None else None
 
     def add_bridge_starting_listener(
@@ -789,9 +790,9 @@ class CollaborationBridgeLifecycleService:
         """What a bridge's account search can find a person by, as its
         placeholder: the running adapter's own answer, which can depend on
         what the connection was granted, else the platform's."""
-        bridge = self._bridges.get(bridge_id)
-        if bridge is not None:
-            return bridge.adapter.account_search_hint()
+        adapter = self.get_adapter(bridge_id)
+        if adapter is not None:
+            return adapter.account_search_hint()
         adapter_cls = self._adapter_registry.get(bridge_type) or PlatformAdapter
         return adapter_cls.directory_search_hint
 
