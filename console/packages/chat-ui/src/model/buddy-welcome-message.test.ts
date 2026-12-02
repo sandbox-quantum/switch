@@ -53,9 +53,10 @@ describe('BUDDY_PRESET_CHATS', () => {
     expect(buddyWelcomeChatRequestId('a-1')).toBe('buddy-welcome:a-1');
     expect(buddyPresetChatRequestId('a-1', 'pro-tips')).toBe('buddy-preset:a-1:pro-tips');
     const proTips = BUDDY_PRESET_CHATS.find((preset) => preset.key === 'pro-tips')!;
-    expect(buddyPresetChatGreeting(proTips, { agentName: 'switch-buddy-max' })).toContain(
-      '`!set-alias @switch-buddy-max @buddy`'
-    );
+    const proTipsGreeting = buddyPresetChatGreeting(proTips, { agentName: 'switch-buddy-max' });
+    expect(proTipsGreeting).toContain('`!set-alias @switch-buddy-max @buddy`');
+    expect(proTipsGreeting).toContain('`!routing`');
+    expect(proTipsGreeting).not.toContain('!assign-agent');
   });
 
   it('prepends an optional illustration image when provided', () => {

@@ -153,7 +153,7 @@ export const BUDDY_PRESET_CHATS: readonly BuddyPresetChat[] = [
       '',
       '- **Switch commands in the Room:** Type `!help` in any room to see every command.',
       '- **Need another agent?** `!invite-agent @name` brings it into the room.',
-      '- **Tired of tagging?** `!assign-agent @name` sends every message in the room to that agent.',
+      '- **Tired of tagging?** Type `!routing` to choose how untagged messages reach agents (auto, follow-ups, or `!routing one-agent @name`).',
       '- **Long agent name?** Give it a nickname for this room: `!set-alias @{agentName} @buddy`. Now `@buddy` works in this room.',
       '- **One thread per request:** Keeps agents from mixing things up.',
       '- **Drop files right in:** Screenshots, CSVs and PDFs all work.',
