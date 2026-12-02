@@ -372,6 +372,71 @@ describe('the invite-people modal', () => {
     expect(listInvitations).toHaveBeenCalledTimes(2);
   });
 
+  it('resends a live e-mail invite as a fresh one and revokes the old', async () => {
+    listInvitations.mockResolvedValue({
+      emailEnabled: false,
+      invitations: [
+        invitation({ id: 'live', email: 'ada@example.com', role: 'admin' }),
+        invitation({ id: 'link' }),
+        invitation({
+          id: 'lapsed',
+          email: 'bo@example.com',
+          expiresAt: new Date(Date.now() - 1000).toISOString(),
+        }),
+      ],
+    });
+    createInvitation.mockResolvedValue({
+      invitation: invitation({ id: 'fresh', email: 'ada@example.com' }),
+      link: 'https://switch.example.com/invite#token=tok-fresh',
+      emailDelivery: 'not_configured',
+    });
+    revokeInvitation.mockResolvedValue(invitation({ id: 'live' }));
+    const el = await render();
+
+    const rows = [...el.querySelectorAll<HTMLElement>('[data-testid="invitation-row"]')];
+    // E-mail invites, live or lapsed, can be resent; a shareable link can't.
+    expect(rows.map((r) => r.textContent?.includes('Resend'))).toEqual([true, false, true]);
+    await act(async () => button(rows[0]!, 'Resend').click());
+    await settle();
+
+    expect(createInvitation).toHaveBeenCalledWith({
+      workspaceId: 'ws-1',
+      role: 'admin',
+      email: 'ada@example.com',
+      expiresInHours: 168,
+      usesRemaining: 1,
+    });
+    expect(revokeInvitation).toHaveBeenCalledWith({ workspaceId: 'ws-1', invitationId: 'live' });
+    expect(el.querySelector<HTMLInputElement>('#invite-people-link-0')!.value).toContain(
+      'tok-fresh'
+    );
+  });
+
+  it('resends an expired invite without revoking it', async () => {
+    listInvitations.mockResolvedValue({
+      emailEnabled: true,
+      invitations: [
+        invitation({
+          id: 'lapsed',
+          email: 'bo@example.com',
+          expiresAt: new Date(Date.now() - 1000).toISOString(),
+        }),
+      ],
+    });
+    createInvitation.mockResolvedValue({
+      invitation: invitation({ id: 'fresh', email: 'bo@example.com' }),
+      link: 'https://switch.example.com/invite#token=tok-fresh',
+      emailDelivery: 'sent',
+    });
+    const el = await render();
+
+    await act(async () => button(el, 'Resend').click());
+    await settle();
+
+    expect(revokeInvitation).not.toHaveBeenCalled();
+    expect(el.textContent).toContain('Invite e-mailed to bo@example.com.');
+  });
+
   it('offers the two roles there are', async () => {
     listInvitations.mockResolvedValue({ invitations: [], emailEnabled: true });
     byId.mockReturnValue(workspace('admin'));

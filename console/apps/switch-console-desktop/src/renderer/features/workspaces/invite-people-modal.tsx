@@ -320,6 +320,32 @@ export const InvitePeopleModal = observer(function InvitePeopleModal({
     }
   };
 
+  /** A fresh invite to the same address and role, and the old one revoked if
+   * it still worked. Made first: if making it fails, the old one stands. Its
+   * outcome shows as one sent from the form, with the link when not e-mailed. */
+  const resend = async (invitation: Invitation) => {
+    if (invitation.email === null) return;
+    const email = invitation.email;
+    setRevoking(invitation.id);
+    setRevokeError(null);
+    try {
+      const created = await rpc.workspaces.createInvitation({
+        workspaceId,
+        role: invitation.role,
+        email,
+        ...EMAIL_INVITE,
+      });
+      if (invitationStatus(invitation, Date.now()) === 'active')
+        await rpc.workspaces.revokeInvitation({ workspaceId, invitationId: invitation.id });
+      setView({ kind: 'emailsDone', outcomes: [{ email, created }] });
+    } catch (cause) {
+      setRevokeError(failureText(cause, `Could not resend the invite to ${email}.`));
+    } finally {
+      setRevoking(null);
+      await queryClient.invalidateQueries({ queryKey });
+    }
+  };
+
   const roleField = (
     <Field>
       <FieldLabel>Role</FieldLabel>
@@ -515,6 +541,7 @@ export const InvitePeopleModal = observer(function InvitePeopleModal({
             now={now}
             revoking={revoking}
             onRevoke={(invitation) => void revoke(invitation)}
+            onResend={(invitation) => void resend(invitation)}
           />
           {revokeError && (
             <p role="alert" className="text-xs text-destructive">
@@ -658,11 +685,14 @@ function InvitationList({
   now,
   revoking,
   onRevoke,
+  onResend,
 }: {
   query: UseQueryResult<WorkspaceInvitations>;
   now: number;
+  /** The invitation being revoked or resent, which holds the other buttons. */
   revoking: string | null;
   onRevoke: (invitation: Invitation) => void;
+  onResend: (invitation: Invitation) => void;
 }) {
   if (query.isPending) {
     return (
@@ -710,7 +740,17 @@ function InvitationList({
                 </>
               ) : null}
             </span>
-            <span className="w-16 text-right">
+            <span className="flex w-36 justify-end">
+              {invitation.email !== null && (status === 'active' || status === 'expired') && (
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  disabled={revoking !== null}
+                  onClick={() => onResend(invitation)}
+                >
+                  Resend
+                </Button>
+              )}
               {status === 'active' && (
                 <Button
                   variant="ghost"
