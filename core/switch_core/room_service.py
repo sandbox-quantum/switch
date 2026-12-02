@@ -68,7 +68,13 @@ from switch_core.db.stores.room_store import (
 )
 from switch_core.db.tenant_lookup import all_tenant_ids
 from switch_core.provisioning import Provisioning
-from switch_core.quotas import UNLIMITED, CreationQuotas, require_room_room, utc_now
+from switch_core.quotas import (
+    UNLIMITED,
+    CreationQuotas,
+    require_room_room,
+    require_unarchive_room,
+    utc_now,
+)
 from switch_core.room_policy import (
     FIXED_MEMBERSHIP,
     PRIVATE_CHANNELS,
@@ -1959,15 +1965,28 @@ class RoomService:
             },
         )
 
-    async def set_room_archived(self, room_id: str, archived: bool) -> None:
+    async def require_unarchive(
+        self, session: AsyncSession, acting_user_id: str | None, adding: int
+    ) -> None:
+        """Refuse bringing `adding` archived rooms back past the workspace's
+        room quota (`quotas.require_unarchive_room`)."""
+        await require_unarchive_room(session, self._quotas, acting_user_id, adding)
+
+    async def set_room_archived(
+        self, room_id: str, archived: bool, *, acting_user_id: str | None
+    ) -> None:
         """Archive or unarchive a room (metadata-only, reversible).
 
-        Raises ValueError if the room does not exist.
+        Raises ValueError if the room does not exist, and `QuotaExceeded` (a
+        ValueError) when bringing it back would pass the workspace's room
+        quota (`quotas.py`), which `acting_user_id` may be exempt from.
         """
         # The whole row: archiving reports its age and platform.
         room = await self._load_room(room_id)
         was_archived = room.archived_at is not None
         async with tenant_session(self._session_factory, room.tenant_id) as session:
+            if was_archived and not archived:
+                await self.require_unarchive(session, acting_user_id, 1)
             await self._room_store.set_archived(session, room_id, archived)
             if archived != was_archived:
                 await self._record_room_change(
@@ -1995,14 +2014,26 @@ class RoomService:
         )
 
     async def set_rooms_archived(
-        self, tenant_id: str, room_ids: Collection[str], archived: bool
+        self,
+        tenant_id: str,
+        room_ids: Collection[str],
+        archived: bool,
+        *,
+        acting_user_id: str | None,
     ) -> list[str]:
         """`set_room_archived` for many rooms of one tenant: one transaction
         and one `rooms_changed` for them all, so archiving hundreds of rooms
         holds one connection instead of asking for one per room. Returns the
-        rooms that changed; an id with no room is left out."""
+        rooms that changed; an id with no room is left out. Bringing back more
+        than the room quota allows refuses them all."""
         async with tenant_session(self._session_factory, tenant_id) as session:
             rooms = list((await self._room_store.get_many(session, room_ids)).values())
+            if not archived:
+                await self.require_unarchive(
+                    session,
+                    acting_user_id,
+                    sum(1 for room in rooms if room.archived_at is not None),
+                )
             await self._room_store.set_archived_many(
                 session, [room.id for room in rooms], archived
             )

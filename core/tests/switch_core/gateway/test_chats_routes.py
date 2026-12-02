@@ -17,6 +17,7 @@ import logging
 import time
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
@@ -58,6 +59,7 @@ from switch_core.gateway.chats import (
 )
 from switch_core.logging_context import structured_fields
 from switch_core.observability.metrics import MetricsRegistry, install, uninstall
+from switch_core.quotas import UNLIMITED
 from switch_core.security_events import LOGGER_NAME as SECURITY_LOGGER_NAME
 from switch_core.session_activity.listener import Change
 from switch_core.transport import RoomRef
@@ -1043,6 +1045,32 @@ async def test_a_member_who_cannot_unarchive_cannot_send_to_an_archived_chat(
     assert _code(refused) == "NOT_A_MANAGER"
     assert await chats.message_rows(room_id) == []
     assert room_id in await _archived(chats, chats.bob)
+
+
+async def test_a_chat_is_not_brought_back_past_the_workspace_room_quota(
+    chats: _Harness,
+) -> None:
+    agent = await chats.agent("helper", owner=chats.alice)
+    room_id = await chats.new_chat(chats.alice, agent, "c1")
+    await _archive(chats, chats.alice, room_id)
+    await chats.new_chat(chats.alice, agent, "c2")
+    chats.room_service.use_quotas(replace(UNLIMITED, rooms_per_workspace=1))
+
+    refused = await chats.client.post(
+        f"/chats/{room_id}/unarchive", headers=chats.as_user(chats.alice)
+    )
+    assert refused.status_code == 422
+    assert _code(refused) == "CHAT_NOT_UNARCHIVED"
+    assert "QUOTA_ROOMS_PER_WORKSPACE=1" in refused.json()["detail"]["message"]
+
+    # Writing in it is how a manager brings it back, and is refused the same
+    # way, before the message is stored.
+    sent = await chats.send(chats.alice, room_id, "s1", "back again")
+    assert sent.status_code == 422
+    assert _code(sent) == "CHAT_NOT_UNARCHIVED"
+    assert "QUOTA_ROOMS_PER_WORKSPACE=1" in sent.json()["detail"]["message"]
+    assert await chats.message_rows(room_id) == []
+    assert room_id in await _archived(chats, chats.alice)
 
 
 # ── Live updates ─────────────────────────────────────────────────────────────

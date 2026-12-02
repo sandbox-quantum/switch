@@ -217,6 +217,30 @@ async def require_room_room(
     )
 
 
+async def require_unarchive_room(
+    session: AsyncSession,
+    quotas: CreationQuotas,
+    acting_user_id: str | None,
+    adding: int,
+) -> None:
+    """Refuse bringing `adding` archived rooms back past the workspace's room
+    quota, which counts only rooms not archived: otherwise archiving and
+    unarchiving would get round it. Operators are exempt, as from creating."""
+    if adding == 0 or await is_operator(session, acting_user_id):
+        return
+    have = await _count(session, Room, Room.archived_at.is_(None))
+    limit = quotas.rooms_per_workspace
+    if have + adding <= limit:
+        return
+    room_s = "room" if adding == 1 else f"{adding} rooms"
+    raise QuotaExceeded(
+        f"This workspace has {have} rooms and chats that are not archived, and "
+        f"bringing back the {room_s} would pass the most this server allows "
+        f"(QUOTA_ROOMS_PER_WORKSPACE={limit}). Nothing was unarchived. Archive "
+        "one you no longer use, or ask the server's operator to raise the limit."
+    )
+
+
 async def require_api_key_room(
     session: AsyncSession, quotas: CreationQuotas, user_id: str, key_type: str
 ) -> None:

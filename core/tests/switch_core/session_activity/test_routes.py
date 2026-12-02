@@ -376,3 +376,45 @@ async def test_a_new_row_past_a_row_cap_is_left_out_and_said_not_recorded(
     assert (first.status_code, first.json()["recorded"]) == (200, True)
     assert (past.status_code, past.json()["recorded"]) == (200, False)
     assert revised.status_code == 200
+
+
+async def test_a_question_or_an_approval_is_stored_past_a_row_cap(
+    service, session_factory
+):
+    """Questions and approvals travel on their own route, which no row cap
+    holds back: a step left out at the cap never takes one with it."""
+    capped = ActivityAllowance(
+        burst=1000, per_second=100, max_rows_per_agent=1, max_rows_per_session=1
+    )
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=_app(session_factory, capped)),
+        base_url="http://test",
+    ) as http:
+        url = f"/agent-sessions/{SESSION}/activity"
+        await http.post(url, json=_activity())
+        past = await http.post(url, json=_activity(item_id="tool-2"))
+        approval = await http.post(
+            f"/agent-sessions/{SESSION}/approvals", json=_approval()
+        )
+        questions = await http.post(
+            f"/agent-sessions/{SESSION}/approvals",
+            json=_approval(
+                request_id="req-2",
+                kind="questions",
+                options=[],
+                questions=[
+                    {
+                        "id": "q-env",
+                        "title": "Environment",
+                        "prompt": "Where should it go?",
+                        "options": [],
+                        "multi_select": False,
+                        "allow_custom_answer": True,
+                    }
+                ],
+            ),
+        )
+
+    assert past.json()["recorded"] is False
+    assert (approval.status_code, approval.json()["state"]) == (200, "open")
+    assert (questions.status_code, questions.json()["state"]) == (200, "open")

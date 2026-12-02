@@ -15,6 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.db.models import (
     CONTROLLER_ENROLLMENT_KEY_TYPE,
+    TENANT_ZERO_ID,
     Agent,
     AgentController,
     AgentControllerEnrollmentCode,
@@ -24,6 +25,7 @@ from switch_core.db.models import (
     User,
 )
 from switch_core.db.stores.agent_store import AgentStore
+from switch_core.db.stores.room_store import RoomStore
 from switch_core.gateway.agents import register_known_subagents
 from switch_core.gateway.schemas import BulkSubagentSpec, RegisterKnownSubagentsRequest
 from switch_core.quotas import (
@@ -34,7 +36,9 @@ from switch_core.quotas import (
     require_controller_room,
     require_enrollment_code_room,
     require_room_room,
+    require_unarchive_room,
 )
+from switch_core.room_service import RoomService
 
 NOW = datetime(2026, 11, 30, 12, 0, tzinfo=UTC)
 
@@ -85,19 +89,35 @@ async def _agent(
 
 
 async def _room(
-    session: AsyncSession, created_by: str | None, created_at: datetime
-) -> None:
+    session: AsyncSession,
+    created_by: str | None,
+    created_at: datetime,
+    *,
+    archived: bool = False,
+) -> Room:
     name = f"room-{uuid.uuid4().hex[:8]}"
-    session.add(
-        Room(
-            transport_room_id=f"!{name}:test",
-            name=name,
-            description=name,
-            created_by=created_by,
-            created_at=created_at,
-        )
+    room = Room(
+        transport_room_id=f"!{name}:test",
+        name=name,
+        description=name,
+        created_by=created_by,
+        created_at=created_at,
+        archived_at=created_at if archived else None,
     )
+    session.add(room)
     await session.flush()
+    return room
+
+
+def _room_service(
+    session_factory: async_sessionmaker[AsyncSession], *, rooms_per_workspace: int
+) -> RoomService:
+    """Only what archiving reads before it writes: a refusal comes first."""
+    rooms = object.__new__(RoomService)
+    rooms._session_factory = session_factory
+    rooms._room_store = RoomStore()
+    rooms.use_quotas(replace(UNLIMITED, rooms_per_workspace=rooms_per_workspace))
+    return rooms
 
 
 async def _code(
@@ -342,6 +362,64 @@ class TestRooms:
             await _room(session, operator.id, NOW - timedelta(minutes=1))
 
             await require_room_room(session, quotas, operator.id, NOW)
+
+
+class TestUnarchive:
+    async def test_only_rooms_not_archived_count_and_an_operator_is_exempt(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        quotas = replace(UNLIMITED, rooms_per_workspace=2)
+        async with session_factory() as session:
+            person = await _user(session)
+            operator = await _user(session, role="admin")
+            await _room(session, None, NOW, archived=True)
+            await _room(session, None, NOW)
+
+            await require_unarchive_room(session, quotas, person.id, 1)
+            with pytest.raises(QuotaExceeded, match="QUOTA_ROOMS_PER_WORKSPACE=2"):
+                await require_unarchive_room(session, quotas, person.id, 2)
+            await require_unarchive_room(session, quotas, operator.id, 2)
+            await require_unarchive_room(session, quotas, person.id, 0)
+
+    async def test_a_room_is_not_brought_back_past_the_quota(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        async with session_factory() as session:
+            person = await _user(session)
+            archived = await _room(session, None, NOW, archived=True)
+            await _room(session, None, NOW)
+            await session.commit()
+        rooms = _room_service(session_factory, rooms_per_workspace=1)
+
+        with pytest.raises(QuotaExceeded, match="QUOTA_ROOMS_PER_WORKSPACE=1"):
+            await rooms.set_room_archived(archived.id, False, acting_user_id=person.id)
+        async with session_factory() as session:
+            room = await session.get(Room, archived.id)
+        assert room is not None and room.archived_at is not None
+
+    async def test_a_batch_past_the_quota_is_refused_whole(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        async with session_factory() as session:
+            person = await _user(session)
+            batch = [
+                (await _room(session, None, NOW, archived=True)).id for _ in range(3)
+            ]
+            await _room(session, None, NOW)
+            await session.commit()
+        rooms = _room_service(session_factory, rooms_per_workspace=3)
+
+        with pytest.raises(QuotaExceeded, match="Nothing was unarchived"):
+            await rooms.set_rooms_archived(
+                TENANT_ZERO_ID, batch, False, acting_user_id=person.id
+            )
+        async with session_factory() as session:
+            still = await session.scalar(
+                select(func.count())
+                .select_from(Room)
+                .where(Room.id.in_(batch), Room.archived_at.is_not(None))
+            )
+        assert still == 3
 
 
 class TestApiKeys:

@@ -117,6 +117,7 @@ from switch_core.providers.registry import (
     offered_provider_ids,
     with_new_agent_auto_mode,
 )
+from switch_core.quotas import QuotaExceeded
 from switch_core.room_invites import (
     InviteRefused,
     invitable_agent_ids,
@@ -1784,7 +1785,9 @@ async def _set_archived(
     principal = Principal(user.id, is_admin)
     await _require_room_released(session, room_store, room_id, principal, "archive")
     try:
-        await room_service.set_room_archived(room_id, archived)
+        await room_service.set_room_archived(room_id, archived, acting_user_id=user.id)
+    except QuotaExceeded as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     except ValueError:
         raise HTTPException(status_code=404, detail="Room not found")
     room = await room_store.get(session, room_id)
@@ -2225,11 +2228,14 @@ async def bulk_archive_rooms(
         allowed.append(room_id)
     # See `_require_room_released`.
     await session.commit()
-    updated = set(
-        await room_service.set_rooms_archived(
-            require_tenant_id(), allowed, req.archived
+    try:
+        updated = set(
+            await room_service.set_rooms_archived(
+                require_tenant_id(), allowed, req.archived, acting_user_id=user.id
+            )
         )
-    )
+    except QuotaExceeded as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     refused.extend(
         BulkRoomRefusal(room_id=room_id, reason="Room not found")
         for room_id in allowed

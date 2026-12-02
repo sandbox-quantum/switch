@@ -118,6 +118,7 @@ from switch_core.messages.row import attachments_in, message_row, new_event_id
 from switch_core.observability.catalogue import MESSAGES_SENT
 from switch_core.observability.metrics import metrics
 from switch_core.provisioning import Provisioning
+from switch_core.quotas import QuotaExceeded
 from switch_core.room_read_only import read_only_state, refusal_text
 from switch_core.room_service import RoomCreateConfig, RoomService
 from switch_core.session_activity.listener import AgentSessionActivityListener
@@ -1511,7 +1512,9 @@ class ChatService:
             room, _ = await self.require_member(session, tenant_id, user, room_id)
             await self._require_manager(session, tenant_id, user, room)
             member_ids = [member.id for member, _ in await self.members(session, room)]
-        await self._room_service.set_room_archived(room.id, True)
+        await self._room_service.set_room_archived(
+            room.id, True, acting_user_id=user.id
+        )
         self._memberships_changed(tenant_id, member_ids, [room.id])
 
     async def unarchive(self, tenant_id: str, user: User, room_id: str) -> None:
@@ -1519,7 +1522,12 @@ class ChatService:
             room, _ = await self.require_member(session, tenant_id, user, room_id)
             await self._require_manager(session, tenant_id, user, room)
             member_ids = [member.id for member, _ in await self.members(session, room)]
-        await self._room_service.set_room_archived(room.id, False)
+        try:
+            await self._room_service.set_room_archived(
+                room.id, False, acting_user_id=user.id
+            )
+        except QuotaExceeded as exc:
+            raise ChatError(422, "CHAT_NOT_UNARCHIVED", str(exc)) from exc
         self._memberships_changed(tenant_id, member_ids, [room.id])
 
     async def _start_reading(
@@ -2354,6 +2362,10 @@ class ChatService:
             if named_people is not None:
                 contents[0][MENTIONS_KEY] = named_people
             if unarchive:
+                try:
+                    await self._room_service.require_unarchive(session, user.id, 1)
+                except QuotaExceeded as exc:
+                    raise ChatError(422, "CHAT_NOT_UNARCHIVED", str(exc)) from exc
                 # Before the rows: an archived room takes no posts
                 # (`room_read_only.py`), and writing in it is what brings it back.
                 await self._room_store.set_archived(session, room.id, False)
