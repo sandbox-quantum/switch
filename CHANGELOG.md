@@ -497,6 +497,12 @@ version of their own to them without also giving them a release of their own.
   already refuse it.
 
 #### Fixed
+- **A sign-in that fails while an earlier session still stands says why.**
+  Signing in again for a change to a WorkOS-linked organization, from a
+  browser whose session goes on, used to land on the home page with the
+  reason dropped; the dashboard now shows it, and that the earlier session
+  still stands, before going back to the page the sign-in started from. The
+  same goes for someone still setting up a workspace.
 - **A request to a host with several unreachable addresses gives up in its
   timeout.** Outbound calls gave each resolved address the whole connect
   timeout in turn, so a name with three unreachable addresses took three
