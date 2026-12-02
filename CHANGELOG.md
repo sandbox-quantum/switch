@@ -409,6 +409,12 @@ version of their own to them without also giving them a release of their own.
   already refuse it.
 
 #### Fixed
+- **A request to a host with several unreachable addresses gives up in its
+  timeout.** Outbound calls gave each resolved address the whole connect
+  timeout in turn, so a name with three unreachable addresses took three
+  times as long, outlasting the dashboard's 30 seconds on a WorkOS rename and
+  several minutes on creating an organization. The timeout now bounds the
+  whole connect, and the caller gets the "couldn't be reached" error in time.
 - **A controller that hangs up before its connection is refused no longer logs
   an unhandled error.** The refusal it would have been sent is dropped and
   the socket handler returns quietly; it used to surface as "Exception in
