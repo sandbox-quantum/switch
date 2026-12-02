@@ -53,6 +53,13 @@ version of their own to them without also giving them a release of their own.
 ### [Unreleased]
 
 #### Added
+- **The dashboard invites people to an organization kept in WorkOS.** On
+  Organization settings › Users, Invite users asks for an e-mail address and
+  a role, Viewer or Org Admin, warning that an Org Admin also becomes Org
+  Admin in Switch Trust with billing permissions, and the pending
+  invitations are listed to resend or revoke. Accepting a workspace's own
+  invitation into such an organization, without its e-mail invitation, now
+  says to accept that first.
 - **An organization linked to WorkOS gets its workspace when a member signs
   in.** Under `ORGANIZATION_DIRECTORY=workos`, Switch makes a workspace named
   "Default" for a linked organization that has none. It counts against
