@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -342,8 +342,9 @@ describe("GetStartedPage", () => {
     renderPage();
     fireEvent.click(await screen.findByRole("button", { name: "Set up AI provider" }));
     fireEvent.click(await screen.findByRole("button", { name: /Codex/, pressed: false }));
+    expect(screen.getByLabelText("Sign in with browser").getAttribute("aria-pressed")).toBe("true");
     expect(screen.getByRole("button", { name: "Start with Codex" })).toBeTruthy();
-    expect(screen.getByText("Connect Codex with an API key")).toBeTruthy();
+    expect(screen.getByLabelText("API key")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Choose another provider" }));
     // OpenCode also takes its sign-in file; Cursor and Antigravity only their browser sign-in.
     fireEvent.click(await screen.findByRole("button", { name: /OpenCode/, pressed: false }));
@@ -478,17 +479,35 @@ describe("GetStartedPage", () => {
     });
   });
 
-  it("offers Codex on Switch Cloud a ChatGPT sign-in in a browser or an OpenAI API key, and no sign-in file", async () => {
+  it("offers Codex on Switch Cloud a ChatGPT sign-in in a browser or an OpenAI API key, as tabs, and no sign-in file", async () => {
     device.snapshot = snapshot({ controller: reporting(["claude", "codex"]) });
     renderPage();
     fireEvent.click(await screen.findByRole("button", { name: "Set up AI provider" }));
     const card = screen.getByRole("button", { name: /Codex/, pressed: false });
     expect(card.textContent).toMatch(/ChatGPT or an OpenAI API key/);
     fireEvent.click(screen.getByRole("button", { name: "Sign in to Codex" }));
+    // The browser sign-in first, the key in a tab of its own.
+    const tabs = screen.getByRole("group", { name: "How it signs in" });
+    expect(within(tabs).getAllByRole("button").map((each) => each.textContent)).toEqual([
+      "Sign in with browser",
+      "API key",
+    ]);
+    expect(screen.getByLabelText("Sign in with browser").getAttribute("aria-pressed")).toBe("true");
+    expect(screen.getByText(/Sign in with your ChatGPT account/)).toBeTruthy();
+    expect(screen.queryByText("Connect Codex with an API key")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Start with Codex" }));
+    await waitFor(() => expect(management.startBrowserSignIn).toHaveBeenCalledWith("c1", "codex"));
+    cleanup();
+
+    renderPage();
+    fireEvent.click(await screen.findByRole("button", { name: "Set up AI provider" }));
+    fireEvent.click(screen.getByRole("button", { name: "Sign in to Codex" }));
+    fireEvent.click(screen.getByLabelText("API key"));
+    expect(screen.queryByRole("button", { name: "Start with Codex" })).toBeNull();
     expect(screen.getByText("Connect Codex with an API key")).toBeTruthy();
     expect(
       screen.getByText(
-        "Or give Codex on Switch Cloud an OpenAI API key. Switch Cloud checks it with OpenAI before it is saved.",
+        "Give Codex on Switch Cloud an OpenAI API key. Switch Cloud checks it with OpenAI before it is saved.",
       ),
     ).toBeTruthy();
     expect(screen.getByText(/Switch keeps your key encrypted so only your cloud box can use it/)).toBeTruthy();
@@ -497,9 +516,8 @@ describe("GetStartedPage", () => {
     expect(link.getAttribute("href")).toBe("https://platform.openai.com/api-keys");
     expect(link.getAttribute("target")).toBe("_blank");
     expect(link.getAttribute("rel")).toContain("noopener");
-    // A browser sign-in above the key, and no sign-in file or choice of login.
-    expect(screen.getByRole("button", { name: "Start with Codex" })).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "Sign-in file" })).toBeNull();
+    // No sign-in file.
+    expect(screen.queryByLabelText("Sign-in file")).toBeNull();
     expect(screen.queryByText(/This computer/)).toBeNull();
     const field = screen.getByLabelText("OpenAI API key") as HTMLInputElement;
     expect(field.type).toBe("password");
@@ -519,6 +537,7 @@ describe("GetStartedPage", () => {
     renderPage();
     fireEvent.click(await screen.findByRole("button", { name: "Set up AI provider" }));
     fireEvent.click(screen.getByRole("button", { name: "Sign in to Codex" }));
+    fireEvent.click(screen.getByLabelText("API key"));
     const field = screen.getByLabelText("OpenAI API key") as HTMLInputElement;
     fireEvent.change(field, { target: { value: "not-a-key" } });
     fireEvent.click(screen.getByRole("button", { name: "Connect Codex" }));
@@ -538,6 +557,7 @@ describe("GetStartedPage", () => {
     renderPage();
     fireEvent.click(await screen.findByRole("button", { name: "Set up AI provider" }));
     fireEvent.click(screen.getByRole("button", { name: "Sign in to Codex" }));
+    fireEvent.click(screen.getByLabelText("API key"));
     const field = screen.getByLabelText("OpenAI API key") as HTMLInputElement;
     fireEvent.change(field, { target: { value: "  sk-proj-KEYMARKER0001 \n" } });
     fireEvent.click(screen.getByRole("button", { name: "Connect Codex" }));
@@ -571,6 +591,7 @@ describe("GetStartedPage", () => {
     renderPage();
     fireEvent.click(await screen.findByRole("button", { name: "Set up AI provider" }));
     fireEvent.click(screen.getByRole("button", { name: "Sign in to Codex" }));
+    fireEvent.click(screen.getByLabelText("API key"));
     fireEvent.change(screen.getByLabelText("OpenAI API key"), {
       target: { value: "sk-test-key-0001" },
     });
@@ -590,6 +611,7 @@ describe("GetStartedPage", () => {
     renderPage();
     fireEvent.click(await screen.findByRole("button", { name: "Set up AI provider" }));
     fireEvent.click(screen.getByRole("button", { name: "Sign in to Codex" }));
+    fireEvent.click(screen.getByLabelText("API key"));
     fireEvent.change(screen.getByLabelText("OpenAI API key"), {
       target: { value: "sk-test-key-0001" },
     });
@@ -604,7 +626,7 @@ describe("GetStartedPage", () => {
     );
   });
 
-  it("replaces a connected key only through the same check, and removes one once confirmed", async () => {
+  it("replaces a connected login with a key only through the same check, and removes one once confirmed", async () => {
     codexKey.connectOpenAiKey.mockResolvedValue("ok");
     codexKey.removeOpenAiKey.mockResolvedValue(undefined);
     device.snapshot = snapshot({ controller: codexConnected() });
@@ -614,9 +636,13 @@ describe("GetStartedPage", () => {
     const card = await screen.findByRole("button", { name: /^Codex/, pressed: false });
     expect(card.textContent).toMatch(/Connected/);
 
-    await user.click(screen.getByRole("button", { name: "OpenAI API key actions" }));
-    await user.click(await screen.findByRole("menuitem", { name: "Replace key" }));
-    expect(screen.getByText("Replace your OpenAI API key")).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: "Codex login actions" }));
+    await user.click(await screen.findByRole("menuitem", { name: "Replace login" }));
+    // Either login can replace it: a browser sign-in run here, or a key.
+    expect(screen.getByLabelText("Sign in with browser").getAttribute("aria-pressed")).toBe("true");
+    expect(screen.getByRole("button", { name: "Start sign-in" })).toBeTruthy();
+    fireEvent.click(screen.getByLabelText("API key"));
+    expect(screen.getByText("Replace Codex’s login with an API key")).toBeTruthy();
     fireEvent.change(screen.getByLabelText("OpenAI API key"), {
       target: { value: "sk-new-key-0002" },
     });
@@ -630,12 +656,12 @@ describe("GetStartedPage", () => {
     );
     expect(await screen.findByText("New key saved.")).toBeTruthy();
 
-    await user.click(screen.getByRole("button", { name: "OpenAI API key actions" }));
-    await user.click(await screen.findByRole("menuitem", { name: "Remove key" }));
-    expect(await screen.findByText("Remove your OpenAI API key?")).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: "Codex login actions" }));
+    await user.click(await screen.findByRole("menuitem", { name: "Remove login" }));
+    expect(await screen.findByText("Remove Codex’s login?")).toBeTruthy();
     expect(screen.getByText(/revoke it there if it may have leaked/)).toBeTruthy();
     expect(codexKey.removeOpenAiKey).not.toHaveBeenCalled();
-    await user.click(screen.getByRole("button", { name: "Remove key" }));
+    await user.click(screen.getByRole("button", { name: "Remove login" }));
     await waitFor(() =>
       expect(codexKey.removeOpenAiKey).toHaveBeenCalledWith(expect.objectContaining({ id: "c1" })),
     );

@@ -22,7 +22,9 @@ import {
   OpenAiKeyPanel,
   RemoveOpenAiKeyDialog,
 } from "@switch-console/chat-ui/components/openai-key-panel";
+import { GiveMachineLogin } from "@switch-console/chat-ui/components/give-machine-login";
 import {
+  type LoginKind,
   type LoginKindOption,
   browserSignInKind,
   loginHint,
@@ -59,7 +61,13 @@ import {
   fetchProviders,
   sendSignInCode,
 } from "../../data/management";
-import { browserSignInHost, providerReport, providersQueryClient } from "../ai-providers/DeviceProviders";
+import {
+  PROVIDERS_KEY,
+  browserSignInHost,
+  providerLogin,
+  providerReport,
+  providersQueryClient,
+} from "../ai-providers/DeviceProviders";
 import AddMachineDialog from "../machines/AddMachineDialog";
 import {
   CLOUD_DEVICE_PROVIDERS,
@@ -709,6 +717,8 @@ function ProviderPage({
   const [replacing, setReplacing] = useState(false);
   const [removing, setRemoving] = useState(false);
   const [keySaved, setKeySaved] = useState(false);
+  // Codex on Switch Cloud's tabs: its ChatGPT sign-in in a browser first, or an OpenAI API key.
+  const [codexLogin, setCodexLogin] = useState<LoginKind>("browser");
   const [startOnceReady, setStartOnceReady] = useState<string | null>(null);
   const [notShown, setNotShown] = useState<string | null>(null);
   // Picking one that needs a login leaves it alone above its login, so the login is in view.
@@ -772,11 +782,15 @@ function ProviderPage({
               onSelect={() => {
                 setSelectedId(card.id);
                 setKeySaved(false);
+                setCodexLogin("browser");
               }}
               signIn={
                 card.disabled || card.tone === "ready" || signingIn
                   ? null
-                  : () => setSelectedId(card.id)
+                  : () => {
+                      setSelectedId(card.id);
+                      setCodexLogin("browser");
+                    }
               }
               menu={
                 card.apiKeyOnly && card.tone === "ready" && !signingIn && controller ? (
@@ -784,6 +798,7 @@ function ProviderPage({
                     onReplace={() => {
                       setSelectedId(card.id);
                       setKeySaved(false);
+                      setCodexLogin("browser");
                       setReplacing(true);
                     }}
                     onRemove={() => setRemoving(true)}
@@ -826,34 +841,65 @@ function ProviderPage({
           <ProviderActionPanel providerId={selected.id}>
             {selected.apiKeyOnly && controller && (replacing || !signedIn(controller, selected.id)) ? (
               <>
-                {!replacing && selected.logins.some((each) => each.value === "browser") && (
-                  <LoginForm
-                    key="browser"
-                    provider={selected.id}
-                    name={selected.name}
-                    kinds={selected.logins.filter((each) => each.value === "browser")}
-                    onStart={(login) => onStart(selected.id, login)}
+                <SegmentedControl
+                  value={codexLogin}
+                  onChange={setCodexLogin}
+                  ariaLabel="How it signs in"
+                  className="self-start"
+                  options={selected.logins}
+                />
+                {codexLogin === "browser" ? (
+                  replacing ? (
+                    // Already signed in: setting up would keep the login it has, so the new sign-in runs here.
+                    <QueryClientProvider client={providersQueryClient}>
+                      <GiveMachineLogin
+                        machineName={deviceName}
+                        provider={selected.id}
+                        providerName={selected.name}
+                        kinds={selected.logins.filter((each) => each.value === "browser")}
+                        thisComputer={false}
+                        browser={browserSignInHost(controller, selected.id)}
+                        queryKey={PROVIDERS_KEY}
+                        give={(login) => giveMachineLogin(controller, selected.id, providerLogin(login))}
+                        outcome={(operationId) => loginOutcome(controller.id, operationId)}
+                        failureText={failureText}
+                        sealing={null}
+                        onClose={() => {
+                          setReplacing(false);
+                          refresh();
+                        }}
+                      />
+                    </QueryClientProvider>
+                  ) : (
+                    <LoginForm
+                      key="browser"
+                      provider={selected.id}
+                      name={selected.name}
+                      kinds={selected.logins.filter((each) => each.value === "browser")}
+                      onStart={(login) => onStart(selected.id, login)}
+                    />
+                  )
+                ) : (
+                  <OpenAiKeyPanel
+                    key={replacing ? "replace" : "add"}
+                    mode={replacing ? "replace" : "add"}
+                    connect={(key) => {
+                      setNotShown(null);
+                      return connectOpenAiKey(controller, key, { replacing });
+                    }}
+                    onConnected={() => {
+                      refresh();
+                      if (replacing) {
+                        setReplacing(false);
+                        setKeySaved(true);
+                      } else setStartOnceReady(selected.id);
+                    }}
+                    onCancel={() => {
+                      if (replacing) setReplacing(false);
+                      else setSelectedId(null);
+                    }}
                   />
                 )}
-                <OpenAiKeyPanel
-                  key={replacing ? "replace" : "add"}
-                  mode={replacing ? "replace" : "add"}
-                  connect={(key) => {
-                    setNotShown(null);
-                    return connectOpenAiKey(controller, key, { replacing });
-                  }}
-                  onConnected={() => {
-                    refresh();
-                    if (replacing) {
-                      setReplacing(false);
-                      setKeySaved(true);
-                    } else setStartOnceReady(selected.id);
-                  }}
-                  onCancel={() => {
-                    if (replacing) setReplacing(false);
-                    else setSelectedId(null);
-                  }}
-                />
               </>
             ) : signedIn(controller, selected.id) ? (
               <>

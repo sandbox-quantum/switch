@@ -160,7 +160,7 @@ export function DeviceLoginForm({
   onClose: () => void;
 }) {
   const browser = browserSignInKind(provider, device.kind === "ec2");
-  // A cloud box never takes Codex's own sign-in: only an OpenAI API key.
+  // A cloud box takes only the pasted logins its provider gateway fronts (Codex: an OpenAI API key).
   const pasted = providerLoginKinds(provider, false, device.kind === "ec2");
   if (pasted.length === 0) return null;
   const name = deviceName(device);
