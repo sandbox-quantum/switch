@@ -901,8 +901,12 @@ async def connection_socket(
             generation=generation,
         )
     except ManagementError as error:
-        await websocket.send_json(_refused(error))
-        await websocket.close(code=4000 + error.status_code)
+        try:
+            await websocket.send_json(_refused(error))
+            await websocket.close(code=4000 + error.status_code)
+        except WebSocketDisconnect:
+            # The controller hung up before hearing why; it reattaches anyway.
+            pass
         return
 
     outbox = _Outbox(_SOCKET_OUTBOX)
