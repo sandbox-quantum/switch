@@ -11,8 +11,8 @@ links:
 adapter: oauth
 auth:
   type: oauth
-  # Amplitude's authorization server offers the refresh_token grant. Not yet
-  # measured: whether a refresh returns a new refresh token.
+  # A refresh spends the refresh token, which then answers invalid_grant,
+  # and ends the old access token (measured).
   refresh: rotating
   oauth:
     # The MCP server's authorization server (on the MCP host itself, in each
@@ -44,16 +44,16 @@ auth:
   # Amplitude's Developer API answers whose credential this is, in the region
   # signed in at. The principal is one login in one organization (Amplitude
   # signs in to one organization at a time), so one person in two
-  # organizations is two accounts. Not yet measured: whether this API takes a
-  # token issued for the MCP server. If it refuses one, the account comes
-  # from the MCP server's get_amplitude_context tool instead.
+  # organizations is two accounts. The API takes a token issued for the MCP
+  # server (measured).
   identity:
     url: "https://developer-api.{region}/v1/context"
     account_id: [data.principal.org_id, data.principal.login_id]
     label: data.principal.login_id
-# Not yet measured: the access token's expires_in. The broker withholds a
-# token that outlives this, so it is set to the measured value before release.
-token: { kind: pass_through, max_lifetime: 3600 }
+# Amplitude's access tokens live 86400 s (measured). An agent's copy may
+# outlive a removed grant by up to that long, though agents still ask again
+# hourly.
+token: { kind: pass_through, max_lifetime: 86400 }
 mcp:
   servers:
     # One Streamable HTTP endpoint per region. Organization admins can turn
@@ -63,7 +63,8 @@ mcp:
     - { name: amplitude, url: "https://mcp.{region}/mcp" }
 access:
   # Amplitude offers all:read and all:write, and offline_access for a refresh
-  # token. Switch asks for the write level on every connect. Not yet measured:
+  # token, and grants all three (measured). Switch asks for the write level
+  # on every connect. Not yet measured:
   # whether a token with all:read alone lists only read-only tools.
   read:
     scopes: [all:read, offline_access]

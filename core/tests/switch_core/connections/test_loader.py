@@ -355,9 +355,10 @@ def test_the_shipped_amplitude_entry_signs_in_at_the_region_people_pick():
     assert oauth.revocation_discovered is True
     assert definition.auth.refresh == "rotating"
     assert definition.token is not None
+    # Amplitude's measured expires_in.
     assert (definition.token.kind, definition.token.max_lifetime) == (
         "pass_through",
-        3600,
+        86400,
     )
     assert definition.mcp is not None
     assert [(s.name, s.url) for s in definition.mcp.servers] == [
