@@ -25,6 +25,7 @@ from switch_core.bridges.agent.protocol.agent_connections import (
     AgentConnectionRegistry,
 )
 from switch_core.bridges.agent.protocol.agent_core import AgentCore
+from switch_core.config import SwitchConfig
 from switch_core.db.models import (
     AgentEventRow,
     AgentRuntimeState,
@@ -39,11 +40,23 @@ from switch_core.db.session_scope import tenant_session
 from switch_core.db.stores.agent_runtime_state_store import AgentRuntimeStateStore
 from switch_core.main import expire_agent_events_once, sweep_attachment_groups_once
 from switch_core.retention.erasure import erase_due
-from switch_core.room_schedules import RoomScheduler
+from switch_core.room_schedules import RoomScheduler, ScheduleLimits
 from switch_core.session_activity.maintenance import maintain_once
 from switch_core.tenant_context import current_tenant_id, no_tenant
 from tests.db_buffer import seed_agent, seed_room
 from tests.switch_core.statement_counts import StatementCounts
+
+
+def _scheduler(
+    session_factory: async_sessionmaker[AsyncSession], lifecycle: Any
+) -> RoomScheduler:
+    return RoomScheduler(
+        session_factory,
+        lifecycle,
+        ScheduleLimits.from_config(SwitchConfig.model_construct()),
+        clock=lambda: 0.0,
+    )
+
 
 IDLE_TENANTS = 20
 
@@ -186,7 +199,7 @@ class TestAnIdlePassIsOneStatement:
         statement_counts: StatementCounts,
     ) -> None:
         lifecycle = _Lifecycle()
-        scheduler = RoomScheduler(session_factory, lifecycle)  # type: ignore[arg-type]
+        scheduler = _scheduler(session_factory, lifecycle)
         counts = await _statements_per_pass(
             session_factory,
             statement_counts,
@@ -371,9 +384,6 @@ class TestWorkThatIsDueIsStillFound:
         lifecycle = _Lifecycle()
 
         with no_tenant():
-            await RoomScheduler(
-                session_factory,
-                lifecycle,  # type: ignore[arg-type]
-            ).fire_due(datetime.now(UTC))
+            await _scheduler(session_factory, lifecycle).fire_due(datetime.now(UTC))
 
         assert lifecycle.asked == [busy_tenant]

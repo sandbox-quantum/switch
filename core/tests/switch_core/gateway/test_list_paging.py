@@ -14,7 +14,6 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from switch_core.db.models import ApiKey, Room, User
 from switch_core.db.stores.agent_store import AgentStore
 from switch_core.db.stores.collaboration_bridge_store import CollaborationBridgeStore
-from switch_core.db.stores.external_user_store import ExternalUserStore
 from switch_core.db.stores.room_group_store import RoomGroupStore
 from switch_core.db.stores.room_store import RoomStore
 from switch_core.db.stores.user_store import UserStore
@@ -117,7 +116,6 @@ async def _rooms(
                 RoomStore(),
                 RoomGroupStore(),
                 CollaborationBridgeStore(),
-                ExternalUserStore(),
                 UserStore(),
                 admin,
                 True,
