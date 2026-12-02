@@ -49,6 +49,12 @@
     "pages": true,
     "service": "switch-hosted-provisioner",
     "source": "box_operator.py",
+    "words": "Box operator ALERT: the box image rollout's progress"
+  },
+  {
+    "pages": true,
+    "service": "switch-hosted-provisioner",
+    "source": "box_operator.py",
     "words": "Box operator ALERT: the cluster refused bringing a box's agent-egress up to date"
   },
   {

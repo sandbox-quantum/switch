@@ -205,7 +205,7 @@ def test_unreadable_progress_holds_the_rollout_until_someone_clears_it(text: str
     op = operator(kube, rollout_kube, clock)
     op.run_once()
     assert (
-        "Box operator ALERT: the box image update progress (box-rollout) can't be read"
+        "Box operator ALERT: the box image rollout's progress (box-rollout) can't be read"
         in caplog.text
     )
     assert rollout_kube.written == []

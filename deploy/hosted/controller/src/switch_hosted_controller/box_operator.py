@@ -2123,7 +2123,7 @@ class BoxOperator:
         except ValueError as error:
             if not was_held:
                 logger.error(
-                    "Box operator ALERT: the box image update progress (%s) can't be read (%s); the rollout is"
+                    "Box operator ALERT: the box image rollout's progress (%s) can't be read (%s); the rollout is"
                     " held until it's fixed or deleted.",
                     ROLLOUT_CONFIGMAP,
                     error,
