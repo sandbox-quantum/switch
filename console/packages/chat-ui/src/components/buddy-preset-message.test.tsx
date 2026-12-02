@@ -27,7 +27,7 @@ function renderPreset(
     <ChatHostProvider host={host}>
       <BuddyPresetMessage
         presetKey={presetKey}
-        agentName={options?.agentName ?? 'switch-buddy-simon'}
+        agentName={options?.agentName ?? 'switch-buddy-alex'}
         pendingPrompts={options?.pendingPrompts}
         onSendPrompt={onSendPrompt}
       />
@@ -115,10 +115,10 @@ describe('BuddyPresetMessage', () => {
   });
 
   it('renders Pro-tips! with !routing and interpolated agentName for !set-alias', () => {
-    renderPreset('pro-tips', { agentName: 'switch-buddy-max-power' });
+    renderPreset('pro-tips', { agentName: 'switch-buddy-alex-rivera' });
     expect(screen.getByText('!help')).toBeInTheDocument();
     expect(screen.getByText('!routing')).toBeInTheDocument();
-    expect(screen.getByText('!set-alias @switch-buddy-max-power @buddy')).toBeInTheDocument();
+    expect(screen.getByText('!set-alias @switch-buddy-alex-rivera @buddy')).toBeInTheDocument();
     expect(screen.queryByText(/!assign-agent/)).not.toBeInTheDocument();
   });
 

@@ -434,10 +434,10 @@ describe('ChatTimelineView first messages on a hand-off', () => {
 describe('ChatTimelineView buddy preset chats', () => {
   function buddyReply(seq: number, body: string, agentId = 'buddy-1'): ChatMessage {
     return {
-      ...message(seq, '', 'switch-buddy-simon'),
+      ...message(seq, '', 'switch-buddy-alex'),
       sender: {
         clientId: 'c',
-        name: 'switch-buddy-simon',
+        name: 'switch-buddy-alex',
         kind: 'agent',
         agentId,
         userId: null,
@@ -466,7 +466,7 @@ describe('ChatTimelineView buddy preset chats', () => {
           agents: [
             {
               id: 'buddy-1',
-              name: 'switch-buddy-simon',
+              name: 'switch-buddy-alex',
               displayName: 'Switch Buddy',
               iconUrl: null,
               provider: null,

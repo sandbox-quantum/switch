@@ -32,12 +32,12 @@ afterEach(async () => {
 
 const buddy: ChatAgent = {
   id: 'buddy-1',
-  name: 'switch-buddy-simon-flack',
+  name: 'switch-buddy-alex-rivera',
   displayName: 'Switch Buddy',
   iconUrl: buddyAvatar,
   provider: 'claude-code',
   alias: null,
-  ownerName: 'Simon Flack',
+  ownerName: 'Alex Rivera',
   ownedByViewer: true,
 };
 
