@@ -1,4 +1,3 @@
-import ChatBubbleOutlineOutlined from "@mui/icons-material/ChatBubbleOutlineOutlined";
 import { Alert, Button, Snackbar, Stack, Typography } from "@mui/material";
 import {
   AgentProfileHeader,
@@ -37,7 +36,7 @@ import { SegmentedControl } from "@switch-console/chat-ui/primitives/segmented-c
 import { SidebarMenuRow } from "@switch-console/chat-ui/primitives/sidebar";
 import type { ChatsStore } from "@switch-console/chat-ui/stores/chats-store";
 import { useQuery } from "@tanstack/react-query";
-import { Laptop, Plug, Settings, UserRound } from "lucide-react";
+import { Laptop, MessageCircle, Plug, Settings, UserRound } from "lucide-react";
 import { observer } from "mobx-react-lite";
 import { useEffect, useRef, useState } from "react";
 import {
@@ -943,6 +942,14 @@ const Chats = observer(function Chats() {
     }
   }, [shownRoom, agentId, params]);
   const agent = agents.data?.find((each) => each.id === agentId) ?? null;
+  // With nothing open, the Agents list opens its first agent, which opens its latest chat.
+  const firstAgentId =
+    tab === "agents" && !agentId && !roomId && !shownRoom && agents.data && chats.userId !== null
+      ? (listedAgents(agents.data, chats, userId)[0]?.id ?? null)
+      : null;
+  useEffect(() => {
+    if (firstAgentId) navigate(`/chats/agents/${encodeURIComponent(firstAgentId)}`, { replace: true });
+  }, [firstAgentId, navigate]);
   const listedCount =
     tab === "agents"
       ? agents.data
@@ -972,7 +979,7 @@ const Chats = observer(function Chats() {
     const some = tab === "agents" ? listedAgents(agents.data, chats, userId).length > 0 : true;
     main = (
       <Stack sx={{ flex: 1, alignItems: "center", justifyContent: "center", gap: 1, p: 4 }}>
-        <ChatBubbleOutlineOutlined sx={{ fontSize: 40, opacity: 0.4 }} />
+        <MessageCircle size={40} style={{ opacity: 0.4 }} />
         <Typography color="text.secondary">
           {tab === "rooms"
             ? "Pick a room."

@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import TemplateRunDialog from "./TemplateRunDialog";
@@ -11,6 +11,7 @@ vi.mock("../../data/gatewayFetch");
 describe("TemplateRunDialog", () => {
   beforeEach(() => {
     vi.mocked(api.fetchTemplateContent).mockResolvedValue("template: content");
+    vi.mocked(api.fetchBridges).mockResolvedValue([]);
     vi.mocked(gatewayFetch.gatewayFetch).mockResolvedValue(
       new Response(
         JSON.stringify({
@@ -123,6 +124,41 @@ room:
         })
       );
     });
+  });
+
+  it("asks a boolean as Yes or No, a messaging app from a list, and names each by its label", async () => {
+    vi.mocked(api.fetchBridges).mockResolvedValue([
+      { bridge_id: "b1", display_name: "Acme Slack", status: "active" },
+      { bridge_id: "b2", display_name: "Old Teams", status: "stopped" },
+    ] as api.BridgeDetail[]);
+    vi.mocked(api.fetchTemplateContent).mockResolvedValue(`params:
+  bridge:
+    type: bridge
+    label: Messaging app
+  bypass:
+    type: boolean
+    label: Agents can bypass permissions
+    default: false
+room:
+  name: test`);
+
+    render(
+      <MemoryRouter>
+        <TemplateRunDialog templateId="t1" templateName="Test" onClose={vi.fn()} />
+      </MemoryRouter>
+    );
+
+    const bypass = await screen.findByRole("group", { name: "Agents can bypass permissions" });
+    expect(within(bypass).getByRole("button", { name: "No" }).getAttribute("aria-pressed")).toBe("true");
+    fireEvent.mouseDown(screen.getByRole("combobox", { name: "Messaging app" }));
+    const options = within(await screen.findByRole("listbox")).getAllByRole("option");
+    expect(options.map((o) => o.textContent)).toEqual(["Acme Slack", "Switch Rooms (Here)"]);
+    fireEvent.click(options[1]);
+
+    fireEvent.click(screen.getByRole("button", { name: "Run template" }));
+    await waitFor(() => expect(vi.mocked(gatewayFetch.gatewayFetch)).toHaveBeenCalled());
+    const body = JSON.parse(vi.mocked(gatewayFetch.gatewayFetch).mock.calls[0][1]!.body as string);
+    expect(body.inputs).toEqual({ bridge: "Switch Console", bypass: false });
   });
 
   it("shows server error detail for 400 responses", async () => {

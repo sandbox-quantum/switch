@@ -9,10 +9,13 @@ import { CssBaseline, GlobalStyles, InitColorSchemeScript, ThemeProvider } from 
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import App from "./App";
+import { reloadOnStaleBuild } from "./reloadOnStaleBuild";
 import { GLOBAL_STYLE } from "./theme/global-style";
 import { APP_THEME } from "./theme/theme";
 
 const theme = APP_THEME();
+
+reloadOnStaleBuild(window);
 
 createRoot(document.getElementById("root")!).render(
   <StrictMode>

@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { ConnectionCatalogEntry } from '@shared/core/switch-servers/connection-catalog';
-import type { ServiceGrant } from '@shared/core/switch-servers/service-grants';
+import type { GrantableService, ServiceGrant } from '../contracts/service-grants';
 import {
   agentConnectionCards,
   connectionCardBlockedReason,
@@ -13,40 +12,20 @@ import {
   unconnectedNote,
 } from './agent-connections';
 
-function service(
-  slug: string,
-  overrides: Partial<ConnectionCatalogEntry> = {}
-): ConnectionCatalogEntry {
+function service(slug: string, overrides: Partial<GrantableService> = {}): GrantableService {
   return {
     slug,
     name: slug[0].toUpperCase() + slug.slice(1),
-    category: 'Tools',
     description: `What ${slug} is.`,
     enabled: true,
-    auth_type: 'oauth',
     connectable: true,
     status: 'connected',
     unavailable_reason: null,
-    unavailable_code: null,
-    sign_in_unavailable_reason: null,
-    server_setup_needed: false,
     read_only_reason: null,
     pass_through: true,
     token_lifetime: null,
-    agent_access_note: null,
-    loopback_ports: null,
     key: null,
-    sign_in_choices: null,
-    paste: [],
-    method: null,
-    access_note: null,
-    reconnect_code: null,
-    reconnect_reason: null,
-    external_identity: null,
-    choices: null,
     workspace_enabled: null,
-    organization_locked: false,
-    consent: null,
     ...overrides,
   };
 }
@@ -62,7 +41,7 @@ function grant(slug: string, overrides: Partial<ServiceGrant> = {}): ServiceGran
   };
 }
 
-const slugs = (services: ConnectionCatalogEntry[], grants: ServiceGrant[]) =>
+const slugs = (services: GrantableService[], grants: ServiceGrant[]) =>
   agentConnectionCards(services, grants).cards.map((card) => [card.slug, card.kind]);
 
 describe("an agent's connection cards", () => {
@@ -80,9 +59,7 @@ describe("an agent's connection cards", () => {
   });
 
   it('turns GitHub on or off, like the rest, where it was connected with a pasted token', () => {
-    expect(
-      slugs([service('github', { pass_through: true, method: 'token' }), service('atlassian')], [])
-    ).toEqual([
+    expect(slugs([service('github', { pass_through: true }), service('atlassian')], [])).toEqual([
       ['github', 'on-off'],
       ['atlassian', 'on-off'],
     ]);
@@ -109,26 +86,22 @@ describe("an agent's connection cards", () => {
         service('datadog', {
           status: 'not_connected',
           connectable: false,
-          unavailable_code: 'key_never_expires',
           unavailable_reason: 'Datadog keys do not expire.',
         }),
         service('github', {
           pass_through: false,
           status: 'not_connected',
           connectable: false,
-          unavailable_code: 'needs_https',
           unavailable_reason: 'GitHub needs an https address.',
         }),
         service('google', {
           status: 'not_connected',
           connectable: false,
-          unavailable_code: 'app_not_set_up',
           unavailable_reason:
             'Google is not set up here. Whoever runs Switch can set it up in Switch Console, under Settings → Connector apps.',
         }),
         service('box', {
           status: 'not_connected',
-          unavailable_code: 'not_fully_set_up',
           unavailable_reason: 'Box can be connected but not granted.',
         }),
         service('airtable', { status: 'not_connected', workspace_enabled: false }),

@@ -34,6 +34,11 @@ from tests.db_buffer import QuietRooms
 _GATEWAY_SRC = Path(__file__).resolve().parents[4] / "gateway/src"
 _APP_TSX = _GATEWAY_SRC / "App.tsx"
 _ROUTE_TABLE = _GATEWAY_SRC / "routes/routeTable.tsx"
+_REPO = Path(__file__).resolve().parents[4]
+_NGINX_CONFIGS = (
+    _REPO / "deploy/shared_resources/gateway-nginx.conf",
+    _REPO / "deploy/remote/helm/switch/templates/gateway/configmap-nginx.yaml",
+)
 
 _INDEX = "<!doctype html><title>dashboard</title>"
 _SCRIPT = "console.log('dashboard')"
@@ -449,3 +454,18 @@ def test_every_page_load_is_counted_under_one_label(
     }
     # A label per page would be a series per room id.
     assert counts == {GATEWAY_UI_ROUTE: 4.0}
+
+
+@pytest.mark.parametrize("config", _NGINX_CONFIGS, ids=lambda p: p.name)
+def test_the_gateway_containers_nginx_caches_like_switch_core(config: Path) -> None:
+    """A deploy that serves the dashboard from the gateway container's nginx
+    must revalidate index.html too, or a browser holding the last build's
+    index.html asks for chunks the deploy removed."""
+    text = config.read_text()
+    assert re.search(
+        r"map \$uri \$gateway_cache_control \{\s*"
+        r'~\^/assets/ "public, max-age=31536000, immutable";\s*'
+        r'default "no-cache";\s*\}',
+        text,
+    )
+    assert "add_header Cache-Control $gateway_cache_control always;" in text

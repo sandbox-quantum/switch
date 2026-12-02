@@ -1,5 +1,4 @@
-import CheckOutlined from "@mui/icons-material/CheckOutlined";
-import CloseOutlined from "@mui/icons-material/CloseOutlined";
+import { Check, X } from "lucide-react";
 import { Box, Dialog, IconButton, Stack, Typography } from "@mui/material";
 import type { SxProps, Theme } from "@mui/material";
 import { useId, useState } from "react";
@@ -145,7 +144,7 @@ function FreeBetaContent({ titleId }: { titleId: string }) {
         <Stack component="ul" sx={{ gap: 2, m: 0, p: 0, listStyle: "none" }}>
           {PERKS.map((perk) => (
             <Box component="li" key={perk} sx={{ display: "flex", alignItems: "center", gap: 1 }}>
-              <CheckOutlined aria-hidden sx={{ fontSize: 16, color: "var(--sw-success)" }} />
+              <Check aria-hidden size={16} style={{ color: "var(--sw-success)" }} />
               <Typography component="span" sx={TEXT}>
                 {perk}
               </Typography>
@@ -208,7 +207,7 @@ export function FreeBetaButton() {
             "&:hover": { backgroundColor: "var(--sw-card)" },
           }}
         >
-          <CloseOutlined sx={{ fontSize: 18 }} />
+          <X size={18} />
         </IconButton>
       </Dialog>
     </>

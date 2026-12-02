@@ -1,5 +1,4 @@
-import AddIcon from "@mui/icons-material/Add";
-import DeleteOutline from "@mui/icons-material/DeleteOutline";
+import { Plus, Trash2 } from "lucide-react";
 import {
   Alert,
   Button,
@@ -438,7 +437,7 @@ function RoomDocuments({
                       disabled={busy}
                       aria-label={`Delete ${doc.name || doc.description}`}
                     >
-                      <DeleteOutline fontSize="small" />
+                      <Trash2 size={18} />
                     </IconButton>
                   )}
                 </Stack>
@@ -624,7 +623,7 @@ function AttachControl({
       <Button
         size="small"
         variant="outlined"
-        startIcon={<AddIcon />}
+        startIcon={<Plus size="1em" />}
         onClick={() => setOpen(true)}
         sx={{ alignSelf: "flex-start" }}
       >
