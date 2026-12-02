@@ -174,16 +174,6 @@ export default function GetStartedPage() {
   // workspace has cloud devices.
   const path: DevicePath = cloud.snapshot === null ? "none" : unavailable ? "local" : "cloud";
   const pathKnown = cloud.snapshot !== null || cloud.error !== null;
-  useOnboardingPage(
-    !pathKnown
-      ? null
-      : page.kind === "meet"
-        ? "meet_buddy"
-        : page.kind === "provider"
-          ? "provider_setup"
-          : "setting_up",
-    path,
-  );
   const snapshot = useLocal ? null : cloud.snapshot;
   const error = useLocal ? local.error : cloud.error;
   const refresh = useLocal ? local.refresh : cloud.refresh;
@@ -257,6 +247,16 @@ export default function GetStartedPage() {
     !buddy &&
     !unavailable &&
     (!useLocal || (local.snapshot !== null && local.snapshot.controllers.length > 0));
+  useOnboardingPage(
+    !pathKnown
+      ? null
+      : page.kind === "meet" && !choosingFirst
+        ? "meet_buddy"
+        : page.kind === "provider" || choosingFirst
+          ? "provider_setup"
+          : "setting_up",
+    path,
+  );
 
   return (
     <div className={SHARED_UI_CLASS} style={{ height: "100vh" }}>
@@ -1103,6 +1103,13 @@ function ProviderPage({
           </ProviderActionPanel>
         )}
         {error && !selected && <Alert>{error}</Alert>}
+        {/* Meet switch-buddy says this where getting started opens there. */}
+        {firstPage && localDevice === null && (
+          <ConsoleHint
+            lead="switch-buddy runs on your Switch Cloud."
+            onOpen={() => reportBuddyStep("use_console", { path })}
+          />
+        )}
       </div>
     </BuddyFrame>
   );
