@@ -292,7 +292,9 @@ export default function CreateInvitationDialog({
           <Stack spacing={2} sx={{ pt: 1 }}>
             {error && <Alert severity="error">{error}</Alert>}
             {roleField}
-            <Stack direction="row" spacing={2}>
+            {/* Bottom-aligned: the uses box has no label of its own, it reads
+                on from "Link expires after". */}
+            <Stack direction="row" spacing={2} sx={{ alignItems: "flex-end" }}>
               <TextField
                 select
                 label="Link expires after"
@@ -311,7 +313,7 @@ export default function CreateInvitationDialog({
                 value={uses}
                 onChange={(e) => setUses(e.target.value)}
                 error={!usesValid}
-                helperText={usesValid ? " " : `From 1 to ${MAX_INVITATION_USES}`}
+                helperText={usesValid ? undefined : `From 1 to ${MAX_INVITATION_USES}`}
                 fullWidth
                 slotProps={{
                   input: { endAdornment: <InputAdornment position="end">uses</InputAdornment> },
