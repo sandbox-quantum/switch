@@ -12,25 +12,6 @@ interface AgentIconProps {
   grayscale?: boolean;
 }
 
-function toImageSrc(content: string, kind: string): string | null {
-  const trimmed = content.trim();
-  if (
-    !trimmed ||
-    /^(javascript|vbscript):/i.test(trimmed) ||
-    /^data:text\/(html|javascript)/i.test(trimmed)
-  ) {
-    return null;
-  }
-  if (kind === 'image' || /^(data:image\/|https?:\/\/|blob:|\/)/i.test(trimmed)) {
-    return trimmed;
-  }
-  let svg = trimmed;
-  if (!/<svg[^>]*\sxmlns=/i.test(svg)) {
-    svg = svg.replace(/<svg(?=[\s>])/i, '<svg xmlns="http://www.w3.org/2000/svg"');
-  }
-  return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
-}
-
 export function AgentIcon({ id, size = 16, className, grayscale }: AgentIconProps) {
   const { effectiveTheme } = useTheme();
   const mode = effectiveTheme === 'emdark' ? 'dark' : 'light';
@@ -43,10 +24,6 @@ export function AgentIcon({ id, size = 16, className, grayscale }: AgentIconProp
 
   const shouldInvert = mode === 'dark' && icon.invertInDark;
   const content = mode === 'dark' && variant.dark ? variant.dark : variant.light;
-  if (typeof content !== 'string' || !content) return null;
-
-  const src = toImageSrc(content, icon.kind);
-  if (!src) return null;
 
   const wrapperClass = cn(
     'inline-flex shrink-0 items-center justify-center',
@@ -55,9 +32,20 @@ export function AgentIcon({ id, size = 16, className, grayscale }: AgentIconProp
     className
   );
 
+  if (icon.kind === 'image') {
+    return (
+      <span className={wrapperClass} style={{ width: size, height: size }}>
+        <img src={content} alt={icon.alt ?? id} width={size} height={size} />
+      </span>
+    );
+  }
+
   return (
-    <span className={wrapperClass} style={{ width: size, height: size }}>
-      <img src={src} alt={icon.alt ?? id} width={size} height={size} />
-    </span>
+    <span
+      className={wrapperClass}
+      style={{ width: size, height: size }}
+      // eslint-disable-next-line react/no-danger
+      dangerouslySetInnerHTML={{ __html: content }}
+    />
   );
 }
