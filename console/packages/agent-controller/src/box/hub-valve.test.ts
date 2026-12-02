@@ -12,6 +12,7 @@ import { LocalRelay } from '../relay';
 import { UpstreamForwarder } from '../relay-forward';
 import type { AgentAssignment } from '../schemas';
 import { FakeCore } from '../testing/fake-core';
+import { hubAuthorization } from '../testing/hub-authorization';
 import { valveChannel } from '../testing/valve-channel';
 import { boxHubValve } from './hub-valve';
 
@@ -223,7 +224,7 @@ describe('the box valve over the hub', () => {
 
   it('closes a connection that sends a frame over 1 MiB, before buffering it all', async () => {
     const socket = new WebSocket(relay.hubUrl, {
-      headers: { Authorization: `Bearer ${relay.mint('agent-1')}` },
+      headers: { Authorization: hubAuthorization(relay, 'agent-1') },
     });
     await new Promise((resolve) => socket.once('open', resolve));
     const closed = new Promise<number>((resolve) => socket.once('close', (code) => resolve(code)));
@@ -239,7 +240,7 @@ describe('the box valve over the hub', () => {
     expect(one.client.boxWide).toBe(false);
     // A raw client with the relay token, sending valve messages anyway.
     const socket = new WebSocket(relay.hubUrl, {
-      headers: { Authorization: `Bearer ${relay.mint('agent-2')}` },
+      headers: { Authorization: hubAuthorization(relay, 'agent-2') },
     });
     await new Promise((resolve) => socket.once('open', resolve));
     socket.send(JSON.stringify({ type: 'hello', protocol: 1, startCursor: null, placements: {} }));

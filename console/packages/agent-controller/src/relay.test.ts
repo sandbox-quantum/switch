@@ -10,6 +10,7 @@ import type {
   SessionCommand,
   SwitchEventStreamDeps,
 } from '@sandboxaq/switch-agent-runtime';
+import { RELAY_PROOF_HEADER, signRelayRequest } from '@sandboxaq/switch-agent-runtime';
 import {
   callOperation,
   type CallerContext,
@@ -209,19 +210,27 @@ function caller(overrides: Partial<CallerContext> = {}, sessionId: string | null
   } satisfies CallerContext;
 }
 
-async function post(path: string, body: unknown, bearer = token): Promise<Response> {
-  return fetch(`${relay.endpoint}${path}`, {
+/** A signed relay `Authorization` for one request, as an agent host on this release makes it. */
+function signed(as: string, method: string, url: string, agentId = AGENT): string {
+  const target = new URL(url);
+  return signRelayRequest(as, agentId, method, `${target.pathname}${target.search}`).authorization;
+}
+
+async function post(path: string, body: unknown, as = token): Promise<Response> {
+  const url = `${relay.endpoint}${path}`;
+  return fetch(url, {
     method: 'POST',
-    headers: { Authorization: `Bearer ${bearer}`, 'Content-Type': 'application/json' },
+    headers: { Authorization: signed(as, 'POST', url), 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
   });
 }
 
 /** The status a WebSocket upgrade to the hub is answered with, as a raw client sees it. */
-function upgradeStatus(bearer: string, path = '/hub'): Promise<number> {
+function upgradeStatus(as: string, path = '/hub', authorization?: string): Promise<number> {
   return new Promise((resolve, reject) => {
-    const socket = new WebSocket(`${relay.hubUrl.replace('/hub', path)}`, {
-      headers: { Authorization: `Bearer ${bearer}` },
+    const url = relay.hubUrl.replace('/hub', path);
+    const socket = new WebSocket(url, {
+      headers: { Authorization: authorization ?? signed(as, 'GET', url.replace('ws:', 'http:')) },
     });
     socket.on('unexpected-response', (_req, res) => {
       resolve(res.statusCode ?? 0);
@@ -463,6 +472,50 @@ describe('what the relay refuses', () => {
     expect(relay.endpoint).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/);
   });
 
+  it('refuses a relay token sent as a bearer, as an agent host from before signing sends it', async () => {
+    const url = `${relay.endpoint}/agents/${AGENT}/ops`;
+    const response = await fetch(url, { headers: { Authorization: `Bearer ${token}` } });
+    expect(response.status).toBe(401);
+    expect(JSON.stringify(await response.json())).toMatch(/relay_signature_required/);
+    expect(response.headers.get(RELAY_PROOF_HEADER)).toBeNull();
+    expect(await upgradeStatus(token, '/hub', `Bearer ${token}`)).toBe(401);
+    expect(core.requests.filter((r) => r.path === `/agents/${AGENT}/ops`)).toEqual([]);
+  });
+
+  it('proves itself on every answer to a signed request, and takes each signature once', async () => {
+    const url = `${relay.endpoint}/agents/${AGENT}/ops`;
+    const request = signRelayRequest(token, AGENT, 'GET', `/agents/${AGENT}/ops`);
+    const first = await fetch(url, { headers: { Authorization: request.authorization } });
+    expect(first.status).toBe(200);
+    expect(request.proven(first.headers.get(RELAY_PROOF_HEADER))).toBe(true);
+    const again = await fetch(url, { headers: { Authorization: request.authorization } });
+    expect(again.status).toBe(401);
+    expect(JSON.stringify(await again.json())).toMatch(/already used/);
+    // The signature covers the path: one made for another route is refused.
+    const elsewhere = await fetch(`${relay.endpoint}/agents/${AGENT}/typing`, {
+      method: 'POST',
+      headers: { Authorization: signed(token, 'POST', url) },
+    });
+    expect(elsewhere.status).toBe(401);
+  });
+
+  it('refuses a request signed before it was listening, which a squatter may hold', async () => {
+    await relay.close();
+    const path = `/agents/${AGENT}/ops`;
+    const early = signRelayRequest(token, AGENT, 'GET', path);
+    await delay(5);
+    relay = newRelay();
+    relay.register(AGENT, token);
+    relay.setReady();
+    await relay.start(null);
+    const response = await fetch(`${relay.endpoint}${path}`, {
+      headers: { Authorization: early.authorization },
+    });
+    expect(response.status).toBe(401);
+    expect(JSON.stringify(await response.json())).toMatch(/before the agent controller relay/);
+    expect((await post(`/agents/${AGENT}/ops/post_message`, {})).status).toBe(200);
+  });
+
   it('refuses a token it did not mint with 401, and asks to retry while starting', async () => {
     const refused = await post(`/agents/${AGENT}/ops/post_message`, {}, 'swlr_not-a-token');
     expect(refused.status).toBe(401);
@@ -472,8 +525,9 @@ describe('what the relay refuses', () => {
     const starting = newRelay();
     await starting.start(null);
     try {
-      const early = await fetch(`${starting.endpoint}/agents/${AGENT}/ops`, {
-        headers: { Authorization: 'Bearer swlr_unknown' },
+      const url = `${starting.endpoint}/agents/${AGENT}/ops`;
+      const early = await fetch(url, {
+        headers: { Authorization: signed('swlr_unknown', 'GET', url) },
       });
       expect(early.status).toBe(503);
     } finally {
@@ -483,9 +537,10 @@ describe('what the relay refuses', () => {
 
   it('answers the agent connection routes of an agent host from before the hub with 410', async () => {
     for (const path of [`/agents/${AGENT}/connection/beat`, `/agents/${AGENT}/events`]) {
+      const method = path.endsWith('beat') ? 'POST' : 'GET';
       const response = await fetch(`${relay.endpoint}${path}`, {
-        method: path.endsWith('beat') ? 'POST' : 'GET',
-        headers: { Authorization: `Bearer ${token}` },
+        method,
+        headers: { Authorization: signed(token, method, `${relay.endpoint}${path}`) },
       });
       expect(response.status, path).toBe(410);
       expect(JSON.stringify(await response.json())).toMatch(/\/hub/);
@@ -495,7 +550,7 @@ describe('what the relay refuses', () => {
 
   it('refuses another agent’s routes, and never relays the management routes', async () => {
     const other = await fetch(`${relay.endpoint}/agents/agent-2/ops`, {
-      headers: { Authorization: `Bearer ${token}` },
+      headers: { Authorization: signed(token, 'GET', `${relay.endpoint}/agents/agent-2/ops`) },
     });
     expect(other.status).toBe(403);
     for (const path of [
@@ -513,7 +568,7 @@ describe('what the relay refuses', () => {
   it('stops accepting an agent’s token once it is unregistered', async () => {
     relay.unregister(AGENT);
     const response = await fetch(`${relay.endpoint}/agents/${AGENT}/ops`, {
-      headers: { Authorization: `Bearer ${token}` },
+      headers: { Authorization: signed(token, 'GET', `${relay.endpoint}/agents/${AGENT}/ops`) },
     });
     expect(response.status).toBe(401);
   });
@@ -524,7 +579,7 @@ describe('forwarding to Switch', () => {
     const response = await fetch(`${relay.endpoint}/agent-sessions/session-1/activity`, {
       method: 'POST',
       headers: {
-        Authorization: `Bearer ${token}`,
+        Authorization: signed(token, 'POST', `${relay.endpoint}/agent-sessions/session-1/activity`),
         'Content-Type': 'application/json',
         'X-Switch-Agent-Id': 'agent-2',
         'X-Switch-Room-Id': 'room-spoofed',
@@ -576,7 +631,12 @@ describe('forwarding to Switch', () => {
     const response = await fetch(`${relay.endpoint}/agents/agent-2/ops/post_message`, {
       method: 'POST',
       headers: {
-        Authorization: `Bearer ${shared}`,
+        Authorization: signed(
+          shared,
+          'POST',
+          `${relay.endpoint}/agents/agent-2/ops/post_message`,
+          'agent-2'
+        ),
         'Content-Type': 'application/json',
         'X-Switch-Session-Id': 'session-7',
       },
@@ -630,7 +690,7 @@ describe('forwarding to Switch', () => {
     const response = await fetch(`${relay.endpoint}/agents/${AGENT}/ops/post_message`, {
       method: 'POST',
       headers: {
-        Authorization: `Bearer ${token}`,
+        Authorization: signed(token, 'POST', `${relay.endpoint}/agents/${AGENT}/ops/post_message`),
         'Content-Type': 'application/json',
         'X-Request-Id': 'request-9',
       },
@@ -694,7 +754,10 @@ describe('forwarding to Switch', () => {
       const url = new URL(`${relay.endpoint}/agents/${AGENT}/rooms/room-a/media`);
       const upload = request(url, {
         method: 'POST',
-        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/octet-stream' },
+        headers: {
+          Authorization: signed(token, 'POST', url.href),
+          'Content-Type': 'application/octet-stream',
+        },
       });
       upload.on('response', (response) => {
         let body = '';
@@ -720,8 +783,9 @@ describe('forwarding to Switch', () => {
     let release: () => void = () => {};
     core.waitBetweenChunks = new Promise<void>((resolve) => (release = resolve));
     core.mediaChunks = [Buffer.from('first-part-'), Buffer.from('second-part')];
-    const response = await fetch(`${relay.endpoint}/agents/${AGENT}/rooms/room-a/media?mxc=x`, {
-      headers: { Authorization: `Bearer ${token}` },
+    const mediaUrl = `${relay.endpoint}/agents/${AGENT}/rooms/room-a/media?mxc=x`;
+    const response = await fetch(mediaUrl, {
+      headers: { Authorization: signed(token, 'GET', mediaUrl) },
     });
     const reader = response.body!.getReader();
     const first = await reader.read();

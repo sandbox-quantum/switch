@@ -2,6 +2,16 @@ import { createHash, randomBytes } from 'node:crypto';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import type { AddressInfo, Socket } from 'node:net';
 import type { Duplex } from 'node:stream';
+import {
+  parseRelayAuthorization,
+  RELAY_AUTH_MAX_AGE_MS,
+  RELAY_AUTH_MAX_SKEW_MS,
+  RELAY_PROOF_HEADER,
+  RELAY_TOKEN_PREFIX,
+  relayKey,
+  relayProof,
+  relayRequestValid,
+} from '@sandboxaq/switch-agent-runtime';
 import { HUB_PATH } from '@switch-console/agent-providers';
 import { errorMessage, type Logger } from './log';
 
@@ -18,10 +28,14 @@ import { errorMessage, type Logger } from './log';
  * hub, at `/hub` on this same port (`HubSocket`). The relay serves no event
  * stream and no connection of its own: Switch holds one connection, the
  * controller's, for every agent on this machine.
+ *
+ * The port is loopback TCP, which any local process can bind while the
+ * controller restarts, and on a machine several workspaces share that can be
+ * another workspace's agent. So the token never crosses it: each request is
+ * signed with a key derived from it, and every answer carries this relay's
+ * proof (`relay-auth` in the agent runtime). A bare bearer relay token, which
+ * an agent host from before sends, is refused.
  */
-
-/** Every token the relay mints starts with this, which tells it apart from a Switch credential. */
-export const RELAY_TOKEN_PREFIX = 'swlr_';
 
 /** Where a request that is not the hub goes. */
 export interface Forwarder {
@@ -32,9 +46,10 @@ export interface Forwarder {
   ): Promise<void>;
 }
 
-/** Where the hub's upgrades go, with the agent the token named. */
+/** Where the hub's upgrades go, with the agent the signature named and the relay's proof for it. */
 export interface HubEndpoint {
-  accept(agentId: string, req: IncomingMessage, socket: Duplex, head: Buffer): void;
+  /** `proof` must be the first frame on the socket: the agent host sends nothing before it. */
+  accept(agentId: string, proof: string, req: IncomingMessage, socket: Duplex, head: Buffer): void;
   close(): Promise<void>;
 }
 
@@ -59,6 +74,9 @@ function hashToken(token: string): string {
   return createHash('sha256').update(token).digest('hex');
 }
 
+/** A signed request this relay accepts: its agent, and the proof every answer to it carries. */
+type Authenticated = { agentId: string; proof: string };
+
 /**
  * The agent protocol's own connection routes, which an agent host from before
  * the hub still calls. Refused rather than forwarded: Switch refuses them to a
@@ -76,6 +94,17 @@ export class LocalRelay {
   private readonly sockets = new Set<Socket>();
   private readonly tokens = new Map<string, string>();
   private readonly tokenOf = new Map<string, string>();
+  /** Each agent's signing key (`relayKey`), derived from its token. */
+  private readonly keys = new Map<string, Buffer>();
+  /** Nonces already taken, with when each may be forgotten: a signed request is good once. */
+  private readonly nonces = new Map<string, number>();
+  /** Agents whose bare bearer token was refused and logged, so it is logged once. */
+  private readonly bearerRefused = new Set<string>();
+  /**
+   * When this relay began listening: a request signed before then was made
+   * while the port may have been someone else's, and is refused.
+   */
+  private listeningSince = Number.POSITIVE_INFINITY;
   private ready = false;
 
   constructor(private readonly deps: RelayDeps) {}
@@ -99,6 +128,7 @@ export class LocalRelay {
     });
     const listen = (port: number) =>
       new Promise<void>((resolve, reject) => {
+        this.listeningSince = Date.now();
         server.once('error', reject);
         server.listen(port, '127.0.0.1', () => {
           server.off('error', reject);
@@ -162,6 +192,7 @@ export class LocalRelay {
     const hash = hashToken(token);
     this.tokens.set(hash, agentId);
     this.tokenOf.set(agentId, hash);
+    this.keys.set(agentId, relayKey(token));
   }
 
   /** A new token for the agent, replacing any it had. */
@@ -180,22 +211,65 @@ export class LocalRelay {
     const hash = this.tokenOf.get(agentId);
     if (hash) this.tokens.delete(hash);
     this.tokenOf.delete(agentId);
+    this.keys.delete(agentId);
   }
 
   // -- HTTP -------------------------------------------------------------------
 
-  /** The agent a request's bearer token names, or the refusal for one it does not. */
-  private authenticate(req: IncomingMessage): string | HttpRefusal {
+  /** The agent a signed request names, with the proof for it, or the refusal for one it does not. */
+  private authenticate(req: IncomingMessage): Authenticated | HttpRefusal {
     const auth = req.headers.authorization ?? '';
-    const token = auth.startsWith('Bearer ') ? auth.slice(7).trim() : '';
-    const agentId = token ? this.tokens.get(hashToken(token)) : undefined;
-    if (agentId) return agentId;
-    if (!this.ready)
-      return new HttpRefusal(503, 'The agent controller is starting; retry in a moment.');
-    return new HttpRefusal(
-      401,
-      'This token is not one the agent controller issued, or its agent is no longer assigned to this machine.'
-    );
+    if (auth.startsWith('Bearer ')) {
+      const agentId = this.tokens.get(hashToken(auth.slice(7).trim()));
+      if (agentId && !this.bearerRefused.has(agentId)) {
+        this.bearerRefused.add(agentId);
+        this.deps.log.warn(
+          'Refused an agent host that sent its relay token as it is: it is from before the relay was authenticated, and is restarted onto this controller’s bundle once idle',
+          { agentId }
+        );
+      }
+      return new HttpRefusal(401, {
+        code: 'relay_signature_required',
+        message:
+          'The agent controller no longer takes a relay token as a bearer: the agent host must sign its requests. Restart the agent host onto this controller’s release.',
+      });
+    }
+    const parsed = parseRelayAuthorization(auth);
+    if (!parsed)
+      return new HttpRefusal(401, 'The agent controller takes only signed relay requests.');
+    const key = this.keys.get(parsed.agentId);
+    if (!key) {
+      if (!this.ready)
+        return new HttpRefusal(503, 'The agent controller is starting; retry in a moment.');
+      return new HttpRefusal(
+        401,
+        'This agent is not one the agent controller runs, or is no longer assigned to this machine.'
+      );
+    }
+    const path = req.url ?? '/';
+    if (!relayRequestValid(key, parsed, req.method ?? 'GET', path))
+      return new HttpRefusal(
+        401,
+        'The request is not signed with a token the agent controller issued for this agent.'
+      );
+    const now = Date.now();
+    if (parsed.ts < this.listeningSince)
+      return new HttpRefusal(
+        401,
+        'The request was signed before the agent controller relay was listening; sign it again.'
+      );
+    if (parsed.ts < now - RELAY_AUTH_MAX_AGE_MS || parsed.ts > now + RELAY_AUTH_MAX_SKEW_MS)
+      return new HttpRefusal(401, 'The request’s signature is too old, or from the future.');
+    this.forgetNonces(now);
+    if (this.nonces.has(parsed.nonce))
+      return new HttpRefusal(401, 'The request’s signature was already used.');
+    this.nonces.set(parsed.nonce, parsed.ts + RELAY_AUTH_MAX_AGE_MS + RELAY_AUTH_MAX_SKEW_MS);
+    return { agentId: parsed.agentId, proof: relayProof(key, parsed.nonce) };
+  }
+
+  /** Nonces too old to be accepted again anyway. */
+  private forgetNonces(now: number): void {
+    for (const [nonce, until] of this.nonces) if (until < now) this.nonces.delete(nonce);
   }
 
   private upgrade(req: IncomingMessage, socket: Duplex, head: Buffer): void {
@@ -204,13 +278,13 @@ export class LocalRelay {
       socket.end(`HTTP/1.1 ${status} ${reason}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`);
     };
     if (path !== HUB_PATH) return refuse(404, 'Not Found');
-    const agentId = this.authenticate(req);
-    if (agentId instanceof HttpRefusal)
+    const authenticated = this.authenticate(req);
+    if (authenticated instanceof HttpRefusal)
       return refuse(
-        agentId.status,
-        agentId.status === 503 ? 'Service Unavailable' : 'Unauthorized'
+        authenticated.status,
+        authenticated.status === 503 ? 'Service Unavailable' : 'Unauthorized'
       );
-    this.deps.hub.accept(agentId, req, socket, head);
+    this.deps.hub.accept(authenticated.agentId, authenticated.proof, req, socket, head);
   }
 
   private async handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
@@ -218,9 +292,13 @@ export class LocalRelay {
     if (!raw.startsWith('/') || raw.startsWith('//'))
       return this.send(res, 400, { detail: 'The relay serves origin-form paths only.' });
     const url = new URL(raw, 'http://relay.invalid');
-    const agentId = this.authenticate(req);
-    if (agentId instanceof HttpRefusal)
-      return this.send(res, agentId.status, { detail: agentId.detail });
+    const authenticated = this.authenticate(req);
+    if (authenticated instanceof HttpRefusal)
+      return this.send(res, authenticated.status, { detail: authenticated.detail });
+    const { agentId, proof } = authenticated;
+    // On every answer to this request, the forwarded ones included: the agent
+    // host reads none without it.
+    res.setHeader(RELAY_PROOF_HEADER, proof);
     try {
       if (CONNECTION_ROUTE.test(url.pathname))
         throw new HttpRefusal(

@@ -11,6 +11,7 @@ import { silentLogger } from './log';
 import { LocalRelay } from './relay';
 import { UpstreamForwarder } from './relay-forward';
 import { FakeCore } from './testing/fake-core';
+import { hubAuthorization } from './testing/hub-authorization';
 import { valveChannel } from './testing/valve-channel';
 
 /**
@@ -83,7 +84,7 @@ afterEach(async () => {
 function hello(agentId: string, ticket?: string): Promise<number | 'open'> {
   return new Promise((resolve) => {
     const ws = new WebSocket(relay.hubUrl, {
-      headers: { Authorization: `Bearer ${relay.mint(agentId)}` },
+      headers: { Authorization: hubAuthorization(relay, agentId) },
     });
     ws.on('open', () =>
       ws.send(

@@ -1,3 +1,4 @@
+import { agentFetch } from '@sandboxaq/switch-agent-runtime';
 import { z } from 'zod';
 import { validServiceToken } from './service-github';
 
@@ -143,11 +144,15 @@ export async function readServiceGrants(
   if ((noGrantsRoute.get(url) ?? 0) > Date.now()) return [];
   let response: Response;
   try {
-    response = await fetchImpl(url, {
-      headers: { Authorization: `Bearer ${switchEndpoint.token}` },
-      redirect: 'error',
-      signal: AbortSignal.timeout(15_000),
-    });
+    response = await agentFetch(
+      switchEndpoint,
+      url,
+      {
+        redirect: 'error',
+        signal: AbortSignal.timeout(15_000),
+      },
+      fetchImpl
+    );
   } catch (error) {
     throw new Error(
       `Switch could not be reached for this agent's service grants: ${error instanceof Error ? error.message : String(error)}`
@@ -249,12 +254,12 @@ export async function issueServiceToken(
     `/agents/${encodeURIComponent(switchEndpoint.agentId)}/service-tokens/${encodeURIComponent(service)}`;
   let response: Response;
   try {
-    response = await fetchImpl(url, {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${switchEndpoint.token}` },
-      redirect: 'error',
-      signal: AbortSignal.timeout(60_000),
-    });
+    response = await agentFetch(
+      switchEndpoint,
+      url,
+      { method: 'POST', redirect: 'error', signal: AbortSignal.timeout(60_000) },
+      fetchImpl
+    );
   } catch (error) {
     throw new Error(
       `Switch could not be reached for a ${service} token: ${error instanceof Error ? error.message : String(error)}`

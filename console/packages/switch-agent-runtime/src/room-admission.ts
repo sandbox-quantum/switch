@@ -1,3 +1,4 @@
+import { agentFetch } from './relay-auth';
 import type { SwitchCredentials } from './types';
 
 /**
@@ -119,10 +120,9 @@ export class SwitchRoomAdmissions {
   ): Promise<unknown> {
     let response: Response;
     try {
-      response = await fetch(`${this.creds.apiEndpoint}/sessions/${path}`, {
+      response = await agentFetch(this.creds, `${this.creds.apiEndpoint}/sessions/${path}`, {
         method: body === undefined ? 'GET' : 'POST',
         headers: {
-          Authorization: `Bearer ${this.creds.token}`,
           ...(body === undefined ? {} : { 'Content-Type': 'application/json' }),
         },
         body: body === undefined ? undefined : JSON.stringify(body),

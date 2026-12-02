@@ -70,7 +70,7 @@ export type HubValve = {
  * agent host has handled it, wherever it runs.
  *
  * Served on the relay's loopback port at `/hub`; the relay authenticates the
- * upgrade with the agent's relay token and hands it here with the agent named.
+ * signed upgrade and hands it here with the agent named and its proof.
  */
 export class HubSocket {
   private readonly server: WebSocketServer;
@@ -133,10 +133,13 @@ export class HubSocket {
     return hosts;
   }
 
-  accept(agentId: string, req: IncomingMessage, socket: Duplex, head: Buffer): void {
-    this.server.handleUpgrade(req, socket, head, (ws) =>
-      this.serve(agentId, ws, { peer: req.socket.remotePort, local: req.socket.localPort })
-    );
+  accept(agentId: string, proof: string, req: IncomingMessage, socket: Duplex, head: Buffer): void {
+    this.server.handleUpgrade(req, socket, head, (ws) => {
+      // First, before anything else on the socket: the agent host says
+      // nothing to, and takes nothing from, a hub that has not proved itself.
+      ws.send(JSON.stringify({ type: 'relay_proof', proof } satisfies HubServerMessage));
+      this.serve(agentId, ws, { peer: req.socket.remotePort, local: req.socket.localPort });
+    });
   }
 
   /**

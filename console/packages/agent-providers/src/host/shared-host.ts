@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
+import { agentFetch } from '@sandboxaq/switch-agent-runtime';
 import { commandSchema, hasOwnActivity } from '@switch-console/shared/session-v1';
 import type { Command, CommandStatus, Session, Snapshot } from '@switch-console/shared/session-v1';
 import { z } from 'zod';
@@ -364,9 +365,9 @@ export async function runSharedHost(
   ): Promise<unknown> => {
     let response: Response;
     try {
-      response = await fetch(`${origin}${route}`, {
+      response = await agentFetch({ token: options.token, agentId }, `${origin}${route}`, {
         method,
-        headers: { authorization: `Bearer ${options.token}`, 'content-type': 'application/json' },
+        headers: { 'content-type': 'application/json' },
         body: method === 'POST' ? JSON.stringify(body) : undefined,
         signal: AbortSignal.any([callSignal, AbortSignal.timeout(5000)]),
         redirect: 'error',
@@ -458,8 +459,7 @@ export async function runSharedHost(
       bytes: number
     ): Promise<{ data: Uint8Array; sha256: string }> => {
       const url = `${origin}/agents/${encodeURIComponent(agentId)}/rooms/${encodeURIComponent(source.roomId)}/media?mxc=${encodeURIComponent(source.mxc)}`;
-      const response = await fetch(url, {
-        headers: { authorization: `Bearer ${options.token}` },
+      const response = await agentFetch({ token: options.token, agentId }, url, {
         signal: AbortSignal.any([executionSignal, AbortSignal.timeout(15000)]),
         redirect: 'error',
       });

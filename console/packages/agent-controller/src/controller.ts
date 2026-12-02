@@ -1,3 +1,4 @@
+import { isRelayToken } from '@sandboxaq/switch-agent-runtime';
 import {
   isSafeId,
   type DeviceConsentNeed,
@@ -31,7 +32,7 @@ import {
   type ReconcileDeps,
   startAgent,
 } from './reconcile';
-import { LocalRelay, RELAY_TOKEN_PREFIX } from './relay';
+import { LocalRelay } from './relay';
 import { UpstreamForwarder } from './relay-forward';
 import type { AgentRuntime, GatewayRecord } from './runtime';
 import {
@@ -264,7 +265,7 @@ export async function ensureRelayCredentials(
     current !== null &&
     current.endpoint === endpoint &&
     current.hub === hub &&
-    current.token.startsWith(RELAY_TOKEN_PREFIX);
+    isRelayToken(current.token);
   const fronted = deps.box?.front
     ? deps.box.front(agentId, providerLogin, current?.gateway ?? null)
     : { fileLogin: providerLogin, record: null };

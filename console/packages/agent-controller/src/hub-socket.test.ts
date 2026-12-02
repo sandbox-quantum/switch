@@ -9,6 +9,7 @@ import { silentLogger } from './log';
 import { LocalRelay } from './relay';
 import { UpstreamForwarder } from './relay-forward';
 import { FakeCore } from './testing/fake-core';
+import { hubAuthorization } from './testing/hub-authorization';
 
 /**
  * The hub socket with box mode off (desktop and self-installed machines: as before) and on (the
@@ -54,7 +55,7 @@ async function start(options: { box?: boolean; valve?: HubValve } = {}): Promise
 
 async function connect(): Promise<WebSocket> {
   const socket = new WebSocket(relay.hubUrl, {
-    headers: { Authorization: `Bearer ${relay.mint('agent-1')}` },
+    headers: { Authorization: hubAuthorization(relay, 'agent-1') },
   });
   await new Promise((resolve) => socket.once('open', resolve));
   return socket;

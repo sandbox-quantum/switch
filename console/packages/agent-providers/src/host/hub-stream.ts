@@ -3,6 +3,9 @@ import {
   type ApprovalOutcome,
   EVICTION_TAKEN_OVER,
   type SessionCommand,
+  isRelayToken,
+  RelayNotProvenError,
+  signRelayRequest,
   type SwitchEventStreamDeps,
 } from '@sandboxaq/switch-agent-runtime';
 import { z } from 'zod';
@@ -33,7 +36,12 @@ export const HUB_CLOSE = {
   takenOver: 4409,
   /** The hello was missing, malformed, or named a protocol the hub does not speak. */
   refused: 4400,
+  /** The agent host's side: the server did not prove it is the agent's relay. */
+  notProven: 4401,
 } as const;
+
+/** How long an agent host waits, once its socket is open, for the relay's proof. */
+const PROOF_TIMEOUT_MS = 10_000;
 
 const placementsSchema = z.record(z.string().min(1), z.string().min(1));
 
@@ -60,6 +68,12 @@ export type HubClientMessage = z.infer<typeof hubClientMessageSchema>;
 export type HubGap = Parameters<SwitchEventStreamDeps['onGap']>[0];
 
 export type HubServerMessage =
+  /**
+   * First on every socket the relay accepts with a signed upgrade
+   * (`relay-auth` in the agent runtime): its proof over the upgrade's nonce.
+   * Nothing is sent to the hub, and nothing from it is acted on, before it.
+   */
+  | { type: 'relay_proof'; proof: string }
   | { type: 'connected' }
   | { type: 'disconnected'; error: string }
   | { type: 'event'; id: number; event: AgentBridgeEvent }
@@ -161,6 +175,14 @@ class HubEventStream implements AgentEventStream {
 
   private async run(): Promise<void> {
     const { signal, log } = this.deps;
+    // Only a relay serves the hub, and only a relay token can be signed for it.
+    if (!isRelayToken(this.deps.creds.token)) {
+      const error =
+        'The agent controller hub takes an agent controller relay token, and this agent host was given another credential; it does not connect.';
+      log.error(error);
+      this.deps.onDisconnected?.({ error });
+      return;
+    }
     let backoff = INITIAL_BACKOFF_MS;
     let failures = 0;
     while (!signal.aborted && !this.standingDown) {
@@ -192,8 +214,11 @@ class HubEventStream implements AgentEventStream {
       }
       failures++;
       // The first failure, then powers of two: a long outage costs a few lines.
-      if ((failures & (failures - 1)) === 0)
-        log.warn(`The agent controller hub is unreachable (${error}); retrying.`);
+      if ((failures & (failures - 1)) === 0) {
+        if (code === HUB_CLOSE.notProven)
+          log.error(`The agent controller hub is not trusted (${error}); retrying.`);
+        else log.warn(`The agent controller hub is unreachable (${error}); retrying.`);
+      }
       const wait = code === HUB_CLOSE.restarting ? INITIAL_BACKOFF_MS : backoff;
       await sleep(Math.round(wait * (0.5 + Math.random() * 0.5)), signal);
       backoff = Math.min(backoff * 2, MAX_BACKOFF_MS);
@@ -207,15 +232,26 @@ class HubEventStream implements AgentEventStream {
     return new Promise((resolve) => {
       const Socket = (globalThis as { WebSocket?: HeaderedWebSocket }).WebSocket;
       if (!Socket) throw new Error('The agent controller hub needs Node 22 or newer.');
-      const socket = new Socket(this.url, {
-        headers: { Authorization: `Bearer ${this.deps.creds.token}` },
-      });
-      this.socket = socket;
+      const { token, agentId } = this.deps.creds;
+      // The token is never sent: the upgrade is signed, and the relay proves
+      // itself before the hello.
+      const target = new URL(this.url);
+      const signed = signRelayRequest(token, agentId, 'GET', `${target.pathname}${target.search}`);
+      const socket = new Socket(this.url, { headers: { Authorization: signed.authorization } });
       let helloed = false;
+      let proven = false;
+      let refusal = '';
+      const refuse = (detail: string) => {
+        refusal = new RelayNotProvenError(target.origin, detail).message;
+        socket.close(HUB_CLOSE.notProven, 'the relay did not prove itself');
+      };
+      const proofTimer = setTimeout(() => refuse('no proof in time'), PROOF_TIMEOUT_MS);
       const abort = () => socket.close(1000, 'the agent host is stopping');
       this.deps.signal.addEventListener('abort', abort, { once: true });
-      socket.addEventListener('open', () => {
+      const sayHello = () => {
         helloed = true;
+        // Only now: the placements go nowhere the relay has not proved to be.
+        this.socket = socket;
         socket.send(
           JSON.stringify({
             type: 'hello',
@@ -230,15 +266,29 @@ class HubEventStream implements AgentEventStream {
           socket.send(text);
           return true;
         });
-      });
+      };
       socket.addEventListener('message', (message) => {
+        if (refusal) return;
         let parsed: HubServerMessage;
         try {
           parsed = JSON.parse(String(message.data)) as HubServerMessage;
         } catch {
+          if (!proven) return refuse('its first message is not JSON');
           this.deps.log.error('Dropped a message from the agent controller hub that is not JSON');
           return;
         }
+        if (!proven) {
+          if (parsed.type !== 'relay_proof')
+            return refuse(
+              `its first message is ${String((parsed as { type?: unknown }).type)}, not its proof`
+            );
+          if (!signed.proven(parsed.proof)) return refuse('its proof is wrong');
+          proven = true;
+          clearTimeout(proofTimer);
+          sayHello();
+          return;
+        }
+        if (parsed.type === 'relay_proof') return;
         // An event's handler may itself be waiting on the valve, so valve
         // messages never queue behind events. Off a box, nothing sends one.
         if (parsed.type === 'valve') {
@@ -254,6 +304,7 @@ class HubEventStream implements AgentEventStream {
         this.handling = this.handling.then(() => this.handle(socket, parsed));
       });
       socket.addEventListener('close', (event) => {
+        clearTimeout(proofTimer);
         this.deps.signal.removeEventListener('abort', abort);
         if (this.socket === socket) {
           this.socket = null;
@@ -266,7 +317,8 @@ class HubEventStream implements AgentEventStream {
               'the agent controller hub closed before it took the placements; they are stated again when it reconnects',
           });
         this.placementCalls.clear();
-        resolve({ code: event.code, reason: event.reason, helloed });
+        if (refusal) resolve({ code: HUB_CLOSE.notProven, reason: refusal, helloed: false });
+        else resolve({ code: event.code, reason: event.reason, helloed });
       });
       // A failed handshake also closes; the close says what happened.
       socket.addEventListener('error', () => {});
@@ -277,7 +329,8 @@ class HubEventStream implements AgentEventStream {
     const { deps } = this;
     if (message.type === 'connected') return deps.onConnected?.();
     if (message.type === 'disconnected') return deps.onDisconnected?.({ error: message.error });
-    if (message.type === 'result' || message.type === 'valve') return;
+    if (message.type === 'result' || message.type === 'valve' || message.type === 'relay_proof')
+      return;
     let error: string | undefined;
     try {
       switch (message.type) {
