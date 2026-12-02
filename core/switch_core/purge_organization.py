@@ -6,6 +6,11 @@ holds for it, when its owner asks (`accounts/organization_purge.py`).
 - `switch-purge-organization ORGANIZATION --execute --request REFERENCE`
   purges it. `REFERENCE` says which request this answers (a ticket or
   similar reference) and is kept in the server's audit log.
+- `switch-purge-organization ORGANIZATION --export PATH --request REFERENCE`
+  writes everything Switch holds for it to a new zip archive at `PATH`
+  (`accounts/organization_export.py`), before or instead of a purge. It
+  changes nothing but the server's audit log, which records the export and
+  `REFERENCE`, and refuses a `PATH` that exists.
 
 `ORGANIZATION` is its id, slug or WorkOS organization id. Before it
 deletes anything it has Switch Trust delete what it holds, and once
@@ -14,10 +19,12 @@ Switch's side is done it takes the organization out of WorkOS
 
 Exit codes:
 
-- `0`: done, in Switch and outside it.
+- `0`: done, in Switch and outside it; for `--export`, the archive written.
 - `1`: refused, or something failed (an account, a WorkOS or Switch Trust
-  call). Run the same command again to retry. A Switch Trust deletion that
-  fails stops the run before anything in Switch is deleted.
+  call; for `--export`, an existing `PATH` or a failed read, with nothing
+  left at `PATH`). Run the same command again to retry. A Switch Trust
+  deletion that fails stops the run before anything in Switch is deleted.
+- `2`: the options given don't go together.
 - `3`: waiting for something outside Switch (a cloud machine being torn
   down, a service token its vendor has not yet revoked); nothing deleted
   yet. Run the same command again later.
@@ -41,9 +48,16 @@ import asyncio
 import logging
 import sys
 import uuid
+from pathlib import Path
+from typing import TYPE_CHECKING
 
 import telegram
 
+from switch_core.accounts.organization_export import (
+    ExportReceipt,
+    ExportRefused,
+    OrganizationExport,
+)
 from switch_core.accounts.organization_purge import (
     OrganizationPurge,
     PurgeOutcome,
@@ -99,6 +113,9 @@ from switch_core.outbound import guarded_async_client
 from switch_core.signals import SignalBus
 from switch_core.trust.client import GuardrailsCheckError
 from switch_core.trust.setup import build_trust_client
+
+if TYPE_CHECKING:
+    from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
 logger = logging.getLogger(__name__)
 
@@ -429,9 +446,50 @@ async def execute(
     return EXIT_LEFT_BY_HAND if elsewhere_outcome.left_by_hand else 0
 
 
+def _print_receipt(receipt: ExportReceipt) -> None:
+    print(f"Exported organization {receipt.slug} ({receipt.organization_id})")
+    print(f"  to {receipt.path}")
+    print(f"  SHA-256: {receipt.sha256}")
+    print(f"\nWorkspaces ({len(receipt.workspaces)}):")
+    for workspace in receipt.workspaces:
+        print(f"  {workspace.slug} ({workspace.id}): {workspace.name}")
+    print("\nRows:")
+    for table, count in sorted(receipt.rows.items()):
+        if count:
+            print(f"  {table}: {count}")
+    print(
+        f"\nAttachments: {receipt.attachments} file(s), "
+        f"{receipt.attachment_bytes} bytes."
+    )
+    print(
+        "\nThe manifest lists what was left out and why, and what Switch does "
+        "not hold (Switch Trust, WorkOS, hosted machine disks, messaging "
+        "platforms). Nothing changed but the server's audit log."
+    )
+
+
+async def export(
+    session_factory: async_sessionmaker[AsyncSession],
+    engine: AsyncEngine,
+    arguments: argparse.Namespace,
+) -> int:
+    """Write the archive `--export` asks for, print the receipt, and return
+    the exit code."""
+    try:
+        receipt = await OrganizationExport(
+            session_factory=session_factory, engine=engine
+        ).run(arguments.organization, Path(arguments.export), arguments.request)
+    except ExportRefused as refused:
+        print(f"Refused: {refused}", file=sys.stderr)
+        return 1
+    _print_receipt(receipt)
+    return 0
+
+
 async def _run(config: SwitchConfig, arguments: argparse.Namespace) -> int:
-    if arguments.execute and not arguments.request:
-        print("--execute needs --request REFERENCE", file=sys.stderr)
+    if (arguments.execute or arguments.export) and not arguments.request:
+        flag = "--execute" if arguments.execute else "--export"
+        print(f"{flag} needs --request REFERENCE", file=sys.stderr)
         return 2
     engine = create_engine_from_config(config)
     try:
@@ -444,6 +502,11 @@ async def _run(config: SwitchConfig, arguments: argparse.Namespace) -> int:
         print(f"Refused: {error}", file=sys.stderr)
         return 1
     session_factory = create_session_factory(engine)
+    if arguments.export:
+        try:
+            return await export(session_factory, engine, arguments)
+        finally:
+            await engine.dispose()
     trust_client, trust_http = build_trust_client(session_factory, config)
     announcer = Announcer(session_factory)
     signals = SignalBus(
@@ -538,15 +601,23 @@ def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
     parser = argparse.ArgumentParser(
         prog="switch-purge-organization",
-        description="Delete an organization and everything Switch holds for it.",
+        description="Delete an organization and everything Switch holds for "
+        "it, or export it.",
     )
     parser.add_argument(
         "organization", help="The organization's id, slug or WorkOS organization id."
     )
-    parser.add_argument(
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument(
         "--execute",
         action="store_true",
         help="Purge it. Without this, only show what would go.",
+    )
+    mode.add_argument(
+        "--export",
+        metavar="PATH",
+        help="Write everything Switch holds for it to a new zip archive at "
+        "PATH, changing nothing else.",
     )
     parser.add_argument(
         "--request",
