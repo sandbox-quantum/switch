@@ -1,7 +1,8 @@
-import { motion, useAnimate, useReducedMotion } from 'motion/react';
+import { type Transition, motion, useAnimate, useReducedMotion } from 'motion/react';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { BuddyFace, useBuddyExpression } from './buddy-face';
-import { INTRO_BUBBLE_CLASS, IntroBubbles, buddyIntroLines } from './buddy-intro-lines';
+import { BuddyAvatar } from './buddy-mark';
+import { INTRO_BUBBLE_CLASS, IntroBubbles } from './buddy-intro-lines';
 
 /**
  * Meet switch-buddy's opening, as a short scene:
@@ -56,6 +57,18 @@ const TYPING_LEAD = 0.09;
 const ENTER_SPRING = { type: 'spring', stiffness: 170, damping: 21, mass: 1 } as const;
 const TEXT_SPRING = { type: 'spring', stiffness: 260, damping: 26 } as const;
 const BUBBLE_SPRING = { type: 'spring', stiffness: 480, damping: 19, mass: 0.9 } as const;
+
+/** How a chat bubble arrives: where it starts from, and how it gets to rest. */
+export type BubbleEntrance = {
+  from: { opacity: number; scale: number; y: number };
+  transition: Transition;
+};
+
+/** Meet switch-buddy's bubbles: popping up from small, with a bounce. */
+export const SPRINGY_BUBBLE: BubbleEntrance = {
+  from: { opacity: 0, scale: 0.6, y: 10 },
+  transition: { ...BUBBLE_SPRING, opacity: { duration: 0.14 } },
+};
 const LAYOUT_SPRING = { type: 'spring', stiffness: 150, damping: 24 } as const;
 
 function seconds(value: number): Promise<void> {
@@ -63,15 +76,19 @@ function seconds(value: number): Promise<void> {
 }
 
 export function MeetBuddyIntro({
-  firstName,
-  here,
+  avatar,
+  lines,
+  lastLineId,
   play,
   onPlayed,
   after,
 }: {
-  firstName: string | null;
-  /** Where the person is meeting it (`buddyIntroLines`). */
-  here: string;
+  /** Whether switch-buddy also sits beside its lines, as a chat's avatar. */
+  avatar: boolean;
+  /** What it says, one bubble each (`buddyIntroLines`). */
+  lines: string[];
+  /** A `layoutId` for the last line, so the page after can carry it on; null for none. */
+  lastLineId: string | null;
   play: boolean;
   onPlayed: () => void;
   /** Drawn under the lines once they are all said, as the last turn of the chat. */
@@ -88,7 +105,6 @@ export function MeetBuddyIntro({
   const talking = talkingState || !animated;
   const bubble = animated ? bubbleState : Number.POSITIVE_INFINITY;
   const expression = useBuddyExpression(landed && !reduced);
-  const lines = buddyIntroLines(firstName, here);
   const playedRef = useRef(onPlayed);
   playedRef.current = onPlayed;
 
@@ -161,6 +177,7 @@ export function MeetBuddyIntro({
   return (
     <div ref={scope} className="contents">
       <motion.div
+        layoutId="buddy-header"
         layout={animated ? 'position' : false}
         transition={LAYOUT_SPRING}
         className="flex flex-col items-center gap-2 text-center"
@@ -215,9 +232,23 @@ export function MeetBuddyIntro({
       </motion.div>
       {talking && (
         <IntroBubbles>
+          {avatar && (
+            <motion.span
+              layoutId="buddy-avatar"
+              className="absolute -left-[72px] top-0 hidden sm:block"
+              initial={animated ? { opacity: 0, y: 4 } : false}
+              animate={{ opacity: 1, y: 0 }}
+              transition={{ duration: 0.4, ease: 'easeOut' }}
+            >
+              <BuddyAvatar />
+            </motion.span>
+          )}
           {lines.map((line, index) => (
             <TypedBubble
               key={line}
+              className={INTRO_BUBBLE_CLASS}
+              entrance={SPRINGY_BUBBLE}
+              layoutId={index === lines.length - 1 ? lastLineId : null}
               text={line}
               state={index < bubble ? 'done' : index === bubble ? 'typing' : 'waiting'}
               animated={animated}
@@ -244,14 +275,21 @@ export function MeetBuddyIntro({
 /**
  * One line as a chat bubble. It holds its full size from the start, the text
  * still to come drawn transparent, so nothing around it moves as it types.
- * Screen readers get the whole line at once.
+ * Screen readers get the whole line at once; once typed, it is plain text.
  */
-function TypedBubble({
+export function TypedBubble({
+  className,
+  entrance,
+  layoutId,
   text,
   state,
   animated,
   onTyped,
 }: {
+  className: string;
+  entrance: BubbleEntrance;
+  /** Carries the bubble on to where a bubble with the same id appears next; null for none. */
+  layoutId: string | null;
   text: string;
   state: 'waiting' | 'typing' | 'done';
   animated: boolean;
@@ -289,19 +327,24 @@ function TypedBubble({
   const shown = state === 'done' ? text.length : state === 'waiting' ? 0 : typed;
   return (
     <motion.p
-      className={INTRO_BUBBLE_CLASS}
+      layoutId={layoutId ?? undefined}
+      className={className}
       style={{ transformOrigin: '0% 100%' }}
-      initial={animated ? { opacity: 0, scale: 0.6, y: 10 } : false}
-      animate={
-        state === 'waiting' ? { opacity: 0, scale: 0.6, y: 10 } : { opacity: 1, scale: 1, y: 0 }
-      }
-      transition={{ ...BUBBLE_SPRING, opacity: { duration: 0.14 } }}
+      initial={animated ? entrance.from : false}
+      animate={state === 'waiting' ? entrance.from : { opacity: 1, scale: 1, y: 0 }}
+      transition={entrance.transition}
     >
-      <span className="sr-only">{text}</span>
-      <span aria-hidden>
-        {text.slice(0, shown)}
-        <span className="text-transparent">{text.slice(shown)}</span>
-      </span>
+      {shown >= text.length ? (
+        text
+      ) : (
+        <>
+          <span className="sr-only">{text}</span>
+          <span aria-hidden>
+            {text.slice(0, shown)}
+            <span className="text-transparent">{text.slice(shown)}</span>
+          </span>
+        </>
+      )}
     </motion.p>
   );
 }

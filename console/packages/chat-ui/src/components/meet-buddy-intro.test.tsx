@@ -2,6 +2,7 @@ import { act, cleanup, render, screen } from '@testing-library/react';
 import { StrictMode, useEffect, useRef, useState } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { MeetBuddyIntro } from './meet-buddy-intro';
+import { buddyIntroLines } from './buddy-intro-lines';
 
 /** Holds "played" in a ref and re-renders on its own, like a page that polls. */
 function Host({ onPlayed }: { onPlayed: () => void }) {
@@ -13,8 +14,9 @@ function Host({ onPlayed }: { onPlayed: () => void }) {
   }, []);
   return (
     <MeetBuddyIntro
-      firstName="Max"
-      here="the dashboard"
+      avatar={false}
+      lastLineId={null}
+      lines={buddyIntroLines('Max', 'the dashboard')}
       play={!played.current}
       onPlayed={() => {
         played.current = true;
@@ -51,8 +53,9 @@ describe('MeetBuddyIntro', () => {
     vi.useFakeTimers();
     const intro = (play: boolean) => (
       <MeetBuddyIntro
-        firstName="Max"
-        here="the dashboard"
+        avatar={false}
+        lastLineId={null}
+        lines={buddyIntroLines('Max', 'the dashboard')}
         play={play}
         onPlayed={() => {}}
         after={<p data-testid="after">pick</p>}
