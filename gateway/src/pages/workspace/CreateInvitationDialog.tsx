@@ -2,6 +2,7 @@ import ChevronLeft from "@mui/icons-material/ChevronLeft";
 import CloseOutlined from "@mui/icons-material/CloseOutlined";
 import ContentCopy from "@mui/icons-material/ContentCopy";
 import LinkOutlined from "@mui/icons-material/LinkOutlined";
+import WarningAmberOutlined from "@mui/icons-material/WarningAmberOutlined";
 import {
   Alert,
   Autocomplete,
@@ -20,11 +21,13 @@ import {
   Stack,
   TextField,
   Tooltip,
+  Typography,
 } from "@mui/material";
 import { useCallback, useState } from "react";
 import {
   type CreateInvitationInput,
   type CreatedInvitation,
+  type Invitation,
   type TenantRole,
   createInvitation,
   inviteToOrganizationWorkspace,
@@ -82,7 +85,7 @@ type View =
   | { kind: "email" }
   | { kind: "link" }
   | { kind: "emailsDone"; outcomes: EmailOutcome[] }
-  | { kind: "linkDone"; link: string };
+  | { kind: "linkDone"; link: string; created: CreatedInvitation };
 
 interface Props {
   open: boolean;
@@ -176,6 +179,7 @@ export default function CreateInvitationDialog({
       setView({
         kind: "linkDone",
         link: inviteUrl(window.location.origin, created.token),
+        created,
       });
       announceInvitationCreated();
     } catch (err) {
@@ -325,12 +329,12 @@ export default function CreateInvitationDialog({
         )}
 
         {view.kind === "linkDone" && (
-          <Stack spacing={2} sx={{ pt: 1 }}>
-            <Alert severity="success">
-              Anyone with this link can join until it expires or runs out of uses. It is shown only
-              once.
-            </Alert>
+          <Stack spacing={1.5} sx={{ pt: 1 }}>
             <CopyableLink label="Invite link" link={view.link} />
+            <Typography variant="body2" color="text.secondary">
+              {linkSummary(view.created)}
+            </Typography>
+            <ShownOnceNote />
           </Stack>
         )}
 
@@ -370,6 +374,13 @@ export default function CreateInvitationDialog({
                     : "Create invite"}
             </Button>
           </>
+        ) : view.kind === "linkDone" ? (
+          <>
+            <Button onClick={handleClose} variant="outlined">
+              Done
+            </Button>
+            <CopyLinkButton link={view.link} />
+          </>
         ) : (
           <Button onClick={handleClose} variant="contained">
             Done
@@ -377,6 +388,52 @@ export default function CreateInvitationDialog({
         )}
       </DialogActions>
     </Dialog>
+  );
+}
+
+const SHORT_DATE = new Intl.DateTimeFormat("en-GB", {
+  day: "numeric",
+  month: "short",
+  year: "numeric",
+});
+
+/** What a shareable link grants, said under it: "Joins as Member. Expires
+ * 9 Dec 2026. 10 uses". */
+export function linkSummary(invitation: Invitation): string {
+  const uses = invitation.uses_remaining === 1 ? "1 use" : `${invitation.uses_remaining} uses`;
+  return `Joins as ${workspaceRoleLabel(invitation.role)}. Expires ${SHORT_DATE.format(
+    new Date(invitation.expires_at),
+  )}. ${uses}`;
+}
+
+/** The server keeps only a hash of a link, so it can't be shown again. */
+export function ShownOnceNote({ several = false }: { several?: boolean }) {
+  return (
+    <Stack direction="row" spacing={1} sx={{ alignItems: "center", color: "warning.main" }}>
+      <WarningAmberOutlined fontSize="small" />
+      <Typography variant="body2">
+        {several
+          ? "Shown once. Copy them before you close this."
+          : "Shown once. Copy it before you close this."}
+      </Typography>
+    </Stack>
+  );
+}
+
+/** The main action once a link is made: copy it. */
+export function CopyLinkButton({ link }: { link: string }) {
+  const [copied, setCopied] = useState(false);
+  return (
+    <Button
+      variant="contained"
+      startIcon={<ContentCopy />}
+      onClick={async () => {
+        await navigator.clipboard.writeText(link);
+        setCopied(true);
+      }}
+    >
+      {copied ? "Copied" : "Copy link"}
+    </Button>
   );
 }
 
@@ -437,14 +494,15 @@ function EmailOutcomes({ outcomes }: { outcomes: EmailOutcome[] }) {
       )}
       {toPassOn.length > 0 && (
         <Stack spacing={1.5}>
-          <Alert severity={failedToSend ? "error" : "warning"}>
+          <Alert severity={failedToSend ? "error" : "info"}>
             {failedToSend
-              ? "Some e-mails could not be sent. Those invites were made: send each person their link yourself. Each link is shown only once."
-              : "No e-mail was sent — e-mail isn't set up here. Send each person their link yourself. Each link is shown only once."}
+              ? "Some e-mails could not be sent. Send those people their link yourself. Invitations expire in 1 week."
+              : "No e-mail was sent — e-mail isn't set up here. Send each person their link. Invitations expire in 1 week."}
           </Alert>
           {toPassOn.map((o) => (
             <CopyableLink key={o.email} label={o.email} link={o.link} />
           ))}
+          <ShownOnceNote several={toPassOn.length > 1} />
         </Stack>
       )}
       {refused.length > 0 && (

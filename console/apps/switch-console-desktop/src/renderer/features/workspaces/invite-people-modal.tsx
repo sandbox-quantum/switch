@@ -25,7 +25,7 @@ import {
 } from '@switch-console/chat-ui/primitives/select';
 import { Spinner } from '@switch-console/chat-ui/primitives/spinner';
 import { useQuery, useQueryClient, type UseQueryResult } from '@tanstack/react-query';
-import { ChevronLeft, Link2, TriangleAlert, X } from 'lucide-react';
+import { Check, ChevronLeft, Copy, Link2, TriangleAlert, X } from 'lucide-react';
 import { observer } from 'mobx-react-lite';
 import { useEffect, useRef, useState } from 'react';
 import { switchServersStore } from '@renderer/features/switch-servers/switch-servers-store';
@@ -521,14 +521,10 @@ export const InvitePeopleModal = observer(function InvitePeopleModal({
         )}
 
         {view.kind === 'linkDone' && (
-          <div className="flex flex-col gap-3">
-            <Alert variant="default">
-              <AlertDescription>
-                Anyone with this link can join until it expires or runs out of uses. It is shown
-                only once.
-              </AlertDescription>
-            </Alert>
+          <div className="flex flex-col gap-2">
             <CopyableLink id="invite-people-link" label="Invite link" link={view.created.link} />
+            <p className="text-sm text-foreground-muted">{linkSummary(view.created.invitation)}</p>
+            <ShownOnceNote />
           </div>
         )}
 
@@ -597,6 +593,13 @@ export const InvitePeopleModal = observer(function InvitePeopleModal({
               </ConfirmButton>
             )}
           </>
+        ) : view.kind === 'linkDone' ? (
+          <>
+            <Button variant="outline" onClick={onClose}>
+              Done
+            </Button>
+            <CopyLinkButton link={view.created.link} />
+          </>
         ) : (
           <>
             <Button variant="outline" onClick={startAgain}>
@@ -609,6 +612,50 @@ export const InvitePeopleModal = observer(function InvitePeopleModal({
     </>
   );
 });
+
+const SHORT_DATE = new Intl.DateTimeFormat('en-GB', {
+  day: 'numeric',
+  month: 'short',
+  year: 'numeric',
+});
+
+/** What a shareable link grants, said under it: "Joins as Member. Expires
+ * 9 Dec 2026. 10 uses". */
+function linkSummary(invitation: Invitation): string {
+  const uses = invitation.usesRemaining === 1 ? '1 use' : `${invitation.usesRemaining} uses`;
+  return `Joins as ${ROLE_LABEL[invitation.role]}. Expires ${SHORT_DATE.format(
+    new Date(invitation.expiresAt)
+  )}. ${uses}`;
+}
+
+/** The server keeps only a hash of a link, so it can't be shown again. */
+function ShownOnceNote({ several = false }: { several?: boolean }) {
+  return (
+    <p className="flex items-center gap-1.5 text-sm text-foreground-warning">
+      <TriangleAlert className="size-4 shrink-0" />
+      {several
+        ? 'Shown once. Copy them before you close this.'
+        : 'Shown once. Copy it before you close this.'}
+    </p>
+  );
+}
+
+/** The main action once a link is made: copy it. */
+function CopyLinkButton({ link }: { link: string }) {
+  const [copied, setCopied] = useState(false);
+  return (
+    <Button
+      onClick={() =>
+        void navigator.clipboard.writeText(link).then(() => {
+          setCopied(true);
+        })
+      }
+    >
+      {copied ? <Check className="size-4" /> : <Copy className="size-4" />}
+      {copied ? 'Copied' : 'Copy link'}
+    </Button>
+  );
+}
 
 function CopyableLink({ id, label, link }: { id: string; label: string; link: string }) {
   return (
@@ -646,12 +693,12 @@ function EmailOutcomes({ outcomes }: { outcomes: EmailOutcome[] }) {
       )}
       {toPassOn.length > 0 && (
         <>
-          <Alert variant={failedToSend ? 'destructive' : 'warning'}>
-            <TriangleAlert />
+          <Alert variant={failedToSend ? 'destructive' : 'default'}>
+            {failedToSend && <TriangleAlert />}
             <AlertDescription>
               {failedToSend
-                ? 'Some e-mails could not be sent. Those invites were made: send each person their link yourself. Each link is shown only once.'
-                : 'No e-mail was sent. Send each person their link yourself; each one opens it in a browser. Each link is shown only once.'}
+                ? 'Some e-mails could not be sent. Send those people their link yourself. Invitations expire in 1 week.'
+                : 'No e-mail was sent. Send each person their link; they open it in a browser. Invitations expire in 1 week.'}
             </AlertDescription>
           </Alert>
           {toPassOn.map((o, index) => (
@@ -662,6 +709,7 @@ function EmailOutcomes({ outcomes }: { outcomes: EmailOutcome[] }) {
               link={o.created.link}
             />
           ))}
+          <ShownOnceNote several={toPassOn.length > 1} />
         </>
       )}
       {refused.length > 0 && (

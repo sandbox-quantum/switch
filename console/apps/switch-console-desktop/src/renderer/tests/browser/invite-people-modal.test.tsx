@@ -305,7 +305,10 @@ describe('the invite-people modal', () => {
       expiresInHours: 168,
       usesRemaining: 25,
     });
-    expect(el.textContent).toContain('Anyone with this link can join');
+    expect(el.textContent).toContain('Joins as Member.');
+    expect(el.textContent).toContain('25 uses');
+    expect(el.textContent).toContain('Shown once. Copy it before you close this.');
+    expect(button(el, 'Copy link')).toBeDefined();
     expect(el.querySelector<HTMLInputElement>('#invite-people-link')!.value).toContain('tok-2');
   });
 

@@ -186,6 +186,10 @@ describe("CreateInvitationDialog", () => {
     fireEvent.click(screen.getByRole("button", { name: "Create link" }));
 
     expect(await screen.findByDisplayValue(/\/invite#token=tok-anyone$/)).toBeTruthy();
+    // What the link grants, as the server made it, and that it won't be shown again.
+    expect(screen.getByText("Joins as Member. Expires 1 Jan 2030. 1 use")).toBeTruthy();
+    expect(screen.getByText("Shown once. Copy it before you close this.")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Copy link" })).toBeTruthy();
     expect(sentBodies(fetchMock)).toEqual([
       { role: "admin", email: null, expires_in_hours: 720, uses_remaining: 25 },
     ]);

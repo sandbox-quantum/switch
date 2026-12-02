@@ -29,7 +29,7 @@ import {
 } from "../../data/api";
 import { inviteUrl } from "../../data/sessionState";
 import { EM_DASH, formatDate, formatDateTime } from "../../theme/format";
-import { CopyableLink } from "./CreateInvitationDialog";
+import { CopyLinkButton, CopyableLink, ShownOnceNote } from "./CreateInvitationDialog";
 import { useInvitationCreated } from "./invitationEvents";
 import { workspaceRoleLabel } from "./roles";
 import { useLoad } from "./useLoad";
@@ -346,32 +346,40 @@ export default function InviteLinksSection({ tenantId, inOrganization, members }
  * (no mail here, or the e-mail failed), shown now as it can't be later. */
 function ResentDialog({ created, onClose }: { created: CreatedInvitation; onClose: () => void }) {
   const sent = created.email_delivery === "sent";
+  const link = inviteUrl(window.location.origin, created.token);
   return (
     <Dialog open onClose={onClose} maxWidth="sm" fullWidth>
       <DialogTitle>Invite resent</DialogTitle>
       <DialogContent>
-        <Stack spacing={2} sx={{ pt: 1 }}>
+        <Stack spacing={1.5} sx={{ pt: 1 }}>
           {sent ? (
             <Alert severity="success">A new invite was e-mailed to {created.email}.</Alert>
           ) : (
             <>
-              <Alert severity={created.email_delivery === "failed" ? "error" : "warning"}>
+              <Alert severity={created.email_delivery === "failed" ? "error" : "info"}>
                 {created.email_delivery === "failed"
-                  ? `Sending the e-mail to ${created.email} failed. Send them this link yourself.`
-                  : `No e-mail was sent — e-mail isn't set up here. Send ${created.email} this link yourself.`}
+                  ? `Sending the e-mail to ${created.email} failed. Send them this link yourself. It expires in 1 week.`
+                  : `No e-mail was sent — e-mail isn't set up here. Send ${created.email} this link. It expires in 1 week.`}
               </Alert>
-              <CopyableLink
-                label={created.email ?? "Invite link"}
-                link={inviteUrl(window.location.origin, created.token)}
-              />
+              <CopyableLink label={created.email ?? "Invite link"} link={link} />
+              <ShownOnceNote />
             </>
           )}
         </Stack>
       </DialogContent>
       <DialogActions sx={{ px: 3, pb: 2 }}>
-        <Button onClick={onClose} variant="contained">
-          Done
-        </Button>
+        {sent ? (
+          <Button onClick={onClose} variant="contained">
+            Done
+          </Button>
+        ) : (
+          <>
+            <Button onClick={onClose} variant="outlined">
+              Done
+            </Button>
+            <CopyLinkButton link={link} />
+          </>
+        )}
       </DialogActions>
     </Dialog>
   );
