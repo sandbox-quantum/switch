@@ -1155,6 +1155,10 @@
   ],
   [
    "POST",
+   "/telemetry/events"
+  ],
+  [
+   "POST",
    "/template-runs/{root_room_id}/continue"
   ],
   [

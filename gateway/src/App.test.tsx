@@ -2,6 +2,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import { MemoryRouter, useLocation } from "react-router";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { AppRoutes } from "./App";
+import { preferReducedMotion } from "./test/reducedMotion";
 import type { Session, TenantMembership } from "./data/api";
 import { AuthProvider } from "./data/AuthContext";
 import { gatewayFetch } from "./data/gatewayFetch";
@@ -23,6 +24,9 @@ vi.mock("./pages/auth/handOff", async (importOriginal) => ({
   leaveFor: vi.fn(),
 }));
 import { OPERATOR_ELSEWHERE, keepLinkForSignIn } from "./data/workspaceLink";
+
+// Before each test, since some unstub every global after theirs.
+beforeEach(() => preferReducedMotion());
 
 const acme: TenantMembership = {
   id: "t1",
@@ -973,6 +977,18 @@ describe("the layout", () => {
       expect(trust.getAttribute("target")).toBe("_blank");
       fireEvent.click(rooms);
       await waitFor(() => expect(screen.queryByRole("menu", { name: "Switch product" })).toBeNull());
+    });
+
+    it("offers the Switch Trust the server pairs with", async () => {
+      const routes = signedInAs("member");
+      const [status, body] = routes["/auth/session"];
+      routes["/auth/session"] = [status, { ...(body as object), trust_url: "https://trust.example.test" }];
+      mockFetch(routes);
+      renderAt("/rooms");
+      fireEvent.click(await screen.findByRole("button", { name: "Rooms" }));
+      const menu = await screen.findByRole("menu", { name: "Switch product" });
+      const trust = within(menu).getByRole("menuitemradio", { name: /^Trust/ });
+      expect(trust.getAttribute("href")).toBe("https://trust.example.test");
     });
 
     it("names only the workspace where it belongs to no organization", async () => {

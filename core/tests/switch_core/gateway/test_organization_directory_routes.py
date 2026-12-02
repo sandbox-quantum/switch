@@ -121,6 +121,11 @@ class _Directory:
     ) -> list[DirectoryMembership] | None:
         return []
 
+    async def linkable_organization(
+        self, workos_organization_id: str
+    ) -> DirectoryOrganization | None:
+        return None
+
     async def created_by(self, workos_organization_id: str) -> str | None:
         return None
 
@@ -240,6 +245,7 @@ def _creating_with(
         gateway_signup_mode="open",
         gateway_max_workspaces_per_user=3,
         organizations_created_in_directory=True,
+        trust_app_url="https://app.switchagents.ai",
         one_organization_one_workspace=True,
         dashboard_base_url="https://rooms.example.test",
         gateway_onboarding_enabled=False,

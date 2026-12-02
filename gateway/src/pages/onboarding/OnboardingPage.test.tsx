@@ -1,7 +1,11 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAuth } from "../../data/AuthContext";
 import OnboardingPage from "./OnboardingPage";
+import { preferReducedMotion } from "../../test/reducedMotion";
+
+// Before each test, since some unstub every global after theirs.
+beforeEach(() => preferReducedMotion());
 
 vi.mock("../../data/AuthContext", () => ({ useAuth: vi.fn() }));
 
@@ -254,7 +258,7 @@ describe("OnboardingPage where organizations are kept in the shared account", ()
     render(<OnboardingPage />);
 
     expect(await screen.findByRole("heading", { name: "Review the license" })).toBeTruthy();
-    expect(screen.queryByLabelText(/What's your organization called/)).toBeNull();
+    expect(screen.queryByLabelText(/^Organization name/)).toBeNull();
     // Where the dashboard doesn't onboard people nothing follows the
     // organization, so there are no sign-up steps.
     expect(screen.queryByLabelText("Sign-up steps")).toBeNull();
@@ -288,10 +292,10 @@ describe("OnboardingPage where organizations are kept in the shared account", ()
     render(<OnboardingPage />);
 
     expect(await screen.findByRole("heading", { name: "Welcome to Switch Rooms!" })).toBeTruthy();
-    fireEvent.change(screen.getByLabelText(/What's your organization called/), {
+    fireEvent.change(screen.getByLabelText(/^Organization name/), {
       target: { value: "  Acme  " },
     });
-    fireEvent.click(screen.getByRole("button", { name: "Get started" }));
+    fireEvent.click(screen.getByRole("button", { name: "Create organization" }));
 
     expect(await screen.findByText(/already created an organization, Acme/)).toBeTruthy();
     expect(bodies).toEqual([{ name: "Acme" }]);
@@ -302,12 +306,12 @@ describe("OnboardingPage where organizations are kept in the shared account", ()
     signedInHere(true);
     render(<OnboardingPage />);
 
-    fireEvent.change(await screen.findByLabelText(/What's your organization called/), {
+    fireEvent.change(await screen.findByLabelText(/^Organization name/), {
       target: { value: 'Acme "Labs"' },
     });
 
     expect(screen.getByText(/Leave out double quotes/)).toBeTruthy();
-    expect((screen.getByRole("button", { name: "Get started" }) as HTMLButtonElement).disabled).toBe(
+    expect((screen.getByRole("button", { name: "Create organization" }) as HTMLButtonElement).disabled).toBe(
       true,
     );
   });
@@ -332,10 +336,10 @@ describe("OnboardingPage where organizations are kept in the shared account", ()
     signedInHere(true);
     render(<OnboardingPage />);
 
-    fireEvent.change(await screen.findByLabelText(/What's your organization called/), {
+    fireEvent.change(await screen.findByLabelText(/^Organization name/), {
       target: { value: "Acme" },
     });
-    fireEvent.click(screen.getByRole("button", { name: "Get started" }));
+    fireEvent.click(screen.getByRole("button", { name: "Create organization" }));
 
     const again = await screen.findByRole("button", { name: "Sign in again" });
     const location = captureNavigation();
@@ -354,7 +358,7 @@ describe("OnboardingPage where organizations are kept in the shared account", ()
     const location = captureNavigation();
     fireEvent.click(screen.getByRole("button", { name: "Sign in again" }));
     expect(location.assign).toHaveBeenCalledWith("/gateway/auth/oidc/login?next=%2F");
-    expect(screen.queryByLabelText(/What's your organization called/)).toBeNull();
+    expect(screen.queryByLabelText(/^Organization name/)).toBeNull();
   });
 });
 
@@ -380,14 +384,14 @@ describe("OnboardingPage when the shared account's organizations can't be read",
     expect(
       await screen.findByRole("heading", { name: "Couldn't check your organizations" }),
     ).toBeTruthy();
-    expect(screen.queryByLabelText(/What's your organization called/)).toBeNull();
+    expect(screen.queryByLabelText(/^Organization name/)).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Try again" }));
     expect(refresh).toHaveBeenCalled();
   });
 });
 
-describe("OnboardingPage for someone in an organization Switch doesn't follow yet", () => {
-  it("says so rather than offering to create one", async () => {
+describe("OnboardingPage for someone in an organization Switch couldn't connect", () => {
+  it("says so and offers signing in again rather than creating one", async () => {
     answer({ "GET /organizations/without-workspace": NONE_LEFT, ...NO_OFFERS });
     vi.mocked(useAuth).mockReturnValue({
       session: {
@@ -406,9 +410,10 @@ describe("OnboardingPage for someone in an organization Switch doesn't follow ye
     render(<OnboardingPage />);
 
     expect(
-      await screen.findByRole("heading", { name: "Your organization isn't on Switch Rooms yet" }),
+      await screen.findByRole("heading", { name: "Switch Rooms couldn't connect your organization" }),
     ).toBeTruthy();
+    expect(screen.getByText("If signing in again does not work, please contact support.")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Sign in again" })).toBeTruthy();
-    expect(screen.queryByLabelText(/What's your organization called/)).toBeNull();
+    expect(screen.queryByLabelText(/^Organization name/)).toBeNull();
   });
 });

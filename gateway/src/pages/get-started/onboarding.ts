@@ -5,7 +5,7 @@ import {
   BUDDY_WELCOME_CHAT_NAME,
   buddyPresetChatGreeting,
   buddyPresetChatRequestId,
-  buddyWelcomeMessage,
+  GATEWAY_BUDDY_WELCOME_MESSAGE,
   isBuddyWelcomeChatName,
 } from "@switch-console/chat-ui/model/buddy-welcome-message";
 import { type ProviderLogin, sealProviderLogin } from "@switch-console/chat-ui/model/seal-login";
@@ -127,10 +127,13 @@ export async function giveMachineLogin(
   return answer.operation.id;
 }
 
+/** What a login the device never took up fails with, as against one it refused. */
+export const LOGIN_NOT_TAKEN_UP = "The cloud device did not take the login up in time. Try again.";
+
 /** How the cloud device took a login up: still working on it, signed in, or why not. */
 export function loginOutcome(controllerId: string, operationId: string): Promise<OperationOutcome> {
   return operationOutcome(controllerId, operationId, {
-    expired: "The cloud device did not take the login up in time. Try again.",
+    expired: LOGIN_NOT_TAKEN_UP,
     failed: "The cloud device could not sign in with that login.",
   });
 }
@@ -259,13 +262,13 @@ export const WELCOME_CHAT = BUDDY_WELCOME_CHAT_NAME;
 /**
  * The buddy's Welcome! chat: the one the person has, else one made now with
  * the buddy's welcome as its first message, along with the four preset topic
- * chats seeded beneath it on first open, as Console makes them.
+ * chats seeded beneath it on first open, as Console makes them. `created`
+ * says it was made now.
  */
 export async function welcomeChat(input: {
   agentId: string;
   agentName: string;
-  firstName: string | null;
-}): Promise<string> {
+}): Promise<{ roomId: string; created: boolean }> {
   const chats = await webChatsClient.listChats();
   const direct = chats.filter(
     (chat) =>
@@ -275,7 +278,7 @@ export async function welcomeChat(input: {
       chat.agents[0]!.id === input.agentId,
   );
   const found = direct.find((chat) => isBuddyWelcomeChatName(chat.name)) ?? direct[0];
-  if (found) return found.roomId;
+  if (found) return { roomId: found.roomId, created: false };
   for (const preset of [...BUDDY_PRESET_CHATS].reverse()) {
     try {
       await webChatsClient.createChat({
@@ -294,7 +297,7 @@ export async function welcomeChat(input: {
     // Fresh id each time so deleting Welcome! and reopening Buddy never hits a
     // 403 on the old request id.
     requestId: crypto.randomUUID(),
-    greeting: buddyWelcomeMessage({ firstName: input.firstName, agentName: input.agentName }),
+    greeting: GATEWAY_BUDDY_WELCOME_MESSAGE,
   });
-  return chat.roomId;
+  return { roomId: chat.roomId, created: true };
 }

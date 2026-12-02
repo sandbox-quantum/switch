@@ -2,19 +2,21 @@
 
 from __future__ import annotations
 
+from switch_core.telemetry.attribution import SOURCE_PROPERTY
 from switch_core.telemetry.catalogue import DEPLOYMENT_KIND_PROPERTY, PropertyValue
+from switch_core.telemetry.pseudonyms import Pseudonyms
 from switch_core.telemetry.service import TelemetryService
 from switch_core.telemetry.sink import TelemetryRecord
 
 
 def declared(record: TelemetryRecord) -> dict[str, PropertyValue]:
-    """The properties the event itself declared, without the one the service
-    adds to every event (`DEPLOYMENT_KIND_PROPERTY`), so a test can compare an
-    event's properties exactly."""
+    """The properties the event itself declared, without the ones the service
+    adds to every event (`DEPLOYMENT_KIND_PROPERTY`, `SOURCE_PROPERTY`), so a
+    test can compare an event's properties exactly."""
     return {
         name: value
         for name, value in record.properties.items()
-        if name != DEPLOYMENT_KIND_PROPERTY
+        if name not in (DEPLOYMENT_KIND_PROPERTY, SOURCE_PROPERTY)
     }
 
 
@@ -50,5 +52,6 @@ def recording_telemetry() -> tuple[TelemetryService, RecordingSink]:
         telemetry_environment="prod",
         telemetry_internal=False,
         deployment_kind="switch_cloud",
+        pseudonyms=Pseudonyms(bytes(32)),
     )
     return service, sink

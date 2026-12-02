@@ -204,6 +204,14 @@ class OrganizationDirectory(Protocol):
         that follow it."""
         ...
 
+    async def linkable_organization(
+        self, workos_organization_id: str
+    ) -> DirectoryOrganization | None:
+        """The directory organization `workos_organization_id` as sign-in
+        links it, or None if Switch must not link it. Raises
+        `DirectoryUnavailable` when the directory cannot be read."""
+        ...
+
     async def created_by(self, workos_organization_id: str) -> str | None:
         """The directory's id for the person who created the organization
         `workos_organization_id`, as the members service recorded it, or None
@@ -325,6 +333,11 @@ class LocalDirectory:
         return NOT_IN_A_DIRECTORY
 
     async def discard_organization(self, organization: DirectoryOrganization) -> None:
+        return None
+
+    async def linkable_organization(
+        self, workos_organization_id: str
+    ) -> DirectoryOrganization | None:
         return None
 
     async def created_by(self, workos_organization_id: str) -> str | None:

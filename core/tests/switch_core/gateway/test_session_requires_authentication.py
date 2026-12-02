@@ -91,6 +91,9 @@ _ROUTES_WITH_NO_TENANT_BOUND = {
     # and its audit event written, in a `tenant_session` of its own.
     ("POST", "/auth/handoff/peek"),
     ("POST", "/auth/handoff/redeem"),
+    # The dashboard's product events, which the sign-in page sends too. Reads
+    # only the global `users` and `revoked_sessions` to say whose they are.
+    ("POST", "/telemetry/events"),
 }
 
 # Every route that does not resolve a tenant, for any reason. `get_current_user`
@@ -117,6 +120,8 @@ _ROUTES_THAT_NEVER_BIND_A_TENANT = {
     ("GET", "/service-connections/{service}/flows/callback"),
     # No caller yet: the sign-in surface and what it hands back.
     ("GET", "/auth/config"),
+    # The dashboard's product events, which the sign-in page sends too.
+    ("POST", "/telemetry/events"),
     # The license text, which sign-up links to before any account exists.
     ("GET", "/license"),
     ("GET", "/auth/oidc/login"),

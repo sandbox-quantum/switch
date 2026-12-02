@@ -38,6 +38,7 @@ import { fitModelCatalog } from './model-catalog';
 import { ReasoningBuffer, type HostReasoningList } from './reasoning-buffer';
 import type { Redactions } from './redaction';
 import { ToolDetailBuffer } from './tool-detail-buffer';
+import { TURN_ERROR_KINDS, type TurnErrorKind, turnErrorKind } from './turn-error-kind';
 
 export const hostInboxRecordSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('accepted'), command: commandSchema }),
@@ -51,6 +52,9 @@ export const hostInboxRecordSchema = z.discriminatedUnion('type', [
   z.object({
     type: z.literal('finished'),
     commandId: z.string(),
+    // Why the turn failed, for Switch's telemetry; absent when it did not, and
+    // from a host that predates it.
+    errorKind: z.enum(TURN_ERROR_KINDS).optional(),
     // What the turn spent; absent from a host that predates it, or when the provider said nothing.
     usage: z
       .array(
@@ -210,6 +214,8 @@ export class HostedSession {
   /** Turns whose posts to the room were refused, with the last refusal. */
   private readonly failedPosts = new Map<string, string>();
   private readonly usage = new Map<string, TokenUsage[]>();
+  /** Why each failed turn failed, as `turnErrorKind` reads it. */
+  private readonly errorKinds = new Map<string, TurnErrorKind>();
   private readonly resumeOperations = new Set<string>();
   private readonly queue: Command[] = [];
   private readonly questions = new Map<string, PendingQuestion>();
@@ -284,6 +290,7 @@ export class HostedSession {
       if (record.type === 'finished') {
         this.finished.add(record.commandId);
         if (record.usage) this.usage.set(record.commandId, record.usage);
+        if (record.errorKind) this.errorKinds.set(record.commandId, record.errorKind);
       }
       if (record.type === 'native') this.nativeId = record.nativeSessionId;
       if (record.type === 'stopped') this.stopped = true;
@@ -885,6 +892,11 @@ export class HostedSession {
   /** What `turnId` spent, as its provider reported when it ended. */
   usageOf(turnId: string): TokenUsage[] {
     return this.usage.get(turnId) ?? [];
+  }
+
+  /** Why `turnId` failed, or null for a turn that did not. */
+  errorKindOf(turnId: string): TurnErrorKind | null {
+    return this.errorKinds.get(turnId) ?? null;
   }
 
   /**
@@ -1527,6 +1539,8 @@ export class HostedSession {
         attachments,
       });
     } catch (error) {
+      // Before the error is published, so its report to Switch can say why.
+      this.errorKinds.set(command.commandId, turnErrorKind(String(error), null));
       await this.publish({
         type: 'turn.upsert',
         turnId: command.commandId,
@@ -1845,13 +1859,19 @@ export class HostedSession {
     // A turn is finished, with what it spent, before anyone can read that it
     // ended: its report to Switch is the one chance to count the spend.
     if (event.type === 'turn.completed') {
+      const errorKind =
+        event.outcome === 'error'
+          ? (event.errorKind ?? turnErrorKind(event.message ?? null, event.usageLimit ?? null))
+          : null;
       await this.inbox.append({
         type: 'finished',
         commandId: event.turnId,
+        ...(errorKind !== null ? { errorKind } : {}),
         ...(event.usage.length > 0 ? { usage: event.usage } : {}),
       });
       this.finished.add(event.turnId);
       if (event.usage.length > 0) this.usage.set(event.turnId, event.usage);
+      if (errorKind !== null) this.errorKinds.set(event.turnId, errorKind);
     }
     await this.publishAll(this.projector.ingest(event, Date.now()));
     if (event.type === 'turn.completed') {

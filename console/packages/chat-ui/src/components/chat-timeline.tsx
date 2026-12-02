@@ -52,6 +52,7 @@ import { requestAsker } from './chat-approval-card';
 import { ChatAttachments } from './chat-attachments';
 import { type ChatEntrance, Entrance } from './chat-entrance';
 import { MentionMark } from './mention-mark';
+import { TypedMessage } from './typed-message';
 
 /**
  * An agent as a row names it (`chatAgentNaming`). One the chat does not list
@@ -200,6 +201,8 @@ type Props = {
   onReply: (message: ChatMessage) => void;
   /** Which first messages slide in, as the chat opens from a hand-off. */
   entrance: ChatEntrance;
+  /** When true, interactive prompt buttons follow the composer's disabled state. */
+  disabled?: boolean;
 };
 
 /**
@@ -215,18 +218,29 @@ export const ChatTimelineView = observer(function ChatTimelineView({
   activities,
   onReply,
   entrance,
+  disabled = false,
 }: Props) {
   const { chats, isOwnBuddy, sent } = useChatHost();
   const chat = chats.chat?.(timeline.roomId);
+  // Preset cards always render the current app's wording so existing users get
+  // updated UI automatically, while the stored server message keeps the wording
+  // from when the chat was created.
   const preset =
     chat?.channelType === 'direct' && chat.bridgeType === null
       ? buddyPresetChatForName(chat.name)
       : null;
-  const pendingPrompts = new Set(
-    timeline.pending.filter((send) => send.state === 'sending').map((send) => send.body)
-  );
+  // Any pending entry (sending, failed, or uncertain) locks the prompt button
+  // so a timed-out send that reached the server is retried via the pending
+  // bubble's Retry rather than posted again under a fresh request id.
+  const pendingByBody = new Map(timeline.pending.map((send) => [send.body, send]));
+  const pendingPrompts = new Set(pendingByBody.keys());
   const sendPresetPrompt = (body: string) => {
-    if (pendingPrompts.has(body)) return;
+    if (disabled) return;
+    const existing = pendingByBody.get(body);
+    if (existing) {
+      if (existing.state === 'failed') timeline.retry(existing.requestId);
+      return;
+    }
     timeline.send({
       body,
       threadRootId: null,
@@ -540,12 +554,17 @@ export const ChatTimelineView = observer(function ChatTimelineView({
                         presetKey={preset.key}
                         agentName={agent?.name ?? message.sender.name}
                         image={preset.image}
+                        disabled={disabled}
                         pendingPrompts={pendingPrompts}
                         onSendPrompt={sendPresetPrompt}
                       />
                     ) : (
                       <div className="text-sm leading-relaxed">
-                        <ChatMarkdown>{messageText(message)}</ChatMarkdown>
+                        {entrance.typed && message.messageId === enteringId ? (
+                          <TypedMessage text={messageText(message)} />
+                        ) : (
+                          <ChatMarkdown>{messageText(message)}</ChatMarkdown>
+                        )}
                       </div>
                     )}
                     <ChatAttachments

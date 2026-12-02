@@ -31,6 +31,7 @@ from switch_core.db.models import (
 from switch_core.db.session_scope import tenant_session
 from switch_core.telemetry import snapshot as snapshot_module
 from switch_core.telemetry.periods import BACKFILL, Period, periods_ending_between
+from switch_core.telemetry.pseudonyms import Pseudonyms
 from switch_core.telemetry.reporter import SnapshotReporter
 from switch_core.telemetry.service import TelemetryService
 from switch_core.telemetry.sink import TelemetryRecord
@@ -350,6 +351,7 @@ def _reporter(
         telemetry_environment="prod",
         telemetry_internal=False,
         deployment_kind="self_hosted",
+        pseudonyms=Pseudonyms(bytes(32)),
         session_factory=session_factory,
         installed_at=installed_at or datetime(2026, 1, 1, tzinfo=UTC),
         enabled_since=enabled_since,

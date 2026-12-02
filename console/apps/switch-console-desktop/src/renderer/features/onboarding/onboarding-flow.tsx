@@ -20,6 +20,7 @@ import { HowToRunPage } from './how-to-run-page';
 import { LocalSetupProgress } from './local-setup-progress';
 import { OnboardingIntro } from './onboarding-intro';
 import { onboardingStore, type OnboardingPage } from './onboarding-store';
+import { reportOnboardingAction } from './onboarding-telemetry';
 import { PickWorkspacePage } from './pick-workspace-page';
 import { WelcomePage } from './welcome-page';
 
@@ -82,6 +83,12 @@ const FUNNEL_PAGE: Record<OnboardingPage, RendererTelemetryEvents['onboarding_pa
   meetBuddy: 'meet_buddy',
 };
 
+/** What ended the first run, for the funnel's last step. */
+type FinishAction = Extract<
+  RendererTelemetryEvents['onboarding_action']['action'],
+  'finished' | 'finish_later' | 'back_to_app' | 'finished_buddy_not_offered'
+>;
+
 /** How the install runs Switch, once the page on screen says. */
 function funnelPath(page: OnboardingPage): RendererTelemetryEvents['onboarding_page']['path'] {
   if (page === 'welcome' || page === 'howToRun') return 'none';
@@ -101,12 +108,19 @@ export const OnboardingFlow = observer(function OnboardingFlow() {
   }, []);
   // Every page as it opens, so the last one an install reports is where it
   // stopped.
+  const introPending = onboardingStore.introPending;
   useEffect(() => {
     // The workspace picker says so itself: it often moves straight on, and a
     // page the person never saw must not count as reached.
     if (page === 'pickWorkspace') return;
-    report('onboarding_page', { page: FUNNEL_PAGE[page], path: funnelPath(page) });
-  }, [page]);
+    // Welcome is behind the intro while it plays, and is reached when it ends.
+    if (page === 'welcome' && introPending) return;
+    report(
+      'onboarding_page',
+      { page: FUNNEL_PAGE[page], path: funnelPath(page), rehearsal: onboardingStore.rehearsal },
+      onboardingStore.server?.id ?? null
+    );
+  }, [page, introPending]);
 
   const goTo = (page: OnboardingPage) => {
     onboardingStore.goTo(page);
@@ -120,8 +134,12 @@ export const OnboardingFlow = observer(function OnboardingFlow() {
     if (to !== from) reportPage(to);
   };
 
-  /** Leave the first-run pages for the app, on the server they set up. */
-  const finish = (serverId: string | null) => {
+  /**
+   * Leave the first-run pages for the app, on the server they set up. `how`
+   * is what ended the flow, for the funnel's last step.
+   */
+  const finish = (serverId: string | null, how: FinishAction = 'finished') => {
+    reportOnboardingAction(how, serverId);
     onboardingStore.reset();
     if (serverId === null) return;
     void switchServersStore.setActive(serverId);
@@ -136,8 +154,14 @@ export const OnboardingFlow = observer(function OnboardingFlow() {
     // The destination is chosen, and its chat found or made, while the flow
     // is still on screen: ending the flow first would draw the app's home
     // page for the moment that takes, then jump to the buddy.
+    reportOnboardingAction(agent ? 'finished_with_buddy' : 'finished_without_buddy', serverId);
     await switchServersStore.setActive(serverId);
-    await openBuddyAfterOnboarding(serverId, agent);
+    try {
+      await openBuddyAfterOnboarding(serverId, agent);
+    } catch (error) {
+      reportOnboardingAction('buddy_open_failed', serverId, 'failure');
+      throw error;
+    }
     onboardingStore.reset();
   };
 
@@ -148,9 +172,9 @@ export const OnboardingFlow = observer(function OnboardingFlow() {
 
   const exit =
     server !== null
-      ? { label: 'Finish later', onExit: () => finish(server.id) }
+      ? { label: 'Finish later', onExit: () => finish(server.id, 'finish_later') }
       : onboardingStore.rehearsal
-        ? { label: 'Back to the app', onExit: () => finish(null) }
+        ? { label: 'Back to the app', onExit: () => finish(null, 'back_to_app') }
         : null;
 
   return (
@@ -194,14 +218,19 @@ function choiceForPage(page: OnboardingPage): AddServerChoiceName {
 function reportPage(page: OnboardingPage): void {
   const step = STEP_FOR_PAGE[page];
   if (step === null) return;
-  report('add_server_step', { step, choice: choiceForPage(page), first_run: true });
+  report('add_server_step', {
+    step,
+    choice: choiceForPage(page),
+    first_run: true,
+    rehearsal: onboardingStore.rehearsal,
+  });
 }
 
 function currentPage(
   server: SwitchServer | null,
   goTo: (page: OnboardingPage) => void,
   back: () => void,
-  finish: (serverId: string | null) => void,
+  finish: (serverId: string | null, how?: FinishAction) => void,
   finishWithBuddy: (
     serverId: string,
     agent: { agentId: string; name: string } | null
@@ -214,7 +243,7 @@ function currentPage(
       return (
         <WelcomePage
           onContinue={() => goTo('howToRun')}
-          onLeave={onboardingStore.rehearsal ? () => finish(null) : null}
+          onLeave={onboardingStore.rehearsal ? () => finish(null, 'back_to_app') : null}
         />
       );
     case 'howToRun':
@@ -291,10 +320,18 @@ function currentPage(
           workspaceId={workspaceId}
           onCreated={(agent) => void finishWithBuddy(server.id, agent)}
           onSetupOpened={() =>
-            report('onboarding_page', { page: 'provider_setup', path: onboardingStore.via })
+            report(
+              'onboarding_page',
+              {
+                page: 'provider_setup',
+                path: onboardingStore.via,
+                rehearsal: onboardingStore.rehearsal,
+              },
+              server.id
+            )
           }
           onSkip={() => void finishWithBuddy(server.id, null)}
-          onNotOffered={() => finish(server.id)}
+          onNotOffered={() => finish(server.id, 'finished_buddy_not_offered')}
         />
       );
     }

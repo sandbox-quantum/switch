@@ -7,9 +7,11 @@ collects is documented in [`old/telemetry-events.md`](old/telemetry-events.md);
 Switch server-side logging is out of scope here and needs its own pass.
 **Claim:** the data we transmit is pseudonymous, not anonymous. Every event
 carries one random identifier that groups an installation's events and is
-replaced every 30 days (§5). No field identifies a person — no account, email
-address, content or IP address is in the data — and no combination of the fields
-we transmit can be resolved back to one.
+replaced every 30 days (§5). An event about one Switch server also carries
+that server's own pseudonym for the signed-in person, which only that server
+can relate to an account (§5.1). No field identifies a person — no account,
+email address, content or IP address is in the data — and nothing in the data
+alone can be resolved back to one.
 
 Sections 1–6 describe the Console as it is today, verified against the source.
 Section 7 describes the relay, which lives in a separate repository.
@@ -90,9 +92,11 @@ machine, in what repository, or what the prompt said.
 | `flint.session_id` | which visit to the app the event belongs to: the time, in milliseconds, of the first thing someone did in it. A visit ends after 30 minutes with nothing done, and is kept only in memory. `-1` on the events that are not someone using the app — `session_discovered`, `session_reopened`, `subagent_adopted`, `agent_pruned`, `update_checked`, `update_install_started`, `renderer_crashed`, a `telemetry_consent_changed` from the first-run notice, and a `session_ended` for a session that went because the app removed its agent by itself — which neither start nor prolong a visit | `1789571950042`, `-1` |
 | `event.name` | the event, prefixed with the product | `switch_console.session_started` |
 | timestamp | event time | `1789572278158000000` |
+| `user_id` | **only on an event about one Switch server** (the events below that carry `server_kind`; the type of the call that sends an event refuses a server for any other), and only when that server reports product telemetry itself: the id that server reports the signed-in person's usage under, which it gives this app on the session it signs in (§5). A keyed hash the server makes from the person's account; never the account, email or sign-in. Absent on every other event | `0123456789abcdef0123456789abcdef` |
 
 That is the entire ambient set. No hostname, no username, no account, no machine
-id, no IP field, no Switch identity.
+id, no IP field. The one Switch-derived field is `user_id`, the server's own
+pseudonym for the person, described in §5.
 
 ### 3.2 Values shared across events
 
@@ -100,8 +104,8 @@ id, no IP field, no Switch identity.
 |---|---|
 | `outcome` | `success`, `failure` (on `session_ended`, always `normal`; on `update_install_started`, always `failure`; on `bridge_identity_claimed`, also `pending`) |
 | `agent_type` | the AI provider, one of those the app has registered — today `claude`, `codex`, `opencode`, `cursor`, `antigravity`, `deepseek-harness`, `pi`, `copilot`, `kiro`, `mistral-vibe`, `goose`, `qwen`, `droid`, `cline`, `junie` — or `unknown` for any value that is not one of them (on `agent_cli_action` and `host_setup_step`, also a tool that is not an agent's CLI). **Never an agent's name.** |
-| `location` | `local`, `remote`, `unknown`. **Never a path, directory or project name.** |
-| `server_kind` | `local`, `remote_managed`, `external`, `cloud` (Switch Cloud, the server this build offers by name), `unknown` (a server added by address while this build's own Switch Cloud address cannot be read). **Never a server name or URL.** |
+| `location` | `local`, `remote`, `cloud` (a managed agent on the person's Switch Cloud machine), `unknown`. **Never a path, directory or project name.** |
+| `server_kind` | `local`, `remote_managed`, `external`, `cloud` (Switch Cloud: a server that says so on its sign-in settings, or before it has said, the address this build names for it), `unknown` (a server that has not said, added by address while this build's own Switch Cloud address cannot be read, or one the event could not find). **Never a server name or URL.** |
 | `bridge_platform` | A platform key the server lists as one of its registered platforms (`slack`, `mattermost`, `discord`, `teams`, `telegram`, and any platform added since), else `other`, or `unknown` when it cannot be read. Always a short lowercase key. **Never a workspace or channel name.** |
 | `entry_point` | `command_palette`, `sidebar`, `server_page`, `onboarding`, `agent_page`, `machine_page`, `session_list`, `room_row`, `link`, `template`, `switch_buddy`, `unknown` |
 | `target` | `local`, `remote` |
@@ -130,22 +134,23 @@ id, no IP field, no Switch identity.
 | `view_opened` | a screen someone opened (not the one a launch resumes on) · `view_id`, one of exactly 24: `noServer`, `location`, `session`, `chat`, `managedAgent`, `room`, `settings`, `server`, `managedServer`, `serverAgents`, `machine`, `connectors`, `serverRooms`, `remoteHosts`, `remoteHost`, `templateImport`, `library`, `libraryItem`, `templates`, `templateDetail`, `templateUse`, `templateCapture`, `switchBuddy`, `admin` |
 | `command_executed` | `command_id`, one of exactly 9: `app.settings`, `app.newLocation`, `app.addServer`, `app.toggleTheme`, `app.navigateBack`, `app.navigateForward`, `session.pin`, `session.nextSession`, `session.prevSession` · `invoked_by`: `palette` / `shortcut` |
 | `deeplink_opened` | `resolved`: `true` / `false` · `cold_start`: `true` / `false`. **The URL is never sent.** |
-| `add_server_step` | `step`: `choose` / `managedGitHub` / `managedAgent` / `local` / `remoteHost` / `external` / `signIn` / `linkAccounts` · `choice`: `none` / `local` / `remoteHost` / `external` / `cloud` · `first_run`: `true` / `false` — whether the same step was reached on a fresh install rather than from the Add server dialog |
-| `onboarding_page` | `page`: `welcome` / `how_to_run` / `local_setup` / `server_address` / `sign_in` / `choose_workspace` / `create_workspace` / `meet_buddy` / `provider_setup` · `path`: `none` / `cloud` / `local` / `external` — which page of the first run opened, and how the install is running Switch once chosen |
-| `buddy_step` | `action`: `start` / `skip` / `setup_opened` / `install` / `sign_in` / `check_again` / `create_failed` / `opened_existing` / `intro_opened` / `intro_dismissed` · `provider`: `claude` / `codex` / `opencode` / `cursor` / `antigravity` / `deepseek-harness` / `pi` / `copilot` / `kiro` / `mistral-vibe` / `goose` / `qwen` / `droid` / `cline` / `junie` / `none` — a step on the way to switch-buddy, the first agent, from the first run or from the pop-up that introduces it to people who have none. A new buddy is reported once, as `agent_created` with `entry_point` `switch_buddy` |
-| `home_action` | `action`: `chip` / `connect_ai` / `message` · `chip`: `connect_chat_app` / `first_agent` / `team_room` / `new_room` / `new_agent` / `room_instructions` / `none` — something done on a server's Home: which suggestion was clicked, Connect to AI pressed, or a message sent to switch-buddy from the box there. **The message is never sent**, only that one was |
+| `add_server_step` | `step`: `choose` / `managedGitHub` / `managedAgent` / `local` / `remoteHost` / `external` / `signIn` / `linkAccounts` · `choice`: `none` / `local` / `remoteHost` / `external` / `cloud` · `first_run`: `true` / `false` — whether the same step was reached on a fresh install rather than from the Add server dialog · `rehearsal`: `true` / `false` — whether the first-run pages were opened on purpose from a build that already has servers, to walk through them again, so a rehearsal is not counted as someone's first run |
+| `onboarding_page` | `page`: `welcome` / `how_to_run` / `local_setup` / `server_address` / `sign_in` / `choose_workspace` / `create_workspace` / `meet_buddy` / `provider_setup` · `path`: `none` / `cloud` / `local` / `external` · `rehearsal`: `true` / `false` — which page of the first run opened, and how the install is running Switch once chosen. `welcome` is reported when it is reached, after the intro, not while the intro plays over it |
+| `onboarding_action` | `action`: `intro_played` / `intro_skipped` / `intro_failed` (the intro that opens the first run, played to its end, skipped, or failing to draw) · `finished` / `finished_with_buddy` / `finished_without_buddy` / `finished_buddy_not_offered` / `finish_later` / `back_to_app` (what ended the first run) · `buddy_open_failed` (its chat could not be opened at the end) · `sign_in_chosen` / `sign_up_chosen` (switching the sign-in form between signing in and creating an account) · `workspaces_load_failed` / `workspaces_retry` / `workspace_opened` / `workspace_opened_automatically` (the only workspace, opened without asking) / `sent_to_create_workspace` (no workspace to choose, so straight to creating one) · `connections_skipped` / `agent_step_closed` (the steps a Switch Cloud server adds to Add server) · `outcome` · `rehearsal` · `server_kind` |
+| `buddy_step` | `action`: `start` / `start_queued` (picked while this computer was still getting ready) / `start_dropped` (dropped because it then failed) / `skip` / `back` / `setup_opened` / `install` / `sign_in` / `sign_in_succeeded` / `sign_in_failed` / `sign_in_cancelled` / `sign_in_code_sent` (a code was sent to a provider's sign-in; **never the code**) / `check_again` / `check_again_found` / `check_again_none` / `check_again_failed` / `create_failed` / `opened_existing` / `intro_opened` / `intro_dismissed` / `flags_failed` / `flags_retry` (what the server offers could not be read, and Try again) / `not_offered` (the server does not offer switch-buddy) / `computer_consent_shown` / `computer_turned_on` / `computer_cancelled` / `computer_retry` / `computer_failed` (this computer running agents for the workspace: asked, turned on, declined, retried, failed) / `providers_gave_up` (this computer never reported its providers in time) / `no_provider_ready` · `provider`: `claude` / `codex` / `opencode` / `cursor` / `antigravity` / `deepseek-harness` / `pi` / `copilot` / `kiro` / `mistral-vibe` / `goose` / `qwen` / `droid` / `cline` / `junie` / `none` · `rehearsal` · `server_kind` — a step on the way to switch-buddy, the first agent, from the first run or from the pop-up that introduces it to people who have none. A new buddy is reported once, as `agent_created` with `entry_point` `switch_buddy` |
+| `home_action` | `action`: `chip` / `connect_ai` / `message` · `chip`: `connect_chat_app` / `first_agent` / `team_room` / `new_room` / `new_agent` / `room_instructions` / `none` · `server_kind` — something done on a server's Home: which suggestion was clicked, Connect to AI pressed, or a message sent to switch-buddy from the box there. **The message is never sent**, only that one was |
 
 **Agents and sessions**
 
 | Event | Fields, with example values |
 |---|---|
-| `agent_created` | `agent_type`: `codex` · `location`: `remote` · `outcome`: `failure` · `failure_reason`: `none` / `unauthenticated` / `name_conflict` / `credentials_conflict` / `already_configured` / `invalid_name` / `directory_unusable` / `not_configured` / `agent_not_on_server` / `refused` / `invalid` / `error` · `entry_point`: `sidebar` |
+| `agent_created` | `agent_type`: `codex` · `location`: `remote` · `outcome`: `failure` · `failure_reason`: `none` / `unauthenticated` / `name_conflict` / `credentials_conflict` / `already_configured` / `invalid_name` / `directory_unusable` / `not_configured` / `agent_not_on_server` / `refused` / `invalid` / `error` · `entry_point`: `sidebar` · `server_kind`: `cloud` (the server the agent is on; `unknown` for one linked to none) |
 | `agent_attached` | `agent_type` · `location` — an agent already set up in a folder on a host was loaded into this app (Load existing agents); nothing was created |
 | `subagent_adopted` | `agent_type` · `location` — one of an agent's sessions started a subagent, and this app took it on as an agent of its own |
 | `agent_removed` | `agent_type` · `location` · `delete_in_switch`: `true` · `trigger`: `user` / `server_teardown` / `unknown` · `outcome` · `failure_reason`: `none` / `not_linked_to_switch` / `gateway_unauthorized` / `gateway_http` / `gateway_network` / `error` |
 | `agent_pruned` | `agent_type` · `location` · `cause`: `gone_from_server` (its Switch server no longer has it) / `managed_agent_deleted` (the managed agent it had moved to was deleted from this app) · `outcome` — the agent was removed from this app automatically, not by a person removing it |
 | `agent_cli_action` | `agent_type` · `target`: `local` / `remote` · `install_method`: `homebrew` / `npm` / `winget` / `powershell` / `apt` / `curl` / `pip` / `cargo` / `installer-macos` / `installer-windows` / `installer-linux` / `other` / `unspecified` · `action`: `install` / `update` / `uninstall` · `outcome` · `failure_reason`: `none` / `unknown_dependency` / `no_install_command` / `no_update_strategy` / `no_uninstall_strategy` / `no_uninstall_command` / `permission_denied` / `command_failed` / `missing_prerequisite` / `process_open_failed` / `not_detected_after_install` / `not_detected_after_update` / `still_present` / `error` · `duration_ms`: `8421` |
-| `session_started` | `agent_type`: `claude` · `location`: `local` · `outcome`: `success` · `failure_reason`: `none` / `agent_not_found` / `already_exists` / `spawn_failed` · `entry_point`: `command_palette` · `start_source`: `user` / `auto` (the app's local automation API) / `unknown` · `has_initial_prompt`: `true` (**a boolean — never the prompt**) · `connected_to_room`: `false` |
+| `session_started` | `agent_type`: `claude` · `location`: `local` · `outcome`: `success` · `failure_reason`: `none` / `agent_not_found` / `already_exists` / `spawn_failed` · `entry_point`: `command_palette` · `start_source`: `user` / `auto` (the app's local automation API) / `unknown` · `has_initial_prompt`: `true` (**a boolean — never the prompt**) · `connected_to_room`: `false` · `server_kind`: `local` (the server the session's agent is on) |
 | `session_discovered` | `agent_type` · `location` — a session this app found running on a host and took on, rather than started: one started in a room, say, or from another computer |
 | `session_ended` | `agent_type` · `location` · `outcome`: `normal` — a session deleted or archived here, or removed with its agent. One removed because the app removed its agent by itself (`agent_pruned`) is in no visit, with `flint.session_id` `-1` |
 | `session_provision_retried` | `agent_type` · `location` · `trigger`: `retry_button` (Retry pressed) / `session_click` (the session clicked in the sidebar or a session list) · `outcome` — someone asked for a session that was not running to be set up again |
@@ -171,6 +176,9 @@ machine from another.
 | `server_removed` | `server_kind`: `external` |
 | `server_sign_in` | `auth_method`: `password` / `oidc` / `signup` · `server_kind` · `outcome` · `failure_reason`: `none` / `invalid_credentials` / `cancelled` / `failed` / `unreachable` / `email_taken` / `invalid` / `disabled` / `rate_limited` |
 | `server_sign_out` | `server_kind`: `local` |
+| `cloud_machine_action` | `action`: `warm` (started as the person signs in to Switch Cloud, so it is ready for their first agent) / `start` / `stop` / `retry` (from the machine's card) / `sign_up` (started by the server as a sign-up made the account) · `server_kind` · `outcome` · `failure_reason`: `none` / `not_offered` (the server does not turn cloud machines on) / `unavailable` (a sign-up the server did not start one for) / `unauthenticated` / `refused` / `unreachable` / `server_error` / `error` |
+| `workspace_created` | `kind`: `new_organization` (with an organization of its own, as the first run makes one) / `added_to_organization` · `server_kind` · `outcome` · `failure_reason`: `none` / `conflict` (the server's 409: a name taken, or the account already has the organization it may create) / `refused` / `not_found` / `unauthenticated` / `unreachable` / `server_error` / `error`. **Never the workspace's name** |
+| `workspace_joined` | `via`: `invite_link` / `invitation` (one addressed to the account) / `domain` (open to the account's email domain) · `server_kind` · `outcome` · `failure_reason`: as for `workspace_created`. **Never the workspace, the inviter or the domain** |
 | `managed_server_action` | `action`: `start` / `stop` / `reset` · `target`: `local` / `remote` · `trigger`: `user` (someone asked for it) / `automatic` (the app did it by itself: starting a server that was running when it last quit, or bringing one up to date at launch) · `outcome` · `failure_reason`: `none` / `docker_not_installed` / `docker_daemon_down` / `version_downgrade` / `matrix_migration_failed` / `start_refused` (the stack already on the host cannot be started from here, such as another account's) / `health_timeout` (it started but did not become healthy in time) / `core_exited` (the server process exited while starting) / `running_as_root` / `operation_in_progress` (another start, stop or reset was running) / `error` · `docker_available`: `available` / `unavailable` / `unknown` |
 
 No server name, URL, hostname or username appears in any of these. A failed
@@ -213,6 +221,8 @@ made is not known.
 | `chat_member_changed` | `server_kind` · `change`: `added` / `removed` · `member_kind`: `person` / `agent` · `outcome` · `failure_reason` |
 | `chat_control_sent` | `server_kind` · `command`: `interrupt` / `reset` / `compact` / `retry` · `outcome` · `failure_reason` |
 | `chat_approval_answered` | `server_kind` · `outcome` · `failure_reason` |
+| `session_control` | `action`: `interrupt` / `reset` / `compact` / `retry` · `agent_type` · `server_kind` · `outcome` · `failure_reason`: `none` / `rejected` (the session's host refused it) / `error` (it could not be delivered). Sent from the session view, which talks to the session's host directly; the Switch server reports the same controls sent from a room or a chat itself |
+| `approval_answered` | `kind`: `approval` / `questions` · `decision`: `accept` / `accept_for_session` / `decline` / `cancel` (which kind of option was chosen) / `answered` (questions) / `unknown` (the request could not be read back) · `agent_type` · `server_kind` · `outcome` · `failure_reason`: `none` / `rejected` / `error`. A permission request or question answered in the session view, whose decision the server does not learn. Never the request's title, the tool it asked about, its arguments, an option's label or anything typed |
 
 A message sent tells us *"someone sent a message in a thread, with a file, that
 named an agent"*. It does not tell us the text, the file, the chat, or which
@@ -249,8 +259,9 @@ of something already reported as done is not counted twice.
 Prompts · code · file paths · working directories · repository names · project
 or location names · room names or ids · agent names or ids · server names or
 URLs · hostnames · SSH hosts · usernames · emails · account or tenant ids ·
-Switch user ids · IP or MAC addresses in the payload · error messages · stack
-traces · log content · search queries · setting values · deeplink URLs.
+Switch user ids (only the server's own pseudonym, `user_id`, §5) · IP or MAC
+addresses in the payload · error messages · stack traces · log content · search
+queries · setting values · deeplink URLs.
 
 ---
 
@@ -320,7 +331,8 @@ otherwise keep the setting it started with.
 
 What that server reports is its own catalogue (`docs/old/telemetry-events.md`),
 held to the same rule: counts, durations and closed values, never a room,
-agent, person or message. Auto-route is an example: each decision the server
+agent or message, and a person only by the server's own pseudonym for them
+(§5.1). Auto-route is an example: each decision the server
 asks a decision service for reports only which kind of backend answered
 (`server_default`, `endpoint`, `haiku_anthropic`, `haiku_bedrock`,
 `self_hosted` or `gemini`), whether
@@ -373,6 +385,19 @@ states the rule, and the log records each case. The server's page does not
 report the server as out of step, because a restart from that Console would
 hold it back again.
 
+### 4.2 What the Console tells the server it talks to
+
+Every request the Console makes to a Switch server — any server, run by the
+Console or not — says it is the Console's, with the HTTP header
+`X-Switch-Client: console`. It is part of the user's own traffic to their own
+server, not something this app reports: the header goes nowhere else, and the
+Console's sign-in window adds it to requests to that server only, never to the
+identity provider the sign-in passes through. The server uses it to tell its
+own product telemetry where what it did came from (the Console, its web
+dashboard, an agent, a messaging app); whether that server reports anything is
+its own setting. The value is the constant `console`: nothing about the person
+or the machine.
+
 ---
 
 ## 5. The identifier
@@ -402,14 +427,15 @@ them into installations, and is derived from nothing but the clock.
   back on starts a new, unrelated one. The app also deletes it at startup when
   sharing is off, which covers an installation that opted out before this was
   so.
-- **No Switch identity travels with it** — no user id, agent id, room id, tenant
-  id, server id.
+- **No Switch identity travels with it** — no agent id, room id, tenant id or
+  server id, and no account. The one Switch-derived value, on events about one
+  server only, is that server's pseudonym for the person (§5.1).
 - Deleting the app's data directory produces a **new, uncorrelated** UUID; there
   is no mechanism to relink the old one.
 - Downstream it is used as Amplitude's `device_id` — it groups one
-  installation's events together for up to 30 days, and nothing more. The app
-  sends no user id, and its `flint.session_id` is only the time a visit began
-  (above).
+  installation's events together for up to 30 days. Its `flint.session_id` is
+  only the time a visit began (above). What can link it further is the
+  person id in §5.1.
 
 **What it is, honestly.** While an id lasts, it links that installation's
 events, which makes the data pseudonymous rather than anonymous. Rotation bounds
@@ -417,10 +443,46 @@ that link to a 30-day window: product analytics can count active installations
 and follow a funnel within a month, but cannot follow one installation across
 months.
 
-**There is no join key.** To resolve a UUID to a person you would need a second
-dataset holding that UUID next to an identity. No such dataset exists: the UUID
-lives only on the user's own machine and in the analytics stores, and is never
-sent to, or recorded by, any account, licensing, billing or support system.
+**There is no join key for the install id.** To resolve a UUID to a person you
+would need a second dataset holding that UUID next to an identity. No such
+dataset exists: the UUID lives only on the user's own machine and in the
+analytics stores, and is never sent to, or recorded by, any account, licensing,
+billing or support system.
+
+### 5.1 The person, as a server reports them (`user_id`)
+
+A Switch server that reports product telemetry counts the people using it under
+an id it makes for each of them: a keyed hash (HMAC-SHA-256) of their account
+id, with a random key that server generated and keeps for nothing else. It
+gives the signed-in person's id to this app on the session responses it already
+sends (`telemetry_user_id`), and the Console sends its own events **about that
+server** under the same id, as the record's `user_id`, so a person's usage
+through the Console, the web dashboard and the server is counted as one person
+rather than as one install, one browser and one server.
+
+- **It is not the account.** The id cannot be turned back into an account, an
+  email address or a name from the analytics data: only the server holding the
+  key can work out whose it is, by hashing its own accounts.
+- **It differs per server.** The same person on two servers has two unrelated
+  ids, because each server has its own key.
+- **Only where it applies.** Sent only on an event about one server (it carries
+  that server's `server_kind`), and only while that server reports telemetry
+  itself — a server that does not gives no id, and the Console then sends none.
+  Never on an event about the app alone (a launch, an update, a setting).
+- **Kept beside the session and forgotten with it.** The Console keeps each
+  server's id while it holds a session there, and deletes it when the session
+  goes (sign-out, expiry, removing the server). Turning sharing off deletes
+  every one of them, as it deletes the install id. The Console accepts only an
+  id in the shape the server makes (letters, digits, `-` and `_`, 5 to 64
+  characters); anything else a server returned is dropped, not sent.
+
+**What it is, honestly.** It is a stable pseudonym. Amplitude links an
+installation's rotating install ids (§5) to the person whenever an event
+carries both, so a person's Console usage can be followed across install ids
+and across months, on each server they use, under that server's id for them.
+Where the server is Switch Cloud, the company holds that server's key and so
+can work out which account an id belongs to; for a server someone runs
+themselves, only they can.
 
 ---
 
@@ -492,9 +554,11 @@ this document is verified against the Console source directly.
   workspace and channel names, error text — are precisely the ones replaced by
   enums, counts and booleans. §3 lists every permitted value; none of them is
   user-supplied.
-- **No join key exists.** The only lasting value is a locally generated random
-  UUID present in no other system, replaced every 30 days and deleted when
-  sharing is turned off (§5).
+- **No join key in the payload alone.** The install id is a locally generated
+  random UUID present in no other system, replaced every 30 days and deleted
+  when sharing is turned off (§5). The person id on events about a server
+  (§5.1) is a keyed hash only that server can relate to an account; nothing in
+  the analytics data relates it to anyone.
 - **Field entropy is very low.** Apart from the install id, the event's own
   random id and the time its visit began (§5), every field is drawn from a short
   fixed vocabulary — 2 to 30 possible values — so any event is one of a small number of
@@ -508,6 +572,7 @@ this document is verified against the Console source directly.
   request.
 
 Sharing is on by default (opt-out). The payload names nobody, but the rotating
-identifier does link an installation's events for up to 30 days, so the default
-decides whose usage is recorded under such an identifier, not only how many
-installations are counted.
+identifier does link an installation's events for up to 30 days, and on events
+about a server the server's person id links them for as long as the person uses
+that server, so the default decides whose usage is recorded under such
+identifiers, not only how many installations are counted.

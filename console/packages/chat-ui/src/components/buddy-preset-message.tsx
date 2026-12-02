@@ -99,10 +99,12 @@ function InlineCodeText({ text }: { text: string }) {
 
 function PromptBox({
   prompt,
+  disabled,
   sending,
   onSend,
 }: {
   prompt: string;
+  disabled?: boolean;
   sending: boolean;
   onSend: (prompt: string) => void;
 }) {
@@ -116,7 +118,7 @@ function PromptBox({
       <p className="min-w-0 flex-1 text-sm leading-snug text-foreground">{prompt}</p>
       <button
         type="button"
-        disabled={sending}
+        disabled={disabled || sending}
         aria-label={sending ? `Sending prompt: ${prompt}` : `Send prompt: ${prompt}`}
         onClick={() => onSend(prompt)}
         className={cn(
@@ -184,9 +186,11 @@ function InfoCardGrid<K extends string>({
 }
 
 function HowToUsePreset({
+  disabled,
   pendingPrompts,
   onSendPrompt,
 }: {
+  disabled?: boolean;
   pendingPrompts?: ReadonlySet<string>;
   onSendPrompt: (prompt: string) => void;
 }) {
@@ -206,6 +210,7 @@ function HowToUsePreset({
         <div className="text-sm font-semibold">{copy.tryHeading}</div>
         <PromptBox
           prompt={copy.prompt}
+          disabled={disabled}
           sending={pendingPrompts?.has(copy.prompt) ?? false}
           onSend={onSendPrompt}
         />
@@ -217,9 +222,11 @@ function HowToUsePreset({
 }
 
 function OnboardingAgentsPreset({
+  disabled,
   pendingPrompts,
   onSendPrompt,
 }: {
+  disabled?: boolean;
   pendingPrompts?: ReadonlySet<string>;
   onSendPrompt: (prompt: string) => void;
 }) {
@@ -254,6 +261,7 @@ function OnboardingAgentsPreset({
         <div className="text-sm font-semibold">{copy.askHeading}</div>
         <PromptBox
           prompt={copy.prompt}
+          disabled={disabled}
           sending={pendingPrompts?.has(copy.prompt) ?? false}
           onSend={onSendPrompt}
         />
@@ -264,9 +272,11 @@ function OnboardingAgentsPreset({
 }
 
 function SetUpRoomsPreset({
+  disabled,
   pendingPrompts,
   onSendPrompt,
 }: {
+  disabled?: boolean;
   pendingPrompts?: ReadonlySet<string>;
   onSendPrompt: (prompt: string) => void;
 }) {
@@ -350,6 +360,7 @@ function SetUpRoomsPreset({
             <>
               <PromptBox
                 prompt={activeTab.prompt}
+                disabled={disabled}
                 sending={pendingPrompts?.has(activeTab.prompt) ?? false}
                 onSend={onSendPrompt}
               />
@@ -402,12 +413,14 @@ export function BuddyPresetMessage({
   presetKey,
   agentName,
   image,
+  disabled,
   pendingPrompts,
   onSendPrompt,
 }: {
   presetKey: BuddyPresetChatKey;
   agentName: string;
   image?: BuddyPresetChat['image'];
+  disabled?: boolean;
   pendingPrompts?: ReadonlySet<string>;
   onSendPrompt: (prompt: string) => void;
 }) {
@@ -422,13 +435,25 @@ export function BuddyPresetMessage({
         />
       )}
       {presetKey === 'how-to-use-switch-buddy' && (
-        <HowToUsePreset pendingPrompts={pendingPrompts} onSendPrompt={onSendPrompt} />
+        <HowToUsePreset
+          disabled={disabled}
+          pendingPrompts={pendingPrompts}
+          onSendPrompt={onSendPrompt}
+        />
       )}
       {presetKey === 'onboarding-agents' && (
-        <OnboardingAgentsPreset pendingPrompts={pendingPrompts} onSendPrompt={onSendPrompt} />
+        <OnboardingAgentsPreset
+          disabled={disabled}
+          pendingPrompts={pendingPrompts}
+          onSendPrompt={onSendPrompt}
+        />
       )}
       {presetKey === 'set-up-rooms' && (
-        <SetUpRoomsPreset pendingPrompts={pendingPrompts} onSendPrompt={onSendPrompt} />
+        <SetUpRoomsPreset
+          disabled={disabled}
+          pendingPrompts={pendingPrompts}
+          onSendPrompt={onSendPrompt}
+        />
       )}
       {presetKey === 'pro-tips' && <ProTipsPreset agentName={resolvedAgentName} />}
     </div>

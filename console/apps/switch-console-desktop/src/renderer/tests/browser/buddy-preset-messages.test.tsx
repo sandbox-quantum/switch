@@ -42,7 +42,11 @@ const buddy: ChatAgent = {
 };
 
 const api: TimelineApi = {
-  messages: async () => ({ messages: [], hasMore: false }),
+  messages: async () => ({ messages: [], hasMore: false, headSeq: 0 }),
+  threadMessages: async () => [],
+  upload: async () => {
+    throw new Error('No uploads in this test.');
+  },
   send: async () => [],
   newId: () => 'req-1',
 };
@@ -64,6 +68,8 @@ function openerMessage(body: string): ChatMessage {
     body,
     format: null,
     threadRootId: null,
+    threadReplyCount: 0,
+    threadLastReplySeq: null,
     attachments: [],
     clientTxn: null,
     namedAgentIds: [],

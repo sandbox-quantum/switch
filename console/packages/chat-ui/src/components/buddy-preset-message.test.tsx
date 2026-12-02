@@ -1,11 +1,18 @@
 // @vitest-environment jsdom
 import '@testing-library/jest-dom/vitest';
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ChatHostProvider } from '../host';
-import { BUDDY_PRESET_CHATS, buddyPresetChatGreeting } from '../model/buddy-welcome-message';
+import {
+  BUDDY_PRESET_CHATS,
+  HOW_TO_USE_PRESET_COPY,
+  buddyPresetChatGreeting,
+} from '../model/buddy-welcome-message';
+import { ChatTimeline, type TimelineApi } from '../stores/chat-timeline-store';
 import { stubChatHost } from '../testing';
 import { BuddyPresetMessage } from './buddy-preset-message';
+import { NO_ENTRANCE } from './chat-entrance';
+import { ChatTimelineView } from './chat-timeline';
 
 afterEach(() => {
   cleanup();
@@ -15,6 +22,7 @@ function renderPreset(
   presetKey: Parameters<typeof BuddyPresetMessage>[0]['presetKey'],
   options?: {
     agentName?: string;
+    disabled?: boolean;
     pendingPrompts?: ReadonlySet<string>;
     onSendPrompt?: (prompt: string) => void;
     openLink?: (href: string) => void;
@@ -28,6 +36,7 @@ function renderPreset(
       <BuddyPresetMessage
         presetKey={presetKey}
         agentName={options?.agentName ?? 'switch-buddy-alex'}
+        disabled={options?.disabled}
         pendingPrompts={options?.pendingPrompts}
         onSendPrompt={onSendPrompt}
       />
@@ -52,7 +61,7 @@ describe('BuddyPresetMessage', () => {
     );
   });
 
-  it('disables the prompt send button while that prompt is already sending', () => {
+  it('disables the prompt send button while that prompt is already sending or composer is disabled', () => {
     const prompt =
       'Make a room for our weekly planning, with an agent that keeps the agenda and tracks action items';
     const { onSendPrompt } = renderPreset('how-to-use-switch-buddy', {
@@ -62,6 +71,15 @@ describe('BuddyPresetMessage', () => {
     expect(button).toBeDisabled();
     fireEvent.click(button);
     expect(onSendPrompt).not.toHaveBeenCalled();
+
+    cleanup();
+    const { onSendPrompt: disabledSend } = renderPreset('how-to-use-switch-buddy', {
+      disabled: true,
+    });
+    const disabledButton = screen.getByRole('button', { name: `Send prompt: ${prompt}` });
+    expect(disabledButton).toBeDisabled();
+    fireEvent.click(disabledButton);
+    expect(disabledSend).not.toHaveBeenCalled();
   });
 
   it('renders Onboarding agents with location cards and a clickable prompt', () => {
@@ -93,14 +111,21 @@ describe('BuddyPresetMessage', () => {
 
     // ArrowRight moves to Use a template.
     fireEvent.keyDown(startTab, { key: 'ArrowRight' });
+    const templateTab = screen.getByRole('tab', { name: 'Use a template' });
     const templatePrompt = 'Find me a template for running incidents, and set it up for my team';
-    expect(screen.getByRole('tab', { name: 'Use a template' })).toHaveAttribute(
-      'aria-selected',
-      'true'
-    );
+    expect(templateTab).toHaveAttribute('aria-selected', 'true');
     expect(screen.getByText(templatePrompt)).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: `Send prompt: ${templatePrompt}` }));
     expect(onSendPrompt).toHaveBeenCalledWith(templatePrompt);
+
+    // ArrowLeft moves back to Start a room; End jumps to Add resources; Home jumps back to Start a room.
+    fireEvent.keyDown(templateTab, { key: 'ArrowLeft' });
+    expect(startTab).toHaveAttribute('aria-selected', 'true');
+    fireEvent.keyDown(startTab, { key: 'End' });
+    const addResourcesTab = screen.getByRole('tab', { name: 'Add resources' });
+    expect(addResourcesTab).toHaveAttribute('aria-selected', 'true');
+    fireEvent.keyDown(addResourcesTab, { key: 'Home' });
+    expect(startTab).toHaveAttribute('aria-selected', 'true');
 
     fireEvent.click(screen.getByRole('tab', { name: 'Existing channel' }));
     expect(
@@ -151,5 +176,87 @@ describe('BuddyPresetMessage', () => {
         }
       }
     }
+  });
+
+  it('sends through ChatTimelineView on click and keeps the button disabled on a failed/uncertain send', async () => {
+    const send = vi.fn().mockRejectedValue(new Error('network timeout'));
+    const api: TimelineApi = {
+      messages: async () => ({ messages: [], hasMore: false, headSeq: 0 }),
+      threadMessages: async () => [],
+      upload: async () => {
+        throw new Error('No uploads in this test.');
+      },
+      send,
+      newId: () => 'req-fallback',
+    };
+    const timeline = new ChatTimeline('room-1', api);
+    timeline.apply({
+      messageId: 'm1',
+      seq: 1,
+      roomId: 'room-1',
+      sentAt: '2026-12-02T12:00:00Z',
+      sender: {
+        clientId: 'c',
+        name: 'switch-buddy-alex',
+        kind: 'agent',
+        agentId: 'buddy-1',
+        userId: null,
+      },
+      source: 'switch',
+      body: 'fallback',
+      format: null,
+      threadRootId: null,
+      threadReplyCount: 0,
+      threadLastReplySeq: null,
+      attachments: [],
+      clientTxn: null,
+      namedAgentIds: [],
+      namedUserIds: [],
+      mentions: [],
+      kickoff: null,
+    });
+
+    const host = stubChatHost({
+      chats: {
+        chat: (id: string) =>
+          id === 'room-1'
+            ? {
+                roomId: 'room-1',
+                name: 'How to use Switch Buddy',
+                channelType: 'direct',
+                bridgeType: null,
+              }
+            : undefined,
+      } as never,
+      isOwnBuddy: (_s, id) => id === 'buddy-1',
+    });
+
+    render(
+      <ChatHostProvider host={host}>
+        <ChatTimelineView
+          serverId="s"
+          timeline={timeline}
+          agents={[]}
+          people={[]}
+          activities={[]}
+          onReply={() => {}}
+          entrance={NO_ENTRANCE}
+        />
+      </ChatHostProvider>
+    );
+
+    const prompt = HOW_TO_USE_PRESET_COPY.prompt;
+    fireEvent.click(screen.getByRole('button', { name: `Send prompt: ${prompt}` }));
+
+    // After the send fails (marked failed/uncertain in timeline.pending), the
+    // prompt button stays disabled so it cannot post a duplicate under a fresh id.
+    await waitFor(() => {
+      expect(send).toHaveBeenCalledTimes(1);
+      expect(timeline.pending[0]?.state).toBe('failed');
+    });
+    const pendingButton = screen.getByRole('button', { name: `Sending prompt: ${prompt}` });
+    expect(pendingButton).toBeDisabled();
+    fireEvent.click(pendingButton);
+    expect(send).toHaveBeenCalledTimes(1);
   });
 });
