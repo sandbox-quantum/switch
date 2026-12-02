@@ -46,14 +46,16 @@ async function render(play: boolean, onPlayed = () => {}) {
   );
 }
 
-/** What each bubble shows on screen. */
+/** What each bubble shows on screen: plain text once typed, the typed part while typing. */
 function shownLines(): string[] {
-  return [...container!.querySelectorAll('p > span[aria-hidden]')].map((span) =>
-    [...span.childNodes]
+  return [...container!.querySelectorAll('div:has(> h1) ~ div > p')].map((bubble) => {
+    const typing = bubble.querySelector(':scope > span[aria-hidden]');
+    if (!typing) return bubble.textContent ?? '';
+    return [...typing.childNodes]
       .filter((node) => node.nodeType === Node.TEXT_NODE)
       .map((node) => node.textContent)
-      .join('')
-  );
+      .join('');
+  });
 }
 
 describe('Meet switch-buddy opening', () => {
