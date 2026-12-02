@@ -18,7 +18,9 @@ from switch_core.bridges.collaboration.session.renderers import INTERRUPT_ACTION
 from switch_core.db.models import Agent
 from switch_core.db.stores.agent_store import AgentStore
 from switch_core.session_activity.publisher import StopTarget
+from switch_core.telemetry.pseudonyms import Pseudonyms
 from switch_core.tenant_context import current_tenant_id
+from tests.telemetry_records import recording_telemetry
 
 from .conftest import AGENT, make_room
 
@@ -126,6 +128,23 @@ async def test_a_press_is_relayed_to_the_session_as_an_interrupt(service, people
         "messageId": None,
     }
     assert "asked the agent to stop" in platform.told[0]
+
+
+async def test_a_press_is_counted_as_the_person_who_pressed_it(service, people, room):
+    registry = AgentConnectionRegistry()
+    _watching(registry)
+    bridge, _ = _bridge(service, registry, _target(room), people.owner)
+    telemetry, sink = recording_telemetry()
+    bridge._telemetry = telemetry
+
+    await bridge._handle_inbound_interaction(_press())
+
+    assert sink.events("session_control") == [
+        {"action": "interrupt", "via": "room", "all_agents": False}
+    ]
+    (record,) = sink.sent
+    assert record.properties["source"] == "messaging_app"
+    assert record.identity["user_id"] == Pseudonyms(bytes(32)).of(people.owner).user_id
 
 
 async def test_a_press_naming_a_turn_that_is_no_longer_running_is_refused(

@@ -109,6 +109,7 @@ _AFTER_SIXTEENTH = (
     "a6d3f1c8e925",  # an operation's progress and input
     "803c5299c92e",  # turn_status_posts.removed_at
     "c8d9e0f1a2b3",  # claim agent_first_reply for existing agents
+    "b6d2e9f4a1c7",  # deployment_identity.pseudonym_key
 )
 _HEAD = _AFTER_SIXTEENTH[-1]
 _EIGHTH_MAIN_MERGE = "97c1c62e3ca3"

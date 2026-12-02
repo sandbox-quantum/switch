@@ -1,3 +1,4 @@
+import { CLIENT_HEADERS } from '@main/core/switch-servers/client-header';
 import { log } from '@main/lib/logger';
 
 const DEFAULT_TIMEOUT_MS = 3 * 60 * 1000;
@@ -31,7 +32,10 @@ function healthUrl(serverUrl: string): string {
  */
 export async function probeHealth(serverUrl: string, timeoutMs = 5000): Promise<boolean> {
   try {
-    const res = await fetch(healthUrl(serverUrl), { signal: AbortSignal.timeout(timeoutMs) });
+    const res = await fetch(healthUrl(serverUrl), {
+      headers: { ...CLIENT_HEADERS },
+      signal: AbortSignal.timeout(timeoutMs),
+    });
     return res.ok;
   } catch {
     return false;
@@ -54,7 +58,10 @@ export async function waitForHealth(
 
   while (Date.now() < deadline) {
     try {
-      const res = await fetch(url, { signal: AbortSignal.timeout(5000) });
+      const res = await fetch(url, {
+        headers: { ...CLIENT_HEADERS },
+        signal: AbortSignal.timeout(5000),
+      });
       if (res.ok) return true;
     } catch {
       // Not up yet — keep polling until the deadline.

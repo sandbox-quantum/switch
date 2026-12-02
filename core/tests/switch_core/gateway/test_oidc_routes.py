@@ -26,6 +26,7 @@ from switch_core.db.models import (
     User,
 )
 from switch_core.db.stores.user_store import OidcIdentityRaceError, UserStore
+from switch_core.gateway import dependencies as gw_deps
 from switch_core.gateway.auth import decode_jwt, hash_password
 from switch_core.gateway.auth_routes import auth_config
 from switch_core.gateway.dependencies import get_config
@@ -33,6 +34,8 @@ from switch_core.gateway.sign_in_flow import challenge_of
 from switch_core.organization_directory import (
     LocalDirectory,
 )
+from switch_core.telemetry.attribution import attributed
+from tests.telemetry_records import recording_telemetry
 
 
 def _tenant_claim(set_cookie: str) -> str | None:
@@ -872,6 +875,82 @@ class TestTheCallbackPlacesTheUserInATenant:
         assert [m.tenant_id for m in memberships] == [TENANT_ZERO_ID]
         assert memberships[0].role == "member"
 
+    @pytest.mark.parametrize(
+        ("handoff", "referral", "source"),
+        [
+            (None, None, "web"),
+            (None, "github", "web"),
+            (
+                {
+                    "challenge": "c",
+                    "state": "s",
+                    "return_to": "http://127.0.0.1:5555/callback",
+                },
+                None,
+                "console",
+            ),
+        ],
+    )
+    async def test_a_first_sign_in_is_reported_as_the_person_and_where_it_began(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        monkeypatch: pytest.MonkeyPatch,
+        handoff: dict[str, str] | None,
+        referral: str | None,
+        source: str,
+    ) -> None:
+        """A sign-in Switch Console started is Console's, though the provider
+        sends it back through the browser; the link that started it says
+        where the person came from."""
+        token = {
+            "userinfo": {
+                "email": f"reported-{source}-{referral}@example.com",
+                "email_verified": True,
+                "sub": f"okta|reported-{source}-{referral}",
+                "name": "Reported",
+            }
+        }
+        monkeypatch.setattr(oidc_routes, "_client", lambda: _FakeClient(token))
+        service, sink = recording_telemetry()
+        monkeypatch.setattr(oidc_routes, "current_telemetry", lambda: service)
+        request_session: dict[str, object] = {}
+        if handoff is not None:
+            request_session[oidc_routes._HANDOFF_SESSION_KEY] = handoff
+        if referral is not None:
+            request_session[oidc_routes._REFERRAL_SESSION_KEY] = referral
+
+        async with session_factory() as session:
+            with attributed("web", person=None):
+                await oidc_routes.oidc_callback(
+                    request=SimpleNamespace(session=request_session, client=None),  # type: ignore[arg-type]
+                    background=BackgroundTasks(),
+                    config=_config(),
+                    session=session,
+                    session_factory=session_factory,
+                    user_store=UserStore(),
+                    organization_directory=LocalDirectory(),
+                    hosted=None,
+                    client_lifecycle=_NO_LIFECYCLE,
+                )
+            user = await UserStore().get_by_email(session, token["userinfo"]["email"])
+            assert user is not None
+
+        assert sink.events("account_created") == [
+            {
+                "method": "oidc",
+                "email_kind": "work",
+                "with_invitation": False,
+                "referral": referral or "none",
+            }
+        ]
+        assert sink.events("signed_in") == [{"method": "oidc"}]
+        assert {record.properties["source"] for record in sink.sent} == {source}
+        assert {record.identity["user_id"] for record in sink.sent} == {
+            service.person_ids(user.id).user_id  # type: ignore[union-attr]
+        }
+        # Taken with the sign-in, so a later one in this browser carries none.
+        assert oidc_routes._REFERRAL_SESSION_KEY not in request_session
+
     async def test_linking_to_an_account_with_no_membership_repairs_it(
         self,
         session_factory: async_sessionmaker[AsyncSession],
@@ -1418,6 +1497,73 @@ class TestLoginOptionsAndHandoff:
             )
         set_cookie = exchanged.headers.get("set-cookie")
         assert set_cookie is not None and "switch_auth=" in set_cookie
+        # No telemetry wired here, so no id to hand Console.
+        assert json.loads(exchanged.body)["telemetry_user_id"] is None
+
+    async def test_a_handed_back_sign_in_carries_the_persons_telemetry_id(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """So Switch Console reports a sign-in it took through the browser
+        under the person's id from the first event, as it does a password one."""
+        config = _config()
+        request = _login_request()
+        service, _ = recording_telemetry()
+        monkeypatch.setattr(gw_deps, "current_telemetry", lambda: service)
+        monkeypatch.setattr(oidc_routes, "_client", lambda: _FakeAuthorizeClient())
+        await oidc_routes.oidc_login(
+            request=request,  # type: ignore[arg-type]
+            config=config,
+            return_to="http://127.0.0.1:5000/switch-sign-in",
+            state="s" * 32,
+            challenge=challenge_of(_VERIFIER),
+        )
+        token = _verified_token("handid@example.com", "okta|handid")
+        monkeypatch.setattr(oidc_routes, "_client", lambda: _FakeClient(token))
+        async with session_factory() as session:
+            response = await oidc_routes.oidc_callback(
+                request=request,  # type: ignore[arg-type]
+                background=BackgroundTasks(),
+                config=config,
+                session=session,
+                session_factory=session_factory,
+                user_store=UserStore(),
+                organization_directory=LocalDirectory(),
+                hosted=None,
+                client_lifecycle=_NO_LIFECYCLE,
+            )
+            code = httpx.URL(response.headers["location"]).params["code"]
+            exchanged = await oidc_routes.oidc_exchange(
+                req=oidc_routes.HandoffExchange(code=code, verifier=_VERIFIER),
+                request=request,  # type: ignore[arg-type]
+                config=config,
+                session=session,
+                session_factory=session_factory,
+                user_store=UserStore(),
+            )
+            user = await UserStore().get_by_email(session, "handid@example.com")
+            assert user is not None
+
+        ids = service.person_ids(user.id)
+        assert ids is not None
+        assert json.loads(exchanged.body)["telemetry_user_id"] == ids.user_id
+
+    @pytest.mark.parametrize(
+        ("sent", "kept"), [("social_media", "social_media"), ("a-blog.example", None)]
+    )
+    async def test_starting_a_sign_in_keeps_where_its_link_came_from(
+        self, monkeypatch: pytest.MonkeyPatch, sent: str, kept: str | None
+    ) -> None:
+        """Only a category the dashboard reads a link into, never the link."""
+        request = _login_request()
+        monkeypatch.setattr(oidc_routes, "_client", lambda: _FakeAuthorizeClient())
+        await oidc_routes.oidc_login(
+            request=request,  # type: ignore[arg-type]
+            config=_config(),
+            referral=sent,
+        )
+        assert request.session.get(oidc_routes._REFERRAL_SESSION_KEY) == kept
 
 
 class _RefusingClient:

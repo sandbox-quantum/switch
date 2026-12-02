@@ -41,11 +41,11 @@ export const BuddyIntroDialog = observer(function BuddyIntroDialog() {
 
   const notNow = () => {
     buddyIntroStore.answered(workspaceId);
-    reportBuddyStep('intro_dismissed', null);
+    reportBuddyStep('intro_dismissed', null, serverId);
   };
   const meet = () => {
     buddyIntroStore.answered(workspaceId);
-    reportBuddyStep('intro_opened', null);
+    reportBuddyStep('intro_opened', null, serverId);
     navigate('switchBuddy', { serverId });
   };
 

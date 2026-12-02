@@ -1198,6 +1198,7 @@ class DiscordAdapter(PlatformAdapter):
             on_channel_delete=self.dispatch_channel_delete,
             on_thread_delete=self.dispatch_thread_delete,
         )
+        conn.set_reaction_handler(self._on_own_connection_reaction)
         await conn.connect(
             commands=[
                 *build_app_commands(
@@ -1218,6 +1219,8 @@ class DiscordAdapter(PlatformAdapter):
         intents.guilds = True
         intents.guild_messages = True
         intents.dm_messages = True
+        intents.guild_reactions = True
+        intents.dm_reactions = True
         intents.message_content = True
         intents.members = True
         return intents
@@ -1345,6 +1348,31 @@ class DiscordAdapter(PlatformAdapter):
         await self.report_message_deleted(
             await self._room_channel_id(payload.channel_id),
             f"{payload.channel_id}:{payload.message_id}",
+        )
+
+    async def _on_own_connection_reaction(
+        self, payload: discord.RawReactionActionEvent, added: bool
+    ) -> None:
+        await self.dispatch_reaction(payload, added=added)
+
+    async def dispatch_reaction(
+        self, payload: discord.RawReactionActionEvent, *, added: bool
+    ) -> None:
+        """A reaction added to a message or taken off it. Discord names a
+        standard emoji by its character and gives a server's own emoji an id,
+        which is how a custom one is told apart. The bot's own are left out."""
+        if self._not_this_guild(payload.guild_id):
+            return
+        if payload.user_id == self._require_connection().bot_user_id:
+            return
+        emoji = payload.emoji
+        await self.report_reaction(
+            await self._room_channel_id(payload.channel_id),
+            f"{payload.channel_id}:{payload.message_id}",
+            sender_id=str(payload.user_id),
+            reaction=str(emoji.name or ""),
+            custom=emoji.id is not None,
+            added=added,
         )
 
     async def dispatch_bulk_message_delete(

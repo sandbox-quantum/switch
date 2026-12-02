@@ -60,6 +60,7 @@ from switch_core.observability.hosted import (
     reports_memory,
 )
 from switch_core.telemetry import emit_after_commit
+from switch_core.telemetry.people import as_person
 from switch_core.tenant_context import current_tenant_id, no_tenant
 from switch_core.visibility.box_provision import (
     provision_times,
@@ -1070,15 +1071,17 @@ async def ready_if_both_signals(
         # report can read a hair negative.
         asked_for = await _provisioning_started(session, machine)
         provisioning_seconds = max((now - asked_for).total_seconds(), 0.0)
-    emit_after_commit(
-        session,
-        current_telemetry(),
-        "cloud_machine_ready",
-        {
-            "new_machine": new_machine,
-            "provisioning_seconds": provisioning_seconds,
-        },
-    )
+    with as_person(machine.owner_id):
+        emit_after_commit(
+            session,
+            current_telemetry(),
+            "cloud_machine_ready",
+            {
+                "new_machine": new_machine,
+                "provisioning_seconds": provisioning_seconds,
+                "backend": machine.backend,
+            },
+        )
     record_machine_event(
         session, "ready", "new" if new_machine else "restart", machine.backend
     )
@@ -1143,12 +1146,13 @@ async def wake_controller_machine(
         # are powers over boxes.
         if idle_sleeping(machine):
             store.start(machine, now)
-            emit_after_commit(
-                session,
-                current_telemetry(),
-                "cloud_machine_woken",
-                {"trigger": trigger},
-            )
+            with as_person(machine.owner_id):
+                emit_after_commit(
+                    session,
+                    current_telemetry(),
+                    "cloud_machine_woken",
+                    {"trigger": trigger},
+                )
             record_machine_event(session, "woken", trigger, machine.backend)
         elif machine.desired_state == "running":
             machine.active_at = now
@@ -1177,9 +1181,13 @@ async def wake_controller_machine(
     if idle_sleeping(machine) or machine.stop_reason == "turned_off":
         store.start(machine, now)
         note_start_click(machine, now)
-        emit_after_commit(
-            session, current_telemetry(), "cloud_machine_woken", {"trigger": trigger}
-        )
+        with as_person(machine.owner_id):
+            emit_after_commit(
+                session,
+                current_telemetry(),
+                "cloud_machine_woken",
+                {"trigger": trigger},
+            )
         record_machine_event(session, "woken", trigger, machine.backend)
     elif machine.desired_state == "running":
         machine.active_at = now

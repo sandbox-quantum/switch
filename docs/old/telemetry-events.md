@@ -149,8 +149,17 @@ valid client id.
 ## The rule: abstracted counts, never specifics
 
 **No identifier for anything inside a deployment is ever sent.** Not a room,
-tenant, agent, user, message or channel — not the name, not the id, and not a
-hash of either.
+tenant, agent, message or channel — not the name, not the id, and not a hash
+of either.
+
+**The one exception is a person, and only as a pseudonym** (see
+[People](#people)). An event a signed-in person caused carries an id derived
+from their account with a key only their deployment holds. It cannot be turned
+back into the account, it means nothing on any other deployment, and the
+account id itself never leaves. This was decided in November 2026 because
+counting people from events was otherwise impossible: Amplitude counts a
+subject per id, and with only the deployment's id, every Switch Cloud user was
+one "user".
 
 This is the same rule the Console holds itself to (`console/AGENTS.md`), and
 the Console enforces it with a test that tries to smuggle a room name into
@@ -193,14 +202,78 @@ The row that holds it also holds **`installed_at`**, and that timestamp is the
 clock every time-to-value metric is measured from. It is written once, when the
 id is generated, and never updated.
 
-In Amplitude, **a deployment is the user**. Every event from one installation
+In Amplitude, **a deployment is a device**. Every event no person caused
 collapses onto it, which is what makes a funnel across the milestone events
 below work natively: Amplitude computes time-to-convert between two events for
-the same subject.
+the same subject. An event a person caused is theirs instead (see
+[People](#people)).
 
 A deployment running several tenants reports as one subject, because the
 alternative is a per-tenant identifier, which is exactly what the rule above
 forbids. Tenant *count* is reported; tenant identity is not.
+
+## People
+
+Each person is reported under two ids, both derived from their account id
+with an HMAC-SHA256 keyed by the deployment's own random key
+(`deployment_identity.pseudonym_key`, 32 bytes the database made when the
+column was added; `telemetry/pseudonyms.py`):
+
+| Attribute, on the record | What it is |
+|---|---|
+| `user_id` | 32 hex characters, Amplitude's user id. The same for the person on every event their deployment sends, and on the events Switch Console sends for them (Console reads it from `GET /gateway/auth/me`, which carries it as `telemetry_user_id` while the server reports) |
+| `switch_trust.client_id` | a UUID the relay sends as Amplitude's device id for that event in place of the deployment's. Without it Amplitude would see the deployment's id and a user id together and merge the deployment's whole history, every background event included, onto the first person to appear |
+
+- **Which events carry them.** Those a signed-in person's request caused (the
+  gateway binds the person when it authenticates the session; signing up and
+  signing in bind the new session's person); the web dashboard's own events
+  once someone is signed in; what a person says from a chat account linked to
+  their Switch account, once exactly one person has confirmed the link (a
+  message, and the buddy events it leads to); and events about something of a
+  person's that their own request did not cause, which are theirs: their
+  agent coming online or starting a session (`agent_connected`,
+  `session_started`), their cloud machine (`cloud_machine_*`), the messaging
+  app they connected (`connector_added`, `bridge_connected`), a workspace an
+  admin added them to, and their switch-buddy. Nothing else: an agent's own
+  actions, the snapshot, the period counts and what an unlinked chat account
+  says are the deployment's. So "active people" means people whose own
+  `source` is `console`, `web` or `messaging_app`; an agent working for
+  someone makes them a person with active agents, not an active person.
+- **What it is, honestly.** Pseudonymous, not anonymous. Amplitude alone cannot
+  say who anyone is, and the same person on two deployments is two unrelated
+  ids. Whoever holds a deployment's key and its database can work out which
+  account an id belongs to; for Switch Cloud, that is the company.
+- **The key is the deployment's alone.** It is not derived from `SECRET_KEYS`,
+  so rotating the server's secrets leaves every id as it was. Replacing the
+  column's value gives everyone a new id and orphans the old ones.
+
+## Where an event came from
+
+Every event carries a `source`, added by the service as `deployment_kind` is
+(`telemetry/attribution.py`):
+
+| Value | Meaning |
+|---|---|
+| `console` | a request from Switch Console |
+| `web` | a request from the web dashboard |
+| `agent` | an agent acting, over MCP or the agent HTTP API, or an agent controller |
+| `messaging_app` | something a messaging platform delivered: a message, a join |
+| `api` | any other HTTP caller: a script, a CLI tool, a registration key |
+| `system` | Switch's own background work, which no request caused |
+
+Console and the dashboard name themselves with an `X-Switch-Client` header on
+every request (`console` / `web`). A request without it is read by its shape,
+for the Console releases that predate the header: their id header to a
+managed server, an Electron user agent, or Node's. Anything else a browser sent
+is the dashboard. The header is attribution, not authentication, and nothing
+is authorised on it.
+
+A request's source applies to what its own task reports, and not to work it
+hands to a task of its own: a bridge started from the dashboard reports what
+Slack delivers as `messaging_app`, not as the web's. Work reported away from
+the request that caused it (a message, by the queue's worker; a change, once a
+caller further up commits) takes the source and the person with it when it is
+handed over.
 
 **Time to value is measured for new deployments only.** When the id is
 generated, the server checks whether the database already holds rooms, agents or
@@ -231,12 +304,17 @@ On every event:
 | `switch_trust.env` | `prod` \| `staging` \| `dev` \| `local`, from `TELEMETRY_ENVIRONMENT`; unset, `dev` for a `.dev` version and `prod` for a release |
 | `switch_trust.internal` | `true` \| `false`, from `TELEMETRY_INTERNAL` |
 
-And one event property on every event, added by the service rather than
-declared by any event (no event may declare it):
+And two event properties on every event, added by the service rather than
+declared by any event (no event may declare either):
 
 | Property | Value |
 |---|---|
-| `deployment_kind` | `switch_cloud` when the `switch_cloud` feature flag is on; else `managed_by_console` when Switch Console runs the server (`MANAGED_BY_CONSOLE`); else `self_hosted`. The same answer `get_my_context` gives an agent |
+| `deployment_kind` | `switch_cloud` when the `switch_cloud` feature flag is on; else `managed_by_console` when Switch Console runs the server (`MANAGED_BY_CONSOLE`); else `self_hosted`. The same answer `get_my_context` gives an agent, and `GET /gateway/auth/config` gives Switch Console |
+| `source` | where the work that caused it came from: `console` / `web` / `agent` / `messaging_app` / `api` / `system` (see [Where an event came from](#where-an-event-came-from)) |
+
+An event a signed-in person caused also carries their pseudonym, as the
+record attributes `user_id` and `switch_trust.client_id` (see
+[People](#people)).
 
 A property rather than a resource attribute because the relay passes event
 properties to Amplitude and promotes only a fixed few resource attributes, so
@@ -294,10 +372,14 @@ reasons. Each is now answered rather than ignored:
    other: closed sets, booleans and counts. There is no property a message body,
    a name or an id could reach, and the catalogue test enforces it.
 
-**They count messages, not people.** No user id is ever sent, so in Amplitude
-every event from a deployment belongs to one subject — the deployment — and
-Amplitude's own "active users" counts deployments. How many *people* are active
-comes only from the counts the server makes locally and reports as totals: the
+**They count messages, more than people.** A message carries its sender's
+pseudonym when a signed-in person said it through Switch Console or the
+dashboard, or said it from a chat account exactly one person has linked to
+their Switch account (see [People](#people)); any other message from a
+messaging platform belongs to the deployment. So Amplitude's "active users" on
+these events counts Console, web and linked chat people, plus deployments. How many *people* are active across
+every platform comes from the counts the server makes locally and reports as
+totals: the
 period events' `person_identity_active` (people who said something in a room
 with an agent, on a platform or in Switch Console, per day, week and month),
 and the snapshot's `chat_identity_in_room_count` (seen in a room at all),
@@ -544,6 +626,7 @@ properties.
 | `turn_agent_to_agent` | number | agent messages answering another agent |
 | `console_account_active` | number | of `account_active`, accounts that used Switch Console chat, whether or not they also used a platform |
 | `console_only_account_active` | number | of `console_account_active`, accounts no claimed platform identity of theirs used a room for in the period, in any tenant: people Switch reached only through Console. `account_active - console_account_active` is those it reached only through a platform; the rest used both |
+| `unlinked_person_active` | number | of `person_identity_active`, the people on a messaging platform whose chat account no Switch account has claimed: people using an agent without a Switch account. A person in Switch Console speaks as their account, so is never one. Set against `chat_account_linked` and its `hours_since_first_seen` to see how many link one, and how soon |
 | `is_partial` | boolean | the period began before the deployment was installed or before telemetry was last switched on. Its counts still cover the whole period, read from the database; it is the deployment's first period of that length, dated no earlier than that moment |
 | `tenant_failed_count` | number | tenants whose counts could not be read, left out of every count above, as on the snapshot |
 
@@ -596,16 +679,26 @@ then rolls back is never reported.
 
 | Event | Properties | Sent when |
 |---|---|---|
-| `account_created` | `method`: `signup` (the sign-up page) / `oidc` (a first single sign-on sign-in) / `admin` (an admin created it) | a new account exists. A single sign-on sign-in that links an existing account is not one |
+| `account_created` | `method`: `signup` (the sign-up page) / `oidc` (a first single sign-on sign-in) / `authkit` (a first sign-in through the hosted AuthKit page, where a deployment signs people in with WorkOS) / `admin` (an admin created it) · `email_kind`: `work` (a domain neither list below names) / `free` (a public mail provider) / `disposable` (a throwaway one) / `unknown` (no address to read), from the vendored lists in `gateway/email_domain_lists` · `with_invitation` (boolean): an invitation was waiting for the address · `referral`: where the link to the sign-up page came from, one of the `heard_from` values below, read by the web dashboard from the `utm_source` of the link that first opened it in that tab, and sent as the `X-Switch-Referral` header on the sign-up page or as `referral` on the link that starts a single sign-on or AuthKit sign-in, which the server keeps with the browser's sign-in until it comes back: `other` for a source it does not recognise, and `none` for a link without one | a new account exists. A single sign-on sign-in that links an existing account is not one |
+| `account_deleted` | `age_days` (number, left out when unknown) · `workspace_count` (number): workspaces they were in | a person deleted their own account. Without it people only ever arrive in the counts |
+| `signed_in` | `method`: `password` / `oidc` (single sign-on, in the browser or Switch Console's window) / `authkit` (the hosted AuthKit page, password or single sign-on alike, in the browser or Switch Console's window) / `console_link` (a link Switch Console made to open the dashboard signed in) | a person signed in. Reported as theirs, so the number of these per person is how often they come back |
+| `team_survey_answered` | `company_size`: `1_10` / `11_50` / `51_200` / `201_1000` / `1000_plus` · `role`: `ai_ml_engineer` / `platform_devops` / `engineering_leader` / `security_compliance` / `other` · `use_coding_agents`, `use_agents_in_chat`, `use_automating_workflows`, `use_support_triage`, `use_internal_tools`, `use_other` (booleans): which use cases they picked · `heard_from`: their answer to the optional "How did you hear about Switch?", `search` / `social_media` / `colleague` (a colleague or friend) / `github` / `marketplace` (the Slack or Teams app directory) / `event` (an event or talk) / `newsletter_blog` / `ai_assistant` / `other`, or `none` when they left it | a person answered "Tell us about your team" (`gateway/team_survey.py`), as slugs of its fixed choices, never the wording |
 | `signup_refused` | `reason`: `disabled` / `rate_limited` (the hourly cap) / `email_taken` / `country` (the request came from a country without sign-up; also a first OIDC sign-in) | a sign-up was refused |
-| `workspace_created` | `new_organization` (boolean): an organization was created with it | a workspace and its owner's membership exist |
+| `workspace_created` | `new_organization` (boolean): an organization was created with it · `is_first_workspace` (boolean): they belonged to none before | a workspace and its owner's membership exist |
+| `workspace_member_joined` | `via`: `invitation` (addressed to them) / `invite_link` (a link anyone may use) / `domain` (their e-mail domain) / `admin_added` (an organization admin added them) / `created` (they made it) / `default_workspace` (signing up into the deployment's own workspace) / `organization` (their organization in the account directory Switch follows brought them in, at sign-in or from the directory) · `role`: `admin` / `member` | a person joined a workspace, reported as them whoever's request it was. Once per join: someone already in it joins nothing |
+| `workspace_member_removed` | `removed_by`: `self` (they left) / `admin` (an admin removed them, from the workspace or the whole organization) / `directory` (the account directory Switch follows says they left the organization) | someone was taken out of a workspace, reported as them, once per workspace |
+| `workspace_deleted` | `age_days` (number, left out when unknown) · `member_count` (number) | an admin deleted a workspace |
 | `cloud_machine_requested` | `change`: `new` / `joined_workspace` (the owner's machine now serves another workspace) / `unretained` (a machine kept after its agents left, running again) / `restarted` (a stopped machine started by a claim) | a claim changed something; a claim on a machine already running is not reported. One event per claim, naming the first of these that applies, so a retained machine joined from another workspace is `joined_workspace` though it also runs again |
-| `cloud_machine_ready` | `new_machine` (boolean): the machine has never been ready before, however many attempts that took · `provisioning_seconds`: from the claim to the first controller report for a new machine, left out for a later start | the machine's controller reported at its current revision |
-| `cloud_machine_failed` | `reason`: `not_scheduled` / `never_started` / `never_connected` (each after 10 minutes) / `owner_left` (its owner is in none of its workspaces) / `needs_attention` / `reported` (any other error the machine reported) | the machine went into error; not again while it stays there |
+| `cloud_machine_ready` | `new_machine` (boolean): the machine has never been ready before, however many attempts that took · `provisioning_seconds`: from the claim to the first controller report for a new machine, left out for a later start · `backend`: `vm` (hosted agents v1) / `box` | the machine's controller reported at its current revision |
+| `cloud_machine_failed` | `backend`, as above · `reason`: `not_scheduled` / `never_started` / `never_connected` (each after 10 minutes) / `owner_left` (its owner is in none of its workspaces) / `needs_attention` / `reported` (any other error the machine reported) | the machine went into error; not again while it stays there |
 | `cloud_machine_woken` | `trigger`: `message` (its agent was addressed) / `agent_placed` | Switch started a machine it had put to sleep when idle |
 | `cloud_machine_idle_stopped` | — | Switch put a running machine to sleep because it was idle |
 | `cloud_machine_started` | `stopped_by`: `idle` / `owner` / `unknown` (how it came to be stopped) | its owner started a stopped machine |
 | `cloud_machine_stopped` | — | its owner stopped a running machine |
+
+Every cloud machine event is reported as the machine's owner's (see
+[People](#people)), whoever's request or which of Switch's own passes noticed,
+so requested → ready → woken reads per person.
 
 What Switch does to a machine on its own (`cloud_machine_woken`,
 `cloud_machine_idle_stopped`) has its own events, apart from what a person does
@@ -681,6 +774,12 @@ claimed, so asking again costs nothing.
 | `is_preconfigured` | boolean — registered by the deployment's setup step, not a person |
 | `is_first_connector` | boolean — the first connector a person added |
 | `failed_attempts_before_success` | number |
+| `connection_kind` | `official_app` (through the official app's install link) \| `own_app` (an app of the workspace's own) \| `preconfigured` (the deployment's setup step) \| `unknown` (that could not be read) |
+
+`connector_added` and every successful `bridge_connected` are reported as the
+person who connected the app: the official app's installer (the install
+records them), or whoever registered the workspace's own app (its audit
+event). A preconfigured one is the deployment's.
 
 **Preconfigured connectors.** A deployment's own setup step, rather than a
 person, may register a connector; releases before the bundled Mattermost was
@@ -720,6 +819,7 @@ when Switch is first told about the bridge.
 | `has_instructions` | boolean |
 | `created_by_kind` | `user` \| `agent` \| `system` |
 | `from_template` | boolean |
+| `template` | the template it was made from: an official one by its slug (the ones `official_templates/` ships, from `onboarding-buddy-room` to `switch-expert`) when the run was named as one, `saved` for any other template, `none` for a room made by hand. A saved template named exactly as an official one reads as that one |
 | `console_chat` | boolean — Switch Console made the room as a chat (1-1 or group) |
 | `created_by_buddy` | boolean — a switch-buddy made it (`created_by_kind` is then `agent`) |
 
@@ -796,9 +896,10 @@ that as `false` would misfile a lookup failure as a failed setup.
 |---|---|
 | `agent_type` | `always_on` \| `session_addressable` \| `session_passive` \| `auto_session` |
 | `known_agent_type` | the runtime Switch offers it as: `claude-code` \| `codex` \| `opencode` \| `antigravity` \| `cursor` \| `deepseek-harness` \| `pi` \| `copilot` \| `kiro` \| `mistral-vibe` \| `goose` \| `qwen` \| `droid` \| `cline` \| `junie`; `other` for a runtime Switch does not offer, `none` when it declared none. The same values wherever `known_agent_type` appears |
-| `registration_path` | `bootstrap` \| `personal_key` \| `gateway` \| `other` |
+| `registration_path` | `bootstrap` \| `personal_key` \| `gateway` \| `managed` (made by agent management to run on one of its owner's devices) \| `other` |
 | `has_parent` | boolean — a subagent rather than a top-level agent |
-| `created_by_buddy` | boolean — a switch-buddy made it for its owner (`create_agent`): the "Buddy built their first agent" step, without an event of its own. False for an agent a person or any other agent made |
+| `placement` | where Switch runs it: `console` (on Switch Console's own device) \| `daemon` (a headless controller) \| `ec2` (a Switch Cloud machine) — the kinds `agent_controllers.kind` holds; `none` for an agent no device runs for Switch (registered by hand, a subagent, or a managed agent not placed on a device); `unknown` when that could not be read. The same values wherever `placement` appears |
+| `created_by_buddy` | boolean — a switch-buddy made it for its owner (`create_agent`): the "Buddy built their first agent" step, without an event of its own, and then reported as the owner's. False for an agent a person or any other agent made |
 | `from_template` | boolean — a template run made it (`run_template`, or a template in Switch Console or the dashboard). With `created_by_buddy`, the route it came by: switch-buddy, a template, or by hand |
 
 **`agent_create_refused`** — a managed agent management would not create.
@@ -835,7 +936,8 @@ it posting, so its session host posted "I finished without replying." for it.
 fixed wording when the line is posted; nothing of it, or any message, is sent.
 A host that predates the line sends nothing.
 
-**`agent_connected`** — `known_agent_type`. An agent *coming online*: its
+**`agent_connected`** — `known_agent_type`, `placement`. Reported as the
+agent's owner's: their agent coming online is them using Switch through it. An agent *coming online*: its
 first live connection, not a session a person began. Sessions share their
 agent's one connection, held by Switch Console or a remote host's sidecar, so
 this fires when that connection opens and not again when a session starts on
@@ -846,7 +948,8 @@ controller, which holds no connection of its own, does not send it.
 
 **`session_started`** — `start_source` (`user` \| `room` \| `automation` \|
 `unknown`), `known_agent_type`, `agent_origin` (see
-[Closed value sets](#closed-value-sets)). A coding-agent session starting, reported once
+[Closed value sets](#closed-value-sets)), `placement`. Reported as the agent's
+owner's: a session is their agent doing work for them. A coding-agent session starting, reported once
 by the host that runs it when the session is new — never on a resume. The
 launcher stamps `start_source`: `user` is a person starting one in Switch
 Console, `room` the agent being addressed in a room, `automation` Console's
@@ -954,6 +1057,18 @@ carrying its runtime, and did not count Switch Console chat at all.
 | `room_agent_count` | number — agent members; left out if the room could not be read |
 | `has_attachment` | boolean |
 | `in_thread` | boolean |
+| `buddy_in_room` | tri-state — a switch-buddy is in the room; `unknown` if the room could not be read |
+| `seconds_since_person_message` | number — on an agent's message, how long after the person's message it answers: from the first person's message in that room that no agent had answered yet, when this process saw it in the last hour. Only the first agent message after it carries one. Left out otherwise |
+| `seconds_since_agent_reply` | number — on a person's message, how long after the last agent message in that room, when this process saw one in the last day. Left out otherwise |
+
+The two reply times are kept in each process's memory, keyed by room, and say
+nothing about what was written. With several replicas, a reply handled by
+another replica than the message it answers carries neither, and a restart
+forgets them. Charted with `known_agent_type` and `agent_origin`, the first is
+how long people wait for an agent; the share of person messages whose
+`seconds_since_agent_reply` is under a few minutes is how often people answer
+an agent while it still matters. `turn_ended` carries how long a turn took
+with the model family it ran.
 
 The average of `room_user_count` over these events is the room size a typical
 message is said to — weighted by messages, not by rooms. A room that could not
@@ -987,6 +1102,11 @@ the requests an agent could act on as they arrived.
 | `console_chat` | tri-state, as for `message_sent` |
 | `has_attachment` | boolean |
 | `agent_live` | boolean — the agent had a live session for the room when the message arrived. False when it was offline, still starting, or its cloud worker refused the message (stopped, broken, or a full mailbox); always false for a `session_passive` agent, which reads its messages later rather than live |
+| `from_owner` | tri-state — the person asking owns the agent: someone using their own agent, rather than a colleague's or a shared one. `false` for an agent, an integration or Switch asking, and for a chat account no Switch account has claimed, or that more than one has; `unknown` when either could not be looked up |
+
+Reported as the person who asked when Switch can name them: a person in Switch
+Console, or a chat account exactly one Switch account has claimed. Otherwise
+it is nobody's.
 
 ### Switch Console chats
 
@@ -1011,6 +1131,183 @@ colleagues, or one given more agents. `age_days` on `console_chat_became_group`
 is how long a chat stayed 1-1 before it did. Hidden and shown, with their ages,
 separate tidying a list from abandoning a chat; a chat that is archived is
 `room_archived` with `console_chat`.
+
+### Templates, chat accounts, services and devices
+
+What people set up beyond rooms and agents. Each is reported as the person
+whose request it was, unless it says otherwise.
+
+| Event | Properties | Sent when |
+|---|---|---|
+| `template_run` | `template`: an official template's slug, `saved`, or `custom` (a document run without being saved) · `run_by_kind`: `user` / `agent` · `ran_on`: `server` (Switch ran it) / `client` (Switch Console ran it itself and reported it; counted once, as the run count is) · `room_count`, `agent_count` (numbers; only a run on the server knows them, left out otherwise) | a template run made what it describes |
+| `chat_account_linked` | `bridge_platform` · `method`: `code` (the code Switch showed them) / `prompt` (tapping the number Switch sent the account) / `session` (signed in to Switch where the platform showed who they are) · `hours_since_first_seen` (number): since Switch first recorded the chat account, which is usually its first message to an agent; left out when that could not be read | a chat account confirmed it is a person's. Not reported for a code typed into a room as a command, which no telemetry service reaches |
+| `service_connected` | `service`: the connection's slug (the ones `connections/catalog` ships, or `other`) · `method`: `oauth` / `token` (a key or a pasted credential) | a person connected a service for their agents |
+| `service_disconnected` | `service` · `age_days` (how long it was connected; left out when that could not be read) | a person disconnected one |
+| `agent_service_granted` | `service` | a person gave one of their agents a service |
+| `device_enrolled` | `kind`: `console` / `daemon` / `ec2` · `adopted` (boolean): it took over one of the person's devices that was not running, agents and all | a device Switch runs agents on enrolled; one enrolled by a code is its owner's |
+| `device_removed` | `kind` · `age_days` | a device was removed |
+| `managed_agent_state_changed` | `desired_state`: `running` / `stopped` · `placement` | a person started or stopped a managed agent |
+| `provider_login_given` | `provider`: the provider id (`claude`, `codex`, … as `providers/registry.py` names them; `other` for any other) · `placement` | a person gave a device a login for an AI provider |
+
+### switch-buddy — reported as its owner's
+
+switch-buddy is each person's own assistant, made from the official
+switch-buddy template, and the way into Switch for a new person. An agent is a
+buddy when the template install that created it is switch-buddy's
+(`telemetry/buddies.py`), so a buddy renamed is still one and an agent named
+`switch-buddy` by hand is not. Its events are reported as its owner's (see
+[People](#people)) whoever's request or agent caused them, with the `source`
+it came through, so meeting it, talking to it and what it then does for them
+are one person's funnel in Amplitude:
+`buddy_created` → `buddy_message_sent` → `buddy_replied` → `room_created` /
+`agent_registered` with `created_by_buddy`, which are the owner's too.
+
+| Event | Properties | Sent when |
+|---|---|---|
+| `buddy_created` | `known_agent_type`: the runtime it was made with · `created_by_kind`: `user` (a person ran the template, in Console or on the web) / `agent` (an agent ran it for them) · `placement` | a run of the switch-buddy template made one, whether or not the install could be recorded |
+| `buddy_message_sent` | `sender_kind`, `bridge_platform`, `channel_type`, `console_chat`, `has_attachment`, as for `message_sent` | a person said something in a room a buddy is in. Reported as the person who said it when they were signed in to Console or the web; from a messaging platform, as the buddy's owner when they are the only person in the room (by the room's size as read in the last fifteen minutes), and as nobody's in a room of several |
+| `buddy_replied` | `bridge_platform`, `channel_type`, `console_chat`, as for `message_sent` · `seconds_since_person_message`: from the last person's message in that room this process saw in the last hour, left out when it saw none | the buddy said something. How long a person waited for an answer |
+
+`message_sent` also says whether a buddy is in the room (`buddy_in_room`), and
+`agent_origin` on message, session and request events says whether the agent
+is a buddy, so the buddy's share of all use can be read without these.
+
+### A person's way in — `person_milestone`
+
+One event per person per milestone, the first time they reach it, reported as
+theirs: `milestone` says which, `route` how they got there, and
+`seconds_since_signup` (number) how long after their account was made, left
+out when that could not be read. Claimed in the deployment's own milestone
+table under the person's pseudonym, so it is sent once whatever restarts or
+replicas there are, and the table holds nothing that names anyone. Only a
+person with a Switch account can reach one: someone on a messaging platform
+whose chat account is not linked is counted by `unlinked_person_active`
+instead. A milestone reached before this shipped, or while telemetry was off, is
+reported the next time it happens, as if it were the first.
+
+| `milestone` | Reached when | `route` |
+|---|---|---|
+| `provider_connected` | a device of theirs reported a provider it can sign in to, whether they gave it a login through Switch (`provider_login_given`) or signed in on the device itself | `none` |
+| `first_buddy_reply` | their switch-buddy said something | `buddy` |
+| `own_agent_created` | an agent of theirs was made, other than a switch-buddy or a subagent | `buddy` (their switch-buddy made it), `template` (a template run on the server made it), `manual` (anything else: the Agents page, Switch Console, a key; also a template Switch Console ran itself) |
+| `own_agent_used` | they asked an agent of their own, other than a switch-buddy, for something (`agent_message_received` with `from_owner`) | `buddy` (their switch-buddy made it), `template` (a template run made it), `manual`, or `none` when that could not be read |
+| `first_room` | a room they made that is not a direct chat | `buddy` (their switch-buddy made it for them), `template`, `manual` |
+| `messaging_app_connected` | a messaging app they connected reached its platform (`connector_added`, not a preconfigured one) | `none` |
+| `first_teammate_post` | someone else said something in a workspace they made. Reported as the workspace's maker, its earliest member: it is their milestone, the first sign that a teammate came | `none` |
+
+`route` is `none` where the question has no answer: there is one way to give a
+provider login or connect a messaging app. Read the milestones as a funnel per
+person, in order, with `seconds_since_signup` for where they slow down; the
+last one a person reached is where they stopped. `onboarding_page` and
+`buddy_step` on the web and Switch Console's onboarding events show the steps
+before the first of these.
+
+**How they heard of Switch is asked on the web only for now**: the sign-up
+page reads the `utm_source` of the link that brought them (`referral` on
+`account_created`), and the web's team survey asks (`heard_from` on
+`team_survey_answered`). Switch Console's onboarding asks neither yet, so
+someone who only ever set up in Console has `none`.
+
+### Agent turns, approvals and controls
+
+How an agent's work goes once it is asked, reported as the agent's owner's
+(see [People](#people)), whoever asked.
+
+| Event | Properties | Sent when |
+|---|---|---|
+| `turn_ended` | `known_agent_type` · `agent_origin` · `placement` · `model_family`: the family of model the turn ran (see [Closed value sets](#closed-value-sets)) · `outcome`: `replied` (it posted in the room) / `no_reply` (it ended without posting, and Switch posted "I finished without replying" for it) / `interrupted` (someone stopped it) / `error` · `error_kind`: `none` / `rate_limited` / `auth` (the provider refused its login) / `overloaded` / `too_large` (the request was over the model's limit) / `network` / `other`, from the provider's error class, never its message · `seconds_since_asked` (number): from the message that started the turn to its end, left out when the host did not say · `steered_count` (number): messages delivered into the turn while it ran · `queued_count` (number): 1 when the message that started the turn waited for an earlier turn to end, 0 otherwise, so its sum is the messages that waited | a session host reported a turn finished, once per turn. A turn Switch ends itself, for a session that went away or a cloud machine that restarted, is not reported |
+| `session_control` | `action`: `reset` / `compact` / `interrupt` / `retry` · `via`: `room` (a command typed in a room) / `console_chat` (Switch Console's controls) · `all_agents` (boolean): the every-agent form, such as `!reset-all-agents` | a person reset, compacted, interrupted or retried an agent's session. Reported as the person who asked |
+| `approval_requested` | `kind`: `approval` (a permission request) / `questions` (a question form) · `known_agent_type` · `agent_origin` · `model_family` · `in_room` (boolean): it was shown in a room, not only in Switch Console | an agent's session asked a person for a decision |
+| `approval_answered` | `kind` · `decision`: `accept` / `accept_for_session` / `decline` / `cancel` (an approval) / `answered` (a question form) / `expired` (nobody answered in time) / `closed` (the session took it back) · `answered_via`: `room` / `console_chat` / `web` / `console_session` (Switch Console's session view) / `none` · `known_agent_type` · `model_family` · `seconds_to_answer` (number, left out when unknown) | the request was settled, by a person or not |
+| `provider_login_changed` | `provider` · `auth`: `ok` / `missing` / `expired` / `unknown` · `placement` | a device reported its login for an AI provider changed state. `missing` and `expired` are a provider failure someone has to fix; reported as the device's owner's |
+| `room_users_add_refused` | `reason`: `not_bridged` · `via`: `person` / `agent` | adding people to a room was refused because no messaging app carries the room, so it can never gain a person |
+
+`outcome` and `error_kind` together are the provider failures: a run of
+`rate_limited` or `overloaded` on one `model_family` is that provider's
+trouble, not Switch's. `no_reply` is what "I finished without replying."
+counts; that exact line is Switch's notice, so it is not in `message_sent`.
+`agent_turn_unanswered` counts the same turns from the line as it is posted,
+and its failed-turn variant too; `turn_ended` is the host's own report of the
+turn, with the model and the wait. The
+host posts it through the agent's own `post_message`, so only the exact line is
+recognised: the longer line for a failed turn, which says why in free text,
+stays the agent's message, and that turn is `error` anyway. Approvals
+answered against requested, by `model_family`, say which models ask most and
+how often people say no.
+
+### Reactions — `message_reaction`
+
+A person adding an emoji reaction to a message on a messaging app, or taking
+one off, reported as that person's when their chat account is linked, and as
+nobody's otherwise. The reaction itself is never sent as the platform named
+it: it is read against a fixed table of common emoji (`telemetry/reactions.py`)
+and only the table's name goes, with what it usually means.
+
+| Property | Type |
+|---|---|
+| `bridge_platform` | platform |
+| `reaction` | the table's name for it (see [Closed value sets](#closed-value-sets)), `other` for a standard emoji the table does not list, `custom` for a workspace's own emoji, whose name is whatever someone typed |
+| `sentiment` | `positive` / `negative` / `neutral`, from the table, or `unknown` for `other` and `custom` |
+| `change` | `added` / `removed` |
+| `on` | whose message it was on: `agent` / `person` / `bot` (an integration) / `unknown` (a message Switch did not relay, or could not find) |
+| `agent_origin` | where that agent came from; only when `on` is `agent` |
+
+A thumbs-up on an agent's answer is the nearest thing to a rating people give
+without being asked. Read `positive` against `negative` on `on = agent`, by
+`agent_origin`.
+
+Only rooms Switch carries are counted, and the bot's own reactions never are.
+What each platform sends:
+
+- **Slack** sends reactions only to an app subscribed to its `reaction_added`
+  and `reaction_removed` events. The app manifests in the setup guides carry
+  them; a workspace's own app made before this needs both added under Event
+  Subscriptions and a reinstall, and the official app's manifest needs them
+  too. Slack does not mark a workspace's own emoji, so they read as `other`.
+- **Mattermost** reports every reaction once, whichever bots hear it. Like
+  Slack, it does not mark custom emoji: `other`.
+- **Discord** needs the reaction intents, which are not privileged; a server's
+  own emoji is `custom`.
+- **Teams** reports reactions on the bot's own messages only, so every Teams
+  reaction is on an agent's post or Switch's.
+- **Telegram** reports a reaction only in a group where the bot is an
+  administrator. Custom emoji are `custom`; paid reactions are not counted.
+- **Switch Console** has no reactions.
+
+### The web dashboard's events — `switch_web.*`
+
+The dashboard has no relay of its own: it posts what people do in it to its
+own server (`POST /gateway/telemetry/events`), which checks every event against
+the web catalogue (`telemetry/web_catalogue.py`, mirrored in
+`gateway/src/telemetry/events.ts` and held equal by a test) and sends it on
+under the `switch_web.` prefix, with `source = web`, as the signed-in person's.
+An event not in the catalogue, or a value outside its set, refuses the whole
+post with a 400. Open without a session, because the sign-in page reports
+too; each client address (as the sign-in limits read it) may post 240 events a minute, at most 25 at a time, and the clients a proxy stands for share 20,000 a minute per process. With
+telemetry off the server says so (`GET /gateway/auth/config`,
+`telemetry_enabled`) and the dashboard sends nothing. Where a step is the same
+as one Switch Console reports, the event and its values carry Console's names,
+so the two funnels line up.
+
+Every web event also carries `flint.session_id`, as Switch Console's do: when
+the browser tab's visit began, in epoch milliseconds, kept in the tab's own
+storage and started again after 30 minutes without an event. It groups a
+visit's events and is derived from nothing but the clock. A post names one
+visit (`session_id` in its body), and the server refuses a value too large to
+be a time.
+
+| Event | Properties | Sent when |
+|---|---|---|
+| `page_viewed` | `page`: the route, every parameter written `:id` (`/chats/agents/:id`), from the dashboard's pages (`gateway/ui.py`, `PAGE_PATHS`), or `other` | a page of the dashboard opened. Never the URL, so no id in it can reach the wire |
+| `onboarding_page` | `page`: `sign_in` / `sign_up` / `password` / `license_read` (the sign-in page and its steps) / `choose_workspace` / `create_workspace` / `accept_invite` / `team_survey` / `license` / `meet_buddy` / `provider_setup` / `provider_login` / `setting_up` (Get started) / `welcome_chat` · `path`: `cloud` / `local` / `none` (how they will run switch-buddy, once the server has said) | a page of the way in opened; the last one a person reaches is where they stopped |
+| `onboarding_action` | `action`: `sign_in` / `sign_up` / `oidc_started` / `mode_switched` / `workspace_created` / `invite_opened` (an invitation link opened, and whether it could still be read) / `invitation_accepted` / `invitation_declined` / `workspace_opened` / `invite_link_entered` / `survey_answered` / `license_accepted` / `sent_to_get_started` / `finish_later` / `start_over` / `session_load_failed` · `outcome`: `success` / `failure` · `failure_reason`: `none` / `invalid_credentials` / `rate_limited` / `disabled` / `country` / `email_taken` / `refused` / `conflict` / `invite_invalid` / `invalid_input` / `server_error` / `timeout` / `network` / `other` | something done on the way in, and how it went, from the server's answer |
+| `buddy_step` | `action`: `start` / `skip` / `setup_opened` / `opened_existing` / `create_failed` (as Console's) / `provider_selected` / `choose_another` / `back` / `add_device` / `device_picked` / `use_console` / `login_given` / `login_failed` / `device_ready` / `device_failed` / `device_retry` / `created` / `try_again` / `long_setup` · `provider` · `path` · `login_kind`: `setup_token` / `api_key` / `auth_json` / `this_computer` / `vertex` / `browser` (the provider's own sign-in, in a browser, for the device) / `already_signed_in` / `none` · `failure_reason`: `none` / `https_required` / `device_not_ready` / `device_stopped_by_admin` / `device_error` / `login_timeout` / `login_refused` / `login_expired` / `invalid_login` (a login the page refused before sending: an unreadable sign-in file, an incomplete Vertex key) / `name_taken` / `template_refused` / `server_error` / `timeout` / `network` / `other` | a step on the way to switch-buddy in Get started |
+| `buddy_setup_card` | `action`: `shown` / `platform_chosen` / `stayed_in_switch` / `connect_opened` / `link_opened` / `chat_created` / `retry` / `refused` / `opened_app` / `connect_another` · `step`: the card (`loading` … `done`) · `platform`: `slack` / `teams` / `discord` / `telegram` / `none` | something done on the cards in switch-buddy's Welcome chat that move it onto a messaging app |
+| `home_action` | `action`: `chip` / `connect_ai` / `message` / `finish_getting_started` · `chip`, as Console's | something done on Home |
+
+What a person does on the web that the server already reports (a room or chat
+made, a message, an agent, a cloud machine, a connector) is the server's own
+event with `source = web`, not a second one here.
 
 ### Decision routing — one per decision
 
@@ -1076,8 +1373,8 @@ only when there was something to detach or remove.
 | `room_users_added` | `user_count` (number): people added to a bridged room who are now in it; the one person added to a Switch Console chat, including an owner an agent puts in a room it made; or the people a Console chat is created with, not counting the person who created it. Not sent when nobody was added |
 | `room_users_removed` | `user_count` (number); `removed_by_kind` (`user` \| `platform`) |
 | `connector_configured` | `bridge_platform`; `is_preconfigured` (boolean) |
-| `invitation_sent` | `delivery` (`sent` \| `not_configured` \| `failed` \| `not_requested`) |
-| `invitation_accepted` | `age_hours` (number) |
+| `invitation_sent` | `delivery` (`sent` \| `not_configured` \| `failed` \| `not_requested`), `role` (`admin` \| `member`), `addressed` (boolean: to one e-mail address, as against a link) |
+| `invitation_accepted` | `age_hours` (number), `role`, `new_account` (boolean: the account was made in the hour before — a sign-up the invitation brought in) |
 
 ### Room schedules
 
@@ -1116,6 +1413,30 @@ made it (`template_installs`), never from a name: `buddy` is a switch-buddy,
 `other` everything else (made by hand, by an agent, or from a saved template),
 and `unknown` a lookup that failed. A switch-buddy made before template runs
 were recorded, and never matched to one since, reads as `other`.
+
+`model_family`: `fable` | `opus` | `sonnet` | `haiku` | `gpt-codex` | `gpt-5` | `gpt-4` | `o-series` | `gemini` | `deepseek` | `qwen` | `kimi` | `glm` | `grok` | `mistral` | `llama` | `default` | `other` | `unknown`. The family of model an agent ran,
+read from the model id its provider reported against a fixed table
+(`telemetry/models.py`) by substring, the more specific first (`gpt-5-codex` is
+`gpt-codex`, not `gpt-5`). Only the family is sent, never the id, which is
+free text a provider can put anything in. `default` is no id at all (the agent
+ran its provider's default, which the provider does not name); `other` an id
+the table does not know; `unknown` no record of the model at all, which only
+`approval_requested` sends: a request on a session no turn has ended on in that
+process yet, for an agent Switch does not manage.
+
+`reaction` (`message_reaction`): positive `thumbsup`, `heart`, `tada`, `joy`, `smile`, `clap`, `raised_hands`, `pray`, `fire`, `rocket`, `100`, `star`, `muscle`, `ok_hand`, `check`;
+neutral `eyes`, `thinking`, `wave`, `bulb`, `question`, `hourglass`, `surprised`; negative `thumbsdown`, `x`, `warning`, `confused`, `cry`, `rage`, `facepalm`; and
+`other` and `custom`, whose `sentiment` is `unknown`. Each name stands for the
+platforms' short names and characters for it, skin tones and presentation
+selectors ignored, so `:+1::skin-tone-3:` on Slack and 👍 on Discord are both
+`thumbsup`.
+
+`heard_from` and `referral`: `search` | `social_media` | `colleague` | `github`
+| `marketplace` | `event` | `newsletter_blog` | `ai_assistant` | `other` |
+`none`. `referral` reads a link's `utm_source` into these by pattern
+(`gateway/src/telemetry/referral.ts`: `google` is `search`, `linkedin`
+`social_media`, `chatgpt` `ai_assistant`, and so on); a source it does not
+recognise is `other`, and none at all `none`.
 
 `reference_type`: `google_drive` | `confluence` | `github` | `jira` | `other`. The
 four built-in types; a user-defined type's slug is free text, so it reports as
@@ -1156,8 +1477,11 @@ where an absent property is skipped by every aggregation. These are the only
 properties that may be missing: `age_days`, `age_hours`,
 `seconds_since_install` and `seconds_since_configured` on `connector_added`,
 `duration_ms` on `bridge_connected`, `provisioning_seconds`, the room sizes on
-`message_sent`, and `known_agent_type` on `message_sent`, which only an agent's
-message carries. Servers released before this sent `-1` instead.
+`message_sent`, `known_agent_type` on `message_sent`, which only an agent's
+message carries, and the times added with the onboarding milestones:
+`seconds_since_person_message`, `seconds_since_agent_reply`,
+`seconds_since_asked`, `seconds_to_answer`, `seconds_since_signup` and
+`hours_since_first_seen`, each left out when there was nothing to time from. Servers released before this sent `-1` instead.
 
 Any property whose value is not in its declared set is a bug. It should raise
 where the event is built rather than be coerced, dropped, or silently widened
@@ -1395,6 +1719,45 @@ connection registry
 - `agent_message_received` — tag an agent, or write in a direct room with one.
   Tag two agents and there are two. Tag an agent whose policy refuses you and
   there are none.
+  Tag your own agent from a linked chat account and `from_owner` is true.
+- The reply times — post as a person in a room with an agent and let it answer:
+  its message carries `seconds_since_person_message`; answer it and yours
+  carries `seconds_since_agent_reply`.
+
+**A person's way in** — `telemetry/milestones.py`, called from where each
+happens. Use a fresh account: each fires once per person, ever.
+
+- `person_milestone` — give a device a provider login (`provider_connected`),
+  get a first answer from switch-buddy (`first_buddy_reply`), make an agent on
+  the Agents page or have switch-buddy make one (`own_agent_created`), then
+  tag it (`own_agent_used`), make a room that is not a direct chat
+  (`first_room`), connect a messaging app (`messaging_app_connected`), and have
+  a second account post in the workspace (`first_teammate_post`, as the
+  first account's).
+- `referral` and `heard_from` — open the sign-up page through a link with
+  `?utm_source=linkedin` and sign up (`social_media`); answer "How did you
+  hear about Switch?" in the team survey.
+
+**Turns, approvals and controls** — `session_activity/`, the agent commands,
+and `management/`
+
+- `turn_ended` — any turn an agent's session finishes. Make the agent end
+  without posting for `no_reply`, stop it for `interrupted`, and give it an
+  expired provider login for `error` with `auth`.
+- `session_control` — `!reset`, `!compact` or `!interrupt` in a room, the
+  same from a Switch Console chat, or Stop on an agent's activity message in
+  a bridged room.
+- `approval_requested` / `approval_answered` — an agent without bypass asking
+  to run a command; answer from the room's card, or let it time out for
+  `expired`.
+- `provider_login_changed` — sign a device's provider CLI out, or let its login
+  expire, and wait for the device to report.
+- `room_users_add_refused` — add a person to a room with no messaging app.
+
+**Reactions** — `bridges/collaboration/`
+
+- `message_reaction` — react to an agent's message in a bridged room, then take
+  the reaction off. On Slack the app needs the reaction events (see above).
 
 **Decision routing** — `decision/client.py`
 

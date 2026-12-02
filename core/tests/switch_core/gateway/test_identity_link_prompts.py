@@ -45,6 +45,7 @@ from switch_core.gateway.collaborations import (
     issue_identity_link_code,
 )
 from switch_core.gateway.schemas import ClaimIdentityRequest, IssueLinkCodeRequest
+from tests.telemetry_records import recording_telemetry
 
 _STORE = ExternalUserStore()
 
@@ -126,6 +127,7 @@ class _World:
         self.bridge_id = bridge_id
         self.account = account
         self.ada = ada
+        self.telemetry, self.sink = recording_telemetry()
 
 
 async def _client(session: AsyncSession, client_type: str) -> str:
@@ -232,6 +234,7 @@ async def _tap(
         external_user_store=_STORE,
         user_store=UserStore(),
         bridge_id=world.bridge_id if bridge_id is None else bridge_id,
+        telemetry=world.telemetry,
     )
 
 
@@ -399,6 +402,15 @@ class TestTappingAPrompt:
 
         assert await _verified(world)
         assert not await _waiting(world)
+        # Reported as Ada, whose account it now is.
+        [linked] = world.sink.events("chat_account_linked")
+        assert linked["bridge_platform"] == "slack"
+        assert linked["method"] == "prompt"
+        # The chat account was first seen moments ago, when it was claimed.
+        assert 0 <= linked["hours_since_first_seen"] < 0.1
+        assert world.sink.sent[0].identity["user_id"] == (
+            world.telemetry.person_ids(world.ada.id).user_id  # type: ignore[union-attr]
+        )
         [(ref, text)] = adapter.settled
         assert ref == "D-U-ada:1"
         assert "Linked this Acme Slack account" in text

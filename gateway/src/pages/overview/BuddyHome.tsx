@@ -18,6 +18,7 @@ import { GET_STARTED } from "../get-started/paths";
 import { warn, webChatsClient } from "../chats/webChatClient";
 import type { WebChats } from "../chats/webChats";
 import { WEB_SERVER_ID } from "../chats/webServer";
+import { report } from "../../telemetry/report";
 
 function failureText(cause: unknown, fallback: string): string {
   return cause instanceof Error && cause.message ? cause.message : fallback;
@@ -128,7 +129,8 @@ export const BuddyHome = observer(function BuddyHome({
   const state =
     managementOffered && managed.isPending ? "loading" : !buddy ? "connectAi" : chips === null ? "loading" : "askBuddy";
 
-  const ask = async (text: string): Promise<void> => {
+  const ask = async (text: string, chip: HomeChipId | null): Promise<void> => {
+    report("home_action", chip === null ? { action: "message", chip: "none" } : { action: "chip", chip });
     const agentId = buddy!.agent_id;
     try {
       const roomId = await askBuddy(web, agentId, text);
@@ -149,7 +151,14 @@ export const BuddyHome = observer(function BuddyHome({
     ) : state === "connectAi" ? (
       <>
         <ConnectAiPanel
-          onConnect={setupOffered ? () => navigate(GET_STARTED) : null}
+          onConnect={
+            setupOffered
+              ? () => {
+                  report("home_action", { action: "connect_ai", chip: "none" });
+                  navigate(GET_STARTED);
+                }
+              : null
+          }
           unavailableReason={setupOffered ? null : "Switch does not offer switch-buddy here."}
         />
         {managed.isError && (

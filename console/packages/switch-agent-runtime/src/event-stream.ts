@@ -1,6 +1,7 @@
 import { contractRange } from './artifacts';
 import { furthest, OWN_EVENTS, type Position, readPosition } from './positions';
 import { ReattachFence } from './reattach-fence';
+import { agentFetch, isRelayToken } from './relay-auth';
 import type { AgentBridgeEvent, SwitchCredentials } from './types';
 import { RUNTIME_ARTIFACT, RUNTIME_VERSION } from './version';
 
@@ -727,10 +728,9 @@ export class SwitchEventStream {
 
   private post(path: string, body: unknown, timeoutMs = REQUEST_TIMEOUT_MS) {
     const { creds } = this.deps;
-    return fetch(`${creds.apiEndpoint}/agents/${creds.agentId}/${path}`, {
+    return agentFetch(creds, `${creds.apiEndpoint}/agents/${creds.agentId}/${path}`, {
       method: 'POST',
       headers: {
-        Authorization: `Bearer ${creds.token}`,
         'Content-Type': 'application/json',
       },
       body: JSON.stringify(body),
@@ -910,6 +910,11 @@ export class SwitchEventStream {
         `this runtime needs Node 22 or newer to connect to Switch (it has ${process.version}, with no WebSocket)`
       );
     }
+    // An agent controller's relay serves no event stream, and its token is never sent as it is.
+    if (isRelayToken(this.deps.creds.token))
+      throw new Error(
+        'this agent host holds an agent controller relay token, which hears its events on the controller hub, not on a Switch event stream; restart the agent host'
+      );
     const socket = new Socket(url, {
       headers: { Authorization: `Bearer ${this.deps.creds.token}` },
     });

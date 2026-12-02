@@ -32,6 +32,7 @@ from switch_core.db.models import (
 from switch_core.db.session_scope import tenant_session
 from switch_core.db.stores.service_connection_store import ServiceConnectionStore
 from switch_core.db.stores.workspace_service_store import WorkspaceServiceStore
+from switch_core.gateway import service_connections
 from tests.conftest import TEST_KEYRING
 from tests.switch_core.connections.fake_vendor import FakeVendor
 from tests.switch_core.connections.service_harness import (
@@ -58,6 +59,7 @@ from tests.switch_core.management.harness import (
     bearer,
     cookies_for,
 )
+from tests.telemetry_records import recording_telemetry
 
 
 @pytest.fixture
@@ -167,8 +169,10 @@ class TestConnections:
         assert "hour after each sign-in" in entries["sentry"]["agent_access_note"]
 
     async def test_disconnecting_deletes_grants_and_revokes_the_sign_in(
-        self, harness: Harness, vendor: FakeVendor
+        self, harness: Harness, vendor: FakeVendor, monkeypatch: pytest.MonkeyPatch
     ) -> None:
+        telemetry, sink = recording_telemetry()
+        monkeypatch.setattr(service_connections, "current_telemetry", lambda: telemetry)
         owner = await add_member(harness.session_factory, "ada")
         agent_id, _ = await agent_with_key(harness.session_factory, owner, "builder")
         await connect(harness.session_factory, owner.id)
@@ -197,6 +201,11 @@ class TestConnections:
         async with harness.session_factory() as session:
             assert await STORE.list_grants(session, agent_id) == []
         assert (await _actions(harness))[-1] == AuditAction.SERVICE_DISCONNECTED
+        # Counted once, for the disconnect that happened, with how long it
+        # had been connected (moments).
+        (disconnected,) = sink.events("service_disconnected")
+        assert disconnected["service"] == "github"
+        assert 0 <= disconnected["age_days"] < 1
 
 
 class TestGrants:

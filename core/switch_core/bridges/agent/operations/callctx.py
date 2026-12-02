@@ -29,6 +29,7 @@ from switch_core.logging_context import (
     restore_unless_finalising,
     unbind_log_context,
 )
+from switch_core.telemetry.attribution import attributed
 
 
 @dataclass(frozen=True)
@@ -116,5 +117,8 @@ def call_context(context: CallContext) -> Iterator[None]:
     case instead of raising trying to reset a token from the wrong context.
     """
     token = set_call_context(context)
-    with restore_unless_finalising(lambda: reset_call_context(token)):
+    with (
+        restore_unless_finalising(lambda: reset_call_context(token)),
+        attributed("agent", person=None),
+    ):
         yield

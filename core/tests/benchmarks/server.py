@@ -85,6 +85,7 @@ from switch_core.session_activity.service import AgentSessionActivityService, Sw
 from switch_core.sessions.contract import ApprovalResult
 from switch_core.signals import SignalBus
 from switch_core.telemetry.messages import MessageTelemetry
+from switch_core.telemetry.pseudonyms import Pseudonyms
 from switch_core.telemetry.service import TelemetryService
 from switch_core.telemetry.sink import NullSink
 from switch_core.tenant_context import bind_tenant_id, tenant_scope
@@ -490,7 +491,7 @@ async def _serve(
         lambda: create_unpooled_engine(config)
     )
     await activity_listener.start()
-    activity = AgentSessionActivityService(session_factory)
+    activity = AgentSessionActivityService(session_factory, None)
     invites = InviteBus()
     ephemeral = EphemeralBus()
 
@@ -514,6 +515,7 @@ async def _serve(
             telemetry_environment="dev",
             telemetry_internal=True,
             deployment_kind="self_hosted",
+            pseudonyms=Pseudonyms(bytes(32)),
         ),
         session_factory=session_factory,
     )
@@ -533,6 +535,7 @@ async def _serve(
             connections=connections,
             frontend_base_url=config.dashboard_base_url,
             message_telemetry=message_telemetry,
+            telemetry=None,
         ),
         message_store=session_env.message_store,
         client_store=session_env.client_store,

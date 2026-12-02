@@ -28,6 +28,7 @@ import type { SwitchServer } from '@shared/core/switch-servers/switch-servers';
 import type { JoinableWorkspace, PendingInvitation } from '@shared/core/workspaces/invitations';
 import type { Workspace } from '@shared/core/workspaces/workspaces';
 import { onboardingStore } from './onboarding-store';
+import { reportOnboardingAction } from './onboarding-telemetry';
 
 /**
  * Which of the server's workspaces the window should be scoped to.
@@ -79,19 +80,26 @@ export const PickWorkspacePage = observer(function PickWorkspacePage({
   const canCreate = creation.data?.canCreate ?? true;
 
   const open = useCallback(
-    async (workspace: Workspace) => {
+    async (workspace: Workspace, automatic: boolean) => {
+      const action = automatic ? 'workspace_opened_automatically' : 'workspace_opened';
       setOpening(workspace.id);
       setOpenError(null);
       try {
         await workspacesStore.setActive(workspace.id);
+        reportOnboardingAction(action, server.id);
         onPicked();
       } catch (cause) {
+        reportOnboardingAction(action, server.id, 'failure');
         setOpenError(failureText(cause, `Could not open ${workspace.name}.`));
         setOpening(null);
       }
     },
-    [onPicked]
+    [onPicked, server.id]
   );
+  // A list that could not be read, once per failure: the page stops here.
+  useEffect(() => {
+    if (query.isError) reportOnboardingAction('workspaces_load_failed', server.id, 'failure');
+  }, [query.isError, server.id]);
 
   const accept = useCallback(
     async (invitation: PendingInvitation) => {
@@ -140,18 +148,25 @@ export const PickWorkspacePage = observer(function PickWorkspacePage({
     settled.current = true;
     onboardingStore.resolved(workspaces, offers);
     const shown = () =>
-      report('onboarding_page', {
-        page: 'choose_workspace',
-        path: onboardingStore.via,
-      });
+      report(
+        'onboarding_page',
+        {
+          page: 'choose_workspace',
+          path: onboardingStore.via,
+          rehearsal: onboardingStore.rehearsal,
+        },
+        server.id
+      );
     if (offersFailed || offers > 0) {
       shown();
       return;
     }
     // A question with one answer is not a question, and with none there is
     // nothing here to answer it with.
-    if (workspaces.length === 0 && canCreate) onCreate();
-    else if (workspaces.length === 1) void open(workspaces[0]!);
+    if (workspaces.length === 0 && canCreate) {
+      reportOnboardingAction('sent_to_create_workspace', server.id);
+      onCreate();
+    } else if (workspaces.length === 1) void open(workspaces[0]!, true);
     else shown();
   }, [
     workspaces,
@@ -162,6 +177,7 @@ export const PickWorkspacePage = observer(function PickWorkspacePage({
     canCreate,
     open,
     onCreate,
+    server.id,
   ]);
 
   return (
@@ -193,7 +209,14 @@ export const PickWorkspacePage = observer(function PickWorkspacePage({
           <p className="text-sm text-destructive">
             {failureText(query.error, `Could not ask ${server.name} which workspaces you’re in.`)}
           </p>
-          <Button variant="outline" size="sm" onClick={() => void query.refetch()}>
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => {
+              reportOnboardingAction('workspaces_retry', server.id);
+              void query.refetch();
+            }}
+          >
             Retry
           </Button>
         </div>
@@ -206,7 +229,7 @@ export const PickWorkspacePage = observer(function PickWorkspacePage({
                 workspace={workspace}
                 opening={opening === workspace.id}
                 disabled={opening !== null}
-                onOpen={() => void open(workspace)}
+                onOpen={() => void open(workspace, false)}
               />
             ))}
             {invitations.map((invitation) => (

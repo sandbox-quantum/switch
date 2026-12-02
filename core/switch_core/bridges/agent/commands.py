@@ -46,6 +46,7 @@ from switch_core.chat_account_links import (
     strip_quotes,
     unlink_account,
 )
+from switch_core.chats import MEMBER_CLIENT_TYPE
 from switch_core.clients.admin_messages import AdminMessageType
 from switch_core.clients.mentions import mention_tokens as _mention_tokens
 from switch_core.db.audit import AuditAction, record_audit_event
@@ -60,6 +61,7 @@ from switch_core.db.models import (
 )
 from switch_core.db.session_scope import tenant_session
 from switch_core.db.stores.agent_runtime_state_store import AgentRuntimeStateStore
+from switch_core.db.stores.client_store import ClientStore
 from switch_core.db.stores.room_store import auto_route_fallback_in
 from switch_core.db.stores.session_activity_store import (
     RETRYABLE_TURN_STATUSES,
@@ -86,6 +88,8 @@ from switch_core.platform_access import administers_on_record
 from switch_core.room_invites import chat_invite_refusal
 from switch_core.room_policy import RoomAction, RoomCaller, RoomDecision
 from switch_core.room_service import names_the_owner
+from switch_core.telemetry.attribution import Attribution, Source
+from switch_core.telemetry.service import emit_safely_as
 from switch_core.transport import RoomRef
 
 if TYPE_CHECKING:
@@ -682,6 +686,7 @@ async def _decide_control_command(
 
         async def relay() -> None:
             if client._connections.relay_session_command(agent.id, frame):
+                await _report_session_control(client, event, command)
                 if not box_tells:
                     await _reply(client, room, event, texts.ack)
                 return
@@ -736,7 +741,10 @@ async def _decide_control_command(
     if command in ("reset", "compact"):
         args = role or ""
 
-    decision = say(texts.ack)
+    async def acknowledge() -> None:
+        await _report_session_control(client, event, command)
+        await _reply(client, room, event, texts.ack)
+
     return ControlDecision(
         queued=CommandPayload(
             command=command,
@@ -745,7 +753,56 @@ async def _decide_control_command(
             user_name=event.user_name,
             thread_id=event.thread_id,
         ),
-        answer=decision.answer,
+        answer=acknowledge,
+    )
+
+
+async def _report_session_control(
+    client: AgentRecipient, event: CommandEvent, action: str
+) -> None:
+    """`session_control` for a control that reached the agent's session, once
+    per agent it reached (`!reset-all-agents` reaches each). From a Switch
+    Console chat when a person's Console member client sent it, which is how
+    the chat's Retry and Stop and anything typed there arrive; from a room
+    otherwise. As the person who sent it, when Switch knows their account."""
+    telemetry = client.telemetry
+    if telemetry is None or not telemetry.enabled:
+        return
+    via: Literal["room", "console_chat"] = "room"
+    source: Source = "messaging_app"
+    person: str | None = None
+    try:
+        async with tenant_session(client.session_factory, client.tenant_id) as session:
+            sender = await ClientStore().get_by_transport_user_id(
+                session, event.user_id
+            )
+            if sender is not None and sender.type == MEMBER_CLIENT_TYPE:
+                via, source, person = "console_chat", "console", sender.user_id
+            elif sender is not None:
+                account = await client._external_user_store.get_by_client_id(
+                    session, sender.id
+                )
+                if account is not None:
+                    claimants = await client._external_user_store.claimant_ids(
+                        session, account.id
+                    )
+                    person = claimants[0] if len(claimants) == 1 else None
+    except Exception:
+        logger.warning(
+            "Could not read who sent !%s in room %s; its telemetry has no person.",
+            event.command,
+            client._meta.room_id,
+            exc_info=True,
+        )
+    emit_safely_as(
+        telemetry,
+        "session_control",
+        Attribution(source=source, person=person),
+        {
+            "action": action,
+            "via": via,
+            "all_agents": event.command.endswith("-all-agents"),
+        },
     )
 
 
@@ -2217,6 +2274,10 @@ async def _cmd_link_account(
                 account_name=account.external_username,
                 code=code,
                 only_here=True,
+                # An in-room command has no telemetry service to hand, so a
+                # link confirmed this way goes unreported; the bridge's own
+                # commands and prompts report theirs.
+                telemetry=None,
             )
     if reply is not None:
         await _reply(host, room, event, reply)
