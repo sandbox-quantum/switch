@@ -753,7 +753,8 @@ class HostedOperatorReport(Base):
 
 
 class CloudMachine(Base):
-    """One user's Switch Cloud VM, whichever workspaces it serves.
+    """One user's Switch Cloud machine: a box serves one workspace, a v1 VM
+    may serve several.
 
     Global, as the person who owns it is. A v1 machine is one VM and one disk
     per user, whatever workspaces it serves. A box serves one workspace

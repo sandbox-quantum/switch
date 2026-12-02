@@ -14,6 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.db.audit import ServerAuditAction
 from switch_core.db.models import (
+    TENANT_ZERO_ID,
     AgentController,
     ApiKey,
     CloudMachine,
@@ -30,6 +31,7 @@ from switch_core.db.stores.hosted_machine_store import (
     lock_claims,
     workspace_on,
 )
+from switch_core.db.tenant_lookup import tenants_of_cloud_machine
 from switch_core.gateway import cloud_controllers
 from switch_core.gateway.cloud_controllers import (
     revoke_machine_controller,
@@ -310,6 +312,49 @@ async def test_a_workspace_the_owner_left_loses_its_row(harness: Harness) -> Non
         async with factory() as session:
             assert await workspace_on(session, machine.id) is None
     assert (await _workspace(factory, machine.id)).machine_id == machine.id
+
+
+async def test_a_revived_box_drops_a_left_workspaces_row_it_no_longer_serves(
+    harness: Harness,
+) -> None:
+    """An older box whose `tenant_id` names one workspace but still has a row
+    in another the owner has left: the revival drops that row too, rather
+    than skipping it as a row the box doesn't serve."""
+    factory = harness.session_factory
+    owner = await add_member(factory, "ada")
+    async with factory() as session:
+        await add_tenant(session, "tenant-b")
+        await session.commit()
+    with tenant_scope("tenant-b"):
+        async with factory() as session:
+            session.add(
+                TenantMember(tenant_id="tenant-b", user_id=owner.id, role="member")
+            )
+            await session.commit()
+    machine = await _claim(factory, owner, backend="vm")
+    with tenant_scope("tenant-b"):
+        await _claim(factory, owner)
+    await _cleaned_up(factory, machine.id)
+    async with factory() as session:
+        row = await session.get(CloudMachine, machine.id)
+        assert row is not None
+        row.backend = "box"
+        row.tenant_id = TENANT_ZERO_ID
+        await session.commit()
+    with tenant_scope("tenant-b"):
+        async with factory() as session:
+            await session.execute(
+                delete(TenantMember).where(
+                    TenantMember.tenant_id == "tenant-b",
+                    TenantMember.user_id == owner.id,
+                )
+            )
+            await session.commit()
+
+    revived = await _claim(factory, owner)
+
+    assert revived.id == machine.id
+    assert await tenants_of_cloud_machine(factory, machine.id) == [TENANT_ZERO_ID]
 
 
 async def test_a_claim_marks_a_new_machine_as_a_box(harness: Harness) -> None:
