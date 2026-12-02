@@ -272,7 +272,7 @@ export async function welcomeChat(input: {
           agentIds: [input.agentId],
           name: preset.name,
           requestId: buddyPresetChatRequestId(input.agentId, preset.key),
-          greeting: buddyPresetChatGreeting(preset),
+          greeting: buddyPresetChatGreeting(preset, { agentName: input.agentName }),
         });
       } catch {
         // A preset seeding hiccup should never block opening Welcome!.

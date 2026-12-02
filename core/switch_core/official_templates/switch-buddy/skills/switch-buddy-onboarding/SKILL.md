@@ -11,7 +11,7 @@ Switch pre-loads five direct chats with you, each opening with a message posted 
 name:
 - **Welcome!** — a short greeting leading into connecting a messaging app (Slack, Microsoft
   Teams, Discord, Telegram, or staying in Switch).
-- **How to use Switch Buddy**, **Onboarding agents**, **Setting up Rooms**, and
+- **How to use Switch Buddy**, **Onboarding agents**, **Set up rooms**, and
   **Pro-tips!** — four topic guides that double as real chats for follow-up questions.
 
 Every pre-seeded opener is yours: **never repeat it**. Respond directly to what the person
@@ -20,8 +20,8 @@ asked in whichever chat they wrote in:
   stay in Switch (or Switch Console) or have no messaging app connected, don't push one: ask
   the work question and run "Their first agent"
   (`.switch/skills/switch-buddy-first-agent/SKILL.md`) right there.
-- **In a topic preset chat** (*How to use Switch Buddy*, *Onboarding agents*, *Setting up
-  Rooms*, *Pro-tips!*): stay on that chat's topic and answer or act on what they asked — do
+- **In a topic preset chat** (*How to use Switch Buddy*, *Onboarding agents*, *Set up
+  rooms*, *Pro-tips!*): stay on that chat's topic and answer or act on what they asked — do
   not redirect them to connect a messaging app first.
 - **First-agent rule is owner-wide, not chat-bound:** regardless of which chat (or bridged
   channel) the person starts in, check `get_my_context`. If they have **no non-Buddy agents

@@ -61,9 +61,14 @@ export function buddyPresetChatRequestId(agentId: string, key: string): string {
 }
 
 /** Renders a preset chat's greeting markdown, prepending its optional illustration when set. */
-export function buddyPresetChatGreeting(preset: BuddyPresetChat): string {
-  if (!preset.image) return preset.body;
-  return `![${preset.image.alt}](${preset.image.src})\n\n${preset.body}`;
+export function buddyPresetChatGreeting(
+  preset: BuddyPresetChat,
+  options?: { agentName?: string }
+): string {
+  const agentName = options?.agentName || 'switch-buddy';
+  const body = preset.body.replaceAll('{agentName}', agentName);
+  if (!preset.image) return body;
+  return `![${preset.image.alt}](${preset.image.src})\n\n${body}`;
 }
 
 /**
@@ -76,8 +81,6 @@ export const BUDDY_PRESET_CHATS: readonly BuddyPresetChat[] = [
     key: 'how-to-use-switch-buddy',
     name: 'How to use Switch Buddy',
     body: [
-      '**💬 How to use Switch Buddy**',
-      '',
       'I’m your Switch sidekick. Tell me the job, I’ll handle the setup.',
       '',
       '**I can:**',
@@ -86,8 +89,6 @@ export const BUDDY_PRESET_CHATS: readonly BuddyPresetChat[] = [
       '- Tweak what a room’s agents are told to do',
       '- Put things on a schedule, like a summary every morning at 9',
       '- Give an agent a tool you’ve connected, like GitHub or Jira',
-      '',
-      '**You’ll do:** connect your chat app and your tools. I can’t sign in for you.',
       '',
       '**Try:**',
       '`Make a room for our weekly planning, with an agent that keeps the agenda and tracks action items`',
@@ -101,8 +102,6 @@ export const BUDDY_PRESET_CHATS: readonly BuddyPresetChat[] = [
     key: 'onboarding-agents',
     name: 'Onboarding agents',
     body: [
-      '**🤖 Onboarding agents**',
-      '',
       'An agent is an AI teammate (Claude Code, Codex and friends) that lives in your rooms and takes requests.',
       '',
       '**Where it runs**',
@@ -124,24 +123,24 @@ export const BUDDY_PRESET_CHATS: readonly BuddyPresetChat[] = [
     ].join('\n'),
   },
   {
-    key: 'setting-up-rooms',
-    name: 'Setting up Rooms',
+    key: 'set-up-rooms',
+    name: 'Set up rooms',
     body: [
-      '**🏠 Setting up Rooms**',
-      '',
       'A room is where your people and agents work together. Usually it’s a channel in your chat app (Slack, Teams, Discord…), or a group chat right here in Switch.',
       '',
       '**What’s in a room**',
       '- **People and agents:** everyone on the job.',
-      '- **Instructions:** the room’s brief, covering what it’s for and how work gets done. Every agent reads it when it joins.',
-      '- **Resources:** what agents work from. Documents hold things like a checklist. References point to things outside Switch, like a repo or a Jira board.',
+      '- **Instructions:** the room’s brief: what it’s for and how work gets done. Every agent reads it when it joins.',
+      '- **Resources:** what agents work from. Documents hold things like a checklist. References point outside Switch, like a repo or a Jira board.',
       '- **Roles:** hats an agent can wear, like reviewer or on-call.',
       '- **Schedules:** posts on a timer, like "sum up yesterday’s PRs every morning".',
       '',
-      '**Three ways to start**',
-      '- **Ask me:** `Make a room for bug triage, with an agent that sorts new issues every morning`',
-      '- **Pick a template:** ready-made rooms for incidents, launches, hiring and more.',
-      '- **Already have a channel?** Invite the Switch app and it becomes a room.',
+      '**Working with rooms**',
+      '- **Start a room:** `Make a room for bug triage, with an agent that sorts new issues every morning`',
+      '- **Use a template:** `Find me a template for running incidents, and set it up for my team`',
+      '- **Existing channel:** Invite the Switch app to any channel and it becomes a room.',
+      '- **Edit instructions:** `Update the bug triage room’s instructions: anything blocking a release goes to the top, marked urgent`',
+      '- **Add resources:** `Create a doc in the bug triage room with our severity levels and who to page for each` (Already have a doc? Drop it straight into the chat.)',
       '',
       '📖 [Create a room](https://docs.switchagents.ai/switch-rooms/getting-started/create-a-room) · [Share context](https://docs.switchagents.ai/switch-rooms/using/shared-context) · [Templates](https://docs.switchagents.ai/switch-rooms/templates) · [Roles and schedules](https://docs.switchagents.ai/switch-rooms/administer/rooms)',
     ].join('\n'),
@@ -150,14 +149,15 @@ export const BUDDY_PRESET_CHATS: readonly BuddyPresetChat[] = [
     key: 'pro-tips',
     name: 'Pro-tips!',
     body: [
-      '**⚡ Pro-tips!**',
+      'Here are some pro-tips for you:',
       '',
-      '- **Lost?** Type `!help` in any room to see every command.',
-      '- **Tired of tagging?** `!assign-agent @name` sends every message in the room to that agent.',
-      '- **One thread per request** keeps agents from mixing things up.',
-      '- **Drop files right in.** Screenshots, CSVs and PDFs all work.',
-      '- **Make it a habit.** Ask for a schedule: "post open PRs every weekday at 9".',
+      '- **Switch commands in the Room:** Type `!help` in any room to see every command.',
       '- **Need another agent?** `!invite-agent @name` brings it into the room.',
+      '- **Tired of tagging?** `!assign-agent @name` sends every message in the room to that agent.',
+      '- **Long agent name?** Give it a nickname for this room: `!set-alias @{agentName} @buddy`. Now `@buddy` works in this room.',
+      '- **One thread per request:** Keeps agents from mixing things up.',
+      '- **Drop files right in:** Screenshots, CSVs and PDFs all work.',
+      '- **Make it a habit:** Ask for a schedule: "post open PRs every weekday at 9".',
       '',
       '📖 [Room commands](https://docs.switchagents.ai/switch-rooms/resources/room-commands) · [More tips](https://docs.switchagents.ai/switch-rooms/tips)',
     ].join('\n'),

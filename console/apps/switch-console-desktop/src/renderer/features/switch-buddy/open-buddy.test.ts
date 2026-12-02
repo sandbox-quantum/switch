@@ -128,7 +128,7 @@ describe('openBuddyChat', () => {
 
     expect(createChat.mock.calls.map(([params]) => params.name)).toEqual([
       'Pro-tips!',
-      'Setting up Rooms',
+      'Set up rooms',
       'Onboarding agents',
       'How to use Switch Buddy',
       BUDDY_CHAT_NAME,

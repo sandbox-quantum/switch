@@ -59,20 +59,23 @@ function buddyChat(
   return found;
 }
 
-async function seedBuddyPresetChats(serverId: string, agentId: string): Promise<void> {
+async function seedBuddyPresetChats(
+  serverId: string,
+  agent: { agentId: string; name: string }
+): Promise<void> {
   // Seed in reverse sidebar order before Welcome! so the newest-first list
   // places Welcome! at the top followed by the presets in display order.
   for (const preset of [...BUDDY_PRESET_CHATS].reverse()) {
     try {
       const chat = await rpc.chats.create({
         serverId,
-        agentIds: [agentId],
+        agentIds: [agent.agentId],
         name: preset.name,
-        requestId: buddyPresetChatRequestId(agentId, preset.key),
-        greeting: buddyPresetChatGreeting(preset),
+        requestId: buddyPresetChatRequestId(agent.agentId, preset.key),
+        greeting: buddyPresetChatGreeting(preset, { agentName: agent.name }),
         preset: true,
       });
-      rememberBuddyChat(serverId, chat.roomId, agentId, Date.now());
+      rememberBuddyChat(serverId, chat.roomId, agent.agentId, Date.now());
       chatsStore.add(serverId, chat);
       chatTitler.created(chat, true);
     } catch {
@@ -98,7 +101,7 @@ async function findOrMakeBuddyChat(
     rememberBuddyChat(serverId, existing.roomId, agentId, Date.now());
     return existing;
   }
-  await seedBuddyPresetChats(serverId, agentId);
+  await seedBuddyPresetChats(serverId, agent);
   const chat = await rpc.chats.create({
     serverId,
     agentIds: [agentId],
