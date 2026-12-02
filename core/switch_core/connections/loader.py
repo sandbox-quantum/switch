@@ -201,6 +201,13 @@ class OAuthClient(BaseModel):
     tokens passed through to agents, and does not say they may keep working.
     Only for an entry that passes its token through.
 
+    `introspection_url`: where checking a static client asks about it, for a
+    vendor whose token endpoint answers a made-up code the same whatever the
+    client. The check asks the vendor to introspect a made-up token with the
+    client's id and secret: an answer that the token is not active, or that
+    its type is not supported, means the vendor took the client; `invalid_client`
+    means it did not.
+
     `unchecked`: what a static client's operator must see to themselves,
     because asking the vendor about the client cannot show it; said with every
     check that passes.
@@ -241,6 +248,7 @@ class OAuthClient(BaseModel):
     authorization_url: str | None = Field(default=None, pattern=HTTPS_URL_PATTERN)
     token_url: str | None = Field(default=None, pattern=HTTPS_URL_PATTERN)
     revocation_url: str | None = Field(default=None, pattern=HTTPS_URL_PATTERN)
+    introspection_url: str | None = Field(default=None, pattern=HTTPS_URL_PATTERN)
     revocation_discovered: bool = False
     remove_access: str | None = Field(default=None, min_length=1, max_length=400)
     revocation_ends_grant: bool = False
@@ -298,6 +306,16 @@ class OAuthClient(BaseModel):
             )
         if self.unchecked is not None and self.registration != "static":
             raise ValueError("unchecked is for a static client, which is checked")
+        if self.introspection_url is not None:
+            if self.registration != "static":
+                raise ValueError(
+                    "introspection_url checks a static client, which this is not"
+                )
+            if self.choices:
+                raise ValueError(
+                    "introspection_url is one URL: an entry with choices is "
+                    "checked at its token endpoint"
+                )
         if (
             self.revocation_url is None
             and not self.revocation_discovered
