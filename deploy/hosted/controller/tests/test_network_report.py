@@ -344,9 +344,91 @@ def test_both_sums_every_line_and_halts_on_hits() -> None:
     assert [p["host"] for p in core.posts] == ["c2.example"]
 
 
-def test_the_reporter_wont_start_without_its_threat_credential(tmp_path) -> None:
+def test_a_final_refusal_is_alerted_once_per_quiet_period(caplog) -> None:
+    clock, core = Clock(), Core(http(429), http(429))
+    halter = Halter(core, clock)
+    hit = line(f"box-{BOX}", "c2.example", tag="halt:malware", **REFUSED)  # type: ignore[arg-type]
+    halter.add_line(hit)
+    assert halter.pump() is True
+    # Every later squid line for the same box, host and list is quiet: not posted, not alerted on.
+    for _ in range(50):
+        halter.add_line(hit)
+    assert halter.pending() == 0 and len(core.posts) == 1
+    assert caplog.text.count("Egress threat ALERT") == 1
+    # Another host is its own hit.
+    halter.add_line(line(f"box-{BOX}", "other.example", tag="halt:malware", **REFUSED))  # type: ignore[arg-type]
+    assert halter.pending() == 1
+    halter.pump()
+    clock.now += HALT_QUIET_S + 1
+    halter.add_line(hit)
+    assert halter.pump() is True
+    assert [p["host"] for p in core.posts] == ["c2.example", "other.example", "c2.example"]
+
+
+def test_ip_literal_hosts_are_sent_as_core_takes_them() -> None:
+    for host in ("192.0.2.7", "2001:db8::1", "[2001:db8::1]", "bad.example.", "c2.example"):
+        assert network_report.threat_host(host), host
+    for host in ("[192.0.2.7]", "fe80::1%eth0", "a..b", "-", "x" * 254, "2001:db8::zz"):
+        assert not network_report.threat_host(host), host
+    core = Core()
+    halter = Halter(core, Clock())
+    halter.add_line(line(f"box-{BOX}", "[2001:DB8::1]", tag="halt:malware", **REFUSED))  # type: ignore[arg-type]
+    halter.pump()
+    assert core.posts == [{"box": BOX, "host": "[2001:db8::1]", "list": "malware"}]
+
+
+def test_a_host_core_cant_read_alerts_once_and_isnt_posted(caplog) -> None:
+    core = Core()
+    halter = Halter(core, Clock())
+    hit = line(f"box-{BOX}", "a..b", tag="halt:malware", **REFUSED)  # type: ignore[arg-type]
+    halter.add_line(hit)
+    halter.add_line(hit)
+    assert halter.pending() == 0 and core.posts == []
+    assert caplog.text.count("a host Core can't read, not halted") == 1
+
+
+def test_without_its_threat_credential_each_hit_is_an_alert(caplog) -> None:
+    caplog.set_level(logging.INFO)
+    halter = network_report.threat_halter(None, "https://core.example.invalid", None)
+    assert "no threat credential" in caplog.text
+    hit = line(f"box-{BOX}", "c2.example", tag="halt:malware", **REFUSED)  # type: ignore[arg-type]
+    halter.add_line(hit)
+    halter.add_line(hit)
+    assert halter.pending() == 0 and halter.pump() is False
+    assert (
+        caplog.text.count(
+            f"Egress threat ALERT: box {BOX} asked for c2.example, on threat list malware (no credential, not halted)"
+        )
+        == 1
+    )
+
+
+def test_with_its_threat_credential_a_hit_is_queued_for_core(tmp_path, caplog) -> None:
+    halter = network_report.threat_halter(
+        str(tmp_path / "threat"), "https://core.example.invalid", None
+    )
+    halter.add_line(line(f"box-{BOX}", "c2.example", tag="halt:malware", **REFUSED))  # type: ignore[arg-type]
+    assert halter.pending() == 1
+    assert "ALERT" not in caplog.text and "no threat credential" not in caplog.text
+
+
+def test_the_reporter_starts_without_its_threat_credential(tmp_path, monkeypatch) -> None:
+    """Missing, it isn't a bad setting: the reporter runs, its reports go on."""
+    started: list[network_report.Halter] = []
+    real = network_report.threat_halter
+
+    def halter(*args):
+        started.append(real(*args))
+        raise SystemExit(0)
+
+    monkeypatch.setattr(network_report, "threat_halter", halter)
     env = {
         "SWITCH_NETWORK_REPORT_CORE_URL": "https://core.example.invalid",
         "SWITCH_NETWORK_REPORT_TOKEN_FILE": str(tmp_path / "token"),
     }
-    assert network_report.main(env) == 2
+    with pytest.raises(SystemExit):
+        network_report.main(env)
+    assert len(started) == 1
+    assert (
+        network_report.main({"SWITCH_NETWORK_REPORT_CORE_URL": "https://core.example.invalid"}) == 2
+    )

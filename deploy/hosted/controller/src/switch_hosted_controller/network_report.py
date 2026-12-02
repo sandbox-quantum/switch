@@ -29,8 +29,9 @@ rules recognise by address) is posted to Core at once, not summed: `POST /gatewa
 box's squid id, the host and the list, on a second bearer of the reporter's own (`egress_threat_token`). Core
 suspends the box's owner as the operator and stops the box, and records the hit; its security line pages. A hit is
 also logged here, by box id, host and list, and nothing else ever is. A hit that can't be halted (no box login,
-Core refusing it, Core unreachable) is logged as an `Egress threat ALERT` line, which pages from the box cluster's
-own logs. A hit for the same box, host and list as one Core took in the last `HALT_QUIET_S` isn't sent again.
+Core refusing it, Core unreachable, no credential) is logged as an `Egress threat ALERT` line, which pages from the
+box cluster's own logs. A hit for the same box, host and list as one Core took, or refused for good, in the last
+`HALT_QUIET_S` isn't sent or alerted on again.
 
 If Core can't be reached, the window's sums are kept and merged into the next one, and older ones beyond that are
 dropped and counted (`dropped_windows`), so a long outage costs memory for one window, not one per minute.
@@ -41,8 +42,9 @@ Settings (its container):
 - `SWITCH_NETWORK_REPORT_TOKEN_FILE`: the reporter's own Core credential (`network_report_token`), read on every call.
 - `SWITCH_NETWORK_REPORT_CORE_CA`: when set, the only CA trusted for Core.
 - `SWITCH_NETWORK_REPORT_THREAT_TOKEN_FILE`: the reporter's second Core credential (`egress_threat_token`), for
-  threat-list hits alone, read on every call. Required: a reporter that couldn't halt a box must not run as if it
-  could. A missing or empty file at a hit is an `Egress threat ALERT`.
+  threat-list hits alone, read on every call. Unset, the reporter still runs (its reports go on), logs a loud
+  warning at start, and logs each hit as an `Egress threat ALERT ... (no credential, not halted)`, once per
+  `HALT_QUIET_S` for the same box, host and list. A missing or empty file at a hit is an `Egress threat ALERT`.
 - `SWITCH_NETWORK_REPORT_FILE`: the file squid writes the lines to (default `/var/log/squid/box.log`).
 
 Neither credential nor the Core URL is ever logged, and no host either, but a threat-list hit's.
@@ -50,6 +52,7 @@ Neither credential nor the Core URL is ever logged, and no host either, but a th
 
 from __future__ import annotations
 
+import ipaddress
 import json
 import logging
 import os
@@ -86,13 +89,17 @@ POLL_S = 1.0
 # `box-<id>` and `box-<id>-ctl`, where <id> is `box-k1-<16 hex>` (box-keyed) or `k1-<16 hex>` (person-keyed).
 LOGIN_RE = re.compile(r"^box-((?:box-)?k1-[0-9a-f]{16})(?:-ctl)?$")
 HOST_RE = re.compile(r"^[A-Za-z0-9.:\[\]_-]{1,253}$")
+# A threat hit's host as Core takes it (`gateway/hosted_network.threat_host` in Core, which this must agree with): a
+# name (an IPv4 address reads as one) or an IP literal, IPv6 bracketed or not; lower case.
+THREAT_NAME_RE = re.compile(r"^[a-z0-9_]([a-z0-9_-]{0,62})(\.[a-z0-9_]([a-z0-9_-]{0,62}))*\.?$")
 # A host category and its action, as squid tags a request with them (`switch_category`).
 CATEGORY_RE = re.compile(r"^(block|halt|watch|allow):([a-z0-9][a-z0-9-]{0,31})$")
 HALT = "halt"
 REPORT_PATH = "/gateway/hosted-network/report"
 THREAT_PATH = "/gateway/hosted-network/threat"
-# A hit for the same box, host and list as one Core took this long ago isn't sent again: the box is already being
-# stopped and its owner suspended, and each hit Core records pages.
+# A hit for the same box, host and list as one Core took, or refused for good, this long ago isn't sent again: the
+# box is already being stopped and its owner suspended, or a person has been paged to act, and each hit Core records
+# pages. The same goes for an alert about a hit that couldn't be sent at all (no credential, a host Core can't read).
 HALT_QUIET_S = 600.0
 MAX_PENDING_HALTS = 200
 # Waits between attempts at a hit Core couldn't be reached for; the last repeats.
@@ -215,6 +222,21 @@ class Aggregator:
         return taken
 
 
+def threat_host(host: str) -> bool:
+    """Whether Core takes `host` (already lower case) as a threat hit's host."""
+    if len(host) > 253:
+        return False
+    if THREAT_NAME_RE.fullmatch(host):
+        return True
+    bracketed = host.startswith("[") and host.endswith("]")
+    literal = host[1:-1] if bracketed else host
+    try:
+        address = ipaddress.ip_address(literal)
+    except ValueError:
+        return False
+    return "%" not in literal and (not bracketed or address.version == 6)
+
+
 @dataclass(frozen=True)
 class ThreatHit:
     box: str | None  # None: no box's login on the line
@@ -247,18 +269,28 @@ class _Pending:
 
 class Halter:
     """Threat-list hits, posted to Core one at a time from its own thread, in the order squid logged them; a hit
-    Core couldn't be reached for is tried again after `HALT_RETRY_S`, behind the others."""
+    Core couldn't be reached for is tried again after `HALT_RETRY_S`, behind the others. With no `post` (the
+    reporter has no threat credential) nothing is sent, and each hit is an ALERT."""
 
     def __init__(
         self,
-        post: Callable[[Mapping[str, Any]], None],
+        post: Callable[[Mapping[str, Any]], None] | None,
         clock: Callable[[], float] = time.monotonic,
     ):
         self._post = post
         self._clock = clock
         self._lock = threading.Lock()
         self._pending: deque[_Pending] = deque()
-        self._taken: dict[tuple[str, str, str], float] = {}
+        # When each (box, host, list) was last taken by Core, or settled without a halt (refused for good, or
+        # alerted on): either way it is quiet for `HALT_QUIET_S`.
+        self._quiet: dict[tuple[str, str, str], float] = {}
+
+    def _settle(self, hit: ThreatHit) -> None:
+        """Called with the lock held."""
+        now = self._clock()
+        self._quiet[(str(hit.box), hit.host, hit.list)] = now
+        for key in [k for k, at in self._quiet.items() if at < now - HALT_QUIET_S]:
+            del self._quiet[key]
 
     def add_line(self, line: str) -> None:
         hit = threat_hit(line)
@@ -272,17 +304,34 @@ class Halter:
             )
             return
         key = (hit.box, hit.host, hit.list)
+        unsent: str | None = None
         with self._lock:
-            taken = self._taken.get(key)
-            if taken is not None and self._clock() - taken < HALT_QUIET_S:
+            settled = self._quiet.get(key)
+            if settled is not None and self._clock() - settled < HALT_QUIET_S:
                 return
             if any(p.hit == hit for p in self._pending):
                 return
-            if len(self._pending) >= MAX_PENDING_HALTS:
+            if self._post is None:
+                unsent = "no credential, not halted"
+            elif not threat_host(hit.host):
+                unsent = "a host Core can't read, not halted"
+            if unsent is not None:
+                self._settle(hit)
+                full = False
+            elif len(self._pending) >= MAX_PENDING_HALTS:
                 full = True
             else:
                 full = False
                 self._pending.append(_Pending(hit))
+        if unsent is not None:
+            logger.error(
+                "Egress threat ALERT: box %s asked for %s, on threat list %s (%s); halt it by hand.",
+                hit.box,
+                hit.host,
+                hit.list,
+                unsent,
+            )
+            return
         if full:
             logger.error(
                 "Egress threat ALERT: box %s asked for %s, on threat list %s, and %d hits are already waiting for "
@@ -313,17 +362,21 @@ class Halter:
                 return False
             self._pending.remove(due)
         hit = due.hit
+        assert self._post is not None  # nothing is queued without it
         try:
             self._post({"box": hit.box, "host": hit.host, "list": hit.list})
         except HTTPError as error:
             if error.code in FINAL_STATUSES:
+                with self._lock:
+                    self._settle(hit)
                 logger.error(
                     "Egress threat ALERT: Core refused to halt box %s for %s, on threat list %s (HTTP %d); halt it "
-                    "by hand.",
+                    "by hand. Not sent again for %ds.",
                     hit.box,
                     hit.host,
                     hit.list,
                     error.code,
+                    int(HALT_QUIET_S),
                 )
                 return True
             self._retry(due, f"HTTP {error.code}")
@@ -332,10 +385,7 @@ class Halter:
             self._retry(due, type(error).__name__)
             return True
         with self._lock:
-            self._taken[(str(hit.box), hit.host, hit.list)] = self._clock()
-            cutoff = self._clock() - HALT_QUIET_S
-            for key in [k for k, at in self._taken.items() if at < cutoff]:
-                del self._taken[key]
+            self._settle(hit)
         logger.warning(
             "Egress threat: Core halted box %s for %s, on threat list %s.",
             hit.box,
@@ -570,13 +620,25 @@ def follow(
         stop.wait(poll_s)
 
 
+def threat_halter(token_file: str | None, url: str, context: ssl.SSLContext | None) -> Halter:
+    """The halter, posting to Core on the threat credential, or, without one, alerting on each hit."""
+    if token_file:
+        return Halter(CoreApi(url, Path(token_file), context, THREAT_PATH).send)
+    logger.warning(
+        "Network reporter has no threat credential (%sTHREAT_TOKEN_FILE unset): squid still refuses threat-list "
+        "hosts and each hit is an Egress threat ALERT here, but no box is halted and no owner suspended.",
+        PREFIX,
+    )
+    return Halter(None)
+
+
 def main(environ: Mapping[str, str] | None = None) -> int:
     env = dict(os.environ if environ is None else environ)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
     try:
         url = env[PREFIX + "CORE_URL"]
         token_file = Path(env[PREFIX + "TOKEN_FILE"])
-        threat_token_file = Path(env[PREFIX + "THREAT_TOKEN_FILE"])
+        threat_token = env.get(PREFIX + "THREAT_TOKEN_FILE")
         check_core_url(url)
         path = Path(env.get(PREFIX + "FILE", DEFAULT_FILE))
     except (KeyError, ValueError, WorkersConfigError) as error:
@@ -586,7 +648,7 @@ def main(environ: Mapping[str, str] | None = None) -> int:
     context = ssl.create_default_context(cafile=ca) if ca else None
     aggregator = Aggregator()
     reporter = Reporter(aggregator, CoreApi(url, token_file, context, REPORT_PATH).send)
-    halter = Halter(CoreApi(url, threat_token_file, context, THREAT_PATH).send)
+    halter = threat_halter(threat_token, url, context)
     stop = threading.Event()
     signal.signal(signal.SIGTERM, lambda *_: stop.set())
     signal.signal(signal.SIGINT, lambda *_: stop.set())

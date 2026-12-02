@@ -501,17 +501,28 @@ async def lift_box_suspension(
     """When the owner's suspension is lifted, a box stopped for it stays
     stopped, held by whatever still holds it (`held_after_suspension`), or
     otherwise asleep (`idle`), so the next message wakes it through every gate
-    again. The caller holds no other machine lock and commits."""
+    again. Every box of theirs held for it, not only the live one: an egress
+    threat hit stops the box that asked (`stop_box_as_suspended`). The caller
+    holds no other machine lock and commits."""
     store = CloudMachineStore()
-    machine = await store.live_for_owner(session, owner_id)
-    if machine is None:
-        return
-    machine = await store.locked(session, machine.id)
-    if machine is not None and machine.stop_reason == "suspended":
-        machine.stop_reason = await held_after_suspension(
-            session, factory, machine.id, owner_id
+    held = list(
+        await session.scalars(
+            select(CloudMachine.id)
+            .where(
+                CloudMachine.owner_id == owner_id,
+                CloudMachine.state != "deleted",
+                CloudMachine.stop_reason == "suspended",
+            )
+            .order_by(CloudMachine.id)
         )
-        machine.updated_at = now
+    )
+    for machine_id in held:
+        machine = await store.locked(session, machine_id)
+        if machine is not None and machine.stop_reason == "suspended":
+            machine.stop_reason = await held_after_suspension(
+                session, factory, machine.id, owner_id
+            )
+            machine.updated_at = now
 
 
 async def held_after_suspension(
