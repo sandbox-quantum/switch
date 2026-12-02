@@ -32,7 +32,6 @@ import UserAvatar from "../../workspace/UserAvatar";
 import { useMemberChanges } from "../memberChanges";
 import OrganizationUsersNotices from "../OrganizationUsersNotices";
 import { DIRECTORY_ROLE_LABELS } from "./directoryRoles";
-import InviteToOrganizationDialog from "./InviteToOrganizationDialog";
 import InviteWorkspacePicker from "./InviteWorkspacePicker";
 import OrganizationInvitations from "./OrganizationInvitations";
 import RemoveFromWorkspaceDialog from "./RemoveFromWorkspaceDialog";
@@ -401,7 +400,11 @@ export default function OrganizationUsersSettings({
         }
         actions={
           invitesThroughDirectory ? (
-            <Button variant="contained" startIcon={<Plus size="1em" />} onClick={() => setInvitingToOrganization(true)}>
+            <Button
+              variant="contained"
+              startIcon={<Plus size="1em" />}
+              onClick={() => setInvitingToOrganization(true)}
+            >
               Invite users
             </Button>
           ) : (
@@ -562,19 +565,24 @@ export default function OrganizationUsersSettings({
       )}
       {invitesThroughDirectory && (
         <Box sx={{ mt: 4 }}>
-          <OrganizationInvitations version={invitationsRead} organizationId={organization.id} selfId={selfId} />
+          <OrganizationInvitations
+            version={invitationsRead}
+            organizationId={organization.id}
+            selfId={selfId}
+          />
         </Box>
       )}
       {invitingToOrganization && (
-        <InviteToOrganizationDialog
-          organizationName={organization.name}
+        <CreateInvitationDialog
+          open
+          tenantId=""
+          fromOrganization
+          throughDirectory
           organizationId={organization.id}
           selfId={selfId}
-          onInvited={(invitation) => {
-            setInvitingToOrganization(false);
-            setDone(`Invitation sent to ${invitation.email}.`);
-            setInvitationsRead((n) => n + 1);
-          }}
+          workspaceName={organization.name}
+          emailEnabled
+          onInvited={() => setInvitationsRead((n) => n + 1)}
           onClose={() => setInvitingToOrganization(false)}
         />
       )}

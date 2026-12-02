@@ -190,6 +190,8 @@ export const chatsController = createRPCController({
     bridgeId?: string | null;
     kind?: 'group';
     resumeOnly?: boolean;
+    /** Pre-seeded Buddy preset chat: skip chat_created telemetry and eager warmup. */
+    preset?: boolean;
     /** The room's own settings, as the New room dialog offers them. */
     description?: string;
     instructions?: string;
@@ -202,7 +204,7 @@ export const chatsController = createRPCController({
       person_count: params.memberUserIds?.length ?? 0,
       on_messaging_app: Boolean(params.bridgeId),
     };
-    const chat = await (params.resumeOnly
+    const chat = await (params.resumeOnly || params.preset
       ? onServer(params.serverId, (server) => createChat(server, params))
       : reported(
           params.serverId,
@@ -220,8 +222,8 @@ export const chatsController = createRPCController({
               about
             )
         ));
-    // A group's agent answers only when mentioned, so there is no first turn to get ready for.
-    if (agentIds.length === 1 && params.kind !== 'group')
+    // A group's agent answers only when mentioned, and seeded presets stay cold until opened.
+    if (agentIds.length === 1 && params.kind !== 'group' && !params.preset)
       void warmChat(
         { serverId: params.serverId, agentId: agentIds[0], roomId: chat.roomId },
         false
