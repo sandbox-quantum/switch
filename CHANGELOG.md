@@ -6691,6 +6691,10 @@ version of their own to them without also giving them a release of their own.
   admin".
 - **A cloud machine wait counts as one warm-up in usage data**, not one per
   poll.
+- **The second of two consent asks can be answered.** When two managed
+  agents asked for this computer's consent at once, allowing the first opened
+  the second already showing "Allowing…", with every button disabled. Each
+  dialog now opens fresh (CHOO-4818).
 - **Resetting a test account says when it's still waiting on a cloud machine
   being torn down,** and keeps you signed in until it's finished, instead of
   showing it as refused.
