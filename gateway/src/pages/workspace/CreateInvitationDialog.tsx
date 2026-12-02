@@ -380,7 +380,7 @@ export default function CreateInvitationDialog({
   );
 }
 
-function CopyableLink({ label, link }: { label: string; link: string }) {
+export function CopyableLink({ label, link }: { label: string; link: string }) {
   const [copied, setCopied] = useState(false);
   return (
     <TextField

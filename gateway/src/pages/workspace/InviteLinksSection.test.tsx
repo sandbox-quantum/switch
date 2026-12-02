@@ -33,10 +33,22 @@ const LINKS = [
   invitation({ id: "revoked", email: "rev@example.com", revoked_at: "2026-11-02T00:00:00Z" }),
 ];
 
-function stubFetch(links: Invitation[]) {
-  const fetchMock = vi.fn(async (_url: string, init?: RequestInit) =>
-    init?.method === "DELETE" ? new Response("{}") : new Response(JSON.stringify(links)),
-  );
+function stubFetch(links: Invitation[], delivery = "sent") {
+  const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => {
+    if (init?.method === "DELETE") return new Response("{}");
+    if (init?.method === "POST") {
+      const body = JSON.parse(String(init.body)) as { email: string; role: string };
+      return new Response(
+        JSON.stringify({
+          ...invitation({ id: "fresh", email: body.email, role: body.role as Invitation["role"] }),
+          token: "tok-fresh",
+          email_delivery: delivery,
+        }),
+        { status: 201 },
+      );
+    }
+    return new Response(JSON.stringify(links));
+  });
   vi.stubGlobal("fetch", fetchMock);
   return fetchMock;
 }
@@ -88,10 +100,14 @@ describe("InviteLinksSection", () => {
     expect(within(screen.getByTestId("row-expired")).getByText("Expired")).toBeTruthy();
     expect(within(screen.getByTestId("row-used")).getByText("Accepted")).toBeTruthy();
     expect(within(screen.getByTestId("row-revoked")).getByText("Revoked")).toBeTruthy();
-    for (const ended of ["expired", "used", "revoked"]) {
+    for (const ended of ["used", "revoked"]) {
       expect(within(screen.getByTestId(`row-${ended}`)).queryByRole("button")).toBeNull();
     }
     expect(within(screen.getByTestId("row-old")).getByRole("button", { name: /Actions for/ })).toBeTruthy();
+    // An expired e-mail invite can be resent, not revoked.
+    fireEvent.click(within(screen.getByTestId("row-expired")).getByRole("button"));
+    expect(screen.getByText("Resend invite")).toBeTruthy();
+    expect(screen.queryByText("Revoke invite")).toBeNull();
   });
 
   it("tells a used-up link from an accepted invite, and gives uses only for links", async () => {
@@ -133,6 +149,56 @@ describe("InviteLinksSection", () => {
     const [url] = fetchMock.mock.calls.find(([, init]) => init?.method === "DELETE")!;
     expect(url).toContain("/tenants/t1/invitations/old");
     await waitFor(() => expect(fetchMock.mock.calls.filter(([, i]) => !i?.method || i.method === "GET")).toHaveLength(2));
+  });
+
+  it("keeps e-mail invites that expired in the last 30 days in view, but not older ones or links", async () => {
+    const recently = new Date(Date.now() - 3 * 86_400_000).toISOString();
+    stubFetch([
+      invitation({ id: "lapsed", email: "lapsed@example.com", expires_at: recently }),
+      invitation({ id: "lapsed-link", expires_at: recently }),
+      invitation({ id: "long-gone", email: "gone@example.com", expires_at: PAST }),
+    ]);
+    render(<InviteLinksSection tenantId="t1" inOrganization={false} members={MEMBERS} />);
+
+    await waitFor(() => expect(shownIds()).toEqual(["lapsed"]));
+    expect(within(screen.getByTestId("row-lapsed")).getByText("Expired")).toBeTruthy();
+  });
+
+  it("resends a live invite as a fresh one to the same address and role, and revokes the old", async () => {
+    const fetchMock = stubFetch([invitation({ id: "live", email: "bo@example.com", role: "admin" })]);
+    render(<InviteLinksSection tenantId="t1" inOrganization={false} members={MEMBERS} />);
+    await waitFor(() => expect(shownIds()).toEqual(["live"]));
+
+    fireEvent.click(screen.getByRole("button", { name: "Actions for the invite for bo@example.com" }));
+    fireEvent.click(screen.getByText("Resend invite"));
+
+    expect(await screen.findByText("A new invite was e-mailed to bo@example.com.")).toBeTruthy();
+    const post = fetchMock.mock.calls.find(([, init]) => init?.method === "POST")!;
+    expect(JSON.parse(String(post[1]!.body))).toEqual({
+      role: "admin",
+      email: "bo@example.com",
+      expires_in_hours: 168,
+      uses_remaining: 1,
+    });
+    const del = fetchMock.mock.calls.find(([, init]) => init?.method === "DELETE")!;
+    expect(del[0]).toContain("/tenants/t1/invitations/live");
+  });
+
+  it("resends an expired invite without revoking it, and hands over the link when nothing was e-mailed", async () => {
+    const recently = new Date(Date.now() - 86_400_000).toISOString();
+    const fetchMock = stubFetch(
+      [invitation({ id: "lapsed", email: "bo@example.com", expires_at: recently })],
+      "not_configured",
+    );
+    render(<InviteLinksSection tenantId="t1" inOrganization={false} members={MEMBERS} />);
+    await waitFor(() => expect(shownIds()).toEqual(["lapsed"]));
+
+    fireEvent.click(screen.getByRole("button", { name: "Actions for the invite for bo@example.com" }));
+    fireEvent.click(screen.getByText("Resend invite"));
+
+    expect(await screen.findByText(/No e-mail was sent/)).toBeTruthy();
+    expect(screen.getByDisplayValue(/\/invite#token=tok-fresh$/)).toBeTruthy();
+    expect(fetchMock.mock.calls.some(([, init]) => init?.method === "DELETE")).toBe(false);
   });
 
   it("reads the list again when a link is made elsewhere on the page", async () => {

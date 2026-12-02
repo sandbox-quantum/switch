@@ -1,17 +1,35 @@
 import LinkOffOutlined from "@mui/icons-material/LinkOffOutlined";
-import { Alert, Chip, CircularProgress, FormControlLabel, Stack, Switch, Typography } from "@mui/material";
+import SendOutlined from "@mui/icons-material/SendOutlined";
+import {
+  Alert,
+  Button,
+  Chip,
+  CircularProgress,
+  Dialog,
+  DialogActions,
+  DialogContent,
+  DialogTitle,
+  FormControlLabel,
+  Stack,
+  Switch,
+  Typography,
+} from "@mui/material";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import ConfirmDialog from "../../components/ConfirmDialog";
 import DataTable, { type TableColumn, TableEmptyState } from "../../components/DataTable";
 import RowActionsMenu from "../../components/RowActionsMenu";
 import {
+  type CreatedInvitation,
   type Invitation,
   type Member,
+  createInvitation,
   fetchCurrentOrganization,
   fetchInvitations,
   revokeInvitation,
 } from "../../data/api";
+import { inviteUrl } from "../../data/sessionState";
 import { EM_DASH, formatDate, formatDateTime } from "../../theme/format";
+import { CopyableLink } from "./CreateInvitationDialog";
 import { useInvitationCreated } from "./invitationEvents";
 import { workspaceRoleLabel } from "./roles";
 import { useLoad } from "./useLoad";
@@ -37,6 +55,31 @@ export function statusLabel(inv: Invitation, now: number): string {
 function kindOf(inv: Invitation): "invite" | "link" {
   return inv.email === null ? "link" : "invite";
 }
+
+/** How long an e-mail invite that lapsed stays in the list, to be resent. */
+export const RECENTLY_EXPIRED_MS = 30 * 24 * 60 * 60 * 1000;
+
+/** Shown without "Show ended": what is still live, and e-mail invites that
+ * expired in the last 30 days, which are the ones someone may want to resend. */
+export function shownByDefault(inv: Invitation, now: number): boolean {
+  const status = invitationStatus(inv, now);
+  if (status === "Active") return true;
+  return (
+    status === "Expired" &&
+    inv.email !== null &&
+    new Date(inv.expires_at).getTime() > now - RECENTLY_EXPIRED_MS
+  );
+}
+
+/** Whether the invite can be sent again: an e-mail invite, live or lapsed. A
+ * revoked one was stopped on purpose, an accepted one has done its job. */
+function resendable(inv: Invitation, now: number): boolean {
+  const status = invitationStatus(inv, now);
+  return inv.email !== null && (status === "Active" || status === "Expired");
+}
+
+/** An e-mail invite lasts a week and works once, as one made in the dialog. */
+const EMAIL_INVITE = { expires_in_hours: 24 * 7, uses_remaining: 1 } as const;
 
 const PINNED_ACTIONS = ["actions"];
 
@@ -65,6 +108,9 @@ export default function InviteLinksSection({ tenantId, inOrganization, members }
   const { data: organization, error: organizationError } = useLoad(loadOrganization);
   const [showEnded, setShowEnded] = useState(false);
   const [revoking, setRevoking] = useState<Invitation | null>(null);
+  const [resending, setResending] = useState<string | null>(null);
+  const [resent, setResent] = useState<CreatedInvitation | null>(null);
+  const [resendError, setResendError] = useState<string | null>(null);
   // Re-evaluated on a timer so a link that expires while the page is open
   // stops showing as active.
   const [now, setNow] = useState(() => Date.now());
@@ -80,7 +126,7 @@ export default function InviteLinksSection({ tenantId, inOrganization, members }
   const rows = useMemo(
     () =>
       (invitations ?? [])
-        .filter((inv) => showEnded || invitationStatus(inv, now) === "Active")
+        .filter((inv) => showEnded || shownByDefault(inv, now))
         .sort((a, b) => b.created_at.localeCompare(a.created_at)),
     [invitations, showEnded, now],
   );
@@ -100,24 +146,20 @@ export default function InviteLinksSection({ tenantId, inOrganization, members }
         width: 160,
         valueFormatter: (value) => workspaceRoleLabel(value as Invitation["role"]),
       },
-      ...(showEnded
-        ? [
-            {
-              field: "status",
-              headerName: "Status",
-              width: 110,
-              valueGetter: (_value, row) => statusLabel(row, now),
-              renderCell: ({ row }) => {
-                const label = statusLabel(row, now);
-                return invitationStatus(row, now) === "Active" ? (
-                  <Chip label={label} size="small" color="success" />
-                ) : (
-                  <Chip label={label} size="small" />
-                );
-              },
-            } satisfies TableColumn<Invitation>,
-          ]
-        : []),
+      {
+        field: "status",
+        headerName: "Status",
+        width: 110,
+        valueGetter: (_value, row) => statusLabel(row, now),
+        renderCell: ({ row }) => {
+          const label = statusLabel(row, now);
+          return invitationStatus(row, now) === "Active" ? (
+            <Chip label={label} size="small" color="success" />
+          ) : (
+            <Chip label={label} size="small" />
+          );
+        },
+      },
       {
         field: "uses_remaining",
         headerName: "Uses left",
@@ -156,8 +198,18 @@ export default function InviteLinksSection({ tenantId, inOrganization, members }
         renderCell: ({ row, tabIndex }) => (
           <RowActionsMenu
             label={`Actions for ${row.email === null ? "the shareable link" : `the invite for ${row.email}`}`}
-            actions={
-              invitationStatus(row, now) === "Active"
+            actions={[
+              ...(resendable(row, now)
+                ? [
+                    {
+                      label: resending === row.id ? "Resending…" : "Resend invite",
+                      icon: <SendOutlined fontSize="small" />,
+                      disabledReason: resending !== null ? "Another invite is being resent." : null,
+                      onClick: () => void resend(row),
+                    },
+                  ]
+                : []),
+              ...(invitationStatus(row, now) === "Active"
                 ? [
                     {
                       label: kindOf(row) === "link" ? "Revoke link" : "Revoke invite",
@@ -166,14 +218,15 @@ export default function InviteLinksSection({ tenantId, inOrganization, members }
                       onClick: () => setRevoking(row),
                     },
                   ]
-                : []
-            }
+                : []),
+            ]}
             tabIndex={tabIndex}
           />
         ),
       },
     ],
-    [names, now, showEnded],
+    // `resend` is remade each render; what it reads is listed here.
+    [names, now, resending, tenantId, refetch],
   );
 
   const revoke = async (invitation: Invitation) => {
@@ -181,14 +234,47 @@ export default function InviteLinksSection({ tenantId, inOrganization, members }
     await refetch();
   };
 
+  /** A fresh invite to the same address and role, and the old one revoked if
+   * it still worked, so only the newest link lets them in. Made first: if
+   * making it fails, the old invite is left as it was. */
+  async function resend(invitation: Invitation) {
+    if (invitation.email === null) return;
+    setResending(invitation.id);
+    setResendError(null);
+    try {
+      const created = await createInvitation(tenantId, {
+        role: invitation.role,
+        email: invitation.email,
+        ...EMAIL_INVITE,
+      });
+      if (invitationStatus(invitation, Date.now()) === "Active") {
+        try {
+          await revokeInvitation(tenantId, invitation.id);
+        } catch (err) {
+          setResendError(
+            `The new invite was made, but the old one could not be revoked: ${
+              err instanceof Error ? err.message : "unknown error"
+            }`,
+          );
+        }
+      }
+      setResent(created);
+      await refetch();
+    } catch (err) {
+      setResendError(err instanceof Error ? err.message : "Could not resend the invite");
+    } finally {
+      setResending(null);
+    }
+  }
+
   return (
     <Stack spacing={1.5}>
       <Stack direction="row" sx={{ alignItems: "flex-end", justifyContent: "space-between" }}>
         <Stack spacing={0.5}>
           <Typography variant="h6">Invitations</Typography>
           <Typography variant="body2" color="text.secondary">
-            E-mail invites and shareable links, until they expire. Revoke one to stop it working.
-            A link is shown only when it's created.
+            Live invites and shareable links, and e-mail invites that expired in the last 30
+            days. Resend an e-mail invite, or revoke one to stop it working.
           </Typography>
         </Stack>
         <FormControlLabel
@@ -210,6 +296,7 @@ export default function InviteLinksSection({ tenantId, inOrganization, members }
         </Alert>
       )}
       {error && <Alert severity="error">{error}</Alert>}
+      {resendError && <Alert severity="error">{resendError}</Alert>}
       {loading ? (
         <CircularProgress />
       ) : error !== null && rows.length === 0 ? null : (
@@ -226,6 +313,7 @@ export default function InviteLinksSection({ tenantId, inOrganization, members }
           pageSize={25}
         />
       )}
+      {resent !== null && <ResentDialog created={resent} onClose={() => setResent(null)} />}
       {revoking !== null && (
         <ConfirmDialog
           open
@@ -242,5 +330,40 @@ export default function InviteLinksSection({ tenantId, inOrganization, members }
         />
       )}
     </Stack>
+  );
+}
+
+/** What became of a resent invite: e-mailed, or a link to pass on by hand
+ * (no mail here, or the e-mail failed), shown now as it can't be later. */
+function ResentDialog({ created, onClose }: { created: CreatedInvitation; onClose: () => void }) {
+  const sent = created.email_delivery === "sent";
+  return (
+    <Dialog open onClose={onClose} maxWidth="sm" fullWidth>
+      <DialogTitle>Invite resent</DialogTitle>
+      <DialogContent>
+        <Stack spacing={2} sx={{ pt: 1 }}>
+          {sent ? (
+            <Alert severity="success">A new invite was e-mailed to {created.email}.</Alert>
+          ) : (
+            <>
+              <Alert severity={created.email_delivery === "failed" ? "error" : "warning"}>
+                {created.email_delivery === "failed"
+                  ? `Sending the e-mail to ${created.email} failed. Send them this link yourself.`
+                  : `No e-mail was sent — e-mail isn't set up here. Send ${created.email} this link yourself.`}
+              </Alert>
+              <CopyableLink
+                label={created.email ?? "Invite link"}
+                link={inviteUrl(window.location.origin, created.token)}
+              />
+            </>
+          )}
+        </Stack>
+      </DialogContent>
+      <DialogActions sx={{ px: 3, pb: 2 }}>
+        <Button onClick={onClose} variant="contained">
+          Done
+        </Button>
+      </DialogActions>
+    </Dialog>
   );
 }
