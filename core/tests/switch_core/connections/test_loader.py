@@ -353,6 +353,9 @@ def test_the_shipped_amplitude_entry_signs_in_at_the_region_people_pick():
         ["amplitude.com", "eu.amplitude.com"],
     )
     assert oauth.revocation_discovered is True
+    # A disconnect ends the tokens agents hold, so Switch does not say they
+    # may keep working.
+    assert oauth.revocation_ends_tokens is True
     assert definition.auth.refresh == "rotating"
     assert definition.token is not None
     # Amplitude's measured expires_in.

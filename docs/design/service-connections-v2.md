@@ -951,31 +951,35 @@ configuring on the server. To roll back, add `linear` to
 ## Amplitude
 
 Amplitude's official remote MCP server, in two regions, with no new adapter
-code. From Amplitude's published MCP and OAuth metadata:
+code. Built from Amplitude's published metadata and tested live in the US
+region: connect, reconnect, an agent reading and writing through Switch,
+the grant turned off, and a disconnect.
 
 - Each region is an Amplitude of its own: its own accounts, MCP server and
   authorization server, on the MCP host itself. The person picks
   `amplitude.com` (US) or `eu.amplitude.com` (EU) before signing in, and
   every URL names it: `https://mcp.{region}/mcp` and the identity call.
   Signing in at the wrong region fails or shows no projects.
-- Both regions advertise dynamic registration, PKCE S256, the
-  `refresh_token` grant and a revocation endpoint, so Core registers its
-  own public client in each region and nothing is set up on the server.
-  Revocation lists only `client_secret_post`, so whether a public client
-  can revoke is to be measured.
-- The scopes are `all:read`, `all:write` and `offline_access`. Switch asks
-  for `all:read all:write offline_access` on every connect. Amplitude's
-  role permissions Use MCP (read) and Use MCP (write) also decide what each
-  person may do, admins too, and an organization admin can turn MCP off.
+- Dynamic registration in each region: Core registers a public client
+  (`token_endpoint_auth_method: none`, no secret), and nothing is set up on
+  the server.
+- The scopes are `all:read`, `all:write` and `offline_access`, and a
+  sign-in is granted all three. Amplitude's role permissions Use MCP (read)
+  and Use MCP (write) also decide what each person may do, admins too, and
+  an organization admin can turn MCP off. Whether an `all:read` token lists
+  only read-only tools was not measured.
 - The account is read from Amplitude's Developer API, `GET
-  https://developer-api.{region}/v1/context`: the organization and the login
-  (`data.principal.org_id`, `data.principal.login_id`), so one person in two
-  organizations is two accounts. Whether that API takes a token issued for
-  the MCP server is to be measured; if it does not, the account comes from
-  the read-only `get_amplitude_context` MCP tool instead.
-- To be measured before release: the access token's lifetime
-  (`max_lifetime` is 3600 until then), whether refresh tokens rotate, and
-  whether an `all:read` token lists only read-only tools.
+  https://developer-api.{region}/v1/context`, which takes the MCP token
+  (measured): the organization and the login (`data.principal.org_id`,
+  `data.principal.login_id`), so one person in two organizations is two
+  accounts.
+- Access tokens live 86400 seconds (measured `expires_in`), hence
+  `max_lifetime: 86400`. Refresh tokens rotate: a refresh returns a new
+  one, and the old refresh token then answers `invalid_grant` and the old
+  access token 401.
+- Amplitude's metadata lists only `client_secret_post` for revocation, but
+  it takes a revocation from the public client. Revoking the refresh token
+  ends the access token too (`revocation_ends_tokens: true`).
 
 To connect: Connectors in Switch Console, then Amplitude. Nothing needs
 configuring on the server. To roll back, add `amplitude` to
