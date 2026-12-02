@@ -107,6 +107,7 @@ _AFTER_SIXTEENTH = (
     "f2c8d4a6b1e3",  # cloud_machines.tenant_id: a box per person per workspace
     "c3e8a1f5d2b7",  # box_update_records
     "a6d3f1c8e925",  # an operation's progress and input
+    "c8d9e0f1a2b3",  # claim agent_first_reply for existing agents
 )
 _HEAD = _AFTER_SIXTEENTH[-1]
 _EIGHTH_MAIN_MERGE = "97c1c62e3ca3"
