@@ -31,7 +31,7 @@ const MESSAGE_MAX = 10_000;
 type Phase =
   | { kind: "editing"; error: string | null; cannotSend: boolean }
   | { kind: "sending" }
-  | { kind: "sent"; to: string };
+  | { kind: "sent" };
 
 const EDITING: Phase = { kind: "editing", error: null, cannotSend: false };
 
@@ -81,13 +81,13 @@ export default function ContactSupportDialog({
   async function send() {
     setPhase({ kind: "sending" });
     try {
-      const sent = await sendSupportRequest({
+      await sendSupportRequest({
         subject: subject.trim(),
         message: message.trim(),
         // The path alone: a query or fragment may carry what is not ours to send.
         page: window.location.pathname,
       });
-      setPhase({ kind: "sent", to: sent.sent_to });
+      setPhase({ kind: "sent" });
     } catch (err) {
       const cannotSend =
         err instanceof ApiError && (err.status === 503 || err.status === 502);
@@ -113,8 +113,8 @@ export default function ContactSupportDialog({
         <>
           <DialogContent>
             <Alert severity="success">
-              Sent to {phase.to}. We'll reply to{" "}
-              {user?.email ?? "your account's address"}.
+              Thank you for getting in touch. We'll look into this and get back
+              to you.
             </Alert>
           </DialogContent>
           <DialogActions>

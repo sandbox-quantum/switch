@@ -66,10 +66,10 @@ describe("ContactSupportDialog", () => {
     expect(send().hasAttribute("disabled")).toBe(true);
     fill("  Agent stops replying ", " It went quiet. ");
     fireEvent.click(send());
-    expect(
-      await screen.findByText(/Sent to support@switchagents.ai/),
-    ).toBeTruthy();
-    expect(screen.getByText(/We'll reply to ada@example.com/)).toBeTruthy();
+    const thanks = await screen.findByText(/Thank you for getting in touch/);
+    expect(thanks.textContent).toContain("We'll look into this and get back to you.");
+    // Nothing about how it travels: no address, no e-mail.
+    expect(thanks.textContent).not.toMatch(/@|e-?mail/i);
     expect(api.calls).toEqual([
       {
         subject: "Agent stops replying",
@@ -123,7 +123,7 @@ describe("ContactSupportDialog", () => {
     );
     fill("Subject", "Message");
     fireEvent.click(send());
-    await screen.findByText(/Sent to/);
+    await screen.findByText(/Thank you for getting in touch/);
     rerender(<ContactSupportDialog open={false} onClose={() => {}} />);
     rerender(<ContactSupportDialog open onClose={() => {}} />);
     await waitFor(() =>
