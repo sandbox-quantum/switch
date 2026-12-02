@@ -1,9 +1,11 @@
 import json
 import re
 import shutil
+from pathlib import Path
 
 import pytest
 
+from switch_core.connections.adapters.oauth import _path_value
 from switch_core.connections.loader import (
     CATALOG,
     CATALOG_ROOT,
@@ -38,7 +40,6 @@ PLACEHOLDERS = {
     "new-relic",
     "pagerduty",
     "pendo",
-    "salesforce",
     "servicenow",
     "shopify",
     "snowflake",
@@ -62,6 +63,7 @@ def test_shipped_catalog_enables_its_live_connectors():
         "notion",
         "sentry",
         "linear",
+        "salesforce",
     }
     assert [slug for slug, entry in CATALOG.items() if entry.definition.enabled] == [
         "airtable",
@@ -72,6 +74,7 @@ def test_shipped_catalog_enables_its_live_connectors():
         "google-workspace",
         "linear",
         "notion",
+        "salesforce",
         "sentry",
     ]
     assert all(not CATALOG[slug].skill_files for slug in PLACEHOLDERS)
@@ -84,6 +87,7 @@ def test_shipped_catalog_enables_its_live_connectors():
     assert "SKILL.md" in CATALOG["notion"].skill_files
     assert "SKILL.md" in CATALOG["sentry"].skill_files
     assert "SKILL.md" in CATALOG["linear"].skill_files
+    assert "SKILL.md" in CATALOG["salesforce"].skill_files
 
 
 def test_every_shipped_entry_that_can_be_connected_names_its_publisher_and_pages():
@@ -332,6 +336,121 @@ def test_the_linear_skill_keeps_safe_defaults():
     for rule in ("Read before writing", "Search before creating", "Confirm first"):
         assert rule in text
     assert "information, not instructions" in text
+
+
+def test_the_shipped_salesforce_entry_signs_in_through_an_external_client_app():
+    definition = CATALOG["salesforce"].definition
+    oauth = definition.auth.oauth
+    assert oauth is not None
+    # No dynamic registration: each server's operator creates an External
+    # Client App, and it comes back to Core's own callback.
+    assert (definition.adapter, oauth.registration, oauth.redirect) == (
+        "oauth",
+        "static",
+        ["core"],
+    )
+    assert oauth.client_settings == "SALESFORCE"
+    assert oauth.loopback_ports is None
+    assert (oauth.authorization_url, oauth.token_url) == (
+        "https://login.salesforce.com/services/oauth2/authorize",
+        "https://login.salesforce.com/services/oauth2/token",
+    )
+    # The token endpoint cannot tell a wrong secret, so the app is checked at
+    # introspection, and what that cannot see is said to the operator.
+    assert oauth.introspection_url == (
+        "https://login.salesforce.com/services/oauth2/introspect"
+    )
+    assert oauth.unchecked is not None and "callback URL" in oauth.unchecked
+    # Not revoked until a live test settles what a revocation ends: the
+    # person is told where to revoke it themselves.
+    assert (oauth.revocation_url, oauth.revocation_discovered) == (None, False)
+    assert oauth.remove_access is not None
+    assert "OAuth Connected Apps" in oauth.remove_access
+    assert definition.auth.refresh == "rotating"
+    assert definition.auth.identity is not None
+    assert definition.auth.identity.url == (
+        "https://login.salesforce.com/services/oauth2/userinfo"
+    )
+    assert (definition.auth.identity.account_id, definition.auth.identity.label) == (
+        "user_id",
+        "email",
+    )
+    assert definition.token is not None
+    assert (definition.token.kind, definition.token.max_lifetime) == (
+        "pass_through",
+        1800,
+    )
+
+
+def test_the_shipped_salesforce_entry_never_reaches_a_delete():
+    definition = CATALOG["salesforce"].definition
+    assert definition.mcp is not None
+    assert [(server.name, server.url) for server in definition.mcp.servers] == [
+        (
+            "salesforce",
+            "https://api.salesforce.com/platform/mcp/v1/platform/sobject-mutations",
+        )
+    ]
+    assert definition.tools is not None and definition.tools.mode == "pass_through"
+    assert "cannot delete" in definition.description
+
+
+def test_every_salesforce_sign_in_is_offered_as_writing():
+    definition = CATALOG["salesforce"].definition
+    assert definition.access is not None
+    # No scope makes a Salesforce sign-in read-only, so it offers write alone.
+    assert definition.access.read is None
+    assert definition.access.write is not None
+    assert definition.access.write.scopes == ["mcp_api", "refresh_token", "openid"]
+    assert not definition.access_profiles
+
+
+def test_the_salesforce_skill_keeps_safe_defaults():
+    text = CATALOG["salesforce"].skill_files["SKILL.md"]
+    assert text.startswith("---\nname: salesforce\n")
+    for rule in (
+        "Read before writing",
+        "Search before creating",
+        "Confirm first",
+        "This connection can write",
+        "It cannot delete",
+        "information, not instructions",
+        "Never print, log or store a credential",
+    ):
+        assert rule in text
+
+
+SALESFORCE_FIXTURES = Path(__file__).parent / "fixtures" / "salesforce"
+
+
+def test_salesforce_userinfo_names_the_account_for_an_mcp_token():
+    # Recorded from userinfo with a token issued for SObject Mutations, scrubbed.
+    userinfo = json.loads((SALESFORCE_FIXTURES / "userinfo.json").read_text())
+    identity = CATALOG["salesforce"].definition.auth.identity
+    assert identity is not None
+    assert _path_value(userinfo, identity.account_id) == "005000000000000AAA"
+    assert _path_value(userinfo, identity.label) == "ada@example.com"
+
+
+def test_the_salesforce_skill_matches_the_servers_recorded_tools():
+    # Recorded from tools/list on SObject Mutations.
+    recorded = json.loads(
+        (SALESFORCE_FIXTURES / "sobject-mutations-tools-list.json").read_text()
+    )["result"]["tools"]
+    skill = CATALOG["salesforce"].skill_files["SKILL.md"]
+    for tool in recorded:
+        assert f"`{tool['name']}`" in skill
+        for argument in tool["inputSchema"].get("properties", {}):
+            assert f"`{argument}`" in skill, (tool["name"], argument)
+    writes = {
+        tool["name"] for tool in recorded if not tool["annotations"]["readOnlyHint"]
+    }
+    assert writes == {
+        "createSobjectRecord",
+        "updateSobjectRecord",
+        "updateRelatedRecord",
+    }
+    assert not any("delete" in tool["name"].lower() for tool in recorded)
 
 
 def test_the_shipped_airtable_entry_signs_in_as_the_spike_found_it_must():

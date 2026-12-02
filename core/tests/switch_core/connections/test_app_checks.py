@@ -23,6 +23,7 @@ from tests.switch_core.connections.test_loader import CHOICES_ENTRY, STATIC_ENTR
 REDIRECT = "https://switch.example.test/gateway/service-connections/google-workspace/flows/callback"
 GOOGLE = CATALOG["google-workspace"].definition
 GITHUB = CATALOG["github"].definition
+SALESFORCE = CATALOG["salesforce"].definition
 INTROSPECTED = ConnectionDefinition.model_validate(
     yaml.safe_load(
         STATIC_ENTRY.replace(
@@ -121,6 +122,39 @@ class TestOAuthClient:
         form = parse_qs(request.content.decode())
         assert form["token"] == ["switch-connector-app-check"]
         assert "grant_type" not in form and "code" not in form
+
+    @pytest.mark.parametrize(
+        ("status", "error", "ok", "says"),
+        [
+            (400, "unsupported_token_type", True, "accepts this client ID and secret"),
+            (401, "invalid_client", False, "doesn't recognise"),
+            (400, "unknown_error", False, "unknown_error"),
+        ],
+    )
+    async def test_asks_salesforce_at_introspection(
+        self, status: int, error: str, ok: bool, says: str
+    ) -> None:
+        asked: list[httpx.Request] = []
+
+        def handle(request: httpx.Request) -> httpx.Response:
+            asked.append(request)
+            return httpx.Response(status, json={"error": error})
+
+        result = await check_oauth_client(
+            httpx.AsyncClient(transport=httpx.MockTransport(handle)),
+            SALESFORCE,
+            _google(),
+            REDIRECT,
+        )
+        [check] = result.checks
+        assert check.ok is ok
+        assert says in check.message
+        if ok:
+            assert SALESFORCE.auth.oauth is not None
+            assert check.note == SALESFORCE.auth.oauth.unchecked
+        assert [str(request.url) for request in asked] == [
+            "https://login.salesforce.com/services/oauth2/introspect"
+        ]
 
     async def test_a_client_at_several_sites_is_asked_at_the_first(self) -> None:
         seen: list[str] = []

@@ -53,6 +53,15 @@ version of their own to them without also giving them a release of their own.
 ### [Unreleased]
 
 #### Added
+- **The Salesforce connection.** A person connects Salesforce from Switch
+  Console, and a granted agent reads, queries, creates and updates records, as
+  that person, through Salesforce's hosted SObject Mutations MCP server, which
+  cannot delete. A Salesforce admin enables the server and creates an External
+  Client App; each server's operator saves it under Connector apps, or names it
+  in `SALESFORCE_CLIENT_CONFIG_PATH` (Helm: `switchCore.salesforceClientSecret`);
+  see `docs/old/salesforce-setup.md`. Sign-ins come back to the server, so it
+  needs `GATEWAY_PUBLIC_URL`. Disconnecting does not revoke the sign-in at
+  Salesforce yet; Switch says where to revoke it there.
 - **An organization linked to WorkOS gets its workspace when a member signs
   in.** Under `ORGANIZATION_DIRECTORY=workos`, Switch makes a workspace named
   "Default" for a linked organization that has none. It counts against

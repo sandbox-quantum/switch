@@ -1174,6 +1174,48 @@ To connect: Settings, Connections in Switch Console, then Sentry. Nothing
 needs configuring on the server. To roll back, add `sentry` to
 `DISABLED_SERVICES`, or set the entry's `enabled: false`.
 
+## Salesforce
+
+Built from two community PRs' sign-ins against Developer Edition orgs; the
+operator's setup is in [`salesforce-setup.md`](../old/salesforce-setup.md).
+
+- Hosted MCP servers take no dynamic registration and no Connected App: a
+  Salesforce admin creates an External Client App and enables the SObject
+  Mutations server, and each server's operator saves the app
+  (`registration: static`, `SALESFORCE_CLIENT_CONFIG_PATH`, Helm
+  `switchCore.salesforceClientSecret`).
+- Sign-ins return to Core's own callback (`redirect: [core]`), as Google's and
+  Airtable's do, so the server needs `GATEWAY_PUBLIC_URL`. Salesforce matches
+  the callback URL exactly.
+- The MCP server's 401 names no metadata, and `login.salesforce.com` serves
+  only OpenID configuration, so the entry names the authorization and token
+  endpoints from it.
+- One server, SObject Mutations: create, read, update and query, with no
+  delete tool. Not SObject All or SObject Deletes. `mcp_api` reaches whatever
+  the enabled server does, so no scope makes a sign-in read-only: the entry
+  offers a write level alone, labelled "Read and write".
+- Identity: `/services/oauth2/userinfo` answers the JWT issued for the MCP
+  server when the sign-in also asks for `openid`; `user_id` is the account
+  and `email` the label.
+- A named user's JWT-based token lives for the org's session timeout, two
+  hours by default. The setup sets the External Client App's timeout to 30
+  minutes, and `max_lifetime: 1800` holds back any longer token.
+- Checking the app: the token endpoint answers a made-up code with
+  `unknown_error` whatever the secret or callback URL, so the entry names
+  `introspection_url`, where a right consumer key and secret get
+  `unsupported_token_type` and anything else `invalid_client`.
+- Disconnecting does not revoke yet. `login.salesforce.com` answers a
+  revocation with a 302 to the org's own instance, and the measurements so far
+  disagree on whether that ends the sign-in. Until a live test settles it, the
+  entry's `remove_access` tells the person where to revoke Switch in
+  Salesforce.
+- Sandboxes (`test.salesforce.com`, `/v1/sandbox/`) are not part of this
+  entry.
+
+To connect: Settings, Connections in Switch Console, then Salesforce. To roll
+back, add `salesforce` to `DISABLED_SERVICES`, set the entry's `enabled: false`,
+or remove its app.
+
 ## Not yet
 
 - Shared workspace connections, and a per-workspace OAuth client: every
