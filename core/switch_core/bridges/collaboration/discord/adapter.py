@@ -15,6 +15,7 @@ from collections.abc import (
     Coroutine,
     Iterator,
     Mapping,
+    Sequence,
 )
 from contextvars import ContextVar
 from dataclasses import replace
@@ -123,6 +124,7 @@ from switch_core.bridges.collaboration.session.renderers.neutral import (
 )
 from switch_core.chat_account_links import ACCOUNT_COMMANDS
 from switch_core.clients.mentions import sub_outside_inline_code
+from switch_core.invite_offers import INVITE_ACTION, InviteOffer
 from switch_core.outbound import OutboundPolicy
 from switch_core.room_wide_mention import (
     CODE_AND_URLS,
@@ -351,6 +353,11 @@ def _quiet(content: RichContent) -> bool:
 # a press by server, and has nothing else to route this one by.
 _PROMPT_PREFIX = "swlnk"
 
+# The most a settled Invite says under its notice. A notice drawn with Invite
+# buttons keeps room for one such line per button, so the edit that greys a
+# button out always fits in the message.
+_INVITE_LINE_MAX = 200
+
 
 def _channel_creation_refused(
     error: discord.HTTPException, channel_name: str
@@ -461,6 +468,22 @@ def _refresh_id(ref: str) -> str:
     return f"{_ACTIVITY_REFRESH_ID}:{ref}"
 
 
+def _invite_id(agent_id: str) -> str:
+    return f"{INVITE_ACTION}:{agent_id}"
+
+
+def _parse_invite_id(custom_id: str) -> str | None:
+    """The agent an Invite press names, or None if the press is not one.
+
+    A claim like the rest: the agent is looked up and whether the presser may
+    invite it is decided from scratch, as for a typed `!invite-agent`.
+    """
+    prefix = f"{INVITE_ACTION}:"
+    if not custom_id.startswith(prefix) or len(custom_id) == len(prefix):
+        return None
+    return custom_id[len(prefix) :]
+
+
 def _parse_refresh_id(custom_id: str) -> str | None:
     """The public status message a refresh is about, or None if it is not one.
 
@@ -552,14 +575,15 @@ def _card_refusals() -> Iterator[None]:
 def _press_action(custom_id: str) -> tuple[str, str] | None:
     """The Switch action a press carries and what it names, or None if not ours.
 
-    Four buttons arrive here and they name different things — a request
+    Five buttons arrive here and they name different things — a request
     card's option names the card, a link prompt's names the prompt, a stop
-    names the turn, an agent card's button names itself — but they leave by
-    the same door, because what happens next is the same for all:
-    acknowledge inside Discord's three seconds, then hand the press to the
-    shared inbound path and tell the presser alone whatever comes back. A
-    prompt's button reads back as a request card option's does, its position
-    and its token, so the shared path tells the two apart by the token alone.
+    names the turn, an agent card's button names itself, an Invite names the
+    agent — but they leave by the same door, because what happens next is
+    the same for all: acknowledge inside Discord's three seconds, then hand
+    the press to the shared inbound path and tell the presser alone whatever
+    comes back. A prompt's button reads back as a request card option's does,
+    its position and its token, so the shared path tells the two apart by the
+    token alone.
     """
     card_button = parse_card_custom_id(custom_id)
     if card_button is not None:
@@ -567,6 +591,9 @@ def _press_action(custom_id: str) -> tuple[str, str] | None:
     turn_id = _parse_interrupt_id(custom_id)
     if turn_id is not None:
         return INTERRUPT_ACTION, turn_id
+    agent_id = _parse_invite_id(custom_id)
+    if agent_id is not None:
+        return INVITE_ACTION, agent_id
     prompt = _parse_prompt_id(custom_id)
     if prompt is not None:
         _guild, token, position = prompt
@@ -590,6 +617,29 @@ def _button_label(control: Control) -> str:
     if len(label) > _MAX_BUTTON_LABEL:
         label = label[: _MAX_BUTTON_LABEL - 1].rstrip() + "…"
     return f"{control.position}. {label}"
+
+
+def _invite_view(offers: Sequence[InviteOffer]) -> discord.ui.View:
+    """A notice's Invite buttons, one per offer, stopped as every view here is:
+    a press arrives as a gateway interaction, never through discord.py's view
+    dispatch. Raises `ValueError` for buttons Discord would not take."""
+    view = discord.ui.View(timeout=None)
+    for offer in offers:
+        custom_id = _invite_id(offer.agent_id)
+        if len(custom_id) > _MAX_CUSTOM_ID:
+            raise ValueError(
+                f"the Invite for {offer.agent_label!r} would carry "
+                f"{len(custom_id)} characters and Discord allows {_MAX_CUSTOM_ID}"
+            )
+        view.add_item(
+            discord.ui.Button(
+                label=offer.button_label,
+                custom_id=custom_id,
+                style=discord.ButtonStyle.secondary,
+            )
+        )
+    view.stop()
+    return view
 
 
 _RECOVERY_LIMIT = 100
@@ -1040,8 +1090,9 @@ class DiscordAdapter(PlatformAdapter):
         # Of those, the ones this application created — the only ones Discord
         # will let carry buttons. See `_application_owns`.
         self._owned_webhooks: set[int] = set()
-        # The press on an agent card's button, by message ref, held while the
-        # press is handled so `settle_card_press` can redraw that message.
+        # The press on an agent card's button or a notice's Invite button, by
+        # message ref, held while the press is handled so `settle_card_press`
+        # or `settle_invite_press` can redraw that message.
         self._pressed_cards: dict[str, discord.Interaction] = {}
         self._seen_ids: OrderedDict[int, None] = OrderedDict()
         self._seen_ids_max = 1000
@@ -2335,17 +2386,130 @@ class DiscordAdapter(PlatformAdapter):
         message_type: str | None = None,
         drawn: str | None = None,
     ) -> str | None:
-        if content.startswith(HELP_HEADING):
-            # The commands are the same everywhere; where a turn's activity is
-            # once its line has gone is Discord's alone.
-            content = f"{content}\n\n**To see what an agent did**: {_APPS_MENU_HINT}."
-        # Renders its own body: every caller of `admin_message` passes Switch
-        # Markdown, so the conversion belongs here rather than at each of
-        # them — one of them forgetting is how a notice reached a chat with
-        # its markup showing.
         # Admin/system messages post as the bot application itself — no
         # webhook username override — so they read as the platform speaking,
         # not an agent.
+        target = await self._admin_target(channel_id, thread_root_id)
+        if target is None:
+            return None
+        return await self._send_admin_body(
+            target, channel_id, self._admin_text(content, drawn)
+        )
+
+    async def admin_invite_message(
+        self,
+        channel_id: str,
+        content: str,
+        thread_root_id: str | None,
+        *,
+        message_type: str | None,
+        offers: Sequence[InviteOffer],
+    ) -> str | None:
+        """The notice as `admin_message` posts it, from the bot itself, with
+        an Invite button per offer under it (`_invite_view`). The bot's own
+        message may always carry buttons, so they are drawn wherever a press
+        has somewhere to go. A notice that needs more than one message, once
+        it keeps room for a settled line per button (`settle_invite_press`),
+        or that Discord refuses with its buttons, is posted alone."""
+        if self._on_interaction is None:
+            return await self.admin_message(
+                channel_id, content, thread_root_id, message_type=message_type
+            )
+        target = await self._admin_target(channel_id, thread_root_id)
+        if target is None:
+            return None
+        body = self._admin_text(content, None)
+        settled_room = len(offers) * (1 + len(_SUBTEXT) + _INVITE_LINE_MAX)
+        if len(body) + settled_room > MAX_MESSAGE:
+            logger.warning(
+                "A notice for Discord channel %s is %d characters, too long to "
+                "keep room for its settled Invite lines within Discord's %d; it "
+                "is posted without its Invite buttons",
+                channel_id,
+                len(body),
+                MAX_MESSAGE,
+            )
+            return await self._send_admin_body(target, channel_id, body)
+        try:
+            view = _invite_view(offers)
+        except ValueError as error:
+            logger.warning(
+                "A notice for Discord channel %s cannot carry its Invite buttons "
+                "(%s); it is posted without them",
+                channel_id,
+                error,
+            )
+            return await self._send_admin_body(target, channel_id, body)
+        try:
+            with _card_refusals():
+                sent = await target.send(
+                    body,
+                    suppress_embeds=True,
+                    allowed_mentions=self._mentions_allowed(body, everyone=False),
+                    view=view,
+                )
+        except CardRejectedError as refused:
+            logger.warning(
+                "Discord refused a notice's Invite buttons in channel %s (%s); "
+                "posting the notice alone",
+                channel_id,
+                refused,
+            )
+            return await self._send_admin_body(target, channel_id, body)
+        except discord.HTTPException as error:
+            logger.error(
+                "Failed to post admin message to Discord channel %s: %s",
+                channel_id,
+                error,
+            )
+            return None
+        return f"{sent.channel.id}:{sent.id}"
+
+    async def settle_invite_press(
+        self, interaction: InboundInteraction, line: str
+    ) -> None:
+        """Disable the pressed Invite button and say `line` under the notice
+        in Discord's small grey subtext, leaving the notice's other buttons
+        pressable. Edited through the press itself (`_pressed_cards`), as a
+        card is."""
+        ref = interaction.message_ref
+        press = self._pressed_cards.get(ref) if ref is not None else None
+        if press is None or press.message is None:
+            logger.warning(
+                "Cannot grey out the Invite button pressed in %s: no press is "
+                "held for message %s, so it stays pressable",
+                interaction.channel_id,
+                ref,
+            )
+            return
+        message = press.message
+        said = self.escape_label_for_body(line)
+        if len(said) > _INVITE_LINE_MAX:
+            said = said[: _INVITE_LINE_MAX - 1] + "…"
+        try:
+            view = discord.ui.View.from_message(message, timeout=None)
+            pressed = _invite_id(interaction.value)
+            for item in view.children:
+                if isinstance(item, discord.ui.Button) and item.custom_id == pressed:
+                    item.disabled = True
+            view.stop()
+            await press.edit_original_response(
+                content=f"{message.content}\n{_SUBTEXT}{said}",
+                view=view,
+                allowed_mentions=discord.AllowedMentions.none(),
+            )
+        except Exception as error:
+            logger.warning(
+                "Could not grey out the Invite button pressed on %s (%s), so it "
+                "stays pressable",
+                ref,
+                error,
+            )
+
+    async def _admin_target(self, channel_id: str, thread_root_id: str | None) -> Any:
+        """Where an admin notice goes: the channel, or the thread under
+        `thread_root_id` (the channel root when that thread cannot be had).
+        None, logged, when the channel itself cannot be reached."""
         try:
             target = await self._get_channel(int(channel_id))
             if thread_root_id:
@@ -2362,12 +2526,28 @@ class DiscordAdapter(PlatformAdapter):
                 e,
             )
             return None
+        return target
 
+    def _admin_text(self, content: str, drawn: str | None) -> str:
+        """An admin notice's Switch Markdown as Discord shows it, with
+        whatever the adapter already drew under it.
+
+        Every caller of `admin_message` passes Switch Markdown, so the
+        conversion belongs here rather than at each of them — one of them
+        forgetting is how a notice reached a chat with its markup showing."""
+        if content.startswith(HELP_HEADING):
+            # The commands are the same everywhere; where a turn's activity is
+            # once its line has gone is Discord's alone.
+            content = f"{content}\n\n**To see what an agent did**: {_APPS_MENU_HINT}."
         if self._hears_only_mentions():
             # A typed `!command` never reaches Switch here, so `!help` and
             # every notice name the slash command instead.
             content = slash_forms_in(content)
-        body = self._admin_body(self.translate_outbound(content), drawn)
+        return self._admin_body(self.translate_outbound(content), drawn)
+
+    async def _send_admin_body(
+        self, target: Any, channel_id: str, body: str
+    ) -> str | None:
         mentions = self._mentions_allowed(body, everyone=False)
         return await self._send_chunked(
             body,
@@ -4599,7 +4779,11 @@ class DiscordAdapter(PlatformAdapter):
         channel_id = str(parent_id if parent_id is not None else channel.id)
 
         message_ref = f"{channel.id}:{message.id}"
-        card_ref = message_ref if action_id.startswith(UI_ACTION_PREFIX) else None
+        card_ref = (
+            message_ref
+            if action_id.startswith(UI_ACTION_PREFIX) or action_id == INVITE_ACTION
+            else None
+        )
         if card_ref is not None:
             # shortcut: two presses on one card at once share this slot, so one
             # may leave its buttons pressable; key by press if that matters.
