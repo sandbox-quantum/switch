@@ -10,6 +10,7 @@ again within a few passes.
 from __future__ import annotations
 
 import asyncio
+import time
 from datetime import timedelta
 from typing import Any
 
@@ -34,6 +35,7 @@ from switch_core.db.stores.switch_core_process_store import SwitchCoreProcessSto
 from switch_core.ownership import Ownership
 from switch_core.process_lease import LEASE_TTL
 from switch_core.retention import service as retention_service
+from switch_core.retention.health import SweepHealth
 from switch_core.retention.service import RetentionService
 from switch_core.signals import SignalBus
 from tests.ownership import process_lease_on
@@ -183,7 +185,7 @@ async def test_one_process_runs_retention_and_another_takes_over(
 ) -> None:
     running: list[str] = []
 
-    async def loop(_factory: Any) -> None:
+    async def loop(_factory: Any, _health: Any) -> None:
         process = asyncio.current_task().get_name()  # type: ignore[union-attr]
         running.append(process)
         try:
@@ -206,7 +208,9 @@ async def test_one_process_runs_retention_and_another_takes_over(
             store=OwnershipLeaseStore(),
             processes=SwitchCoreProcessStore(),
         )
-        kind = retention_service.own_retention(ownership, session_factory)
+        kind = retention_service.own_retention(
+            ownership, session_factory, SweepHealth(time.monotonic)
+        )
         processes.append((lease, ownership, kind))
 
     for _, ownership, _ in processes:

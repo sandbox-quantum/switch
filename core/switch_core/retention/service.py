@@ -52,6 +52,12 @@ from switch_core.db.stores.retention_store import (
 from switch_core.db.tenant_lookup import all_tenant_ids
 from switch_core.ownership import Fence, OwnedKind, Ownership
 from switch_core.retention.audit_history import purge_deleted_workspace_history
+from switch_core.retention.health import (
+    RETENTION_PASS_JOBS,
+    TENANT_JOBS,
+    RetentionJob,
+    SweepHealth,
+)
 from switch_core.tenant_context import no_tenant, tenant_scope
 
 logger = logging.getLogger(__name__)
@@ -87,7 +93,7 @@ class RetentionPass:
     invitations: int
     install_states: int
     backlog: bool
-    failed: tuple[str, ...]
+    failed: tuple[RetentionJob, ...]
 
 
 class RetentionService:
@@ -115,7 +121,7 @@ class RetentionService:
         """
         tenant_id = require_tenant_id()
         deadline = time.monotonic() + budget.total_seconds()
-        failed: list[str] = []
+        failed: list[RetentionJob] = []
 
         messages, message_backlog = 0, False
         try:
@@ -245,27 +251,43 @@ async def retain_once(
     session_factory: async_sessionmaker[AsyncSession],
     now: datetime,
     media_places: dict[str, MediaPlace],
+    health: SweepHealth,
 ) -> None:
     """One pass over every tenant, each bound before it is touched, then the
-    purge of deleted workspaces' audit history."""
+    purge of deleted workspaces' audit history. Each job's pass is recorded
+    in `health` as failed if it failed in any tenant."""
     service = RetentionService(session_factory, media_places)
-    for tenant_id in await all_tenant_ids(session_factory):
+    failed: set[RetentionJob] = set()
+    try:
+        tenant_ids = await all_tenant_ids(session_factory)
+    except Exception:
+        logger.exception("Data retention could not list tenants")
+        failed.update(TENANT_JOBS)
+        tenant_ids = []
+    for tenant_id in tenant_ids:
         with tenant_scope(tenant_id):
             try:
-                await service.apply(now, TENANT_BUDGET)
+                result = await service.apply(now, TENANT_BUDGET)
             except Exception:
                 # One tenant's failure must not stop the others' retention.
                 logger.exception("Data retention failed for tenant %s", tenant_id)
+                failed.update(TENANT_JOBS)
+            else:
+                failed.update(result.failed)
     try:
         await purge_deleted_workspace_history(session_factory)
     except Exception:
         logger.exception(
             "Data retention could not purge deleted workspaces' audit history"
         )
+        failed.add("audit_history")
     try:
         await prune_identity_sessions(session_factory, now)
     except Exception:
         logger.exception("Data retention could not prune identity-provider sessions")
+        failed.add("leftovers")
+    for job in RETENTION_PASS_JOBS:
+        health.record(job, failed=job in failed)
 
 
 async def prune_identity_sessions(
@@ -280,34 +302,46 @@ async def prune_identity_sessions(
     return pruned
 
 
-async def retention_loop(session_factory: async_sessionmaker[AsyncSession]) -> None:
+async def retention_loop(
+    session_factory: async_sessionmaker[AsyncSession], health: SweepHealth
+) -> None:
     """Retention hourly, the first pass `FIRST_PASS_AFTER_SECONDS` after this
-    process took it on, as a task of its own.
+    process took it on, as a task of its own, reporting each job's health
+    while it runs (`retention/health.py`).
 
     Not in the session-activity upkeep loop, which also expires approval
     requests every few seconds: a long retention pass there would hold up
     what unblocks a stuck session.
     """
     media_places: dict[str, MediaPlace] = {}
-    with no_tenant():
-        await asyncio.sleep(FIRST_PASS_AFTER_SECONDS)
-        while True:
-            try:
-                await retain_once(session_factory, datetime.now(UTC), media_places)
-            except Exception:
-                logger.exception("Data retention could not list tenants")
-            await asyncio.sleep(PASS_EVERY_SECONDS)
+    health.start(RETENTION_PASS_JOBS)
+    try:
+        with no_tenant():
+            await asyncio.sleep(FIRST_PASS_AFTER_SECONDS)
+            while True:
+                try:
+                    await retain_once(
+                        session_factory, datetime.now(UTC), media_places, health
+                    )
+                except Exception:
+                    logger.exception("Data retention pass failed")
+                await asyncio.sleep(PASS_EVERY_SECONDS)
+    finally:
+        health.stop(RETENTION_PASS_JOBS)
 
 
 # Owned work (`ownership.py`), as the session-activity sweeps are: one process
 # runs retention for every tenant, and the next takes over when it stops or
-# dies, rather than every process running it on its own clock.
+# dies, rather than every process running it on its own clock. Its health is
+# reported by the process that holds it, and by no other.
 RETENTION_KIND = "data_retention"
 RETENTION_KEY = "all"
 
 
 def own_retention(
-    ownership: Ownership, session_factory: async_sessionmaker[AsyncSession]
+    ownership: Ownership,
+    session_factory: async_sessionmaker[AsyncSession],
+    health: SweepHealth,
 ) -> OwnedKind:
     """Register retention as owned work, wanted by this process; it runs here
     only while it holds it."""
@@ -315,7 +349,7 @@ def own_retention(
 
     def launch(key: str) -> None:
         task = asyncio.create_task(
-            retention_loop(session_factory), name="data-retention"
+            retention_loop(session_factory, health), name="data-retention"
         )
         running[key] = task
         task.add_done_callback(lambda done: ended(key, done))
