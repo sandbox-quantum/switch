@@ -21,6 +21,7 @@ from switch_core.db.models import (
     OrganizationAppCredential,
     OrganizationAuditEvent,
     OrganizationMember,
+    ServiceConnection,
     User,
 )
 from switch_core.db.session_scope import tenant_session
@@ -512,3 +513,33 @@ class TestTheServersAppAlongside:
 
         assert google(serving)["server_app"] is True
         assert google(off)["server_app"] is False
+
+
+class TestDisconnecting:
+    async def test_a_sign_in_through_an_organizations_app_disconnects(
+        self, world: World, session_factory
+    ) -> None:
+        await _install(world)
+        admin = await _org_admin(session_factory, "org-admin")
+        operator = await _user(session_factory, "operator", role="admin")
+        async with world.harness.client() as client:
+            await client.put(
+                f"{APPS}/{GOOGLE}", json=_google_body(), cookies=cookies_for(operator)
+            )
+            world.google.client_id = "organization-client"
+            saved = await client.put(
+                f"{ORGANIZATION_APPS}/{GOOGLE}",
+                json=_google_body(client_id="organization-client"),
+                cookies=cookies_for(admin),
+            )
+            assert saved.status_code == 200, saved.text
+            await _connected(session_factory, "ada", "default", "organization-client")
+            async with session_factory() as session:
+                ada = await session.scalar(select(User).where(User.name == "ada"))
+            assert ada is not None
+            disconnected = await client.delete(
+                f"{CONNECTIONS}/{GOOGLE}", cookies=cookies_for(ada)
+            )
+        assert disconnected.status_code == 200, disconnected.text
+        async with session_factory() as session:
+            assert await session.scalar(select(ServiceConnection)) is None
