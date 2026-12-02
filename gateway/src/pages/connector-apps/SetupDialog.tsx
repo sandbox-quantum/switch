@@ -1,4 +1,4 @@
-import ContentCopyOutlined from "@mui/icons-material/ContentCopyOutlined";
+import { Copy } from "lucide-react";
 import {
   Alert,
   Box,
@@ -63,7 +63,7 @@ function Copyable({ value }: { value: string }) {
           aria-label={`Copy ${value}`}
           onClick={() => void navigator.clipboard?.writeText(value)}
         >
-          <ContentCopyOutlined fontSize="small" />
+          <Copy size={18} />
         </IconButton>
       </Tooltip>
     </Stack>

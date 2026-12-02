@@ -448,6 +448,20 @@ describe("OrganizationUsersSettings", () => {
       );
     });
 
+    it("offers no invite and no change in a single workspace", async () => {
+      answerFetch({
+        "GET /organizations/current/members": [200, [ME, BOB]],
+      });
+      renderPage(TRUST);
+      await screen.findByTestId("row-bob");
+
+      expect(screen.queryByRole("button", { name: "Invite users" })).toBeNull();
+      expect(menuItems("Bob").map((i) => i.label)).toEqual([
+        "Make Org Admin",
+        "Remove from organization",
+      ]);
+    });
+
     it("says a removal also removes the person from Switch Trust", async () => {
       answerFetch({
         "GET /organizations/current/members": [200, [ME, DRIFTER]],
@@ -459,6 +473,25 @@ describe("OrganizationUsersSettings", () => {
       fireEvent.click(within(openMenu("Drifter")).getByText("Remove from organization"));
       const dialog = await screen.findByRole("dialog");
       expect(within(dialog).getByText(/removed from the organization in Switch Trust/)).toBeTruthy();
+    });
+
+    it("removes someone who is in its workspaces, saying they leave those too", async () => {
+      const calls = answerFetch({
+        "GET /organizations/current/members": [200, [ME, BOB]],
+        "GET /organizations/current/workspaces": [200, WORKSPACES],
+        "DELETE /organizations/current/members/bob": [200, { ok: true, warning: null }],
+      });
+      renderPage(TRUST);
+      await screen.findByTestId("row-bob");
+
+      const remove = menuItems("Bob").find((i) => i.label === "Remove from organization");
+      expect(remove?.reason).toBeNull();
+      fireEvent.click(within(openMenu("Bob")).getByText("Remove from organization"));
+      const dialog = await screen.findByRole("dialog");
+      expect(within(dialog).getByText(/They also leave its workspaces.*: Core, Old\./)).toBeTruthy();
+      fireEvent.click(within(dialog).getByRole("button", { name: "Remove" }));
+
+      await waitFor(() => expect(sent(calls, "DELETE")).toBe(1));
     });
 
     it("says nothing of Switch Trust where changes stay in Switch", async () => {

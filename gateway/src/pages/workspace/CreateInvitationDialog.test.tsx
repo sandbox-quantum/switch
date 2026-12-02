@@ -142,12 +142,12 @@ describe("CreateInvitationDialog", () => {
   it("says up front that a server without mail sends nothing, then gives a link per person", async () => {
     answerCreates("not_configured");
     renderDialog(false);
-    expect(screen.getByText(/Email isn't set up on this server, so nothing is sent/)).toBeTruthy();
+    expect(screen.getByText(/Email isn't set up here, so nothing is sent/)).toBeTruthy();
     typeEmails("alex@acme.com dana@acme.com");
 
     fireEvent.click(screen.getByRole("button", { name: "Create invites" }));
 
-    expect(await screen.findByText(/Email isn't set up on this server, so nothing was sent/)).toBeTruthy();
+    expect(await screen.findByText(/Email isn't set up here, so nothing was sent/)).toBeTruthy();
     expect(screen.getByDisplayValue(/\/invite#token=tok-alex%40acme.com$/)).toBeTruthy();
     expect(screen.getByDisplayValue(/\/invite#token=tok-dana%40acme.com$/)).toBeTruthy();
     // Laid out as a shareable link is, without uses: an e-mail invite is for one person.

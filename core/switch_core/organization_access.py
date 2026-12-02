@@ -25,10 +25,11 @@ from switch_core.bridges.agent.protocol.agent_core import AgentCore
 from switch_core.connections.broker import ServiceBroker
 from switch_core.connections.sign_in_flows import SignInFlows
 from switch_core.db.audit import AuditAction, record_audit_event
-from switch_core.db.models import RoomAdmin, Tenant, TenantMember
+from switch_core.db.models import OrganizationMember, RoomAdmin, Tenant, TenantMember
 from switch_core.db.session_scope import tenant_session
 from switch_core.db.stores.agent_store import AgentStore
 from switch_core.db.stores.api_key_store import ApiKeyStore
+from switch_core.db.stores.user_store import UserStore
 from switch_core.gateway.workspace_access import (
     RevokedAccess,
     finish_revocation,
@@ -81,6 +82,40 @@ async def workspaces_where_they_own_agents(
             if await agent_store.get_by_owner(session, user_id):
                 found.append(tenant)
     return found
+
+
+async def lock_membership_for_removal(
+    session: AsyncSession, user_store: UserStore, tenant_id: str, user_id: str
+) -> tuple[int, TenantMember | None]:
+    """Lock the bound workspace's admin rows, then `user_id`'s membership,
+    until commit. Returns the admin count and the membership, or None.
+
+    The fixed order keeps two removals from deadlocking. The member lock
+    keeps an agent from reaching them after the caller checks
+    (`accounts/transfer.py`)."""
+    admins = await user_store.lock_admins(session)
+    membership = await session.get(
+        TenantMember,
+        (tenant_id, user_id),
+        with_for_update=True,
+        populate_existing=True,
+    )
+    return admins, membership
+
+
+async def lock_organization_member(
+    session: AsyncSession, organization_id: str, user_id: str
+) -> OrganizationMember | None:
+    """Lock `user_id`'s organization row until commit, and return it.
+
+    `UserStore.add_organization_members` reads it `FOR SHARE`, so no
+    workspace row is added for them while they are being removed."""
+    return await session.get(
+        OrganizationMember,
+        (organization_id, user_id),
+        with_for_update=True,
+        populate_existing=True,
+    )
 
 
 async def end_organization_admin_access(

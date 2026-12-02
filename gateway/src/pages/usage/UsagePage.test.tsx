@@ -13,6 +13,7 @@ const ADMIN_OF_ACME = {
   administers: true,
   can_delete: false,
   can_manage_data_protection: false,
+  members_from_directory: false,
 };
 
 const BUDGET = {

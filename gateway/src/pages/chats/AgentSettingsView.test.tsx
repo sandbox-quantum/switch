@@ -35,8 +35,8 @@ vi.mock("../../data/AuthContext", () => ({
 vi.mock("../agents/AgentAddressingSetting", () => ({
   default: () => <div>Who can talk to your agent</div>,
 }));
-vi.mock("../agents/ServiceAccessSection", () => ({
-  default: () => <div data-testid="service-access">Service access</div>,
+vi.mock("../agents/AgentConnectorsTab", () => ({
+  default: ({ agentName }: { agentName: string }) => <div data-testid="service-access">Connectors of {agentName}</div>,
 }));
 vi.mock("@switch-console/chat-ui/host", () => ({
   AgentAvatar: ({ name }: { name: string }) => <div>Avatar: {name}</div>,
@@ -400,7 +400,7 @@ describe("AgentConnectorsView", () => {
         <AgentConnectorsView agentId="agent-1" />
       </QueryClientProvider>,
     );
-    expect(await screen.findByTestId("service-access")).toBeTruthy();
+    expect((await screen.findByTestId("service-access")).textContent).toBe("Connectors of pm-agent");
     expect(screen.queryByText("General")).toBeNull();
   });
 });

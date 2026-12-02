@@ -44,6 +44,7 @@ from switch_core.keys import Keyring
 from switch_core.organization_access import AccessRevocation
 from switch_core.organization_mirror import MirrorDependencies, apply_from_directory
 from tests.conftest import RLSHarness
+from tests.switch_core.test_workspace_creation import _add_is_blocked_by_lock
 
 pytestmark = pytest.mark.no_ambient_tenant
 
@@ -377,6 +378,35 @@ class TestTakingAway:
         assert await _organization_events(owner, world.organization_id) == []
         assert await _keys(owner, world.reached, world.ada) == ["personal"]
 
+    async def test_a_removal_blocks_adding_workspace_rows_until_it_ends(
+        self, rls_harness: RLSHarness, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """While Ada is taken out of the workspaces, nothing can add a
+        workspace row for her: her organization row stays locked."""
+        owner = rls_harness.owner
+        world = await _World.make(owner)
+        real = organization_mirror.end_organization_admin_access
+        blocked: list[bool] = []
+
+        async def check_then_end(*args, **kwargs):
+            blocked.append(
+                await _add_is_blocked_by_lock(
+                    rls_harness.restricted,
+                    world.reached,
+                    world.organization_id,
+                    world.ada,
+                )
+            )
+            return await real(*args, **kwargs)
+
+        monkeypatch.setattr(
+            organization_mirror, "end_organization_admin_access", check_then_end
+        )
+        await _apply(rls_harness, world, None)
+
+        assert blocked == [True]
+        assert await _role(owner, world.organization_id, world.ada) is None
+
 
 class TestConflicts:
     """WorkOS is the record, so its change is applied even where it breaks a
@@ -467,9 +497,21 @@ class TestGranting:
         )
 
         assert await _role(owner, world.organization_id, cy) == "member"
-        [(action, details)] = await _organization_events(owner, world.organization_id)
-        assert action == OrganizationAuditAction.MEMBER_ADDED_FROM_DIRECTORY
-        assert details == {"source": "daily_check", "role": "member"}
+        events = await _organization_events(owner, world.organization_id)
+        assert (
+            OrganizationAuditAction.MEMBER_ADDED_FROM_DIRECTORY,
+            {"source": "daily_check", "role": "member"},
+        ) in events
+        added_to_workspaces = sorted(
+            details["workspace"]
+            for action, details in events
+            if action == OrganizationAuditAction.MEMBER_ADDED_TO_WORKSPACE
+        )
+        assert added_to_workspaces == sorted([world.joined, world.reached])
+        async with owner() as session:
+            for tenant_id in (world.joined, world.reached):
+                member = await session.get(TenantMember, (tenant_id, cy))
+                assert member is not None and member.role == "member"
 
     @pytest.mark.parametrize("already_member", [True, False])
     async def test_the_service_account_is_never_made_org_admin(

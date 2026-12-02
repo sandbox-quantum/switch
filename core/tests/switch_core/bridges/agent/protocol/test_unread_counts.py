@@ -169,6 +169,26 @@ async def test_catching_up_on_one_room_leaves_the_others_alone(
     assert (await _unread(buffer, ROOM_B)).count == 1
 
 
+async def test_counting_several_rooms_at_once_starts_each_at_its_own_end(
+    db_buffer: EventBuffer, session_factory: SessionFactory
+) -> None:
+    """`ensure_counting_rooms` is `ensure_counting` for every room at once:
+    a new room's count starts at that room's end, a room already counted
+    keeps its count, and a room that does not exist is skipped."""
+    buffer = db_buffer
+    await buffer.ensure_counting(TENANT_ZERO_ID, AGENT, READER, ROOM_A)
+    await _chatter(session_factory, ROOM_A, times=2)
+    await _chatter(session_factory, ROOM_B, times=3)
+
+    await buffer.ensure_counting_rooms(
+        TENANT_ZERO_ID, AGENT, "connection-2", {ROOM_A, ROOM_B, "no-such-room"}
+    )
+    await _chatter(session_factory, ROOM_B, times=1)
+
+    assert (await _unread(buffer, ROOM_A)).count == 2
+    assert (await _unread(buffer, ROOM_B)).count == 1
+
+
 async def test_a_second_connection_does_not_start_the_room_over(
     db_buffer: EventBuffer, session_factory: SessionFactory
 ) -> None:

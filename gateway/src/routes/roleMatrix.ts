@@ -53,6 +53,9 @@ export interface MatrixPage {
   /** A flag the page needs beyond the ones every page assumes. Where it is
    * off, whoever `open` admits is told the page is not turned on. */
   flag?: string;
+  /** A page it moves on to by itself once its data loads, when there is one
+   * to show: Chats opens the first agent. */
+  opens?: string;
 }
 
 /** A settings area's own URL, which opens a page of the area. */
@@ -73,11 +76,15 @@ function page(path: string, open: readonly Persona[], flag?: string): MatrixPage
   return flag === undefined ? { path, open } : { path, open, flag };
 }
 
+function pageOpening(path: string, open: readonly Persona[], opens: string): MatrixPage {
+  return { path, open, opens };
+}
+
 export const PAGES: readonly MatrixPage[] = [
   page("/overview", EVERYONE),
   page("/ecosystem", EVERYONE),
   page("/get-started", EVERYONE),
-  page("/chats", EVERYONE),
+  pageOpening("/chats", EVERYONE, "/chats/agents/:agentId"),
   page("/chats/agents/:agentId", EVERYONE),
   page("/chats/rooms/:roomId", EVERYONE),
   page("/chats/:roomId", EVERYONE),

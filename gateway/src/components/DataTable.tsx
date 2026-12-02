@@ -1,6 +1,4 @@
-import CloseOutlined from "@mui/icons-material/CloseOutlined";
-import FilterListOutlined from "@mui/icons-material/FilterListOutlined";
-import SearchOutlined from "@mui/icons-material/SearchOutlined";
+import { ListFilter, Search, X } from "lucide-react";
 import {
   DataGrid,
   type GridColDef,
@@ -307,7 +305,7 @@ function FilterMenuItem(props: GridColumnMenuItemProps) {
       }}
     >
       <ListItemIcon>
-        <FilterListOutlined fontSize="small" />
+        <ListFilter size={18} />
       </ListItemIcon>
       <ListItemText>Filter</ListItemText>
     </MenuItem>
@@ -483,7 +481,7 @@ export default function DataTable<T extends { id: string | number }>({
           }
           onClick={remove}
           onDelete={remove}
-          deleteIcon={<CloseOutlined aria-hidden />}
+          deleteIcon={<X aria-hidden size="1em" />}
           sx={FILTER_CHIP_SX}
         />
       );
@@ -674,7 +672,7 @@ export default function DataTable<T extends { id: string | number }>({
                   input: {
                     startAdornment: (
                       <InputAdornment position="start">
-                        <SearchOutlined fontSize="small" />
+                        <Search size={18} />
                       </InputAdornment>
                     ),
                   },

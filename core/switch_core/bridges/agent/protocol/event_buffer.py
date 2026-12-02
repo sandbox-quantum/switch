@@ -54,7 +54,7 @@ import functools
 import json
 import logging
 import time
-from collections.abc import AsyncIterator, Iterable
+from collections.abc import AsyncIterator, Collection, Iterable
 from contextlib import asynccontextmanager, nullcontext
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -1855,6 +1855,27 @@ class EventBuffer:
             )
             await session.commit()
 
+    async def ensure_counting_rooms(
+        self, tenant_id: str, agent_id: str, reader_id: str, room_ids: Collection[str]
+    ) -> None:
+        """`ensure_counting` for every room in `room_ids`, in one statement
+        and inside `one_session`, so a connection taking up an agent in many
+        rooms costs what one in a single room does and waits its turn under
+        the buffer's session cap."""
+        if not room_ids:
+            return
+        async with self.one_session(tenant_id) as session:
+            await session.execute(
+                _counting_rooms(
+                    agent_id,
+                    sorted(room_ids),
+                    occupant=Reader(id=reader_id, is_session=False),
+                ).on_conflict_do_nothing(
+                    index_elements=[AgentRoomRead.agent_id, AgentRoomRead.room_id]
+                )
+            )
+            await session.commit()
+
     async def take_counting(
         self, tenant_id: str, agent_id: str, reader_id: str, room_id: str
     ) -> None:
@@ -2054,6 +2075,11 @@ class EventBuffer:
     # Retention
     # ------------------------------------------------------------------
 
+    def retention_cutoff(self) -> datetime:
+        """The edge of the retention window now: what was created before it
+        is old enough for `expire` to delete."""
+        return datetime.now(UTC) - timedelta(seconds=self._retention_seconds)
+
     async def expire(self, tenant_id: str) -> int:
         """Delete one tenant's own events and tickets older than the retention window.
 
@@ -2063,7 +2089,7 @@ class EventBuffer:
         event stays readable for its window whether or not somebody has already
         consumed it, so a reader that arrives late still sees recent history.
         """
-        cutoff = datetime.now(UTC) - timedelta(seconds=self._retention_seconds)
+        cutoff = self.retention_cutoff()
         async with tenant_session(self._session_factory, tenant_id) as session:
             deleted = (
                 await session.execute(
@@ -2559,6 +2585,34 @@ def _counting(agent_id: str, room_id: str, *, baseline: Any, occupant: Reader) -
             literal(occupant.id),
             literal(occupant.is_session),
         ).where(Room.id == room_id),
+    )
+
+
+def _counting_rooms(agent_id: str, room_ids: list[str], *, occupant: Reader) -> Any:
+    """`_counting` for several rooms at once, each row's baseline its own
+    room's current end. A room that does not exist inserts nothing."""
+    head = (
+        select(func.coalesce(func.max(Message.seq), 0))
+        .where(Message.room_id == Room.id)
+        .scalar_subquery()
+    )
+    return insert(AgentRoomRead).from_select(
+        [
+            AgentRoomRead.tenant_id,
+            AgentRoomRead.agent_id,
+            AgentRoomRead.room_id,
+            AgentRoomRead.caught_up_seq,
+            AgentRoomRead.occupant_id,
+            AgentRoomRead.occupant_is_session,
+        ],
+        select(
+            Room.tenant_id,
+            literal(agent_id),
+            Room.id,
+            head,
+            literal(occupant.id),
+            literal(occupant.is_session),
+        ).where(Room.id.in_(room_ids)),
     )
 
 

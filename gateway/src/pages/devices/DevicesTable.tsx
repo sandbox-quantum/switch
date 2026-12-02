@@ -1,7 +1,4 @@
-import CloudOutlined from "@mui/icons-material/CloudOutlined";
-import ComputerOutlined from "@mui/icons-material/ComputerOutlined";
-import TerminalOutlined from "@mui/icons-material/TerminalOutlined";
-import WarningAmberOutlined from "@mui/icons-material/WarningAmberOutlined";
+import { Cloud, Laptop, Terminal, TriangleAlert } from "lucide-react";
 import { Box, Chip, Stack, Tooltip, Typography } from "@mui/material";
 import { type ReactNode, useMemo } from "react";
 import DataTable, { type FilterOption, type SelectFilter, type TableColumn } from "../../components/DataTable";
@@ -20,9 +17,9 @@ export interface DeviceTableRow extends WorkspaceDevice {
 }
 
 export const DEVICE_TYPES: Record<DeviceType, { label: string; icon: ReactNode }> = {
-  computer: { label: "Computer", icon: <ComputerOutlined fontSize="small" /> },
-  remote_ssh: { label: "Remote SSH", icon: <TerminalOutlined fontSize="small" /> },
-  cloud: { label: "Cloud", icon: <CloudOutlined fontSize="small" /> },
+  computer: { label: "Computer", icon: <Laptop size={18} /> },
+  remote_ssh: { label: "Remote SSH", icon: <Terminal size={18} /> },
+  cloud: { label: "Cloud", icon: <Cloud size={18} /> },
 };
 
 const STATES: Record<WorkspaceDevice["state"], { label: string; color: "success" | "default" }> = {
@@ -152,11 +149,7 @@ export default function DevicesTable({
               </Tooltip>
               {problems.length > 0 && (
                 <Tooltip title={`Needs attention: ${problems.join(" ")}`}>
-                  <WarningAmberOutlined
-                    fontSize="small"
-                    color="warning"
-                    titleAccess={`Needs attention: ${problems.join(" ")}`}
-                  />
+                  <TriangleAlert role="img" size={18} style={{ color: "var(--mui-palette-warning-main)" }} />
                 </Tooltip>
               )}
             </Stack>

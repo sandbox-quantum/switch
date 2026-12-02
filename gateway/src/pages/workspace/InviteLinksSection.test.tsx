@@ -65,7 +65,7 @@ describe("InviteLinksSection", () => {
 
   it("lists the active invites and links, newest first, with who made each", async () => {
     stubFetch(LINKS);
-    render(<InviteLinksSection tenantId="t1" inOrganization={false} members={MEMBERS} />);
+    render(<InviteLinksSection tenantId="t1" members={MEMBERS} />);
 
     await waitFor(() => expect(shownIds()).toEqual(["new", "old"]));
     const newest = screen.getByTestId("row-new");
@@ -80,7 +80,7 @@ describe("InviteLinksSection", () => {
 
   it("doesn't guess who made a link before the roster has loaded", async () => {
     stubFetch(LINKS);
-    render(<InviteLinksSection tenantId="t1" inOrganization={false} members={null} />);
+    render(<InviteLinksSection tenantId="t1" members={null} />);
 
     await waitFor(() => expect(shownIds()).toEqual(["new", "old"]));
     expect(screen.queryByText("Someone no longer here")).toBeNull();
@@ -91,7 +91,7 @@ describe("InviteLinksSection", () => {
 
   it("shows the ended links on request, and offers to revoke only active ones", async () => {
     stubFetch(LINKS);
-    render(<InviteLinksSection tenantId="t1" inOrganization={false} members={MEMBERS} />);
+    render(<InviteLinksSection tenantId="t1" members={MEMBERS} />);
     await waitFor(() => expect(shownIds()).toHaveLength(2));
 
     fireEvent.click(screen.getByLabelText("Show ended"));
@@ -112,7 +112,7 @@ describe("InviteLinksSection", () => {
 
   it("tells a used-up link from an accepted invite, and gives uses only for links", async () => {
     stubFetch([...LINKS, invitation({ id: "spent", uses_remaining: 0 })]);
-    render(<InviteLinksSection tenantId="t1" inOrganization={false} members={MEMBERS} />);
+    render(<InviteLinksSection tenantId="t1" members={MEMBERS} />);
     await waitFor(() => expect(shownIds()).toHaveLength(2));
     expect(within(screen.getByTestId("row-old")).getAllByText("—")).toHaveLength(1);
     expect(within(screen.getByTestId("row-new")).getByText("1")).toBeTruthy();
@@ -125,7 +125,7 @@ describe("InviteLinksSection", () => {
 
   it("names a shareable link in its revoke action", async () => {
     stubFetch(LINKS);
-    render(<InviteLinksSection tenantId="t1" inOrganization={false} members={MEMBERS} />);
+    render(<InviteLinksSection tenantId="t1" members={MEMBERS} />);
     await waitFor(() => expect(shownIds()).toHaveLength(2));
 
     fireEvent.click(screen.getByRole("button", { name: "Actions for the shareable link" }));
@@ -136,7 +136,7 @@ describe("InviteLinksSection", () => {
 
   it("revokes a link after a confirm, then reads the list again", async () => {
     const fetchMock = stubFetch(LINKS);
-    render(<InviteLinksSection tenantId="t1" inOrganization={false} members={MEMBERS} />);
+    render(<InviteLinksSection tenantId="t1" members={MEMBERS} />);
     await waitFor(() => expect(shownIds()).toHaveLength(2));
 
     fireEvent.click(screen.getByRole("button", { name: "Actions for the invite for old@example.com" }));
@@ -158,7 +158,7 @@ describe("InviteLinksSection", () => {
       invitation({ id: "lapsed-link", expires_at: recently }),
       invitation({ id: "long-gone", email: "gone@example.com", expires_at: PAST }),
     ]);
-    render(<InviteLinksSection tenantId="t1" inOrganization={false} members={MEMBERS} />);
+    render(<InviteLinksSection tenantId="t1" members={MEMBERS} />);
 
     await waitFor(() => expect(shownIds()).toEqual(["lapsed"]));
     expect(within(screen.getByTestId("row-lapsed")).getByText("Expired")).toBeTruthy();
@@ -170,7 +170,7 @@ describe("InviteLinksSection", () => {
       invitation({ id: "lapsed", email: "Bo@example.com", expires_at: recently, created_at: "2026-11-01T00:00:00Z" }),
       invitation({ id: "fresh", email: "bo@example.com", created_at: "2026-11-20T00:00:00Z" }),
     ]);
-    render(<InviteLinksSection tenantId="t1" inOrganization={false} members={MEMBERS} />);
+    render(<InviteLinksSection tenantId="t1" members={MEMBERS} />);
 
     await waitFor(() => expect(shownIds()).toEqual(["fresh"]));
     fireEvent.click(screen.getByLabelText("Show ended"));
@@ -179,7 +179,7 @@ describe("InviteLinksSection", () => {
 
   it("resends a live invite as a fresh one to the same address and role, and revokes the old", async () => {
     const fetchMock = stubFetch([invitation({ id: "live", email: "bo@example.com", role: "admin" })]);
-    render(<InviteLinksSection tenantId="t1" inOrganization={false} members={MEMBERS} />);
+    render(<InviteLinksSection tenantId="t1" members={MEMBERS} />);
     await waitFor(() => expect(shownIds()).toEqual(["live"]));
 
     fireEvent.click(screen.getByRole("button", { name: "Actions for the invite for bo@example.com" }));
@@ -203,20 +203,20 @@ describe("InviteLinksSection", () => {
       [invitation({ id: "lapsed", email: "bo@example.com", expires_at: recently })],
       "not_configured",
     );
-    render(<InviteLinksSection tenantId="t1" inOrganization={false} members={MEMBERS} />);
+    render(<InviteLinksSection tenantId="t1" members={MEMBERS} />);
     await waitFor(() => expect(shownIds()).toEqual(["lapsed"]));
 
     fireEvent.click(screen.getByRole("button", { name: "Actions for the invite for bo@example.com" }));
     fireEvent.click(screen.getByText("Resend invite"));
 
-    expect(await screen.findByText(/Email isn't set up on this server/)).toBeTruthy();
+    expect(await screen.findByText(/Email isn't set up here/)).toBeTruthy();
     expect(screen.getByDisplayValue(/\/invite#token=tok-fresh$/)).toBeTruthy();
     expect(fetchMock.mock.calls.some(([, init]) => init?.method === "DELETE")).toBe(false);
   });
 
   it("reads the list again when a link is made elsewhere on the page", async () => {
     const fetchMock = stubFetch([]);
-    render(<InviteLinksSection tenantId="t1" inOrganization={false} members={MEMBERS} />);
+    render(<InviteLinksSection tenantId="t1" members={MEMBERS} />);
     expect(await screen.findByText("No active invitations")).toBeTruthy();
 
     act(() => announceInvitationCreated());

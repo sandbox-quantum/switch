@@ -1,7 +1,4 @@
-import ChevronLeft from "@mui/icons-material/ChevronLeft";
-import CloseOutlined from "@mui/icons-material/CloseOutlined";
-import ContentCopy from "@mui/icons-material/ContentCopy";
-import LinkOutlined from "@mui/icons-material/LinkOutlined";
+import { ChevronLeft, Copy, Link as LinkIcon, X } from "lucide-react";
 import {
   Alert,
   Autocomplete,
@@ -226,7 +223,7 @@ export default function CreateInvitationDialog({
         disabled={submitting}
         sx={{ position: "absolute", top: 12, right: 16, width: 36, height: 36 }}
       >
-        <CloseOutlined sx={{ fontSize: 18 }} />
+        <X size={18} />
       </IconButton>
       <DialogTitle sx={{ pr: 8 }}>Invite users to {workspaceName}</DialogTitle>
       <DialogContent>
@@ -235,7 +232,7 @@ export default function CreateInvitationDialog({
             {error && <Alert severity="error">{error}</Alert>}
             {!emailEnabled && (
               <Alert severity="info">
-                Email isn't set up on this server, so nothing is sent: you'll get a link for each person to
+                Email isn't set up here, so nothing is sent: you'll get a link for each person to
                 send them yourself.
               </Alert>
             )}
@@ -345,7 +342,7 @@ export default function CreateInvitationDialog({
             <Button
               onClick={() => switchTo(view.kind === "email" ? "link" : "email")}
               disabled={submitting}
-              startIcon={view.kind === "email" ? <LinkOutlined /> : <ChevronLeft />}
+              startIcon={view.kind === "email" ? <LinkIcon size={18} /> : <ChevronLeft size={18} />}
               sx={{ mr: "auto" }}
             >
               {view.kind === "email" ? "Get a shareable link" : "Invite by email"}
@@ -444,7 +441,7 @@ export function CopyThenDone({
       </Button>
       <Button
         variant={copied ? "outlined" : "contained"}
-        startIcon={<ContentCopy />}
+        startIcon={<Copy size={18} />}
         onClick={async () => {
           await navigator.clipboard.writeText(text);
           setCopied(true);
@@ -492,7 +489,7 @@ export function CopyableLink({
                   edge="end"
                   aria-label={`Copy ${label}`}
                 >
-                  <ContentCopy fontSize="small" />
+                  <Copy size={18} />
                 </IconButton>
               </Tooltip>
             </InputAdornment>
@@ -546,8 +543,8 @@ function EmailOutcomes({ outcomes }: { outcomes: EmailOutcome[] }) {
                 ? "Some emails couldn't be sent. Send each person their link yourself; they're only shown here once."
                 : "The email couldn't be sent. Send them their link yourself; it's only shown here once."
               : passOn.length > 1
-                ? "Email isn't set up on this server, so nothing was sent. Send each person their link yourself; they're only shown here once."
-                : "Email isn't set up on this server, so nothing was sent. Send them their link yourself; it's only shown here once."}
+                ? "Email isn't set up here, so nothing was sent. Send each person their link yourself; they're only shown here once."
+                : "Email isn't set up here, so nothing was sent. Send them their link yourself; it's only shown here once."}
           </Typography>
         </Stack>
       )}

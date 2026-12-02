@@ -30,6 +30,7 @@ from fastapi import (
     BackgroundTasks,
     Depends,
     HTTPException,
+    Path,
     Query,
     Request,
     Response,
@@ -71,16 +72,25 @@ from switch_core.db.stores.api_key_store import ApiKeyStore
 from switch_core.db.stores.organization_store import OrganizationStore
 from switch_core.db.stores.room_store import RoomStore, readable_by
 from switch_core.db.stores.user_store import UserStore
+from switch_core.gateway.admin_tokens import (
+    signed_in_admin_token,
+    signed_in_creator_token,
+    signed_in_renaming_token,
+)
 from switch_core.gateway.auth import (
+    LINKED_ORGANIZATION_REFUSAL,
     AuthenticatedCaller,
     get_authenticated_caller,
     get_authenticated_user_id,
     get_current_user,
+    in_linked_organization,
     membership_in_organization,
+    open_workspaces_of,
     organization_candidates,
     organization_workspaces_bindable_by,
     organizations_bindable_by,
     rebind_if_left,
+    refuse_in_linked_organization,
     second_workspace_refusal,
     session_signed_in,
     workspaces_in_organization,
@@ -101,11 +111,18 @@ from switch_core.gateway.dependencies import (
     get_system_session,
     get_user_store,
 )
+from switch_core.gateway.directory_errors import (
+    NOTHING_CHANGED,
+    directory_failed,
+    directory_sign_in_required,
+)
 from switch_core.gateway.schemas import (
     CurrentOrganizationResponse,
     OrganizationAuditEventDetail,
     OrganizationCreateRequest,
     OrganizationCreateResponse,
+    OrganizationInvitationCreateRequest,
+    OrganizationInvitationResponse,
     OrganizationIssueDetail,
     OrganizationMemberDetail,
     OrganizationMemberListEntry,
@@ -120,15 +137,9 @@ from switch_core.gateway.schemas import (
     WorkspaceCreateRequest,
 )
 from switch_core.gateway.service_connections import service_refusal
-from switch_core.gateway.workos_sign_in_routes import (
-    directory_access_token,
-    directory_subject,
-)
 from switch_core.gateway.workspace_creation import (
-    NOTHING_CHANGED,
     create_organization_for,
     create_workspace,
-    directory_failed,
     lock_workspace_allowance,
     refuse_a_workspace_name_taken,
 )
@@ -136,6 +147,9 @@ from switch_core.invitation_revocation import revoke_invitations_made_by
 from switch_core.organization_access import (
     AccessRevocation,
     end_access_through_organization,
+    lock_membership_for_removal,
+    lock_organization_member,
+    remove_membership,
     workspaces_where_they_own_agents,
 )
 from switch_core.organization_admin_notices import (
@@ -146,7 +160,11 @@ from switch_core.organization_admin_notices import (
 )
 from switch_core.organization_directory import (
     NO_DIRECTORY_CHANGE,
+    AdminToken,
+    CreatorToken,
     DirectoryError,
+    DirectoryInvitation,
+    DirectoryNameRefused,
     DirectorySignInRequired,
     MemberChange,
     OrganizationDirectory,
@@ -155,7 +173,6 @@ from switch_core.organization_issues import (
     organization_wide_issues,
     workspace_issues,
 )
-from switch_core.workos_sign_in import OrganizationToken
 
 router = APIRouter()
 
@@ -478,10 +495,14 @@ async def create_organization(
     ],
     client_lifecycle: Annotated[ClientLifecycleService, Depends(get_client_lifecycle)],
     config: Annotated[SwitchConfig, Depends(get_config)],
+    creator_token: Annotated[CreatorToken, Depends(signed_in_creator_token)],
 ) -> OrganizationCreateResponse:
     """Create an organization with its first workspace. The caller becomes the
     organization's `org_admin` and the workspace's `admin`, and their session
-    switches into the workspace.
+    switches into the workspace. Where the organization is created in the
+    account every Switch product shares, the caller takes the role it gives
+    them, and the workspace has no admin rows (`create_recorded_organization`);
+    someone already in an organization there is refused with 409.
 
     Anyone signed in may, as `workspace_creation_refusal` decides: sign-up
     mode, and a per-person cap on workspaces created, with the platform
@@ -500,6 +521,7 @@ async def create_organization(
         organization_directory,
         client_lifecycle,
         config,
+        creator_token,
         name=req.name,
         workspace_name=req.workspace_name or req.name,
         signed_in=session_signed_in(request),
@@ -545,42 +567,67 @@ async def rename_current_organization(
     session: Annotated[AsyncSession, Depends(get_session)],
     user_store: Annotated[UserStore, Depends(get_user_store)],
     organization_store: Annotated[OrganizationStore, Depends(get_organization_store)],
+    organization_directory: Annotated[
+        OrganizationDirectory, Depends(get_organization_directory)
+    ],
+    admin_token: Annotated[AdminToken, Depends(signed_in_renaming_token)],
     user: Annotated[User, Depends(get_current_user)],
 ) -> OrganizationRenameResponse:
-    """Rename the organization. Its `org_admin`s only: the operator who may
-    restore one is let in to change roles, not this. The slug stays as it
-    is, being an identifier. One whose members come from a directory such
-    as WorkOS keeps its own name here: Switch writes nothing about the
-    organization there, and reads no name back. The name it already has
-    changes and records nothing; a rename is recorded in its audit log."""
+    """Rename the organization and record the rename in its audit log.
+
+    Only its `org_admin`s may rename it. The operator who restores an admin
+    may not. The slug does not change. For a linked organization, the
+    directory renames it first, and Switch stores the name the directory
+    returns. If the directory refuses the name, the route returns 422 with
+    the directory's message. Sending the current name changes nothing.
+    """
     access = await require_organization_admin(
         session, user_store, organization_store, user, operator_restores=False
     )
-    # Locked, so renames made at the same moment each record the name they
-    # replaced.
-    organization = await session.get(
-        Organization, access.organization_id, with_for_update={"key_share": True}
+    organization = await _organization(session, access.organization_id)
+    if req.name == organization.name:
+        return OrganizationRenameResponse(id=organization.id, name=organization.name)
+    # Let go of the request's connection while the directory is asked.
+    await session.commit()
+    try:
+        name = await organization_directory.rename_organization(
+            organization, req.name, admin_token
+        )
+    except DirectoryNameRefused as error:
+        raise HTTPException(status_code=422, detail=error.message) from None
+    except DirectorySignInRequired as error:
+        raise _sign_in_required(
+            error, organization, NOTHING_CHANGED, access_ended=False
+        ) from None
+    except DirectoryError as error:
+        raise directory_failed(error, NOTHING_CHANGED) from None
+    # Lock so concurrent renames each record the right previous name.
+    locked = await session.get(
+        Organization,
+        access.organization_id,
+        with_for_update={"key_share": True},
+        populate_existing=True,
     )
-    if organization is None:
+    if locked is None:
         raise RuntimeError(f"Organization {access.organization_id} is not visible here")
-    if req.name != organization.name:
+    if name != locked.name:
         await record_organization_audit_event(
             session,
-            organization_id=organization.id,
+            organization_id=locked.id,
             actor_user_id=user.id,
             action=OrganizationAuditAction.ORGANIZATION_RENAMED,
             target_type="organization",
-            target_id=organization.id,
+            target_id=locked.id,
             details={
-                "name": req.name,
-                "previous_name": organization.name,
+                "name": name,
+                "previous_name": locked.name,
                 **made_from(access),
             },
         )
-        organization.name = req.name
+        locked.name = name
         await session.commit()
-        logger.info("User %s renamed organization %s", user.id, organization.id)
-    return OrganizationRenameResponse(id=access.organization_id, name=req.name)
+        logger.info("User %s renamed organization %s", user.id, locked.id)
+    return OrganizationRenameResponse(id=locked.id, name=name)
 
 
 @router.get("/organizations/current/workspaces")
@@ -593,6 +640,9 @@ async def list_organization_workspaces(
     agent_store: Annotated[AgentStore, Depends(get_agent_store)],
     room_store: Annotated[RoomStore, Depends(get_room_store)],
     organization_store: Annotated[OrganizationStore, Depends(get_organization_store)],
+    organization_directory: Annotated[
+        OrganizationDirectory, Depends(get_organization_directory)
+    ],
     user: Annotated[User, Depends(get_current_user)],
 ) -> list[OrganizationWorkspaceResponse]:
     """The organization's workspaces the caller may enter, and their role in
@@ -611,9 +661,15 @@ async def list_organization_workspaces(
         is not None
     )
     is_operator = user.role == "admin"
+    linked = await in_linked_organization(
+        session, organization_directory, organization_id
+    )
     # Let go of the request's connection while each workspace is read on a
     # session of its own: everything shown of it, on the one session.
     await session.commit()
+    restores = administers and not (
+        linked and await open_workspaces_of(session_factory, organization_id)
+    )
     described: list[OrganizationWorkspaceResponse] = []
     for tenant_id in await organization_candidates(
         session_factory, user.id, organization_id, is_operator=is_operator
@@ -636,11 +692,12 @@ async def list_organization_workspaces(
                 tenant_role=workspace.role,
                 organization_role=workspace.organization_role,
             )
-            blocked = (
-                _ARCHIVE_ADMINS_ONLY
-                if not administers
-                else archive_blocked_reason(tenant.id, current_id)
-            )
+            if not administers:
+                blocked: str | None = _ARCHIVE_ADMINS_ONLY
+            elif linked:
+                blocked = LINKED_ORGANIZATION_REFUSAL
+            else:
+                blocked = archive_blocked_reason(tenant.id, current_id)
             described.append(
                 OrganizationWorkspaceResponse(
                     **workspace.model_dump(),
@@ -659,7 +716,7 @@ async def list_organization_workspaces(
                     archive_blocked_reason=(
                         blocked if tenant.archived_at is None else None
                     ),
-                    can_restore=tenant.archived_at is not None and administers,
+                    can_restore=tenant.archived_at is not None and restores,
                 )
             )
     return described
@@ -694,6 +751,9 @@ async def create_organization_workspace(
     user_store: Annotated[UserStore, Depends(get_user_store)],
     organization_store: Annotated[OrganizationStore, Depends(get_organization_store)],
     client_lifecycle: Annotated[ClientLifecycleService, Depends(get_client_lifecycle)],
+    organization_directory: Annotated[
+        OrganizationDirectory, Depends(get_organization_directory)
+    ],
     config: Annotated[SwitchConfig, Depends(get_config)],
     user: Annotated[User, Depends(get_current_user)],
 ) -> TenantMembershipResponse:
@@ -701,19 +761,23 @@ async def create_organization_workspace(
     becomes its `admin`. The session stays where it is: an `org_admin` adds
     workspaces for others as often as for themselves.
 
-    Refused with 409 under `one_organization_one_workspace`, since
-    the organization has its workspace already. Otherwise counts against the
+    Refused with 409 in a linked organization, to the operator too. Also
+    refused with 409 under `one_organization_one_workspace`, since the
+    organization has its workspace already. Otherwise counts against the
     creator's allowance as every workspace does, and is refused where the
     deployment allows none, but not by `invite_only` sign-up, which governs
     who comes onto the server rather than what an organization adds. The
-    platform operator is exempt, as everywhere.
+    platform operator is exempt from the cap and the allowance.
     """
     access = await require_organization_admin(
         session, user_store, organization_store, user, operator_restores=False
     )
+    organization_id = access.organization_id
+    await refuse_in_linked_organization(
+        session, organization_directory, organization_id
+    )
     if refusal := second_workspace_refusal(config, is_operator=user.role == "admin"):
         raise HTTPException(status_code=409, detail=refusal)
-    organization_id = access.organization_id
     await refuse_a_workspace_name_taken(
         session, session_factory, organization_id, req.name, renaming=None
     )
@@ -946,10 +1010,30 @@ async def _memberships_in_organization(
 
 # Why a change the directory did not make still took something away.
 _ACCESS_ALREADY_ENDED = (
-    "They keep their place in the organization, but what they held in "
-    "workspaces they reached only as an organization admin has already been "
-    "taken away."
+    "They're still in the organization, but their access to workspaces as an "
+    "organization admin has already ended."
 )
+
+
+def _removed_there_only(error: ServiceError) -> JSONResponse:
+    """The refusal when a linked organization has removed someone and Switch
+    then could not finish taking them out of its workspaces: the mirror
+    finishes it, when WorkOS tells it or at the daily check."""
+    logger.warning(
+        "Removed from a linked organization in its directory, but not yet "
+        "from its workspaces here: %s",
+        error.message,
+    )
+    return JSONResponse(
+        status_code=error.status_code,
+        content={
+            "detail": f"{error.message} They've been removed from the "
+            "organization in its account, and Switch finishes taking them out "
+            "of its workspaces shortly.",
+            "code": error.code,
+            "retryable": False,
+        },
+    )
 
 
 async def _ask_directory(
@@ -957,38 +1041,35 @@ async def _ask_directory(
     organization: Organization,
     *args: str,
     member_change: MemberChange,
-    access_ended: bool,
+    already_taken: str | None,
 ) -> None:
     """Ask the directory to make `change` to a member of `organization`, with
     `args` and `member_change`: after every check that can refuse, under the
     lock on the organization's admins, and before the write and its commit
-    (`organization_directory.py`). `access_ended` says the person's access
-    through the organization was ended on the way, which a refusal does not
-    give back."""
-    outcome = _ACCESS_ALREADY_ENDED if access_ended else NOTHING_CHANGED
+    (`organization_directory.py`). `already_taken` says what was removed
+    before asking."""
+    outcome = already_taken or NOTHING_CHANGED
     try:
         await change(organization, *args, member_change)
     except DirectorySignInRequired as error:
-        raise _sign_in_required(error, outcome, access_ended) from None
+        raise _sign_in_required(
+            error, organization, outcome, already_taken is not None
+        ) from None
     except DirectoryError as error:
         raise directory_failed(error, outcome) from None
 
 
 def _sign_in_required(
-    error: DirectorySignInRequired, outcome: str, access_ended: bool
+    error: DirectorySignInRequired,
+    organization: Organization,
+    outcome: str,
+    access_ended: bool,
 ) -> HTTPException:
-    """403 the dashboard tells apart by its `error`: it sends the admin to
-    sign in to the organization's WorkOS account and back to make the change
-    again (`gateway/workos_sign_in_routes.py`). With `access_ended`, part of
-    the change was made already, so the dashboard says so before it sends
-    them anywhere."""
-    return HTTPException(
-        status_code=403,
-        detail={
-            "error": "directory_sign_in_required",
-            "message": f"{error.message} {outcome}",
-            "access_ended": access_ended,
-        },
+    return directory_sign_in_required(
+        error,
+        workos_organization_id=organization.workos_organization_id,
+        outcome=outcome,
+        access_ended=access_ended,
     )
 
 
@@ -1001,43 +1082,59 @@ _OPERATOR_CANNOT_SIGN_IN = (
 )
 
 
+async def _directory_subject(
+    session: AsyncSession,
+    user_store: UserStore,
+    organization_directory: OrganizationDirectory,
+    user_id: str,
+) -> str | None:
+    """The directory's id for `user_id`: their subject under its
+    `identity_issuer`, or None where it has none or they have no identity
+    there. What a change to someone's membership names them by."""
+    if organization_directory.identity_issuer is None:
+        return None
+    return await user_store.oidc_subject(
+        session, user_id, organization_directory.identity_issuer
+    )
+
+
 async def _member_change(
     session: AsyncSession,
     user_store: UserStore,
     organization_directory: OrganizationDirectory,
-    token: OrganizationToken | None,
+    admin_token: AdminToken,
     access: OrganizationAccess,
     organization: Organization,
     user_id: str,
     role: str | None,
 ) -> MemberChange:
     """What giving `user_id` `role` in `organization`, or removing them when
-    `role` is None, needs of the directory, with the admin's token when it
-    was issued for the organization's WorkOS organization. Asked before
+    `role` is None, needs of the directory, with the admin's token for it
+    when it takes the change only from them (`admin_token`). Asked before
     anything is changed and before any lock is taken, so a refusal or a
-    sign-in costs nothing. An operator let in to restore an `org_admin` has
-    no token to sign in for, and is told who can make the change instead."""
-    access_token = (
-        token.access_token
-        if token is not None
-        and token.workos_organization_id == organization.workos_organization_id
-        else None
-    )
-    subject = await directory_subject(
+    sign-in costs nothing. An operator let in to restore an `org_admin` is no
+    admin in the directory, so has no token to give, and is told who can make
+    the change instead."""
+    subject = await _directory_subject(
         session, user_store, organization_directory, user_id
     )
     # Let go of the request's connection while the directory is asked.
     await session.commit()
     try:
         return await organization_directory.prepare_change(
-            organization, subject, role, access_token
+            organization,
+            subject,
+            role,
+            None if access.platform_access else admin_token,
         )
     except DirectorySignInRequired as error:
         if access.platform_access:
             raise HTTPException(
                 status_code=409, detail=_OPERATOR_CANNOT_SIGN_IN
             ) from None
-        raise _sign_in_required(error, NOTHING_CHANGED, access_ended=False) from None
+        raise _sign_in_required(
+            error, organization, NOTHING_CHANGED, access_ended=False
+        ) from None
     except DirectoryError as error:
         raise directory_failed(error, NOTHING_CHANGED) from None
 
@@ -1077,6 +1174,79 @@ async def _lock_admins_keeping_one(
     if member.role == ORGANIZATION_ADMIN_ROLE and admins <= 1:
         raise HTTPException(status_code=409, detail=last_admin)
     return member
+
+
+async def _check_can_leave_workspaces(
+    session_factory: async_sessionmaker[AsyncSession],
+    user_store: UserStore,
+    agent_store: AgentStore,
+    user_id: str,
+    workspaces: list[Tenant],
+) -> None:
+    """Raise 409 if `user_id` owns agents in any of `workspaces` or is the
+    last admin of one."""
+    if await workspaces_where_they_own_agents(
+        session_factory, agent_store, user_id, workspaces
+    ):
+        raise HTTPException(
+            status_code=409,
+            detail="Unable to remove user with active workspace agents",
+        )
+    for tenant in workspaces:
+        async with tenant_session(session_factory, tenant.id) as bound:
+            role = await user_store.tenant_role(bound, tenant.id, user_id)
+            if role == "admin" and await user_store.count_admins(bound) <= 1:
+                raise HTTPException(
+                    status_code=409,
+                    detail="Unable to remove the last admin of a workspace",
+                )
+
+
+async def _remove_from_workspaces(
+    session_factory: async_sessionmaker[AsyncSession],
+    user_store: UserStore,
+    revocation: AccessRevocation,
+    user_id: str,
+    workspaces: list[Tenant],
+    *,
+    actor_id: str,
+) -> str | None:
+    """Remove `user_id` from each of `workspaces` with their keys and
+    connections there, each in its own session. Returns any warning.
+
+    Owning agents was refused before the directory was asked
+    (`_check_can_leave_workspaces`). One registered since, which their
+    membership lock now holds off, keeps the keys it signs in with, as the
+    mirror does, and the warning says so."""
+    warnings: list[str] = []
+    for tenant in workspaces:
+        async with tenant_session(session_factory, tenant.id) as bound:
+            _, membership = await lock_membership_for_removal(
+                bound, user_store, tenant.id, user_id
+            )
+            if membership is None:
+                continue
+            owns_agents = bool(
+                await revocation.agent_store.get_by_owner(bound, user_id)
+            )
+            removal = await remove_membership(
+                bound,
+                revocation,
+                membership,
+                actor_id=actor_id,
+                details={"reason": "removed_from_organization"},
+                keep_agent_keys=owns_agents,
+            )
+            await bound.commit()
+            warning = await revocation.finish(bound, user_id, removal.revoked)
+        if owns_agents:
+            warnings.append(
+                f"{tenant.name}: they own agents here, which keep the keys they "
+                "use; transfer or delete them."
+            )
+        if warning:
+            warnings.append(f"{tenant.name}: {warning}")
+    return " ".join(warnings) or None
 
 
 async def _end_access_through_organization(
@@ -1158,9 +1328,7 @@ async def update_organization_member_role(
     api_key_store: Annotated[ApiKeyStore, Depends(get_api_key_store)],
     broker: Annotated[ServiceBroker, Depends(get_service_broker)],
     protocol: Annotated[AgentCore, Depends(get_protocol)],
-    directory_token: Annotated[
-        OrganizationToken | None, Depends(directory_access_token)
-    ],
+    admin_token: Annotated[AdminToken, Depends(signed_in_admin_token)],
     notices: Annotated[
         OrganizationAdminNotices, Depends(get_organization_admin_notices)
     ],
@@ -1208,7 +1376,7 @@ async def update_organization_member_role(
             session,
             user_store,
             organization_directory,
-            directory_token,
+            admin_token,
             access,
             organization,
             user_id,
@@ -1257,7 +1425,7 @@ async def update_organization_member_role(
             user_id,
             req.role,
             member_change=member_change,
-            access_ended=demoting,
+            already_taken=_ACCESS_ALREADY_ENDED if demoting else None,
         )
         await record_organization_audit_event(
             session,
@@ -1334,9 +1502,7 @@ async def remove_organization_member(
     api_key_store: Annotated[ApiKeyStore, Depends(get_api_key_store)],
     broker: Annotated[ServiceBroker, Depends(get_service_broker)],
     protocol: Annotated[AgentCore, Depends(get_protocol)],
-    directory_token: Annotated[
-        OrganizationToken | None, Depends(directory_access_token)
-    ],
+    admin_token: Annotated[AdminToken, Depends(signed_in_admin_token)],
     notices: Annotated[
         OrganizationAdminNotices, Depends(get_organization_admin_notices)
     ],
@@ -1350,11 +1516,21 @@ async def remove_organization_member(
     Refuses while they still belong to any of its workspaces, naming them:
     leaving a workspace revokes their keys and connections there and refuses
     while they own agents, and that is the workspace member route's to do,
-    one workspace at a time. An `org_admin` also stands in workspaces they
-    hold no membership row in, and what they hold there is taken away first
+    one workspace at a time.
+
+    A linked organization is different. Its members are in its workspaces
+    because they are in the organization, so this request removes them from
+    the workspaces too, under the same rules (`_check_can_leave_workspaces`).
+    Their organization row stays locked until it is deleted
+    (`lock_organization_member`), so a sign-in or the daily check cannot add
+    a workspace back during the removal.
+
+    An `org_admin` also stands in workspaces they hold no membership row in,
+    and what they hold there is taken away first
     (`_end_access_through_organization`). Refuses the last `org_admin` too.
-    The directory is asked last, once every check has passed
-    (`_ask_directory`). Recorded in the organization's audit log; removing an
+    The directory is asked once every check has passed (`_ask_directory`):
+    for a linked organization before anything is taken away here, so a
+    failure there changes nothing, and last for any other. Recorded in the organization's audit log; removing an
     `org_admin` is e-mailed to the organization's admins and the person
     removed after the response, with nothing here holding a connection.
     """
@@ -1373,33 +1549,66 @@ async def remove_organization_member(
     ):
         raise HTTPException(status_code=409, detail=last_admin)
     organization = await _organization(session, organization_id)
+    revocation = AccessRevocation(
+        agent_store=agent_store,
+        api_key_store=api_key_store,
+        broker=broker,
+        protocol=protocol,
+        sign_in_flows=request.app.state.sign_in_flows,
+    )
 
     workspaces = await workspaces_in_organization(
         session_factory, user_id, organization_id
     )
-    if workspaces:
+    linked = organization_directory.keeps_members_of(organization)
+    if workspaces and not linked:
         names = ", ".join(sorted(tenant.name for tenant in workspaces))
         raise HTTPException(
             status_code=409,
             detail=(f"Remove them from the organization's workspaces first: {names}"),
         )
+    if workspaces:
+        await _check_can_leave_workspaces(
+            session_factory, user_store, agent_store, user_id, workspaces
+        )
     member_change = await _member_change(
         session,
         user_store,
         organization_directory,
-        directory_token,
+        admin_token,
         access,
         organization,
         user_id,
         None,
     )
     if member.role == ORGANIZATION_ADMIN_ROLE:
-        member = await _lock_admins_keeping_one(
+        await _lock_admins_keeping_one(
             session,
             organization_store,
             organization_id,
             user_id,
             last_admin=last_admin,
+        )
+    locked = await lock_organization_member(session, organization_id, user_id)
+    if locked is None:
+        raise HTTPException(status_code=404, detail="Not a member of this organization")
+    member = locked
+    if linked:
+        # Listed again under the lock, so a workspace a sign-in just added is left too.
+        workspaces = await workspaces_in_organization(
+            session_factory, user_id, organization_id
+        )
+        # Asked before anything is taken away here: the members of a linked
+        # organization follow it, so someone it still listed after a failure
+        # would be added back to its workspaces at their next sign-in or the
+        # daily check. Once it has removed them, what is left here follows
+        # it too, through the mirror if not now (`_removed_there_only`).
+        await _ask_directory(
+            organization_directory.remove,
+            organization,
+            user_id,
+            member_change=member_change,
+            already_taken=None,
         )
     was_admin = member.role == ORGANIZATION_ADMIN_ROLE
     warning = None
@@ -1411,24 +1620,31 @@ async def remove_organization_member(
                 organization_id=organization_id,
                 actor_id=user.id,
                 reason="removed",
-                revocation=AccessRevocation(
-                    agent_store=agent_store,
-                    api_key_store=api_key_store,
-                    broker=broker,
-                    protocol=protocol,
-                    sign_in_flows=request.app.state.sign_in_flows,
-                ),
+                revocation=revocation,
             )
         except ServiceError as error:
-            return service_refusal(error)
-
-    await _ask_directory(
-        organization_directory.remove,
-        organization,
-        user_id,
-        member_change=member_change,
-        access_ended=was_admin,
-    )
+            return _removed_there_only(error) if linked else service_refusal(error)
+    if workspaces:
+        try:
+            left_warning = await _remove_from_workspaces(
+                session_factory,
+                user_store,
+                revocation,
+                user_id,
+                workspaces,
+                actor_id=user.id,
+            )
+        except ServiceError as error:
+            return _removed_there_only(error)
+        warning = " ".join(part for part in (warning, left_warning) if part) or None
+    if not linked:
+        await _ask_directory(
+            organization_directory.remove,
+            organization,
+            user_id,
+            member_change=member_change,
+            already_taken=_ACCESS_ALREADY_ENDED if was_admin else None,
+        )
     role = member.role
     removed = await user_store.get(session, user_id)
     if removed is None:
@@ -1469,3 +1685,218 @@ async def remove_organization_member(
             request, response, session_factory, user_store, user, config
         )
     return {"ok": True, "warning": warning}
+
+
+# ── Invitations the directory sends ─────────────────────────────────────────
+
+# WorkOS's ids for invitations, the only ids these routes pass on: anything
+# else in the path is refused before the directory is asked.
+INVITATION_ID_PATTERN = r"^invitation_[A-Za-z0-9]{1,64}$"
+
+
+def _invitation_response(
+    invitation: DirectoryInvitation,
+) -> OrganizationInvitationResponse:
+    return OrganizationInvitationResponse(
+        id=invitation.id,
+        email=invitation.email,
+        role=ORGANIZATION_ADMIN_ROLE
+        if invitation.role == ORGANIZATION_ADMIN_ROLE
+        else "member",
+        state=invitation.state,
+        created_at=invitation.created_at,
+        expires_at=invitation.expires_at,
+    )
+
+
+async def _inviting_organization(
+    session: AsyncSession,
+    user_store: UserStore,
+    organization_store: OrganizationStore,
+    user: User,
+) -> Organization:
+    """The organization the bound workspace is in, for its `org_admin`: one
+    the directory keeps invites through it alone."""
+    access = await require_organization_admin(
+        session, user_store, organization_store, user, operator_restores=False
+    )
+    organization = await _organization(session, access.organization_id)
+    # Let go of the request's connection while the directory is asked.
+    await session.commit()
+    return organization
+
+
+async def _from_directory[T](
+    call: Awaitable[T], organization: Organization, outcome: str
+) -> T:
+    """`call`'s answer, its failures said as every directory failure is: a
+    sign-in again the dashboard sends the admin through, a refusal, or the
+    directory out of reach."""
+    try:
+        return await call
+    except DirectorySignInRequired as error:
+        raise _sign_in_required(
+            error, organization, outcome, access_ended=False
+        ) from None
+    except DirectoryError as error:
+        raise directory_failed(error, outcome) from None
+
+
+@router.get("/organizations/current/invitations")
+async def list_organization_invitations(
+    session: Annotated[AsyncSession, Depends(get_session)],
+    user_store: Annotated[UserStore, Depends(get_user_store)],
+    organization_store: Annotated[OrganizationStore, Depends(get_organization_store)],
+    organization_directory: Annotated[
+        OrganizationDirectory, Depends(get_organization_directory)
+    ],
+    admin_token: Annotated[AdminToken, Depends(signed_in_admin_token)],
+    user: Annotated[User, Depends(get_current_user)],
+) -> list[OrganizationInvitationResponse]:
+    """Every invitation to an organization the directory keeps, as the
+    directory has it. `org_admin` only."""
+    organization = await _inviting_organization(
+        session, user_store, organization_store, user
+    )
+    invitations = await _from_directory(
+        organization_directory.invitations(organization, admin_token),
+        organization,
+        NOTHING_CHANGED,
+    )
+    return [_invitation_response(invitation) for invitation in invitations]
+
+
+@router.post("/organizations/current/invitations", status_code=201)
+async def invite_to_organization(
+    req: OrganizationInvitationCreateRequest,
+    session: Annotated[AsyncSession, Depends(get_session)],
+    session_factory: Annotated[
+        async_sessionmaker[AsyncSession], Depends(get_session_factory)
+    ],
+    user_store: Annotated[UserStore, Depends(get_user_store)],
+    organization_store: Annotated[OrganizationStore, Depends(get_organization_store)],
+    organization_directory: Annotated[
+        OrganizationDirectory, Depends(get_organization_directory)
+    ],
+    admin_token: Annotated[AdminToken, Depends(signed_in_admin_token)],
+    user: Annotated[User, Depends(get_current_user)],
+) -> OrganizationInvitationResponse:
+    """Invite `email` to an organization the directory keeps, as a Member or
+    an Org Admin, with the admin's own token: the directory sends the
+    invitation, and accepting it signs the person in to the organization,
+    and its one workspace. `org_admin` only; the directory keeps its own
+    rules (nobody invites above their own role, no second pending invitation
+    to one address). Recorded in the organization's audit log."""
+    organization = await _inviting_organization(
+        session, user_store, organization_store, user
+    )
+    invitation = await _from_directory(
+        organization_directory.invite(organization, req.email, req.role, admin_token),
+        organization,
+        NOTHING_CHANGED,
+    )
+    await _record_invitation(
+        session_factory,
+        organization,
+        user,
+        OrganizationAuditAction.DIRECTORY_INVITATION_SENT,
+        invitation.id,
+        {"email": invitation.email, "role": req.role},
+    )
+    return _invitation_response(invitation)
+
+
+@router.post(
+    "/organizations/current/invitations/{invitation_id}/resend", status_code=204
+)
+async def resend_organization_invitation(
+    invitation_id: Annotated[str, Path(pattern=INVITATION_ID_PATTERN)],
+    session: Annotated[AsyncSession, Depends(get_session)],
+    session_factory: Annotated[
+        async_sessionmaker[AsyncSession], Depends(get_session_factory)
+    ],
+    user_store: Annotated[UserStore, Depends(get_user_store)],
+    organization_store: Annotated[OrganizationStore, Depends(get_organization_store)],
+    organization_directory: Annotated[
+        OrganizationDirectory, Depends(get_organization_directory)
+    ],
+    admin_token: Annotated[AdminToken, Depends(signed_in_admin_token)],
+    user: Annotated[User, Depends(get_current_user)],
+) -> None:
+    """Have the directory send a pending invitation again. `org_admin`
+    only."""
+    organization = await _inviting_organization(
+        session, user_store, organization_store, user
+    )
+    await _from_directory(
+        organization_directory.resend_invitation(
+            organization, invitation_id, admin_token
+        ),
+        organization,
+        NOTHING_CHANGED,
+    )
+    await _record_invitation(
+        session_factory,
+        organization,
+        user,
+        OrganizationAuditAction.DIRECTORY_INVITATION_RESENT,
+        invitation_id,
+        {},
+    )
+
+
+@router.delete("/organizations/current/invitations/{invitation_id}", status_code=204)
+async def revoke_organization_invitation(
+    invitation_id: Annotated[str, Path(pattern=INVITATION_ID_PATTERN)],
+    session: Annotated[AsyncSession, Depends(get_session)],
+    session_factory: Annotated[
+        async_sessionmaker[AsyncSession], Depends(get_session_factory)
+    ],
+    user_store: Annotated[UserStore, Depends(get_user_store)],
+    organization_store: Annotated[OrganizationStore, Depends(get_organization_store)],
+    organization_directory: Annotated[
+        OrganizationDirectory, Depends(get_organization_directory)
+    ],
+    admin_token: Annotated[AdminToken, Depends(signed_in_admin_token)],
+    user: Annotated[User, Depends(get_current_user)],
+) -> None:
+    """Revoke a pending invitation in the directory. `org_admin` only."""
+    organization = await _inviting_organization(
+        session, user_store, organization_store, user
+    )
+    await _from_directory(
+        organization_directory.revoke_invitation(
+            organization, invitation_id, admin_token
+        ),
+        organization,
+        NOTHING_CHANGED,
+    )
+    await _record_invitation(
+        session_factory,
+        organization,
+        user,
+        OrganizationAuditAction.DIRECTORY_INVITATION_REVOKED,
+        invitation_id,
+        {},
+    )
+
+
+async def _record_invitation(
+    session_factory: async_sessionmaker[AsyncSession],
+    organization: Organization,
+    user: User,
+    action: OrganizationAuditAction,
+    invitation_id: str,
+    details: dict[str, str],
+) -> None:
+    async with organization_session(session_factory, organization.id) as session:
+        await record_organization_audit_event(
+            session,
+            organization_id=organization.id,
+            actor_user_id=user.id,
+            action=action,
+            target_type="invitation",
+            target_id=invitation_id,
+            details=details,
+        )
+        await session.commit()

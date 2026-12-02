@@ -27,8 +27,8 @@ from tests.switch_core.gateway.test_hosted_controller import (  # noqa: F401
     _idle_ready,
     controller_app,
     enrolled,
-    list_machines,
     machine_of,
+    swept,
     update_machine,
 )
 
@@ -69,14 +69,14 @@ async def test_slow_onboarding_sleeps_but_is_never_retained_inside_the_grace(
     app = controller_app
     await _onboarding_box(app, claimed_ago=timedelta(minutes=45))
 
-    [item] = await list_machines(app.client)
+    [item] = await swept(app)
     assert item["desired_state"] == "stopped"
     machine = await machine_of(app.factory, app.machine_id)
     assert (machine.stop_reason, machine.retain_until) == ("idle", None)
 
     # Asleep and still agentless: later sweeps leave it asleep, not retained.
     for _ in range(2):
-        [item] = await list_machines(app.client)
+        [item] = await swept(app)
         assert item["desired_state"] == "stopped"
     assert (await machine_of(app.factory, app.machine_id)).retain_until is None
 
@@ -87,7 +87,7 @@ async def test_the_cost_cap_past_the_grace_retains_as_today(controller_app):  # 
     app = controller_app
     await _onboarding_box(app, claimed_ago=timedelta(hours=GRACE_HOURS, minutes=1))
 
-    [item] = await list_machines(app.client)
+    [item] = await swept(app)
     assert item["desired_state"] == "retained"
     assert (await machine_of(app.factory, app.machine_id)).retain_until is not None
 
@@ -96,13 +96,13 @@ async def test_an_asleep_box_past_the_grace_is_then_retained(controller_app):  #
     """Cap, from asleep: slept inside the grace, then the grace ends."""
     app = controller_app
     await _onboarding_box(app, claimed_ago=timedelta(minutes=45))
-    await list_machines(app.client)  # sleeps
+    await swept(app)  # sleeps
     await update_machine(
         app.factory,
         app.machine_id,
         claimed_at=datetime.now(UTC) - timedelta(hours=GRACE_HOURS, minutes=1),
     )
-    [item] = await list_machines(app.client)
+    [item] = await swept(app)
     assert item["desired_state"] == "retained"
 
 
@@ -112,7 +112,7 @@ async def test_a_box_with_agents_keeps_the_normal_idle_clock(controller_app):  #
     app = controller_app
     await _onboarding_box(app, claimed_ago=timedelta(minutes=5), agents=1)
 
-    [item] = await list_machines(app.client)
+    [item] = await swept(app)
     machine = await machine_of(app.factory, app.machine_id)
     assert (item["desired_state"], machine.stop_reason) == ("stopped", "idle")
 
@@ -125,7 +125,7 @@ async def test_a_box_never_claimed_since_the_change_keeps_today_s_rules(
     await _onboarding_box(app, claimed_ago=timedelta(0))
     await update_machine(app.factory, app.machine_id, claimed_at=None)
 
-    [item] = await list_machines(app.client)
+    [item] = await swept(app)
     assert item["desired_state"] == "retained"
 
 
@@ -147,7 +147,7 @@ async def test_a_box_in_error_before_enrolling_is_not_removed_inside_the_grace(
         claimed_at=now - timedelta(hours=1),
         updated_at=now - timedelta(hours=1),
     )
-    await list_machines(app.client)
+    await swept(app)
     machine = await machine_of(app.factory, app.machine_id)
     # Its start given up on, it's stopped (never left running, unwatched),
     # but neither retained nor deleted: Retry still has it.

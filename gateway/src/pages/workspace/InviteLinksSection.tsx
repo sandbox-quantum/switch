@@ -1,5 +1,4 @@
-import LinkOffOutlined from "@mui/icons-material/LinkOffOutlined";
-import SendOutlined from "@mui/icons-material/SendOutlined";
+import { Send, Unlink } from "lucide-react";
 import {
   Alert,
   Button,
@@ -23,7 +22,6 @@ import {
   type Invitation,
   type Member,
   createInvitation,
-  fetchCurrentOrganization,
   fetchInvitations,
   revokeInvitation,
 } from "../../data/api";
@@ -95,7 +93,6 @@ const PINNED_ACTIONS = ["actions"];
 
 interface Props {
   tenantId: string;
-  inOrganization: boolean;
   /** The roster, to name who made each link; null until it has loaded, or
    * when it could not be. */
   members: Member[] | null;
@@ -105,17 +102,10 @@ interface Props {
  * the active ones, newest first, each revocable; the ended ones on request. A
  * token is shown once, when it is made, so nothing here can show it again.
  * Only an active one can be revoked: the server refuses one that has ended. */
-export default function InviteLinksSection({ tenantId, inOrganization, members }: Props) {
+export default function InviteLinksSection({ tenantId, members }: Props) {
   const load = useCallback(() => fetchInvitations(tenantId), [tenantId]);
   const { data: invitations, error, loading, refetch } = useLoad(load);
   useInvitationCreated(refetch);
-  // Whether only people already in the organization can accept: where its
-  // members come from its account settings, Switch can't add anyone new.
-  const loadOrganization = useCallback(
-    () => (inOrganization ? fetchCurrentOrganization() : Promise.resolve(null)),
-    [inOrganization],
-  );
-  const { data: organization, error: organizationError } = useLoad(loadOrganization);
   const [showEnded, setShowEnded] = useState(false);
   const [revoking, setRevoking] = useState<Invitation | null>(null);
   const [resending, setResending] = useState<string | null>(null);
@@ -213,7 +203,7 @@ export default function InviteLinksSection({ tenantId, inOrganization, members }
                 ? [
                     {
                       label: resending === row.id ? "Resending…" : "Resend invite",
-                      icon: <SendOutlined fontSize="small" />,
+                      icon: <Send size={18} />,
                       disabledReason: resending !== null ? "Another invite is being resent." : null,
                       onClick: () => void resend(row),
                     },
@@ -223,7 +213,7 @@ export default function InviteLinksSection({ tenantId, inOrganization, members }
                 ? [
                     {
                       label: kindOf(row) === "link" ? "Revoke link" : "Revoke invite",
-                      icon: <LinkOffOutlined fontSize="small" />,
+                      icon: <Unlink size={18} />,
                       destructive: true,
                       onClick: () => setRevoking(row),
                     },
@@ -292,18 +282,6 @@ export default function InviteLinksSection({ tenantId, inOrganization, members }
           sx={{ mr: 0, flexShrink: 0, whiteSpace: "nowrap" }}
         />
       </Stack>
-      {organization?.members_from_directory && (
-        <Alert severity="info">
-          This organization's users come from your organization's account settings, so only
-          people already in the organization can accept an invitation. Add anyone new there
-          first.
-        </Alert>
-      )}
-      {organizationError && (
-        <Alert severity="warning">
-          Could not check who can accept an invitation here: {organizationError}
-        </Alert>
-      )}
       {error && <Alert severity="error">{error}</Alert>}
       {resendError && <Alert severity="error">{resendError}</Alert>}
       {loading ? (
@@ -366,7 +344,7 @@ function ResentDialog({ created, onClose }: { created: CreatedInvitation; onClos
               >
                 {created.email_delivery === "failed"
                   ? "The email couldn't be sent. Send them their link yourself; it's only shown here once."
-                  : "Email isn't set up on this server, so nothing was sent. Send them their link yourself; it's only shown here once."}
+                  : "Email isn't set up here, so nothing was sent. Send them their link yourself; it's only shown here once."}
               </Typography>
             </>
           )}

@@ -258,22 +258,36 @@ def can_change_workspace_member(
     return administers and not member_is_organization_admin
 
 
-def admin_by_own_membership(tenant_role: str | None) -> bool:
-    """Whether `tenant_role` is an admin's own membership of the workspace:
-    not the operator's bypass and not an organization admin acting as one.
+def admin_by_own_membership(tenant_role: str | None, *, linked_org_admin: bool) -> bool:
+    """Whether `tenant_role` is an admin's own membership of the workspace.
+    The operator's bypass and an organization admin acting as one do not
+    count. The exception is `linked_org_admin`, the `org_admin` of an
+    organization whose members come from a directory. Nobody holds a workspace
+    admin row there, so they count.
 
-    What nobody can undo takes it: deleting the workspace, erasing a person,
-    and setting its messages to be deleted."""
-    return tenant_role in TENANT_ADMIN_ROLES
+    What nobody can undo takes it: deleting the workspace, erasing a person
+    and setting when its messages are deleted."""
+    return linked_org_admin or tenant_role in TENANT_ADMIN_ROLES
 
 
-def can_delete_workspace(*, tenant_role: str | None, is_default: bool) -> bool:
-    """Whether the caller may delete the workspace they hold `tenant_role` in:
-    `admin_by_own_membership`, and never the server's default workspace,
-    where new accounts start. That it must first be emptied is checked when
-    it is deleted.
+def can_delete_workspace(
+    *,
+    tenant_role: str | None,
+    linked_org_admin: bool,
+    is_default: bool,
+    is_last_open: bool,
+) -> bool:
+    """Whether the caller may delete the workspace they hold `tenant_role` in.
+    They need `admin_by_own_membership`. Nobody may delete the server's default
+    workspace, where new accounts start, or the last open workspace of an
+    organization whose members come from a directory (`is_last_open`). Whether
+    it is empty is checked when it is deleted.
     """
-    return admin_by_own_membership(tenant_role) and not is_default
+    return (
+        admin_by_own_membership(tenant_role, linked_org_admin=linked_org_admin)
+        and not is_default
+        and not is_last_open
+    )
 
 
 # The keys a workspace's admins may delete whoever holds them: the ones that
