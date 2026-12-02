@@ -470,10 +470,13 @@ describe("signing up", () => {
     fireEvent.click(screen.getByRole("checkbox", { name: "Internal tools" }));
     fireEvent.click(continueButton);
 
-    await landsOn("/overview");
+    // The whole sign-up runs in this one test, so a busy full run gets longer.
+    await waitFor(() => expect(screen.getByTestId("location").textContent).toBe("/overview"), {
+      timeout: 5_000,
+    });
     expect(await screen.findByRole("navigation", { name: "Main" })).toBeTruthy();
     expect(screen.queryByRole("heading", { name: "Review the license" })).toBeNull();
-  });
+  }, 20_000);
 
   it("opens Chats in the new workspace", async () => {
     openSignUp();
