@@ -60,7 +60,7 @@ export function machineCap(
   return { cap: setting ?? formula, formula, setting };
 }
 
-/** The most sessions awake at once here; `SWITCH_MAX_LIVE_SESSIONS` replaces the memory's answer. */
+/** What `SWITCH_MAX_LIVE_SESSIONS` and this machine's memory say about sessions awake at once. */
 export function liveSessionCap(
   env: NodeJS.ProcessEnv = process.env,
   log: Pick<Console, 'warn'> = console
@@ -130,9 +130,15 @@ export class SessionRoom {
   }
 }
 
-const caps = liveSessionCap();
-/** The one count every agent host in this process shares. */
-export const sessionRoom = new SessionRoom(caps.cap);
+/**
+ * The one count every agent host in this process shares. Held to a number
+ * only when `SWITCH_MAX_LIVE_SESSIONS` names one. An idle session stays awake
+ * for a day and nothing parks it to make room outside a box, so holding every
+ * machine to what its memory gives would turn messages away on a machine
+ * whose sessions are all idle. Until the quietest session is parked for a
+ * new one, as a box does, the memory's answer is not applied by itself.
+ */
+export const sessionRoom = new SessionRoom(liveSessionCap().setting ?? Number.POSITIVE_INFINITY);
 /** Where their messages wait for room: the box's list, with its limits (20 messages, 10 minutes). */
 export const localRoomWaits = new RoomWaitList();
 /** Starts at once, when `SWITCH_SESSION_START_CONCURRENCY` limits them; otherwise only the cap does. */

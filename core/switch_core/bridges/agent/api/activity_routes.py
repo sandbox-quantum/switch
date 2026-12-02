@@ -6,6 +6,7 @@ shows and what the server must check when a person answers. The agent is the
 one the API key belongs to, so a host can only ever write for its own agent.
 """
 
+import logging
 from datetime import datetime
 from typing import Annotated, Any, Literal
 from uuid import UUID
@@ -43,12 +44,15 @@ from switch_core.session_activity.service import (
     QuestionOption,
     TokenSpend,
 )
+from switch_core.sessions.errors import SessionError
 from switch_core.telemetry import TelemetryService
 from switch_core.telemetry.session_start import (
     SessionStartLimiter,
     StartSource,
     report_session_started,
 )
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/agent-sessions")
 Factory = Annotated[async_sessionmaker[AsyncSession], Depends(get_session_factory)]
@@ -218,14 +222,30 @@ async def report_activity(
     allowance: Allowance,
     announcer: ProcessAnnouncer,
 ) -> ActivityReceipt:
-    await allowance.admit(
-        factory,
-        tenant_id=require_tenant_id(),
-        agent_id=agent.id,
-        session_id=session_id,
-        turn_id=body.turn_id,
-        item_id=body.item_id,
-    )
+    try:
+        await allowance.admit(
+            factory,
+            tenant_id=require_tenant_id(),
+            agent_id=agent.id,
+            session_id=session_id,
+            turn_id=body.turn_id,
+            item_id=body.item_id,
+        )
+    except SessionError as refused:
+        if refused.code != "LIMIT_REACHED":
+            raise
+        # At a row cap the step is left out and the host is told it was not
+        # recorded. Not a 429: the session hosts already installed send a
+        # report again every half second for as long as they get one, with
+        # the session's approvals and answers queued behind it, and a cap
+        # lifts only as rows reach their retention.
+        logger.warning(
+            "Left out a session activity step of agent %s, session %s: %s",
+            agent.id,
+            session_id,
+            refused,
+        )
+        return ActivityReceipt(recorded=False)
     recorded = await AgentSessionActivityService(factory).report_item(
         agent.id,
         session_id,

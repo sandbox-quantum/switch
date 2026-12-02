@@ -8,8 +8,9 @@ report that would add a row is admitted only within the agent's allowance:
 `session_activity_new_rows_burst` at once, then
 `session_activity_new_rows_per_second`, and only while the agent holds fewer
 than `session_activity_max_rows_per_agent` rows and the session fewer than
-`session_activity_max_rows_per_session`. Past either it is refused with 429
-and a reason, never stored in part.
+`session_activity_max_rows_per_session`. Past the rate it is refused with 429,
+which a host sends again; past a cap the route leaves the step out and
+answers that it was not recorded (`report_activity`). Never stored in part.
 
 The session id is not checked against a session Switch knows: the host mints
 it and Switch keeps no record of a host's sessions before their first report,

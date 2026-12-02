@@ -385,7 +385,7 @@ function withinHostCap(
   const wanted = running + starts.length;
   if (wanted <= max) return actions;
   const held = new Set(starts.slice(Math.max(0, max - running)));
-  const detail = `This machine runs at most ${max} agent hosts (from its memory; SWITCH_MAX_AGENT_HOSTS changes it), and ${wanted} are assigned to run here. This one starts once another stops.`;
+  const detail = `This machine runs at most ${max} agent hosts (SWITCH_MAX_AGENT_HOSTS sets it), and ${wanted} are assigned to run here. This one starts once another stops.`;
   return actions.map((action) =>
     action.kind === 'start' && held.has(action)
       ? {
@@ -398,13 +398,24 @@ function withinHostCap(
   );
 }
 
-let defaultHostCap: number | null = null;
-/** The most agent hosts this machine runs outside box mode, worked out once: as many as sessions it has room for. */
-function agentHostCap(log: Logger): number {
-  defaultHostCap ??= machineCap(totalmem(), 'SWITCH_MAX_AGENT_HOSTS', process.env, {
-    warn: (message: string) => log.warn(message),
-  }).cap;
-  return defaultHostCap;
+/** Nothing when no cap is set: `planReconcile` reads a missing `maxAgentHosts` as no limit. */
+const hostCapOf = (max: number | undefined) => (max === undefined ? {} : { maxAgentHosts: max });
+
+let defaultHostCap: { max: number | undefined } | null = null;
+/**
+ * The most agent hosts this machine runs outside box mode, read once: what
+ * `SWITCH_MAX_AGENT_HOSTS` names, and no limit without it. An agent host at
+ * rest holds far less than the session the memory formula counts, so that
+ * formula would refuse agents a machine runs today.
+ */
+function agentHostCap(log: Logger): number | undefined {
+  defaultHostCap ??= {
+    max:
+      machineCap(totalmem(), 'SWITCH_MAX_AGENT_HOSTS', process.env, {
+        warn: (message: string) => log.warn(message),
+      }).setting ?? undefined,
+  };
+  return defaultHostCap.max;
 }
 
 export type ReconcileDeps = {
@@ -774,7 +785,7 @@ export async function reconcile(
     observations,
     credentialsChanged,
     nowMs: deps.now(),
-    ...(deps.box ? { box: true } : { maxAgentHosts: deps.maxAgentHosts ?? agentHostCap(deps.log) }),
+    ...(deps.box ? { box: true } : hostCapOf(deps.maxAgentHosts ?? agentHostCap(deps.log))),
     ...(owedRestarts ? { credentialsOwedSince: owedRestarts.owed() } : {}),
     ...(deps.rest
       ? {

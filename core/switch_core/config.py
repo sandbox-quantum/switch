@@ -275,11 +275,12 @@ class SwitchConfig(BaseSettings):
     # each is a copy, its decision inside the writer's transaction and a model
     # turn. And how many messages in a row agents may name one another in a
     # room with no person writing between them: past it, an agent's message
-    # that names an agent is refused until a person writes there. Official
-    # templates pass work a few hops between agents per person's message, so
-    # a run this long is a loop. 0 turns that bound off.
+    # that names an agent is refused until a person writes there. 0 turns
+    # that bound off, and is the default: a crew of agents working a queue
+    # hands work on for hours with no person writing, and a bound would stop
+    # it silently. An operator who sees loops sets one.
     message_max_addressed_agents: int = Field(default=20, ge=1)
-    agent_turns_without_person: int = Field(default=25, ge=0)
+    agent_turns_without_person: int = Field(default=0, ge=0)
 
     # Decision routing (feature flag `decision_routing`): the decision service
     # Switch asks who should answer a message no rule delivered to anyone

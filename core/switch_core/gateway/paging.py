@@ -23,7 +23,12 @@ from fastapi import HTTPException, Query, Response
 
 logger = logging.getLogger(__name__)
 
-LIST_PAGE_MAX = 1000
+# No client pages yet: Switch Console and the web gateway read each list in one
+# request, as do the Consoles already installed. So a page is large enough
+# that a workspace within the default quotas reads every row in one, as it
+# did before lists had a limit, and what is bounded is the outlier. Lower it
+# once the clients page.
+LIST_PAGE_MAX = 10_000
 NEXT_CURSOR_HEADER = "X-Next-Cursor"
 
 Limit = Annotated[

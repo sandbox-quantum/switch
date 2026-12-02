@@ -10,7 +10,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 from fastapi import HTTPException
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.db.models import (
@@ -199,6 +199,38 @@ class TestSubagents:
             sibling = await _agent(session, owner)
             await require_agent_room(session, quotas, owner.id, sibling.id)
 
+    async def test_a_line_of_subagents_counts_against_the_agent_at_its_top(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        """Each agent in the line has one child, and the line is still held
+        to the quota of the agent it starts from."""
+        quotas = replace(UNLIMITED, subagents_per_agent=3)
+        async with session_factory() as session:
+            owner = await _user(session)
+            top = await _agent(session, owner)
+            last = top
+            for _ in range(3):
+                last = await _agent(session, owner, last)
+
+            with pytest.raises(QuotaExceeded, match="QUOTA_SUBAGENTS_PER_AGENT=3"):
+                await require_agent_room(session, quotas, owner.id, last.id)
+            with pytest.raises(QuotaExceeded, match="QUOTA_SUBAGENTS_PER_AGENT=3"):
+                await require_agent_room(session, quotas, owner.id, top.id)
+
+    async def test_registering_no_new_subagent_is_never_refused(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        """A parent over the quota from before it existed registers its
+        subagents again."""
+        quotas = replace(UNLIMITED, subagents_per_agent=1)
+        async with session_factory() as session:
+            owner = await _user(session)
+            parent = await _agent(session, owner)
+            for _ in range(3):
+                await _agent(session, owner, parent)
+
+            await require_agent_room(session, quotas, owner.id, parent.id, 0)
+
     async def test_a_batch_past_the_quota_is_refused_whole(
         self, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:
@@ -261,6 +293,28 @@ class TestRooms:
                 await require_room_room(session, quotas, person.id, NOW)
             with pytest.raises(QuotaExceeded, match="QUOTA_ROOMS_PER_WORKSPACE=2"):
                 await require_room_room(session, quotas, None, NOW)
+
+    async def test_archived_rooms_are_not_counted(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        """Archiving a room is how a workspace at its quota makes room."""
+        quotas = replace(UNLIMITED, rooms_per_workspace=2)
+        async with session_factory() as session:
+            await _room(session, None, NOW - timedelta(days=10))
+            await _room(session, None, NOW - timedelta(days=10))
+            person = await _user(session)
+            with pytest.raises(QuotaExceeded):
+                await require_room_room(session, quotas, person.id, NOW)
+
+            await session.execute(
+                update(Room)
+                .where(
+                    Room.id
+                    == select(Room.id).order_by(Room.id).limit(1).scalar_subquery()
+                )
+                .values(archived_at=NOW)
+            )
+            await require_room_room(session, quotas, person.id, NOW)
 
     async def test_a_person_is_held_to_an_hourly_rate_and_it_lifts(
         self, session_factory: async_sessionmaker[AsyncSession]

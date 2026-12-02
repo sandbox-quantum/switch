@@ -86,6 +86,35 @@ async def _count(session: AsyncSession, model: Any, *where: Any) -> int:
     return int(count or 0)
 
 
+# How far up a line of subagents the top is looked for. A line longer than
+# this is counted from this far up, which still bounds it.
+_LINE_DEPTH = 32
+
+
+async def _top_agent(session: AsyncSession, agent_id: str) -> str:
+    """The agent with no parent that `agent_id` is, or descends from."""
+    for _ in range(_LINE_DEPTH):
+        parent = await session.scalar(
+            select(Agent.parent_agent_id).where(Agent.id == agent_id)
+        )
+        if parent is None:
+            return agent_id
+        agent_id = parent
+    return agent_id
+
+
+async def _subagents_under(session: AsyncSession, agent_id: str) -> int:
+    """How many agents descend from `agent_id`, at any depth."""
+    line = (
+        select(Agent.id)
+        .where(Agent.parent_agent_id == agent_id)
+        .cte("line", recursive=True)
+    )
+    line = line.union(select(Agent.id).where(Agent.parent_agent_id == line.c.id))
+    count = await session.scalar(select(func.count()).select_from(line))
+    return int(count or 0)
+
+
 def _refuse(
     have: int, what: str, limit: int, setting: str, whose: str, adding: int = 1
 ) -> None:
@@ -116,13 +145,16 @@ async def require_agent_room(
     adding: int = 1,
 ) -> None:
     """Refuse `adding` new agents for `owner_id` past a quota. An agent is
-    held to its owner's quota and the workspace's; a subagent, whose parent
-    is already counted there, to its parent's quota of subagents."""
-    if await is_operator(session, owner_id):
+    held to its owner's quota and the workspace's; a subagent to the quota of
+    subagents of the agent at the top of its line, already counted there. A
+    subagent's own subagents count with it, so a line of them, each with one
+    child, is held to the same number as one agent's. Adding none (agents
+    registering again) is never refused."""
+    if adding <= 0 or await is_operator(session, owner_id):
         return
     if parent_agent_id is not None:
         _refuse(
-            await _count(session, Agent, Agent.parent_agent_id == parent_agent_id),
+            await _subagents_under(session, await _top_agent(session, parent_agent_id)),
             "subagents",
             quotas.subagents_per_agent,
             "QUOTA_SUBAGENTS_PER_AGENT",
@@ -160,8 +192,10 @@ async def require_room_room(
     the workspace's quota alone."""
     if await is_operator(session, created_by):
         return
+    # Archived rooms are not counted: archiving one is how a workspace at its
+    # quota makes room, and a long-lived workspace keeps its history.
     _refuse(
-        await _count(session, Room),
+        await _count(session, Room, Room.archived_at.is_(None)),
         "rooms and chats",
         quotas.rooms_per_workspace,
         "QUOTA_ROOMS_PER_WORKSPACE",

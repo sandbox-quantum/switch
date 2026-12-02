@@ -586,7 +586,7 @@ describe('the agent hosts this machine has room for', () => {
         agentId: 'agent-3',
         revision: 1,
         detail:
-          'This machine runs at most 2 agent hosts (from its memory; SWITCH_MAX_AGENT_HOSTS changes it), and 3 are assigned to run here. This one starts once another stops.',
+          'This machine runs at most 2 agent hosts (SWITCH_MAX_AGENT_HOSTS sets it), and 3 are assigned to run here. This one starts once another stops.',
       },
     ]);
   });
