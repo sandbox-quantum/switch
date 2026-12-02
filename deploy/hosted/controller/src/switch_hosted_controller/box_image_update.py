@@ -5,10 +5,10 @@ a box's StatefulSet once it exists.
 container's `image` to the new digest and changes nothing else: a merge patch
 replaces a list whole, so each container goes back exactly as it was read,
 with only its image swapped. Nothing but the operator writes a box's
-containers, and only here, so the read and the write can't cross. Napoleon's
-admission fence lets this account change only those images, only to a digest
-listed in the policy itself, and refuses any other difference between the old
-and the new object.
+containers, and only here, so the read and the write can't cross. The
+cluster's admission policy is expected to let this account change only those
+images, only to a digest listed in the policy itself, and to refuse any other
+difference between the old and the new object.
 """
 
 from __future__ import annotations
