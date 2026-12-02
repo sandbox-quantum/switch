@@ -363,13 +363,13 @@ export function setupInstructions(
         items: scopeRows(app.scopes),
       },
       {
-        text: "Under Security, tick Require Proof Key for Code Exchange, Require Secret for Web Server Flow, and Issue JSON Web Token (JWT)-based access tokens for named users. Create the app.",
+        text: "Under Security, tick Require Secret for Web Server Flow and Issue JSON Web Token (JWT)-based access tokens for named users. PKCE is already on. Fill in Contact Email and create the app.",
         copy: [],
         link: null,
         items: [],
       },
       {
-        text: "On the app's Policies tab, choose Edit, and under App Session Policies set the Timeout Value to 30 minutes. Switch never hands an agent a Salesforce token that lasts longer.",
+        text: "On the app's Policies tab, choose Edit. Under OAuth Policies, App Authorization, Named User JWT-Based Access Token Settings, choose Set app-specific token timeout and pick 30 Minutes. Switch never hands an agent a Salesforce token that lasts longer.",
         copy: [],
         link: null,
         items: [],

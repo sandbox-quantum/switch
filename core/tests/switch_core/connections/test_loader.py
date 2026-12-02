@@ -361,11 +361,11 @@ def test_the_shipped_salesforce_entry_signs_in_through_an_external_client_app():
         "https://login.salesforce.com/services/oauth2/introspect"
     )
     assert oauth.unchecked is not None and "callback URL" in oauth.unchecked
-    # Not revoked until a live test settles what a revocation ends: the
-    # person is told where to revoke it themselves.
+    # login.salesforce.com cannot revoke and the org's own host is not kept:
+    # the person is told where to revoke it themselves.
     assert (oauth.revocation_url, oauth.revocation_discovered) == (None, False)
     assert oauth.remove_access is not None
-    assert "OAuth Connected Apps" in oauth.remove_access
+    assert "OAuth Apps" in oauth.remove_access
     assert definition.auth.refresh == "rotating"
     assert definition.auth.identity is not None
     assert definition.auth.identity.url == (

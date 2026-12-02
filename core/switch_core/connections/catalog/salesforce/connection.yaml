@@ -44,15 +44,17 @@ auth:
       or that the app has finished activating, which Salesforce says can take
       30 minutes. Connect once and use a Salesforce tool from a session to
       confirm.
-    # Not revoked by Switch yet. login.salesforce.com answers a revocation
-    # with a 302 to the org's own instance; the two measurements so far
-    # disagree on whether that ends the sign-in, so it is left to the person
-    # until a live test settles it.
+    # Not revoked by Switch yet (measured on a Developer Edition org).
+    # login.salesforce.com answers a revocation with a 302 to the org's pod
+    # and revokes nothing. The org's own My Domain host revokes the sign-in
+    # (its refresh token then answers invalid_grant), but Switch does not keep
+    # that host, and a JWT access token already issued keeps working until it
+    # expires either way.
     remove_access: >-
       Switch can't revoke a Salesforce sign-in yet. To end it, open your
-      Salesforce settings, then Advanced User Details, and revoke Switch under
-      OAuth Connected Apps. Until then its refresh token stays valid at
-      Salesforce.
+      Salesforce settings, then Advanced User Details, and under OAuth Apps
+      revoke the row named after your organization's External Client App.
+      Until then its refresh token stays valid at Salesforce.
   # Verified with a token issued for the MCP server: userinfo answers 200
   # with user_id (18 characters) and email, given openid beyond the two scopes
   # Salesforce documents for MCP clients. Recorded, scrubbed, in
@@ -61,12 +63,12 @@ auth:
     url: https://login.salesforce.com/services/oauth2/userinfo
     account_id: user_id
     label: email
-# A named user's JWT-based token lives for the org's session timeout, two
-# hours in a new org (measured: expires_in 7200), unless the External Client
-# App sets its own under its session policies, from 1 minute to 12 hours.
-# The setup asks for 30 minutes (measured: about 1,740 seconds left after
-# sign-in), so a token handed to an agent outlives its grant by no more than
-# that. A token issued for longer is held back, not handed out.
+# A named user's JWT-based token lives for the org's session timeout unless
+# the External Client App sets its own, under its OAuth policies' Named User
+# JWT-Based Access Token Settings (1 hour in a new app). The setup asks for
+# 30 minutes (measured: expires_in 1800 at sign-in and on every refresh), so
+# a token handed to an agent outlives its grant by no more than that. A token
+# issued for longer is held back, not handed out.
 token: { kind: pass_through, max_lifetime: 1800 }
 mcp:
   servers:

@@ -12,15 +12,19 @@ Without the app, Salesforce is listed on the server as not set up.
 ## What you need
 
 - A **Salesforce org** with hosted MCP servers, and an admin. A free Developer
-  Edition org is enough to try it.
+  Edition org, from developer.salesforce.com/signup, is enough to try it. A
+  free trial from salesforce.com is a Starter Edition org, which has no
+  Salesforce MCP servers.
 - The server's **`GATEWAY_PUBLIC_URL`**: people are sent back to the server's
   own callback, which Salesforce matches exactly.
 
 ## Enable the MCP server
 
-In Setup, type `MCP` in Quick Find, open the MCP Servers page, and enable
-**SObject Mutations** (`platform/sobject-mutations`): create, read, update and
+In Setup, type `MCP Servers` in Quick Find and open **MCP Servers** under API
+Catalog. On the **Salesforce Servers** tab, open **SObject Mutations**
+(`platform/sobject-mutations`) and choose **Activate**: create, read, update and
 query, with no delete tool. Leave **SObject All** and **SObject Deletes** off.
+Salesforce may bill MCP server usage in Flex Credits, and says so on that page.
 
 ## Create the External Client App
 
@@ -28,7 +32,8 @@ Connected Apps don't work with hosted MCP servers. In Setup, type
 `external client` in Quick Find, open **External Client App Manager**, and choose
 **New External Client App**:
 
-1. Fill in the basic information. **Distribution State** stays **Local**.
+1. Fill in the basic information, including the required **Contact Email**.
+   **Distribution State** stays **Local**.
 2. Under **API (Enable OAuth Settings)**, tick **Enable OAuth**.
 3. In **Callback URL**, enter the server's callback, exactly:
    ```
@@ -37,19 +42,20 @@ Connected Apps don't work with hosted MCP servers. In Setup, type
 4. Under **OAuth Scopes**, add **Access Salesforce hosted MCP servers
    (mcp_api)**, **Perform requests at any time (refresh_token)** and **Access
    unique user identifiers (openid)**.
-5. Under **Security**, tick **Require Proof Key for Code Exchange (PKCE)**,
-   **Require Secret for Web Server Flow** and **Issue JSON Web Token
-   (JWT)-based access tokens for named users**.
-6. Create the app. On its **Policies** tab, choose **Edit**, and under **App
-   Session Policies** set **Timeout Value** to **30 minutes**. Switch never
-   hands an agent a Salesforce token that lasts longer: with the org's default
-   of 2 hours, agents get no Salesforce token at all.
+5. Under **Security**, tick **Require Secret for Web Server Flow** and **Issue
+   JSON Web Token (JWT)-based access tokens for named users**. A new app has
+   PKCE, refresh token rotation and a 30-day idle refresh-token limit on
+   already.
+6. Create the app. On its **Policies** tab, choose **Edit**. Under **OAuth
+   Policies**, **App Authorization**, **Named User JWT-Based Access Token
+   Settings**, choose **Set app-specific token timeout** and pick **30
+   Minutes**. Switch never hands an agent a Salesforce token that lasts longer:
+   with a longer timeout, such as the default of 1 hour, agents get no
+   Salesforce token at all.
 7. From the app's **Settings**, copy the **Consumer Key** and **Consumer
    Secret**.
 
-Salesforce says a new app can take 30 minutes to start working. Under **OAuth
-Policies**, Salesforce recommends a refresh token validity of 30 days or less
-and refresh token rotation; Switch handles either.
+Salesforce says a new app can take 30 minutes to start working.
 
 ## Give Switch the app
 
@@ -99,8 +105,10 @@ With the Helm chart, put `client.json` in a Secret and name it in
 3. Disconnecting removes the connection, and every agent loses Salesforce at
    once. Switch does not revoke the sign-in at Salesforce yet: to end it, the
    person opens their Salesforce settings, then **Advanced User Details**, and
-   revokes Switch under **OAuth Connected Apps**. Until then its refresh token
-   stays valid at Salesforce.
+   under **OAuth Apps** revokes the row named after the External Client App.
+   Until then its refresh token stays valid at Salesforce. A token already
+   handed to an agent keeps working until it expires, at most 30 minutes, even
+   after a revocation.
 
 ## Switching it off
 
