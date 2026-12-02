@@ -43,7 +43,7 @@ import yaml
 from pydantic import BaseModel, Field, TypeAdapter, ValidationError, model_validator
 
 from switch_core.agent_runs import AgentOrigin, kickoff_fingerprint
-from switch_core.authz import Principal, require_group_filing
+from switch_core.authz import Principal
 from switch_core.bridges.collaboration.models import ChannelType
 from switch_core.bridges.resource.registry import validate_reference_value
 from switch_core.clients.actor import SystemActor
@@ -649,6 +649,28 @@ class ConsoleRooms:
 
 def is_console_room(bridge: str | None) -> bool:
     return bridge == CONSOLE_ROOM
+
+
+GROUP_TEMPLATE_ADMINS_ONLY = (
+    "Only workspace admins can deploy group templates: a group template files "
+    "its rooms in a room group. Ask a workspace admin to run it."
+)
+
+ASK_FOR_ACCESS = (
+    "Ask its owner to share it with you, or a workspace admin to run the template."
+)
+
+
+def require_group_template(is_admin: bool) -> None:
+    """Raise ``PermissionError`` unless a workspace admin is deploying a group
+    template: filing rooms in a room group is admin-only
+    (`authz.require_group_filing`), and every room of one goes in its group."""
+    if not is_admin:
+        raise PermissionError(GROUP_TEMPLATE_ADMINS_ONLY)
+
+
+def _room_specs(spec: RoomSpec | GroupSpec) -> list[RoomSpec]:
+    return list(spec.rooms) if isinstance(spec, GroupSpec) else [spec]
 
 
 def _refuse_console_users(spec: RoomSpec, creator: str) -> None:
@@ -1332,10 +1354,10 @@ class RoomYamlService:
         back, so the caller sees exactly what exists.
 
         Creating a group and filing rooms into it both need a workspace admin
-        (`require_group_filing`), so a non-admin is refused before anything
+        (`require_group_template`), so a non-admin is refused before anything
         is made.
         """
-        require_group_filing(is_admin)
+        require_group_template(is_admin)
         for room_spec in spec.rooms:
             await self._require_invitable(
                 room_spec,
@@ -1415,6 +1437,24 @@ class RoomYamlService:
             rooms=room_results,
             errors=errors,
         )
+
+    async def check_access(
+        self, parsed: ParsedTemplate, *, user_id: str, is_admin: bool
+    ) -> None:
+        """Refuse, before anything is created, what provisioning would refuse
+        for the runner's access: a group template run by anyone but a
+        workspace admin, and a reference or package the rooms attach that is
+        not theirs to attach. A run that creates agents first would otherwise
+        find out only once they exist."""
+        if isinstance(parsed.spec, GroupSpec):
+            require_group_template(is_admin)
+        for spec in _room_specs(parsed.spec):
+            await self._resolve_references(
+                spec.references, user_id=user_id, is_admin=is_admin
+            )
+            await self._resolve_packages(
+                spec.packages, user_id=user_id, is_admin=is_admin
+            )
 
     async def check_bridges(self, parsed: ParsedTemplate, *, creator: str) -> None:
         """Every messaging app the rooms name must exist, checked before
@@ -1555,16 +1595,23 @@ class RoomYamlService:
                 by_name.setdefault(ref.name, []).append(ref.id)
             for entry in entries:
                 if isinstance(entry, ExistingReferenceById):
-                    # Raises if missing or the user cannot read it.
-                    await self._resources.get_reference_for_user(
-                        session, entry.id, user_id, is_admin=is_admin
-                    )
+                    try:
+                        await self._resources.get_reference_for_user(
+                            session, entry.id, user_id, is_admin=is_admin
+                        )
+                    except PermissionError as e:
+                        raise PermissionError(
+                            f"Cannot attach reference {entry.id!r}: {e}. "
+                            f"{ASK_FOR_ACCESS}"
+                        ) from e
                     attached_ids.append(entry.id)
                 elif isinstance(entry, ExistingReferenceByName):
                     matches = by_name.get(entry.name, [])
                     if not matches:
                         raise ValueError(
-                            f"No reference named {entry.name!r} is accessible"
+                            f"No reference named {entry.name!r} is accessible "
+                            "to you: there is none, or it is not shared with "
+                            f"you. {ASK_FOR_ACCESS}"
                         )
                     if len(matches) > 1:
                         raise ValueError(
@@ -1602,14 +1649,16 @@ class RoomYamlService:
                         )
                     except PermissionError as e:
                         raise PermissionError(
-                            f"Cannot attach package {entry.id!r}: {e}"
+                            f"Cannot attach package {entry.id!r}: {e}. {ASK_FOR_ACCESS}"
                         ) from e
                     attached_ids.append(entry.id)
                 else:
                     matches = by_name.get(entry.name, [])
                     if not matches:
                         raise ValueError(
-                            f"No package named {entry.name!r} is accessible"
+                            f"No package named {entry.name!r} is accessible "
+                            "to you: there is none, or it is not shared with "
+                            f"you. {ASK_FOR_ACCESS}"
                         )
                     if len(matches) > 1:
                         raise ValueError(

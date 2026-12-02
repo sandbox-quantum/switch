@@ -726,6 +726,7 @@ async def create_room_from_yaml(
         )
         parsed = await rooms_yaml.read_template(text, inputs=inputs, builtins=builtins)
         await rooms_yaml.check_entity_params(parsed, reader=reader)
+        await rooms_yaml.check_access(parsed, user_id=user.id, is_admin=is_admin)
         if isinstance(parsed.spec, GroupSpec):
             return await rooms_yaml.provision_group(
                 parsed.spec,
@@ -1045,6 +1046,7 @@ async def _run_as_person(
                 document, inputs=inputs, builtins=builtins
             )
             await rooms_yaml.check_entity_params(parsed, reader=reader)
+            await rooms_yaml.check_access(parsed, user_id=user.id, is_admin=is_admin)
             await rooms_yaml.check_bridges(parsed, creator=builtins["$creator"])
         checked = await creator.check(tenant_id, user.id, plans)
         if parsed is not None:
