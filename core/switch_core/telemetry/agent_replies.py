@@ -21,7 +21,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.db.audit import AuditAction
-from switch_core.db.models import Agent, AuditEvent, TemplateInstallResource
+from switch_core.db.models import Agent, AuditEvent, TemplateInstallResource, User
 from switch_core.db.session_scope import tenant_session
 from switch_core.telemetry.ages import age_days
 from switch_core.telemetry.deployment import claim_milestone
@@ -90,6 +90,33 @@ async def _owners_first_agent(session: AsyncSession, agent: Agent) -> bool:
     return all(origin == "buddy" for origin in origins.values())
 
 
+async def onboarding_ages(
+    session: AsyncSession, owner_id: str | None
+) -> tuple[float | None, float | None]:
+    """Seconds since the owner's account was created (about their first sign-
+    in) and since their switch-buddy was (about onboarding starting), each None
+    when it cannot be told. Read here so no identity leaves the server; shared
+    with any event timing a person's onboarding."""
+    if owner_id is None:
+        return None, None
+    owner = await session.get(User, owner_id)
+    joined = age_days(owner.created_at) if owner is not None else None
+    theirs = list(
+        await session.execute(
+            select(Agent.id, Agent.created_at).where(
+                Agent.owner_id == owner_id, Agent.parent_agent_id.is_(None)
+            )
+        )
+    )
+    origins = await agent_origins(session, [row[0] for row in theirs])
+    buddies = [row[1] for row in theirs if origins.get(row[0]) == "buddy"]
+    buddy_days = [d for d in (age_days(c) for c in buddies) if d is not None]
+    return (
+        None if joined is None else max(0.0, joined * 86_400),
+        max(buddy_days) * 86_400 if buddy_days else None,
+    )
+
+
 async def report_agent_reply(
     telemetry: TelemetryService | None,
     session_factory: async_sessionmaker[AsyncSession],
@@ -134,6 +161,7 @@ async def report_agent_reply(
             )
             by_buddy = await _created_by_buddy(session, agent_id)
             owners_first = await _owners_first_agent(session, agent)
+            since_joined, since_buddy = await onboarding_ages(session, agent.owner_id)
         days = age_days(agent.created_at)
         if days is None:
             return
@@ -146,6 +174,8 @@ async def report_agent_reply(
                 "created_by_buddy": by_buddy,
                 "from_template": from_template,
                 "owners_first_agent": owners_first,
+                "seconds_since_owner_joined": since_joined,
+                "seconds_since_buddy_created": since_buddy,
             },
         )
     except Exception:

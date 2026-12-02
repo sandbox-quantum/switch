@@ -819,7 +819,11 @@ restart does not send it again). `seconds_since_agent_created` (number),
 switch-buddy creating it; a creation its owner had to confirm reads false),
 `from_template` (boolean), `owners_first_agent` (boolean: no other agent of its
 owner, switch-buddy aside, was created before it; decided on the server, since
-no event carries an owner). Filtered on `owners_first_agent`, its median
+no event carries an owner), `seconds_since_owner_joined` (number: since the
+owner's account was created, about their first sign-in) and
+`seconds_since_buddy_created` (number: since their switch-buddy was created,
+about onboarding starting; the earliest one if they have several), each left
+out when it cannot be told. Filtered on `owners_first_agent`, its median
 `seconds_since_agent_created` is the time from a person's first own agent being
 made to its first answer, and `created_by_buddy` / `from_template` split it by
 route. Per agent rather than a once-per-deployment milestone, so it counts on

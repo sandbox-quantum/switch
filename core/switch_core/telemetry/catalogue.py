@@ -621,6 +621,11 @@ CATALOGUE: Mapping[str, Mapping[str, PropertyType]] = {
         # Its owner's first agent other than a switch-buddy, decided here
         # since events carry no owner: the first own agent's first answer.
         "owners_first_agent": BOOLEAN,
+        # Time from the owner's account being created (about first sign-in)
+        # and from their switch-buddy being created (about onboarding
+        # starting); left out when it cannot be told.
+        "seconds_since_owner_joined": optional(NUMBER),
+        "seconds_since_buddy_created": optional(NUMBER),
     },
     # A turn an agent was asked to act on that ended without it posting, so
     # its session host posted "I finished without replying." for it:

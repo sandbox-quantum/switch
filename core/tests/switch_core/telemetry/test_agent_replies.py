@@ -129,6 +129,7 @@ class TestReportAgentReply:
         async with session_factory() as session:
             buddy = await _buddy(session)
             made = await _agent(session)
+            made.owner_id = buddy.owner_id
             await record_audit_event(
                 session,
                 tenant_id=TENANT_ZERO,
@@ -156,6 +157,8 @@ class TestReportAgentReply:
         assert properties["seconds_since_agent_created"] >= 0
         # The buddy was made first, but a buddy does not count.
         assert properties["owners_first_agent"] is True
+        assert properties["seconds_since_owner_joined"] >= 0
+        assert properties["seconds_since_buddy_created"] >= 0
 
     async def test_an_agent_made_by_hand_is_not_created_by_buddy(
         self, session_factory: async_sessionmaker[AsyncSession]
