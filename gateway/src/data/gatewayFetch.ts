@@ -8,6 +8,8 @@
  *   open after another switched workspace would otherwise write into the new
  *   one while still showing the old; the server refuses such a write with a
  *   409 (`WORKSPACE_MISMATCH`).
+ * - It names the dashboard (`CLIENT_HEADER`), so the server can tell what
+ *   people do on the web from what they do in Switch Console.
  * - It tells the session what the server's answers say about it
  *   (`onSessionSignal`): a 401 means the session has ended, a 403 that the
  *   person's role may have changed, and that 409 that the tab is out of date.
@@ -15,6 +17,12 @@
 
 export const WORKSPACE_HEADER = "X-Switch-Workspace";
 export const WORKSPACE_MISMATCH = "workspace_mismatch";
+
+/** Names this dashboard to the server on every request, so what the server
+ * reports about a request says it came from the web (`telemetry/attribution.py`
+ * in switch-core). An attribution, never a credential. */
+export const CLIENT_HEADER = "X-Switch-Client";
+export const CLIENT_NAME = "web";
 
 /** How long a request waits for the server. */
 export const REQUEST_TIMEOUT_MS = 30_000;
@@ -79,6 +87,7 @@ export async function gatewayFetch(
 ): Promise<Response> {
   const method = (init.method ?? "GET").toUpperCase();
   const headers = new Headers(init.headers);
+  headers.set(CLIENT_HEADER, CLIENT_NAME);
   if (!SAFE_METHODS.has(method) && shownWorkspace !== null) headers.set(WORKSPACE_HEADER, shownWorkspace);
   // Aborted with the reason, so a request or the reading of its body that
   // outlasts it fails with that, not a bare "aborted". Left to run once the

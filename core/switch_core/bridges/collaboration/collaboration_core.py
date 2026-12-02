@@ -21,6 +21,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, TypeVar
 
+from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -55,6 +56,7 @@ from switch_core.bridges.collaboration.models import (
     InboundMessage,
     InboundMessageDeleted,
     InboundMessageEdited,
+    InboundReaction,
     InboundUserJoin,
     InboundUserLeave,
     OutboundAttachment,
@@ -81,7 +83,14 @@ from switch_core.clients.admin_messages import (
 )
 from switch_core.clients.mentions import mention_regex, mentionable_text
 from switch_core.db.fingerprint import Fingerprint
-from switch_core.db.models import Agent, BridgeMessageMap, Client, ExternalUser
+from switch_core.db.models import (
+    Agent,
+    BridgeMessageMap,
+    Client,
+    ExternalUser,
+    ExternalUserClaim,
+    Message,
+)
 from switch_core.db.session_scope import tenant_session
 from switch_core.db.stores.agent_store import AgentStore
 from switch_core.db.stores.bridge_message_map_store import BridgeMessageMapStore
@@ -121,6 +130,15 @@ from switch_core.session_activity.service import (
 )
 from switch_core.sessions.attachments import normalise_mime_type
 from switch_core.sessions.errors import SessionError
+from switch_core.telemetry.attribution import Attribution, attributed, bind_person
+from switch_core.telemetry.origins import agent_origins
+from switch_core.telemetry.reactions import reaction_of
+from switch_core.telemetry.service import TelemetryService, emit_safely_as
+from switch_core.telemetry.snapshot import (
+    AGENT_CLIENT_TYPE,
+    HUMAN_CLIENT_TYPE,
+    normalise_platform,
+)
 from switch_core.tenant_context import no_tenant, tenant_scope
 from switch_core.transport import (
     InboundMedia as TransportMedia,
@@ -181,6 +199,10 @@ def _log_platform(bridge: object) -> str:
 
 
 _NO_ROOM_EVERY_S = 3600.0
+# How long whose account a chat account is linked to is kept, and how many
+# chat accounts at most.
+_LINKED_PERSON_TTL_SECONDS = 600.0
+_LINKED_PEOPLE_MAX = 10_000
 _NO_ROOM_MAX_CHANNELS = 4096
 #: (platform, channel) -> (when its last no-room WARN was logged, drops since).
 _no_room_seen: dict[tuple[str, str], tuple[float, int]] = {}
@@ -234,7 +256,13 @@ _InboundEventT = TypeVar(
     InboundMessageDeleted,
     InboundMessageEdited,
     InboundChannelRemoved,
+    InboundReaction,
 )
+
+# A person posting from Switch Console, as `clients.type` names them
+# (`switch_core.chats.MEMBER_CLIENT_TYPE`; not imported, as that package
+# reaches back into the bridges).
+_MEMBER_CLIENT_TYPE = "member"
 
 # How long to wait for a freshly-invited external-user human actor to actually join a
 # room before giving up on relaying its message.
@@ -455,6 +483,11 @@ class CollaborationCore:
     _read_back_done: asyncio.Event | None = None
     _identities_begun: asyncio.Event | None = None
     _receipts = MessagingEventReceiptStore()
+    # Where links a chat account confirms here are reported.
+    _telemetry: TelemetryService | None = None
+    # Whose Switch account each chat account that spoke is linked to
+    # (`_linked_person`): until when, and who.
+    _linked_people: dict[str, tuple[float, str | None]] = {}
 
     def __init__(
         self,
@@ -480,6 +513,7 @@ class CollaborationCore:
         session_activity_service: AgentSessionActivityService,
         connections: AgentConnectionRegistry,
         active: bool,
+        telemetry: TelemetryService | None,
         trust_client: TrustClient = NullTrustClient(),
     ) -> None:
         self._bridge_id = bridge_id
@@ -488,6 +522,8 @@ class CollaborationCore:
         # there. Every other process runs the bridge too, quietly, to serve
         # the requests and webhooks that reach it.
         self._active = active
+        self._telemetry = telemetry
+        self._linked_people = {}
         # The tenant of this bridge's own row. Read once here because it is
         # immutable, but never *bound* for the life of anything: each unit of
         # work binds it at the point it acts, and room-scoped work binds the
@@ -733,10 +769,13 @@ class CollaborationCore:
 
         async def traced(event: _InboundEventT) -> None:
             event_id = uuid.uuid4().hex[:16]
-            with log_context(
-                request_id=f"{self._bridge_type}-{event_id}",
-                bridge="collaboration",
-                platform=self._bridge_type,
+            with (
+                log_context(
+                    request_id=f"{self._bridge_type}-{event_id}",
+                    bridge="collaboration",
+                    platform=self._bridge_type,
+                ),
+                attributed("messaging_app", person=None),
             ):
                 metrics().increment(
                     BRIDGE_EVENTS_IN,
@@ -806,6 +845,9 @@ class CollaborationCore:
         self._adapter.set_channel_type_handler(self._record_channel_type)
         self._adapter.set_channel_rename_handler(self._handle_channel_named)
         self._adapter.set_agent_presentation_resolver(self._agent_presentation)
+        self._adapter.set_reaction_handler(
+            self._traced("reaction", self._handle_reaction)
+        )
         self._adapter.set_takeback_handlers(
             on_message_deleted=self._traced(
                 "message_deleted", self._handle_message_deleted
@@ -1938,6 +1980,58 @@ class CollaborationCore:
             return author.name
         return agents[0].name if len(agents) == 1 else None
 
+    async def _linked_person(self, external_user_id: str) -> str | None:
+        """The Switch account a chat account on this connection is linked to,
+        when exactly one has confirmed it, for telemetry; None for an account
+        no one, or more than one, has. Kept for `_LINKED_PERSON_TTL_SECONDS`, so
+        a busy sender costs one query rather than one a message, and read only
+        while reporting."""
+        telemetry: TelemetryService | None = getattr(self, "_telemetry", None)
+        if telemetry is None or not telemetry.enabled:
+            return None
+        now = time.monotonic()
+        kept = self._linked_people.get(external_user_id)
+        if kept is not None and kept[0] > now:
+            return kept[1]
+        try:
+            async with tenant_session(
+                self._session_factory, self._bridge_tenant_id
+            ) as session:
+                people = (
+                    (
+                        await session.execute(
+                            select(ExternalUserClaim.user_id)
+                            .join(
+                                ExternalUser,
+                                ExternalUser.id == ExternalUserClaim.external_user_id,
+                            )
+                            .where(
+                                ExternalUser.bridge_id == self._bridge_id,
+                                ExternalUser.external_user_id == external_user_id,
+                                ExternalUserClaim.verified_at.is_not(None),
+                            )
+                            .limit(2)
+                        )
+                    )
+                    .scalars()
+                    .all()
+                )
+        except Exception:
+            logger.warning(
+                "Could not read whose chat account sent a message; it is "
+                "reported as nobody's.",
+                exc_info=True,
+            )
+            return None
+        person = people[0] if len(people) == 1 else None
+        if len(self._linked_people) >= _LINKED_PEOPLE_MAX:
+            self._linked_people.clear()
+        self._linked_people[external_user_id] = (
+            now + _LINKED_PERSON_TTL_SECONDS,
+            person,
+        )
+        return person
+
     async def _handle_lobby_message(self, msg: InboundMessage) -> None:
         """The app's direct messages ("lobby") are not for talking to agents.
         Reply with a pointer to where agents are instead of routing, once per
@@ -2102,6 +2196,13 @@ class CollaborationCore:
             room_id=room_id,
             transport_room_id=transport_room_id,
         )
+        # A person whose chat account is linked to their Switch account is
+        # them here too: what they say is reported as theirs.
+        # Called on the class, as a test's stand-in bridge has no such method.
+        if (
+            person := await CollaborationCore._linked_person(self, msg.sender_id)
+        ) is not None:
+            bind_person(person)
         if human_actor is None:
             logger.warning(
                 "[BRIDGE-IN] hand-in dropped: platform=%s channel=%s post=%s "
@@ -2679,6 +2780,7 @@ class CollaborationCore:
                         ).display_name,
                         code=code,
                         only_here=only_here,
+                        telemetry=getattr(self, "_telemetry", None),
                     )
             elif account is None:
                 reply = NOT_LINKED if only_here else None
@@ -3015,6 +3117,90 @@ class CollaborationCore:
         )
 
     # ── Taken back on the platform ───────────────────────────────────────────
+
+    async def _handle_reaction(self, event: InboundReaction) -> None:
+        """A reaction added to a post or taken off it: counted in product
+        telemetry (`message_reaction`) and nothing else, as the person who
+        reacted when their chat account is linked. Never fails the bridge: a
+        lookup that goes wrong costs the event its `on`, not the reaction. A
+        channel no room is bridged to is not Switch's, so nothing is counted."""
+        telemetry = getattr(self, "_telemetry", None)
+        if telemetry is None or not telemetry.enabled:
+            return
+        if event.channel_id not in self._channel_to_room:
+            return
+        reaction = reaction_of(event.reaction, custom=event.custom)
+        on, origin = await self._whose_post(event.channel_id, event.message_ref)
+        person = await self._linked_person(event.sender_id)
+        emit_safely_as(
+            telemetry,
+            "message_reaction",
+            Attribution(source="messaging_app", person=person),
+            {
+                "bridge_platform": normalise_platform(self._bridge_type),
+                "reaction": reaction.name,
+                "sentiment": reaction.sentiment,
+                "change": "added" if event.added else "removed",
+                "on": on,
+                "agent_origin": origin,
+            },
+        )
+
+    async def _whose_post(
+        self, channel_id: str, message_ref: str
+    ) -> tuple[str, str | None]:
+        """Whose post `message_ref` is, for `message_reaction`: an agent's
+        (with where the agent came from), a person's, a `bot`'s (an
+        integration's, or one of Switch's own notices), or `unknown` for a
+        post the bridge has no record of or could not read."""
+        room_id = self._channel_to_room[channel_id][0]
+        try:
+            async with tenant_session(
+                self._session_factory, await self._room_tenant(room_id)
+            ) as session:
+                mapping = await self._bridge_message_map_store.get_by_external_post_id(
+                    session, self._bridge_id, message_ref
+                )
+                if mapping is None:
+                    return "unknown", None
+                post = (
+                    await session.execute(
+                        select(Message.sender_client_id, Message.content).where(
+                            Message.transport_event_id == mapping.transport_event_id
+                        )
+                    )
+                ).first()
+                if post is None or post.sender_client_id is None:
+                    return "unknown", None
+                client_type = (
+                    await session.execute(
+                        select(Client.type).where(Client.id == post.sender_client_id)
+                    )
+                ).scalar_one_or_none()
+                if client_type == AGENT_CLIENT_TYPE:
+                    agent_id = (
+                        await session.execute(
+                            select(Agent.id).where(
+                                Agent.client_id == post.sender_client_id
+                            )
+                        )
+                    ).scalar_one_or_none()
+                    if agent_id is None:
+                        return "agent", "unknown"
+                    return "agent", (await agent_origins(session, [agent_id]))[agent_id]
+                if client_type in (HUMAN_CLIENT_TYPE, _MEMBER_CLIENT_TYPE):
+                    if (post.content or {}).get(SENDER_IS_APP_MARKER) is True:
+                        return "bot", None
+                    return "person", None
+                return ("bot", None) if client_type is not None else ("unknown", None)
+        except Exception:
+            logger.warning(
+                "Could not read whose post a reaction in channel %s is on; it is "
+                "reported as unknown.",
+                _log_id(channel_id),
+                exc_info=True,
+            )
+            return "unknown", None
 
     async def _handle_message_deleted(self, event: InboundMessageDeleted) -> None:
         """A post was deleted on the platform: delete the room's copy of it.
@@ -3556,6 +3742,7 @@ class CollaborationCore:
                 external_user_store=self._external_user_store,
                 user_store=self._user_store,
                 bridge_id=self._bridge_id,
+                telemetry=getattr(self, "_telemetry", None),
             )
             return
         if interaction.action_id.startswith(UI_ACTION_PREFIX):
@@ -3673,6 +3860,12 @@ class CollaborationCore:
                 "be told to stop."
             )
             return
+        emit_safely_as(
+            getattr(self, "_telemetry", None),
+            "session_control",
+            Attribution(source="messaging_app", person=actor_id),
+            {"action": "interrupt", "via": "room", "all_agents": False},
+        )
         await tell(
             "Switch has asked the agent to stop its current work. The activity "
             "message will say when it has."

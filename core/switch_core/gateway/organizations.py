@@ -97,6 +97,7 @@ from switch_core.gateway.auth import (
     workspaces_reached_through_organization,
 )
 from switch_core.gateway.dependencies import (
+    current_telemetry,
     get_agent_store,
     get_api_key_store,
     get_client_lifecycle,
@@ -175,6 +176,7 @@ from switch_core.organization_issues import (
     workspace_issues,
 )
 from switch_core.providers.hosted import HostedControllerSettings
+from switch_core.telemetry.people import report_workspace_leave
 
 router = APIRouter()
 
@@ -1256,6 +1258,12 @@ async def _remove_from_workspaces(
                 actor_id=actor_id,
                 details={"reason": "removed_from_organization"},
                 keep_agent_keys=owns_agents,
+            )
+            report_workspace_leave(
+                bound,
+                current_telemetry(),
+                removed_by="self" if actor_id == user_id else "admin",
+                person=user_id,
             )
             await bound.commit()
             warning = await revocation.finish(bound, user_id, removal.revoked)

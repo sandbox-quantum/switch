@@ -20,6 +20,8 @@ import { useAuth } from "../../data/AuthContext";
 import { type BridgeDetail, fetchBridges, fetchMyIdentities, fetchRoom } from "../../data/api";
 import RegisterMessagingAppDialog from "../collaborations/RegisterMessagingAppDialog";
 import LinkAccountDialog from "../messaging-apps/LinkAccountDialog";
+import { isListed } from "../../telemetry/events";
+import { report } from "../../telemetry/report";
 import { ChatRequestError, webChatsClient } from "./webChatClient";
 
 /** What the person says in the Welcome chat when they choose to stay in the dashboard's chat. */
@@ -193,6 +195,12 @@ export const WebBuddySetupCards = observer(function WebBuddySetupCards({
     useTalking: () => ({ inGroup: false, inChannel: false }),
     info: null,
     createdSince: () => null,
+    report: (action, step, platform) =>
+      report("buddy_setup_card", {
+        action,
+        step: isListed("buddy_setup_card", "step", step) ? step : "unknown",
+        platform: platform && isListed("buddy_setup_card", "platform", platform) ? platform : "none",
+      }),
   };
 
   return (

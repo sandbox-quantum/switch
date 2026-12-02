@@ -2,9 +2,11 @@ import { Check, ChevronDown } from "lucide-react";
 import { Box, Popover, Stack, Typography } from "@mui/material";
 import type { SxProps, Theme } from "@mui/material";
 import { useRef, useState } from "react";
+import { useAuth } from "../data/AuthContext";
 
-/** Switch Trust's app, the address the server links Trust policies to. */
-const TRUST_URL = "https://app.switchagents.ai";
+/** Switch Trust's public app, for a server that doesn't say which Trust it
+ *  pairs with (`trust_url` in the session). */
+const DEFAULT_TRUST_URL = "https://app.switchagents.ai";
 
 const VIGILANT_FLAME = "oklch(0.752 0.155 40.3)";
 
@@ -63,8 +65,11 @@ function CardText({ title, description }: { title: string; description: string }
 }
 
 /** The product badge at the head of the top bar: says this is Switch Rooms,
- *  and opens a panel to go to Switch Trust, in a new tab. */
+ *  and opens a panel to go to Switch Trust, in a new tab: the Trust the
+ *  server pairs with. */
 export default function ProductSwitcher() {
+  const { session } = useAuth();
+  const trustUrl = session?.trust_url ?? DEFAULT_TRUST_URL;
   const trigger = useRef<HTMLButtonElement>(null);
   const [open, setOpen] = useState(false);
   const close = () => setOpen(false);
@@ -162,7 +167,7 @@ export default function ProductSwitcher() {
             component="a"
             role="menuitemradio"
             aria-checked={false}
-            href={TRUST_URL}
+            href={trustUrl}
             target="_blank"
             rel="noopener noreferrer"
             onClick={close}

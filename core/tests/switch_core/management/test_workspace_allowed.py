@@ -207,6 +207,7 @@ def _wire(monkeypatch, tmp_path, tenants_json: str | None, box_cluster: bool = T
             object(),
             object(),
             box_cluster=box_cluster,
+            telemetry=None,
         )
         == "built"
     )  # type: ignore[arg-type]
@@ -289,7 +290,14 @@ def test_the_cloud_machine_list_never_narrows_agent_management(monkeypatch, tmp_
         hosted_wait_limit_minutes=10,  # the agents view's wait limit, sent in every status answer
     )
     wiring.create_management(
-        config, object(), object(), object(), object(), object(), box_cluster=True
+        config,
+        object(),
+        object(),
+        object(),
+        object(),
+        object(),
+        box_cluster=True,
+        telemetry=None,
     )  # type: ignore[arg-type]
     assert captured["workspace_allowed"]("t2")
 

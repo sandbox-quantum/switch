@@ -53,6 +53,79 @@ version of their own to them without also giving them a release of their own.
 ### [Unreleased]
 
 #### Added
+- **Product telemetry says where each event came from, and counts people.**
+  Every event carries a `source`: Switch Console, the web dashboard, an agent,
+  a messaging app, another API caller, or Switch's own background work. An
+  event a signed-in person caused carries a pseudonym for them, made with a
+  key the deployment keeps in its own database, so analytics can count people
+  rather than servers; the account id itself is never sent, and the same
+  person on two servers is two unrelated ids. Signing in (`signed_in`),
+  signing up and the team survey answers (`team_survey_answered`) are
+  reported as the person. A migration adds the key
+  (`deployment_identity.pseudonym_key`), made by the database.
+  `GET /gateway/auth/config` now says whether the server reports telemetry and
+  what kind of server it is, and the signed-in user response carries the
+  person's `telemetry_user_id` so Switch Console reports them under the same
+  one. Nothing is sent with
+  `TELEMETRY_ENABLED` off, as before.
+- **The web dashboard reports onboarding and page views.** It posts what
+  people do to its own server (`POST /gateway/telemetry/events`), which checks
+  each event against a fixed catalogue, limits how many each address may send,
+  and sends them on as `switch_web.*`. Pages are reported by route, never by
+  URL.
+- **switch-buddy has its own funnel.** A buddy being created, a person
+  messaging it and its replies (with how long the person waited) are
+  reported as its owner's, as are the rooms and agents it makes, and
+  `message_sent` says whether a buddy is in the room.
+- **More of what people do is reported, and as them.** New events for
+  joining or leaving a workspace (and how), deleting a workspace or an
+  account, linking a chat account, running a template (which official one),
+  connecting a service or granting one to an agent, enrolling or removing a
+  device, starting or stopping a managed agent, and giving a machine a
+  provider login. Agent and session events say where the agent
+  runs (`placement`), sign-up says what kind of email it used, and
+  invitations say their role and whether they made a new account. Agent
+  sessions and cloud machines count toward their owner, messaging app
+  connections toward whoever connected them, and a confirmed linked chat
+  account's messages toward that person.
+- **Product telemetry follows each person's way in, and how agents' work
+  goes.** A person's milestones are reported once each, as theirs, with how
+  they got there (switch-buddy, a template, or by hand) and how long after
+  signing up: a provider connected, switch-buddy's first answer, their own
+  agent made and then used, their first room, a messaging app connected, and
+  a teammate's first post in a workspace they made. Messages carry how long a
+  person waited for an agent and how long an agent waited for a person, and
+  whether someone asking an agent owns it. New events report how each agent
+  turn ended (replied, no reply, interrupted or an error, with the provider's
+  kind of error) and which model family ran it, resets, compacts,
+  interrupts and retries, permission requests and how they were answered, a
+  device's provider login going missing or expiring, Switch refusing to put
+  a new agent on a device and why, adding people to a room no messaging app
+  carries, and emoji reactions on Slack, Mattermost, Discord, Teams and
+  Telegram, as a fixed set of names with what each usually means. The usage
+  periods count people talking to agents from a chat account no Switch account
+  has claimed, and linking one says how long after Switch first saw it. Sign-up
+  says where its link came from (`utm_source`, sent by the web dashboard as the
+  `X-Switch-Referral` header, or as `referral` on the link that starts a
+  single sign-on or AuthKit sign-in), and the web's team survey asks how
+  people heard of Switch. Sign-ins and new accounts through AuthKit report
+  as `authkit`, and joining a workspace through an organization the account
+  directory keeps reports as `organization`. Leaving a workspace is reported
+  as the person who left, once per workspace, including removal from a whole
+  organization and the account directory's own removals (`directory`); an
+  agent going offline is its owner's, like it coming online; disconnecting a
+  service says how long it was connected; and adding people to a room counts
+  only those who were not already in it. Only counts and fixed values are sent, never what anyone wrote.
+  The exact "I finished without replying." note a session host posts for an
+  agent is now Switch's, like its other notices: it is not metered, and not
+  counted as the agent's message. The longer note for a failed turn is
+  unchanged.
+- **Slack and Discord apps hear reactions.** The Slack app manifests subscribe
+  to `reaction_added` and `reaction_removed`, and Discord connections ask for
+  the reaction intents, which are not privileged. A workspace's own Slack app
+  made earlier needs both events added under Event Subscriptions, and a
+  reinstall, before its reactions are counted. Telegram reports reactions only
+  where the bot is an administrator.
 - **The dashboard invites people to an organization kept in WorkOS.** On
   Organization settings › Users, Invite users asks for an e-mail address and
   a role, Viewer or Org Admin, warning that an Org Admin also becomes Org
@@ -60,6 +133,10 @@ version of their own to them without also giving them a release of their own.
   invitations are listed to resend or revoke. Accepting a workspace's own
   invitation into such an organization, without its e-mail invitation, now
   says to accept that first.
+- **The product switcher opens the Switch Trust this server pairs with.**
+  `TRUST_APP_URL` (`switchCore.trustAppUrl` in the Helm chart) names it, and
+  the session tells the dashboard (`trust_url`). Unset, it's the public app,
+  as before.
 - **An organization linked to WorkOS gets its workspace when a member signs
   in.** Under `ORGANIZATION_DIRECTORY=workos`, Switch makes a workspace named
   "Default" for a linked organization that has none. It counts against
@@ -414,6 +491,12 @@ version of their own to them without also giving them a release of their own.
   browser whose session goes on, used to land on the home page with the
   reason dropped; the dashboard now shows it, and that the earlier session
   still stands, before going on.
+- **A request to a host with several unreachable addresses gives up in its
+  timeout.** Outbound calls gave each resolved address the whole connect
+  timeout in turn, so a name with three unreachable addresses took three
+  times as long, outlasting the dashboard's 30 seconds on a WorkOS rename and
+  several minutes on creating an organization. The timeout now bounds the
+  whole connect, and the caller gets the "couldn't be reached" error in time.
 - **A controller that hangs up before its connection is refused no longer logs
   an unhandled error.** The refusal it would have been sent is dropped and
   the socket handler returns quietly; it used to surface as "Exception in
@@ -460,6 +543,9 @@ version of their own to them without also giving them a release of their own.
   or skipped.
 
 #### Security
+- **The dashboard's react-router is 7.18.7,** past an advisory where a URL
+  with a long run of slashes made its route matching use excessive CPU
+  (GHSA-x8j4-g9rr-8j87).
 - **A Google Chat service account's `token_uri` must be Google's:
   `https://oauth2.googleapis.com/token`, or
   `https://accounts.google.com/o/oauth2/token` in older keys.** Any other value in the uploaded
@@ -5757,6 +5843,25 @@ version of their own to them without also giving them a release of their own.
 
 #### Added
 
+- **Usage data tells Switch Cloud from a server you run, and covers the whole
+  first run.** Console asks each server what kind it is, falling back to its
+  address only for a server too old to say, and carries the answer on agent,
+  session, switch-buddy, Home and first-run events; a managed agent on your
+  Switch Cloud machine reports its location as `cloud`. Every step of the first
+  run now reports, including the intro, practice runs (marked as such), how
+  the first run ended, creating or joining a workspace, the cloud machine
+  warming up, provider sign-in results, and when switch-buddy is not offered.
+  Console names itself to every Switch server it calls (`X-Switch-Client`),
+  so the server can tell its requests from the web dashboard's.
+- **Usage about a Switch server is sent under the id that server counts you
+  under**, when the server reports usage itself: its own stable pseudonym for
+  you, never your account. Console forgets it when you sign out, remove the
+  server or turn sharing off, and the usage-data notice says so.
+- **Usage data covers what you do to a session from its view**: Stop, Reset,
+  Compact and Retry, and how you answered a permission request or a question.
+  An agent's session host also tells the Switch server what kind of error
+  ended a failed turn (rate limited, sign-in refused, overloaded, too large,
+  network), by its class and never its message.
 - **A Switch Cloud machine is never offered Codex's own sign-in.** Giving
   Codex a login on a cloud machine offers only an OpenAI API key, since Codex's
   sign-in can't work there; a machine of your own keeps both.

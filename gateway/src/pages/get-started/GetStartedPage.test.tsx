@@ -4,6 +4,7 @@ import { MemoryRouter, Route, Routes, useLocation } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CloudMachine, Controller, ManagedAgent } from "../../data/management";
 import { GET_SWITCH_CONSOLE_URL } from "../templates/OpenInConsoleDialog";
+import { report } from "../../telemetry/report";
 import GetStartedPage from "./GetStartedPage";
 import type { CloudSnapshot } from "./useCloudDevice";
 
@@ -117,6 +118,8 @@ function codexConnected(): Controller {
 
 const api = vi.hoisted(() => ({ fetchAuthConfig: vi.fn() }));
 vi.mock("../../data/api", () => api);
+
+vi.mock("../../telemetry/report");
 
 
 function machine(overrides: Partial<CloudMachine> = {}): CloudMachine {
@@ -626,6 +629,39 @@ describe("GetStartedPage", () => {
     );
   });
 
+  it("gives up waiting for the box to confirm a key after 30 seconds, however often it reports", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      codexKey.connectOpenAiKey.mockResolvedValue("ok");
+      device.snapshot = snapshot({ controller: reporting(["claude", "codex"]) });
+      renderPage();
+      fireEvent.click(await screen.findByRole("button", { name: "Set up AI provider" }));
+      fireEvent.click(screen.getByRole("button", { name: "Sign in to Codex" }));
+      fireEvent.click(screen.getByLabelText("API key"));
+      fireEvent.change(screen.getByLabelText("OpenAI API key"), {
+        target: { value: "sk-test-key-0001" },
+      });
+      fireEvent.click(screen.getByRole("button", { name: "Connect Codex" }));
+      expect(await screen.findByText("Connected. Setting up switch-buddy…")).toBeTruthy();
+
+      // A report every three seconds, each a fresh copy that still has no key working.
+      for (let second = 0; second < 30; second += 3) {
+        setDevice(snapshot({ controller: reporting(["claude", "codex"]) }));
+        await act(async () => {
+          vi.advanceTimersByTime(3_000);
+        });
+      }
+
+      expect(
+        await screen.findByText("We couldn’t check the key just now. Try again in a moment."),
+      ).toBeTruthy();
+      expect(screen.queryByText("Connected. Setting up switch-buddy…")).toBeNull();
+      expect(onboarding.createBuddy).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("replaces a connected login with a key only through the same check, and removes one once confirmed", async () => {
     codexKey.connectOpenAiKey.mockResolvedValue("ok");
     codexKey.removeOpenAiKey.mockResolvedValue(undefined);
@@ -1112,5 +1148,83 @@ describe("The per-person cloud box limit", () => {
       "Switch Cloud could not be reached.",
     );
     expect(screen.queryByText("You’ve reached your cloud box limit")).toBeNull();
+  });
+});
+
+describe("what Get started reports", () => {
+  const reported = () => vi.mocked(report).mock.calls.map(([name, properties]) => ({ name, ...properties }));
+  const steps = () => reported().filter((event) => event.name === "buddy_step");
+
+  it("every page and step from meeting switch-buddy to its Welcome chat", async () => {
+    onboarding.giveMachineLogin.mockResolvedValue("op1");
+    onboarding.loginOutcome.mockResolvedValue({ state: "succeeded" });
+    onboarding.createBuddy.mockResolvedValue({ agentId: "a1", name: buddy.name });
+    renderPage();
+    await pickClaudeWithToken("sk-ant-oat");
+    setDevice(snapshot({ controller: controller("ok") }));
+    await waitFor(() =>
+      expect(screen.getByTestId("where").textContent).toBe("/chats/agents/a1?chat=r1"),
+    );
+
+    expect(reported().filter((event) => event.name === "onboarding_page")).toEqual([
+      { name: "onboarding_page", page: "meet_buddy", path: "cloud" },
+      { name: "onboarding_page", page: "provider_setup", path: "cloud" },
+      { name: "onboarding_page", page: "provider_login", path: "cloud" },
+      { name: "onboarding_page", page: "setting_up", path: "cloud" },
+      { name: "onboarding_page", page: "welcome_chat", path: "cloud" },
+    ]);
+    const base = { name: "buddy_step", path: "cloud", failure_reason: "none" };
+    expect(steps()).toEqual([
+      { ...base, action: "setup_opened", provider: "none", login_kind: "none" },
+      { ...base, action: "provider_selected", provider: "claude", login_kind: "none" },
+      { ...base, action: "start", provider: "claude", login_kind: "setup_token" },
+      { ...base, action: "device_ready", provider: "claude", login_kind: "setup_token" },
+      { ...base, action: "login_given", provider: "claude", login_kind: "setup_token" },
+      { ...base, action: "created", provider: "claude", login_kind: "setup_token" },
+    ]);
+  });
+
+  it("a login the device refused, as that", async () => {
+    onboarding.giveMachineLogin.mockResolvedValue("op1");
+    onboarding.loginOutcome.mockResolvedValue({ state: "failed", message: "That token was refused." });
+    renderPage();
+    await pickClaudeWithToken("bad");
+    await waitFor(
+      () =>
+        expect(steps()).toContainEqual({
+          name: "buddy_step",
+          action: "login_failed",
+          provider: "claude",
+          path: "cloud",
+          login_kind: "setup_token",
+          failure_reason: "login_refused",
+        }),
+      { timeout: 4000 },
+    );
+  });
+
+  it("finishing later", async () => {
+    renderPage();
+    fireEvent.click(await screen.findByRole("button", { name: "Finish later" }));
+    expect(reported()).toContainEqual({
+      name: "onboarding_action",
+      action: "finish_later",
+      outcome: "success",
+      failure_reason: "none",
+    });
+  });
+
+  it("skipping the provider", async () => {
+    renderPage();
+    fireEvent.click(await screen.findByRole("button", { name: "Set up AI provider" }));
+    fireEvent.click(screen.getByRole("button", { name: "Skip for now" }));
+    expect(steps()).toContainEqual({
+      name: "buddy_step",
+      action: "skip",
+      provider: "none",
+      path: "cloud",
+      login_kind: "none",
+      failure_reason: "none",
+    });
   });
 });

@@ -21,6 +21,7 @@ import { useWebChats } from "../chats/WebChatHost";
 import { useRoomsListPath } from "../rooms/roomsListPath";
 import { useLoad } from "../workspace/useLoad";
 import { BuddyHome } from "./BuddyHome";
+import { report } from "../../telemetry/report";
 
 interface Count {
   value: number | null;
@@ -124,7 +125,12 @@ function Counts({
           <Typography variant="body2" color="text.secondary" sx={{ mb: 1.5 }}>
             Meet switch-buddy, your first agent, and connect the AI provider it runs on.
           </Typography>
-          <Button variant="contained" component={RouterLink} to={GET_STARTED}>
+          <Button
+            variant="contained"
+            component={RouterLink}
+            to={GET_STARTED}
+            onClick={() => report("home_action", { action: "finish_getting_started", chip: "none" })}
+          >
             Get started
           </Button>
         </Card>

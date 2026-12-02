@@ -162,6 +162,7 @@ def _app(
         gateway_signup_mode=signup_mode,
         gateway_max_workspaces_per_user=max_workspaces_per_user,
         organizations_created_in_directory=False,
+        trust_app_url="https://app.switchagents.ai",
         one_organization_one_workspace=one_organization_one_workspace,
         gateway_onboarding_enabled=False,
     )
@@ -784,9 +785,15 @@ class TestCreatingAnOrganization:
         assert another.status_code == 201, another.text
 
         assert sink.events("workspace_created") == [
-            {"new_organization": True},
-            {"new_organization": False},
+            {"new_organization": True, "is_first_workspace": True},
+            {"new_organization": False, "is_first_workspace": False},
         ]
+        assert sink.events("workspace_member_joined") == [
+            {"via": "created", "role": "admin"},
+            {"via": "created", "role": "admin"},
+        ]
+        # As Ada, whose request it was.
+        assert len({record.identity["user_id"] for record in sink.sent}) == 1
 
     async def test_anyone_signed_in_creates_one_with_its_first_workspace(
         self, session_factory: async_sessionmaker[AsyncSession]

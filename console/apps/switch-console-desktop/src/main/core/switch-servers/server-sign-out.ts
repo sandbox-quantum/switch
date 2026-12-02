@@ -4,6 +4,7 @@ import {
 } from '@main/core/managed-switch-server/managed-server-status';
 import { log } from '@main/lib/logger';
 import type { SwitchServer } from '@shared/core/switch-servers/switch-servers';
+import { CLIENT_HEADERS } from './client-header';
 import { consoleIdentityHeaders } from './console-identity';
 import { getSessionCookie } from './servers-store';
 
@@ -42,6 +43,7 @@ export async function signOutOnServer(server: SwitchServer): Promise<void> {
       headers: {
         Accept: 'application/json',
         Cookie: `switch_auth=${cookie}`,
+        ...CLIENT_HEADERS,
         ...(await consoleIdentityHeaders(server)),
       },
       redirect: 'manual',

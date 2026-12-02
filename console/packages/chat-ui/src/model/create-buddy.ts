@@ -83,7 +83,19 @@ export async function createBuddy(
       taken.add(name);
       continue;
     }
-    throw new Error(result.message);
+    throw new BuddyTemplateRefused(result.message);
   }
-  throw new Error('Every name tried for switch-buddy is already taken in this workspace.');
+  throw new BuddyNamesTaken(
+    'Every name tried for switch-buddy is already taken in this workspace.'
+  );
+}
+
+/** The template run that makes switch-buddy refused, in its own words. */
+export class BuddyTemplateRefused extends Error {
+  override name = 'BuddyTemplateRefused';
+}
+
+/** Every name tried for switch-buddy is already taken. */
+export class BuddyNamesTaken extends Error {
+  override name = 'BuddyNamesTaken';
 }

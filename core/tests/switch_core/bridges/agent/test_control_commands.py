@@ -107,6 +107,7 @@ def _client(
             relay_session_command=_relay,
         ),
         _event_buffer=SimpleNamespace(enqueue=_enqueue),
+        telemetry=None,
     )
 
 

@@ -260,6 +260,7 @@ class SnapshotReporter:
                     is_partial=partial,
                     console_account_active=counts.console_account_active,
                     console_only_account_active=counts.console_only_account_active,
+                    unlinked_person_active=counts.unlinked_person_active,
                     tenant_failed_count=counts.tenant_failed_count,
                 )
             except Exception:

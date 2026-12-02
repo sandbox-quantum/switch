@@ -185,6 +185,7 @@ def _session_app(
         gateway_signup_mode=signup_mode,
         gateway_max_workspaces_per_user=3,
         organizations_created_in_directory=False,
+        trust_app_url="https://trust.example.test",
         one_organization_one_workspace=one_organization_one_workspace,
         invite_email_enabled=invite_email_enabled,
     )
@@ -442,6 +443,29 @@ class TestSessionStateEndpoint:
             token,
         ) as client:
             return await client.get("/auth/session")
+
+    async def test_it_names_the_switch_trust_this_server_pairs_with(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        user_id = await _make_user_with_memberships(
+            session_factory, name="trust", tenant_ids=[TENANT_ZERO_ID]
+        )
+        token = create_jwt(
+            user_id,
+            "trust@example.invalid",
+            "user",
+            _KEYRING,
+            TENANT_ZERO_ID,
+            session_version=0,
+            auth_time=datetime.now(UTC),
+            session_id=secrets.token_urlsafe(16),
+            identity_session=None,
+        )
+
+        response = await self._get(session_factory, token, signup_mode="default_tenant")
+
+        assert response.status_code == 200, response.text
+        assert response.json()["trust_url"] == "https://trust.example.test"
 
     async def test_a_valid_claim_is_ready(
         self, session_factory: async_sessionmaker[AsyncSession]

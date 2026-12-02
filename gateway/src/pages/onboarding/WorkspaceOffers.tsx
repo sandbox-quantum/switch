@@ -4,6 +4,8 @@ import { Button } from "@switch-console/chat-ui/primitives/button";
 import { Spinner } from "@switch-console/chat-ui/primitives/spinner";
 import { useCallback, useEffect, useState } from "react";
 import { type AddressedInvitation, acceptMyInvitation, fetchMyInvitations } from "../../data/api";
+import { failureReason } from "../../telemetry/failure";
+import { reportDone, reportFailed } from "../../telemetry/onboarding";
 
 type Answer<T> = { rows: T[]; error: string | null; loading: boolean };
 
@@ -60,8 +62,10 @@ export function WorkspaceOfferRows({
       onBusy(true);
       try {
         await run();
+        reportDone("invitation_accepted");
         window.location.assign(landing);
       } catch (err) {
+        reportFailed("invitation_accepted", failureReason(err, { forbidden: "invite_invalid" }));
         setError(err instanceof Error ? err.message : failed);
         setPending(null);
         onBusy(false);
