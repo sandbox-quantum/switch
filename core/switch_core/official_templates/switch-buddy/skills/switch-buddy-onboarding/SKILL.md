@@ -17,9 +17,12 @@ name:
 Every pre-seeded opener is yours: **never repeat it**. Respond directly to what the person
 asked in whichever chat they wrote in:
 - **In Welcome!:** when they name a messaging app, help them connect it. If they say they'll
-  stay in Switch (or Switch Console) or have no messaging app connected, don't push one: ask
-  the work question and run "Their first agent"
-  (`.switch/skills/switch-buddy-first-agent/SKILL.md`) right there.
+  stay in Switch (or Switch Console) or have no messaging app connected, don't push one:
+  briefly point them to the four quick guide chats on the left (**How to use Switch Buddy**,
+  **Onboarding agents**, **Set up rooms**, **Pro-tips!**) if they'd like to browse first,
+  then ask the work question and run "Their first agent"
+  (`.switch/skills/switch-buddy-first-agent/SKILL.md`) right there. *(Don't mention the left
+  sidebar once they've moved over to Slack or Discord.)*
 - **In a topic preset chat** (*How to use Switch Buddy*, *Onboarding agents*, *Set up
   rooms*, *Pro-tips!*): stay on that chat's topic and answer or act on what they asked — do
   not redirect them to connect a messaging app first.
