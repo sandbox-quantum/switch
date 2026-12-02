@@ -17,6 +17,7 @@ import {
   primaryAction,
   readOnlySentence,
   removeWarning,
+  salesforceSetupBase,
   secretSummary,
   sentBackTo,
   setupInstructions,
@@ -615,6 +616,51 @@ describe('Salesforce', () => {
     expect(steps.some((s) => /JWT\)-based access tokens/.test(s.text))).toBe(true);
     expect(steps.some((s) => /Set app-specific token timeout and pick 2 Hours/.test(s.text))).toBe(true);
     expect(new Set(steps.map((s) => s.text)).size).toBe(steps.length);
+  });
+
+  it('links its Setup steps to the org whose address is pasted', () => {
+    const base = 'https://acme.lightning.force.com/lightning/setup';
+    const links = setupInstructions(
+      SALESFORCE,
+      'internal',
+      null,
+      'https://acme.my.salesforce.com/home'
+    )
+      .map((s) => s.link?.href)
+      .filter(Boolean);
+    expect(links).toEqual([
+      `${base}/McpServer/home`,
+      `${base}/ManageExternalClientApplication/create`,
+      `${base}/ManageExternalClientApplication/home`,
+    ]);
+    expect(setupInstructions(SALESFORCE, 'internal', null).every((s) => s.link === null)).toBe(
+      true
+    );
+  });
+
+  it('reads the org from any of its addresses, and from nothing else', () => {
+    for (const address of [
+      'acme',
+      'acme.my.salesforce.com',
+      'https://acme.lightning.force.com/lightning/page/home',
+      'ACME.my.salesforce-setup.com/lightning/setup/SetupOneHome/home',
+    ])
+      expect(salesforceSetupBase(address)).toBe('https://acme.lightning.force.com');
+    expect(salesforceSetupBase('acme-dev-ed.develop.my.salesforce.com')).toBe(
+      'https://acme-dev-ed.develop.lightning.force.com'
+    );
+    expect(salesforceSetupBase('acme--uat.sandbox.lightning.force.com')).toBe(
+      'https://acme--uat.sandbox.lightning.force.com'
+    );
+    for (const address of [
+      '',
+      '  ',
+      'https://evil.example.com',
+      'acme.my.salesforce.com.evil.example',
+      'a b',
+      'javascript:alert(1)',
+    ])
+      expect(salesforceSetupBase(address)).toBeNull();
   });
 
   it('needs the public URL: sign-ins come back to the server', () => {
