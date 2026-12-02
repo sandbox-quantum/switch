@@ -528,6 +528,29 @@ class TestUnderTheWorkOSDirectory:
             response = await _come_back(client, await _start(client))
         assert _sign_in_error(response) == "account_conflict"
 
+    async def test_a_refused_sign_in_still_says_where_it_was_going(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        """Signing in again from a page of the dashboard comes back to the
+        sign-in page with that page, so it can go back there."""
+        async with session_factory() as session:
+            session.add(User(name="Ada", email="ada@example.test", role="user"))
+            await session.commit()
+        config = _config(
+            organization_directory="workos", gateway_signup_mode="invite_only"
+        )
+        app = _app(session_factory, _WorkOS(), config)
+        async with _client(app) as client:
+            response = await _come_back(
+                client, await _start(client, "?next=%2Fsettings%2Forg%2Fgeneral")
+            )
+        location = urlsplit(response.headers["location"])
+        assert location.path == "/login"
+        assert parse_qs(location.query) == {
+            "sign_in_error": ["account_conflict"],
+            "next": ["/settings/org/general"],
+        }
+
     async def test_a_legacy_identity_is_not_moved_by_its_subject(
         self, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:

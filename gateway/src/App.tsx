@@ -139,6 +139,7 @@ export function AppRoutes() {
         <Routes>
           <Route path="/invite" element={<InviteCapture />} />
           <Route path="/" element={screen} />
+          <Route path="/login" element={<FromSignIn />} />
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>
         <DevRoleCorner />

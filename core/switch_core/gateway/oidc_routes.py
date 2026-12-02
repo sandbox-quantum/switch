@@ -333,10 +333,17 @@ _LOGGED_AS = {
 }
 
 
-def _sign_in_failed(config: SwitchConfig, error: SignInError) -> RedirectResponse:
-    """Back to the sign-in page, saying why, rather than a bare error. The page
-    then waits to be asked rather than handing off again."""
-    query = urlencode({"sign_in_error": error.code})
+def _sign_in_failed(
+    config: SwitchConfig, error: SignInError, landing: str | None
+) -> RedirectResponse:
+    """Back to the sign-in page, saying why, rather than a bare error, and
+    where the sign-in was to land (`landing`, when it got far enough to know),
+    so the page can go back there. The page then waits to be asked rather than
+    handing off again."""
+    fields = {"sign_in_error": error.code}
+    if landing is not None:
+        fields["next"] = landing
+    query = urlencode(fields)
     return RedirectResponse(
         url=_on_dashboard(config, f"/login?{query}"), status_code=303
     )
@@ -659,6 +666,7 @@ async def oidc_callback(
     if not config.gateway_sso_enabled:
         raise HTTPException(status_code=404, detail="OIDC login is not configured")
     method = "authkit" if config.gateway_workos_sign_in else "oidc"
+    landing: str | None = None
     try:
         if config.gateway_workos_sign_in:
             outcome = await authkit_identity(request)
@@ -667,7 +675,9 @@ async def oidc_callback(
             identity, pending = outcome
         else:
             pending = _oidc_pending(request)
+            landing = pending.next
             identity = await _oidc_identity(request, config)
+        landing = pending.next
         _require_verified(config, identity)
         user, created = await _provision(request, config, session, user_store, identity)
         identity_session = await _record_identity_session(
@@ -681,7 +691,7 @@ async def oidc_callback(
             user_id=None,
             tenant_id=None,
         )
-        return _sign_in_failed(config, error)
+        return _sign_in_failed(config, error, landing)
     referral = request.session.pop(_REFERRAL_SESSION_KEY, None)
     # A sign-in Switch Console started is Console's, though the provider sent
     # it back through the browser.
