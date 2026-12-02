@@ -8,7 +8,14 @@ import re
 import secrets
 import time
 from collections import OrderedDict
-from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Mapping
+from collections.abc import (
+    AsyncIterator,
+    Awaitable,
+    Callable,
+    Collection,
+    Mapping,
+    Sequence,
+)
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
@@ -82,6 +89,7 @@ from switch_core.bridges.collaboration.teams.cards import (
     answer_actions,
     card_attachment,
     interrupt_action,
+    invite_card,
     read_press,
     settle_card,
     ui_spec_elements,
@@ -118,6 +126,7 @@ from switch_core.bridges.collaboration.teams.withdrawal import (
     leave_every_team,
 )
 from switch_core.clients.mentions import sub_outside_inline_code
+from switch_core.invite_offers import INVITE_ACTION, InviteOffer
 from switch_core.outbound import OutboundPolicy
 from switch_core.room_wide_mention import (
     CODE_AND_URLS,
@@ -195,6 +204,13 @@ Enough for every conversation a bridge is realistically mid-turn in at once.
 Only a lock nobody is using is ever dropped — see `_writes_to`.
 """
 
+_MAX_INVITE_NOTICES = 512
+"""How many notices with Invite buttons one adapter remembers for redrawing.
+
+The oldest is forgotten first. A press on a forgotten notice still invites;
+only its button stays up (`settle_invite_press`).
+"""
+
 _PUBLICATION_MARK = "teams1"
 """What marks a string as a publication reference rather than a message id.
 
@@ -238,6 +254,14 @@ def _settled(activity: dict[str, Any], line: str) -> dict[str, Any]:
         "attachments": [
             card_attachment(settle_card(activity["attachments"][0]["content"], line))
         ],
+    }
+
+
+def _invite_activity(notice: _InviteNotice) -> dict[str, Any]:
+    """A notice with its Invite card under the text, as posted or redrawn."""
+    return {
+        **notice.activity,
+        "attachments": [card_attachment(invite_card(notice.offers, notice.lines))],
     }
 
 
@@ -362,6 +386,22 @@ class _ConversationWrites:
 
     lock: asyncio.Lock
     users: int
+
+
+@dataclass(frozen=True)
+class _InviteNotice:
+    """A notice with Invite buttons, as it was last written.
+
+    Kept because a press cannot redraw it otherwise: the invoke a press arrives
+    as carries the button and the message's id, not what the message says, and
+    an edit replaces the whole activity. `activity` is the notice as `admin_message` draws it, with
+    no card; `offers` are the buttons still open and `lines` what the ones
+    already pressed say in their place.
+    """
+
+    activity: dict[str, Any]
+    offers: tuple[InviteOffer, ...]
+    lines: tuple[str, ...]
 
 
 class _TeamsMarkup(Markup):
@@ -1102,6 +1142,9 @@ class TeamsAdapter(PlatformAdapter):
         self._channel_layouts: dict[str, str] = {}
         # message id -> (service_url, conversation_id) for later edit/delete.
         self._sent: dict[str, tuple[str, str]] = {}
+        # message id -> a notice with Invite buttons, for redrawing on a press.
+        # A restart empties it. See `_InviteNotice`.
+        self._invite_notices: OrderedDict[str, _InviteNotice] = OrderedDict()
         # conversation id -> the lock ordering this bridge's writes to it.
         self._conversation_writes: OrderedDict[str, _ConversationWrites] = OrderedDict()
         # Inbound de-duplication — the Bot Framework and Graph capture paths can
@@ -2238,15 +2281,131 @@ class TeamsAdapter(PlatformAdapter):
         if self._connector is None:
             raise RuntimeError("Cannot post admin message: Teams adapter not started")
 
-        body = self._admin_body(self.translate_outbound(content), drawn)
+        activity = self._admin_activity(content, drawn)
         thread_root_id = await self._post_to_answer_in(channel_id, thread_root_id)
+        return await self._relay(self._connector, channel_id, thread_root_id, activity)
+
+    def _admin_activity(self, content: str, drawn: str | None) -> dict[str, Any]:
+        body = self._admin_body(self.translate_outbound(content), drawn)
         activity: dict[str, Any] = {"type": "message", "text": _hard_wrap(body)}
         mentions = self._mention_entities(body)
         if mentions:
             # A plain-text activity carries its mention entities directly; only
             # a card puts them under `msteams`.
             activity["entities"] = mentions
-        return await self._relay(self._connector, channel_id, thread_root_id, activity)
+        return activity
+
+    async def admin_invite_message(
+        self,
+        channel_id: str,
+        content: str,
+        thread_root_id: str | None,
+        *,
+        message_type: str | None,
+        offers: Sequence[InviteOffer],
+    ) -> str | None:
+        """The notice exactly as `admin_message` posts it, the bot's own text,
+        with a card under it holding an Invite button per offer
+        (`cards.invite_card`). A press reads back as `INVITE_ACTION` naming
+        the agent, on the message id returned here (`_dispatch_card_action`).
+
+        No buttons on a bridge that takes no presses: every press here is an
+        invoke that must be answered. A notice Teams refuses with its card,
+        too big for one included, posts as the plain notice; a throttle or a
+        conversation that is gone is not about the card and is raised as
+        `admin_message` would raise it.
+        """
+        if self._connector is None:
+            raise RuntimeError("Cannot post admin message: Teams adapter not started")
+        if self._on_interaction is None:
+            return await self.admin_message(
+                channel_id, content, thread_root_id, message_type=message_type
+            )
+        notice = _InviteNotice(
+            activity=self._admin_activity(content, None),
+            offers=tuple(offers),
+            lines=(),
+        )
+        thread = await self._post_to_answer_in(channel_id, thread_root_id)
+        try:
+            msg_id = await self._relay(
+                self._connector, channel_id, thread, _invite_activity(notice)
+            )
+        except (BotConnectorThrottled, BotConnectorGone):
+            raise
+        except BotConnectorRefused as error:
+            logger.warning(
+                "Teams refused a notice's Invite buttons in %s (%s); posting the "
+                "notice alone",
+                channel_id,
+                error,
+            )
+            return await self.admin_message(
+                channel_id, content, thread_root_id, message_type=message_type
+            )
+        self._invite_notices[msg_id] = notice
+        while len(self._invite_notices) > _MAX_INVITE_NOTICES:
+            self._invite_notices.popitem(last=False)
+        return msg_id
+
+    async def settle_invite_press(
+        self, interaction: InboundInteraction, line: str
+    ) -> None:
+        """Redraw the pressed notice with its pressed Invite button gone and
+        `line` under the rest, which stay pressable.
+
+        Removed rather than disabled, as a settled card's buttons are: a
+        client that ignores `isEnabled` would leave it looking pressable. The
+        notice is redrawn from what this adapter posted, since the press does
+        not carry it; after a restart there is nothing to redraw from, and
+        the button stays up, where a second press is told the agent is in."""
+        ref = interaction.message_ref
+        if ref is None or self._connector is None:
+            logger.warning(
+                "Cannot grey out the Invite button pressed on %s in %s: no "
+                "message or adapter not started, so it stays pressable",
+                ref,
+                interaction.channel_id,
+            )
+            return
+        service_url, conversation_id = _PRESS_CONVERSATION.get() or self._locate(
+            interaction.channel_id, ref
+        )
+        try:
+            async with self._writes_to(conversation_id):
+                notice = self._invite_notices.get(ref)
+                if notice is None:
+                    logger.warning(
+                        "Cannot grey out the Invite button pressed on %s in %s: "
+                        "this process did not post that notice, so it stays "
+                        "pressable",
+                        ref,
+                        interaction.channel_id,
+                    )
+                    return
+                settled = replace(
+                    notice,
+                    offers=tuple(
+                        offer
+                        for offer in notice.offers
+                        if offer.agent_id != interaction.value
+                    ),
+                    lines=(*notice.lines, self.escape_label_for_body(line)),
+                )
+                await self._connector.update_activity(
+                    service_url=service_url,
+                    conversation_id=conversation_id,
+                    activity_id=ref,
+                    activity=_invite_activity(settled),
+                )
+                self._invite_notices[ref] = settled
+        except Exception:
+            logger.warning(
+                "Could not grey out the Invite button pressed on %s; it stays "
+                "pressable",
+                ref,
+                exc_info=True,
+            )
 
     def _locate(self, channel_id: str, message_ref: str) -> tuple[str, str]:
         """Resolve ``(service_url, conversation_id)`` for a previously sent
@@ -2296,6 +2455,7 @@ class TeamsAdapter(PlatformAdapter):
             activity_id=message_ref,
             activity={"type": "message", "text": new_content},
         )
+        self._invite_notices.pop(message_ref, None)
 
     async def delete_message(self, channel_id: str, message_ref: str) -> None:
         if self._connector is None:
@@ -2307,6 +2467,7 @@ class TeamsAdapter(PlatformAdapter):
             activity_id=message_ref,
         )
         self._sent.pop(message_ref, None)
+        self._invite_notices.pop(message_ref, None)
 
     async def send_typing(
         self, channel_id: str, sender_name: str, is_typing: bool
@@ -4239,11 +4400,12 @@ class TeamsAdapter(PlatformAdapter):
             )
 
         action_id, value = press
-        # A card press names the bare message id: the ref `send_ui_message`
-        # returned, under which core finds the room message.
+        # A card or Invite press names the bare message id: the ref
+        # `send_ui_message` or `admin_invite_message` returned, under which
+        # core finds the room message.
         card = (
             str(activity.get("replyToId") or "") or None
-            if action_id.startswith(UI_ACTION_PREFIX)
+            if action_id.startswith(UI_ACTION_PREFIX) or action_id == INVITE_ACTION
             else self._pressed_card(activity)
         )
         if card is None:
