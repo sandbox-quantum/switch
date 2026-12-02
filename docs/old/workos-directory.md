@@ -332,10 +332,11 @@ organization's account settings wherever they take changes: Invite users
 asks for the e-mail address and a role (Viewer or Org Admin; Org Admin warns
 that the person also becomes Org Admin in Switch Trust, with billing
 permissions), and the pending invitations are listed below the users, each
-to resend or revoke. What the service refuses is shown in its words, and an
-admin whose sign-in to the organization has to be done again is offered it.
-An organization whose members are Switch's own keeps its workspace invite
-links.
+to resend or revoke. What the service refuses is shown in its words. An
+admin whose sign-in to the organization has to be done again is sent to do
+it, and the invitation, resend or revoke is made on coming back, as a member
+change is. An organization whose members are Switch's own keeps its
+workspace invite links.
 
 ## Creating an organization
 
@@ -450,10 +451,12 @@ waiting for something outside Switch; run the same command again later.
 On a linked organization's Organization page, the Members section says that
 its members and Org Admins come from the organization's account settings
 (WorkOS). With changes sent to WorkOS (above), it offers every change,
-inviting someone new included ("Inviting people"), and says the admin may be asked to sign in again. Without, it does not offer making a member Org Admin; removing someone
-or making an Org Admin a Member is still offered: it ends their access at
-once, and the page says it lasts only until WorkOS is read again (their next
-sign-in, or the daily check) unless the same change is made there. The
+inviting someone new included ("Inviting people"), and says the admin may be
+asked to sign in again. Without, it does not offer making a member Org Admin;
+removing someone or making an Org Admin a Member is still offered: it ends
+their access at once, and the page says it lasts only until WorkOS is read
+again (their next sign-in, or the daily check) unless the same change is made
+there. The
 platform operator, on a linked organization with no admin, is told the admin
 has to be made in WorkOS. The workspace pages and the organization's Users
 page offer no workspace changes (see Workspaces).

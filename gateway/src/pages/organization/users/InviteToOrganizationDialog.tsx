@@ -16,10 +16,11 @@ import {
   type OrganizationRole,
   inviteToOrganization,
   needsOrganizationSignIn,
-  organizationSignInUrl,
   organizationToSignInTo,
 } from "../../../data/api";
+import { signInThenMake } from "../afterSignIn";
 import { DIRECTORY_ROLE_LABELS } from "./directoryRoles";
+import { type InvitationChange, PENDING_INVITATION_KEY } from "./OrganizationInvitations";
 
 /** The same words as making someone Org Admin on the members page. */
 export const ORG_ADMIN_BILLING_WARNING =
@@ -34,13 +35,19 @@ const ROLES: { value: OrganizationRole; help: string }[] = [
  * settings: the invitation is made and e-mailed there, and accepting it signs
  * them in to the organization with the role picked here. What the account
  * settings refuse (a pending invitation, someone already in, a role above
- * yours) is shown in their words. */
+ * yours) is shown in their words. Where the admin's sign-in to the
+ * organization has to be done again, they are sent to do it, and the
+ * invitation is sent on coming back (`OrganizationInvitations`). */
 export default function InviteToOrganizationDialog({
   organizationName,
+  organizationId,
+  selfId,
   onInvited,
   onClose,
 }: {
   organizationName: string;
+  organizationId: string;
+  selfId: string;
   onInvited: (invitation: OrganizationInvitation) => void;
   onClose: () => void;
 }) {
@@ -48,17 +55,20 @@ export default function InviteToOrganizationDialog({
   const [role, setRole] = useState<OrganizationRole | "">("");
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [signInTo, setSignInTo] = useState<string | null | undefined>(undefined);
 
   const submit = async () => {
     if (role === "") return;
     setSubmitting(true);
     setError(null);
-    setSignInTo(undefined);
+    const invite = { email: email.trim(), role };
     try {
-      onInvited(await inviteToOrganization(email.trim(), role));
+      onInvited(await inviteToOrganization(invite.email, invite.role));
     } catch (err) {
-      if (needsOrganizationSignIn(err)) setSignInTo(organizationToSignInTo(err));
+      if (needsOrganizationSignIn(err)) {
+        const change: InvitationChange = { invite };
+        signInThenMake(PENDING_INVITATION_KEY, change, organizationId, selfId, organizationToSignInTo(err));
+        return;
+      }
       setError(err instanceof Error ? err.message : "The invitation failed");
     } finally {
       setSubmitting(false);
@@ -95,24 +105,7 @@ export default function InviteToOrganizationDialog({
             ))}
           </TextField>
           {role === "org_admin" && <Alert severity="warning">{ORG_ADMIN_BILLING_WARNING}</Alert>}
-          {error !== null && (
-            <Alert
-              severity="error"
-              action={
-                signInTo !== undefined && (
-                  <Button
-                    color="inherit"
-                    size="small"
-                    href={organizationSignInUrl(window.location.pathname, signInTo)}
-                  >
-                    Sign in
-                  </Button>
-                )
-              }
-            >
-              {error}
-            </Alert>
-          )}
+          {error !== null && <Alert severity="error">{error}</Alert>}
         </Stack>
       </DialogContent>
       <DialogActions>

@@ -562,12 +562,14 @@ export default function OrganizationUsersSettings({
       )}
       {invitesThroughDirectory && (
         <Box sx={{ mt: 4 }}>
-          <OrganizationInvitations version={invitationsRead} />
+          <OrganizationInvitations version={invitationsRead} organizationId={organization.id} selfId={selfId} />
         </Box>
       )}
       {invitingToOrganization && (
         <InviteToOrganizationDialog
           organizationName={organization.name}
+          organizationId={organization.id}
+          selfId={selfId}
           onInvited={(invitation) => {
             setInvitingToOrganization(false);
             setDone(`Invitation sent to ${invitation.email}.`);

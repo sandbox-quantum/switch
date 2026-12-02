@@ -643,25 +643,16 @@ describe("OrganizationUsersSettings", () => {
       expect(screen.queryByText(/revoked\./)).toBeNull();
     });
 
-    it("offers the organization sign-in when a revoke asks for it", async () => {
+    it("says the pending invitations are being read until they are", async () => {
       answerFetch({
         "GET /organizations/current/members": [200, [ME]],
-        "GET /organizations/current/invitations": [200, [PENDING]],
-        "DELETE /organizations/current/invitations/invitation_1": SIGN_IN_AGAIN,
+        "GET /organizations/current/invitations": [200, []],
       });
       renderPage(LINKED);
 
-      const row = await screen.findByTestId("invitation-invitation_1");
-      fireEvent.click(within(row).getByRole("button", { name: "Revoke" }));
-      const confirm = await screen.findByRole("dialog");
-      fireEvent.click(within(confirm).getByRole("button", { name: "Revoke" }));
-
-      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-      expect(screen.getByText("Sign in to your organization again.")).toBeTruthy();
-      expect(screen.getByRole("link", { name: "Sign in" }).getAttribute("href")).toContain(
-        "organization_id=org_EXAMPLE",
-      );
-      expect(screen.getByTestId("invitation-invitation_1")).toBeTruthy();
+      expect(await screen.findByLabelText("Reading the pending invitations")).toBeTruthy();
+      expect(await screen.findByText("No invitations waiting to be accepted.")).toBeTruthy();
+      expect(screen.queryByLabelText("Reading the pending invitations")).toBeNull();
     });
 
     it("offers the organization sign-in when reading the invitations asks for it", async () => {
@@ -678,24 +669,132 @@ describe("OrganizationUsersSettings", () => {
       expect(screen.queryByText("No invitations waiting to be accepted.")).toBeNull();
     });
 
-    it("offers the organization sign-in in the invite dialog, keeping what was typed", async () => {
-      answerFetch({
-        "GET /organizations/current/members": [200, [ME]],
-        "GET /organizations/current/invitations": [200, []],
-        "POST /organizations/current/invitations": SIGN_IN_AGAIN,
+    describe("across the admin's sign-in to the organization", () => {
+      const originalLocation = window.location;
+      const LOGIN = "/gateway/auth/oidc/login?next=%2Fsettings%2Forg%2Fusers&organization_id=org_EXAMPLE";
+      const kept = () => JSON.parse(window.sessionStorage.getItem("switch.pendingOrganizationInvitation")!);
+      const keep = (change: unknown) =>
+        window.sessionStorage.setItem(
+          "switch.pendingOrganizationInvitation",
+          JSON.stringify({ change, organizationId: "org-1", askedBy: "me", savedAt: Date.now() }),
+        );
+
+      beforeEach(() => {
+        window.sessionStorage.clear();
+        Object.defineProperty(window, "location", {
+          configurable: true,
+          writable: true,
+          value: { ...originalLocation, href: "", pathname: "/settings/org/users" },
+        });
       });
-      renderPage(LINKED);
-      await screen.findByTestId("row-me");
+      afterEach(() => {
+        Object.defineProperty(window, "location", { configurable: true, writable: true, value: originalLocation });
+      });
 
-      fireEvent.click(screen.getByRole("button", { name: "Invite users" }));
-      const dialog = await screen.findByRole("dialog", { name: "Invite to Acme" });
-      fireEvent.change(within(dialog).getByLabelText(/Email/), { target: { value: "pat@example.com" } });
-      choose("Role", "Viewer");
-      fireEvent.click(within(dialog).getByRole("button", { name: "Send invitation" }));
+      it("sends the admin to sign in, keeping the invitation", async () => {
+        answerFetch({
+          "GET /organizations/current/members": [200, [ME]],
+          "GET /organizations/current/invitations": [200, []],
+          "POST /organizations/current/invitations": SIGN_IN_AGAIN,
+        });
+        renderPage(LINKED);
+        await screen.findByTestId("row-me");
 
-      const signIn = await within(dialog).findByRole("link", { name: "Sign in" });
-      expect(signIn.getAttribute("href")).toContain("organization_id=org_EXAMPLE");
-      expect((within(dialog).getByLabelText(/Email/) as HTMLInputElement).value).toBe("pat@example.com");
+        fireEvent.click(screen.getByRole("button", { name: "Invite users" }));
+        const dialog = await screen.findByRole("dialog", { name: "Invite to Acme" });
+        fireEvent.change(within(dialog).getByLabelText(/Email/), { target: { value: " pat@example.com " } });
+        choose("Role", "Org Admin");
+        fireEvent.click(within(dialog).getByRole("button", { name: "Send invitation" }));
+
+        await waitFor(() => expect(window.location.href).toBe(LOGIN));
+        expect(kept()).toMatchObject({
+          change: { invite: { email: "pat@example.com", role: "org_admin" } },
+          organizationId: "org-1",
+          askedBy: "me",
+        });
+      });
+
+      it("sends a kept invitation on coming back", async () => {
+        keep({ invite: { email: "pat@example.com", role: "member" } });
+        const calls = answerFetch({
+          "GET /organizations/current/members": [200, [ME]],
+          "GET /organizations/current/invitations": [200, [PENDING]],
+          "POST /organizations/current/invitations": [201, PENDING],
+        });
+        renderPage(LINKED);
+
+        expect(await screen.findByText("Invitation sent to pat@example.com.")).toBeTruthy();
+        expect(calls.find((c) => c.method === "POST")?.body).toEqual({ email: "pat@example.com", role: "member" });
+        expect(window.sessionStorage.getItem("switch.pendingOrganizationInvitation")).toBeNull();
+      });
+
+      it("sends the admin to sign in for a resend, and resends on coming back", async () => {
+        answerFetch({
+          "GET /organizations/current/members": [200, [ME]],
+          "GET /organizations/current/invitations": [200, [PENDING]],
+          "POST /organizations/current/invitations/invitation_1/resend": SIGN_IN_AGAIN,
+        });
+        renderPage(LINKED);
+        const row = await screen.findByTestId("invitation-invitation_1");
+        fireEvent.click(within(row).getByRole("button", { name: "Resend" }));
+
+        await waitFor(() => expect(window.location.href).toBe(LOGIN));
+        expect(kept().change).toEqual({ resend: { id: "invitation_1", email: "pat@example.com" } });
+
+        cleanup();
+        vi.unstubAllGlobals();
+        const calls = answerFetch({
+          "GET /organizations/current/members": [200, [ME]],
+          "GET /organizations/current/invitations": [200, [PENDING]],
+          "POST /organizations/current/invitations/invitation_1/resend": [204, null],
+        });
+        renderPage(LINKED);
+        expect(await screen.findByText("Invitation sent to pat@example.com again.")).toBeTruthy();
+        expect(calls.filter((c) => c.method === "POST").map((c) => c.path)).toEqual([
+          "/organizations/current/invitations/invitation_1/resend",
+        ]);
+      });
+
+      it("sends the admin to sign in for a revoke, and revokes on coming back", async () => {
+        answerFetch({
+          "GET /organizations/current/members": [200, [ME]],
+          "GET /organizations/current/invitations": [200, [PENDING]],
+          "DELETE /organizations/current/invitations/invitation_1": SIGN_IN_AGAIN,
+        });
+        renderPage(LINKED);
+        const row = await screen.findByTestId("invitation-invitation_1");
+        fireEvent.click(within(row).getByRole("button", { name: "Revoke" }));
+        const confirm = await screen.findByRole("dialog");
+        fireEvent.click(within(confirm).getByRole("button", { name: "Revoke" }));
+
+        await waitFor(() => expect(window.location.href).toBe(LOGIN));
+        expect(kept().change).toEqual({ revoke: { id: "invitation_1", email: "pat@example.com" } });
+
+        cleanup();
+        vi.unstubAllGlobals();
+        const calls = answerFetch({
+          "GET /organizations/current/members": [200, [ME]],
+          "GET /organizations/current/invitations": [[200, [PENDING]], [200, []]],
+          "DELETE /organizations/current/invitations/invitation_1": [204, null],
+        });
+        renderPage(LINKED);
+        expect(await screen.findByText("Invitation to pat@example.com revoked.")).toBeTruthy();
+        expect(calls.some((c) => c.method === "DELETE")).toBe(true);
+      });
+
+      it("shows a kept change that still asks for a sign-in as a failure, without going round again", async () => {
+        keep({ revoke: { id: "invitation_1", email: "pat@example.com" } });
+        answerFetch({
+          "GET /organizations/current/members": [200, [ME]],
+          "GET /organizations/current/invitations": [200, [PENDING]],
+          "DELETE /organizations/current/invitations/invitation_1": SIGN_IN_AGAIN,
+        });
+        renderPage(LINKED);
+
+        expect(await screen.findByText("Sign in to your organization again.")).toBeTruthy();
+        expect(window.location.href).toBe("");
+        expect(screen.getByRole("link", { name: "Sign in" })).toBeTruthy();
+      });
     });
 
     it("can't be cancelled while the invitation is being sent", async () => {
