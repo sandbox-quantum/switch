@@ -386,10 +386,7 @@ class TemplateAgents:
             )
             try:
                 placement = await self._management.check_new_agent(
-                    tenant_id,
-                    owner_id,
-                    self._spec(plan, plan.machine, written),
-                    "template_run",
+                    tenant_id, owner_id, self._spec(plan, plan.machine, written)
                 )
             except AgentManagementRefused as refused:
                 problems.append(
@@ -561,6 +558,7 @@ class TemplateAgents:
             isolation=plan.isolation,
             start=True,
             skills=plan.skills,
+            from_template=True,
         )
 
     async def create(
@@ -581,7 +579,6 @@ class TemplateAgents:
                     owner_id,
                     self._spec(plan, agent.placement.machine_id, agent.directory),
                     self._protocol,
-                    "template_run",
                 )
                 created.append(
                     CreatedAgent(

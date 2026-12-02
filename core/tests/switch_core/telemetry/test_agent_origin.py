@@ -435,6 +435,7 @@ class TestDeclared:
                 "has_parent": False,
                 "placement": "none",
                 "created_by_buddy": True,
+                "from_template": False,
             },
         )
         validate(

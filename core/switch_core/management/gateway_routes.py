@@ -440,11 +440,17 @@ async def create_managed_agent(
     management: Management,
     protocol: Protocol,
 ) -> dict[str, Any]:
-    return _managed_agent(
-        await management.create_managed_agent(
-            session, require_tenant_id(), user.id, body, protocol, "gateway"
+    from switch_core.management.agent_operations import emit_create_refused
+    from switch_core.management.errors import ManagementError
+
+    try:
+        created = await management.create_managed_agent(
+            session, require_tenant_id(), user.id, body, protocol
         )
-    )
+    except ManagementError as exc:
+        emit_create_refused(exc.code, from_template=False, by_buddy=False)
+        raise
+    return _managed_agent(created)
 
 
 @router.put("/agents/{agent_id}")

@@ -393,17 +393,6 @@ PERSON_MILESTONE = one_of(
 # hand); `none` where the question does not apply or cannot be told.
 MILESTONE_ROUTE = one_of("buddy", "template", "manual", "none")
 
-# Why Switch refused to put a new agent on a device (`management/placement.py`).
-AGENT_PLACEMENT_REFUSAL = one_of(
-    "controller_offline",
-    "controller_revoked",
-    "provider_not_installed",
-    "provider_login_missing",
-    "provider_login_expired",
-    "other",
-)
-
-
 # Which decision backend a workspace's auto-route used: the server's own
 # decision service as its default, the workspace's own endpoint, or a choice
 # that service runs (Haiku, its self-hosted model, Gemini).
@@ -797,6 +786,61 @@ CATALOGUE: Mapping[str, Mapping[str, PropertyType]] = {
         # against by a person or another agent: the "Buddy built their first
         # agent" step, without an event of its own.
         "created_by_buddy": BOOLEAN,
+        # Made by a template run (`run_template`, or a template in Switch
+        # Console or the dashboard). With `created_by_buddy`, the route an
+        # agent came by: switch-buddy, a template, or by hand.
+        "from_template": BOOLEAN,
+    },
+    # A managed agent management would not create, by its reason code: a
+    # machine offline or revoked, a provider not installed or not signed in,
+    # no room on the machine. `other` for any code not listed. Where people
+    # stall between deciding on an agent and having one.
+    "agent_create_refused": {
+        "reason": one_of(
+            "controller_offline",
+            "controller_revoked",
+            "provider_not_installed",
+            "provider_version_unsupported",
+            "provider_login_missing",
+            "provider_login_expired",
+            "capacity_exceeded",
+            "machine_starting",
+            "not_found",
+            "validation_error",
+            "definition_invalid",
+            "forbidden",
+            "workspace_archived",
+            "account_suspended",
+            "other",
+        ),
+        "from_template": BOOLEAN,
+        "by_buddy": BOOLEAN,
+    },
+    # An agent posting for the first time, once per agent: the time from its
+    # creation to its first answer. Filtered on `created_by_buddy`, the
+    # time-to-value of switch-buddy's first agent. Per agent rather than a
+    # once-per-deployment milestone, so it counts on Switch Cloud too.
+    "agent_first_reply": {
+        "seconds_since_agent_created": NUMBER,
+        "agent_origin": AGENT_ORIGIN,
+        "created_by_buddy": BOOLEAN,
+        "from_template": BOOLEAN,
+        # Its owner's first agent other than a switch-buddy, decided here
+        # since events carry no owner: the first own agent's first answer.
+        "owners_first_agent": BOOLEAN,
+        # Time from the owner's account being created (about first sign-in)
+        # and from their switch-buddy being created (about onboarding
+        # starting); left out when it cannot be told.
+        "seconds_since_owner_joined": optional(NUMBER),
+        "seconds_since_buddy_created": optional(NUMBER),
+    },
+    # A turn an agent was asked to act on that ended without it posting, so
+    # its session host posted "I finished without replying." for it:
+    # `completed` when the turn ran to its end, `failed` when it failed.
+    # Recognised by the host's fixed wording; nothing of it is sent.
+    "agent_turn_unanswered": {
+        "outcome": one_of("completed", "failed"),
+        "agent_origin": AGENT_ORIGIN,
     },
     # An agent coming online: its first live connection. No "start source": the
     # server sees an authenticated connection whether a person launched the
@@ -1065,14 +1109,6 @@ CATALOGUE: Mapping[str, Mapping[str, PropertyType]] = {
         "provider": PROVIDER,
         "auth": one_of("ok", "missing", "expired", "unknown"),
         "placement": PLACEMENT,
-    },
-    # Switch refusing to put a new agent on a device, and why, from wherever
-    # it was asked: the web or Switch Console (`gateway`), an agent's tool, or
-    # a template run.
-    "agent_create_refused": {
-        "reason": AGENT_PLACEMENT_REFUSAL,
-        "via": one_of("gateway", "agent_tool", "template_run"),
-        "provider": PROVIDER,
     },
     # Adding people to a room refused because no messaging app carries it: a
     # room with no app can never gain a person, which looks like nobody

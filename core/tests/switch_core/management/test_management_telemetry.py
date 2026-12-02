@@ -7,6 +7,7 @@ from __future__ import annotations
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from switch_core.management import agent_operations
 from switch_core.telemetry.pseudonyms import Pseudonyms
 from tests.switch_core.management.harness import (
     Harness,
@@ -24,8 +25,11 @@ from tests.telemetry_records import RecordingSink, recording_telemetry
 @pytest.fixture
 def recorded(
     session_factory: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> tuple[Harness, RecordingSink]:
     telemetry, sink = recording_telemetry()
+    # A refused placement is reported through the process's telemetry.
+    monkeypatch.setattr(agent_operations, "current_telemetry", lambda: telemetry)
     return build_harness(session_factory, telemetry=telemetry), sink
 
 
@@ -93,6 +97,8 @@ async def test_a_placement_refused_from_the_gateway_is_counted_with_its_reason(
     assert refused.status_code == 409, refused.text
     assert created.status_code == 201, created.text
 
+    # Once, from the route that refused it, and not again from the
+    # placement check underneath.
     assert sink.events("agent_create_refused") == [
-        {"reason": "provider_login_expired", "via": "gateway", "provider": "claude"}
+        {"reason": "provider_login_expired", "from_template": False, "by_buddy": False}
     ]

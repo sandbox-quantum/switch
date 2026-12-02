@@ -96,7 +96,7 @@ class FakeManagement:
         return MACHINES
 
     async def check_new_agent(
-        self, tenant_id: str, owner_id: str, spec: NewManagedAgent, via: str
+        self, tenant_id: str, owner_id: str, spec: NewManagedAgent
     ) -> CheckedPlacement:
         machine = self._machine(spec.machine)
         if machine["state"] != "online":
@@ -127,12 +127,7 @@ class FakeManagement:
         )
 
     async def create_agent(
-        self,
-        tenant_id: str,
-        owner_id: str,
-        spec: NewManagedAgent,
-        protocol: Any,
-        via: str,
+        self, tenant_id: str, owner_id: str, spec: NewManagedAgent, protocol: Any
     ) -> dict[str, Any]:
         if spec.name in self.fail_create:
             raise AgentManagementRefused(

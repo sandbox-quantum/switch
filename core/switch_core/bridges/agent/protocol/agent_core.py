@@ -173,6 +173,7 @@ from switch_core.room_wide_mention import (
 from switch_core.security_events import SecuritySignal, log_security_event
 from switch_core.sessions.attachments import normalise_mime_type
 from switch_core.telemetry import TelemetryService, emit_after_commit, emit_safely
+from switch_core.telemetry.agent_replies import report_agent_reply
 from switch_core.telemetry.ages import age_days
 from switch_core.telemetry.attribution import current_attribution
 from switch_core.telemetry.buddies import Buddy, as_owners, find_buddy
@@ -574,6 +575,7 @@ class AgentCore:
         addressing_policy: AddressingPolicy | None = default_agent_policy(),
         registration_path: str = "other",
         placement: str = "none",
+        from_template: bool = False,
     ) -> RegistrationResult:
         """Register or re-register an agent.
 
@@ -739,6 +741,7 @@ class AgentCore:
                     "has_parent": parent_agent_id is not None,
                     "placement": placement,
                     "created_by_buddy": buddy is not None,
+                    "from_template": from_template,
                 },
             )
             if self.telemetry is not None:
@@ -746,7 +749,7 @@ class AgentCore:
                     "first_agent_registered", known_agent_type=runtime
                 )
             if parent_agent_id is None:
-                self._reach_own_agent_created(owner_id, buddy)
+                self._reach_own_agent_created(owner_id, buddy, from_template)
 
         async with self.session_factory() as session:
             registered = await self.agent_store.get(session, agent_id)
@@ -760,7 +763,7 @@ class AgentCore:
         )
 
     def _reach_own_agent_created(
-        self, owner_id: str | None, buddy: Buddy | None
+        self, owner_id: str | None, buddy: Buddy | None, from_template: bool
     ) -> None:
         """The owner's `own_agent_created` milestone for a new agent that is
         not a switch-buddy (nor a subagent, which its parent made): made by
@@ -772,7 +775,7 @@ class AgentCore:
             person, route = buddy.owner, "buddy"
         else:
             person = owner_id
-            route = "template" if template is not None else "manual"
+            route = "template" if template is not None or from_template else "manual"
         reach(
             self.telemetry,
             self.session_factory,
@@ -2218,6 +2221,11 @@ class AgentCore:
             )
         # A box start's first reply is timed from here (`agent_replies`).
         await agent_replied(agent_id, datetime.now(UTC))
+        telemetry = getattr(self, "telemetry", None)
+        if telemetry is not None and telemetry.enabled:
+            await report_agent_reply(
+                telemetry, self.session_factory, require_tenant_id(), agent_id, content
+            )
         return SentMessage(
             event_id=event_id,
             trust=_trust_feedback(
@@ -2403,6 +2411,16 @@ class AgentCore:
         except Exception:
             logger.warning(
                 "Failed to clear typing indicator for room %s", room_id, exc_info=True
+            )
+        telemetry = getattr(self, "telemetry", None)
+        if telemetry is not None and telemetry.enabled:
+            await report_agent_reply(
+                telemetry,
+                self.session_factory,
+                tenant_id,
+                agent_id,
+                "",
+                check_unanswered=False,
             )
         result: dict[str, object] = {
             "event_id": posted[0]["event_id"],

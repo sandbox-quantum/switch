@@ -42,7 +42,6 @@ from switch_core.archived_workspace import WORKSPACE_ARCHIVED, is_archived
 from switch_core.box_cluster import box_cluster_on, controller_backend, on_box
 from switch_core.bridges.agent.auth import ControllerPrincipal
 from switch_core.bridges.agent.protocol.agent_core import AgentCore, AgentExistsError
-from switch_core.bridges.agent.protocol.agent_management import CreateVia
 from switch_core.bridges.agent.protocol.controller_presence import (
     DETACH_DELETED,
     DETACH_UNASSIGNED,
@@ -134,7 +133,7 @@ from switch_core.providers.registry import (
     require_offered_provider,
 )
 from switch_core.telemetry.attribution import Attribution, current_attribution
-from switch_core.telemetry.catalogue import AGENT_PLACEMENT_REFUSAL, PROVIDER
+from switch_core.telemetry.catalogue import PROVIDER
 from switch_core.telemetry.milestones import reach
 from switch_core.telemetry.service import emit_safely_as
 from switch_core.user_changes import MACHINE, MANAGED_AGENT, UserChangePublisher
@@ -1106,23 +1105,6 @@ class ManagementService:
                 route="none",
                 source=current_attribution().source,
             )
-
-    def _report_create_refused(
-        self, code: str, via: CreateVia, provider: str, owner_id: str
-    ) -> None:
-        """`agent_create_refused` for a new agent placement refused."""
-        if self.telemetry is None or not self.telemetry.enabled:
-            return
-        emit_safely_as(
-            self.telemetry,
-            "agent_create_refused",
-            Attribution(source=current_attribution().source, person=owner_id),
-            {
-                "reason": code if code in AGENT_PLACEMENT_REFUSAL.values else "other",
-                "via": via,
-                "provider": provider,
-            },
-        )
 
     def _report_changes_nothing(
         self,
@@ -2462,12 +2444,7 @@ class ManagementService:
         provider: str,
         *,
         check_placement: bool,
-        refused_via: CreateVia | None,
     ) -> AgentController | None:
-        """The controller an agent is to run on, checked as its owner's and,
-        with `check_placement`, as able to take it now. `refused_via` says
-        where a new agent was asked for, so a placement refused is counted
-        (`agent_create_refused`); None for an existing agent changing."""
         if controller_id is None:
             return None
         controller = await self.owned_controller(
@@ -2489,29 +2466,22 @@ class ManagementService:
                 if controller.kind == "ec2"
                 else None
             )
-            try:
-                require_placement(
-                    controller,
-                    provider,
-                    leases=await self.leases(session),
-                    now=self.now(),
-                    interval_seconds=attached_report_within_s(
-                        controller, self.settings.status_interval_seconds
-                    ),
-                    waking=machine is not None
-                    and machine.desired_state == "running"
-                    and machine.state != "ready",
-                    box_starting=machine is not None
-                    and machine.backend == "box"
-                    and machine.desired_state == "running"
-                    and machine.state != "ready",
-                )
-            except ManagementError as refused:
-                if refused_via is not None:
-                    self._report_create_refused(
-                        refused.code, refused_via, provider, owner_id
-                    )
-                raise
+            require_placement(
+                controller,
+                provider,
+                leases=await self.leases(session),
+                now=self.now(),
+                interval_seconds=attached_report_within_s(
+                    controller, self.settings.status_interval_seconds
+                ),
+                waking=machine is not None
+                and machine.desired_state == "running"
+                and machine.state != "ready",
+                box_starting=machine is not None
+                and machine.backend == "box"
+                and machine.desired_state == "running"
+                and machine.state != "ready",
+            )
         return controller
 
     async def _bump_and_collect(
@@ -2628,7 +2598,6 @@ class ManagementService:
         tenant_id: str,
         owner_id: str,
         request: CreateManagedAgentRequest,
-        via: CreateVia,
     ) -> None:
         """The checks `create_managed_agent` makes before it registers
         anything, raising as it would, with nothing created."""
@@ -2641,7 +2610,6 @@ class ManagementService:
             request.controller_id,
             request.definition.provider,
             check_placement=True,
-            refused_via=via,
         )
         try:
             normalise_icon_url(request.icon_url)
@@ -2655,7 +2623,8 @@ class ManagementService:
         owner_id: str,
         request: CreateManagedAgentRequest,
         protocol: AgentCore,
-        via: CreateVia,
+        *,
+        from_template: bool = False,
     ) -> dict[str, Any]:
         """Register a new agent through the known-agent spec for its provider,
         and place it. Placement is checked before anything is registered, so a
@@ -2669,7 +2638,6 @@ class ManagementService:
             request.controller_id,
             request.definition.provider,
             check_placement=True,
-            refused_via=via,
         )
         definition = with_directory(request.definition, controller, request.name)
         try:
@@ -2698,6 +2666,7 @@ class ManagementService:
                 models=spec.models,
                 metadata=metadata,
                 owner_id=owner_id,
+                from_template=from_template,
             )
         except AgentExistsError as exc:
             raise ManagementError(409, reason_codes.VALIDATION_ERROR, str(exc)) from exc
@@ -2791,7 +2760,6 @@ class ManagementService:
             provider,
             check_placement=existing.controller_id != target_controller_id
             or (target_state == "running" and existing.desired_state != "running"),
-            refused_via=None,
         )
 
     async def patch_managed_agent(
@@ -2881,7 +2849,6 @@ class ManagementService:
             target.controller_id,
             definition.provider,
             check_placement=moved or to_running,
-            refused_via=None,
         )
         directory = definition.directory
         if (
