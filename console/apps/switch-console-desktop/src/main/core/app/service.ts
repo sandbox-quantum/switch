@@ -212,7 +212,7 @@ class AppService implements IInitializable, IDisposable {
     if (!isAllowedExternalUrl(url)) {
       throw new Error(
         `Protocol "${parsedUrl.protocol}" is not allowed. Only http, https, ` +
-          `slack, mattermost and discord URLs are permitted.`
+          `slack, mattermost, discord, msteams and tg URLs are permitted.`
       );
     }
     await shell.openExternal(url);

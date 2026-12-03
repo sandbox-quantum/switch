@@ -18,6 +18,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from starlette.responses import JSONResponse, RedirectResponse
 
+from switch_core.authz import ORGANIZATION_ADMIN_ROLE
 from switch_core.clients.client_lifecycle_service import ClientLifecycleService
 from switch_core.config import SwitchConfig
 from switch_core.db.models import TENANT_ZERO_ID, User
@@ -78,6 +79,7 @@ from switch_core.observability.catalogue import (
 )
 from switch_core.observability.metrics import metrics
 from switch_core.organization_directory import (
+    DirectoryMembership,
     DirectoryUnavailable,
     OrganizationDirectory,
 )
@@ -224,6 +226,7 @@ def _loopback_return_to(value: str) -> str:
 
 
 async def _bring_in_organizations(
+    session: AsyncSession,
     session_factory: async_sessionmaker[AsyncSession],
     organization_directory: OrganizationDirectory,
     client_lifecycle: ClientLifecycleService,
@@ -237,8 +240,9 @@ async def _bring_in_organizations(
     authorization reads Switch's rows, each organization's change commits on
     its own, and an organization left behind is caught up at the next
     sign-in. Both are logged. Then it links each directory organization of
-    theirs that no organization here follows (`_link_organizations`), and sets
-    up each linked organization's workspace (`_ensure_workspace`)."""
+    theirs that no organization here follows (`_link_organizations`), sets
+    up each linked organization's workspace (`_ensure_workspace`), and records
+    the organization they created (`_record_created_organization`)."""
     try:
         memberships = await organization_directory.memberships_at_sign_in(subject)
     except DirectoryUnavailable as error:
@@ -278,6 +282,54 @@ async def _bring_in_organizations(
         await _ensure_workspace(
             session_factory, client_lifecycle, user_store, user, organization_id
         )
+    await _record_created_organization(
+        session, organization_directory, user_store, user, subject, memberships
+    )
+
+
+async def _record_created_organization(
+    session: AsyncSession,
+    organization_directory: OrganizationDirectory,
+    user_store: UserStore,
+    user: User,
+    subject: str,
+    memberships: list[DirectoryMembership],
+) -> None:
+    """Record the first organization that the person is `org_admin` of and
+    created (`created_by`). The session then stops offering to create one
+    while they have a workspace. It reads only while none is recorded. An
+    organization that can't be read is logged and skipped, and the next
+    sign-in reads again. `session` is the sign-in's own, and a failed write
+    rolls back alone (a savepoint), so the sign-in goes on."""
+    if user.created_directory_organization_id is not None:
+        return
+    for membership in memberships:
+        if membership.role != ORGANIZATION_ADMIN_ROLE:
+            continue
+        workos_organization_id = membership.workos_organization_id
+        try:
+            creator = await organization_directory.created_by(workos_organization_id)
+        except DirectoryUnavailable as error:
+            logger.warning(
+                "Could not read who created WorkOS organization %s at sign-in: %s",
+                workos_organization_id,
+                error.message,
+            )
+            continue
+        if creator != subject:
+            continue
+        try:
+            async with session.begin_nested():
+                await user_store.record_created_directory_organization(
+                    session, user, workos_organization_id
+                )
+        except SQLAlchemyError:
+            logger.exception(
+                "Could not record user %s as the creator of WorkOS organization %s",
+                user.id,
+                workos_organization_id,
+            )
+        return
 
 
 async def _link_organizations(
@@ -802,6 +854,7 @@ async def oidc_callback(
                 )
         emit_safely(current_telemetry(), "signed_in", {"method": method})
     await _bring_in_organizations(
+        session,
         session_factory,
         organization_directory,
         client_lifecycle,

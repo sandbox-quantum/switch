@@ -413,6 +413,24 @@ describe("ChatsPage", () => {
     expect(open.getAttribute("href")).toBe("https://chat.example/acme/channels/sprint");
   });
 
+  it("opens a Discord channel in the Discord app, with the web page one click away", async () => {
+    api.fetchRoom.mockResolvedValue({
+      name: "Sprint Room",
+      can_manage: true,
+      bridge_id: "b1",
+      bridge_type: "discord",
+      external_channel_url: "https://discord.com/channels/1/2",
+    } as never);
+    renderAt("/chats/rooms/sprint", storeWith([]));
+    expect(await screen.findByText(/conversation is on/)).toBeTruthy();
+    const open = screen.getByRole("link", { name: /^Open in discord$/i });
+    expect(open.getAttribute("href")).toBe("discord://-/channels/1/2");
+    expect(open.getAttribute("target")).toBeNull();
+    const browser = screen.getByRole("link", { name: "Open in browser" });
+    expect(browser.getAttribute("href")).toBe("https://discord.com/channels/1/2");
+    expect(browser.getAttribute("target")).toBe("_blank");
+  });
+
   it("offers no join for a room on a messaging app", async () => {
     api.fetchRoom.mockResolvedValue({
       name: "Town Square",

@@ -222,6 +222,20 @@ version of their own to them without also giving them a release of their own.
   again".
   `switch-link-workos organization` now refuses a WorkOS organization that
   Switch Trust did not make.
+- **A member of a linked organization can create their own.** Where
+  organizations are created through Switch Trust (`MEMBERS_SERVICE_URL`),
+  `POST /organizations` no longer refuses someone who is already in another
+  organization there, and the account menu offers "Create organization" to
+  them. Sign-in records the organization that a person created in either
+  product. The menu then stops offering "Create organization" to them
+  while they have a workspace. Switch's own creation limits still apply.
+  Someone in no workspace who is in an organization that they didn't
+  create, and that did not link, still sees "Switch Rooms couldn't connect
+  your organization". The onboarding form checks the name with the same
+  rules as the rename. It sends the name trimmed and in NFC. An Org Admin of
+  any linked organization can no longer remove themselves (409, "Ask another Org Admin to remove you."). Switch
+  Trust refused that anyway. The leave route tells them that the directory
+  keeps their place.
 - **A linked organization's name stays the same in Switch and in its
   account settings.** An Org Admin's rename from the Organization General
   page goes to the organization's account service (`MEMBERS_SERVICE_URL`),
@@ -265,23 +279,43 @@ version of their own to them without also giving them a release of their own.
   accepting the license answers 409 with `code: "license_first"` beside the
   sentence in `detail`, so a client can show the license instead of the
   refusal.
+- **The dashboard's New agent dialog no longer links to adding an agent that
+  runs elsewhere.** "Add an agent that runs elsewhere" is gone from its footer;
+  the Agents page still offers that dialog from Add agent where agent
+  management is off. Under "Runs on your Switch Cloud device." the dialog now
+  also says "To run agents on any device, use the CLI.", and the CLI link
+  opens Add device, with its enrollment code and install commands, in the New
+  agent dialog's place. Once the person has added a device of their own, from
+  Switch Console or the CLI, the dialog offers a Run location to choose between
+  Switch Cloud, listed first, and those devices, instead of placing every agent
+  on Switch Cloud.
+- **The dashboard opens a channel in the messaging app's desktop app.** Open
+  Discord, Open Slack and the rest (switch-buddy's private channel, a room
+  whose conversation is on a messaging app, and a messaging app's Open in the
+  messaging-apps page) now open Slack, Discord, Teams, Telegram or Mattermost
+  in its desktop app. Discord opened in the browser even with the app
+  installed, Teams and Telegram went through their web launch page first, and
+  Slack and Mattermost opened nothing without the app. A web page cannot tell
+  whether the app is installed, so the web address for the same channel is
+  offered beside it ("or open in browser").
 - **Adding Switch's own messaging app no longer stops on a confirmation
   page.** After approving the app on Slack, Discord or Teams, the workspace is
-  connected straight away. Started from the dashboard, the install now leaves
-  in the same tab and comes back to the page it started on, with the outcome in
-  its address: `messaging_install` (`connected`, `cancelled` or `failed`),
-  `messaging_platform`, and `messaging_bridge_id` or `messaging_error`. Started
-  from Switch Console, the tab says it is connected and to go back to Console.
-  `POST /gateway/messaging-apps/{platform}/install` takes an optional
-  `return_to` path, which is accepted only on one of the server's own origins.
-  The `/messaging/{platform}/oauth/confirm` route is gone. The page showed
-  whoever approved on the platform which Switch organisation the workspace
-  would join, and that is no longer shown.
+  connected straight away. The install runs in a tab of its own, from the
+  dashboard as from Switch Console, and ends on a page saying it is connected;
+  a tab the dashboard opened closes itself there. The
+  `/messaging/{platform}/oauth/confirm` route is gone. The page showed whoever
+  approved on the platform which Switch organisation the workspace would join,
+  and that is no longer shown.
 - **The dashboard's switch-buddy setup walks through one dialog.** Connecting
   a messaging app, linking your account on it and creating the private channel
-  happen in a single dialog that moves on by itself, and reopens on the next
-  step when an install comes back from the platform's page. The messaging-apps
-  page says how an install that came back there went.
+  happen in a single dialog that moves on by itself as soon as the new
+  connection shows up.
+- **Where organizations are kept in WorkOS, the dashboard asks everyone for the
+  license.** Each signed-in person who has not accepted the current license
+  sees the license page once before the dashboard, even with the
+  `gateway_onboarding` flag off. That includes operators and people who joined
+  by an invitation or an organization link. When the license changes, the
+  dashboard asks again. Without the flag, it asks nothing about the team.
 - **On Discord, what answers a channel message stays in the channel.** A turn's
   status, a command's result, the replies Switch posts for an agent and its
   notices no longer open a new thread under the message: they go beside it,
@@ -305,6 +339,14 @@ version of their own to them without also giving them a release of their own.
   (right-click or long-press → Apps → View activity), privately, for any
   message that asked an agent something. An agent's greeting in the channel, `!help`, and the log
   opened from a running line each say where to find it.
+- **A Slack turn that finishes leaves no "Worked for…" message behind.** Once
+  a turn completes, its activity message ("Worked for 12s. 2 tool calls.") is
+  deleted and ✅ takes the place of 👀 on the message that asked, so the thread
+  and Slack's Activity view read question, answer. A turn that failed or was
+  stopped keeps its message, which says what did not happen. A deletion Slack
+  refuses is logged at warning and tried again; the message meanwhile shows
+  the turn as it was last drawn. The finished turn's tool calls are no longer
+  in Slack; the session in Console still has them.
 - **An answered Discord approval or question leaves a one-line record** ("Approved
   by @kim · Allow once · request `A3`", "Expired before it was answered") in
   place of the card, instead of disappearing. Cards whose options are on
@@ -6093,6 +6135,10 @@ version of their own to them without also giving them a release of their own.
 
 #### Changed
 
+- **Teams, Telegram and Mattermost channels open in their desktop app too.**
+  Like Slack and Discord already did, a room's channel opens in the Teams,
+  Telegram or Mattermost app when it is installed, and on the web otherwise,
+  instead of always going through the browser.
 - **Installing Switch's own app turns channel creation on.** A Slack, Discord
   or Teams workspace connected through the official app now lets Switch create
   a room's channel from the start, so switch-buddy's private channel and new

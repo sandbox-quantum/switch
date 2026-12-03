@@ -172,15 +172,12 @@ export type ConnectMessagingAppHost = {
 export const ConnectMessagingAppDialog = observer(function ConnectMessagingAppDialog({
   host,
   platform,
-  notice,
   onConnected,
   onClose,
 }: {
   host: ConnectMessagingAppHost;
   /** Only this platform, chosen before the dialog opened. */
   platform?: string;
-  /** Said first: why the person is here again, such as an install that came back cancelled; null for nothing. */
-  notice: string | null;
   onConnected: (app: ConnectedMessagingApp) => void;
   onClose: () => void;
 }) {
@@ -395,7 +392,6 @@ export const ConnectMessagingAppDialog = observer(function ConnectMessagingAppDi
         <>
           <DialogContentArea className="pt-0">
             <div className="flex w-full flex-col gap-5">
-              {notice && <p className="text-sm text-destructive">{notice}</p>}
               {host.blocker && <p className="text-xs text-destructive">{host.blocker}</p>}
 
               {installableQuery.isError && (

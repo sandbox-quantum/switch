@@ -275,10 +275,14 @@ class _AgentGroup:
 
 
 # Reactions on the message an SDK turn is handling: one for work under way,
-# one for a prompt the agent is holding behind something else.
+# one for a prompt the agent is holding behind something else, and the one
+# left for good once a finished turn's status has come down
+# (`removes_finished_status`).
 _REACTION: dict[ActivityMark, str] = {
     "working": "eyes",
     "queued": "hourglass_flowing_sand",
+    "done": "white_check_mark",
+    "stopped": "black_square_for_stop",
 }
 
 
@@ -830,6 +834,14 @@ class SlackAdapter(PlatformAdapter):
     #: message sent as a real member; `chat:write.customize` is not that, and
     #: the typing indicator has always been posted and deleted this way.
     removes_answered_cards: ClassVar[bool] = True
+
+    #: A turn's activity is a message of its own in the thread, and Slack's
+    #: Activity and Threads views list every one of them. Once the reply is
+    #: there, "Worked for 12s. 2 tool calls." is only in the way, so it is
+    #: deleted and the asking message keeps a checkmark instead. A turn that
+    #: failed or was stopped keeps its message: it says what did not happen.
+    removes_finished_status: ClassVar[bool] = True
+    keeps_stopped_status: ClassVar[bool] = True
 
     #: Every publication carries its token in `block_id` and in the message's
     #: metadata, so a status is as findable as a card despite printing no
@@ -2165,8 +2177,10 @@ class SlackAdapter(PlatformAdapter):
     ) -> None:
         """Stop the stream, and settle it only once Slack says it is stopped.
 
-        The turn is over and the plan is the record of what it did, so unlike
-        the old progress card there is nothing here to delete.
+        The turn is over and the plan is the record of what it did, so there is
+        nothing here to delete. The publisher does not draw a turn that ended
+        well a last time: it deletes the message (`removes_finished_status`),
+        and `remove_publication` closes the stream on the way.
 
         A refused stop is the publication failing rather than a detail to log.
         The publisher records a turn as ended on a draw that reported success
@@ -2882,6 +2896,7 @@ class SlackAdapter(PlatformAdapter):
         if not ts:
             raise RemovalFailed(f"Not a Slack message reference: {message_ref}.")
 
+        await self._stop_stream_being_removed(self._web_client, message_ref)
         try:
             await self._web_client.chat_delete(channel=channel_id, ts=ts)
         except SlackApiError as error:
@@ -2906,6 +2921,34 @@ class SlackAdapter(PlatformAdapter):
             # also look like.
             logger.warning(
                 "Slack card %s was already gone when it was taken back.", message_ref
+            )
+        self._unredrawable.pop(message_ref, None)
+
+    async def _stop_stream_being_removed(
+        self, client: AsyncWebClient, message_ref: str
+    ) -> None:
+        """Close the activity stream in a message about to be deleted, if any.
+
+        A turn that ends well has its message deleted rather than drawn a last
+        time (`removes_finished_status`), so nothing else closes its stream.
+        Closing it first means a deletion Slack refuses leaves a message that
+        has stopped, rather than one spinning over a turn that is over.
+
+        The stream is forgotten either way: the message is going, and a stop
+        Slack refuses is said out loud rather than allowed to hold the deletion
+        up, which is what the reader is owed.
+        """
+        stream = self._streams.pop(message_ref, None)
+        if stream is None:
+            return
+        try:
+            await client.chat_stopStream(channel=stream.channel_id, ts=stream.ts)
+        except SlackApiError as error:
+            logger.warning(
+                "Slack would not close the activity stream %s before it is "
+                "deleted (%s); deleting it anyway.",
+                message_ref,
+                error.response.get("error"),
             )
 
     # ── Typing ───────────────────────────────────────────────────────────────

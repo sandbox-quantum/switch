@@ -128,6 +128,7 @@ function signedInAs(
       }),
     ],
     "/feature-flags": [200, { flags: flags.map((key) => ({ key, enabled: true })) }],
+    "/auth/me/license": [200, { version: "v1", accepted_version: "v1", accepted_at: null }],
     "/organizations": [
       200,
       [
@@ -1166,6 +1167,16 @@ describe("the layout", () => {
 
     it("offers to create an organization to someone whose workspace has none", async () => {
       mockFetch(signedInAs("member", { inOrganization: false }));
+      renderAt("/agents");
+      fireEvent.click(await screen.findByRole("button", { name: "Account menu" }));
+      expect(await screen.findByRole("menuitem", { name: "Create organization" })).toBeTruthy();
+    });
+
+    it("offers to create an organization to a member of one in the shared account, when the server allows it", async () => {
+      const routes = signedInAs("member");
+      const [, answered] = routes["/auth/session"];
+      routes["/auth/session"] = [200, { ...(answered as Session), organizations_in_directory: true }];
+      mockFetch(routes);
       renderAt("/agents");
       fireEvent.click(await screen.findByRole("button", { name: "Account menu" }));
       expect(await screen.findByRole("menuitem", { name: "Create organization" })).toBeTruthy();

@@ -83,7 +83,6 @@ from switch_core.bridges.collaboration.install import (
 )
 from switch_core.bridges.collaboration.install_state import (
     InstallState,
-    InstallStateError,
     mint,
     mint_compact,
     verify,
@@ -330,28 +329,15 @@ class MessagingInstallService:
     def platforms(self) -> list[str]:
         return self._installers.platforms()
 
-    async def begin(
-        self,
-        session: AsyncSession,
-        *,
-        platform: str,
-        user_id: str,
-        return_to: str | None,
-    ) -> str:
+    async def begin(self, session: AsyncSession, *, platform: str, user_id: str) -> str:
         """Start an install and return where to send the browser.
 
         Runs on the caller's own scoped session, so the tenant recorded is the
         tenant they are authenticated for and there is no parameter through
         which they could name another.
-
-        `return_to` is the dashboard URL the callback sends the browser back
-        to, already checked against the server's own origins by the caller, or
-        None when there is no page to return to. It rides in the signed state.
         """
         installer = self._installers.get(platform)
-        token = await self._mint_state(
-            session, platform=platform, user_id=user_id, return_to=return_to
-        )
+        token = await self._mint_state(session, platform=platform, user_id=user_id)
         return installer.authorize_url(
             state=token, redirect_uri=self._redirect_uri(platform)
         )
@@ -361,9 +347,7 @@ class MessagingInstallService:
     ) -> ClaimLink:
         """`begin`, for a platform installed by claim: the link and its code."""
         installer = self._installers.get(platform)
-        token = await self._mint_state(
-            session, platform=platform, user_id=user_id, return_to=None
-        )
+        token = await self._mint_state(session, platform=platform, user_id=user_id)
         return ClaimLink(
             url=installer.authorize_url(
                 state=token, redirect_uri=self._redirect_uri(platform)
@@ -373,22 +357,14 @@ class MessagingInstallService:
         )
 
     async def _mint_state(
-        self,
-        session: AsyncSession,
-        *,
-        platform: str,
-        user_id: str,
-        return_to: str | None,
+        self, session: AsyncSession, *, platform: str, user_id: str
     ) -> str:
         installer = self._installers.get(platform)
         state = await self._store.start_install(
             session, platform=platform, user_id=user_id
         )
         signed = InstallState(
-            tenant_id=state.tenant_id,
-            state_id=state.id,
-            platform=platform,
-            return_to=return_to,
+            tenant_id=state.tenant_id, state_id=state.id, platform=platform
         )
         if installer.state_format == "compact":
             return mint_compact(signed, keyring=self._keyring)
@@ -409,19 +385,6 @@ class MessagingInstallService:
     async def install_platform(self, session: AsyncSession, *, install_id: str) -> str:
         """Which platform one of the bound tenant's installs belongs to, or raise."""
         return (await self._store.get(session, install_id=install_id)).platform
-
-    def return_to(self, state_token: str) -> str | None:
-        """Where a state says to send the browser once the callback is done.
-
-        None when the state names no page, and when it does not verify: an
-        unsigned URL is nowhere trusted to send anyone. Only reads the
-        signature, so it can be asked on every outcome — the platform's own
-        refusal included — without spending the state.
-        """
-        try:
-            return verify(state_token, keyring=self._keyring).return_to
-        except InstallStateError:
-            return None
 
     async def complete(
         self, *, platform: str, code: str, state_token: str

@@ -42,14 +42,6 @@ nothing about the platform: that is implied by the key, which is derived per
 platform, so a token minted for one platform is simply unsigned to another.
 Ninety-six bits of MAC is ample for a token that is also single use and dead
 in ten minutes.
-
-**The full form also carries where to send the browser afterwards**, when the
-install was started from a dashboard page (`return_to`, an absolute URL on one
-of the server's own origins, checked when the install starts). Inside the
-signature, so the callback can trust it on every outcome — the platform's own
-refusal included — without anything else to look up. Written only when set, so
-a state minted before it existed verifies unchanged. The compact form never
-carries one: a claim is finished in the chat, not in a browser.
 """
 
 from __future__ import annotations
@@ -94,15 +86,12 @@ class InstallState:
     `tenant_id` is trusted *because* the signature verified, and is bound to
     the session before anything else happens. `state_id` names the row to burn.
     `platform` is carried so the callback route's own path cannot be used to
-    redeem a state minted for a different platform. `return_to` is the
-    dashboard URL to send the browser back to, or None when there is no page
-    to return to (Switch Console opens the system browser).
+    redeem a state minted for a different platform.
     """
 
     tenant_id: str
     state_id: str
     platform: str
-    return_to: str | None
 
 
 def _verification_keys(keyring: Keyring) -> list[bytes]:
@@ -126,10 +115,13 @@ def _unb64(encoded: str) -> bytes:
 
 def mint(state: InstallState, *, keyring: Keyring) -> str:
     """Sign a state for the platform to hand back to us unchanged."""
-    fields = {"tid": state.tenant_id, "sid": state.state_id, "plat": state.platform}
-    if state.return_to is not None:
-        fields["ret"] = state.return_to
-    payload = _b64(json.dumps(fields, separators=(",", ":"), sort_keys=True).encode())
+    payload = _b64(
+        json.dumps(
+            {"tid": state.tenant_id, "sid": state.state_id, "plat": state.platform},
+            separators=(",", ":"),
+            sort_keys=True,
+        ).encode()
+    )
     signature = hmac.new(
         keyring.derive(Purpose.INSTALL_STATE), payload.encode(), hashlib.sha256
     )
@@ -164,16 +156,12 @@ def verify(token: str, *, keyring: Keyring) -> InstallState:
 
     try:
         decoded = json.loads(_unb64(payload))
-        return_to = decoded.get("ret")
-        if return_to is not None and not isinstance(return_to, str):
-            raise TypeError("ret is not a string")
         return InstallState(
             tenant_id=decoded["tid"],
             state_id=decoded["sid"],
             platform=decoded["plat"],
-            return_to=return_to,
         )
-    except (ValueError, KeyError, TypeError, AttributeError):
+    except (ValueError, KeyError, TypeError):
         raise InstallStateError("install state is malformed") from None
 
 
@@ -190,13 +178,10 @@ def _compact_mac(key: bytes, platform: str, body: bytes) -> bytes:
 def mint_compact(state: InstallState, *, keyring: Keyring) -> str:
     """Sign a state short enough to ride in a 64-character deep link.
 
-    Both ids must be UUIDs, which every tenant and state row is in production,
-    and there is no room for a `return_to`. Anything else is a programming
-    error rather than a state to mint, and raises `ValueError` instead of
-    producing a token that could not round-trip.
+    Both ids must be UUIDs, which every tenant and state row is in production.
+    Anything else is a programming error rather than a state to mint, and
+    raises `ValueError` instead of producing a token that could not round-trip.
     """
-    if state.return_to is not None:
-        raise ValueError("a compact install state cannot carry a return_to")
     body = uuid.UUID(state.tenant_id).bytes + uuid.UUID(state.state_id).bytes
     mac = _compact_mac(keyring.derive(Purpose.INSTALL_STATE), state.platform, body)
     return f"{_COMPACT_PREFIX}{_b64(body + mac)}"
@@ -234,5 +219,4 @@ def verify_compact(token: str, *, platform: str, keyring: Keyring) -> InstallSta
         tenant_id=str(uuid.UUID(bytes=body[:16])),
         state_id=str(uuid.UUID(bytes=body[16:])),
         platform=platform,
-        return_to=None,
     )

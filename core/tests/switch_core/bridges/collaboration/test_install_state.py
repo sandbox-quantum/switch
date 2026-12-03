@@ -30,15 +30,7 @@ _MASTER = "a" * 40
 _KEYRING = Keyring.parse(f"k1:{_MASTER}", legacy_secret=None)
 _LEGACY = "test-jwt-secret"
 
-_STATE = InstallState(
-    tenant_id="tenant-a", state_id="state-1", platform="slack", return_to=None
-)
-_RETURNING = InstallState(
-    tenant_id="tenant-a",
-    state_id="state-1",
-    platform="slack",
-    return_to="https://dash.example/settings?tab=messaging",
-)
+_STATE = InstallState(tenant_id="tenant-a", state_id="state-1", platform="slack")
 
 
 def test_a_minted_state_verifies_back_to_what_went_in() -> None:
@@ -49,55 +41,6 @@ def test_the_token_is_safe_in_a_url() -> None:
     """It travels as a query parameter through a redirect the platform builds."""
     token = mint(_STATE, keyring=_KEYRING)
     assert all(c.isalnum() or c in "-_." for c in token)
-
-
-class TestTheReturnURL:
-    def test_it_round_trips_inside_the_signature(self) -> None:
-        assert verify(mint(_RETURNING, keyring=_KEYRING), keyring=_KEYRING) == (
-            _RETURNING
-        )
-
-    def test_it_is_not_written_when_there_is_none(self) -> None:
-        """So a state without one is byte for byte what was minted before
-        the field existed."""
-        payload = mint(_STATE, keyring=_KEYRING).removeprefix("v1.").split(".")[0]
-        assert "ret" not in json.loads(base64.urlsafe_b64decode(payload + "=="))
-
-    def test_a_state_minted_before_it_existed_still_verifies(self) -> None:
-        payload = (
-            base64.urlsafe_b64encode(
-                json.dumps(
-                    {"plat": "slack", "sid": "state-1", "tid": "tenant-a"},
-                    separators=(",", ":"),
-                    sort_keys=True,
-                ).encode()
-            )
-            .decode()
-            .rstrip("=")
-        )
-        key = _KEYRING.derive(Purpose.INSTALL_STATE)
-        signature = (
-            base64.urlsafe_b64encode(
-                hmac.new(key, payload.encode(), hashlib.sha256).digest()
-            )
-            .decode()
-            .rstrip("=")
-        )
-
-        assert verify(f"v1.{payload}.{signature}", keyring=_KEYRING) == _STATE
-
-    def test_an_edited_return_url_is_refused(self) -> None:
-        """What keeps the callback's redirect from being an open one."""
-        token = mint(_RETURNING, keyring=_KEYRING)
-        payload, signature = token.removeprefix("v1.").split(".")
-        decoded = json.loads(base64.urlsafe_b64decode(payload + "=="))
-        decoded["ret"] = "https://evil.example/"
-        forged = (
-            base64.urlsafe_b64encode(json.dumps(decoded).encode()).decode().rstrip("=")
-        )
-
-        with pytest.raises(InstallStateError):
-            verify(f"v1.{forged}.{signature}", keyring=_KEYRING)
 
 
 class TestForgery:
@@ -223,7 +166,6 @@ class TestTheCompactForm:
         tenant_id="3f1c2a8e-7b4d-4e0a-9c6f-1d2e3f4a5b6c",
         state_id="a0b1c2d3-e4f5-4a6b-8c7d-9e0f1a2b3c4d",
         platform="telegram",
-        return_to=None,
     )
 
     def test_it_verifies_back_to_what_went_in(self) -> None:
@@ -277,19 +219,6 @@ class TestTheCompactForm:
         would verify to different ids."""
         with pytest.raises(ValueError):
             mint_compact(_STATE, keyring=_KEYRING)
-
-    def test_it_cannot_carry_a_return_url(self) -> None:
-        """A claim is finished in the chat, and the form has no room for one."""
-        with pytest.raises(ValueError):
-            mint_compact(
-                InstallState(
-                    tenant_id=self._STATE.tenant_id,
-                    state_id=self._STATE.state_id,
-                    platform="telegram",
-                    return_to="https://dash.example/",
-                ),
-                keyring=_KEYRING,
-            )
 
     def test_a_token_minted_before_a_rotation_still_verifies(self) -> None:
         rotated = Keyring.parse(f"k2:{'c' * 40},k1:{_MASTER}", legacy_secret=None)

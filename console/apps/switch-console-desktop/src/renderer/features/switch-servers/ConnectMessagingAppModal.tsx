@@ -135,7 +135,6 @@ export const ConnectMessagingAppModal = observer(function ConnectMessagingAppMod
     <ConnectMessagingAppDialog
       host={host}
       platform={platform}
-      notice={null}
       onConnected={finish}
       onClose={onClose}
     />

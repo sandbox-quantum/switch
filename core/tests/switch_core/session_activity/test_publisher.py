@@ -960,14 +960,20 @@ async def test_a_turn_waiting_on_a_request_says_so_until_it_settles(
 
 
 @pytest.mark.parametrize(
-    ("status", "mark"), [("completed", "done"), ("interrupted", "stopped")]
+    ("status", "mark", "keeps_stopped"),
+    [
+        ("completed", "done", False),
+        ("completed", "done", True),
+        ("interrupted", "stopped", False),
+    ],
 )
 async def test_a_finished_status_comes_down_and_the_question_says_how_it_ended(
-    service, publisher, platform, bridged, session_factory, status, mark
+    service, publisher, platform, bridged, session_factory, status, mark, keeps_stopped
 ):
     """Where the status is a line in the conversation, a finished one is only
     in the way: it comes down, and the asking message carries the ending."""
     platform.removes_finished_status = True
+    platform.keeps_stopped_status = keeps_stopped
     await _turn(service, bridged.room_id, "running", 1)
     [first] = await platform.wait_for(1)
 
@@ -998,6 +1004,27 @@ async def test_a_failed_turn_keeps_its_status(service, publisher, platform, brid
     await platform.wait_until(
         lambda: _turns(platform)[-1].content.turn.status == "error"
     )
+    assert _turns(platform)[-1].ref == first.ref
+    assert not any(d.call == "remove_publication" for d in platform.drawn)
+    assert not any(m[1] in ("done", "stopped") for m in platform.marks)
+
+
+async def test_a_stopped_turn_keeps_its_status_where_the_platform_says_so(
+    service, publisher, platform, bridged
+):
+    """Where only the routine summary comes down (Slack), a stopped turn is
+    kept like a failed one: its status says it did not finish, so there is no
+    mark saying so as well."""
+    platform.removes_finished_status = True
+    platform.keeps_stopped_status = True
+    await _turn(service, bridged.room_id, "running", 1)
+    [first] = await platform.wait_for(1)
+
+    await _turn(service, bridged.room_id, "interrupted", 2)
+    await platform.wait_until(
+        lambda: _turns(platform)[-1].content.turn.status == "interrupted"
+    )
+    await platform.wait_until(lambda: (ASKED_POST, "working", False) in platform.marks)
     assert _turns(platform)[-1].ref == first.ref
     assert not any(d.call == "remove_publication" for d in platform.drawn)
     assert not any(m[1] in ("done", "stopped") for m in platform.marks)

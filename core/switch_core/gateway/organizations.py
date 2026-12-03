@@ -187,6 +187,8 @@ logger = logging.getLogger(__name__)
 LAST_ORGANIZATION_ADMIN_REFUSAL = (
     "This is the organization's only org admin. Make someone else an org admin first."
 )
+# A linked organization's directory does not let someone remove themselves.
+SELF_REMOVAL_REFUSAL = "Ask another Org Admin to remove you."
 
 
 def _member_detail(
@@ -197,17 +199,20 @@ def _member_detail(
     access: OrganizationAccess | None,
     accepts_promotion: bool,
     admin_count: int,
+    own_row_in_linked: bool,
 ) -> OrganizationMemberDetail:
     """`member`, with what the caller, who passes the role-change gate as
     `access` says (None: they don't), may do with them: their own row
     included, so an `org_admin` steps down or leaves while another remains.
-    `admin_count` is the organization's `org_admin`s, read without a lock:
-    the last one is answered as the routes would answer now, and the routes
-    check again, locked, when asked."""
+    `own_row_in_linked` marks the caller's own row in a linked organization,
+    which is never removable (`SELF_REMOVAL_REFUSAL`). `admin_count` is the
+    organization's `org_admin`s, read without a lock: the last one is
+    answered as the routes would answer now, and the routes check again,
+    locked, when asked."""
     change = access is not None
     # Removing takes the organization's own admin; the operator restoring
     # one is let through to change roles only.
-    remove = access is not None and not access.platform_access
+    remove = access is not None and not access.platform_access and not own_row_in_linked
     last_admin = member.role == ORGANIZATION_ADMIN_ROLE and admin_count <= 1
     change_refusal = LAST_ORGANIZATION_ADMIN_REFUSAL if change and last_admin else None
     remove_refusal = LAST_ORGANIZATION_ADMIN_REFUSAL if remove and last_admin else None
@@ -460,17 +465,17 @@ async def _leaving_refusal(
         organization = await session.get(Organization, organization_id)
     if member is None or organization is None:
         return None, None
-    if member.role == ORGANIZATION_ADMIN_ROLE:
-        return (
-            "You're an org admin of this organization. Leave it from its Users "
-            "page, while another org admin remains."
-        ), organization
     if organization_directory.keeps_members_of(
         organization
     ) or organization_directory.sends_changes_for(organization):
         return (
             "Your place in this organization is kept in its directory. Ask its "
             "admins to remove you there."
+        ), organization
+    if member.role == ORGANIZATION_ADMIN_ROLE:
+        return (
+            "You're an org admin of this organization. Leave it from its Users "
+            "page, while another org admin remains."
         ), organization
     workspaces = await workspaces_in_organization(
         session_factory, user_id, organization_id
@@ -966,9 +971,9 @@ async def list_organization_members(
         session, user_store, organization_store, user, operator_restores=True
     )
     organization_id = access.organization_id
-    accepts_promotion = _accepts_promotion(
-        organization_directory, await _organization(session, organization_id)
-    )
+    organization = await _organization(session, organization_id)
+    accepts_promotion = _accepts_promotion(organization_directory, organization)
+    linked = organization_directory.keeps_members_of(organization)
     members = await organization_store.list_members(session, organization_id)
     admin_count = sum(
         1 for _, member in members if member.role == ORGANIZATION_ADMIN_ROLE
@@ -981,6 +986,7 @@ async def list_organization_members(
             access=access,
             accepts_promotion=accepts_promotion,
             admin_count=admin_count,
+            own_row_in_linked=linked and member_user.id == user.id,
         )
         for member_user, member in members
     ]
@@ -1510,6 +1516,8 @@ async def update_organization_member_role(
         ),
         accepts_promotion=_accepts_promotion(organization_directory, organization),
         admin_count=await organization_store.count_admins(session, organization_id),
+        own_row_in_linked=user_id == user.id
+        and organization_directory.keeps_members_of(organization),
     )
     # The e-mail goes out after the response, before this session closes:
     # end the read above so it holds no connection meanwhile.
@@ -1546,6 +1554,8 @@ async def remove_organization_member(
     """Remove someone from the organization. `org_admin` only, themselves
     included, so an `org_admin` leaves while another remains; the session
     then moves off a workspace they could enter only as one (`rebind_if_left`).
+    In a linked organization nobody removes themselves
+    (`SELF_REMOVAL_REFUSAL`). Switch refuses before it asks the directory.
 
     Refuses while they still belong to any of its workspaces, naming them:
     leaving a workspace revokes their keys and connections there and refuses
@@ -1583,6 +1593,9 @@ async def remove_organization_member(
     ):
         raise HTTPException(status_code=409, detail=last_admin)
     organization = await _organization(session, organization_id)
+    linked = organization_directory.keeps_members_of(organization)
+    if linked and user_id == user.id:
+        raise HTTPException(status_code=409, detail=SELF_REMOVAL_REFUSAL)
     revocation = AccessRevocation(
         agent_store=agent_store,
         api_key_store=api_key_store,
@@ -1594,7 +1607,6 @@ async def remove_organization_member(
     workspaces = await workspaces_in_organization(
         session_factory, user_id, organization_id
     )
-    linked = organization_directory.keeps_members_of(organization)
     if workspaces and not linked:
         names = ", ".join(sorted(tenant.name for tenant in workspaces))
         raise HTTPException(
