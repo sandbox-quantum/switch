@@ -132,4 +132,37 @@ describe('MermaidDiagramPreview', () => {
     expect(onExpand).toHaveBeenCalledTimes(1);
     expect(onParentKeyDown).not.toHaveBeenCalled();
   });
+
+  it('sanitizes foreignObject, script elements, and event handlers from SVG input', () => {
+    const onExpand = vi.fn();
+
+    act(() => {
+      root.render(
+        React.createElement(MermaidDiagramPreview, {
+          svg: [
+            '<svg xmlns="http://www.w3.org/2000/svg" onload="alert(1)">',
+            '<foreignObject width="100" height="100"><img src="invalid" onerror="alert(document.origin)"/></foreignObject>',
+            '<script>alert(1)</script>',
+            '<a href="javascript:alert(1)"><circle cx="50" cy="50" r="40" onclick="alert(1)"/></a>',
+            '</svg>',
+          ].join(''),
+          onExpand,
+        })
+      );
+    });
+
+    const preview = container.querySelector<HTMLDivElement>(
+      '[aria-label="Expand Mermaid diagram preview"]'
+    );
+    expect(preview).not.toBeNull();
+    expect(preview?.querySelector('svg')).not.toBeNull();
+    expect(preview?.querySelector('circle')).not.toBeNull();
+    expect(preview?.querySelector('foreignObject')).toBeNull();
+    expect(preview?.querySelector('img')).toBeNull();
+    expect(preview?.querySelector('script')).toBeNull();
+    expect(preview?.innerHTML).not.toContain('onload');
+    expect(preview?.innerHTML).not.toContain('onerror');
+    expect(preview?.innerHTML).not.toContain('onclick');
+    expect(preview?.innerHTML).not.toContain('javascript:');
+  });
 });

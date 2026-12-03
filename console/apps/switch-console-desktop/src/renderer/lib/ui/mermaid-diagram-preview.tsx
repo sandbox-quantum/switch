@@ -4,8 +4,13 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from '@switch-console/chat-ui/primitives/tooltip';
+import createDOMPurify, {
+  type Config as DOMPurifyConfig,
+  type DOMPurify as DOMPurifyInstance,
+  type WindowLike,
+} from 'dompurify';
 import { Expand } from 'lucide-react';
-import type React from 'react';
+import React, { useMemo } from 'react';
 import { cn } from '@renderer/utils/utils';
 
 interface MermaidDiagramPreviewProps {
@@ -14,7 +19,55 @@ interface MermaidDiagramPreviewProps {
   onExpand: () => void;
 }
 
+const SVG_SANITIZE_CONFIG: DOMPurifyConfig = {
+  USE_PROFILES: { svg: true, svgFilters: true },
+  FORBID_TAGS: ['foreignObject', 'script', 'iframe', 'object', 'embed'],
+  ADD_FORBID_CONTENTS: ['foreignObject', 'script', 'iframe', 'object', 'embed'],
+};
+
+const purifyByWindow = new WeakMap<object, DOMPurifyInstance>();
+
+function getDOMPurify(): DOMPurifyInstance | null {
+  if (typeof window === 'undefined' || typeof window.document === 'undefined') {
+    return null;
+  }
+  let instance = purifyByWindow.get(window);
+  if (!instance) {
+    instance = createDOMPurify(window as unknown as WindowLike);
+    purifyByWindow.set(window, instance);
+  }
+  return instance.isSupported ? instance : null;
+}
+
+function fallbackSanitizeSvg(raw: string): string {
+  const match = raw.match(/<svg\b[\s\S]*<\/svg>|<svg\b[^>]*\/>/i);
+  if (!match) {
+    return '';
+  }
+  return match[0]
+    .replace(/<(script|foreignObject|iframe|object|embed)\b[\s\S]*?<\/\1>/gi, '')
+    .replace(/<(script|foreignObject|iframe|object|embed|img|set|animate)\b[^>]*\/?>/gi, '')
+    .replace(/\s+on[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
+    .replace(
+      /\s+(?:xlink:)?href\s*=\s*(?:"\s*(?:javascript|vbscript|data):[^"]*"|'\s*(?:javascript|vbscript|data):[^']*'|(?:\s*(?:javascript|vbscript|data):[^\s>]+))/gi,
+      ''
+    );
+}
+
+export function sanitizeMermaidSvg(svg: string): string {
+  if (!svg || !/<svg[\s>]/i.test(svg)) {
+    return '';
+  }
+  const purify = getDOMPurify();
+  if (!purify) {
+    return fallbackSanitizeSvg(svg);
+  }
+  return purify.sanitize(svg, SVG_SANITIZE_CONFIG);
+}
+
 export function MermaidDiagramPreview({ svg, compact, onExpand }: MermaidDiagramPreviewProps) {
+  const sanitizedSvg = useMemo(() => sanitizeMermaidSvg(svg), [svg]);
+
   const expandFromInteraction = (event: React.SyntheticEvent) => {
     event.preventDefault();
     event.stopPropagation();
@@ -58,7 +111,7 @@ export function MermaidDiagramPreview({ svg, compact, onExpand }: MermaidDiagram
         )}
         onClick={expandFromInteraction}
         onKeyDown={handlePreviewKeyDown}
-        dangerouslySetInnerHTML={{ __html: svg }}
+        dangerouslySetInnerHTML={{ __html: sanitizedSvg }}
       />
     </div>
   );
