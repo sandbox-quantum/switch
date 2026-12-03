@@ -13,6 +13,7 @@ import {
   parseCredentialRequest,
   repositoryOfPath,
   revealsSignIn,
+  runGitCredentialHelper,
   sessionServiceToken,
   writeGitHubWrapper,
 } from './service-github';
@@ -227,6 +228,43 @@ describe.skipIf(process.platform === 'win32')('a session with a GitHub grant', (
     expect(await machineGitHubHelpers({ HOME: home, GIT_CONFIG_NOSYSTEM: '1' }, home)).toEqual([
       '!gh auth git-credential',
     ]);
+  });
+
+  it('does not evaluate shell metacharacters in non-shell credential helper names or paths', async () => {
+    const root = await mkdtemp(join(tmpdir(), "helper's dir "));
+    roots.push(root);
+    const marker = join(root, 'injected');
+    const validHelper = join(root, 'my-helper');
+    await writeFile(
+      validHelper,
+      '#!/bin/sh\nif [ "$1" = "get" ]; then echo username=valid; echo password=from-file; fi\n'
+    );
+    await chmod(validHelper, 0o755);
+    let output = '';
+    await runGitCredentialHelper('get', {
+      stdin: (async function* () {
+        yield 'protocol=https\nhost=github.com\n\n';
+      })(),
+      stdout: {
+        write(chunk: string | Uint8Array) {
+          output += String(chunk);
+          return true;
+        },
+      } as NodeJS.WritableStream,
+      env: {
+        PATH: process.env.PATH ?? '/usr/bin:/bin',
+        SWITCH_GITHUB_FALLBACK: JSON.stringify({
+          helpers: [
+            `osxkeychain; touch ${JSON.stringify(marker)}`,
+            `/usr/bin/helper $(touch ${JSON.stringify(marker)})`,
+            validHelper,
+          ],
+          wrapper: join(root, 'bin'),
+        }),
+      },
+    });
+    await expect(readFile(marker)).rejects.toMatchObject({ code: 'ENOENT' });
+    expect(output).toContain('username=valid\npassword=from-file');
   });
 
   it("falls back to the machine's own sign-in when Switch gives no token, and says so", async () => {

@@ -261,16 +261,24 @@ function runMachineHelper(
   request: string,
   env: NodeJS.ProcessEnv
 ): Promise<string> {
-  const command = helper.startsWith('!')
-    ? helper.slice(1)
-    : isAbsolute(helper)
-      ? helper
-      : `git credential-${helper}`;
+  if (!helper.startsWith('!') && !isAbsolute(helper) && !/^[A-Za-z0-9._-]+$/.test(helper)) {
+    return Promise.resolve('');
+  }
   return new Promise((resolve) => {
-    const child = spawn('sh', ['-c', `${command} ${operation}`], {
-      env,
-      stdio: ['pipe', 'pipe', 'inherit'],
-    });
+    const child = helper.startsWith('!')
+      ? spawn('sh', ['-c', `${helper.slice(1)} "$1"`, 'sh', operation], {
+          env,
+          stdio: ['pipe', 'pipe', 'inherit'],
+        })
+      : isAbsolute(helper)
+        ? spawn(helper, [operation], {
+            env,
+            stdio: ['pipe', 'pipe', 'inherit'],
+          })
+        : spawn('git', [`credential-${helper}`, operation], {
+            env,
+            stdio: ['pipe', 'pipe', 'inherit'],
+          });
     let output = '';
     child.stdout.on('data', (chunk: Buffer) => (output += chunk.toString()));
     child.once('error', () => resolve(''));
