@@ -121,6 +121,7 @@ import {
   fetchMe,
   probeGateway,
   fetchJoinableWorkspaces,
+  requestEmailConfirmation,
   fetchPendingInvitations,
   GatewayError,
   type RemoteTenant,
@@ -783,6 +784,13 @@ export const switchServersController = createRPCController({
   /** The workspaces open to the signed-in account's domain on a server. */
   listJoinableWorkspaces: async (serverId: string): Promise<JoinableWorkspaces> =>
     fetchJoinableWorkspaces(await requireReachableServer(serverId)),
+
+  /**
+   * Mail the signed-in account a link confirming its e-mail address, which
+   * invitations to it and joining by its domain need. Returns the address.
+   */
+  requestEmailConfirmation: async (serverId: string): Promise<string> =>
+    requestEmailConfirmation(await requireReachableServer(serverId)),
 
   /**
    * Join a workspace open to the signed-in account's domain, and return the

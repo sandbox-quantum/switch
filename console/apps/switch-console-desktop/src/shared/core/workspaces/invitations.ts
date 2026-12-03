@@ -110,7 +110,15 @@ export type PendingInvitation = {
  */
 export type PendingInvitations =
   | { kind: 'listed'; invitations: PendingInvitation[] }
-  | { kind: 'unsupported' };
+  | { kind: 'unsupported' }
+  | EmailUnverified;
+
+/**
+ * The server won't say which invitations or workspaces the account's address
+ * opens until the account confirms the address: anyone can sign up with an
+ * address that isn't theirs. `message` is the server's, saying how.
+ */
+export type EmailUnverified = { kind: 'email_unverified'; message: string };
 
 /**
  * A workspace open to the domain of the signed-in account's address, that the
@@ -132,7 +140,8 @@ export type JoinableWorkspace = {
  */
 export type JoinableWorkspaces =
   | { kind: 'listed'; workspaces: JoinableWorkspace[] }
-  | { kind: 'unsupported' };
+  | { kind: 'unsupported' }
+  | EmailUnverified;
 
 /**
  * The e-mail domains a workspace lets people join from, as its admins see

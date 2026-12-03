@@ -12,6 +12,8 @@ import { Plus } from 'lucide-react';
 import { observer } from 'mobx-react-lite';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  ConfirmEmailNotice,
+  emailUnverifiedMessage,
   InvitedBadge,
   useJoinableWorkspaces,
   usePendingInvitations,
@@ -73,6 +75,7 @@ export const PickWorkspacePage = observer(function PickWorkspacePage({
   const invitations = listedInvitations(invitationsQuery.data);
   const joinableQuery = useJoinableWorkspaces(server.id);
   const joinable = listedJoinable(joinableQuery.data);
+  const unconfirmed = emailUnverifiedMessage(invitationsQuery.data, joinableQuery.data);
   const creation = useQuery({
     queryKey: workspaceCreationKey(server.id, null),
     queryFn: () => rpc.switchServers.workspaceCreation(server.id),
@@ -142,7 +145,9 @@ export const PickWorkspacePage = observer(function PickWorkspacePage({
   const settled = useRef(false);
   const offers = invitations.length + joinable.length;
   const offersPending = invitationsQuery.isPending || joinableQuery.isPending;
-  const offersFailed = invitationsQuery.isError || joinableQuery.isError;
+  // An address not confirmed yet hides offers that may be there, so the page
+  // stops to say so, as it does for a check that failed.
+  const offersFailed = invitationsQuery.isError || joinableQuery.isError || unconfirmed !== null;
   useEffect(() => {
     if (workspaces === null || offersPending || creation.isPending || settled.current) return;
     settled.current = true;
@@ -270,6 +275,10 @@ export const PickWorkspacePage = observer(function PickWorkspacePage({
                 Retry
               </Button>
             </div>
+          )}
+
+          {unconfirmed !== null && (
+            <ConfirmEmailNotice serverId={server.id} message={unconfirmed} />
           )}
 
           {joinableQuery.isError && (

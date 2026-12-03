@@ -260,9 +260,18 @@ async def _make_member(
     `role` is the per-tenant membership role; `user_role` is the global
     `users.role`, which is a different axis entirely — `"admin"` there is the
     deployment operator bit, granted by nothing self-service.
+
+    Its address is confirmed, as a sign-in through an identity provider that
+    asserts it verified leaves it; `test_email_verification.py` covers one that
+    is not.
     """
     async with session_factory() as session:
-        user = User(name=name, email=email or f"{name}@example.invalid", role=user_role)
+        user = User(
+            name=name,
+            email=email or f"{name}@example.invalid",
+            role=user_role,
+            email_verified_at=datetime.now(UTC),
+        )
         session.add(user)
         await session.flush()
         session.add(TenantMember(tenant_id=tenant_id, user_id=user.id, role=role))
@@ -295,7 +304,12 @@ async def _make_unaffiliated_user(
     session_factory: async_sessionmaker[AsyncSession], *, name: str, role: str
 ) -> str:
     async with session_factory() as session:
-        user = User(name=name, email=f"{name}@example.invalid", role=role)
+        user = User(
+            name=name,
+            email=f"{name}@example.invalid",
+            role=role,
+            email_verified_at=datetime.now(UTC),
+        )
         session.add(user)
         await session.commit()
         return user.id

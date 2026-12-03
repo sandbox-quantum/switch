@@ -49,6 +49,7 @@ class Purpose(StrEnum):
     INSTALL_CONFIRM = "messaging-install-confirm"
     BRIDGE_CALLBACK = "collaboration-callback"
     TEAMS_CLIENT_STATE = "teams-graph-client-state"
+    EMAIL_CONFIRMATION = "gateway-email-confirmation"
 
 
 class KeyringError(ValueError):

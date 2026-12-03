@@ -67,6 +67,26 @@ describe("AcceptInvitePage", () => {
     expect(screen.getByRole("button", { name: "Accept invitation" })).toBeTruthy();
   });
 
+  it("asks an unconfirmed address to confirm itself, and sends the link", async () => {
+    const fetchMock = answer({
+      "POST /invitations/preview": [
+        403,
+        { detail: { error: "email_unverified", message: "Confirm your email address first." } },
+      ],
+      "POST /auth/email/confirmation": [200, { sent_to: "ivy@example.com" }],
+    });
+    render(<AcceptInvitePage token="tok" />);
+
+    expect(await screen.findByText("Confirm your email address first.")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Accept invitation" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Send confirmation link" }));
+
+    expect(await screen.findByText(/We sent a confirmation link to ivy@example.com/)).toBeTruthy();
+    expect(
+      fetchMock.mock.calls.some(([input]) => String(input).endsWith("/auth/email/confirmation")),
+    ).toBe(true);
+  });
+
   it("shows why an invitation won't work, and offers no accept", async () => {
     answer({
       "POST /invitations/preview": [

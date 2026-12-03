@@ -258,6 +258,10 @@ _RAW_SESSION_FACTORY_MODULES = {
     # it stands; these are not to-dos.
     "switch_core.gateway.auth",
     "switch_core.gateway.dependencies",
+    # Confirming an address: reached only from an authenticated request (and
+    # sign-up, once the account exists), and touches only the caller's own
+    # `users` row, which carries no policy.
+    "switch_core.gateway.email_verification",
     "switch_core.bridges.agent.dependencies",
     "switch_core.bridges.agent.operations.context",
     "switch_core.bridges.agent.operations.definitions",
