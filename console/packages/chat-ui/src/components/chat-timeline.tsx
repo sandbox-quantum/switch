@@ -20,6 +20,7 @@ import {
 } from '../model/activity-join';
 import { agentInitials } from '../model/agent-avatar';
 import {
+  isAgentConfirmNoticeExpired,
   isAgentConfirmNoticeResolved,
   parseAgentConfirmNotice,
 } from '../model/agent-confirm-notice';
@@ -600,6 +601,7 @@ export const ChatTimelineView = observer(function ChatTimelineView({
                 }
                 const actionable =
                   confirmNotice !== null &&
+                  !isAgentConfirmNoticeExpired(message.sentAt) &&
                   !isAgentConfirmNoticeResolved(confirmNotice, timeline.messages.slice(index + 1));
                 const confirmPending =
                   confirmNotice !== null &&

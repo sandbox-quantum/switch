@@ -38,6 +38,16 @@ export function parseAgentConfirmNotice(body: string): AgentConfirmNotice | null
   return null;
 }
 
+/** Confirmation window matching switch-core's `CONFIRM_SECONDS` (2 minutes). */
+export const AGENT_CONFIRM_WINDOW_MS = 120_000;
+
+/** Whether a confirmation notice posted at `sentAt` has lapsed. */
+export function isAgentConfirmNoticeExpired(sentAt: string, nowMs = Date.now()): boolean {
+  const sentMs = Date.parse(sentAt);
+  if (Number.isNaN(sentMs)) return false;
+  return nowMs - sentMs >= AGENT_CONFIRM_WINDOW_MS;
+}
+
 /**
  * Whether a later message in the same timeline already settled (confirmed,
  * dropped, or expired) `notice`.

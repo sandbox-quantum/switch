@@ -13,12 +13,12 @@ afterEach(() => {
   cleanup();
 });
 
-function systemNotice(seq: number, body: string): ChatMessage {
+function systemNotice(seq: number, body: string, sentAt = new Date().toISOString()): ChatMessage {
   return {
     messageId: `m${seq}`,
     seq,
     roomId: 'room-1',
-    sentAt: '2026-12-03T15:00:00Z',
+    sentAt,
     sender: { clientId: 'admin', name: '', kind: 'system', agentId: null, userId: null },
     source: 'switch',
     body,
@@ -101,6 +101,39 @@ describe('ChatTimelineView agent confirmation notice card', () => {
       ...systemNotice(2, '!agent-change stay-on-track confirm'),
       sender: { clientId: 'u', name: 'Alex', kind: 'human', agentId: null, userId: 'u1' },
     });
+
+    render(
+      <ChatHostProvider host={stubChatHost()}>
+        <ChatTimelineView
+          serverId="s"
+          timeline={timeline}
+          agents={[]}
+          people={[]}
+          activities={[]}
+          onReply={() => {}}
+          entrance={NO_ENTRANCE}
+        />
+      </ChatHostProvider>
+    );
+
+    expect(screen.getByTestId('agent-confirm-notice')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Confirm' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Drop' })).not.toBeInTheDocument();
+  });
+
+  it('hides Confirm and Drop buttons once the 2-minute confirmation window has lapsed', () => {
+    const api: TimelineApi = {
+      messages: async () => ({ messages: [], hasMore: false, headSeq: 0 }),
+      threadMessages: async () => [],
+      upload: async () => {
+        throw new Error('No uploads in this test.');
+      },
+      send: async () => [],
+      newId: () => 'req-1',
+    };
+    const timeline = new ChatTimeline('room-1', api);
+    const expiredAt = new Date(Date.now() - 5 * 60_000).toISOString();
+    timeline.apply(systemNotice(1, noticeBody, expiredAt));
 
     render(
       <ChatHostProvider host={stubChatHost()}>
