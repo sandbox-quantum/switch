@@ -2,9 +2,12 @@
  * Signing a machine in through a browser from Console: offered first where
  * the machine's controller says it can (a Switch Cloud box, say), run on the
  * machine through Switch, with its page opened in the system browser rather
- * than through the link confirmation, which would close the dialog. A machine
- * that can't is not offered it, and is told to update where that would help;
- * one on a server too old to say is neither offered it nor told to update.
+ * than through the link confirmation, which would close the dialog: opened
+ * once by itself, and again on request. Someone whose Claude Code here runs
+ * on Vertex AI gets Vertex AI first, and anyone is pointed to it from Claude's
+ * browser sign-in. A machine that can't is not offered it, and is told to
+ * update where that would help; one on a server too old to say is neither
+ * offered it nor told to update.
  */
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act } from 'react';
@@ -18,6 +21,7 @@ const giveMachineLogin = vi.hoisted(() => vi.fn());
 const machineLoginOutcome = vi.hoisted(() => vi.fn());
 const machineSealingKey = vi.hoisted(() => vi.fn());
 const openExternal = vi.hoisted(() => vi.fn());
+const localClaudeUsesVertex = vi.hoisted(() => vi.fn());
 
 vi.hoisted(() => {
   window.electronAPI ??= {
@@ -36,6 +40,7 @@ vi.mock('@renderer/lib/ipc', () => ({
       giveMachineLogin,
       machineLoginOutcome,
       machineSealingKey,
+      localClaudeUsesVertex,
     },
     app: { openExternal },
   },
@@ -83,6 +88,7 @@ beforeEach(() => {
     .mockReset()
     .mockResolvedValue({ state: 'verified', fingerprint: FINGERPRINT, source: 'pinned' });
   openExternal.mockReset().mockResolvedValue({ success: true });
+  localClaudeUsesVertex.mockReset().mockResolvedValue(false);
 });
 
 afterEach(async () => {
@@ -185,7 +191,7 @@ describe('signing a machine in through a browser', () => {
     const el = await render(BOX, 'claude');
 
     expect(byLabel(el, 'Sign in with browser').getAttribute('aria-pressed')).toBe('true');
-    expect(el.textContent).toContain('then paste back the code it shows');
+    expect(el.textContent).toContain('Claude then shows a code: paste it here.');
     expect(el.textContent).not.toContain(BROWSER_SIGN_IN_UPDATE_NOTE);
     // The machine seals what it signs in with itself: no key of Console's is involved.
     expect(el.textContent).not.toContain(FINGERPRINT);
@@ -202,13 +208,20 @@ describe('signing a machine in through a browser', () => {
       machineId: 'controller-1',
       operationId: 'op-b',
     });
+    // Opened by itself, once, as soon as the machine names the page.
+    expect(openExternal).toHaveBeenCalledExactlyOnceWith(PAGE);
+    expect(el.textContent).toContain('The sign-in page opened in your browser.');
     const page = el.querySelector('a')!;
-    expect(page.textContent).toContain('Open sign-in page');
+    expect(page.textContent).toContain('Open the page again');
     expect(page.getAttribute('href')).toBe(PAGE);
+    const reads = machineBrowserSignIn.mock.calls.length;
+    await until(() => expect(machineBrowserSignIn.mock.calls.length).toBeGreaterThan(reads));
+    expect(openExternal).toHaveBeenCalledTimes(1);
 
     const opened = vi.spyOn(window, 'open');
     await click(page);
-    expect(openExternal).toHaveBeenCalledExactlyOnceWith(PAGE);
+    expect(openExternal).toHaveBeenCalledTimes(2);
+    expect(openExternal).toHaveBeenLastCalledWith(PAGE);
     expect(opened).not.toHaveBeenCalled();
     opened.mockRestore();
 
@@ -224,6 +237,46 @@ describe('signing a machine in through a browser', () => {
     );
     expect(button(el, 'Done')).toBeDefined();
     expect(giveMachineLogin).not.toHaveBeenCalled();
+  });
+
+  it('offers Vertex AI first to someone whose Claude Code here runs on it, the browser next', async () => {
+    localClaudeUsesVertex.mockResolvedValue(true);
+    const el = await render(BOX, 'claude');
+    const order = [
+      ...el.querySelectorAll<HTMLElement>('[aria-label="Claude Code login"] [aria-label]'),
+    ].map((option) => option.getAttribute('aria-label'));
+    expect(order).toEqual(['Vertex AI', 'Sign in with browser', 'Setup token', 'API key']);
+    expect(byLabel(el, 'Vertex AI').getAttribute('aria-pressed')).toBe('true');
+    expect(byLabel(el, 'Service account key')).toBeDefined();
+    expect(startMachineBrowserSignIn).not.toHaveBeenCalled();
+  });
+
+  it('keeps the browser first for everyone else, and asks only about Claude', async () => {
+    const el = await render(BOX, 'claude');
+    expect(byLabel(el, 'Sign in with browser').getAttribute('aria-pressed')).toBe('true');
+    expect(localClaudeUsesVertex).toHaveBeenCalledTimes(1);
+    await act(async () => root!.unmount());
+    root = null;
+    container?.remove();
+
+    localClaudeUsesVertex.mockClear().mockResolvedValue(true);
+    // Cursor takes only the browser sign-in here, so it is the one way shown.
+    const cursor = await render(BOX, 'cursor');
+    expect(button(cursor, 'Start sign-in')).toBeDefined();
+    expect(cursor.textContent).not.toContain('Use Vertex AI instead');
+    expect(localClaudeUsesVertex).not.toHaveBeenCalled();
+  });
+
+  it("switches Claude's browser sign-in to Vertex AI in one click", async () => {
+    const el = await render(BOX, 'claude');
+    expect(el.textContent).toContain(
+      'Use Claude through Vertex AI or your company’s Google Cloud?'
+    );
+    await click(button(el, 'Use Vertex AI instead'));
+    expect(byLabel(el, 'Vertex AI').getAttribute('aria-pressed')).toBe('true');
+    expect(byLabel(el, 'Google Cloud project')).toBeDefined();
+    expect(el.textContent).not.toContain('Use Vertex AI instead');
+    expect(startMachineBrowserSignIn).not.toHaveBeenCalled();
   });
 
   it('says why the machine could not start it, and offers to start again', async () => {

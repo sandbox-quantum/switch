@@ -433,7 +433,7 @@ describe('GiveMachineLogin', () => {
       );
     });
 
-    it('opens the page through the app where the app says how, and shows no sealing key', async () => {
+    it('opens the page by itself, once, where the app opens it, and shows no sealing key', async () => {
       const openPage = vi.fn();
       const browser = {
         start: vi.fn(async () => 'op-browser'),
@@ -457,16 +457,47 @@ describe('GiveMachineLogin', () => {
       );
       expect(screen.queryByText('Sealed to the machine’s key')).toBeNull();
       await userEvent.click(screen.getByRole('button', { name: 'Start sign-in' }));
-      const page = await screen.findByRole(
+      const again = await screen.findByRole(
         'link',
-        { name: /Open sign-in page/ },
+        { name: /Open the page again/ },
         { timeout: 5000 }
       );
-      await userEvent.click(page);
+      expect(screen.getByText('The sign-in page opened in your browser.')).toBeInTheDocument();
       expect(openPage).toHaveBeenCalledExactlyOnceWith(URL);
+      // Read again while the page stays open: it is not opened a second time.
+      await waitFor(() => expect(browser.read).toHaveBeenCalledTimes(2), { timeout: 4000 });
+      expect(openPage).toHaveBeenCalledTimes(1);
+
+      await userEvent.click(again);
+      expect(openPage).toHaveBeenCalledTimes(2);
+      expect(openPage).toHaveBeenLastCalledWith(URL);
 
       await userEvent.click(screen.getByLabelText('Setup token'));
       expect(screen.getByText('Sealed to the machine’s key')).toBeInTheDocument();
+    });
+
+    it('points a Claude sign-in to Vertex AI, one click away, where the machine takes it', async () => {
+      const browser = {
+        start: vi.fn(async () => 'op-browser'),
+        read: vi.fn(),
+        sendCode: vi.fn(),
+        openPage: null,
+      };
+      const withVertex = [...browserKinds, { value: 'vertex' as const, label: 'Vertex AI' }];
+      renderWith(<GiveMachineLogin {...form({ kinds: withVertex, browser })} />);
+      expect(screen.getByText(/Claude then shows a code: paste it here/)).toBeInTheDocument();
+      expect(
+        screen.getByText(/Use Claude through Vertex AI or your company’s Google Cloud\?/)
+      ).toBeInTheDocument();
+
+      await userEvent.click(screen.getByRole('button', { name: 'Use Vertex AI instead' }));
+      expect(screen.getByLabelText('Google Cloud project')).toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: 'Use Vertex AI instead' })).toBeNull();
+      expect(browser.start).not.toHaveBeenCalled();
+      cleanup();
+
+      renderWith(<GiveMachineLogin {...form({ kinds: browserKinds, browser })} />);
+      expect(screen.queryByRole('button', { name: 'Use Vertex AI instead' })).toBeNull();
     });
 
     it('says why it could not be started', async () => {

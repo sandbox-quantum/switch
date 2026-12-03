@@ -36,6 +36,10 @@ import {
   updateManagementController,
 } from '@main/core/switch-servers/gateway-client';
 import {
+  localClaudeSettingsPath,
+  localClaudeUsesVertex,
+} from '@main/core/switch-servers/local-claude-vertex';
+import {
   localGoogleCredentialsPath,
   readLocalGoogleCredentials,
 } from '@main/core/switch-servers/local-google-sign-in';
@@ -359,6 +363,14 @@ export const managedAgentsController = createRPCController({
     withReachableServerWorkspaceSession(params.serverId, (server) =>
       machineOperationOutcome(server, params.machineId, params.operationId, 'take the login up')
     ),
+
+  /**
+   * Whether Claude Code on this computer runs on Google Vertex AI, so a
+   * machine is offered Vertex AI for Claude before a browser sign-in: an
+   * Anthropic sign-in is no use to someone whose company has them on Vertex.
+   */
+  localClaudeUsesVertex: (): Promise<boolean> =>
+    localClaudeUsesVertex(process.env, localClaudeSettingsPath(process.env)),
 
   /**
    * Has one of the owner's machines sign a provider in through a browser:

@@ -6,7 +6,12 @@ import type {
   BrowserSignInState,
   MachineLoginInput,
 } from '../contracts/machine-logins';
-import { type LoginKind, type LoginKindOption, loginHint } from '../model/provider-catalogue';
+import {
+  browserAlternative,
+  type LoginKind,
+  type LoginKindOption,
+  loginHint,
+} from '../model/provider-catalogue';
 import { signInFileCredential } from '../model/seal-login';
 import { VERTEX_DEFAULT_REGION } from '../model/vertex-login';
 import { Button } from '../primitives/button';
@@ -86,6 +91,7 @@ export function GiveMachineLogin({
   const announced = useRef<string | null>(null);
   const [signInId, setSignInId] = useState<string | null>(null);
   const name = providerName;
+  const alternative = browserAlternative(provider, kinds);
   if (kinds.some((each) => each.value === 'browser') && !browser)
     throw new Error('A browser sign-in is offered without a way to run it.');
 
@@ -155,6 +161,16 @@ export function GiveMachineLogin({
     (!needsCredential || credential.trim() !== '') &&
     (kind !== 'vertex' || (project.trim() !== '' && region.trim() !== ''));
 
+  const chooseKind = (next: LoginKind) => {
+    setKind(next);
+    setCredential('');
+    setPickedFile(null);
+    setPickError(null);
+    giving.reset();
+    starting.reset();
+    setSignInId(null);
+  };
+
   const pickKey = async (file: File | undefined) => {
     if (!file) return;
     setPickError(null);
@@ -188,15 +204,7 @@ export function GiveMachineLogin({
       {kinds.length > 1 && (
         <SegmentedControl
           value={kind}
-          onChange={(next) => {
-            setKind(next);
-            setCredential('');
-            setPickedFile(null);
-            setPickError(null);
-            giving.reset();
-            starting.reset();
-            setSignInId(null);
-          }}
+          onChange={chooseKind}
           options={kinds}
           ariaLabel={`${name} login`}
         />
@@ -223,6 +231,18 @@ export function GiveMachineLogin({
       <p className="text-xs text-foreground-muted">
         {loginHint(provider, name, kind, vertexSource)}
       </p>
+      {kind === 'browser' && alternative && !succeeded && (
+        <p className="text-xs text-foreground-muted">
+          {alternative.question}{' '}
+          <button
+            type="button"
+            className="cursor-pointer text-foreground underline underline-offset-2"
+            onClick={() => chooseKind(alternative.kind)}
+          >
+            {alternative.action}
+          </button>
+        </p>
+      )}
       {kind === 'vertex' && vertexSource === 'this-computer' && (
         <p className="flex items-start gap-2 text-xs" role="note">
           <TriangleAlert className="mt-0.5 size-3.5 shrink-0 text-amber-500" />

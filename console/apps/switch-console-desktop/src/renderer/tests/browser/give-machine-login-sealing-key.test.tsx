@@ -29,6 +29,7 @@ vi.mock('@renderer/lib/ipc', () => ({
       machineLoginOutcome,
       machineSealingKey,
       trustMachineSealingKey,
+      localClaudeUsesVertex: async () => false,
     },
   },
   events: { on: () => () => {}, emit: () => {} },

@@ -22,7 +22,14 @@ vi.hoisted(() => {
 });
 
 vi.mock('@renderer/lib/ipc', () => ({
-  rpc: { managedAgents: { giveMachineLogin, machineLoginOutcome, machineSealingKey } },
+  rpc: {
+    managedAgents: {
+      giveMachineLogin,
+      machineLoginOutcome,
+      machineSealingKey,
+      localClaudeUsesVertex: async () => false,
+    },
+  },
   events: { on: () => () => {}, emit: () => {} },
 }));
 

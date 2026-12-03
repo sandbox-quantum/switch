@@ -535,3 +535,25 @@ describe('signing a machine in through a browser', () => {
     );
   });
 });
+
+describe('whether this computer uses Claude through Vertex AI', () => {
+  it("reads this computer's environment and Claude Code's settings", async () => {
+    const config = mkdtempSync(join(tmpdir(), 'claude-config-'));
+    try {
+      vi.stubEnv('CLAUDE_CONFIG_DIR', config);
+      vi.stubEnv('CLAUDE_CODE_USE_VERTEX', '');
+      expect(await managedAgentsController.localClaudeUsesVertex()).toBe(false);
+      writeFileSync(
+        join(config, 'settings.json'),
+        JSON.stringify({ env: { CLAUDE_CODE_USE_VERTEX: '1' } })
+      );
+      expect(await managedAgentsController.localClaudeUsesVertex()).toBe(true);
+      rmSync(join(config, 'settings.json'));
+      vi.stubEnv('CLAUDE_CODE_USE_VERTEX', 'true');
+      expect(await managedAgentsController.localClaudeUsesVertex()).toBe(true);
+    } finally {
+      vi.unstubAllEnvs();
+      rmSync(config, { recursive: true, force: true });
+    }
+  });
+});

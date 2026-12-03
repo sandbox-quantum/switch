@@ -42,6 +42,7 @@ vi.mock('@renderer/lib/ipc', () => ({
       giveMachineLogin,
       machineLoginOutcome,
       machineSealingKey,
+      localClaudeUsesVertex: async () => false,
     },
     featureFlags: {
       get: async (serverId: string) => ({

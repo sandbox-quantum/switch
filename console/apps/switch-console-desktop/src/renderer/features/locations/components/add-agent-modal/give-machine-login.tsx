@@ -163,6 +163,16 @@ export function machineLoginKinds(
 }
 
 /**
+ * `kinds` with Vertex AI first, for someone whose Claude Code on this
+ * computer runs on Vertex: their company has them on Claude through Google
+ * Cloud, so Anthropic's own sign-in page would turn them away.
+ */
+function vertexFirst(kinds: LoginKindOption[]): LoginKindOption[] {
+  const vertex = kinds.find((kind) => kind.value === 'vertex');
+  return vertex ? [vertex, ...kinds.filter((kind) => kind !== vertex)] : kinds;
+}
+
+/**
  * Runs a browser sign-in for `provider` on the machine, through Switch: the
  * machine signs in and keeps the login, and Console opens the page it names
  * in the system browser. Console's window opens no tabs, and a link it
@@ -223,7 +233,16 @@ export function GiveMachineLogin({
   const key = sealingKey.data;
   const sealTo =
     key && (key.state === 'verified' || key.state === 'first-use') ? key.fingerprint : null;
-  const { kinds, browserNote } = machineLoginKinds(machine, provider);
+  // Only Claude's order depends on it; the dialog waits for it so the first login it picks stays put.
+  const claudeOnVertex = useQuery({
+    queryKey: [MANAGED_AGENTS_KEY, 'local-claude-vertex'],
+    queryFn: () => rpc.managedAgents.localClaudeUsesVertex(),
+    enabled: provider === 'claude',
+  });
+  if (provider === 'claude' && claudeOnVertex.isPending) return null;
+  const offered = machineLoginKinds(machine, provider);
+  const kinds = claudeOnVertex.data === true ? vertexFirst(offered.kinds) : offered.kinds;
+  const { browserNote } = offered;
 
   return (
     <GiveLogin
