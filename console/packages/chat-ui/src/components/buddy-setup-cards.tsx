@@ -129,8 +129,6 @@ export type BuddySetupSteps<B extends RemoteBridge = RemoteBridge> =
       /** The app's connect screen for `platform`, as dialog content. */
       renderConnect: (args: {
         platform: BuddyPlatform;
-        /** Said above the screen: why the person is back on it, e.g. the install was cancelled. */
-        notice: string | null;
         onConnected: (bridgeId: string) => void;
         onClose: () => void;
         /** Holds the dialog open while a connect is under way. */
@@ -142,20 +140,7 @@ export type BuddySetupSteps<B extends RemoteBridge = RemoteBridge> =
         onLinked: () => void;
         setGuarded: (guarded: boolean) => void;
       }) => ReactNode;
-      /** An install that just came back to this page, to pick the dialog up from; null for none. */
-      installReturn: BuddyInstallReturn | null;
-      /** Called once the cards have taken `installReturn`, so it is not taken again. */
-      onInstallReturnSeen: () => void;
     };
-
-/**
- * How an install the platform's own page finished came back to the page that
- * started it: the dialog opens again where it left off.
- */
-export type BuddyInstallReturn =
-  | { kind: 'connected'; platform: BuddyPlatform; bridgeId: string | null }
-  | { kind: 'cancelled'; platform: BuddyPlatform }
-  | { kind: 'failed'; platform: BuddyPlatform; message: string };
 
 /** What `BuddySetupServices.report` hears. */
 export type BuddySetupAction =
@@ -202,30 +187,10 @@ export function BuddySetupCards<B extends RemoteBridge>({
   const [walkGuarded, setWalkGuarded] = useState(false);
   // Between a connect finishing and the re-read that moves the dialog on.
   const [advancing, setAdvancing] = useState(false);
-  const [connectNotice, setConnectNotice] = useState<string | null>(null);
 
   const bridgesQuery = services.useBridges();
   const ids = services.useIdentities();
 
-  const installReturn = services.steps.kind === 'dialog' ? services.steps.installReturn : null;
-  const onInstallReturnSeen =
-    services.steps.kind === 'dialog' ? services.steps.onInstallReturnSeen : null;
-  useEffect(() => {
-    if (installReturn === null || onInstallReturnSeen === null) return;
-    setPicked(installReturn.platform);
-    setWalking(installReturn.platform);
-    if (installReturn.kind === 'connected') {
-      if (installReturn.bridgeId !== null) setChosenBridgeId(installReturn.bridgeId);
-      setConnectNotice(null);
-    } else {
-      setConnectNotice(
-        installReturn.kind === 'cancelled'
-          ? `${PLATFORM_NAMES[installReturn.platform]} wasn’t added: the install was cancelled on ${PLATFORM_NAMES[installReturn.platform]}’s page.`
-          : installReturn.message
-      );
-    }
-    onInstallReturnSeen();
-  }, [installReturn, onInstallReturnSeen]);
   const resumeBridges = buddyResumeBridges(bridgesQuery.data, ids.identities);
   const accountIds = (bridgeId: string) =>
     (ids.identities ?? [])
@@ -331,10 +296,7 @@ export function BuddySetupCards<B extends RemoteBridge>({
     }
   };
 
-  const walk = (app: BuddyPlatform) => {
-    setConnectNotice(null);
-    setWalking(app);
-  };
+  const walk = (app: BuddyPlatform) => setWalking(app);
   const openLink = (bridge: B) => {
     if (services.steps.kind === 'dialog') walk(bridge.type as BuddyPlatform);
     else services.steps.linkAccount(bridge);
@@ -342,12 +304,10 @@ export function BuddySetupCards<B extends RemoteBridge>({
   const closeWalk = () => {
     setWalking(null);
     setWalkGuarded(false);
-    setConnectNotice(null);
     ids.refresh();
     void bridgesQuery.refetch();
   };
   const connected = async (bridgeId: string) => {
-    setConnectNotice(null);
     setChosenBridgeId(bridgeId);
     setAdvancing(true);
     ids.refresh();
@@ -375,7 +335,6 @@ export function BuddySetupCards<B extends RemoteBridge>({
             label={label}
             agentName={agentName}
             services={services}
-            connectNotice={connectNotice}
             connectedBridges={connectedBridges}
             creating={creating}
             createError={createError}
@@ -916,7 +875,6 @@ function WalkThroughStep<B extends RemoteBridge>({
   label,
   agentName,
   services,
-  connectNotice,
   connectedBridges,
   creating,
   createError,
@@ -935,7 +893,6 @@ function WalkThroughStep<B extends RemoteBridge>({
   label: string;
   agentName: string;
   services: BuddySetupServices<B>;
-  connectNotice: string | null;
   connectedBridges: B[];
   creating: boolean;
   createError: string | null;
@@ -953,7 +910,6 @@ function WalkThroughStep<B extends RemoteBridge>({
     case 'connect':
       return steps.renderConnect({
         platform: step.platform,
-        notice: connectNotice,
         onConnected,
         onClose,
         setGuarded,

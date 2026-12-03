@@ -18,7 +18,7 @@ import {
   beginAppInstall,
   beginChatClaim,
 } from "../../data/api";
-import { installReturnPath } from "../../data/installReturn";
+import { openInstallTab, whenBack } from "../../data/installTab";
 import { useInstallablePlatforms, useInstalledApps } from "../../data/hooks";
 import {
   MONO_SX,
@@ -115,20 +115,28 @@ export default function InstalledAppsSection({ onConnectionsChanged, memberView 
     return [...seen];
   }, [claimable, installable, rows, memberView]);
 
-  const handleInstall = useCallback(async (platform: string) => {
-    setStarting(platform);
-    setError(null);
-    try {
-      // A top-level navigation, not a popup and not an iframe: the platform's
-      // consent screen sets cookies on its own domain and refuses to be
-      // framed, and a popup opened after an await is what a browser blocks.
-      // `starting` is deliberately left set — the page is on its way out.
-      window.location.href = await beginAppInstall(platform, installReturnPath(window.location));
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "Failed to start the install");
-      setStarting(null);
-    }
-  }, []);
+  const handleInstall = useCallback(
+    async (platform: string) => {
+      // A tab of its own, not a popup and not an iframe: the platform's
+      // consent screen sets cookies on its own domain and refuses to be framed.
+      const tab = openInstallTab();
+      setStarting(platform);
+      setError(null);
+      try {
+        tab.open(await beginAppInstall(platform));
+        whenBack(() => {
+          refetch();
+          onConnectionsChanged();
+        });
+      } catch (e) {
+        tab.cancel();
+        setError(e instanceof Error ? e.message : "Failed to start the install");
+      } finally {
+        setStarting(null);
+      }
+    },
+    [refetch, onConnectionsChanged],
+  );
 
   const handleClaim = useCallback(async (platform: string) => {
     setStarting(platform);

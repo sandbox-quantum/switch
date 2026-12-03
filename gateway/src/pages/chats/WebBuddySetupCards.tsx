@@ -1,12 +1,10 @@
 import {
-  type BuddyInstallReturn,
   type BuddySetupServices,
   BuddySetupCards,
 } from "@switch-console/chat-ui/components/buddy-setup-cards";
 import type { ChatSummary } from "@switch-console/chat-ui/contracts/chats";
 import { useChatHost } from "@switch-console/chat-ui/host";
 import {
-  type BuddyPlatform,
   type BuddyRefusal,
   REFUSAL_CODES,
   type RemoteBridge,
@@ -16,14 +14,12 @@ import {
 import { buddyChannelOpener } from "@switch-console/chat-ui/model/buddy-welcome-message";
 import { useQuery } from "@tanstack/react-query";
 import { observer } from "mobx-react-lite";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { useNavigate } from "react-router";
 import { useAuth } from "../../data/AuthContext";
 import { type BridgeDetail, fetchBridges, fetchMyIdentities, fetchRoom } from "../../data/api";
-import type { InstallReturn } from "../../data/installReturn";
 import { ConnectMessagingAppContent } from "../collaborations/RegisterMessagingAppDialog";
 import { LinkAccountPanel } from "../messaging-apps/LinkAccountDialog";
-import { useInstallReturn } from "../messaging-apps/useInstallReturn";
 import { isListed } from "../../telemetry/events";
 import { report } from "../../telemetry/report";
 import { ChatRequestError, webChatsClient } from "./webChatClient";
@@ -41,28 +37,12 @@ function failureText(cause: unknown, fallback: string): string {
   return cause instanceof Error && cause.message ? cause.message : fallback;
 }
 
-const BUDDY_PLATFORMS: readonly string[] = ["slack", "teams", "discord", "telegram"];
-
-/** An install that came back, for the cards: only for an app they offer. */
-function buddyInstallReturn(outcome: InstallReturn | null): BuddyInstallReturn | null {
-  if (outcome === null || !BUDDY_PLATFORMS.includes(outcome.platform)) return null;
-  const platform = outcome.platform as BuddyPlatform;
-  switch (outcome.kind) {
-    case "connected":
-      return { kind: "connected", platform, bridgeId: outcome.bridgeId };
-    case "cancelled":
-      return { kind: "cancelled", platform };
-    case "failed":
-      return { kind: "failed", platform, message: outcome.message };
-  }
-}
-
 /**
  * Console's chat-app tiles under switch-buddy's Welcome chat, on the web:
  * one dialog walks the person from connecting an app, through linking their
  * account, to the private channel, made with the same chat call Console
- * makes. An install leaves for the platform's page in this tab and comes back
- * here, where the dialog opens again on the next step.
+ * makes. An install opens the platform's page in a tab of its own, and the
+ * dialog moves on once the new connection shows up.
  */
 export const WebBuddySetupCards = observer(function WebBuddySetupCards({
   serverId,
@@ -78,8 +58,6 @@ export const WebBuddySetupCards = observer(function WebBuddySetupCards({
   const { user, session } = useAuth();
   const host = useChatHost();
   const navigate = useNavigate();
-  const [installReturn, forgetInstallReturn] = useInstallReturn();
-  const buddyReturn = useMemo(() => buddyInstallReturn(installReturn), [installReturn]);
   const scope = session?.tenant?.id ?? "none";
   const firstName = user?.name?.split(/\s+/)[0] || null;
 
@@ -174,10 +152,9 @@ export const WebBuddySetupCards = observer(function WebBuddySetupCards({
     },
     steps: {
       kind: "dialog",
-      renderConnect: ({ platform, notice, onConnected, onClose, setGuarded }) => (
+      renderConnect: ({ platform, onConnected, onClose, setGuarded }) => (
         <ConnectMessagingAppContent
           platform={platform}
-          notice={notice}
           onConnected={(app) => onConnected(app.bridgeId)}
           onClose={onClose}
           setGuarded={setGuarded}
@@ -199,8 +176,6 @@ export const WebBuddySetupCards = observer(function WebBuddySetupCards({
           />
         );
       },
-      installReturn: buddyReturn,
-      onInstallReturnSeen: forgetInstallReturn,
     },
     manageLinkedAccounts: () => navigate("/settings/messaging-apps"),
     openChannel: (url) => window.open(url, "_blank", "noopener,noreferrer"),

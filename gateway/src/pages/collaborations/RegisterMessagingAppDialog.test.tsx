@@ -110,14 +110,9 @@ describe("RegisterMessagingAppDialog", () => {
     expect(await screen.findByText("Slack app setup")).toBeTruthy();
   });
 
-  it("sends this tab to the consent page, to come back here, and hands over the connection once it appears", async () => {
-    const original = window.location;
-    const assign = vi.fn();
-    Object.defineProperty(window, "location", {
-      configurable: true,
-      writable: true,
-      value: { pathname: "/chats/room-1", search: "", hash: "", assign },
-    });
+  it("opens the consent page in a tab opened at the click, and hands over the connection once it appears", async () => {
+    const tab = { location: { href: "" }, close: vi.fn() };
+    vi.spyOn(window, "open").mockReturnValue(tab as unknown as Window);
     api.fetchBridges
       .mockResolvedValueOnce([{ bridge_id: "old", bridge_type: "slack", display_name: "Old" }])
       .mockResolvedValue([
@@ -128,8 +123,8 @@ describe("RegisterMessagingAppDialog", () => {
     const { onSuccess } = renderDialog("slack");
     fireEvent.click(await screen.findByRole("button", { name: "Connect Slack" }));
     expect(await screen.findByText("Waiting for Slack…")).toBeTruthy();
-    expect(api.beginAppInstall).toHaveBeenCalledWith("slack", "/chats/room-1");
-    expect(assign).toHaveBeenCalledWith("https://slack.example/authorize");
+    expect(window.open).toHaveBeenCalledWith("", "_blank");
+    expect(tab.location.href).toBe("https://slack.example/authorize");
     await waitFor(
       () =>
         expect(onSuccess).toHaveBeenCalledWith({
@@ -139,7 +134,6 @@ describe("RegisterMessagingAppDialog", () => {
         }),
       { timeout: INSTALL_POLL_INTERVAL_MS + 2000 },
     );
-    Object.defineProperty(window, "location", { configurable: true, writable: true, value: original });
   });
 
   it("walks Slack's own-app setup: the app comes filled in, and the workspace is read from the pasted tokens", async () => {

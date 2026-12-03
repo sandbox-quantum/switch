@@ -17,7 +17,7 @@ import { Dialog, DialogContent } from "@switch-console/chat-ui/primitives/dialog
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { type ReactNode, useState } from "react";
 import { useAuth } from "../../data/AuthContext";
-import { installReturnPath } from "../../data/installReturn";
+import { openInstallTab } from "../../data/installTab";
 import {
   ApiError,
   beginAppInstall,
@@ -70,14 +70,15 @@ function openExternal(url: string): Promise<boolean> {
   return Promise.resolve(true);
 }
 
-/** The platform's page takes this tab, and Switch sends it back here when the platform is done (`installReturn.ts`). */
+/** The platform's page opens in a tab of its own (`installTab.ts`); this one keeps watching for the new connection. */
 function openWhenReady() {
+  const tab = openInstallTab();
   return {
     open: (url: string) => {
-      window.location.assign(url);
+      tab.open(url);
       return Promise.resolve(true);
     },
-    cancel: () => {},
+    cancel: tab.cancel,
   };
 }
 
@@ -147,7 +148,6 @@ export default function RegisterMessagingAppDialog({ open, initialType, onClose,
           <QueryClientProvider client={messagingAppsQueryClient}>
             <ConnectApp
               platform={initialType || undefined}
-              notice={null}
               onConnected={(app) => {
                 onSuccess(app);
                 onClose();
@@ -165,7 +165,6 @@ export default function RegisterMessagingAppDialog({ open, initialType, onClose,
 /** The dialog's content alone, for a dialog that goes on to further steps once the app is connected. */
 export function ConnectMessagingAppContent(props: {
   platform: string;
-  notice: string | null;
   onConnected: (app: ConnectedMessagingApp) => void;
   onClose: () => void;
   setGuarded: (guarded: boolean) => void;
@@ -179,13 +178,11 @@ export function ConnectMessagingAppContent(props: {
 
 function ConnectApp({
   platform,
-  notice,
   onConnected,
   onClose,
   setGuarded,
 }: {
   platform: string | undefined;
-  notice: string | null;
   onConnected: (app: ConnectedMessagingApp) => void;
   onClose: () => void;
   setGuarded: (guarded: boolean) => void;
@@ -239,7 +236,7 @@ function ConnectApp({
         type: bridge.bridge_type,
         displayName: bridge.display_name,
       })),
-    beginInstall: (key) => beginAppInstall(key, installReturnPath(window.location)),
+    beginInstall: beginAppInstall,
     // Install reports are Switch Console's usage data; the dashboard sends none.
     appInstalled: () => {},
     beginChatClaim: async (key) => {
@@ -291,7 +288,6 @@ function ConnectApp({
     <ConnectMessagingAppDialog
       host={host}
       platform={platform}
-      notice={notice}
       onConnected={onConnected}
       onClose={onClose}
     />
