@@ -93,7 +93,7 @@ describe("SetupGate", () => {
     server({ answered: false, accepted: null });
     renderGate();
     expect(await screen.findByRole("heading", { name: "Review the license" })).toBeTruthy();
-    fireEvent.click(await screen.findByRole("button", { name: "I have reviewed and accept the license" }));
+    fireEvent.click(await acceptButton());
     await waitFor(() => expect(api.acceptLicense).toHaveBeenCalledWith("v2"));
     expect(await screen.findByText("The dashboard")).toBeTruthy();
     expect(api.fetchTeamSurvey).not.toHaveBeenCalled();
@@ -115,7 +115,7 @@ describe("SetupGate", () => {
     server({ answered: false, accepted: "v1" });
     renderGate();
     expect(await screen.findByText(/The license Switch is offered under has changed/)).toBeTruthy();
-    fireEvent.click(await screen.findByRole("button", { name: "I have reviewed and accept the license" }));
+    fireEvent.click(await acceptButton());
     expect(await screen.findByText("The dashboard")).toBeTruthy();
   });
 
@@ -176,7 +176,7 @@ describe("SetupGate", () => {
     renderGate();
     expect(await screen.findByText(/The license Switch is offered under has changed/)).toBeTruthy();
     expect(screen.queryByRole("list", { name: "Sign-up steps" })).toBeNull();
-    fireEvent.click(await screen.findByRole("button", { name: "I have reviewed and accept the license" }));
+    fireEvent.click(await acceptButton());
     expect(await screen.findByText("The dashboard")).toBeTruthy();
     expect(api.answerTeamSurvey).not.toHaveBeenCalled();
   });
@@ -190,7 +190,7 @@ describe("SetupGate", () => {
       await screen.findByText(/^First things first – the license/),
     ).toBeTruthy();
     expect(screen.queryByText(/has changed/)).toBeNull();
-    fireEvent.click(await screen.findByRole("button", { name: "I have reviewed and accept the license" }));
+    fireEvent.click(await acceptButton());
     await waitFor(() => expect(api.acceptLicense).toHaveBeenCalledWith("v2"));
     expect(await screen.findByText("The dashboard")).toBeTruthy();
   });
@@ -310,3 +310,10 @@ describe("SetupGate", () => {
     );
   });
 });
+
+/** The accept button once the license has loaded: until then it is there but disabled, and a click does nothing. */
+async function acceptButton(): Promise<HTMLElement> {
+  const button = await screen.findByRole("button", { name: "I have reviewed and accept the license" });
+  await waitFor(() => expect(button.hasAttribute("disabled")).toBe(false));
+  return button;
+}
