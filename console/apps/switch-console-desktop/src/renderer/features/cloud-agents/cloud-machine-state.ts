@@ -81,6 +81,14 @@ export function isBoxGettingReady(machine: CloudMachine, now: number): boolean {
 export const GETTING_READY_SLOW_MS = 2 * 60 * 1000;
 
 /**
+ * The same point for a first start on a box made from scratch rather than
+ * taken from the warm pool (`start.from_pool` false), which routinely takes
+ * several minutes: calling it slow at two would offer a Try again the server
+ * refuses while the box is still being made.
+ */
+export const FRESH_BOX_SLOW_MS = 8 * 60 * 1000;
+
+/**
  * When this Console first saw each box start (by machine and revision), for a
  * server that keeps no clock for it. One per run, so leaving the card and
  * coming back does not start the wait again.
@@ -120,7 +128,11 @@ export function gettingReadyNotice(
   if (machine.start?.waiting_for_room) return { kind: 'waiting_for_room' };
   const since = machine.start?.since ? Date.parse(machine.start.since) : Number.NaN;
   const began = Number.isNaN(since) ? firstSeen.began(machine, now) : since;
-  if (now - began < GETTING_READY_SLOW_MS) return { kind: 'starting' };
+  const slowAfter =
+    machine.start?.kind === 'first' && machine.start.from_pool === false
+      ? FRESH_BOX_SLOW_MS
+      : GETTING_READY_SLOW_MS;
+  if (now - began < slowAfter) return { kind: 'starting' };
   return { kind: 'slow', retry: Boolean(machine.start) };
 }
 

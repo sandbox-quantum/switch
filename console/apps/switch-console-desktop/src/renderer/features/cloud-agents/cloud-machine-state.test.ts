@@ -3,6 +3,7 @@ import type { CloudMachine } from '@shared/core/cloud-agents/cloud-agents';
 import {
   FirstSeenStarts,
   GETTING_READY_LABEL,
+  FRESH_BOX_SLOW_MS,
   GETTING_READY_SLOW_MS,
   gettingReadyNotice,
   isMachineAsleep,
@@ -411,6 +412,28 @@ describe('gettingReadyNotice: the wait under a box getting ready', () => {
       start: { ...slow.start!, since: ago(0) },
     };
     expect(gettingReadyNotice(startedOver, NOW, seen)).toEqual({ kind: 'starting' });
+  });
+
+  it('gives a box made from scratch longer before calling its first start slow', () => {
+    const since = ago(GETTING_READY_SLOW_MS + 1000);
+    const fresh = starting(since, {
+      start: { kind: 'first', since, waiting_for_room: false, from_pool: false },
+    });
+    expect(gettingReadyNotice(fresh, NOW, new FirstSeenStarts())).toEqual({ kind: 'starting' });
+
+    const longer = ago(FRESH_BOX_SLOW_MS);
+    const freshAndSlow = starting(longer, {
+      start: { kind: 'first', since: longer, waiting_for_room: false, from_pool: false },
+    });
+    expect(gettingReadyNotice(freshAndSlow, NOW, new FirstSeenStarts())).toEqual({
+      kind: 'slow',
+      retry: true,
+    });
+
+    const pooled = starting(since, {
+      start: { kind: 'first', since, waiting_for_room: false, from_pool: true },
+    });
+    expect(gettingReadyNotice(pooled, NOW, new FirstSeenStarts())?.kind).toBe('slow');
   });
 
   it('says it is waiting for room, with nothing to retry', () => {
