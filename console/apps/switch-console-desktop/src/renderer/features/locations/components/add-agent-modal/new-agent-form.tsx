@@ -7,6 +7,7 @@ import {
   type RunLocationIconKind,
   RunLocationLine,
 } from '@switch-console/chat-ui/components/new-agent-form';
+import { Button } from '@switch-console/chat-ui/primitives/button';
 import { DialogContentArea } from '@switch-console/chat-ui/primitives/dialog';
 import { Field, FieldLabel } from '@switch-console/chat-ui/primitives/field';
 import { Input } from '@switch-console/chat-ui/primitives/input';
@@ -54,7 +55,7 @@ import { AgentAdvancedConfig } from './agent-advanced-config';
 import { isAgentNameTaken } from './agent-name-taken';
 import { AgentTypePicker } from './agent-type-picker';
 import { cloudBoxesFull } from './cloud-boxes-full';
-import { cloudFailureLine, cloudWaitLine, ensurePollDelay } from './cloud-wait';
+import { cloudFailureLine, cloudWaitLine, ensurePollDelay, offlineCloudLine } from './cloud-wait';
 import { AgentIdentityFields, AgentSettingsSection } from './configure-agent-panel';
 import { LaunchProfileConfig } from './launch-profile-config';
 import { LocalDirectorySelector } from './local-directory-selector';
@@ -221,6 +222,16 @@ export const NewAgentForm = observer(function NewAgentForm({
     ? (serverMachines?.find((candidate) => candidate.id === machineId) ?? null)
     : null;
   const isRemoteRun = runHost !== LOCAL_RUN_LOCATION && !isCloudRun && !isMachineRun;
+  // The owner's cloud machine, chosen as a machine and gone offline (asleep, say):
+  // said as its machine card says it, rather than as a computer of theirs.
+  const offlineCloud =
+    serverMachine?.cloud && serverMachine.state !== 'online'
+      ? offlineCloudLine(
+          cloudMachines.data?.find((candidate) => candidate.controller_id === serverMachine.id) ??
+            null,
+          Date.now()
+        )
+      : null;
   // The trigger has to say the host's name, not the value behind it: the value
   // for this machine is the sentinel "local", which is not what it is called.
   const runLocationLabel = isCloudRun
@@ -467,7 +478,9 @@ export const NewAgentForm = observer(function NewAgentForm({
           ? serverMachine === null
             ? 'Choose a machine.'
             : serverMachine.state !== 'online'
-              ? `${serverMachine.name} is offline. Start its controller, or choose another machine.`
+              ? offlineCloud
+                ? offlineCloud.line
+                : `${serverMachine.name} is offline. Start its controller, or choose another machine.`
               : null
           : (machineDisabledReason({
               checking: !!workspaceId && machineQuery.isPending,
@@ -847,6 +860,16 @@ export const NewAgentForm = observer(function NewAgentForm({
               {serverMachine.state === 'online'
                 ? `Runs as a managed agent on ${serverMachine.name}.`
                 : machineReason}
+              {offlineCloud?.wake && cloudAvailable && (
+                <Button
+                  variant="link"
+                  size="xs"
+                  className="ml-1 h-auto px-0"
+                  onClick={() => setRunHost('cloud')}
+                >
+                  Wake it
+                </Button>
+              )}
             </RunLocationLine>
           )}
           {!isCloudRun && (machineQuery.error || (askForMachines && machinesQuery.error)) && (

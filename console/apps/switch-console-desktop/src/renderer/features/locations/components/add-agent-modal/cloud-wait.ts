@@ -2,6 +2,7 @@ import {
   GETTING_READY_LABEL,
   isBoxGettingReady,
   isMachineAsleep,
+  machinePresentation,
 } from '@renderer/features/cloud-agents/cloud-machine-state';
 import { failureText } from '@renderer/lib/errors/describe-failure';
 import type { CloudMachine } from '@shared/core/cloud-agents/cloud-agents';
@@ -73,4 +74,33 @@ export function cloudWaitLine(machine: CloudMachine, now: number): string {
   return machine.controller_id === null
     ? 'Starting your cloud machine for this workspace. If it already runs agents in another workspace, it restarts once to join this one. This takes a few minutes…'
     : 'Waiting for your cloud machine to come online…';
+}
+
+/**
+ * What the form says when the agent was to go on the owner's cloud machine and
+ * that machine is offline, in the machine card's words, and whether choosing
+ * Switch Cloud again would bring it back (`wake`): one asleep or put away
+ * comes back with a claim, which choosing Switch Cloud makes. Null for the
+ * machine means the server did not list it.
+ */
+export function offlineCloudLine(
+  machine: CloudMachine | null,
+  now: number
+): { line: string; wake: boolean } {
+  const noun = machine?.backend === 'vm' ? 'cloud machine' : 'cloud box';
+  if (machine === null)
+    return { line: `Your ${noun} is offline. Wake it to add the agent.`, wake: true };
+  const shown = machinePresentation(machine, now);
+  if (shown.label === 'Sleeping')
+    return { line: `Your ${noun} is sleeping. Wake it to add the agent.`, wake: true };
+  if (shown.gettingReady) return { line: `${GETTING_READY_LABEL}…`, wake: false };
+  if (shown.problem) return { line: shown.problem, wake: false };
+  if (machine.desired_state === 'stopped')
+    return {
+      line: `Your ${noun} is stopped. Start it from Your Agents, then add the agent.`,
+      wake: false,
+    };
+  if (machine.desired_state === 'running')
+    return { line: `Waiting for your ${noun} to come online…`, wake: false };
+  return { line: `Your ${noun} is offline. Wake it to add the agent.`, wake: true };
 }

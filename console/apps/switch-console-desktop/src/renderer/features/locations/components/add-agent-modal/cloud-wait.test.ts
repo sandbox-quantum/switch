@@ -9,6 +9,7 @@ import {
   ENSURE_POLL_MS,
   ensurePollDelay,
   ensureRefusedForGood,
+  offlineCloudLine,
 } from './cloud-wait';
 
 /** As the main process raises it, carried across IPC as the renderer receives it. */
@@ -137,5 +138,64 @@ describe('cloudWaitLine', () => {
   it('keeps a v1 machine’s words', () => {
     const v1 = { ...box, backend: 'vm', controller_id: null, start: undefined } as CloudMachine;
     expect(cloudWaitLine(v1, NOW)).toMatch(/^Starting your cloud machine for this workspace\./);
+  });
+});
+
+describe('offlineCloudLine: the cloud machine chosen as a machine, gone offline', () => {
+  const asleep = {
+    ...box,
+    state: 'stopped',
+    desired_state: 'stopped',
+    stop_reason: 'idle',
+    sleeping: true,
+    start: null,
+  } as CloudMachine;
+
+  it('says a box that slept is sleeping, and offers to wake it, never to start a controller', () => {
+    const shown = offlineCloudLine(asleep, NOW);
+    expect(shown).toEqual({
+      line: 'Your cloud box is sleeping. Wake it to add the agent.',
+      wake: true,
+    });
+    expect(shown.line).not.toMatch(/controller/);
+  });
+
+  it('offers to wake a box that was put away, which the card also calls sleeping', () => {
+    const putAway = {
+      ...asleep,
+      state: 'retained',
+      desired_state: 'retained',
+      stop_reason: null,
+      sleeping: false,
+      retain_until: '2026-02-01T00:00:00Z',
+    } as CloudMachine;
+    expect(offlineCloudLine(putAway, NOW).wake).toBe(true);
+  });
+
+  it('says a box already waking is getting ready, with nothing to press', () => {
+    expect(offlineCloudLine(box, NOW)).toEqual({ line: `${GETTING_READY_LABEL}…`, wake: false });
+  });
+
+  it('says a box its owner stopped is stopped, which a claim does not undo', () => {
+    const stopped = { ...asleep, stop_reason: 'owner', sleeping: false } as CloudMachine;
+    expect(offlineCloudLine(stopped, NOW)).toEqual({
+      line: 'Your cloud box is stopped. Start it from Your Agents, then add the agent.',
+      wake: false,
+    });
+  });
+
+  it('says what is wrong with a box in error', () => {
+    const failed = { ...box, state: 'error', error: 'It broke.', start: null } as CloudMachine;
+    expect(offlineCloudLine(failed, NOW)).toEqual({ line: 'It broke.', wake: false });
+  });
+
+  it('calls a v1 machine a cloud machine', () => {
+    expect(offlineCloudLine({ ...asleep, backend: 'vm' }, NOW).line).toBe(
+      'Your cloud machine is sleeping. Wake it to add the agent.'
+    );
+  });
+
+  it('offers to wake a cloud machine the server did not list', () => {
+    expect(offlineCloudLine(null, NOW).wake).toBe(true);
   });
 });
