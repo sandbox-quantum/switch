@@ -26,6 +26,8 @@ import {
   switcherSections,
 } from '@renderer/features/workspaces/organization-groups';
 import {
+  ConfirmEmailNotice,
+  emailUnverifiedMessage,
   InvitedBadge,
   joinableWorkspacesKey,
   pendingInvitationsKey,
@@ -334,6 +336,7 @@ const ServerWorkspaceGroup = observer(function ServerWorkspaceGroup({
       creation={NO_CREATION}
       invitations={NO_OFFERS.invitations}
       joinable={NO_OFFERS.joinable}
+      unconfirmed={null}
       invitationsFailed={false}
       joinableFailed={false}
     />
@@ -395,6 +398,7 @@ function AvailableServerWorkspaceGroup({ server, query }: { server: SwitchServer
       creation={creation}
       invitations={listedInvitations(invitations.data)}
       joinable={listedJoinable(joinable.data)}
+      unconfirmed={emailUnverifiedMessage(invitations.data, joinable.data)}
       invitationsFailed={invitations.isError}
       joinableFailed={joinable.isError}
     />
@@ -407,6 +411,7 @@ const ServerWorkspaceGroupBody = observer(function ServerWorkspaceGroupBody({
   creation,
   invitations,
   joinable,
+  unconfirmed,
   invitationsFailed,
   joinableFailed,
 }: {
@@ -415,6 +420,9 @@ const ServerWorkspaceGroupBody = observer(function ServerWorkspaceGroupBody({
   creation: Creation;
   invitations: PendingInvitation[];
   joinable: JoinableWorkspace[];
+  /** The server's message while it won't list what the account's address
+   * opens until the address is confirmed, or null. */
+  unconfirmed: string | null;
   invitationsFailed: boolean;
   joinableFailed: boolean;
 }) {
@@ -572,6 +580,14 @@ const ServerWorkspaceGroupBody = observer(function ServerWorkspaceGroupBody({
               );
             })
           )}
+          {unconfirmed !== null &&
+            whole && (
+              // Not a menu item: its button sends the link, and the menu stays
+              // open to say it went.
+              <div className="px-2 py-1.5">
+                <ConfirmEmailNotice serverId={server.id} message={unconfirmed} compact />
+              </div>
+            )}
           {invitationsFailed && (
             <div className="px-2 py-1.5 text-xs text-foreground-muted">
               Could not check for invitations to your address.
@@ -792,7 +808,20 @@ const PendingInvitationCount = observer(function PendingInvitationCount({
 });
 
 function PendingInvitationCountBadge({ serverId }: { serverId: string }) {
-  const count = listedInvitations(usePendingInvitations(serverId).data).length;
+  const invitations = usePendingInvitations(serverId).data;
+  if (invitations?.kind === 'email_unverified') {
+    // Invitations to the address may be waiting, but the server won't say
+    // until it is confirmed: the menu says how.
+    return (
+      <span
+        aria-label="Confirm your email address to see invitations"
+        className="bg-primary text-primary-foreground flex h-4 min-w-4 shrink-0 items-center justify-center rounded-full px-1 text-[10px] font-semibold"
+      >
+        !
+      </span>
+    );
+  }
+  const count = listedInvitations(invitations).length;
   if (count === 0) return null;
   return (
     <span
