@@ -3443,6 +3443,26 @@ describe('organizations', () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
+  it('carries the code of a refusal for the license beside its sentence', async () => {
+    fetchMock.mockResolvedValue(
+      errorResponse(
+        409,
+        JSON.stringify({
+          detail: 'Accept the Switch license before setting up your organization.',
+          code: 'license_first',
+          retryable: false,
+        })
+      ) as never
+    );
+
+    await expect(createOrganization(SERVER, 'Acme')).rejects.toMatchObject({
+      status: 409,
+      code: 'license_first',
+      detail: 'Accept the Switch license before setting up your organization.',
+      retryable: false,
+    });
+  });
+
   it('adds a workspace to the selected workspace’s organization', async () => {
     fetchMock.mockResolvedValue(jsonResponse({ ...WORKSPACE_JSON, id: 't3' }) as never);
 

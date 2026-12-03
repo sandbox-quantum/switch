@@ -140,6 +140,9 @@ import {
   saveConnectorApp,
   fetchWorkspaceCreation,
   type WorkspaceCreation,
+  acceptLicense,
+  fetchLicenseToAccept,
+  type ServerLicense,
 } from './gateway-client';
 import {
   startGitHubBrowserFlow,
@@ -708,6 +711,22 @@ export const switchServersController = createRPCController({
       (workspace) => workspace.tenantId !== null && !isWithdrawnWorkspace(workspace)
     );
   },
+
+  /**
+   * The license the signed-in account must accept before `createWorkspace`
+   * can succeed on a server, or null where it need not: only a server that
+   * makes organizations in the account every Switch product shares asks.
+   */
+  licenseToAccept: async (serverId: string): Promise<ServerLicense | null> =>
+    fetchLicenseToAccept(await requireReachableServer(serverId)),
+
+  /**
+   * Record that the signed-in account accepted the license it was shown,
+   * named by its version. Only ever on the person's own press: accepting is
+   * consent, so nothing calls this on their behalf.
+   */
+  acceptLicense: async (params: { serverId: string; version: string }): Promise<void> =>
+    acceptLicense(await requireReachableServer(params.serverId), params.version),
 
   /**
    * Create an organization on a server, with a first workspace of the same

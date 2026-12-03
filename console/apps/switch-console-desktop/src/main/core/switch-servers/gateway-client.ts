@@ -1554,6 +1554,63 @@ export async function fetchConnectorAppManagement(
   };
 }
 
+/** The license a server is offered under, as it ships it. `version` changes with the text. */
+export type ServerLicense = { version: string; text: string };
+
+/**
+ * The license the signed-in account must accept before this server creates an
+ * organization for it, or null where it need not.
+ *
+ * Only a server whose organizations are made in the account every Switch
+ * product shares (`organizations_in_directory`) refuses to create one until
+ * the current license is accepted, so no other server is asked further. A
+ * server older than the session route refused nothing for it either.
+ *
+ * The text is read after the acceptance and carries its own version, which is
+ * what an accept names: a license that changed in between is the one shown.
+ */
+export async function fetchLicenseToAccept(server: SwitchServer): Promise<ServerLicense | null> {
+  let res: Response;
+  try {
+    res = await gatewayFetch(server, '/auth/session', { authenticated: true });
+  } catch (cause) {
+    if (cause instanceof GatewayError && cause.status === 404) return null;
+    throw cause;
+  }
+  const session = (await res.json()) as Record<string, unknown>;
+  if (!optionalFlag(server, session, 'organizations_in_directory', false)) return null;
+  const acceptance = (await (
+    await gatewayFetch(server, '/auth/me/license', { authenticated: true })
+  ).json()) as { version?: unknown; accepted_version?: unknown };
+  if (typeof acceptance.version !== 'string') {
+    throw new GatewayError(
+      'http',
+      `${server.name} reported an unreadable license version: ${String(acceptance.version)}`
+    );
+  }
+  if (acceptance.accepted_version === acceptance.version) return null;
+  const license = (await (
+    await gatewayFetch(server, '/license', { authenticated: false })
+  ).json()) as { version?: unknown; text?: unknown };
+  if (typeof license.version !== 'string' || typeof license.text !== 'string') {
+    throw new GatewayError('http', `${server.name} sent a license Switch Console can't read.`);
+  }
+  return { version: license.version, text: license.text };
+}
+
+/**
+ * Record that the signed-in account accepted the license it was shown, named
+ * by its version. The server refuses a version that is no longer current with
+ * 409, and the license has to be read again.
+ */
+export async function acceptLicense(server: SwitchServer, version: string): Promise<void> {
+  await gatewayFetch(server, '/auth/me/license', {
+    authenticated: true,
+    method: 'PUT',
+    body: { version },
+  });
+}
+
 function optionalFlag<Absent extends boolean | null>(
   server: SwitchServer,
   json: Record<string, unknown>,
