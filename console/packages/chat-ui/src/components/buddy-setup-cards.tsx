@@ -18,6 +18,15 @@ import {
 } from '../model/buddy-setup-step';
 import { cn } from '../model/cn';
 import { Button } from '../primitives/button';
+import {
+  Dialog,
+  DialogContent,
+  DialogContentArea,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '../primitives/dialog';
 import { Spinner } from '../primitives/spinner';
 
 /**
@@ -55,10 +64,8 @@ export type BuddySetupServices<B extends RemoteBridge = RemoteBridge> = {
     channelUrl: string | null;
     createdAt: string | null;
   }>;
-  /** Opens the app's own way to connect `platform`, calling `onClosed` when the person is back. */
-  connect: (platform: BuddyPlatform, onClosed: () => void) => void;
-  /** Opens the app's own way to link an account on `bridge`. */
-  linkAccount: (bridge: B) => void;
+  /** How connecting an app and linking an account are shown. */
+  steps: BuddySetupSteps<B>;
   /** Opens where the person manages their linked accounts. */
   manageLinkedAccounts: () => void;
   /** Opens the hand-off channel in its chat app, `label` naming the app. */
@@ -104,6 +111,52 @@ export type BuddySetupServices<B extends RemoteBridge = RemoteBridge> = {
   ) => void;
 };
 
+/**
+ * Either each step opens the app's own modal and closes back to the cards
+ * (`modals`), or one dialog walks the person from connecting the app to their
+ * channel, drawing the app's connect and link screens inside it (`dialog`).
+ */
+export type BuddySetupSteps<B extends RemoteBridge = RemoteBridge> =
+  | {
+      kind: 'modals';
+      /** Opens the app's own way to connect `platform`, calling `onClosed` when the person is back. */
+      connect: (platform: BuddyPlatform, onClosed: () => void) => void;
+      /** Opens the app's own way to link an account on `bridge`. */
+      linkAccount: (bridge: B) => void;
+    }
+  | {
+      kind: 'dialog';
+      /** The app's connect screen for `platform`, as dialog content. */
+      renderConnect: (args: {
+        platform: BuddyPlatform;
+        /** Said above the screen: why the person is back on it, e.g. the install was cancelled. */
+        notice: string | null;
+        onConnected: (bridgeId: string) => void;
+        onClose: () => void;
+        /** Holds the dialog open while a connect is under way. */
+        setGuarded: (guarded: boolean) => void;
+      }) => ReactNode;
+      /** The app's link-an-account screen for `bridge`, without a frame of its own. */
+      renderLinkAccount: (args: {
+        bridge: B;
+        onLinked: () => void;
+        setGuarded: (guarded: boolean) => void;
+      }) => ReactNode;
+      /** An install that just came back to this page, to pick the dialog up from; null for none. */
+      installReturn: BuddyInstallReturn | null;
+      /** Called once the cards have taken `installReturn`, so it is not taken again. */
+      onInstallReturnSeen: () => void;
+    };
+
+/**
+ * How an install the platform's own page finished came back to the page that
+ * started it: the dialog opens again where it left off.
+ */
+export type BuddyInstallReturn =
+  | { kind: 'connected'; platform: BuddyPlatform; bridgeId: string | null }
+  | { kind: 'cancelled'; platform: BuddyPlatform }
+  | { kind: 'failed'; platform: BuddyPlatform; message: string };
+
 /** What `BuddySetupServices.report` hears. */
 export type BuddySetupAction =
   | 'shown'
@@ -144,9 +197,35 @@ export function BuddySetupCards<B extends RemoteBridge>({
   } | null>(null);
   const [notConnected, setNotConnected] = useState<BuddyPlatform | null>(null);
   const [chosenBridgeId, setChosenBridgeId] = useState<string | null>(null);
+  // The app the walk-through dialog is open on, in `dialog` mode.
+  const [walking, setWalking] = useState<BuddyPlatform | null>(null);
+  const [walkGuarded, setWalkGuarded] = useState(false);
+  // Between a connect finishing and the re-read that moves the dialog on.
+  const [advancing, setAdvancing] = useState(false);
+  const [connectNotice, setConnectNotice] = useState<string | null>(null);
 
   const bridgesQuery = services.useBridges();
   const ids = services.useIdentities();
+
+  const installReturn = services.steps.kind === 'dialog' ? services.steps.installReturn : null;
+  const onInstallReturnSeen =
+    services.steps.kind === 'dialog' ? services.steps.onInstallReturnSeen : null;
+  useEffect(() => {
+    if (installReturn === null || onInstallReturnSeen === null) return;
+    setPicked(installReturn.platform);
+    setWalking(installReturn.platform);
+    if (installReturn.kind === 'connected') {
+      if (installReturn.bridgeId !== null) setChosenBridgeId(installReturn.bridgeId);
+      setConnectNotice(null);
+    } else {
+      setConnectNotice(
+        installReturn.kind === 'cancelled'
+          ? `${PLATFORM_NAMES[installReturn.platform]} wasn’t added: the install was cancelled on ${PLATFORM_NAMES[installReturn.platform]}’s page.`
+          : installReturn.message
+      );
+    }
+    onInstallReturnSeen();
+  }, [installReturn, onInstallReturnSeen]);
   const resumeBridges = buddyResumeBridges(bridgesQuery.data, ids.identities);
   const accountIds = (bridgeId: string) =>
     (ids.identities ?? [])
@@ -252,6 +331,75 @@ export function BuddySetupCards<B extends RemoteBridge>({
     }
   };
 
+  const walk = (app: BuddyPlatform) => {
+    setConnectNotice(null);
+    setWalking(app);
+  };
+  const openLink = (bridge: B) => {
+    if (services.steps.kind === 'dialog') walk(bridge.type as BuddyPlatform);
+    else services.steps.linkAccount(bridge);
+  };
+  const closeWalk = () => {
+    setWalking(null);
+    setWalkGuarded(false);
+    setConnectNotice(null);
+    ids.refresh();
+    void bridgesQuery.refetch();
+  };
+  const connected = async (bridgeId: string) => {
+    setConnectNotice(null);
+    setChosenBridgeId(bridgeId);
+    setAdvancing(true);
+    ids.refresh();
+    try {
+      await bridgesQuery.refetch();
+    } finally {
+      setAdvancing(false);
+    }
+  };
+
+  const walkThrough =
+    services.steps.kind === 'dialog' && walking !== null && walking === platform ? (
+      <Dialog
+        open
+        onOpenChange={(next, details) => {
+          if (next || details.reason === 'outside-press') return;
+          if (walkGuarded && details.reason === 'escape-key') return;
+          closeWalk();
+        }}
+      >
+        <DialogContent>
+          <WalkThroughStep
+            steps={services.steps}
+            step={advancing ? { kind: 'resuming' } : step}
+            label={label}
+            agentName={agentName}
+            services={services}
+            connectNotice={connectNotice}
+            connectedBridges={connectedBridges}
+            creating={creating}
+            createError={createError}
+            channel={{
+              name: roomQuery.data?.channelName ?? null,
+              url: channelUrl,
+              pending: roomQuery.isPending,
+            }}
+            onChooseBridge={setChosenBridgeId}
+            onConnected={(bridgeId) => void connected(bridgeId)}
+            onLinked={() => ids.refresh()}
+            onCreate={(bridge) => void create(bridge, buddyHandoffRequestId(agentId, bridge.id))}
+            onOpenChannel={(url) => {
+              told('opened_app');
+              services.openChannel(url, label);
+            }}
+            onRetry={retry}
+            setGuarded={setWalkGuarded}
+            onClose={closeWalk}
+          />
+        </DialogContent>
+      </Dialog>
+    ) : null;
+
   if (services.stayed) return null;
 
   const pressed = (app: BuddyPlatform) =>
@@ -291,6 +439,7 @@ export function BuddySetupCards<B extends RemoteBridge>({
           </Button>
         </StatusRow>
         {doneRoomId && roomQuery.data?.createdAt && services.createdSince(roomQuery.data.createdAt)}
+        {walkThrough}
       </div>
     );
 
@@ -405,7 +554,11 @@ export function BuddySetupCards<B extends RemoteBridge>({
                 onClick={() => {
                   told('connect_opened');
                   setNotConnected(null);
-                  services.connect(step.platform, () => {
+                  if (services.steps.kind === 'dialog') {
+                    walk(step.platform);
+                    return;
+                  }
+                  services.steps.connect(step.platform, () => {
                     ids.refresh();
                     // Said only once the re-read is in, so a connection just made never flashes it.
                     void bridgesQuery.refetch().then(() => setNotConnected(step.platform));
@@ -447,7 +600,7 @@ export function BuddySetupCards<B extends RemoteBridge>({
                   <Button
                     onClick={() => {
                       told('link_opened');
-                      services.linkAccount(step.bridge);
+                      openLink(step.bridge);
                     }}
                   >
                     Link account
@@ -479,7 +632,7 @@ export function BuddySetupCards<B extends RemoteBridge>({
                 <Button
                   onClick={() => {
                     told('link_opened');
-                    services.linkAccount(step.bridge);
+                    openLink(step.bridge);
                   }}
                 >
                   Link account
@@ -609,6 +762,7 @@ export function BuddySetupCards<B extends RemoteBridge>({
           {roomQuery.data?.createdAt && services.createdSince(roomQuery.data.createdAt)}
         </>
       )}
+      {walkThrough}
     </div>
   );
 }
@@ -748,5 +902,237 @@ function PlatformCard({
       </div>
       <div className="border-t bg-background-1 px-4 py-3">{footer}</div>
     </div>
+  );
+}
+
+/**
+ * The walk-through dialog's screen for where setup is: the app's own connect
+ * and link screens, then the channel, each replacing the last in place so the
+ * person never lands back on the cards between steps.
+ */
+function WalkThroughStep<B extends RemoteBridge>({
+  steps,
+  step,
+  label,
+  agentName,
+  services,
+  connectNotice,
+  connectedBridges,
+  creating,
+  createError,
+  channel,
+  onChooseBridge,
+  onConnected,
+  onLinked,
+  onCreate,
+  onOpenChannel,
+  onRetry,
+  setGuarded,
+  onClose,
+}: {
+  steps: Extract<BuddySetupSteps<B>, { kind: 'dialog' }>;
+  step: BuddySetupStep<B>;
+  label: string;
+  agentName: string;
+  services: BuddySetupServices<B>;
+  connectNotice: string | null;
+  connectedBridges: B[];
+  creating: boolean;
+  createError: string | null;
+  channel: { name: string | null; url: string | null; pending: boolean };
+  onChooseBridge: (bridgeId: string) => void;
+  onConnected: (bridgeId: string) => void;
+  onLinked: () => void;
+  onCreate: (bridge: B) => void;
+  onOpenChannel: (url: string) => void;
+  onRetry: () => void;
+  setGuarded: (guarded: boolean) => void;
+  onClose: () => void;
+}) {
+  switch (step.kind) {
+    case 'connect':
+      return steps.renderConnect({
+        platform: step.platform,
+        notice: connectNotice,
+        onConnected,
+        onClose,
+        setGuarded,
+      });
+    case 'link':
+      return (
+        <WalkThroughFrame
+          title={`Link your ${label} account`}
+          description={`So ${agentName} recognises you in ${step.bridge.displayName}.`}
+          closeLabel="Not now"
+          onClose={onClose}
+        >
+          <BridgeChoice
+            platform={step.bridge.type}
+            bridges={connectedBridges}
+            chosenId={step.bridge.id}
+            disabled={false}
+            onChoose={onChooseBridge}
+          />
+          {steps.renderLinkAccount({ bridge: step.bridge, onLinked, setGuarded })}
+        </WalkThroughFrame>
+      );
+    case 'checklist':
+      return (
+        <WalkThroughFrame
+          title={`Link your ${label} account`}
+          description={`So ${agentName} recognises you in ${step.bridge.displayName}.`}
+          closeLabel="Done"
+          onClose={onClose}
+        >
+          {services.checklist(step.bridge, label, []) ??
+            steps.renderLinkAccount({ bridge: step.bridge, onLinked, setGuarded })}
+        </WalkThroughFrame>
+      );
+    case 'create':
+      return (
+        <WalkThroughFrame
+          title={`Continue in a private ${label} channel`}
+          description={`${label} is connected and your account is linked. I’ll create a private channel just for us and continue there.`}
+          closeLabel="Not now"
+          onClose={onClose}
+        >
+          <BridgeChoice
+            platform={step.bridge.type}
+            bridges={connectedBridges}
+            chosenId={step.bridge.id}
+            disabled={creating}
+            onChoose={onChooseBridge}
+          />
+          {createError && <p className="text-sm text-foreground-destructive">{createError}</p>}
+          <Button className="self-start" disabled={creating} onClick={() => onCreate(step.bridge)}>
+            {creating ? (
+              <>
+                <Spinner size="sm" />
+                Creating channel…
+              </>
+            ) : createError ? (
+              'Try again'
+            ) : (
+              <>
+                Create channel and continue
+                <ArrowRight />
+              </>
+            )}
+          </Button>
+        </WalkThroughFrame>
+      );
+    case 'guide':
+      return (
+        <WalkThroughFrame
+          title={`Continue in ${label}`}
+          description={`Add the Switch app to a ${label} chat or channel and send this there. Then mention ${agentName} with a short note on what you work on.`}
+          closeLabel="Done"
+          onClose={onClose}
+        >
+          <BridgeChoice
+            platform={step.bridge.type}
+            bridges={connectedBridges}
+            chosenId={step.bridge.id}
+            disabled={false}
+            onChoose={onChooseBridge}
+          />
+          {services.inviteCommand(step.bridge, agentName)}
+        </WalkThroughFrame>
+      );
+    case 'done':
+      return (
+        <WalkThroughFrame
+          title={`${channel.name ?? `Your private ${label} channel`} is ready`}
+          description={`Only you and ${agentName} can see it. Just reply there, no @ needed.`}
+          closeLabel="Close"
+          onClose={onClose}
+        >
+          {channel.url ? (
+            <Button className="self-start" onClick={() => onOpenChannel(channel.url as string)}>
+              Open {label}
+              <ArrowRight />
+            </Button>
+          ) : (
+            <p className="text-sm text-foreground-muted">
+              {channel.pending
+                ? `Looking up the ${label} channel…`
+                : `Couldn’t get a link to the ${label} channel. Find it in ${label}.`}
+            </p>
+          )}
+        </WalkThroughFrame>
+      );
+    case 'refused':
+      return (
+        <WalkThroughFrame
+          title={`Your linked ${label} account needs attention`}
+          description={step.refusal.message}
+          closeLabel="Close"
+          onClose={onClose}
+        >
+          <p className="text-sm text-foreground-muted">
+            Close this to sort it out from the setup card in the chat.
+          </p>
+        </WalkThroughFrame>
+      );
+    case 'unknown':
+      return (
+        <WalkThroughFrame
+          title={`Couldn’t check ${label}`}
+          description="Switch did not answer."
+          closeLabel="Close"
+          onClose={onClose}
+        >
+          <Button className="self-start" variant="outline" onClick={onRetry}>
+            Retry
+          </Button>
+        </WalkThroughFrame>
+      );
+    case 'choose':
+    case 'loading':
+    case 'resuming':
+      return (
+        <WalkThroughFrame
+          title={`Setting up ${label}`}
+          description={null}
+          closeLabel="Close"
+          onClose={onClose}
+        >
+          <p className="flex items-center gap-2 text-sm">
+            <Spinner size="sm" />
+            Finishing setup…
+          </p>
+        </WalkThroughFrame>
+      );
+  }
+}
+
+function WalkThroughFrame({
+  title,
+  description,
+  closeLabel,
+  onClose,
+  children,
+}: {
+  title: string;
+  description: string | null;
+  closeLabel: string;
+  onClose: () => void;
+  children: ReactNode;
+}) {
+  return (
+    <>
+      <DialogHeader>
+        <DialogTitle>{title}</DialogTitle>
+      </DialogHeader>
+      <DialogContentArea className="gap-4 pt-0">
+        {description && <DialogDescription>{description}</DialogDescription>}
+        {children}
+      </DialogContentArea>
+      <DialogFooter>
+        <Button variant="outline" onClick={onClose}>
+          {closeLabel}
+        </Button>
+      </DialogFooter>
+    </>
   );
 }

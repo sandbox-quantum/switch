@@ -27,14 +27,14 @@ vi.mock("./webChatClient", async (importOriginal) => ({
   webChatsClient: client,
 }));
 
-// The dashboard's own dialogs, tested where they live.
+// The dashboard's own connect and link screens, tested where they live.
 vi.mock("../collaborations/RegisterMessagingAppDialog", () => ({
-  default: ({ open, initialType }: { open: boolean; initialType: string }) =>
-    open ? <div role="dialog">Connect {initialType}</div> : null,
+  ConnectMessagingAppContent: ({ platform }: { platform: string }) => <p>Connect {platform}</p>,
 }));
 vi.mock("../messaging-apps/LinkAccountDialog", () => ({
-  default: ({ open }: { open: { app: { display_name: string } } | null }) =>
-    open ? <div role="dialog">Link on {open.app.display_name}</div> : null,
+  LinkAccountPanel: ({ open }: { open: { app: { display_name: string } } }) => (
+    <p>Link on {open.app.display_name}</p>
+  ),
 }));
 
 const timeline = { messages: [] as never[], pending: [] as never[], send: vi.fn() };
@@ -86,19 +86,21 @@ afterEach(() => {
 });
 
 describe("WebBuddySetupCards", () => {
-  it("asks where the team chats, and opens the dashboard's connect dialog for the app picked", async () => {
+  it("asks where the team chats, and opens the walk-through on the dashboard's connect screen", async () => {
     renderCards();
     expect(await screen.findByText("Where does your team chat?")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: /Slack/ }));
     fireEvent.click(await screen.findByRole("button", { name: "Connect Slack" }));
-    expect(screen.getByRole("dialog").textContent).toBe("Connect slack");
+    expect((await screen.findByRole("dialog")).textContent).toContain("Connect slack");
   });
 
-  it("asks to link an account on a connected app, with the dashboard's link dialog", async () => {
+  it("asks to link an account on a connected app, inside the walk-through", async () => {
     api.fetchBridges.mockResolvedValue([slack()]);
     renderCards();
     fireEvent.click(await screen.findByRole("button", { name: "Link account" }));
-    expect(screen.getByRole("dialog").textContent).toBe("Link on Acme Slack");
+    const dialog = await screen.findByRole("dialog");
+    expect(dialog.textContent).toContain("Link your Slack account");
+    expect(dialog.textContent).toContain("Link on Acme Slack");
   });
 
   it("makes the private channel once the app is connected and the account linked", async () => {

@@ -20,7 +20,7 @@ from typing import ClassVar
 from urllib.parse import parse_qs, urlparse
 
 import pytest
-from sqlalchemy import update
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from switch_core.bridges.collaboration.install import (
@@ -30,9 +30,6 @@ from switch_core.bridges.collaboration.install import (
     MessagingInstallerRegistry,
     MessagingInstallError,
     WebhookEndpoint,
-)
-from switch_core.bridges.collaboration.install_confirmation import (
-    InstallTicketError,
 )
 from switch_core.bridges.collaboration.install_service import (
     InstallPlatformMismatch,
@@ -45,7 +42,9 @@ from switch_core.bridges.collaboration.install_state import (
 )
 from switch_core.bridges.collaboration.lifecycle_service import BridgeClaimConflict
 from switch_core.bridges.collaboration.models import BridgeCredentialError
+from switch_core.db.audit import AuditAction
 from switch_core.db.models import (
+    AuditEvent,
     Client,
     CollaborationBridge,
     MessagingInstall,
@@ -196,6 +195,11 @@ class _FakeLifecycle:
         # Registered but still starting: running, and not yet connected.
         self.starting: set[str] = set()
         self.restart_failure: Exception | None = None
+        # What the platform's adapter class says about making channels.
+        self.channel_creation_supported = True
+
+    def supports_channel_creation(self, bridge_type: str) -> bool:
+        return self.channel_creation_supported
 
     async def reject_claim_conflict(
         self,
@@ -304,11 +308,16 @@ async def _fixture(harness: RLSHarness, *, tokenless: bool = False) -> _Fixture:
     return fixture
 
 
-async def _begin(factory: async_sessionmaker, fixture: _Fixture, tenant_id: str) -> str:
+async def _begin(
+    factory: async_sessionmaker,
+    fixture: _Fixture,
+    tenant_id: str,
+    return_to: str | None = None,
+) -> str:
     """Start an install as `tenant_id` and return the state it minted."""
     async with tenant_session(factory, tenant_id) as session:
         url = await fixture.service.begin(
-            session, platform="slack", user_id=fixture.user_id
+            session, platform="slack", user_id=fixture.user_id, return_to=return_to
         )
         await session.commit()
     return parse_qs(urlparse(url).query)["state"][0]
@@ -317,17 +326,16 @@ async def _begin(factory: async_sessionmaker, fixture: _Fixture, tenant_id: str)
 async def _installed(
     factory: async_sessionmaker, fixture: _Fixture, tenant_id: str
 ) -> MessagingInstall:
-    """Run both legs, confirm, and return the install they produced."""
+    """Run both legs and return the install they produced."""
     state = await _begin(factory, fixture, tenant_id)
     return await _land(fixture, state)
 
 
 async def _land(fixture: _Fixture, state: str) -> MessagingInstall:
-    """Finish the callback and choose Connect on the page it renders."""
-    pending = await fixture.service.complete(
+    """Finish the callback."""
+    return await fixture.service.complete(
         platform="slack", code="the-code", state_token=state
     )
-    return await fixture.service.confirm(platform="slack", ticket=pending.ticket)
 
 
 async def _reread(
@@ -378,6 +386,27 @@ class TestTheRoundTrip:
         # A person clicked Add to Slack: onboarding telemetry must count it.
         assert registered["preconfigured"] is False
         assert install.bridge_id is not None
+
+    async def test_the_bridge_may_create_channels_where_the_platform_can(
+        self, rls_harness: RLSHarness
+    ) -> None:
+        fixture = await _fixture(rls_harness)
+        state = await _begin(rls_harness.restricted, fixture, fixture.tenant_a)
+
+        await _land(fixture, state)
+
+        assert fixture.lifecycle.registered[0]["channel_creation_enabled"] is True
+
+    async def test_the_bridge_may_not_create_channels_where_the_platform_cannot(
+        self, rls_harness: RLSHarness
+    ) -> None:
+        fixture = await _fixture(rls_harness)
+        fixture.lifecycle.channel_creation_supported = False
+        state = await _begin(rls_harness.restricted, fixture, fixture.tenant_a)
+
+        await _land(fixture, state)
+
+        assert fixture.lifecycle.registered[0]["channel_creation_enabled"] is False
 
     async def test_the_redirect_is_the_public_one_on_both_legs(
         self, rls_harness: RLSHarness
@@ -441,7 +470,10 @@ class TestWhatTheCallbackWillNotDo:
 
         forged = mint(
             InstallState(
-                tenant_id=fixture.tenant_b, state_id=state_id, platform="slack"
+                tenant_id=fixture.tenant_b,
+                state_id=state_id,
+                platform="slack",
+                return_to=None,
             ),
             keyring=_KEYRING,
         )
@@ -467,7 +499,10 @@ class TestWhatTheCallbackWillNotDo:
         fixture = await _fixture(rls_harness)
         forged = mint(
             InstallState(
-                tenant_id=fixture.tenant_a, state_id="whatever", platform="teams"
+                tenant_id=fixture.tenant_a,
+                state_id="whatever",
+                platform="teams",
+                return_to=None,
             ),
             keyring=_KEYRING,
         )
@@ -524,24 +559,6 @@ class TestWhatTheCallbackWillNotDo:
         async with tenant_session(rls_harness.restricted, fixture.tenant_a) as session:
             assert await fixture.service.list_installs(session) == []
 
-    async def test_a_workspace_claimed_while_the_page_was_open_is_refused_on_connect(
-        self, rls_harness: RLSHarness
-    ) -> None:
-        fixture = await _fixture(rls_harness)
-        state = await _begin(rls_harness.restricted, fixture, fixture.tenant_a)
-        pending = await fixture.service.complete(
-            platform="slack", code="the-code", state_token=state
-        )
-        fixture.lifecycle.claim_conflict = (
-            f"Slack workspace {fixture.workspace} is already claimed"
-        )
-
-        with pytest.raises(MessagingInstallClaimedError, match="already claimed"):
-            await fixture.service.confirm(platform="slack", ticket=pending.ticket)
-        assert fixture.lifecycle.registered == []
-        async with tenant_session(rls_harness.restricted, fixture.tenant_a) as session:
-            assert await fixture.service.list_installs(session) == []
-
 
 class TestAFailedRegistrationReleasesTheWorkspace:
     """The bridge is registered after the install is recorded, and a platform
@@ -585,170 +602,113 @@ class TestAFailedRegistrationReleasesTheWorkspace:
         ]
 
 
-class TestTheConfirmation:
-    """The callback asks before it claims, and only the page's answer counts."""
+class TestTheCallbackConnects:
+    """A valid callback connects the workspace there and then: there is no
+    second step to take, and nothing to take twice."""
 
-    async def test_the_callback_claims_nothing_and_names_the_organisation(
+    async def test_the_callback_alone_records_the_install_and_audits_it(
         self, rls_harness: RLSHarness
     ) -> None:
         fixture = await _fixture(rls_harness)
         state = await _begin(rls_harness.restricted, fixture, fixture.tenant_a)
 
-        pending = await fixture.service.complete(
-            platform="slack", code="the-code", state_token=state
-        )
+        install = await _land(fixture, state)
 
-        assert pending.organisation == fixture.tenant_a
-        assert pending.requested_by.endswith("@example.test")
-        assert pending.workspace_name == "Acme"
-        assert pending.external_workspace_id == fixture.workspace
-        assert "xoxb-granted" not in pending.ticket
-        assert fixture.lifecycle.registered == []
-        async with tenant_session(rls_harness.restricted, fixture.tenant_a) as session:
-            assert await MessagingInstallStore().list_for_tenant(session) == []
-
-    async def test_the_state_token_alone_cannot_connect(
-        self, rls_harness: RLSHarness
-    ) -> None:
-        """Whoever started the install holds the state; only the page holds
-        the ticket. Otherwise they could confirm on the approver's behalf."""
-        fixture = await _fixture(rls_harness)
-        state = await _begin(rls_harness.restricted, fixture, fixture.tenant_a)
-        await fixture.service.complete(
-            platform="slack", code="the-code", state_token=state
-        )
-
-        with pytest.raises(InstallTicketError):
-            await fixture.service.confirm(platform="slack", ticket=state)
-        assert fixture.lifecycle.registered == []
-
-    async def test_a_tampered_ticket_is_refused(self, rls_harness: RLSHarness) -> None:
-        fixture = await _fixture(rls_harness)
-        state = await _begin(rls_harness.restricted, fixture, fixture.tenant_a)
-        pending = await fixture.service.complete(
-            platform="slack", code="the-code", state_token=state
-        )
-        flipped = pending.ticket[:-5] + ("A" if pending.ticket[-5] != "A" else "B")
-        tampered = flipped + pending.ticket[-4:]
-
-        with pytest.raises(InstallTicketError):
-            await fixture.service.confirm(platform="slack", ticket=tampered)
-
-    async def test_a_ticket_for_another_platform_is_refused(
-        self, rls_harness: RLSHarness
-    ) -> None:
-        fixture = await _fixture(rls_harness)
-        state = await _begin(rls_harness.restricted, fixture, fixture.tenant_a)
-        pending = await fixture.service.complete(
-            platform="slack", code="the-code", state_token=state
-        )
-
-        with pytest.raises(InstallPlatformMismatch):
-            await fixture.service.confirm(platform="teams", ticket=pending.ticket)
-
-    async def test_a_confirmation_connects_once(self, rls_harness: RLSHarness) -> None:
-        fixture = await _fixture(rls_harness)
-        state = await _begin(rls_harness.restricted, fixture, fixture.tenant_a)
-        pending = await fixture.service.complete(
-            platform="slack", code="the-code", state_token=state
-        )
-        await fixture.service.confirm(platform="slack", ticket=pending.ticket)
-
-        with pytest.raises(MessagingInstallStateError):
-            await fixture.service.confirm(platform="slack", ticket=pending.ticket)
-        with pytest.raises(MessagingInstallStateError):
-            await fixture.service.cancel(platform="slack", ticket=pending.ticket)
+        assert install.status == INSTALL_ACTIVE
         assert len(fixture.lifecycle.registered) == 1
-        assert fixture.installer.revoked_tokens == []
+        async with tenant_session(rls_harness.restricted, fixture.tenant_a) as session:
+            assert [i.id for i in await fixture.service.list_installs(session)] == [
+                install.id
+            ]
+        async with rls_harness.owner() as session:
+            audited = (
+                await session.scalars(
+                    select(AuditEvent.action).where(
+                        AuditEvent.tenant_id == fixture.tenant_a,
+                        AuditEvent.target_id == install.id,
+                    )
+                )
+            ).all()
+        assert audited == [AuditAction.MESSAGING_INSTALL_CONNECTED.value]
 
-    async def test_a_stale_confirmation_is_refused(
+    async def test_the_state_is_burnt_and_never_decided(
+        self, rls_harness: RLSHarness
+    ) -> None:
+        """`decided_at` belongs to a claim's proposal; an OAuth install has
+        nothing after the burn to decide."""
+        fixture = await _fixture(rls_harness)
+        state = await _begin(rls_harness.restricted, fixture, fixture.tenant_a)
+
+        await _land(fixture, state)
+
+        async with rls_harness.owner() as session:
+            row = (
+                await session.scalars(
+                    select(MessagingInstallState).where(
+                        MessagingInstallState.tenant_id == fixture.tenant_a
+                    )
+                )
+            ).one()
+        assert row.consumed_at is not None
+        assert row.decided_at is None
+
+    async def test_a_second_callback_with_the_same_state_connects_nothing(
         self, rls_harness: RLSHarness
     ) -> None:
         fixture = await _fixture(rls_harness)
         state = await _begin(rls_harness.restricted, fixture, fixture.tenant_a)
-        pending = await fixture.service.complete(
-            platform="slack", code="the-code", state_token=state
-        )
+        await _land(fixture, state)
+
+        with pytest.raises(MessagingInstallStateError):
+            await _land(fixture, state)
+        assert len(fixture.lifecycle.registered) == 1
+
+    async def test_a_stale_state_is_refused(self, rls_harness: RLSHarness) -> None:
+        fixture = await _fixture(rls_harness)
+        state = await _begin(rls_harness.restricted, fixture, fixture.tenant_a)
         async with rls_harness.owner() as session:
             await session.execute(
                 update(MessagingInstallState)
                 .where(MessagingInstallState.tenant_id == fixture.tenant_a)
-                .values(consumed_at=datetime.now(UTC) - timedelta(hours=1))
+                .values(expires_at=datetime.now(UTC) - timedelta(minutes=1))
             )
             await session.commit()
 
         with pytest.raises(MessagingInstallStateError):
-            await fixture.service.confirm(platform="slack", ticket=pending.ticket)
+            await _land(fixture, state)
+        assert fixture.installer.redeem_calls == []
         assert fixture.lifecycle.registered == []
 
-    async def test_cancel_records_nothing_and_revokes_the_token(
+
+class TestWhereTheBrowserReturns:
+    """The dashboard URL rides in the signed state, and is read back from it
+    without spending it."""
+
+    async def test_the_state_carries_the_return_url(
+        self, rls_harness: RLSHarness
+    ) -> None:
+        fixture = await _fixture(rls_harness)
+        url = "https://dash.example/settings/messaging?tab=apps"
+        state = await _begin(rls_harness.restricted, fixture, fixture.tenant_a, url)
+
+        assert fixture.service.return_to(state) == url
+        # Reading it spends nothing: the install still lands.
+        assert (await _land(fixture, state)).status == INSTALL_ACTIVE
+
+    async def test_a_state_started_without_one_names_none(
         self, rls_harness: RLSHarness
     ) -> None:
         fixture = await _fixture(rls_harness)
         state = await _begin(rls_harness.restricted, fixture, fixture.tenant_a)
-        pending = await fixture.service.complete(
-            platform="slack", code="the-code", state_token=state
-        )
 
-        await fixture.service.cancel(platform="slack", ticket=pending.ticket)
+        assert fixture.service.return_to(state) is None
 
-        assert fixture.installer.revoked_tokens == ["xoxb-granted"]
-        assert fixture.lifecycle.registered == []
-        with pytest.raises(MessagingInstallStateError):
-            await fixture.service.confirm(platform="slack", ticket=pending.ticket)
-        async with tenant_session(rls_harness.restricted, fixture.tenant_a) as session:
-            assert await MessagingInstallStore().list_for_tenant(session) == []
-
-    async def test_cancel_leaves_a_token_another_install_is_using(
+    async def test_an_unsigned_state_names_nowhere(
         self, rls_harness: RLSHarness
     ) -> None:
-        """The platform issues one bot token per app and workspace, so revoking
-        it here would disconnect the tenant that already holds the workspace."""
         fixture = await _fixture(rls_harness)
-        async with tenant_session(rls_harness.restricted, fixture.tenant_b) as session:
-            session.add(
-                MessagingInstall(
-                    tenant_id=fixture.tenant_b,
-                    platform="slack",
-                    external_workspace_id=fixture.workspace,
-                    encrypted_bot_token="ciphertext",
-                    scopes="chat:write",
-                    status="active",
-                    installed_by_user_id=fixture.user_id,
-                )
-            )
-            await session.commit()
-        state = await _begin(rls_harness.restricted, fixture, fixture.tenant_a)
-        pending = await fixture.service.complete(
-            platform="slack", code="the-code", state_token=state
-        )
 
-        await fixture.service.cancel(platform="slack", ticket=pending.ticket)
-
-        assert fixture.installer.revoked_tokens == []
-
-    async def test_a_cancel_whose_revocation_fails_can_be_retried(
-        self, rls_harness: RLSHarness
-    ) -> None:
-        """The ticket is the only copy of the token, so a cancel recorded
-        ahead of a failed revocation would strand a live credential."""
-        fixture = await _fixture(rls_harness)
-        state = await _begin(rls_harness.restricted, fixture, fixture.tenant_a)
-        pending = await fixture.service.complete(
-            platform="slack", code="the-code", state_token=state
-        )
-        fixture.installer.revoke_error = MessagingInstallError("Slack is down")
-
-        with pytest.raises(MessagingInstallError):
-            await fixture.service.cancel(platform="slack", ticket=pending.ticket)
-
-        fixture.installer.revoke_error = None
-        await fixture.service.cancel(platform="slack", ticket=pending.ticket)
-
-        assert fixture.installer.revoked_tokens == ["xoxb-granted"]
-        assert fixture.lifecycle.registered == []
-        with pytest.raises(MessagingInstallStateError):
-            await fixture.service.cancel(platform="slack", ticket=pending.ticket)
+        assert fixture.service.return_to("v1.aaa.bbb") is None
 
 
 class TestDisconnecting:

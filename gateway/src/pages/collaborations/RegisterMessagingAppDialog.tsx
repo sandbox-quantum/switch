@@ -17,6 +17,7 @@ import { Dialog, DialogContent } from "@switch-console/chat-ui/primitives/dialog
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { type ReactNode, useState } from "react";
 import { useAuth } from "../../data/AuthContext";
+import { installReturnPath } from "../../data/installReturn";
 import {
   ApiError,
   beginAppInstall,
@@ -69,16 +70,14 @@ function openExternal(url: string): Promise<boolean> {
   return Promise.resolve(true);
 }
 
-/** A tab opened at the click, before anything is awaited: a browser blocks one opened later. Without one, the page takes this tab. */
+/** The platform's page takes this tab, and Switch sends it back here when the platform is done (`installReturn.ts`). */
 function openWhenReady() {
-  const tab = window.open("", "_blank");
   return {
     open: (url: string) => {
-      if (tab === null) window.location.href = url;
-      else tab.location.href = url;
+      window.location.assign(url);
       return Promise.resolve(true);
     },
-    cancel: () => tab?.close(),
+    cancel: () => {},
   };
 }
 
@@ -148,6 +147,7 @@ export default function RegisterMessagingAppDialog({ open, initialType, onClose,
           <QueryClientProvider client={messagingAppsQueryClient}>
             <ConnectApp
               platform={initialType || undefined}
+              notice={null}
               onConnected={(app) => {
                 onSuccess(app);
                 onClose();
@@ -162,13 +162,30 @@ export default function RegisterMessagingAppDialog({ open, initialType, onClose,
   );
 }
 
+/** The dialog's content alone, for a dialog that goes on to further steps once the app is connected. */
+export function ConnectMessagingAppContent(props: {
+  platform: string;
+  notice: string | null;
+  onConnected: (app: ConnectedMessagingApp) => void;
+  onClose: () => void;
+  setGuarded: (guarded: boolean) => void;
+}) {
+  return (
+    <QueryClientProvider client={messagingAppsQueryClient}>
+      <ConnectApp {...props} />
+    </QueryClientProvider>
+  );
+}
+
 function ConnectApp({
   platform,
+  notice,
   onConnected,
   onClose,
   setGuarded,
 }: {
   platform: string | undefined;
+  notice: string | null;
   onConnected: (app: ConnectedMessagingApp) => void;
   onClose: () => void;
   setGuarded: (guarded: boolean) => void;
@@ -222,7 +239,7 @@ function ConnectApp({
         type: bridge.bridge_type,
         displayName: bridge.display_name,
       })),
-    beginInstall: beginAppInstall,
+    beginInstall: (key) => beginAppInstall(key, installReturnPath(window.location)),
     // Install reports are Switch Console's usage data; the dashboard sends none.
     appInstalled: () => {},
     beginChatClaim: async (key) => {
@@ -270,5 +287,13 @@ function ConnectApp({
     ConfirmButton: WebConfirmButton,
   };
 
-  return <ConnectMessagingAppDialog host={host} platform={platform} onConnected={onConnected} onClose={onClose} />;
+  return (
+    <ConnectMessagingAppDialog
+      host={host}
+      platform={platform}
+      notice={notice}
+      onConnected={onConnected}
+      onClose={onClose}
+    />
+  );
 }

@@ -265,6 +265,23 @@ version of their own to them without also giving them a release of their own.
   accepting the license answers 409 with `code: "license_first"` beside the
   sentence in `detail`, so a client can show the license instead of the
   refusal.
+- **Adding Switch's own messaging app no longer stops on a confirmation
+  page.** After approving the app on Slack, Discord or Teams, the workspace is
+  connected straight away. Started from the dashboard, the install now leaves
+  in the same tab and comes back to the page it started on, with the outcome in
+  its address: `messaging_install` (`connected`, `cancelled` or `failed`),
+  `messaging_platform`, and `messaging_bridge_id` or `messaging_error`. Started
+  from Switch Console, the tab says it is connected and to go back to Console.
+  `POST /gateway/messaging-apps/{platform}/install` takes an optional
+  `return_to` path, which is accepted only on one of the server's own origins.
+  The `/messaging/{platform}/oauth/confirm` route is gone. The page showed
+  whoever approved on the platform which Switch organisation the workspace
+  would join, and that is no longer shown.
+- **The dashboard's switch-buddy setup walks through one dialog.** Connecting
+  a messaging app, linking your account on it and creating the private channel
+  happen in a single dialog that moves on by itself, and reopens on the next
+  step when an install comes back from the platform's page. The messaging-apps
+  page says how an install that came back there went.
 - **On Discord, what answers a channel message stays in the channel.** A turn's
   status, a command's result, the replies Switch posts for an agent and its
   notices no longer open a new thread under the message: they go beside it,
@@ -6075,6 +6092,15 @@ version of their own to them without also giving them a release of their own.
   it should ask.
 
 #### Changed
+
+- **Installing Switch's own app turns channel creation on.** A Slack, Discord
+  or Teams workspace connected through the official app now lets Switch create
+  a room's channel from the start, so switch-buddy's private channel and new
+  rooms work without an admin first flipping the setting on the messaging-apps
+  page (Teams still needs its default team). It follows what the platform can
+  do: Telegram, whose bot cannot create a group, stays off. An admin can still
+  turn it off afterwards. Connections installed before keep the setting they
+  have.
 
 - **The Switch skill and room prompt describe rooms' routing modes.**
   Agents are told a room has one mode (Auto-route, Follow-ups, Mentions only or

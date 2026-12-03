@@ -21,11 +21,13 @@ from typing import Any
 import pytest
 from fastapi import HTTPException
 from sqlalchemy.orm import Session
+from starlette.requests import Request
 
 from switch_core.bridges.collaboration.install import MessagingInstallError
 from switch_core.bridges.collaboration.install_service import ClaimLink
 from switch_core.db.models import User
 from switch_core.gateway.messaging_installs import (
+    InstallRequest,
     begin_claim,
     begin_install,
     disconnect_install,
@@ -71,6 +73,7 @@ class _Service:
         default_factory=lambda: [_install("s1", "slack"), _install("t1", "telegram")]
     )
     disconnected: list[str] = field(default_factory=list)
+    returns_to: list[str | None] = field(default_factory=list)
     # The chat's room is the member's own, who may change it.
     rooms: dict[str, SimpleNamespace] = field(
         default_factory=lambda: {"t1": _room(owner_id="u-user")}
@@ -98,7 +101,10 @@ class _Service:
             bot_handle="@switch_app_bot",
         )
 
-    async def begin(self, session: Any, *, platform: str, user_id: str) -> str:
+    async def begin(
+        self, session: Any, *, platform: str, user_id: str, return_to: str | None
+    ) -> str:
+        self.returns_to.append(return_to)
         return f"https://{platform}.example/authorize"
 
     async def list_installs(self, session: Any) -> list[SimpleNamespace]:
@@ -146,6 +152,53 @@ class _Session:
 
 def _user(role: str = "user") -> User:
     return User(id=f"u-{role}", name=role, email=f"{role}@example.test", role=role)
+
+
+_DASHBOARD = "https://switch.example"
+
+
+def _config(*origins: str) -> Any:
+    """The settings `allowed_origins` reads, naming `origins` as the server's."""
+    public, *extra = origins or (None,)
+    return SimpleNamespace(
+        gateway_public_url=public,
+        frontend_base_url=None,
+        gateway_sso_enabled=False,
+        gateway_oidc_redirect_url=None,
+        gateway_extra_origins=list(extra),
+    )
+
+
+def _request(**headers: str) -> Request:
+    return Request(
+        {
+            "type": "http",
+            "method": "POST",
+            "path": "/messaging-apps/slack/install",
+            "headers": [(k.encode(), v.encode()) for k, v in headers.items()],
+        }
+    )
+
+
+async def _begin(
+    service: _Service,
+    *,
+    is_admin: bool = True,
+    body: InstallRequest | None = None,
+    request: Request | None = None,
+    config: Any = None,
+) -> Any:
+    with tenant_scope(_TENANT):
+        return await begin_install(
+            "slack",
+            request or _request(origin=_DASHBOARD, host="switch.example"),
+            _Session(),  # type: ignore[arg-type]
+            service,  # type: ignore[arg-type]
+            config or _config(_DASHBOARD),
+            _user(),
+            is_admin,
+            body,
+        )
 
 
 class TestWhatIsOffered:
@@ -250,18 +303,11 @@ class TestClaimLinks:
 class TestOAuthIsATenantAdmins:
     async def test_a_member_cannot_start_an_oauth_install(self) -> None:
         with pytest.raises(HTTPException) as refused:
-            await begin_install("slack", _Session(), _Service(), _user(), False)  # type: ignore[arg-type]
+            await _begin(_Service(), is_admin=False)
         assert refused.value.status_code == 403
 
     async def test_a_tenant_admin_can(self) -> None:
-        with tenant_scope(_TENANT):
-            started = await begin_install(
-                "slack",
-                _Session(),  # type: ignore[arg-type]
-                _Service(),  # type: ignore[arg-type]
-                _user(),
-                True,
-            )
+        started = await _begin(_Service())
         assert started.authorize_url == "https://slack.example/authorize"
 
     async def test_a_member_cannot_disconnect_an_oauth_install(self) -> None:
@@ -415,3 +461,90 @@ class TestWhatTheCallerMayDisconnect:
                 admin,
             )
         assert ended.can_disconnect is expected
+
+
+class TestWhereTheInstallReturns:
+    """A dashboard page names a path to come back to; the origin is the
+    request's own, and only one of the server's."""
+
+    async def test_with_no_body_there_is_nowhere_to_return(self) -> None:
+        """Switch Console sends none, and no Origin either."""
+        service = _Service()
+        await _begin(service, request=_request(host="switch.example"))
+        assert service.returns_to == [None]
+
+    async def test_a_path_is_put_on_the_requests_own_origin(self) -> None:
+        service = _Service()
+        await _begin(
+            service, body=InstallRequest(return_to="/settings/messaging?tab=apps")
+        )
+        assert service.returns_to == [f"{_DASHBOARD}/settings/messaging?tab=apps"]
+
+    async def test_with_no_origins_configured_the_requests_own_host_is_one(
+        self,
+    ) -> None:
+        service = _Service()
+        await _begin(
+            service,
+            body=InstallRequest(return_to="/settings"),
+            request=_request(origin="http://localhost:3000", host="localhost:3000"),
+            config=_config(),
+        )
+        assert service.returns_to == ["http://localhost:3000/settings"]
+
+    @pytest.mark.parametrize(
+        "return_to",
+        [
+            "//evil.com",
+            "https://evil.com/x",
+            "\\evil",
+            "/\\evil.com",
+            "relative",
+            "",
+            "/settings\nLocation: https://evil.com",
+            "/" + "a" * 2048,
+        ],
+    )
+    async def test_anything_but_a_dashboard_path_is_refused(
+        self, return_to: str
+    ) -> None:
+        service = _Service()
+        with pytest.raises(HTTPException) as refused:
+            await _begin(service, body=InstallRequest(return_to=return_to))
+        assert refused.value.status_code == 400
+        assert "return_to" in refused.value.detail
+        assert service.returns_to == []
+
+    @pytest.mark.parametrize(
+        "headers",
+        [
+            {"origin": "https://evil.com", "host": "switch.example"},
+            {"origin": "null", "host": "switch.example"},
+            {"host": "switch.example"},
+        ],
+    )
+    async def test_a_foreign_or_missing_origin_is_refused(
+        self, headers: dict[str, str]
+    ) -> None:
+        service = _Service()
+        with pytest.raises(HTTPException) as refused:
+            await _begin(
+                service,
+                body=InstallRequest(return_to="/settings"),
+                request=_request(**headers),
+            )
+        assert refused.value.status_code == 400
+        assert "Origin" in refused.value.detail
+        assert service.returns_to == []
+
+    async def test_with_no_origins_configured_another_host_is_refused(
+        self,
+    ) -> None:
+        with pytest.raises(HTTPException) as refused:
+            await _begin(
+                _Service(),
+                body=InstallRequest(return_to="/settings"),
+                request=_request(origin="https://evil.com", host="switch.example"),
+                config=_config(),
+            )
+        assert refused.value.status_code == 400
