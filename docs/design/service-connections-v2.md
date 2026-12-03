@@ -1032,16 +1032,11 @@ writing through Switch, the grant turned off, and a disconnect.
   previous one still worked straight after a refresh, and the refresh answer
   gives no lifetime for them. Revoking a sign-in ends its refresh token at once
   (403); its access token still answered MCP `initialize` straight after in two
-  of four runs, so the entry does not set `revocation_ends_tokens`. Revoking a
-  refresh token that has already been rotated leaves the newer one working.
+  of three runs, so the entry does not set `revocation_ends_tokens`.
 - `api.atlassian.com/me` accepts the token and returns the account id and email.
-- The consent page now lists Trello Workspaces and has a Read and a Write box.
-  Console offers no level of its own: Switch asks for all 12 scopes, and a
-  person who unticks Write gets a read connection (8 scopes, 9 read tools).
-- A brand-new account that has only Trello can get "Looks like you only have
-  Trello" with a link to the marketplace and no Accept button. The same request
-  showed the Workspace list once the account had signed in to another MCP
-  client; nothing in Switch's request changed.
+- The consent page has a Read and a Write box. Switch asks for all 12 scopes,
+  and a person who unticks Write gets a read connection (8 scopes, 9 read
+  tools).
 
 To connect: Connectors in Switch Console, then Trello. Nothing needs
 configuring on the server. To roll back, add `trello` to `DISABLED_SERVICES`.

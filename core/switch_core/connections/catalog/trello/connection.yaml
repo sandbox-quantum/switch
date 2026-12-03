@@ -29,9 +29,8 @@ auth:
     label: email
 # Measured: access tokens live 8 hours. Revoking a sign-in ends its refresh
 # token at once, but its access token still answered MCP initialize straight
-# after in two of four runs, so an agent's copy may outlive its grant by up to
-# that long. Revoking a refresh token that has already been rotated leaves the
-# newer one working.
+# after in two of three runs, so an agent's copy may outlive its grant by up to
+# that long.
 token: { kind: pass_through, max_lifetime: 28800 }
 mcp:
   servers:
