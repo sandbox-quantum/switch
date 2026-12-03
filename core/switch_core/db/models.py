@@ -43,6 +43,11 @@ from switch_core.db.auth_rows_notify_ddl import (
     DROP_CONTROLLER_NOTIFY_TRIGGER,
 )
 from switch_core.db.base import Base
+from switch_core.db.email_verification_ddl import (
+    CREATE_EMAIL_VERIFIED_FUNCTION,
+    CREATE_EMAIL_VERIFIED_TRIGGER,
+    DROP_EMAIL_VERIFIED_TRIGGER,
+)
 from switch_core.db.encrypted_json import EncryptedJSONB
 from switch_core.db.membership_notify_ddl import (
     CREATE_MEMBERSHIP_NOTIFY_FUNCTION,
@@ -487,6 +492,31 @@ class User(Base):
     license_accepted_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
+    # When the person last proved they receive mail at `email`: a sign-in
+    # whose identity provider asserted the address verified, the
+    # confirmation link mailed to it, or an operator's word
+    # (`gateway/email_verification.py`). None until then, and again once
+    # `email` changes (`db/email_verification_ddl.py`). Joining a workspace
+    # by domain, accepting an invitation addressed to `email`, opening a
+    # workspace to its domain and having a sign-in linked by address all
+    # require it.
+    email_verified_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    # When the confirmation link that is still good was mailed, or None when
+    # there is none. Each link carries this time, so a newer one, a
+    # confirmation, or a change of address ends the ones before it.
+    email_confirmation_sent_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    # When each confirmation link was mailed since the address was last
+    # confirmed or changed (`db/email_verification_ddl.py` empties it then),
+    # oldest first. The limits on sending links count it.
+    email_confirmations_sent: Mapped[list[datetime]] = mapped_column(
+        ARRAY(DateTime(timezone=True)),
+        nullable=False,
+        server_default=text("'{}'"),
+    )
 
 
 # Changing a password or losing the server-admin role ends every session. As
@@ -501,6 +531,18 @@ event.listen(
     User.__table__,
     "before_drop",
     DDL(DROP_SESSION_VERSION_TRIGGER).execute_if(dialect="postgresql"),
+)
+
+# A changed address forgets that the old one was confirmed. The SQL lives in
+# `db/email_verification_ddl.py`.
+for _ddl in (CREATE_EMAIL_VERIFIED_FUNCTION, CREATE_EMAIL_VERIFIED_TRIGGER):
+    event.listen(
+        User.__table__, "after_create", DDL(_ddl).execute_if(dialect="postgresql")
+    )
+event.listen(
+    User.__table__,
+    "before_drop",
+    DDL(DROP_EMAIL_VERIFIED_TRIGGER).execute_if(dialect="postgresql"),
 )
 
 
@@ -3168,6 +3210,39 @@ class BridgeMessageMap(TenantScoped, Base):
     # null until a press is delivered. A card takes one answer.
     card_answer: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
     created_at: Mapped[str] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+
+
+class ChannelConnectionNotice(TenantScoped, Base):
+    """A channel that has been told it is connected to Switch.
+
+    When a room is bound to an external channel, the bridge posts once into
+    the channel that AI agents can read it and Switch stores its messages. A
+    row here is what makes that once: it is written in the same transaction
+    that posts the notice, so a notice that failed to post leaves no row and
+    is tried again, and a channel bound again, or a restart, finds the row and
+    says nothing.
+
+    Keyed on the channel, not the room: a second room bound to the same
+    channel later tells nobody anything new.
+    """
+
+    __tablename__ = "channel_connection_notices"
+    __table_args__ = (
+        PrimaryKeyConstraint("bridge_id", "external_channel_id"),
+        Index("ix_channel_connection_notices_tenant_id", "tenant_id"),
+        ForeignKeyConstraint(
+            ["tenant_id", "bridge_id"],
+            ["collaboration_bridges.tenant_id", "collaboration_bridges.id"],
+            name="fk_channel_connection_notices_bridge",
+            ondelete="CASCADE",
+        ),
+    )
+
+    bridge_id: Mapped[str] = mapped_column(Text, nullable=False)
+    external_channel_id: Mapped[str] = mapped_column(Text, nullable=False)
+    posted_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )
 

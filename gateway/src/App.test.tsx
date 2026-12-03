@@ -1866,6 +1866,17 @@ describe("signing in", () => {
     expect(leaveFor).not.toHaveBeenCalled();
   });
 
+  it("tells an unconfirmed password account how to link its single sign-on", async () => {
+    mockFetch(signedOut);
+    renderAt("/login?sign_in_error=email_unconfirmed_link");
+    expect(
+      await screen.findByText(
+        "Sign in with your password and confirm your email address first, or ask your administrator to confirm it.",
+      ),
+    ).toBeTruthy();
+    expect(leaveFor).not.toHaveBeenCalled();
+  });
+
   it("says why a sign-in failed even while an earlier session still stands", async () => {
     // Signing in again for an organization change, say, from a browser whose
     // session goes on: the reason isn't dropped on the way to the page.

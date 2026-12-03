@@ -465,6 +465,7 @@ describe.skipIf(process.platform === 'win32')('SystemdRuntime', () => {
       'provider-home/auth.json.switch-credential',
       'provider-data/opencode/auth.json',
       'provider-home/google-credentials.json',
+      'provider-home/antigravity-acp/acp_token.json',
     ];
     for (const file of files) {
       mkdirSync(dirname(join(watcher, file)), { recursive: true });
@@ -488,6 +489,68 @@ describe.skipIf(process.platform === 'win32')('SystemdRuntime', () => {
     expect(env.CLAUDE_CODE_OAUTH_TOKEN).toBeUndefined();
     expect(env.KEPT).toBe('yes');
     expect(readFileSync(join(released, 'workspace', 'notes.md'), 'utf8')).toBe('kept');
+    // The directory that held only a login goes with it; the provider's home stays.
+    expect(existsSync(join(released, 'watcher', 'provider-home', 'antigravity-acp'))).toBe(false);
+    expect(existsSync(join(released, 'watcher', 'provider-home'))).toBe(true);
+
+    // Given back, it starts with no login and its work.
+    await start('agent-1');
+    const back = join(config.agentsDir, '01');
+    expect(readFileSync(join(back, 'workspace', 'notes.md'), 'utf8')).toBe('kept');
+    for (const file of files) expect(existsSync(join(back, 'watcher', file))).toBe(false);
+    expect(systemctl.units.get(`switch-agent-${config.uid}@01.service`)?.activeState).toBe(
+      'active'
+    );
+  });
+
+  it('removes the login from a directory set aside for another agent', async () => {
+    const stale = join(config.agentsDir, '01');
+    const auth = join(stale, 'watcher', 'provider-home', 'auth.json');
+    mkdirSync(dirname(auth), { recursive: true });
+    writeFileSync(auth, 'login-placeholder');
+    mkdirSync(join(stale, 'workspace'), { recursive: true });
+    writeFileSync(join(stale, 'workspace', 'notes.md'), 'kept');
+    writeFileSync(join(stale, '.switch-agent-id'), 'agent-old\n');
+    await start('agent-1');
+    const released = join(config.agentsDir, 'released', 'agent-old');
+    expect(existsSync(join(released, 'watcher', 'provider-home', 'auth.json'))).toBe(false);
+    expect(readFileSync(join(released, 'workspace', 'notes.md'), 'utf8')).toBe('kept');
+  });
+
+  it('deletes a removed agent’s directory, rather than keep it, when its login cannot be removed', async () => {
+    await start('agent-1');
+    // Something in the login's place that the login's removal cannot take.
+    const auth = join(config.agentsDir, '01', 'watcher', 'provider-home', 'auth.json');
+    mkdirSync(auth, { recursive: true });
+    writeFileSync(join(auth, 'token'), 'login-placeholder');
+    writeFileSync(join(config.agentsDir, '01', 'workspace', 'notes.md'), 'work');
+    const errors: string[] = [];
+    const warnings: string[] = [];
+    runtime = new SystemdRuntime({
+      config,
+      store,
+      systemctl: systemctl.run,
+      env,
+      log: {
+        ...silentLogger,
+        error: (message) => void errors.push(message),
+        warn: (message) => void warnings.push(message),
+      },
+      now: () => 1_000,
+      codexTemplate: true,
+    });
+    await runtime.deleteCredentials('agent-1');
+    expect(errors).toEqual([
+      'Could not remove the provider login from the directory of an agent no longer here; deleting the directory instead of keeping it',
+    ]);
+    expect(warnings).toEqual(['Deleted the directory of an agent no longer here']);
+    expect(existsSync(join(config.agentsDir, '01'))).toBe(false);
+    expect(existsSync(join(config.agentsDir, 'released', 'agent-1'))).toBe(false);
+    expect(store.agentUser('agent-1')).toBeNull();
+
+    // Given again, it starts afresh.
+    await start('agent-1');
+    expect(existsSync(join(config.agentsDir, '01', 'workspace', 'notes.md'))).toBe(false);
   });
 
   it('removes a withdrawn login’s files from a stopped agent’s directory', async () => {
@@ -502,7 +565,7 @@ describe.skipIf(process.platform === 'win32')('SystemdRuntime', () => {
     await runtime.forgetProviderLogin('agent-unknown');
   });
 
-  it('logs a login it could not remove as an error, and still removes the agent', async () => {
+  it('sets aside what it could not delete of a directory whose login it could not remove, as an error, and still removes the agent', async () => {
     await start('agent-1');
     const home = join(config.agentsDir, '01', 'watcher', 'provider-home');
     mkdirSync(home, { recursive: true });
@@ -524,7 +587,11 @@ describe.skipIf(process.platform === 'win32')('SystemdRuntime', () => {
     } finally {
       chmodSync(join(config.agentsDir, 'released', 'agent-1', 'watcher', 'provider-home'), 0o700);
     }
-    expect(errors).toEqual(['Could not remove the provider login of an agent no longer here']);
+    expect(errors).toEqual([
+      'Could not remove the provider login from the directory of an agent no longer here; deleting the directory instead of keeping it',
+      'Could not delete the directory of an agent no longer here; setting aside what is left of it, provider login included',
+    ]);
+    expect(existsSync(join(config.agentsDir, '01'))).toBe(false);
     expect(store.agentUser('agent-1')).toBeNull();
   });
 });

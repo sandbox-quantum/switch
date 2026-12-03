@@ -182,6 +182,8 @@ EXPORTED: dict[str, Scope] = {
     "service_grants": "workspace",
     "service_token_issuances": "workspace",
     "collaboration_bridges": "workspace",
+    # Which of the workspace's channels were told they are connected to Switch.
+    "channel_connection_notices": "workspace",
     "messaging_installs": "workspace",
     "external_users": "workspace",
     "external_user_claims": "workspace",

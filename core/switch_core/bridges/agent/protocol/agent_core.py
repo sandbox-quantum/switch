@@ -5423,7 +5423,10 @@ class AgentCore:
         ``"channel_private"``) sets the new channel's visibility; omit it to
         keep the room's current privacy. Pass ``external_channel_id`` to bind
         to an existing channel on the target bridge instead of provisioning a
-        new one (ignored unless ``bridge_id`` is given). ``bridge_id`` is the
+        new one (ignored unless ``bridge_id`` is given); a private one is
+        bound only when the agent's owner is a workspace admin or, through an
+        account they linked, a member of it, and a room moved onto a channel
+        that is not public is made private. ``bridge_id`` is the
         move trigger — there is no way to remove a bridge through this call.
         """
         await self.require_room_member(agent_id, room_id)
@@ -5496,11 +5499,16 @@ class AgentCore:
                 bridge = await self.bridge_store.get(session, bridge_id)
                 if bridge is None:
                     raise ValueError(f"Bridge not found: {bridge_id}")
+                _agent, owner_id, owner_is_admin = await self._resolve_acting_identity(
+                    session, agent_id
+                )
             await self.room_service.change_bridge(
                 room_id,
                 bridge_id=bridge_id,
                 channel_type=channel_type,  # type: ignore[arg-type]
                 external_channel_id=external_channel_id,
+                acting_user_id=owner_id,
+                acting_is_admin=owner_is_admin,
             )
 
         return await self.get_room_detail(agent_id, room_id)

@@ -73,7 +73,11 @@ import {
   type UpdateTrustSettingsResult,
   type TestAccountResetProgress,
 } from '@shared/core/switch-servers/switch-servers';
-import type { JoinableWorkspaces, PendingInvitations } from '@shared/core/workspaces/invitations';
+import type {
+  EmailConfirmationRequested,
+  JoinableWorkspaces,
+  PendingInvitations,
+} from '@shared/core/workspaces/invitations';
 import { isWithdrawnWorkspace, type Workspace } from '@shared/core/workspaces/workspaces';
 import { createRPCController } from '@shared/lib/ipc/rpc';
 import {
@@ -121,6 +125,7 @@ import {
   fetchMe,
   probeGateway,
   fetchJoinableWorkspaces,
+  requestEmailConfirmation,
   fetchPendingInvitations,
   GatewayError,
   type RemoteTenant,
@@ -783,6 +788,14 @@ export const switchServersController = createRPCController({
   /** The workspaces open to the signed-in account's domain on a server. */
   listJoinableWorkspaces: async (serverId: string): Promise<JoinableWorkspaces> =>
     fetchJoinableWorkspaces(await requireReachableServer(serverId)),
+
+  /**
+   * Mail the signed-in account a link confirming its e-mail address, which
+   * invitations to it and joining by its domain need, or learn that one went
+   * out moments ago.
+   */
+  requestEmailConfirmation: async (serverId: string): Promise<EmailConfirmationRequested> =>
+    requestEmailConfirmation(await requireReachableServer(serverId)),
 
   /**
    * Join a workspace open to the signed-in account's domain, and return the

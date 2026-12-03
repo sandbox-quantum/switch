@@ -18,7 +18,7 @@ from typing import (
     runtime_checkable,
 )
 
-from switch_core.agent_display_name import defuse_label_markup
+from switch_core.agent_display_name import defuse_label_markup, with_ai_agent_label
 from switch_core.agent_icon import (
     generated_icon_url,
     initials_icon_url,
@@ -166,6 +166,10 @@ class AgentRendering:
     body_label: str
     # None when the platform should draw its own default icon for the sender.
     icon_url: str | None
+    # Whether the sender is known to be an agent, and so both labels carry
+    # `AI_AGENT_LABEL`. False for a person relayed from another platform, and
+    # for every sender when the adapter has no presentation resolver.
+    is_agent: bool
 
 
 @dataclass(frozen=True)
@@ -776,6 +780,11 @@ class PlatformAdapter(ABC):
     #: would add them to the team.
     adds_creator_to_public_channel: ClassVar[bool] = True
 
+    #: Whether `is_channel_member` can tell if a person is in a channel. Where
+    #: it cannot, only a workspace admin may bind a room to an existing
+    #: private channel by id, since nobody else can be shown to be in it.
+    checks_channel_membership: ClassVar[bool] = False
+
     #: Whether this platform renders a link whose scheme is not http(s).
     #:
     #: False for platforms that linkify only the web schemes. It matters
@@ -886,6 +895,11 @@ class PlatformAdapter(ABC):
     #: because the base has no private route: the caller posts the notice in
     #: the channel instead and logs a warning saying so.
     private_notice_delivery: ClassVar[PrivateNoticeDelivery] = "in_channel"
+
+    #: The longest sender name the platform's name field takes, which
+    #: `AgentRendering.field_label` is fitted into; None where it takes any
+    #: name a display name can produce.
+    sender_field_limit: ClassVar[int | None] = None
 
     def __init__(self) -> None:
         # Whether this process holds the bridge: see
@@ -2208,6 +2222,19 @@ class PlatformAdapter(ABC):
         """
         return None
 
+    async def is_channel_member(self, channel_id: str, external_user_id: str) -> bool:
+        """Whether the platform account `external_user_id` is in the channel
+        right now. Asked before a room is bound to an existing private channel
+        for someone who is not a workspace admin: binding it gives the room
+        every message posted there.
+
+        Only where `checks_channel_membership`. A failed lookup raises, so the
+        bind is refused rather than allowed on a guess.
+        """
+        raise NotImplementedError(
+            f"{self.platform_name} cannot tell who is in a channel"
+        )
+
     def can_own_channel(self, external_user_id: str) -> bool:
         """Whether this platform account can be named a private channel's
         owner. Asked only where `private_channel_needs_owner`; a platform
@@ -3103,28 +3130,37 @@ class PlatformAdapter(ABC):
         # failed to recognise.
         #
         # Without a resolver nothing can say who is who. The senders an adapter
-        # draws are overwhelmingly agents, so it draws them as agents rather
-        # than turning every agent into a person. The bridge core installs one
-        # before the adapter starts, so a running bridge without it is a wiring
-        # fault, and said so once.
+        # draws are overwhelmingly agents, so it gives them an agent's face,
+        # but labels nobody: a label is a claim about the sender, and a person
+        # relayed from another platform must never carry it. The bridge core
+        # installs a resolver before the adapter starts, so a running bridge
+        # without it is a wiring fault, logged once as an error.
         #
         # The face and the badge are both drawn by outside services that see
         # the name. With third-party avatars off neither is built, and a stored
         # icon on one of those services is withheld too, so the sender goes out
         # with no icon and the platform draws its own default.
+        #
+        # Whoever the resolver says is an agent is also labelled as one, with a
+        # label its display name cannot carry (`validate_display_name`), so a
+        # reader can always tell an agent from a person. A person relayed from
+        # another platform is not labelled.
         if self._resolve_agent_presentation is None:
             if not self._reported_missing_resolver:
                 self._reported_missing_resolver = True
-                logger.warning(
+                logger.error(
                     "%s has no agent presentation resolver: every sender is "
-                    "drawn as an agent under its identifier, people included",
+                    "drawn under its identifier with an agent's face, people "
+                    "included, and none is labelled as an AI agent",
                     type(self).__name__,
                 )
             label = agent_name
+            is_agent = False
             icon_url = self._generated_icon(agent_name)
         else:
             found = await self._resolve_agent_presentation(agent_name)
             label = (found.display_name if found else None) or agent_name
+            is_agent = found is not None
             if found is None:
                 icon_url = (
                     initials_icon_url(agent_name) if self._third_party_avatars else None
@@ -3137,10 +3173,17 @@ class PlatformAdapter(ABC):
                 icon_url = None
             else:
                 icon_url = found.icon_url
+        field_label = (
+            with_ai_agent_label(label, self.sender_field_limit) if is_agent else label
+        )
+        # Escaped before the label goes on, so the platform's escape and the
+        # defusal act on the name alone and cannot break or hide the label.
+        escaped = self.escape_label_for_body(label)
         return AgentRendering(
-            field_label=label,
-            body_label=self.escape_label_for_body(label),
+            field_label=field_label,
+            body_label=with_ai_agent_label(escaped, None) if is_agent else escaped,
             icon_url=None if icon_url is None else self.adapt_icon_url(icon_url),
+            is_agent=is_agent,
         )
 
     def _generated_icon(self, agent_name: str) -> str | None:

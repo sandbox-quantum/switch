@@ -203,7 +203,8 @@ export class SystemdRuntime implements AgentRuntime {
   /**
    * Forgets an agent: its unit is stopped, the files it loaded removed, its
    * directory set aside under `released/` (to come back if the agent is given
-   * to this controller again), and its agent user freed.
+   * to this controller again) without any provider login it was given
+   * (`setAside`), and its agent user freed.
    */
   async deleteCredentials(agentId: string): Promise<void> {
     const slot = this.deps.store.agentUser(agentId);
@@ -214,14 +215,6 @@ export class SystemdRuntime implements AgentRuntime {
         await this.deps.systemctl(['reset-failed', unit]);
     }
     await rm(unitFilesDir(this.deps.config, slot), { recursive: true, force: true });
-    // Its directory is kept, for the agent to come back to; a login given to
-    // the machine is not.
-    await this.forgetProviderLogin(agentId).catch((error: unknown) => {
-      this.deps.log.error('Could not remove the provider login of an agent no longer here', {
-        agentId,
-        error: errorMessage(error),
-      });
-    });
     const root = agentRoot(this.deps.config, slot);
     if (await isDirectory(root)) await this.setAside(root, agentId);
     this.deps.store.releaseAgentUser(agentId);
@@ -237,7 +230,11 @@ export class SystemdRuntime implements AgentRuntime {
   async forgetProviderLogin(agentId: string): Promise<void> {
     const slot = this.deps.store.agentUser(agentId);
     if (slot === null) return;
-    const root = agentRoot(this.deps.config, slot);
+    await this.forgetLoginAt(agentRoot(this.deps.config, slot), agentId);
+  }
+
+  /** `forgetProviderLogin` for the agent directory `root`, held by `agentId`. */
+  private async forgetLoginAt(root: string, agentId: string): Promise<void> {
     const watcher = join(root, 'watcher');
     if (!(await isDirectory(watcher))) return;
     const removed = await forgetLoginIn(watcher, sessionsBaseIn(join(root, 'home')), (path, body) =>
@@ -487,8 +484,36 @@ export class SystemdRuntime implements AgentRuntime {
     return root;
   }
 
-  /** Moves an agent's directory to `released/<agentId>`, moving aside one already there. */
+  /**
+   * Moves an agent's directory to `released/<agentId>`, moving aside one
+   * already there. A provider login Switch gave the agent never goes with it:
+   * its files are removed first, and a directory they cannot be removed from
+   * is deleted instead of kept. Whatever even that leaves is still moved
+   * aside, where no agent user can reach it, and logged as an error, so the
+   * agent user is freed for the next agent.
+   */
   private async setAside(root: string, agentId: string): Promise<void> {
+    try {
+      await this.forgetLoginAt(root, agentId);
+    } catch (error) {
+      this.deps.log.error(
+        'Could not remove the provider login from the directory of an agent no longer here; deleting the directory instead of keeping it',
+        { agentId, directory: root, error: errorMessage(error) }
+      );
+      try {
+        await rm(root, { recursive: true, force: true });
+        this.deps.log.warn('Deleted the directory of an agent no longer here', {
+          agentId,
+          directory: root,
+        });
+        return;
+      } catch (removal) {
+        this.deps.log.error(
+          'Could not delete the directory of an agent no longer here; setting aside what is left of it, provider login included',
+          { agentId, directory: root, error: errorMessage(removal) }
+        );
+      }
+    }
     const released = join(this.deps.config.agentsDir, RELEASED);
     await mkdir(released, { recursive: true, mode: 0o700 });
     const target = join(released, safeId(agentId, 'agent id'));

@@ -321,7 +321,13 @@ class TestInvitationMadeBeforeTheLink:
         dave = _name("dave")
         async with session_factory() as session:
             session.add(
-                User(id=dave, name=dave, email=f"{dave}@example.invalid", role="user")
+                User(
+                    id=dave,
+                    name=dave,
+                    email=f"{dave}@example.invalid",
+                    role="user",
+                    email_verified_at=datetime.now(UTC),
+                )
             )
             await session.commit()
         token = {"token": invited.json()["token"]}

@@ -731,6 +731,9 @@ class MattermostAdapter(PlatformAdapter):
     #: endpoint needs `create_post_ephemeral`, which a system admin holds.
     private_notice_delivery: ClassVar[PrivateNoticeDelivery] = "ephemeral"
 
+    # Mattermost refuses a bot display name longer than this.
+    sender_field_limit: ClassVar[int | None] = 64
+
     #: The status is the turn's one post, not a line beside it, so the clock
     #: advancing is not on its own worth rewriting what a reader is reading.
     #: Elapsed time goes out with the next real change and with the ending.
@@ -1273,7 +1276,27 @@ class MattermostAdapter(PlatformAdapter):
             if not self._admin_driver:
                 return None
             bot_driver = self._admin_driver
-        return await self._create_posts(bot_driver, channel_id, content, thread_root_id)
+        return await self._create_posts(
+            bot_driver,
+            channel_id,
+            await self._attributed(sender_name, content),
+            thread_root_id,
+        )
+
+    async def _attributed(self, sender_name: str, text: str) -> str:
+        """`text` led by the agent's label, when the sender is an agent.
+
+        The bot's display name carries the label too, but a server left at
+        Mattermost's default `TeammateNameDisplay` shows bots by username and
+        never shows it, so the body says who is speaking as well. A person
+        relayed from another platform is not labelled."""
+        agent = await self.agent_rendering(sender_name)
+        if not agent.is_agent:
+            return text
+        if not text:
+            return f"**{agent.body_label}**"
+        separator = "\n" if "\n" in text else " "
+        return f"**{agent.body_label}:**{separator}{text}"
 
     async def send_ui_message(
         self,
@@ -1303,7 +1326,11 @@ class MattermostAdapter(PlatformAdapter):
             raise RuntimeError("Mattermost is not connected.")
         try:
             return await self._post_or_raise(
-                driver, channel_id, fallback_text, thread_root_id, props
+                driver,
+                channel_id,
+                await self._attributed(sender_name, fallback_text),
+                thread_root_id,
+                props,
             )
         except _MATTERMOST_REFUSALS as error:
             raise CardRejectedError(str(error)) from error
@@ -1703,7 +1730,9 @@ class MattermostAdapter(PlatformAdapter):
 
         post: dict[str, Any] = {
             "channel_id": channel_id,
-            "message": self.translate_outbound(caption) if caption else "",
+            "message": await self._attributed(
+                sender_name, self.translate_outbound(caption) if caption else ""
+            ),
             "file_ids": file_ids,
         }
         try:
@@ -1782,7 +1811,9 @@ class MattermostAdapter(PlatformAdapter):
 
         post: dict[str, Any] = {
             "channel_id": channel_id,
-            "message": self.translate_outbound(caption) if caption else "",
+            "message": await self._attributed(
+                sender_name, self.translate_outbound(caption) if caption else ""
+            ),
             "file_ids": file_ids,
         }
         try:
@@ -2072,7 +2103,9 @@ class MattermostAdapter(PlatformAdapter):
                 self._main_loop,
                 channel_id,
                 message_ref,
-                new_content,
+                await self._attributed_edit(
+                    self._admin_driver, self._main_loop, message_ref, new_content
+                ),
             )
         except Exception as e:
             logger.error("Failed to update Mattermost post %s: %s", message_ref, e)
@@ -2125,6 +2158,32 @@ class MattermostAdapter(PlatformAdapter):
             logger.error(
                 "The edit of Mattermost post %s was cut short: %s", message_ref, e
             )
+
+    async def _attributed_edit(
+        self,
+        admin: Driver,
+        loop: asyncio.AbstractEventLoop,
+        message_ref: str,
+        new_content: str,
+    ) -> str:
+        """`new_content` led by the label of the agent whose post it rewrites,
+        so an edit keeps saying who is speaking. The post is read for its
+        author; a post that cannot be read is rewritten without the label, and
+        a warning says so."""
+        try:
+            post = await loop.run_in_executor(None, admin.posts.get_post, message_ref)
+        except Exception as e:
+            logger.warning(
+                "Could not read Mattermost post %s to keep its agent's label "
+                "through an edit (%s); editing it without the label",
+                message_ref,
+                e,
+            )
+            return new_content
+        agent_name = self._bot_id_to_username.get(str(post.get("user_id", "")))
+        if agent_name is None:
+            return new_content
+        return await self._attributed(agent_name, new_content)
 
     def _author_driver(self, user_id: str) -> Driver | None:
         """The driver that posts as `user_id`, when it is one of this bridge's
@@ -2396,7 +2455,11 @@ class MattermostAdapter(PlatformAdapter):
             props[_ATTACHMENTS_PROP] = [{"actions": rendered.actions}]
         try:
             ref = await self._post_or_raise(
-                driver, channel_id, rendered.text, thread_root_id, props or None
+                driver,
+                channel_id,
+                await self._attributed(agent_name, rendered.text),
+                thread_root_id,
+                props or None,
             )
         except Exception as error:
             failure = _as_rich_failure(
@@ -2463,7 +2526,9 @@ class MattermostAdapter(PlatformAdapter):
                 text=rendered.plain,
             )
         try:
-            patch: dict[str, Any] = {"message": rendered.text}
+            patch: dict[str, Any] = {
+                "message": await self._attributed(agent_name, rendered.text)
+            }
             if isinstance(content, RequestCard) or self._actions_changed(
                 message_ref, rendered.actions
             ):
@@ -3957,8 +4022,9 @@ class MattermostAdapter(PlatformAdapter):
         self._name_display_warned = True
         logger.warning(
             "Mattermost TeamSettings.TeammateNameDisplay is '%s', so agent "
-            "display names will not appear in the post header on this server — "
-            "set it to 'full_name' or 'nickname_full_name' to render them",
+            "display names will not appear in the post header on this server, "
+            "only in the label leading each post's text — set it to "
+            "'full_name' or 'nickname_full_name' to render them there too",
             setting,
         )
 

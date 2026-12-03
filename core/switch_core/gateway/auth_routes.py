@@ -97,6 +97,7 @@ from switch_core.gateway.dependencies import (
     get_client_lifecycle,
     get_collab_lifecycle,
     get_config,
+    get_email_confirmation_mailer,
     get_external_user_store,
     get_identity_sessions,
     get_organization_admin_notices,
@@ -113,12 +114,18 @@ from switch_core.gateway.dependencies import (
     telemetry_user_id,
 )
 from switch_core.gateway.email_domains import email_kind
+from switch_core.gateway.email_verification import (
+    ConfirmationNotSent,
+    ConfirmationRefused,
+    send_confirmation,
+)
 from switch_core.gateway.hosted_machines import (
     MachineUnavailable,
     ensure_machine,
     hosted_settings,
 )
 from switch_core.gateway.identity_sessions import IdentitySessions
+from switch_core.gateway.invite_mail import EmailConfirmationMailer
 from switch_core.gateway.login_limits import (
     LoginAttempt,
     admit_login,
@@ -231,6 +238,7 @@ def _session_response(user: User) -> SessionUserResponse:
         role=user.role,
         created_at=str(user.created_at),
         has_password=user.password_hash is not None,
+        email_verified=user.email_verified_at is not None,
         server=_gateway_declaration(),
         telemetry_user_id=telemetry_user_id(user.id),
     )
@@ -402,6 +410,9 @@ async def signup(
     user_store: Annotated[UserStore, Depends(get_user_store)],
     config: Annotated[SwitchConfig, Depends(get_config)],
     settings: Annotated[HostedControllerSettings | None, Depends(hosted_settings)],
+    mailer: Annotated[
+        EmailConfirmationMailer | None, Depends(get_email_confirmation_mailer)
+    ],
 ) -> SignupResponse:
     """Open self sign-up: a new account, signed in.
 
@@ -412,6 +423,10 @@ async def signup(
     fails the sign-up, the response says why instead. Under "open" it joins
     nothing and creates its workspace next (`POST /organizations`), whose
     machine is warmed then.
+
+    Nothing about the sign-up proves the address is the person's, so the
+    account starts unconfirmed (`gateway/email_verification.py`) and is mailed
+    a link to confirm it, where the server has a mail relay.
     """
     if not config.gateway_signup_open:
         emit_safely(current_telemetry(), "signup_refused", {"reason": "disabled"})
@@ -508,6 +523,18 @@ async def signup(
             machine = await _prewarm(
                 session, session_factory, user.id, config, settings
             )
+    if mailer is None:
+        logger.warning(
+            "Signed-up user %s can't be sent a link to confirm their address: "
+            "no mail relay is configured (GATEWAY_SMTP_HOST)",
+            signed_in.id,
+        )
+    else:
+        try:
+            await send_confirmation(session_factory, mailer, config, signed_in.id)
+        except (ConfirmationNotSent, ConfirmationRefused):
+            # Logged where raised; the person can send another.
+            pass
     return SignupResponse(**signed_in.model_dump(), machine=machine)
 
 

@@ -43,6 +43,7 @@ const state = vi.hoisted(() => ({
   acceptPendingInvitation: vi.fn(),
   listJoinableWorkspaces: vi.fn(),
   joinByDomain: vi.fn(),
+  requestEmailConfirmation: vi.fn(),
   cloud: 'open' as 'reading' | 'closed' | 'open' | 'failed',
 }));
 
@@ -51,6 +52,7 @@ vi.mock('@renderer/lib/ipc', () => ({
     switchServers: {
       listPendingInvitations: state.listPendingInvitations,
       listJoinableWorkspaces: state.listJoinableWorkspaces,
+      requestEmailConfirmation: state.requestEmailConfirmation,
       workspaceCreation: (serverId: string) =>
         Promise.resolve({
           canCreate: !state.noCreate.has(serverId),
@@ -267,6 +269,7 @@ beforeEach(() => {
   state.acceptPendingInvitation.mockReset();
   state.listJoinableWorkspaces.mockReset().mockResolvedValue({ kind: 'listed', workspaces: [] });
   state.joinByDomain.mockReset();
+  state.requestEmailConfirmation.mockReset();
 });
 
 afterEach(async () => {
@@ -683,6 +686,39 @@ describe('invitations to your address in the switcher', () => {
     await openSwitcher([server('srv-1', 'Acme')], [workspace('ws-a', 'srv-1')], 'ws-a');
 
     expect(document.body.textContent).toContain('Could not check for invitations to your address.');
+  });
+
+  it('asks an unconfirmed address to confirm itself instead of showing none', async () => {
+    const unconfirmed = {
+      kind: 'email_unverified',
+      message: 'Confirm your email address first.',
+    };
+    state.listPendingInvitations.mockResolvedValue(unconfirmed);
+    state.listJoinableWorkspaces.mockResolvedValue(unconfirmed);
+    state.requestEmailConfirmation.mockResolvedValue({
+      status: 'already_sent',
+      email: 'ada@example.invalid',
+      retryAfterSeconds: 240,
+    });
+
+    await openSwitcher([server('srv-1', 'Acme')], [workspace('ws-a', 'srv-1')], 'ws-a');
+
+    expect(
+      container!.querySelector('[aria-label="Confirm your email address to see invitations"]')
+    ).not.toBeNull();
+    const notices = document.querySelectorAll('[data-testid="confirm-email-notice"]');
+    expect(notices).toHaveLength(1);
+    expect(notices[0]!.textContent).toContain('Confirm your email address first.');
+    const send = [...notices[0]!.querySelectorAll('button')].find(
+      (b) => b.textContent === 'Send confirmation link'
+    );
+    await act(async () => send!.click());
+    await settle();
+
+    expect(state.requestEmailConfirmation).toHaveBeenCalledWith('srv-1');
+    expect(document.querySelector('[data-testid="confirm-email-sent"]')?.textContent).toContain(
+      'We sent a link to ada@example.invalid; you can send another in 4 minutes.'
+    );
   });
 
   it('does not ask a server you are not signed in to', async () => {

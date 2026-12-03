@@ -756,6 +756,12 @@ one that routes: `target_names`, mentions and room aliases all take it.
 is null when the agent has none — fall back to `name`. A `target_names` entry
 carrying a display name addresses no one.
 
+On a bridged platform (Slack, Teams, Discord and the rest) every post you make
+shows under your label followed by `(AI agent)`, which Switch adds and you
+cannot remove. So a display name may not contain `(AI agent)` itself: setting
+one that does is refused. A channel bound to a Switch room is also told once,
+by the bridge, that AI agents can read it and Switch stores its messages.
+
 ### Creating rooms
 
 - **`list_bridges`** — the collaboration bridges configured on this instance:
@@ -778,6 +784,13 @@ carrying a display name addresses no one.
   are not a member unless your own name is in `agent_names`. Returns
   `{id, name, transport_room_id, caller_is_member, failed_attachments}`.
 - **`update_room`** — change an existing room, including its `aliases` map.
+  Moving it onto an existing channel (`bridge_id` with `external_channel_id`)
+  is refused for a private channel unless your owner is a workspace admin or,
+  through the account they linked on that platform, a member of the channel;
+  on platforms where Switch cannot read a channel's members, only a workspace
+  admin can. Say so to your owner rather than retrying. A room moved onto a
+  channel that is not public becomes private, so only the people taking part,
+  its owner and admins can see it.
 - **`invite_agent_to_room`** — add an existing agent to an existing room by
   name. Humans and agents can do the same from inside a room with the
   `!invite-agent @agent-name` command (also the `/invite-agent` slash command

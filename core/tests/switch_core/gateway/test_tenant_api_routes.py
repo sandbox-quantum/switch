@@ -169,6 +169,7 @@ def _app(
     signup_mode: str = "default_tenant",
     mailer: InviteMailer | None = None,
     invite_emails_per_day: int = 50,
+    email_confirmations_per_day: int = 500,
     one_organization_one_workspace: bool = True,
 ) -> FastAPI:
     async def _session_dep():
@@ -226,6 +227,7 @@ def _app(
         one_organization_one_workspace=one_organization_one_workspace,
         gateway_signup_mode=signup_mode,
         gateway_invite_emails_per_day=invite_emails_per_day,
+        gateway_email_confirmations_per_day=email_confirmations_per_day,
         dashboard_base_url="https://switch.example.com/",
         **QUOTA_DEFAULTS,
     )
@@ -262,9 +264,18 @@ async def _make_member(
     `role` is the per-tenant membership role; `user_role` is the global
     `users.role`, which is a different axis entirely — `"admin"` there is the
     deployment operator bit, granted by nothing self-service.
+
+    Its address is confirmed, as a sign-in through an identity provider that
+    asserts it verified leaves it; `test_email_verification.py` covers one that
+    is not.
     """
     async with session_factory() as session:
-        user = User(name=name, email=email or f"{name}@example.invalid", role=user_role)
+        user = User(
+            name=name,
+            email=email or f"{name}@example.invalid",
+            role=user_role,
+            email_verified_at=datetime.now(UTC),
+        )
         session.add(user)
         await session.flush()
         session.add(TenantMember(tenant_id=tenant_id, user_id=user.id, role=role))
@@ -297,7 +308,12 @@ async def _make_unaffiliated_user(
     session_factory: async_sessionmaker[AsyncSession], *, name: str, role: str
 ) -> str:
     async with session_factory() as session:
-        user = User(name=name, email=f"{name}@example.invalid", role=role)
+        user = User(
+            name=name,
+            email=f"{name}@example.invalid",
+            role=role,
+            email_verified_at=datetime.now(UTC),
+        )
         session.add(user)
         await session.commit()
         return user.id

@@ -2161,6 +2161,11 @@ class SessionUserResponse(UserResponse):
     # same; None while the server reports nothing. Added later and defaulted,
     # as above.
     telemetry_user_id: str | None = None
+    # Whether the account has proved it owns its address
+    # (`gateway/email_verification.py`), which accepting an invitation sent
+    # to it and joining a workspace by its domain require. Added later and
+    # defaulted, as above.
+    email_verified: bool = False
 
 
 class SignupResponse(SessionUserResponse):

@@ -876,6 +876,7 @@ class TeamsAdapter(PlatformAdapter):
     private_notice_delivery: ClassVar[PrivateNoticeDelivery] = "in_channel"
     private_channel_needs_owner: ClassVar[bool] = True
     adds_creator_to_public_channel: ClassVar[bool] = False
+    checks_channel_membership: ClassVar[bool] = True
     docs_slug: ClassVar[str | None] = "microsoft-teams"
     # Graph delivers a channel's messages to every subscription made for it,
     # so only the process holding the bridge makes, adopts and renews them.
@@ -3202,6 +3203,32 @@ class TeamsAdapter(PlatformAdapter):
                     user_id, str(entry.get("displayName") or "")
                 )
         return ChannelMembers(members=members, complete=True)
+
+    async def is_channel_member(self, channel_id: str, external_user_id: str) -> bool:
+        """From the channel's members in Graph (`ChannelMember.Read.All` or
+        `ChannelMember.ReadWrite.All`), matched by Entra object id: an account
+        Switch knows only by its channel account (`29:…`) is never found.
+        A chat's members are not read, so a chat raises."""
+        if self._graph is None:
+            raise RuntimeError("Teams adapter not started")
+        if not _is_channel_id(channel_id):
+            raise BridgeOperationError(
+                f"Switch cannot read who is in Teams chat {channel_id}; only a "
+                "channel's members can be checked."
+            )
+        team_id = self._team_of_channel.get(channel_id) or self._config.team_id
+        if not team_id:
+            raise BridgeOperationError(
+                f"Switch does not know which team Teams channel {channel_id} is "
+                "in, so it cannot read who is in it. Add the Switch app to that "
+                "team first."
+            )
+        entries = await self._graph.list_channel_members(
+            team_id=team_id, channel_id=channel_id
+        )
+        return any(
+            str(entry.get("userId") or "") == external_user_id for entry in entries
+        )
 
     async def remove_users_from_channel(
         self, channel_id: str, user_external_ids: list[str]

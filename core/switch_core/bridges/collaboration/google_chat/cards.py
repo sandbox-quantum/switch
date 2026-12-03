@@ -20,7 +20,7 @@ from switch_core.sessions.contract import (
 
 def render_turn_activity_card(
     activity: TurnActivity,
-    agent_name: str,
+    agent_label: str,
     *,
     avatar_url: str | None = None,
 ) -> dict[str, Any]:
@@ -39,7 +39,7 @@ def render_turn_activity_card(
     )
 
     header: dict[str, Any] = {
-        "title": f"Agent {agent_name}",
+        "title": agent_label,
         "subtitle": state_str,
     }
     if avatar_url:
@@ -94,7 +94,7 @@ def render_turn_activity_card(
 
 def render_request_card(
     card: RequestCard,
-    agent_name: str,
+    agent_label: str,
     *,
     avatar_url: str | None = None,
 ) -> dict[str, Any]:
@@ -104,7 +104,7 @@ def render_request_card(
     content = req.content
 
     header: dict[str, Any] = {
-        "title": f"Agent {agent_name}",
+        "title": agent_label,
         "subtitle": getattr(content, "title", "Request for Decision"),
     }
     if avatar_url:

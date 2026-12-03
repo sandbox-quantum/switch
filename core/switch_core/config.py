@@ -403,7 +403,10 @@ class SwitchConfig(BaseSettings):
     # addresses are authoritative (corporate directory, HR-provisioned).
     #
     # This only controls whether an unverified login is accepted at all — for
-    # a brand-new identity, or one already linked to an account. It never lets
+    # a brand-new identity, or one already linked to an account. Accepted,
+    # it leaves the account's address unconfirmed (`users.email_verified_at`),
+    # so it still can't accept an invitation sent to that address or join a
+    # workspace by its domain. It never lets
     # an unverified email link a *new* identity into a *different*,
     # pre-existing account: that always requires the IdP to assert
     # `email_verified=true`, regardless of this setting. See
@@ -431,9 +434,11 @@ class SwitchConfig(BaseSettings):
     # gateway can create an account. Only takes effect while password login is
     # enabled and gateway_signup_mode is "default_tenant", where the account
     # lands in tenant zero, or "open", where it lands in no workspace and the
-    # web dashboard has it create one. Sign-up does not verify that the address
-    # is the person's, so invitations to it are theirs to take: a public
-    # deployment needs email verification first.
+    # web dashboard has it create one. Sign-up does not prove the address is
+    # the person's, so the account starts unconfirmed and is mailed a link to
+    # confirm it (`gateway/email_verification.py`); until it does, it can't
+    # accept an invitation sent to that address or join a workspace by its
+    # domain. Without a mail relay (GATEWAY_SMTP_HOST) no link can be sent.
     gateway_signup_enabled: bool = False
     # Counts every user created in the last hour (sign-up, admin-created and
     # OIDC first sign-in alike), read from the users table so it holds across
@@ -725,6 +730,11 @@ class SwitchConfig(BaseSettings):
     # sign-up open anyone can create a workspace, so without this the server is
     # a relay for mail to arbitrary addresses. Operators are not limited.
     gateway_invite_emails_per_day: int = 50
+    # How many email-confirmation links the whole server may mail in 24
+    # hours, across every account (`gateway/email_verification.py`). Each
+    # account is limited on its own as well; this bounds what many accounts
+    # signed up with other people's addresses could send through the relay.
+    gateway_email_confirmations_per_day: int = Field(default=500, ge=1)
     # Where the dashboard's "Contact support" dialog sends what people write
     # (`gateway/support.py`), on Switch Cloud only, through the relay above.
     # Each person may send `gateway_support_requests_per_hour` an hour, and
