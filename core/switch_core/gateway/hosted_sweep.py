@@ -37,8 +37,8 @@ HOSTED_SWEEP_KEY = "all"
 HOSTED_SWEEP_EVERY_SECONDS = 15.0
 
 # More work for each pass, handed in by the wiring (agent management's sweep
-# of login checks): run in a transaction of its own, after the machines'.
-AlsoSweep = Callable[[AsyncSession, datetime], Awaitable[None]]
+# of login checks): run after the machines', opening its own sessions.
+AlsoSweep = Callable[[async_sessionmaker[AsyncSession], datetime], Awaitable[None]]
 # And work that holds no session of its own while it runs (it opens its own,
 # and may wait on a mail relay): the box image update sweep. Last in a pass.
 AfterSweep = Callable[[datetime], Awaitable[object]]
@@ -52,8 +52,8 @@ async def sweep_once(
     also: AlsoSweep | None = None,
     after: AfterSweep | None = None,
 ) -> bool:
-    """One pass, on a session with no tenant bound, then `also` in a
-    transaction of its own, with a box cluster only. Nothing without a hosted
+    """One pass, on a session with no tenant bound, then `also`, with a box
+    cluster only. Nothing without a hosted
     controller config. True when it ran."""
     from switch_core.gateway.hosted_controller import sweep_hosted_machines
 
@@ -67,10 +67,8 @@ async def sweep_once(
             )
             await session.commit()
         if also is not None and box_cluster_on():
-            # Its own transaction: a failure here leaves the machines' pass done.
-            async with session_factory() as session:
-                await also(session, now())
-                await session.commit()
+            # After the machines' commit: a failure here leaves their pass done.
+            await also(session_factory, now())
         if after is not None:
             await after(now())
     return True
