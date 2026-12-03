@@ -301,6 +301,14 @@ version of their own to them without also giving them a release of their own.
   (right-click or long-press → Apps → View activity), privately, for any
   message that asked an agent something. An agent's greeting in the channel, `!help`, and the log
   opened from a running line each say where to find it.
+- **A Slack turn that finishes leaves no "Worked for…" message behind.** Once
+  a turn completes, its activity message ("Worked for 12s. 2 tool calls.") is
+  deleted and ✅ takes the place of 👀 on the message that asked, so the thread
+  and Slack's Activity view read question, answer. A turn that failed or was
+  stopped keeps its message, which says what did not happen. A deletion Slack
+  refuses is logged at warning and tried again; the message meanwhile shows
+  the turn as it was last drawn. The finished turn's tool calls are no longer
+  in Slack; the session in Console still has them.
 - **An answered Discord approval or question leaves a one-line record** ("Approved
   by @kim · Allow once · request `A3`", "Expired before it was answered") in
   place of the card, instead of disappearing. Cards whose options are on

@@ -598,6 +598,41 @@ async def test_the_stream_is_forgotten_once_it_is_stopped() -> None:
     assert adapter._streams == {}
 
 
+async def test_a_finished_turn_taken_down_has_its_stream_closed_then_deleted() -> None:
+    """A turn that ends well is deleted rather than drawn a last time, so the
+    deletion is the only thing left to close its stream."""
+    client = FakeWebClient()
+    adapter = _adapter(client)
+
+    ref = await adapter.post_rich(
+        CHANNEL, "Agent", TurnActivity([_tool("t1", "Read")], _turn()), THREAD
+    )
+    await adapter.remove_publication(CHANNEL, ref)
+
+    assert client.stopped == [{"channel": CHANNEL, "ts": "1.0"}]
+    assert client.deleted == [{"channel": CHANNEL, "ts": "1.0"}]
+    assert adapter._streams == {}
+
+
+async def test_a_stream_slack_will_not_close_is_still_deleted_and_said_out_loud(
+    caplog: Any,
+) -> None:
+    client = FakeWebClient()
+    adapter = _adapter(client)
+    ref = await adapter.post_rich(
+        CHANNEL, "Agent", TurnActivity([_tool("t1", "Read")], _turn()), THREAD
+    )
+    client.stop_error = "internal_error"
+
+    with caplog.at_level(logging.WARNING):
+        await adapter.remove_publication(CHANNEL, ref)
+
+    assert client.deleted == [{"channel": CHANNEL, "ts": "1.0"}]
+    assert adapter._streams == {}
+    assert "would not close the activity stream" in caplog.text
+    assert "internal_error" in caplog.text
+
+
 async def test_turns_that_never_end_do_not_pile_up_forever(caplog: Any) -> None:
     """Only a turn ending closes a stream, and a turn whose agent died never
     ends. The oldest is dropped rather than held for the life of the process."""
