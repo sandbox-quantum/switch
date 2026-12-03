@@ -164,29 +164,29 @@ async def test_an_emptied_workspace_goes_and_its_history_stays(
             key_hash=uuid.uuid4().hex,
             encrypted_key="enc",
             label="mine",
-            type="registration",
+            type="controller",
         )
         session.add(key)
         await record_audit_event(
             session,
             tenant_id=tenant_id,
             actor_user_id=owner_id,
-            action=AuditAction.API_KEY_CREATED,
-            target_type="api_key",
-            target_id=key.id,
+            action=AuditAction.JOIN_DOMAIN_ADDED,
+            target_type="join_domain",
+            target_id="example.test",
             details=None,
         )
         await session.commit()
 
-        hashes = await delete_workspace(
+        await delete_workspace(
             session, tenant_id, owner_id, owner_id, members_block_deletion=True
         )
         await session.commit()
 
-    assert hashes == [key.key_hash]
     async with session_factory() as session:
         assert await session.get(Tenant, tenant_id) is None
     async with tenant_session(session_factory, tenant_id) as session:
+        assert await session.scalar(select(ApiKey.id)) is None
         assert await session.scalar(select(Invitation.id)) is None
         assert await session.scalar(select(TenantJoinDomain.domain)) is None
         assert await session.scalar(select(TenantMember.user_id)) is None
@@ -197,7 +197,7 @@ async def test_an_emptied_workspace_goes_and_its_history_stays(
                 .order_by(AuditEvent.occurred_at)
             )
         )
-    assert sorted(actions) == ["api_key.created", "tenant.deleted"]
+    assert sorted(actions) == ["join_domain.added", "tenant.deleted"]
 
 
 async def test_a_workspace_with_something_left_is_not_touched(

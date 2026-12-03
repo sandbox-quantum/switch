@@ -1,9 +1,7 @@
 """Revoking a person's access in a workspace while their agents stay.
 
-`keep_agent_keys` keeps whatever key an agent's row still points at: the
-agent's own, or one retired while the agent stays (a server-side connector's
-agent, after the connectors were dropped). Deleting either would fail on the
-agent's reference.
+Every key of theirs goes (the credentials of the machines they enrolled); the
+agents they own are left in place, since no key stands behind an agent.
 """
 
 from __future__ import annotations
@@ -11,43 +9,37 @@ from __future__ import annotations
 from types import SimpleNamespace
 from typing import Any
 
-from sqlalchemy import select, update
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from switch_core.db.models import ApiKey
+from switch_core.db.models import Agent, ApiKey
 from switch_core.db.stores.api_key_store import ApiKeyStore
 from switch_core.gateway.workspace_access import revoke_workspace_access
 from tests.switch_core.gateway.agent_route_harness import add_agent
-from tests.switch_core.gateway.test_api_keys_hash_only import TEST_KEYRING
-from tests.switch_core.management.harness import add_member
+from tests.switch_core.management.harness import TEST_KEYRING, add_member
 
 
 async def _nothing(*_args: Any) -> list[Any]:
     return []
 
 
-async def test_keys_agents_still_hold_are_kept_retired_or_not(
+async def test_every_key_goes_and_the_agents_stay(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
     owner = await add_member(session_factory, "leaving")
     async with session_factory() as session:
-        working = await add_agent(session, name="working", owner_id=owner.id)
-        stranded = await add_agent(session, name="stranded", owner_id=owner.id)
-        await session.execute(
-            update(ApiKey)
-            .where(ApiKey.id == stranded.api_key_id)
-            .values(type="retired")
-        )
-        personal = ApiKey(
-            user_id=owner.id,
-            key_hash="personal-registration-key",
-            encrypted_key=TEST_KEYRING.encrypt("secret"),
-            label="mine",
-            type="registration",
-        )
-        session.add(personal)
+        agent = await add_agent(session, name="working", owner_id=owner.id)
+        for key_type in ("controller", "controller_enrollment"):
+            session.add(
+                ApiKey(
+                    user_id=owner.id,
+                    key_hash=f"{key_type}-hash",
+                    encrypted_key=TEST_KEYRING.encrypt("secret"),
+                    label=key_type,
+                    type=key_type,
+                )
+            )
         await session.commit()
-        kept = {working.api_key_id, stranded.api_key_id}
 
     async with session_factory() as session:
         revoked = await revoke_workspace_access(
@@ -56,13 +48,15 @@ async def test_keys_agents_still_hold_are_kept_retired_or_not(
             api_key_store=ApiKeyStore(),
             broker=SimpleNamespace(remove_connections=_nothing),  # type: ignore[arg-type]
             sign_in_flows=SimpleNamespace(discard_for_user=_nothing),  # type: ignore[arg-type]
-            keep_agent_keys=True,
         )
         await session.commit()
 
     async with session_factory() as session:
-        left = set(
+        left = list(
             await session.scalars(select(ApiKey.id).where(ApiKey.user_id == owner.id))
         )
-    assert left == kept
-    assert revoked.key_hashes == ["personal-registration-key"]
+        kept = await session.get(Agent, agent.id)
+    assert left == []
+    assert revoked.keys_deleted == 2
+    assert kept is not None
+    assert kept.owner_id == owner.id

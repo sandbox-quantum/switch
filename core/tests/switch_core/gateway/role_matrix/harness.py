@@ -36,7 +36,6 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.accounts.organization_purge import OrganizationPurge
 from switch_core.accounts.suspension import SuspensionEffects
-from switch_core.bridges.agent.api_key_cache import ApiKeyCache
 from switch_core.bridges.agent.controller_auth_cache import ControllerAuthCache
 from switch_core.bridges.agent.protocol.agent_connections import AgentConnectionRegistry
 from switch_core.bridges.agent.protocol.agent_core import AgentCore
@@ -215,8 +214,6 @@ def _protocol(
     core = object.__new__(_Core)
     core.session_factory = session_factory  # type: ignore[assignment]
     core.agent_store = AgentStore()
-    core.api_key_store = ApiKeyStore()
-    core.api_key_cache = ApiKeyCache(ttl_seconds=5, max_entries=64)
     core.config = config
     core.telemetry = None
     core.connections = AgentConnectionRegistry()
@@ -417,7 +414,6 @@ def build_gateway(session_factory: async_sessionmaker[AsyncSession]) -> FastAPI:
     gateway.state.suspension_effects = SuspensionEffects(
         session_factory=session_factory,
         connections=protocol.connections,
-        api_key_cache=protocol.api_key_cache,
         broker=gateway.state.service_broker,
         management=management.service,
     )

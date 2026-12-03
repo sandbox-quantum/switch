@@ -126,6 +126,7 @@ _AFTER_SEVENTEENTH = (
     "d4a8f2c6e1b7",  # channel_connection_notices
     "e7a2c9f4b816",  # hosted_operator_reports.rollout
     "f4b9c2e8a3d1",  # pending_agent_requests
+    "a00f9ddb7afb",  # agents' own keys, registration keys and the bootstrap key retired
 )
 _HEAD = _AFTER_SEVENTEENTH[-1]
 _EIGHTH_MAIN_MERGE = "97c1c62e3ca3"

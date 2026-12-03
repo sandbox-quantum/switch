@@ -36,7 +36,6 @@ def _config(telemetry_environment: str, **overrides: Any) -> SwitchConfig:
         db_password="p",
         db_name="d",
         matrix_server_name="test",
-        agent_registration_token="t",
         jwt_secret_key="k",
         gateway_admin_email="a@b.test",
         gateway_admin_password="pw",

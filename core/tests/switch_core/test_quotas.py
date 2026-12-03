@@ -5,11 +5,8 @@ from __future__ import annotations
 import uuid
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
-from types import SimpleNamespace
-from unittest.mock import AsyncMock
 
 import pytest
-from fastapi import HTTPException
 from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -24,15 +21,11 @@ from switch_core.db.models import (
     Room,
     User,
 )
-from switch_core.db.stores.agent_store import AgentStore
 from switch_core.db.stores.room_store import RoomStore
-from switch_core.gateway.agents import register_known_subagents
-from switch_core.gateway.schemas import BulkSubagentSpec, RegisterKnownSubagentsRequest
 from switch_core.quotas import (
     UNLIMITED,
     QuotaExceeded,
     require_agent_room,
-    require_api_key_room,
     require_controller_room,
     require_enrollment_code_room,
     require_room_room,
@@ -68,7 +61,6 @@ async def _agent(
     session: AsyncSession, owner: User, parent: Agent | None = None
 ) -> Agent:
     name = f"agent-{uuid.uuid4().hex[:8]}"
-    key = await _key(session, owner, "agent")
     client = Client(transport_user_id=f"@{name}:test", display_name=name, type="agent")
     session.add(client)
     await session.flush()
@@ -79,7 +71,6 @@ async def _agent(
         connector_type="claude_code",
         integration_profile={"connection_model": "always_on"},
         client_id=client.id,
-        api_key_id=key.id,
         owner_id=owner.id,
         parent_agent_id=None if parent is None else parent.id,
     )
@@ -148,12 +139,12 @@ class TestAgents:
             owner = await _user(session)
             other = await _user(session)
             await _agent(session, owner)
-            await require_agent_room(session, quotas, owner.id, None)
+            await require_agent_room(session, quotas, owner.id)
             await _agent(session, owner)
 
             with pytest.raises(QuotaExceeded, match="QUOTA_AGENTS_PER_USER=2"):
-                await require_agent_room(session, quotas, owner.id, None)
-            await require_agent_room(session, quotas, other.id, None)
+                await require_agent_room(session, quotas, owner.id)
+            await require_agent_room(session, quotas, other.id)
 
     async def test_a_workspace_at_its_quota_refuses_everyone(
         self, session_factory: async_sessionmaker[AsyncSession]
@@ -167,7 +158,7 @@ class TestAgents:
             await _agent(session, second)
 
             with pytest.raises(QuotaExceeded, match="QUOTA_AGENTS_PER_WORKSPACE=2"):
-                await require_agent_room(session, quotas, third.id, None)
+                await require_agent_room(session, quotas, third.id)
 
     async def test_an_operator_is_exempt(
         self, session_factory: async_sessionmaker[AsyncSession]
@@ -178,7 +169,7 @@ class TestAgents:
             await _agent(session, operator)
             await _agent(session, operator)
 
-            await require_agent_room(session, quotas, operator.id, None)
+            await require_agent_room(session, quotas, operator.id)
 
     async def test_a_person_over_a_lowered_quota_keeps_what_they_have(
         self, session_factory: async_sessionmaker[AsyncSession]
@@ -190,7 +181,7 @@ class TestAgents:
 
             with pytest.raises(QuotaExceeded, match="already have 3 agents"):
                 await require_agent_room(
-                    session, replace(UNLIMITED, agents_per_user=1), owner.id, None
+                    session, replace(UNLIMITED, agents_per_user=1), owner.id
                 )
             kept = await session.scalar(
                 select(func.count())
@@ -201,102 +192,20 @@ class TestAgents:
 
 
 class TestSubagents:
-    async def test_subagents_count_against_their_parent_not_owner_or_workspace(
+    async def test_subagents_count_against_neither_their_owner_nor_the_workspace(
         self, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:
-        quotas = replace(
-            UNLIMITED, agents_per_user=2, agents_per_workspace=2, subagents_per_agent=3
-        )
+        quotas = replace(UNLIMITED, agents_per_user=2, agents_per_workspace=2)
         async with session_factory() as session:
             owner = await _user(session)
             parent = await _agent(session, owner)
             for _ in range(3):
                 await _agent(session, owner, parent)
 
-            await require_agent_room(session, quotas, owner.id, None)
-            with pytest.raises(QuotaExceeded, match="QUOTA_SUBAGENTS_PER_AGENT=3"):
-                await require_agent_room(session, quotas, owner.id, parent.id)
-            sibling = await _agent(session, owner)
-            await require_agent_room(session, quotas, owner.id, sibling.id)
-
-    async def test_a_line_of_subagents_counts_against_the_agent_at_its_top(
-        self, session_factory: async_sessionmaker[AsyncSession]
-    ) -> None:
-        """Each agent in the line has one child, and the line is still held
-        to the quota of the agent it starts from."""
-        quotas = replace(UNLIMITED, subagents_per_agent=3)
-        async with session_factory() as session:
-            owner = await _user(session)
-            top = await _agent(session, owner)
-            last = top
-            for _ in range(3):
-                last = await _agent(session, owner, last)
-
-            with pytest.raises(QuotaExceeded, match="QUOTA_SUBAGENTS_PER_AGENT=3"):
-                await require_agent_room(session, quotas, owner.id, last.id)
-            with pytest.raises(QuotaExceeded, match="QUOTA_SUBAGENTS_PER_AGENT=3"):
-                await require_agent_room(session, quotas, owner.id, top.id)
-
-    async def test_registering_no_new_subagent_is_never_refused(
-        self, session_factory: async_sessionmaker[AsyncSession]
-    ) -> None:
-        """A parent over the quota from before it existed registers its
-        subagents again."""
-        quotas = replace(UNLIMITED, subagents_per_agent=1)
-        async with session_factory() as session:
-            owner = await _user(session)
-            parent = await _agent(session, owner)
-            for _ in range(3):
-                await _agent(session, owner, parent)
-
-            await require_agent_room(session, quotas, owner.id, parent.id, 0)
-
-    async def test_a_batch_past_the_quota_is_refused_whole(
-        self, session_factory: async_sessionmaker[AsyncSession]
-    ) -> None:
-        quotas = replace(UNLIMITED, subagents_per_agent=5)
-        async with session_factory() as session:
-            owner = await _user(session)
-            parent = await _agent(session, owner)
-            await _agent(session, owner, parent)
-
-            await require_agent_room(session, quotas, owner.id, parent.id, 4)
-            with pytest.raises(QuotaExceeded, match="5 more would pass"):
-                await require_agent_room(session, quotas, owner.id, parent.id, 5)
-
-    async def test_the_bulk_route_registers_none_of_a_batch_past_the_quota(
-        self, session_factory: async_sessionmaker[AsyncSession]
-    ) -> None:
-        async with session_factory() as session:
-            owner = await _user(session)
-            parent = await _agent(session, owner)
-            await session.commit()
-            register = AsyncMock()
-            protocol = SimpleNamespace(
-                quotas=replace(UNLIMITED, subagents_per_agent=2),
-                register_agent=register,
-            )
-            request = RegisterKnownSubagentsRequest(
-                agent_type="claude-code",
-                parent_agent_id=parent.id,
-                subagents=[
-                    BulkSubagentSpec(subagent_name=name, description=name)
-                    for name in ("a", "b", "c")
-                ],
-            )
-
-            with pytest.raises(HTTPException) as refused:
-                await register_known_subagents(
-                    req=request,
-                    user=owner,
-                    protocol=protocol,  # type: ignore[arg-type]
-                    session=session,
-                    agent_store=AgentStore(),
-                    is_admin=False,
-                )
-        assert refused.value.status_code == 400
-        assert "QUOTA_SUBAGENTS_PER_AGENT=2" in str(refused.value.detail)
-        register.assert_not_awaited()
+            await require_agent_room(session, quotas, owner.id)
+            await _agent(session, owner)
+            with pytest.raises(QuotaExceeded, match="QUOTA_AGENTS_PER_USER=2"):
+                await require_agent_room(session, quotas, owner.id)
 
 
 class TestRooms:
@@ -420,26 +329,6 @@ class TestUnarchive:
                 .where(Room.id.in_(batch), Room.archived_at.is_not(None))
             )
         assert still == 3
-
-
-class TestApiKeys:
-    async def test_a_person_at_their_quota_is_refused_counting_only_that_type(
-        self, session_factory: async_sessionmaker[AsyncSession]
-    ) -> None:
-        quotas = replace(UNLIMITED, api_keys_per_user=2)
-        async with session_factory() as session:
-            person = await _user(session)
-            operator = await _user(session, role="admin")
-            await _key(session, person, "registration")
-            await _key(session, person, "agent")
-            await require_api_key_room(session, quotas, person.id, "registration")
-            await _key(session, person, "registration")
-            for _ in range(2):
-                await _key(session, operator, "registration")
-
-            with pytest.raises(QuotaExceeded, match="QUOTA_API_KEYS_PER_USER=2"):
-                await require_api_key_room(session, quotas, person.id, "registration")
-            await require_api_key_room(session, quotas, operator.id, "registration")
 
 
 class TestControllers:

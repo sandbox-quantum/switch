@@ -76,7 +76,7 @@ Everything else in the process binds a tenant. The nineteen sites that could
 not are now one of three shapes, and the shape is the interesting part:
 
 1. **Credential resolution** — the bearer token, the JWT subject, the OIDC
-   client id, the registration token. Resolve the *tenant* here, bind it,
+   client id, the controller credential. Resolve the *tenant* here, bind it,
    then read the row itself through the ordinary scoped store. The row never
    arrives from an exempt path.
 2. **Cross-tenant enumeration** — the boot passes over every client, bridge
@@ -264,7 +264,7 @@ is written out rather than inferred from the connection.
 
 **Cost.** A lookup is its own short session and so its own round trip. On the
 paths where that would be per request or per message it is already behind a
-cache that predates this change (`ApiKeyCache`, the transport's room map, the
+cache (`ControllerAuthCache`, the transport's room map, the
 bridge's room→tenant map), so the steady-state cost is one extra round trip
 per *new* credential, room or bridge rather than per use. On a background
 sweep the lookup is one round trip per pass, and it replaces a session per

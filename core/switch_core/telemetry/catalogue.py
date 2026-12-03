@@ -231,11 +231,6 @@ REFERENCE_TYPE = one_of("google_drive", "confluence", "github", "jira", "other")
 # the library; a library one can be attached to many.
 DOCUMENT_SCOPE = one_of("library", "room")
 
-# What a key is for. `agent` authenticates a registered agent, `registration`
-# mints new ones, `bootstrap` is the deployment-wide key, `other` is anything
-# a later type introduces.
-API_KEY_TYPE = one_of("agent", "registration", "bootstrap", "retired", "other")
-
 VISIBILITY = one_of("private", "public")
 
 # What a template provisions. Free text in the schema; these are the three the
@@ -773,13 +768,10 @@ CATALOGUE: Mapping[str, Mapping[str, PropertyType]] = {
     "agent_registered": {
         "agent_type": AGENT_TYPE,
         "known_agent_type": KNOWN_AGENT_TYPE,
-        # `gateway` is Console *and* the browser dashboard: they authenticate
-        # identically, so the server cannot tell them apart.
         # `managed` is an agent Switch runs on one of its owner's devices,
         # made through agent management in Console, on the web or by an agent.
-        "registration_path": one_of(
-            "bootstrap", "personal_key", "gateway", "managed", "other"
-        ),
+        # The only way an agent is made.
+        "registration_path": one_of("managed"),
         "has_parent": BOOLEAN,
         "placement": PLACEMENT,
         # Made by a switch-buddy acting for its owner (`create_agent`), as
@@ -1182,8 +1174,6 @@ CATALOGUE: Mapping[str, Mapping[str, PropertyType]] = {
     "package_created": {},
     "package_attached_to_room": {"reference_count": NUMBER, "document_count": NUMBER},
     "package_deleted": {"age_days": optional(NUMBER)},
-    "api_key_created": {"key_type": API_KEY_TYPE},
-    "api_key_revoked": {"key_type": API_KEY_TYPE, "age_days": optional(NUMBER)},
     "room_group_created": {"has_parent": BOOLEAN},
     "room_group_deleted": {"room_count": NUMBER, "age_days": optional(NUMBER)},
     # The schema, not an instance: registering one extends what Switch can

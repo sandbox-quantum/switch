@@ -28,7 +28,6 @@ def _config(*, require_restricted_role: bool) -> SwitchConfig:
         db_name="switch",
         db_password="placeholder",  # gitleaks:allow
         id_server_name="switch.local",
-        agent_registration_token="token",
         secret_keys="test:xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
         gateway_admin_email="admin@example.com",
         gateway_admin_password="placeholder",  # gitleaks:allow

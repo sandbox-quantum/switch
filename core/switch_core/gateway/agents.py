@@ -26,6 +26,7 @@ from switch_core.agent_icon import (
     refuse_third_party_avatar,
 )
 from switch_core.authz import Principal, can_manage, owns, require_manage
+from switch_core.bridges.agent.bootstrap_owner import is_bootstrap_owner
 from switch_core.bridges.agent.protocol.agent_core import (
     AgentCore,
     AgentExistsError,
@@ -41,10 +42,6 @@ from switch_core.bridges.agent.protocol.agent_detail import (
     shown_to,
 )
 from switch_core.bridges.agent.protocol.statuses import overall_statuses
-from switch_core.bridges.agent.protocol.types import (
-    IntegrationProfile,
-)
-from switch_core.bridges.agent.registration_bootstrap import is_bootstrap_owner
 from switch_core.chats.service import ChatService
 from switch_core.config import SwitchConfig
 from switch_core.db.audit import AuditAction, escalation_details, record_audit_event
@@ -82,18 +79,12 @@ from switch_core.gateway.schemas import (
     AgentRooms,
     AgentSummary,
     AvatarSettingsResponse,
-    BulkRegisterResult,
     DeleteAgentResponse,
     GatewayAgentDetail,
     GatewayAgentListEntry,
     GatewayAgentSummary,
     IconChoicesResponse,
     KnownAgentType,
-    RegisterAgentResponse,
-    RegisterKnownAgentRequest,
-    RegisterKnownSubagentsRequest,
-    RegisterKnownSubagentsResponse,
-    RegisterOtherAgentRequest,
     RenameAgentRequest,
     RenameAgentResponse,
     UpdateAddressingPolicyRequest,
@@ -104,9 +95,6 @@ from switch_core.gateway.schemas import (
     UpdateAgentMidTurnDeliveryRequest,
     UpdateAgentOptionsRequest,
 )
-from switch_core.gateway.subagent_registration import derive_subagent_registrations
-from switch_core.providers.registry import ProviderNotOffered, require_offered_provider
-from switch_core.quotas import QuotaExceeded, require_agent_room
 from switch_core.request_validation import public_errors
 
 logger = logging.getLogger(__name__)
@@ -474,179 +462,6 @@ async def list_icon_choices(
     )
 
 
-@router.post("/register")
-async def register_known_agent(
-    req: RegisterKnownAgentRequest,
-    user: Annotated[User, Depends(get_current_user)],
-    protocol: Annotated[AgentCore, Depends(get_protocol)],
-    config: Annotated[SwitchConfig, Depends(get_config)],
-) -> RegisterAgentResponse:
-    spec = known_agent(req.agent_type)
-    if spec is None:
-        raise HTTPException(
-            status_code=400,
-            detail=f"Unknown agent type: {req.agent_type}",
-        )
-    try:
-        require_offered_provider(spec.provider.id, config.feature_flags)
-    except ProviderNotOffered as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-
-    try:
-        options = spec.parse_options(req.options)
-    except ValidationError as exc:
-        raise HTTPException(status_code=400, detail=public_errors(exc)) from exc
-
-    integration_profile = spec.build_profile(options)
-    metadata = {
-        "known_agent_type": req.agent_type,
-        "known_agent_options": options.model_dump(),
-    }
-
-    try:
-        result = await protocol.register_agent(
-            registration_path="gateway",
-            name=req.name,
-            description=req.description,
-            icon_url=req.icon_url,
-            display_name=req.display_name,
-            connector_type=spec.connector_type,
-            integration_profile=integration_profile,
-            tools=spec.tools,
-            models=spec.models,
-            metadata=metadata,
-            owner_id=user.id,
-            overwrite=req.overwrite,
-        )
-    except AgentExistsError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
-    except ValueError as exc:
-        # Covers InvalidIconUrl, which subclasses ValueError.
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-
-    return RegisterAgentResponse(
-        id=result.agent_id,
-        api_key=result.api_key,
-        oauth_client_id=result.oauth_client_id,
-    )
-
-
-@router.post("/register-known-bulk")
-async def register_known_subagents(
-    req: RegisterKnownSubagentsRequest,
-    user: Annotated[User, Depends(get_current_user)],
-    protocol: Annotated[AgentCore, Depends(get_protocol)],
-    session: Annotated[AsyncSession, Depends(get_session)],
-    agent_store: Annotated[AgentStore, Depends(get_agent_store)],
-    is_admin: Annotated[bool, Depends(get_tenant_is_admin)],
-) -> RegisterKnownSubagentsResponse:
-    """Register many Claude Code subagents under one parent agent (session-authed).
-
-    The owner-scoped counterpart of the agent-bridge `register-known-bulk`
-    endpoint: the signed-in user must own the parent. Each child's Switch name
-    is derived as ``<parent-name>.<subagent_name>``; a name clash fails the whole
-    batch up front rather than leaving a partial set registered. Subagents
-    inherit the parent's `channels_enabled` / `repo_dir` unless overridden in
-    `options`.
-    """
-    spec = known_agent(req.agent_type)
-    if spec is None:
-        raise HTTPException(
-            status_code=400, detail=f"Unknown agent type: {req.agent_type}"
-        )
-    if not req.subagents:
-        raise HTTPException(status_code=400, detail="No subagents provided")
-
-    parent = await agent_store.get(session, req.parent_agent_id)
-    if parent is None:
-        raise HTTPException(
-            status_code=404, detail=f"Parent agent not found: {req.parent_agent_id}"
-        )
-    # Not an admin: the subagents would sit under someone else's agent, in
-    # its working directory, as the caller's own with keys of their own.
-    if not owns(Principal(user.id, is_admin), parent.owner_id):
-        raise HTTPException(
-            status_code=403,
-            detail="Only the parent agent's owner can register its subagents.",
-        )
-
-    # Derive names + per-subagent options (inheriting parent settings); reject
-    # in-batch duplicates before touching the DB.
-    try:
-        derived = derive_subagent_registrations(
-            parent_name=parent.name,
-            parent_metadata=parent.metadata_,
-            base_options=req.options,
-            subagents=[(s.subagent_name, s.description) for s in req.subagents],
-        )
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-
-    # Pre-check existence so a clash fails the batch before any registration.
-    if not req.overwrite:
-        clashes = [
-            d.name
-            for d in derived
-            if await agent_store.get_by_name(session, d.name) is not None
-        ]
-        if clashes:
-            raise HTTPException(
-                status_code=409,
-                detail=(
-                    "Subagents already exist: "
-                    + ", ".join(clashes)
-                    + ". Pass overwrite=true to re-register."
-                ),
-            )
-    # The whole batch against the quota, so it is refused before any is made.
-    new = [d for d in derived if await agent_store.get_by_name(session, d.name) is None]
-    try:
-        await require_agent_room(session, protocol.quotas, user.id, parent.id, len(new))
-    except QuotaExceeded as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-
-    # Not held across registration, which opens its own session and calls every bridge.
-    await session.commit()
-    results: list[BulkRegisterResult] = []
-    for d in derived:
-        try:
-            options = spec.parse_options(d.options)
-        except ValidationError as exc:
-            raise HTTPException(status_code=400, detail=public_errors(exc)) from exc
-        integration_profile = spec.build_profile(options)
-        metadata = {
-            "known_agent_type": req.agent_type,
-            "known_agent_options": options.model_dump(),
-        }
-        try:
-            result = await protocol.register_agent(
-                name=d.name,
-                description=d.description,
-                connector_type=spec.connector_type,
-                integration_profile=integration_profile,
-                tools=spec.tools,
-                models=spec.models,
-                metadata=metadata,
-                owner_id=user.id,
-                parent_agent_id=parent.id,
-                overwrite=req.overwrite,
-            )
-        except AgentExistsError as exc:
-            raise HTTPException(status_code=409, detail=str(exc)) from exc
-        except ValueError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
-        results.append(
-            BulkRegisterResult(
-                subagent_name=d.subagent_name,
-                name=d.name,
-                id=result.agent_id,
-                api_key=result.api_key,
-            )
-        )
-
-    return RegisterKnownSubagentsResponse(results=results)
-
-
 @router.patch("/{agent_id}/options")
 async def update_agent_options(
     agent_id: str,
@@ -662,11 +477,11 @@ async def update_agent_options(
     options are validated against the spec's `options_schema`, then the
     agent's `integration_profile` is rebuilt from them via
     `KnownAgent.build_profile` and persisted alongside the options — keeping
-    the two in sync the same way `/agents/register` does.
+    the two in sync the same way creating a managed agent does.
 
     Only the agent's owner (or an admin) can update its options. Agents that
-    were not registered via a known-agent type (e.g. `register-other`) have
-    no editable options and return 400.
+    were not registered with a known-agent type have no editable options and
+    return 400.
     """
     agent = await agent_store.get(session, agent_id)
     if agent is None:
@@ -964,47 +779,6 @@ async def update_agent_description(
     owner_name = user.name if agent.owner_id == user.id else None
     summary = await build_agent_summary(session, agent_store, agent, owner_name)
     return await _summary_for_caller(session, summary, user, is_admin)
-
-
-@router.post("/register-other")
-async def register_other_agent(
-    req: RegisterOtherAgentRequest,
-    user: Annotated[User, Depends(get_current_user)],
-    protocol: Annotated[AgentCore, Depends(get_protocol)],
-) -> RegisterAgentResponse:
-    # External agent registered without a known profile — give it a conservative
-    # default profile (session_passive).
-    default_profile = IntegrationProfile(
-        connection_model="session_passive",
-        message_exchange=True,
-        pre_invocation_mediation=[],
-        post_invocation_mediation=[],
-        event_reporting=[],
-    )
-
-    try:
-        result = await protocol.register_agent(
-            registration_path="gateway",
-            name=req.name,
-            description=req.description,
-            icon_url=req.icon_url,
-            display_name=req.display_name,
-            connector_type="external",
-            integration_profile=default_profile,
-            owner_id=user.id,
-            overwrite=req.overwrite,
-        )
-    except AgentExistsError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
-    except ValueError as exc:
-        # Covers InvalidIconUrl, which subclasses ValueError.
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-
-    return RegisterAgentResponse(
-        id=result.agent_id,
-        api_key=result.api_key,
-        oauth_client_id=result.oauth_client_id,
-    )
 
 
 @router.put("/{agent_id}/addressing-policy")

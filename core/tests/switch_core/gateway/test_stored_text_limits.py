@@ -123,13 +123,6 @@ ROUTES: dict[str, tuple[Persona, Ask, dict[str, Any]]] = {
         Ask("PUT", f"{G}/agents/{{agent}}/name", {"display_name": None}),
         {"name": LONG_AGENT_NAME},
     ),
-    "register an agent": (
-        Persona.OWNER,
-        Ask(
-            "POST", f"{G}/agents/register-other", {"name": "helper", "description": "d"}
-        ),
-        {"name": LONG_AGENT_NAME, "description": LONG_DESCRIPTION},
-    ),
 }
 
 CASES = [

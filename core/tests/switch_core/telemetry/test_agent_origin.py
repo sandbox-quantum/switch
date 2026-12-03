@@ -441,7 +441,7 @@ class TestDeclared:
             {
                 "agent_type": "auto_session",
                 "known_agent_type": "claude-code",
-                "registration_path": "gateway",
+                "registration_path": "managed",
                 "has_parent": False,
                 "placement": "none",
                 "created_by_buddy": True,

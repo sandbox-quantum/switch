@@ -22,9 +22,9 @@ from switch_core.bridges.agent.api.session_reporter import SessionReporter
 from switch_core.bridges.agent.protocol.agent_connections import (
     AGENT_DELETED,
     HEARTBEAT_LAPSED,
-    KEY_REISSUED,
     TAKEN_OVER,
     UNRECORDED,
+    WORKSPACE_ARCHIVED,
     AgentConnectionRegistry,
     ClientDeclaration,
     Closure,
@@ -60,7 +60,6 @@ def _config(**overrides: object) -> object:
         "db_password": "p",
         "db_name": "d",
         "matrix_server_name": "test",
-        "agent_registration_token": "t",
         "secret_keys": "test:xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
         "gateway_admin_email": "a@b.test",
         "gateway_admin_password": "pw",
@@ -356,7 +355,7 @@ class TestASessionIsTheAgentNotTheConnection:
         ("closure", "reason"),
         [
             (AGENT_DELETED, "normal"),
-            (KEY_REISSUED, "normal"),
+            (WORKSPACE_ARCHIVED, "normal"),
             (TAKEN_OVER, "replaced"),
             (_ROOM_REFUSED, "room_claimed"),
             (UNRECORDED, "error"),
@@ -366,8 +365,8 @@ class TestASessionIsTheAgentNotTheConnection:
     def test_each_ending_has_its_own_reason(
         self, closure: Closure, reason: str
     ) -> None:
-        """A deliberate close (the agent deleted, its key re-issued, moved to
-        a controller) is `normal`, not `error`."""
+        """A deliberate close (the agent deleted, its workspace archived,
+        moved to a controller) is `normal`, not `error`."""
         assert session_reporter.end_reason(closure) == reason
 
     async def test_shutdown_reports_no_ends(self) -> None:

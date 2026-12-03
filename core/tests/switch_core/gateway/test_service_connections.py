@@ -38,11 +38,11 @@ from tests.switch_core.connections.fake_vendor import FakeVendor
 from tests.switch_core.connections.service_harness import (
     RESOURCES,
     STORE,
-    agent_with_key,
     bound_to,
     build_service_harness,
     connect,
     grant_directly,
+    service_agent,
     services_on_by_default,
 )
 from tests.switch_core.gateway.test_tenant_api_routes import (
@@ -174,7 +174,7 @@ class TestConnections:
         telemetry, sink = recording_telemetry()
         monkeypatch.setattr(service_connections, "current_telemetry", lambda: telemetry)
         owner = await add_member(harness.session_factory, "ada")
-        agent_id, _ = await agent_with_key(harness.session_factory, owner, "builder")
+        agent_id, _ = await service_agent(harness.session_factory, owner, "builder")
         await connect(harness.session_factory, owner.id)
         assert (
             await _put(harness, owner, agent_id, {"resources": RESOURCES})
@@ -213,7 +213,7 @@ class TestGrants:
         self, harness: Harness, vendor: FakeVendor
     ) -> None:
         owner = await add_member(harness.session_factory, "ada")
-        agent_id, _ = await agent_with_key(harness.session_factory, owner, "builder")
+        agent_id, _ = await service_agent(harness.session_factory, owner, "builder")
         await connect(harness.session_factory, owner.id)
 
         response = await _put(harness, owner, agent_id, {"resources": RESOURCES})
@@ -261,7 +261,7 @@ class TestGrants:
         self, harness: Harness, policy: AddressingPolicy, warned: bool
     ) -> None:
         owner = await add_member(harness.session_factory, "ada")
-        agent_id, _ = await agent_with_key(harness.session_factory, owner, "builder")
+        agent_id, _ = await service_agent(harness.session_factory, owner, "builder")
         async with harness.session_factory() as session:
             await session.execute(
                 update(Agent)
@@ -281,7 +281,7 @@ class TestGrants:
     async def test_someone_elses_agent_is_not_found(self, harness: Harness) -> None:
         owner = await add_member(harness.session_factory, "ada")
         other = await add_member(harness.session_factory, "bob")
-        agent_id, _ = await agent_with_key(harness.session_factory, owner, "builder")
+        agent_id, _ = await service_agent(harness.session_factory, owner, "builder")
         await connect(harness.session_factory, other.id)
 
         response = await _put(harness, other, agent_id, {"resources": RESOURCES})
@@ -299,7 +299,7 @@ class TestGrants:
     ) -> None:
         owner = await add_member(harness.session_factory, "ada")
         other = await add_member(harness.session_factory, "bob")
-        agent_id, _ = await agent_with_key(harness.session_factory, owner, "builder")
+        agent_id, _ = await service_agent(harness.session_factory, owner, "builder")
         await connect(harness.session_factory, other.id)
 
         response = await _put(harness, owner, agent_id, {"resources": RESOURCES})
@@ -309,7 +309,7 @@ class TestGrants:
 
     async def test_write_on_a_read_only_connection(self, harness: Harness) -> None:
         owner = await add_member(harness.session_factory, "ada")
-        agent_id, _ = await agent_with_key(harness.session_factory, owner, "builder")
+        agent_id, _ = await service_agent(harness.session_factory, owner, "builder")
         await connect(harness.session_factory, owner.id, consent="read")
 
         response = await _put(
@@ -321,7 +321,7 @@ class TestGrants:
 
     async def test_an_agent_with_its_own_runtime(self, harness: Harness) -> None:
         owner = await add_member(harness.session_factory, "ada")
-        agent_id, _ = await agent_with_key(
+        agent_id, _ = await service_agent(
             harness.session_factory, owner, "outsider", known_agent_type=None
         )
         await connect(harness.session_factory, owner.id)
@@ -333,7 +333,7 @@ class TestGrants:
 
     async def test_a_service_this_server_cannot_issue(self, harness: Harness) -> None:
         owner = await add_member(harness.session_factory, "ada")
-        agent_id, _ = await agent_with_key(harness.session_factory, owner, "builder")
+        agent_id, _ = await service_agent(harness.session_factory, owner, "builder")
 
         monday = await _put(harness, owner, agent_id, {"resources": {}}, "monday")
         unknown = await _put(harness, owner, agent_id, {"resources": {}}, "nowhere")
@@ -346,7 +346,7 @@ class TestGrants:
         self, harness: Harness, vendor: FakeVendor
     ) -> None:
         owner = await add_member(harness.session_factory, "ada")
-        agent_id, _ = await agent_with_key(harness.session_factory, owner, "builder")
+        agent_id, _ = await service_agent(harness.session_factory, owner, "builder")
         await connect(harness.session_factory, owner.id)
 
         tools = await _put(
@@ -368,7 +368,7 @@ class TestGrants:
         self, harness: Harness, vendor: FakeVendor
     ) -> None:
         owner = await add_member(harness.session_factory, "ada")
-        agent_id, key = await agent_with_key(harness.session_factory, owner, "builder")
+        agent_id, key = await service_agent(harness.session_factory, owner, "builder")
         await connect(harness.session_factory, owner.id)
         await _put(
             harness, owner, agent_id, {"access": "write", "resources": RESOURCES}
@@ -390,7 +390,7 @@ class TestGrants:
         self, harness: Harness, vendor: FakeVendor, monkeypatch
     ) -> None:
         owner = await add_member(harness.session_factory, "ada")
-        agent_id, key = await agent_with_key(harness.session_factory, owner, "builder")
+        agent_id, key = await service_agent(harness.session_factory, owner, "builder")
         await connect(harness.session_factory, owner.id)
         await _put(
             harness, owner, agent_id, {"access": "write", "resources": RESOURCES}
@@ -415,7 +415,7 @@ class TestGrants:
         self, harness: Harness, vendor: FakeVendor
     ) -> None:
         owner = await add_member(harness.session_factory, "ada")
-        agent_id, _ = await agent_with_key(harness.session_factory, owner, "builder")
+        agent_id, _ = await service_agent(harness.session_factory, owner, "builder")
         await connect(harness.session_factory, owner.id)
         await _put(
             harness, owner, agent_id, {"access": "write", "resources": RESOURCES}
@@ -434,7 +434,7 @@ class TestGrants:
         self, harness: Harness, vendor: FakeVendor
     ) -> None:
         owner = await add_member(harness.session_factory, "ada")
-        agent_id, key = await agent_with_key(harness.session_factory, owner, "builder")
+        agent_id, key = await service_agent(harness.session_factory, owner, "builder")
         await connect(harness.session_factory, owner.id)
         await _put(harness, owner, agent_id, {"resources": RESOURCES})
         issued = (await _token_for(harness, agent_id, key)).json()["token"]
@@ -463,7 +463,7 @@ class TestGrants:
         self, harness: Harness, account_id: str, changed: bool
     ) -> None:
         owner = await add_member(harness.session_factory, "ada")
-        agent_id, _ = await agent_with_key(harness.session_factory, owner, "builder")
+        agent_id, _ = await service_agent(harness.session_factory, owner, "builder")
         await connect(harness.session_factory, owner.id)
         await grant_directly(harness.session_factory, agent_id, owner.id)
         await connect(harness.session_factory, owner.id, account_id=account_id)
@@ -484,7 +484,7 @@ class TestGrants:
         """The agent host drops a token only when the grant's revision moves,
         so the new grant must not read as the one the token was issued under."""
         owner = await add_member(harness.session_factory, "ada")
-        agent_id, key = await agent_with_key(harness.session_factory, owner, "builder")
+        agent_id, key = await service_agent(harness.session_factory, owner, "builder")
         await connect(harness.session_factory, owner.id)
         await _put(harness, owner, agent_id, {"resources": RESOURCES})
         issued = (await _token_for(harness, agent_id, key)).json()
@@ -630,7 +630,7 @@ class TestWorkspaceSwitch:
         self, gated: Harness, vendor: FakeVendor
     ) -> None:
         owner = await add_member(gated.session_factory, "ada")
-        agent_id, key = await agent_with_key(gated.session_factory, owner, "builder")
+        agent_id, key = await service_agent(gated.session_factory, owner, "builder")
         await connect(gated.session_factory, owner.id)
         await grant_directly(gated.session_factory, agent_id, owner.id)
         await _switch_off(gated, "github", owner.id)
@@ -678,9 +678,9 @@ class TestYourAgents:
     ) -> None:
         owner = await add_member(harness.session_factory, "ada")
         other = await add_member(harness.session_factory, "bob")
-        granted_id, _ = await agent_with_key(harness.session_factory, owner, "builder")
-        plain_id, _ = await agent_with_key(harness.session_factory, owner, "planner")
-        await agent_with_key(harness.session_factory, other, "bobs-agent")
+        granted_id, _ = await service_agent(harness.session_factory, owner, "builder")
+        plain_id, _ = await service_agent(harness.session_factory, owner, "planner")
+        await service_agent(harness.session_factory, other, "bobs-agent")
         await _make_tenant(session_factory, TENANT_A)
         elsewhere = bound_to(session_factory, TENANT_A)
         async with elsewhere() as session:
@@ -688,7 +688,7 @@ class TestYourAgents:
                 TenantMember(tenant_id=TENANT_A, user_id=owner.id, role="member")
             )
             await session.commit()
-        await agent_with_key(elsewhere, owner, "elsewhere")
+        await service_agent(elsewhere, owner, "elsewhere")
         await connect(harness.session_factory, owner.id)
         await grant_directly(harness.session_factory, granted_id, owner.id)
         await _set_policy(harness, plain_id, owner_only_policy([]))
@@ -723,7 +723,7 @@ class TestYourAgents:
         self, harness: Harness
     ) -> None:
         owner = await add_member(harness.session_factory, "ada")
-        await agent_with_key(
+        await service_agent(
             harness.session_factory, owner, "standalone", known_agent_type=None
         )
 
@@ -736,7 +736,7 @@ class TestYourAgents:
         self, harness: Harness
     ) -> None:
         owner = await add_member(harness.session_factory, "ada")
-        agent_id, _ = await agent_with_key(harness.session_factory, owner, "builder")
+        agent_id, _ = await service_agent(harness.session_factory, owner, "builder")
         await connect(harness.session_factory, owner.id)
         await grant_directly(harness.session_factory, agent_id, owner.id)
         await connect(harness.session_factory, owner.id, account_id="2002")
@@ -752,7 +752,7 @@ class TestYourAgents:
         self, harness: Harness
     ) -> None:
         owner = await add_member(harness.session_factory, "ada")
-        agent_id, _ = await agent_with_key(harness.session_factory, owner, "builder")
+        agent_id, _ = await service_agent(harness.session_factory, owner, "builder")
         await _set_policy(harness, agent_id, owner_and_owner_agents_policy())
 
         response = await _agents(harness, owner)
@@ -814,8 +814,8 @@ class TestTheWorkspacesView:
         admin = await _workspace_admin(harness, "admin")
         ada = await add_member(harness.session_factory, "ada")
         bob = await add_member(harness.session_factory, "bob")
-        builder, _ = await agent_with_key(harness.session_factory, ada, "builder")
-        closed, _ = await agent_with_key(harness.session_factory, bob, "closed")
+        builder, _ = await service_agent(harness.session_factory, ada, "builder")
+        closed, _ = await service_agent(harness.session_factory, bob, "closed")
         await connect(harness.session_factory, ada.id)
         await connect(harness.session_factory, bob.id, account_id="1002")
         await grant_directly(harness.session_factory, builder, ada.id)
@@ -862,7 +862,7 @@ class TestTheWorkspacesView:
     ) -> None:
         admin = await _workspace_admin(harness, "admin")
         ada = await add_member(harness.session_factory, "ada")
-        builder, _ = await agent_with_key(harness.session_factory, ada, "builder")
+        builder, _ = await service_agent(harness.session_factory, ada, "builder")
         await connect(harness.session_factory, ada.id)
         await grant_directly(harness.session_factory, builder, ada.id)
 

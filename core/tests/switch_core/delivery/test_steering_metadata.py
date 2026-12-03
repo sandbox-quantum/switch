@@ -57,7 +57,7 @@ def test_the_setting_rides_on_the_message() -> None:
     assert event.channel_type == "direct"
 
 
-async def test_a_new_agent_steers_and_re_registering_keeps_the_owners_choice(
+async def test_a_new_agent_steers(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
     svc = make_service(session_factory)
@@ -66,18 +66,6 @@ async def test_a_new_agent_steers_and_re_registering_keeps_the_owners_choice(
     async with session_factory() as session:
         agent = await svc.agent_store.get(session, agent_id)
         assert agent is not None and agent.mid_turn_delivery == "steer"
-        await svc.agent_store.update(session, agent_id, mid_turn_delivery="queue")
-        await session.commit()
-
-    # What Switch Console does every time it relaunches the agent.
-    again = await register(
-        svc, "steady", owner_id, overwrite=True, metadata={"known_agent_type": "x"}
-    )
-
-    assert again == agent_id
-    async with session_factory() as session:
-        agent = await svc.agent_store.get(session, agent_id)
-        assert agent is not None and agent.mid_turn_delivery == "queue"
 
 
 async def test_only_the_owner_or_an_admin_may_change_the_setting() -> None:

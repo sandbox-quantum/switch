@@ -160,7 +160,6 @@ def _apps() -> dict[str, Any]:
             object(), sequence_base=0, rooms=QuietRooms(), session_slots=None
         ),  # type: ignore[arg-type]
         resource_service=object(),  # type: ignore[arg-type]
-        api_key_store=object(),  # type: ignore[arg-type]
         external_user_store=object(),  # type: ignore[arg-type]
         bridge_store=object(),  # type: ignore[arg-type]
         session_factory=object(),
@@ -241,12 +240,33 @@ def test_the_routes_v1_shares_are_never_behind_the_gate() -> None:
         assert resp.status_code != 404, (method, path)
 
 
+# Routes upstream serves that Core no longer does: agents run only through agent
+# controllers, so nothing registers one with a key, and no agent or person
+# holds a key of their own to list, reveal, rotate or delete.
+REMOVED_ROUTES = {
+    ("agent_bridge", "POST", "/agents"),
+    ("agent_bridge", "POST", "/agents/register-known"),
+    ("agent_bridge", "POST", "/agents/register-known-bulk"),
+    ("gateway", "POST", "/agents/register"),
+    ("gateway", "POST", "/agents/register-known-bulk"),
+    ("gateway", "POST", "/agents/register-other"),
+    ("gateway", "POST", "/agents/{agent_id}/key/rotate"),
+    ("gateway", "GET", "/api-keys"),
+    ("gateway", "POST", "/api-keys"),
+    ("gateway", "GET", "/api-keys/workspace"),
+    ("gateway", "GET", "/api-keys/{key_id}/reveal"),
+    ("gateway", "DELETE", "/api-keys/{key_id}"),
+}
+
+
 def test_nothing_upstream_serves_is_gone() -> None:
-    """With no box cluster Core serves what upstream does: every route upstream serves still is."""
+    """With no box cluster Core serves what upstream does: every route upstream
+    serves still is, but for those `REMOVED_ROUTES` names."""
+    missing = set()
     for name, app in _apps().items():
         served = {(m, p) for m, p, _ in _walk(app.routes)}  # type: ignore[attr-defined]
-        missing = [tuple(pair) for pair in UPSTREAM[name] if tuple(pair) not in served]
-        assert missing == [], name
+        missing |= {(name, m, p) for m, p in UPSTREAM[name] if (m, p) not in served}
+    assert missing == REMOVED_ROUTES
 
 
 # What signs a caller in on each box route, matched by the function itself: each

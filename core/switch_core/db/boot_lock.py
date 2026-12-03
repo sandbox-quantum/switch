@@ -12,14 +12,11 @@ across the whole deployment:
   object" error, not a race either side quietly wins — and the grant re-issue
   right after it touches `pg_default_acl`, which two `ALTER DEFAULT
   PRIVILEGES` statements running at once contend on the same way.
-- The deployment-wide seeding in `run()` (the admin user and the
-  agent-registration bootstrap key). Unlike the migration, this is not one
-  transaction: `_seed_agent_registration_bootstrap_key` reads its own state,
-  decides what to do, and writes it back across several separate sessions, so
-  a transaction-scoped lock cannot cover it — two replicas mid-seed can each
-  read "no bootstrap key yet" and both insert one, colliding on the unique
-  `key_hash` at best and duplicating a key that is supposed to be one per
-  deployment at worst.
+- The deployment-wide seeding in `run()` (the admin user) and the
+  re-encryption of stored secrets. Unlike the migration, neither is one
+  transaction: each reads its own state, decides what to do, and writes it
+  back across separate sessions, so a transaction-scoped lock cannot cover it
+  — two replicas mid-seed can each read "no admin yet" and both insert one.
 
 Postgres's advisory locks exist for exactly this shape of problem: a lock with
 no table or row behind it, held for as long as an application decides rather

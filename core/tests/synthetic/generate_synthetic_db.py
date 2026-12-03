@@ -241,9 +241,6 @@ def _ensure_fake_app_env() -> None:
     """
     os.environ.setdefault("MATRIX_SERVER_NAME", "synthetic.test")
     os.environ.setdefault(
-        "AGENT_REGISTRATION_TOKEN", "synthetic-fake-token-0000000000000000"
-    )
-    os.environ.setdefault(
         "SECRET_KEYS", "synthetic:synthetic-fake-secret-key-0000000000000000"
     )
     os.environ.setdefault("GATEWAY_ADMIN_EMAIL", "admin@synthetic.test")

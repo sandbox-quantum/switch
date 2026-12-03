@@ -28,7 +28,7 @@ from switch_core.accounts_admin import (
     sign_out,
     verify_email,
 )
-from switch_core.bridges.agent.registration_bootstrap import (
+from switch_core.bridges.agent.bootstrap_owner import (
     BOOTSTRAP_OWNER_MARKER_META_KEY,
 )
 from switch_core.db.audit import OrganizationAuditAction
@@ -801,7 +801,7 @@ class TestDeleteCommand:
             "  Agents it owns (1): helper",
             "  Devices (1): laptop",
             "  Open chats (1): Welcome",
-            "  API keys, deleted (2): cli, helper",
+            "  API keys, deleted (1): cli",
             "  Service connections, removed and signed out (1): github",
             "  Rooms it created or owns, which stay with no owner for the "
             "workspace's admins (1): team",

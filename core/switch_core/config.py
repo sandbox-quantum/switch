@@ -257,7 +257,6 @@ class SwitchConfig(BaseSettings):
     id_server_name: str = Field(
         validation_alias=AliasChoices("id_server_name", "matrix_server_name")
     )
-    agent_registration_token: str
 
     # The server's master keys, `<id>:<secret>` comma-separated, current
     # first. Every signing and encryption key is derived from these, one per
@@ -666,15 +665,11 @@ class SwitchConfig(BaseSettings):
     # quota. A request past one is refused, naming the setting; nothing that
     # exists is deleted. The defaults sit well above ordinary use: an official
     # template creates at most 3 agents and 1 room, and a group request at
-    # most 50 rooms, so the hourly room rate admits two of those. A subagent
-    # is counted against its parent, not its owner or the workspace: one
-    # coding agent can bring a few dozen.
+    # most 50 rooms, so the hourly room rate admits two of those.
     quota_agents_per_user: int = Field(default=100, ge=1)
     quota_agents_per_workspace: int = Field(default=500, ge=1)
-    quota_subagents_per_agent: int = Field(default=100, ge=1)
     quota_rooms_per_workspace: int = Field(default=5000, ge=1)
     quota_rooms_per_user_per_hour: int = Field(default=100, ge=1)
-    quota_api_keys_per_user: int = Field(default=50, ge=1)
     quota_controllers_per_user: int = Field(default=20, ge=1)
     quota_enrollment_codes_per_user: int = Field(default=10, ge=1)
 
@@ -1345,21 +1340,15 @@ class SwitchConfig(BaseSettings):
     # and the load balancer sends them elsewhere. 0 turns it off.
     gateway_streams_per_process: int = Field(default=4000, ge=0)
 
-    # Resolving a bearer token to its agent is the highest-frequency query in
-    # the system — it runs before every authenticated request, and a fleet of
-    # agents beats continuously — so a successful resolution is memoised in
-    # process for this long. Only successes are cached; an unknown or revoked
-    # token always reaches Postgres, and a rotation or an agent deletion drops
-    # the entry immediately rather than waiting for it to expire. This is the
-    # window in which an already-issued credential outlives its revocation, so
-    # it is deliberately shorter than the agent heartbeat TTL. Set to 0 to
-    # disable the cache and read the database on every request. With agent
-    # management on, the same TTL and bound apply to the separate cache of a
-    # controller access token's reads (its controller row, and the agent row
-    # it acts as), which a revocation or binding change also drops at once.
-    # That cache keeps an entry past the TTL while the signal connection it
-    # was read under still listens, since every change to those rows is then
-    # signalled to every process; 0 disables it too.
+    # A controller access token's reads (its controller row, and the agent
+    # row it acts as) are memoised in process for this long. Only successes
+    # are cached, and a revocation or binding change drops the entry at once.
+    # This is the window in which an already-issued credential outlives its
+    # revocation, so it is deliberately shorter than the agent heartbeat TTL.
+    # An entry is kept past the TTL while the signal connection it was read
+    # under still listens, since every change to those rows is then signalled
+    # to every process. Set to 0 to disable the cache and read the database on
+    # every request.
     agent_auth_cache_ttl_seconds: float = 5.0
     # How long a row in `agent_events` (one of an agent's own events) is kept
     # before the retention loop deletes it. An agent that reconnects within
@@ -1378,8 +1367,8 @@ class SwitchConfig(BaseSettings):
     # `agent_media_max_bytes`.
     chat_staged_upload_max_files: int = Field(default=50, ge=1)
     chat_staged_upload_max_bytes: int = Field(default=200 * 1024 * 1024, ge=1)
-    # Bound on the memo. One entry per distinct live token; the oldest is
-    # evicted past this, so a flood of tokens cannot grow the process.
+    # Bound on the controllers the memo keeps; the oldest is evicted past
+    # this.
     agent_auth_cache_max_entries: int = 4096
     # Bound on the agent rows the controller-token cache keeps, the oldest
     # evicted past it. Every process sees requests for every controller's
@@ -1437,12 +1426,6 @@ class SwitchConfig(BaseSettings):
     # answers sooner and the client polls again.
     agent_long_polls_per_agent: int = Field(default=4, ge=1)
     agent_long_poll_max_timeout_s: float = Field(default=30.0, gt=0)
-    # Database lookups this process runs at once for bearer tokens it has not
-    # yet seen succeed. A stream of made-up tokens costs one lookup each; past
-    # this many at once, more wait their turn for a few seconds and are then
-    # answered 503. A token this process has seen succeed is looked up without
-    # waiting on this.
-    agent_unknown_token_lookups: int = Field(default=4, ge=1)
     # The share of the open gate's slots (`agent_open_limit`) one caller may
     # hold, counting its opens waiting for one. 0.5 of 8 is 4: a controller
     # reopening every agent it runs after a pod goes away leaves the other
@@ -1546,7 +1529,6 @@ class SwitchConfig(BaseSettings):
     @model_validator(mode="after")
     def _validate_agent_auth_cache(self) -> "SwitchConfig":
         # Imported here so loading config does not pull in the database models.
-        from switch_core.bridges.agent.api_key_cache import EXPIRY_JITTER
         from switch_core.bridges.agent.protocol.agent_connections import (
             HEARTBEAT_TTL_SECONDS,
         )
@@ -1556,14 +1538,11 @@ class SwitchConfig(BaseSettings):
                 "AGENT_AUTH_CACHE_TTL_SECONDS must not be negative (0 disables "
                 f"the cache), got {self.agent_auth_cache_ttl_seconds!r}."
             )
-        if (
-            self.agent_auth_cache_ttl_seconds * (1 + EXPIRY_JITTER)
-            >= HEARTBEAT_TTL_SECONDS
-        ):
+        if self.agent_auth_cache_ttl_seconds >= HEARTBEAT_TTL_SECONDS:
             raise ValueError(
-                f"AGENT_AUTH_CACHE_TTL_SECONDS, with its {EXPIRY_JITTER:.0%} "
-                "jitter, must stay below the agent heartbeat TTL of "
-                f"{HEARTBEAT_TTL_SECONDS}s, got {self.agent_auth_cache_ttl_seconds!r}."
+                "AGENT_AUTH_CACHE_TTL_SECONDS must stay below the agent heartbeat "
+                f"TTL of {HEARTBEAT_TTL_SECONDS}s, got "
+                f"{self.agent_auth_cache_ttl_seconds!r}."
             )
         if self.agent_auth_cache_max_entries < 1:
             raise ValueError(
@@ -2768,6 +2747,11 @@ def deprecated_env_names() -> list[str]:
                 "REQUEST_BODY_MAX_BYTES is deprecated and will stop being read in "
                 "a later release; set REQUEST_MAX_BYTES instead."
             )
+    if "AGENT_REGISTRATION_TOKEN" in os.environ:
+        warnings.append(
+            "AGENT_REGISTRATION_TOKEN is no longer read: agents run through agent "
+            "controllers and nothing registers them with a token; remove it."
+        )
     if "ATTACHMENT_UPLOAD_MAX_BYTES" in os.environ:
         warnings.append(
             "ATTACHMENT_UPLOAD_MAX_BYTES is no longer read: an upload's body is "

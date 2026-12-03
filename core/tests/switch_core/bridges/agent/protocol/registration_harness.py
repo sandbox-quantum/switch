@@ -11,7 +11,6 @@ from types import SimpleNamespace
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from switch_core.bridges.agent.api_key_cache import ApiKeyCache
 from switch_core.bridges.agent.protocol.agent_connections import (
     AgentConnectionRegistry,
 )
@@ -21,7 +20,6 @@ from switch_core.bridges.agent.protocol.types import (
 )
 from switch_core.db.models import Client, User
 from switch_core.db.stores.agent_store import AgentStore
-from switch_core.db.stores.api_key_store import ApiKeyStore
 from switch_core.db.stores.user_store import UserStore
 from switch_core.keys import Keyring
 
@@ -74,9 +72,7 @@ def make_service(
     svc = object.__new__(AgentCore)
     svc.session_factory = session_factory  # type: ignore[attr-defined]
     svc.agent_store = AgentStore()  # type: ignore[attr-defined]
-    svc.api_key_store = ApiKeyStore()  # type: ignore[attr-defined]
     svc.user_store = UserStore()  # type: ignore[attr-defined]
-    svc.api_key_cache = ApiKeyCache(ttl_seconds=5.0, max_entries=8)  # type: ignore[attr-defined]
     svc.client_lifecycle = FakeClientLifecycle(session_factory)  # type: ignore[attr-defined]
     svc.collab_lifecycle = NoBridges()  # type: ignore[attr-defined]
     svc.connections = AgentConnectionRegistry()  # type: ignore[attr-defined]
@@ -95,13 +91,23 @@ async def make_owner(session_factory: async_sessionmaker[AsyncSession]) -> str:
         return user.id
 
 
-async def register(svc: AgentCore, name: str, owner_id: str, **kwargs: object) -> str:
-    result = await svc.register_agent(
-        name=name,
-        description=f"{name} desc",
-        connector_type="test",
-        integration_profile=PROFILE,
-        owner_id=owner_id,
-        **kwargs,  # type: ignore[arg-type]
-    )
-    return result.agent_id
+async def register(
+    svc: AgentCore, name: str, owner_id: str, **overrides: object
+) -> str:
+    args: dict[str, object] = {
+        "name": name,
+        "description": f"{name} desc",
+        "icon_url": None,
+        "display_name": None,
+        "connector_type": "test",
+        "integration_profile": PROFILE,
+        "tools": [],
+        "models": [],
+        "metadata": {},
+        "owner_id": owner_id,
+        "registration_path": "managed",
+        "placement": "none",
+        "from_template": False,
+    }
+    args.update(overrides)
+    return await svc.register_agent(**args)  # type: ignore[arg-type]

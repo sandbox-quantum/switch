@@ -1,17 +1,23 @@
 """End-to-end proof for "follow the conversation" on a local Switch + Mattermost.
 
-  setup       register test agents, a second Mattermost person, and the rooms
+  setup       enroll an agent controller, place the test agents on it, add a
+              second Mattermost person, and create the rooms
   playground  add a fresh room with all three agents, for trying it by hand
-  agents      run the scripted agents (they reply "I got ..." when addressed)
+  agents      run the controller and its scripted agents (they reply "I got
+              ..." when addressed)
   decider     run a stub decision service that picks an agent by keyword
   run         play every scenario as people in Mattermost and write a report
 
 `run.sh` beside this file drives the whole thing against a fresh local stack;
 see README.md. Output goes to build/e2e/follow-the-conversation (or $E2E_OUT).
 
-The scripted agents open their event stream with filter=all, so they see every
-message with Switch's own `addressed` flag on it. That flag, per agent, is what
-the report checks, alongside the server's log line for the same message id.
+Agents run only through an agent controller, so the scripted agents are
+managed agents placed on one the harness enrolls itself. The controller's
+stream carries every event of each of its agents, unfiltered, with Switch's own
+`addressed` flag on each message. That flag, per agent, is what the report
+checks, alongside the server's log line for the same message id. The agents
+act through the controller too: its access token on the agent routes, the room
+named in `X-Switch-Room-Id`.
 """
 
 from __future__ import annotations
@@ -24,6 +30,7 @@ import shutil
 import sys
 import time
 import uuid
+from collections.abc import Awaitable, Callable
 from pathlib import Path
 
 import aiohttp
@@ -119,7 +126,60 @@ async def mm_posts(
     return sorted(posts, key=lambda p: p["create_at"])
 
 
-# ── Switch agent protocol ───────────────────────────────────────────────────
+# ── Switch: the agent controller and the agents on it ───────────────────────
+
+# What the controller says about where it runs; Switch only records it.
+PLATFORM = {"os": "linux", "arch": "x64", "os_version": "6.1.0"}
+CONTROLLER_VERSION = "0.1.0"
+
+# Access tokens by controller id: exchanged from the controller's credential
+# when first needed, and again once Switch refuses one as expired.
+_TOKENS: dict[str, str] = {}
+
+
+async def gateway_login(http: aiohttp.ClientSession, e: dict[str, str]) -> str:
+    """Sign in to the gateway as its admin, who owns the test agents. Returns
+    the `Cookie` header to send: the cookie is carried by hand, for the reason
+    `deploy/shared_resources/setup.py` gives."""
+    async with http.post(
+        f"{SWITCH}/gateway/auth/login",
+        json={
+            "email": e["GATEWAY_ADMIN_EMAIL"],
+            "password": e["GATEWAY_ADMIN_PASSWORD"],
+        },
+    ) as r:
+        if r.status != 200:
+            raise RuntimeError(f"gateway sign-in: {r.status} {await r.text()}")
+        cookie = r.cookies.get("switch_auth")
+    if cookie is None:
+        raise RuntimeError("the gateway sign-in issued no switch_auth cookie")
+    return f"switch_auth={cookie.value}"
+
+
+async def gateway(
+    http: aiohttp.ClientSession, cookie: str, method: str, path: str, body: dict
+) -> dict:
+    async with http.request(
+        method, f"{SWITCH}/gateway{path}", headers={"Cookie": cookie}, json=body
+    ) as r:
+        if r.status not in (200, 201):
+            raise RuntimeError(f"{method} /gateway{path}: {r.status} {await r.text()}")
+        return await r.json()
+
+
+async def controller_token(
+    http: aiohttp.ClientSession, controller: dict, *, fresh: bool = False
+) -> str:
+    if fresh or controller["id"] not in _TOKENS:
+        async with http.post(
+            f"{SWITCH}/v1/management/controllers/{controller['id']}/token",
+            json={"credential": controller["credential"]},
+        ) as r:
+            body = await r.json()
+            if r.status != 200:
+                raise RuntimeError(f"controller token: {r.status} {body}")
+        _TOKENS[controller["id"]] = body["access_token"]
+    return _TOKENS[controller["id"]]
 
 
 async def op(
@@ -127,63 +187,216 @@ async def op(
     agent: dict,
     name: str,
     args: dict,
-    connection_id: str | None = None,
+    room_id: str | None = None,
 ) -> dict:
-    headers = {"Authorization": f"Bearer {agent['api_key']}"}
-    if connection_id:
-        headers["X-Switch-Connection-Id"] = connection_id
+    """Run one of the agent's operations as its controller does: with the
+    controller's access token, for the agent `X-Switch-Agent-Id` names, in
+    `room_id` when the operation works in a room."""
+    for attempt in range(2):
+        token = await controller_token(http, agent["controller"], fresh=attempt > 0)
+        headers = {
+            "Authorization": f"Bearer {token}",
+            "X-Switch-Agent-Id": agent["id"],
+        }
+        if room_id:
+            headers["X-Switch-Room-Id"] = room_id
+        async with http.post(
+            f"{SWITCH}/agents/{agent['id']}/ops/{name}", headers=headers, json=args
+        ) as r:
+            body = await r.json()
+            if r.status == 401 and attempt == 0:
+                continue
+            if r.status != 200:
+                raise RuntimeError(f"{name} failed {r.status}: {body}")
+            return body["result"]
+    raise AssertionError("unreachable: the second attempt returns or raises")
+
+
+async def run_controller(
+    http: aiohttp.ClientSession,
+    controller: dict,
+    on_frame: Callable[[str, dict], Awaitable[None]],
+) -> None:
+    """Connect the controller as a running one is: open its connection, then
+    attach the connection's WebSocket. Pings are answered with how far each
+    agent's events have been read; every other frame goes to `on_frame`."""
+    token = await controller_token(http, controller, fresh=True)
+    headers = {"Authorization": f"Bearer {token}"}
     async with http.post(
-        f"{SWITCH}/agents/{agent['id']}/ops/{name}", headers=headers, json=args
+        f"{SWITCH}/v1/controllers/{controller['id']}/connection",
+        headers=headers,
+        json={"cursors": {}, "client": "ftc-e2e"},
     ) as r:
-        body = await r.json()
-        if r.status != 200:
-            raise RuntimeError(f"{name} failed {r.status}: {body}")
-        return body["result"]
+        opened = await r.json()
+        if r.status != 201:
+            raise RuntimeError(f"open the controller connection: {r.status} {opened}")
+    url = (
+        f"{SWITCH.replace('http', 'ws', 1)}/v1/controllers/{controller['id']}"
+        f"/connection/ws?connection_id={opened['connection_id']}"
+        f"&generation={opened['generation']}"
+    )
+    cursors: dict[str, int] = {}
+    async with http.ws_connect(url, headers=headers) as socket:
+        async for raw in socket:
+            if raw.type != aiohttp.WSMsgType.TEXT:
+                continue
+            frame = json.loads(raw.data)
+            event, data = frame.get("event"), frame.get("data") or {}
+            if event in ("refused", "evicted"):
+                raise RuntimeError(f"controller socket {event}: {data}")
+            if event == "ping":
+                await socket.send_json({"type": "pong", "cursors": cursors})
+                continue
+            if event == "agent.event":
+                cursors[data["agent_id"]] = data["seq"]
+            await on_frame(event, data)
+
+
+def status_report(seq: int) -> dict:
+    """The controller's status: running, with Claude Code installed and signed
+    in, which is what lets Switch place the agents on it."""
+    now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    return {
+        "seq": seq,
+        "observed_at": now,
+        "controller": {
+            "version": CONTROLLER_VERSION,
+            "protocol": 2,
+            "assignment_revision": 0,
+            "updated_by": "self",
+            "started_at": now,
+            "features": [],
+        },
+        "machine": {
+            "platform": PLATFORM,
+            "disk_free_bytes": 53687091200,
+            "disk_total_bytes": 107374182400,
+            "mem_free_bytes": 8589934592,
+            "mem_total_bytes": 17179869184,
+            "sessions_running": 0,
+            "sessions_max": 4,
+            "workspaces_dir": str(HERE / "workspaces"),
+        },
+        "providers": [
+            {
+                "provider": "claude",
+                "installed": True,
+                "version": "2.0.0",
+                "auth": "ok",
+                "auth_source": "local",
+                "checked_at": now,
+            }
+        ],
+        "tools": [],
+        "agents": [],
+    }
+
+
+async def place_agents(
+    http: aiohttp.ClientSession, cookie: str
+) -> tuple[dict, dict[str, dict]]:
+    """Enroll a controller for the signed-in admin and place every test agent
+    on it. Returns the controller and the agents by name."""
+    enrolled = await gateway(
+        http,
+        cookie,
+        "POST",
+        "/management/controllers",
+        {
+            "name": "ftc-e2e",
+            "kind": "console",
+            "platform": PLATFORM,
+            "version": CONTROLLER_VERSION,
+        },
+    )
+    controller = {"id": enrolled["controller_id"], "credential": enrolled["credential"]}
+
+    attached = asyncio.Event()
+
+    async def on_frame(event: str, _data: dict) -> None:
+        if event == "connection_state":
+            attached.set()
+
+    # Switch places an agent only on a controller that is connected (its
+    # socket attached, which the stream's first frame says) and that has said
+    # it can run the agent's provider.
+    connected = asyncio.create_task(run_controller(http, controller, on_frame))
+    try:
+        waiting = asyncio.create_task(attached.wait())
+        await asyncio.wait(
+            [connected, waiting], timeout=20, return_when=asyncio.FIRST_COMPLETED
+        )
+        waiting.cancel()
+        if connected.done():
+            connected.result()
+        if not attached.is_set():
+            raise RuntimeError("the controller's socket did not attach within 20s")
+        token = await controller_token(http, controller)
+        async with http.put(
+            f"{SWITCH}/v1/management/controllers/{controller['id']}/status",
+            headers={"Authorization": f"Bearer {token}"},
+            json=status_report(1),
+        ) as r:
+            if r.status != 200:
+                raise RuntimeError(f"controller status: {r.status} {await r.text()}")
+        agents: dict[str, dict] = {}
+        for name, description in AGENTS.items():
+            created = await gateway(
+                http,
+                cookie,
+                "POST",
+                "/management/agents",
+                {
+                    "name": name,
+                    "description": description,
+                    "controller_id": controller["id"],
+                    "desired_state": "running",
+                    "definition": {"provider": "claude"},
+                },
+            )
+            agents[name] = {"id": created["agent_id"], "controller": controller}
+    finally:
+        connected.cancel()
+        await asyncio.gather(connected, return_exceptions=True)
+    return controller, agents
 
 
 async def setup() -> None:
     e = env()
     state: dict = {"agents": {}, "rooms": {}}
     async with aiohttp.ClientSession() as http:
-        for name, description in AGENTS.items():
-            async with http.post(
-                f"{SWITCH}/agents",
-                headers={"Authorization": f"Bearer {e['AGENT_REGISTRATION_TOKEN']}"},
-                json={
-                    "name": name,
-                    "description": description,
-                    "connector_type": "custom",
-                    "overwrite": True,
-                    "integration_profile": {
-                        "connection_model": "always_on",
-                        "message_exchange": True,
-                        "pre_invocation_mediation": [],
-                        "post_invocation_mediation": [],
-                        "event_reporting": [],
-                    },
-                },
-            ) as r:
-                body = await r.json()
-                if r.status != 200:
-                    raise RuntimeError(f"register {name}: {r.status} {body}")
-                state["agents"][name] = {"id": body["id"], "api_key": body["api_key"]}
+        cookie = await gateway_login(http, e)
+        state["controller"], state["agents"] = await place_agents(http, cookie)
         helper = state["agents"]["helper"]
-        await op(
+        # The Mattermost person `user` is linked to the admin who owns all
+        # three agents, so an owner-only policy would let `user` instruct
+        # private-bot. Only the helper agent may, which leaves no person in
+        # these rooms able to instruct it.
+        await gateway(
             http,
-            helper,
-            "update_agent_detail",
+            cookie,
+            "PUT",
+            f"/agents/{state['agents']['private-bot']['id']}/addressing-policy",
             {
-                "agent_id": state["agents"]["private-bot"]["id"],
-                "addressing": "owner_only",
+                "policy": {
+                    "rules": [
+                        {
+                            "rooms": "*",
+                            "room_groups": "*",
+                            "users": [],
+                            "agents": [helper["id"]],
+                        }
+                    ]
+                }
             },
         )
-        # An agent can't change its own settings, so each is changed by the other.
-        for name, by in (("helper", "reviewer"), ("reviewer", "helper")):
-            await op(
+        for name in ("helper", "reviewer"):
+            await gateway(
                 http,
-                state["agents"][by],
-                "update_agent_detail",
-                {"agent_id": state["agents"][name]["id"], "addressing": "anyone"},
+                cookie,
+                "PUT",
+                f"/agents/{state['agents'][name]['id']}/addressing-policy",
+                {"policy": None},
             )
 
         admin_token = await mm_login(
@@ -329,46 +542,42 @@ async def playground() -> None:
 # ── Scripted agents ─────────────────────────────────────────────────────────
 
 
-async def run_agent(name: str, agent: dict) -> None:
-    connection_id = str(uuid.uuid4())
-    headers = {"Authorization": f"Bearer {agent['api_key']}"}
+async def run_agents(state: dict) -> None:
+    """Run the controller, and the scripted agents on it: record every message
+    each agent is sent, and reply to the ones addressed to it by a person."""
+    names = {agent["id"]: name for name, agent in state["agents"].items()}
     async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=None)) as http:
-        # The connection is one WebSocket: events come down as JSON frames,
-        # and the server's `ping` is answered with a `pong` to stay alive.
-        url = (
-            f"{SWITCH.replace('http', 'ws', 1)}/agents/{agent['id']}/connection/ws"
-            f"?connection_id={connection_id}"
-            "&scope=all&filter=all&start_from=head&client=ftc-e2e"
-        )
-        async with http.ws_connect(url, headers=headers) as socket:
-            print(f"{name} connected", flush=True)
-            async for raw in socket:
-                if raw.type != aiohttp.WSMsgType.TEXT:
-                    continue
-                frame = json.loads(raw.data)
-                if frame.get("event") == "refused":
-                    raise RuntimeError(f"{name} socket refused: {frame.get('data')}")
-                if frame.get("event") == "ping":
-                    await socket.send_json({"type": "pong", "cursor": 0})
-                    continue
-                event = frame.get("data") or {}
-                if event.get("type") != "message":
-                    continue
-                p = event["payload"]
-                record = {
-                    "agent": name,
-                    "room_id": event["room_id"],
-                    "message_id": p["message_id"],
-                    "sender_name": p.get("sender_name"),
-                    "body": p.get("body"),
-                    "thread_id": p.get("thread_id"),
-                    "addressed": p.get("addressed"),
-                    "at": time.time(),
-                }
-                with RECEIVED.open("a") as f:
-                    f.write(json.dumps(record) + "\n")
-                if p.get("addressed") and p.get("sender_name") not in AGENTS:
-                    asyncio.create_task(reply(http, name, agent, connection_id, event))
+
+        async def on_frame(event_name: str, data: dict) -> None:
+            if event_name == "connection_state":
+                print(
+                    f"controller connected: {', '.join(sorted(names.values()))}",
+                    flush=True,
+                )
+                return
+            if event_name != "agent.event" or data["agent_id"] not in names:
+                return
+            name = names[data["agent_id"]]
+            event = data["event"]
+            if event.get("type") != "message":
+                return
+            p = event["payload"]
+            record = {
+                "agent": name,
+                "room_id": event["room_id"],
+                "message_id": p["message_id"],
+                "sender_name": p.get("sender_name"),
+                "body": p.get("body"),
+                "thread_id": p.get("thread_id"),
+                "addressed": p.get("addressed"),
+                "at": time.time(),
+            }
+            with RECEIVED.open("a") as f:
+                f.write(json.dumps(record) + "\n")
+            if p.get("addressed") and p.get("sender_name") not in AGENTS:
+                asyncio.create_task(reply(http, name, state["agents"][name], event))
+
+        await run_controller(http, state["controller"], on_frame)
 
 
 def why(message_id: str, name: str) -> str:
@@ -390,7 +599,7 @@ def why(message_id: str, name: str) -> str:
 
 
 async def reply(
-    http: aiohttp.ClientSession, name: str, agent: dict, connection_id: str, event: dict
+    http: aiohttp.ClientSession, name: str, agent: dict, event: dict
 ) -> None:
     p = event["payload"]
     await asyncio.sleep(0.3)
@@ -399,27 +608,19 @@ async def reply(
         await op(
             http,
             agent,
-            "connect_to_room",
-            {"room_id": event["room_id"], "include_general_instructions": False},
-            connection_id,
-        )
-        await op(
-            http,
-            agent,
             "post_message",
             {
                 "body": f"[{name}] I got: “{(p.get('body') or '')[:80].replace('@', '(at)')}” — {reason}",
                 "thread_id": p.get("thread_id"),
             },
-            connection_id,
+            event["room_id"],
         )
     except Exception as exc:  # noqa: BLE001 — a test agent reports and carries on
         print(f"{name} could not reply: {exc}", flush=True)
 
 
 async def agents() -> None:
-    state = load_state()
-    await asyncio.gather(*(run_agent(n, a) for n, a in state["agents"].items()))
+    await run_agents(load_state())
 
 
 # ── Stub decision service ───────────────────────────────────────────────────

@@ -595,9 +595,7 @@ AGENT_REQUESTS_TURNED_AWAY = _spec(
     "Agent bridge requests answered at once without being served "
     "(`bridges/agent/admission.py`): their caller (`caller`) or the process "
     "(`process`) had as many running as it may for longer than they could "
-    "wait, their agent held as many long polls as it may (`long_poll`), or "
-    "the process was looking up as many unknown tokens as it may "
-    "(`token_lookup`).",
+    "wait, or their agent held as many long polls as it may (`long_poll`).",
     "reason",
 )
 AGENT_CONNECTIONS_EXPIRED = _spec(

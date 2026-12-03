@@ -25,7 +25,6 @@ from pydantic import SecretStr
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.bridges.agent import refusals as refusals_module
-from switch_core.bridges.agent.api_key_cache import ApiKeyCache
 from switch_core.bridges.agent.auth import (
     BearerAuthMiddleware,
     ControllerAuthError,
@@ -40,7 +39,6 @@ from switch_core.bridges.agent.refusals import (
     route_kind,
 )
 from switch_core.db.stores.agent_store import AgentStore
-from switch_core.db.stores.api_key_store import ApiKeyStore
 from switch_core.gateway import hosted_controller
 from switch_core.observability.metrics import MetricsRegistry, install, uninstall
 
@@ -99,8 +97,6 @@ def _middleware(
     mw = BearerAuthMiddleware(
         app,
         agent_store=AgentStore(),
-        api_key_store=ApiKeyStore(),
-        api_key_cache=ApiKeyCache(ttl_seconds=5, max_entries=8),
         # Never reached: the controller paths don't open a session here.
         session_factory=cast("async_sessionmaker[AsyncSession]", None),
         controller_auth=auth,  # type: ignore[arg-type]
@@ -343,8 +339,6 @@ def _public_middleware(
     mw = BearerAuthMiddleware(
         app,
         agent_store=AgentStore(),
-        api_key_store=ApiKeyStore(),
-        api_key_cache=ApiKeyCache(ttl_seconds=5, max_entries=8),
         session_factory=cast("async_sessionmaker[AsyncSession]", None),
         controller_auth=_FakeControllerAuth(),  # type: ignore[arg-type]
         refusals=guard,

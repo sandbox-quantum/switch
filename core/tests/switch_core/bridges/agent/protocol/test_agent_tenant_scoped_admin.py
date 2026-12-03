@@ -28,9 +28,6 @@ import pytest
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.bridges.agent.protocol.agent_core import AgentCore
-from switch_core.bridges.agent.protocol.types import (
-    IntegrationProfile,
-)
 from switch_core.db.models import (
     TENANT_ZERO_ID,
     Client,
@@ -40,21 +37,13 @@ from switch_core.db.models import (
     User,
 )
 from switch_core.db.stores.agent_store import AgentStore
-from switch_core.db.stores.api_key_store import ApiKeyStore
 from switch_core.db.stores.room_store import RoomStore
 from switch_core.db.stores.user_store import UserStore
 from switch_core.keys import Keyring
 from switch_core.tenant_context import tenant_scope
+from tests.switch_core.bridges.agent.protocol.registration_harness import register
 
 TENANT_B = "tenant-b"
-
-_PROFILE = IntegrationProfile(
-    connection_model="session_passive",
-    message_exchange=True,
-    pre_invocation_mediation=[],
-    post_invocation_mediation=[],
-    event_reporting=[],
-)
 
 
 class _FakeClientLifecycle:
@@ -88,7 +77,6 @@ def _service(session_factory: async_sessionmaker[AsyncSession]) -> AgentCore:
     svc = object.__new__(AgentCore)
     svc.session_factory = session_factory  # type: ignore[attr-defined]
     svc.agent_store = AgentStore()  # type: ignore[attr-defined]
-    svc.api_key_store = ApiKeyStore()  # type: ignore[attr-defined]
     svc.room_store = RoomStore()  # type: ignore[attr-defined]
     svc.user_store = UserStore()  # type: ignore[attr-defined]
     svc.client_lifecycle = _FakeClientLifecycle(session_factory)  # type: ignore[attr-defined]
@@ -130,14 +118,7 @@ async def _membership(
 
 
 async def _register(svc: AgentCore, name: str, owner_id: str) -> str:
-    result = await svc.register_agent(
-        name=name,
-        description=f"{name} desc",
-        connector_type="test",
-        integration_profile=_PROFILE,
-        owner_id=owner_id,
-    )
-    return result.agent_id
+    return await register(svc, name, owner_id)
 
 
 async def _private_room(

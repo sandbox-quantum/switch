@@ -689,9 +689,7 @@ class ApiKey(TenantScoped, Base):
     created_at: Mapped[str] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )
-    # NULL never expires: keys from before expiry existed, agent keys,
-    # the bootstrap key, controller credentials, and a key its owner asked
-    # to keep.
+    # NULL never expires.
     expires_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
@@ -1349,11 +1347,6 @@ class Agent(TenantScoped, Base):
             name="fk_agents_client",
         ),
         ForeignKeyConstraint(
-            ["tenant_id", "api_key_id"],
-            ["api_keys.tenant_id", "api_keys.id"],
-            name="fk_agents_api_key",
-        ),
-        ForeignKeyConstraint(
             ["tenant_id", "parent_agent_id"],
             ["agents.tenant_id", "agents.id"],
             name="fk_agents_parent_agent",
@@ -1392,10 +1385,10 @@ class Agent(TenantScoped, Base):
     connector_type: Mapped[str] = mapped_column(Text, nullable=False)
     integration_profile: Mapped[dict] = mapped_column(JSONB, nullable=False)
     client_id: Mapped[str] = mapped_column(Text, unique=True, nullable=False)
-    # Indexed because bearer-token auth resolves the key row and then looks the
-    # agent up by this column on every authenticated request, heartbeats
-    # included — without it that is a sequential scan per beat.
-    api_key_id: Mapped[str] = mapped_column(Text, nullable=False, index=True)
+    # Always NULL: agents have no key of their own, and nothing reads it. Kept
+    # only so a release that still maps it can serve beside this one during a
+    # rolling deploy; a later release drops it.
+    api_key_id: Mapped[str | None] = mapped_column(Text, nullable=True)
     owner_id: Mapped[str | None] = mapped_column(
         Text, ForeignKey("users.id"), nullable=True
     )
@@ -5278,12 +5271,10 @@ class PersonErasure(TenantScoped, Base):
 
 # ── Agent management ──────────────────────────────────────────────────────────
 
-# `api_keys.type` values that hold a hash and nothing else. Nothing may decrypt
-# them, so their `encrypted_key` is the empty string, and they are neither
-# listed nor revealable through the user's API-key routes.
+# The `api_keys.type` values. Each holds a hash and nothing else: nothing may
+# decrypt them, so their `encrypted_key` is the empty string.
 CONTROLLER_KEY_TYPE = "controller"
 CONTROLLER_ENROLLMENT_KEY_TYPE = "controller_enrollment"
-HASH_ONLY_KEY_TYPES = frozenset({CONTROLLER_KEY_TYPE, CONTROLLER_ENROLLMENT_KEY_TYPE})
 
 
 class AgentController(TenantScoped, Base):

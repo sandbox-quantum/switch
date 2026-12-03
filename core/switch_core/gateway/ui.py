@@ -6,7 +6,7 @@ server one address, the one agents already use, rather than the API on one
 origin and the dashboard on another.
 
 It answers ahead of the bearer middleware, because a person loading a page
-holds a cookie rather than an agent key. So what it answers is an exact list:
+holds a cookie rather than a bearer token. So what it answers is an exact list:
 the built files by name, and the dashboard's page paths, which
 `test_gateway_ui.py` holds equal to the routes the dashboard declares. The one
 fallback is a browser navigating to a path nothing else answers (a mistyped or
@@ -77,7 +77,6 @@ PAGE_PATHS: tuple[str, ...] = (
     "/agents/{agent_id}/manage",
     "/machines",
     "/collaborations",
-    "/registration-keys",
     "/usage",
     "/connectors",
     "/workspace",
@@ -97,7 +96,6 @@ PAGE_PATHS: tuple[str, ...] = (
     "/settings/room-graph",
     "/settings/messaging-apps",
     "/settings/connectors",
-    "/settings/api-keys",
     "/settings/guardrails",
     "/settings/message-routing",
     "/settings/ai-providers",

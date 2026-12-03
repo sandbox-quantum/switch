@@ -63,7 +63,7 @@ from switch_core.accounts.deletion import (
     WorkspacePreview,
 )
 from switch_core.accounts.organization_purge import OrganizationPurge
-from switch_core.bridges.agent.registration_bootstrap import is_bootstrap_owner
+from switch_core.bridges.agent.bootstrap_owner import is_bootstrap_owner
 from switch_core.bridges.resource.service import ResourceService
 from switch_core.clients.client_signals import CLIENT_CHANGED_SIGNAL
 from switch_core.config import SwitchConfig
@@ -416,12 +416,7 @@ class _NoAgentBridge:
     (`DeletionPlan.needs_the_server`, looked at again just before the
     deletion starts), so it is asked to delete one only when the agent was
     made while the deletion was working through the account's other
-    workspaces (`delete_account`). A key the deletion removes is forgotten by
-    each running server when its short-lived cache entry expires
-    (`ApiKeyCache`)."""
-
-    def __init__(self) -> None:
-        self.api_key_cache = _NothingCached()
+    workspaces (`delete_account`)."""
 
     async def delete_agent(
         self, *, agent_id: str | None = None, agent_name: str | None = None
@@ -431,11 +426,6 @@ class _NoAgentBridge:
             "started, which only a running server can delete; delete it from "
             "the dashboard or Switch Console first"
         )
-
-
-class _NothingCached:
-    def invalidate(self, key_hash: str) -> None:
-        return None
 
 
 class _NoChats:

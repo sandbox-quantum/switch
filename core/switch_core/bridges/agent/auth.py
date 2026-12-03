@@ -1,37 +1,26 @@
 from __future__ import annotations
 
-import hashlib
 import json
 import logging
 import re
 from collections.abc import MutableMapping
 from dataclasses import dataclass
-from datetime import UTC, datetime
 from typing import Any, Protocol
 
 import jwt
 from fastapi import HTTPException
 from jwt import PyJWKClient
-from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from starlette.requests import HTTPConnection
 from starlette.responses import JSONResponse, Response
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from switch_core.accounts.suspension import (
-    ACCOUNT_SUSPENDED_CODE,
-    ACCOUNT_SUSPENDED_MESSAGE,
     AGENT_SUSPENDED_CODE,
     agent_suspended_message,
 )
 from switch_core.archived_workspace import WORKSPACE_ARCHIVED, is_archived
 from switch_core.box_cluster import box_cluster_on
-from switch_core.bridges.agent.admission import (
-    RETRY_AFTER_S,
-    TokenLookups,
-    TokenLookupsBusy,
-)
-from switch_core.bridges.agent.api_key_cache import ApiKeyCache
 from switch_core.bridges.agent.controller_auth_cache import ControllerAuthCache
 from switch_core.bridges.agent.protocol.controller_presence import (
     Binding,
@@ -44,44 +33,23 @@ from switch_core.bridges.agent.refusals import (
     refusal_guard,
     route_kind,
 )
-from switch_core.bridges.agent.registration_bootstrap import REGISTRATION_KEY_TYPES
 from switch_core.bridges.collaboration.install import (
     PUBLIC_PATH_PREFIX as MESSAGING_INSTALL_PREFIX,
 )
-from switch_core.db.models import Agent, ApiKey, User
+from switch_core.db.models import Agent
 from switch_core.db.session_scope import tenant_session
 from switch_core.db.stores.agent_store import AgentStore
-from switch_core.db.stores.api_key_store import ApiKeyStore
 from switch_core.db.tenant_lookup import (
     tenant_of_agent_oauth_client,
-    tenant_of_api_key,
 )
 from switch_core.logging_context import log_context
 from switch_core.observability.catalogue import AGENT_CONNECTIONS_REFUSED
 from switch_core.observability.hosted import record_credential_refusal
 from switch_core.observability.metrics import metrics
-from switch_core.open_gate import refuse_busy
 from switch_core.telemetry.attribution import attributed
 from switch_core.tenant_context import tenant_scope
 
 logger = logging.getLogger(__name__)
-
-
-class ApiKeyExpired(Exception):
-    """A presented API key matched a row whose `expires_at` has passed."""
-
-    def __init__(self, api_key: ApiKey) -> None:
-        super().__init__(f"API key {api_key.id} expired at {api_key.expires_at}")
-        self.api_key = api_key
-
-
-class AccountSuspendedError(Exception):
-    """A presented key belongs to a suspended account
-    (`accounts/suspension.py`)."""
-
-    def __init__(self, api_key: ApiKey) -> None:
-        super().__init__(f"API key {api_key.id} belongs to a suspended account")
-        self.api_key = api_key
 
 
 class WorkspaceArchivedError(Exception):
@@ -129,8 +97,6 @@ _AGENT_SESSIONS_PREFIX = "/agent-sessions/"
 # First segments under `/agents/` that name no agent. On these the agent comes
 # from `X-Switch-Agent-Id` alone.
 _NOT_AN_AGENT_SEGMENT = frozenset({"rooms", "feature-flags"})
-# Registration: a controller registers nothing, so its token is refused here.
-_REGISTRATION_SEGMENTS = frozenset({"register-known", "register-known-bulk"})
 # The connection surface a controller serves its agents itself, from its own
 # connection (`/v1/controllers/{id}/connection/ws`). A controller-backed agent has no
 # connection of its own, and the legacy heartbeats would make it look live from
@@ -223,7 +189,7 @@ class ControllerAuthenticator(Protocol):
 
     `stopped_by_archive` says whether a binding is stopped because its
     workspace is archived, when a controller may not act for the agent at
-    all, as the agent's own key may not.
+    all.
     """
 
     @property
@@ -251,48 +217,34 @@ class ControllerAuthenticator(Protocol):
 class BearerAuthMiddleware:
     """Authenticate requests carrying a Bearer token.
 
-    Accepts three kinds of credentials:
+    Agents have no credential of their own: an agent controller acts for the
+    agents bound to it. A ``ControllerAuthenticator`` owns the controller
+    paths outright: their tokens are controller access tokens and nothing
+    else, the principal lands in ``scope["controller"]``, and a refusal is
+    answered in the controller contract's error envelope. A controller access
+    token is also accepted on the agent routes, acting as one agent bound to
+    that controller (``_serve_act_as``), which sets ``scope["agent"]`` and
+    ``scope["agent_id"]``.
 
-    1. Agent API key — sets ``scope["agent"]`` and ``scope["agent_id"]``.
-       Used by agent-bridge HTTP endpoints and MCP.
-    2. OIDC token — validated against the configured issuer, mapped to an
-       agent via the ``oauth_client_id`` field on Agent.
-    3. Registration token — an ApiKey row of type ``"registration"`` or
-       ``"bootstrap"`` (see ``registration_bootstrap.py``) that has no
-       associated agent. Used by the registration endpoint
-       (``POST /agents``). Sets ``scope["api_key"]`` so downstream
-       handlers can validate it again.
+    With an OIDC issuer configured, a token it signed is also accepted, mapped
+    to an agent via the ``oauth_client_id`` field on Agent, unless a
+    controller runs that agent.
 
     Public paths (see ``PUBLIC_PATH_PREFIXES``) bypass authentication
-    entirely. The MCP path also requires an agent — registration tokens
-    are not enough to open an MCP session.
-
-    With agent management enabled, a ``ControllerAuthenticator`` owns the
-    controller paths outright: their tokens are controller access tokens and
-    nothing else, the principal lands in ``scope["controller"]``, and a refusal
-    is answered in the controller contract's error envelope.
-
-    A controller access token is also accepted on the agent routes, acting as
-    one agent bound to that controller (``_serve_act_as``), and a
-    controller-backed agent's own credential is refused everywhere: a
-    controller is the one way in for the agents it runs.
+    entirely.
 
     This is where a request's tenant gets bound (see
-    ``switch_core.tenant_context``), for all three credentials — registration
-    tokens included, since the request one of those carries is the request
-    that *creates* the rows every later request is authenticated against.
-
-    A middleware rather than a FastAPI dependency: this class runs ahead of
-    routing and dependency injection entirely, so there is no ordering
-    question about whether a downstream ``get_session`` might query before the
-    tenant is known — it cannot, since it does not run until after
-    ``self.app(...)`` is called below. The lookups that resolve the credential
-    itself (``_resolve_api_key``, ``_try_oidc``) run ahead of that, on
-    sessions of their own, and each is in two steps: the credential's *tenant*
-    comes from one of the seven ``SECURITY DEFINER`` lookups that are the
-    whole exemption from row-level security (``db/tenant_lookup.py``), and the
-    row itself is then read with that tenant bound, subject to the same
-    policies as everything else.
+    ``switch_core.tenant_context``). A middleware rather than a FastAPI
+    dependency: this class runs ahead of routing and dependency injection
+    entirely, so there is no ordering question about whether a downstream
+    ``get_session`` might query before the tenant is known — it cannot, since
+    it does not run until after ``self.app(...)`` is called below. The lookups
+    that resolve the credential itself run ahead of that, on sessions of their
+    own, and each is in two steps: the credential's *tenant* comes from one of
+    the ``SECURITY DEFINER`` lookups that are the whole exemption from
+    row-level security (``db/tenant_lookup.py``), and the row itself is then
+    read with that tenant bound, subject to the same policies as everything
+    else.
     """
 
     def __init__(
@@ -300,21 +252,14 @@ class BearerAuthMiddleware:
         app: ASGIApp,
         *,
         agent_store: AgentStore,
-        api_key_store: ApiKeyStore,
-        api_key_cache: ApiKeyCache,
         session_factory: async_sessionmaker[AsyncSession],
         oidc_validator: OIDCTokenValidator | None = None,
         controller_auth: ControllerAuthenticator | None = None,
         refusals: RefusalGuard | None = None,
-        token_lookups: TokenLookups | None = None,
     ) -> None:
         self.app = app
         self._refusals = refusals if refusals is not None else refusal_guard()
-        # None: lookups of unknown tokens are not bounded.
-        self._token_lookups = token_lookups
         self._agent_store = agent_store
-        self._api_key_store = api_key_store
-        self._api_key_cache = api_key_cache
         self._session_factory = session_factory
         self._oidc_validator = oidc_validator
         self._controller_auth = controller_auth
@@ -360,50 +305,18 @@ class BearerAuthMiddleware:
             )(scope, receive, send)
             return
 
-        # Single ApiKey lookup. If the row exists, branch on its type:
-        # agent token → resolve to Agent; registration token → pass through.
-        # If no row exists, fall through to OIDC (where applicable).
-        try:
-            api_key, agent = await self._resolve_api_key(token)
-            if agent is None and api_key is None and self._oidc_validator is not None:
+        agent: Agent | None = None
+        if self._oidc_validator is not None:
+            try:
                 agent = await self._try_oidc(token)
-        except TokenLookupsBusy:
-            await refuse_busy(
-                scope,
-                receive,
-                send,
-                status=503,
-                message="Switch is checking as many unknown credentials as it can "
-                "take right now.",
-                retry_after_s=RETRY_AFTER_S,
-            )
-            return
-        except ApiKeyExpired as exc:
-            logger.warning(
-                "Refused API key %s (%s): it expired at %s",
-                exc.api_key.id,
-                exc.api_key.type,
-                exc.api_key.expires_at,
-            )
-            await _unauthorized(scope, receive, send, "API key expired")
-            return
-        except WorkspaceArchivedError as exc:
-            logger.info("Refused a credential of archived workspace %s", exc.tenant_id)
-            await _controller_refusal("workspace_archived", WORKSPACE_ARCHIVED, 403)(
-                scope, receive, send
-            )
-            return
-        except AccountSuspendedError as exc:
-            logger.warning(
-                "Refused API key %s (%s) of suspended user %s",
-                exc.api_key.id,
-                exc.api_key.type,
-                exc.api_key.user_id,
-            )
-            await _controller_refusal(
-                ACCOUNT_SUSPENDED_CODE, ACCOUNT_SUSPENDED_MESSAGE, 403
-            )(scope, receive, send)
-            return
+            except WorkspaceArchivedError as exc:
+                logger.info(
+                    "Refused a credential of archived workspace %s", exc.tenant_id
+                )
+                await _controller_refusal(
+                    "workspace_archived", WORKSPACE_ARCHIVED, 403
+                )(scope, receive, send)
+                return
 
         if agent is not None:
             if agent.suspended_at is not None:
@@ -422,36 +335,10 @@ class BearerAuthMiddleware:
                 return
             scope["agent"] = agent
             scope["agent_id"] = agent.id
-            # api_key.tenant_id is the source of truth (docs/old/
-            # multi-tenancy-phase1-db.md, "Setting the tenant"); the OIDC
-            # path resolves straight to an Agent with no ApiKey row, so it
-            # falls back to the agent's own tenant.
-            tenant_id = api_key.tenant_id if api_key is not None else agent.tenant_id
             with (
-                tenant_scope(tenant_id),
-                log_context(agent_id=agent.id, tenant_id=tenant_id),
+                tenant_scope(agent.tenant_id),
+                log_context(agent_id=agent.id, tenant_id=agent.tenant_id),
                 attributed("agent", person=None),
-            ):
-                await self.app(scope, receive, send)
-            return
-
-        # Registration token: pass through (handler validates again). MCP rejects.
-        if (
-            api_key is not None
-            and api_key.type in REGISTRATION_KEY_TYPES
-            and not path.startswith("/mcp")
-        ):
-            scope["api_key"] = api_key
-            # The endpoints this reaches *insert* the `api_keys` and `agents`
-            # rows a later request will be authenticated against, and the
-            # branch above then treats `api_keys.tenant_id` as the source of
-            # truth. Registering with no tenant bound would land those rows in
-            # tenant zero by fallback and make that wrong answer permanent and
-            # self-confirming — so bind the token's own tenant here, exactly
-            # as an agent key does.
-            with (
-                tenant_scope(api_key.tenant_id),
-                log_context(tenant_id=api_key.tenant_id),
             ):
                 await self.app(scope, receive, send)
             return
@@ -511,16 +398,15 @@ class BearerAuthMiddleware:
         path names none; both present and different is refused. It must be
         bound to this controller now: Management's binding is the whole of
         the authorization, checked here once so that no handler has to. The
-        handlers then see the agent in `scope["agent"]`, exactly as an agent's
-        own key would leave it, and the controller in `scope["controller"]`.
+        handlers then see the agent in `scope["agent"]` and the controller in
+        `scope["controller"]`.
 
-        Nothing here touches the API-key cache, which maps a token to one
-        agent. A controller token is verified on every request; its
-        controller and the agent row come from the controller-token cache
-        when it holds them, which forgets a controller the moment it is
-        revoked and an agent the moment its binding changes. The binding
-        itself is checked against `presence` every time, and an agent stopped
-        because its workspace is archived is refused as its own key is.
+        A controller token is verified on every request; its controller and
+        the agent row come from the controller-token cache when it holds
+        them, which forgets a controller the moment it is revoked and an
+        agent the moment its binding changes. The binding itself is checked
+        against `presence` every time, and an agent stopped because its
+        workspace is archived is refused.
         """
         if await self._locked_out(controller_auth, token, path, scope, receive, send):
             return
@@ -706,90 +592,6 @@ class BearerAuthMiddleware:
         auth_cache.put_agents(principal.tenant_id, agents, ticket)
         return next((found for found in agents if found.id == agent_id), None)
 
-    async def _resolve_api_key(self, token: str) -> tuple[ApiKey | None, Agent | None]:
-        """Look up the token in api_keys once; return (api_key_row, agent_or_None).
-
-        ``agent`` is populated only when the row is an ``agent``-type key that
-        resolves to an Agent. For registration tokens (or any key with no
-        backing Agent), ``agent`` is ``None`` but ``api_key`` carries the row
-        so the caller can decide what to do with it.
-
-        A resolved agent is memoised for a few seconds (see
-        :class:`ApiKeyCache`); everything else — an unknown token, a
-        registration token, an agent key with no agent — always reads the
-        database. A key past its ``expires_at`` raises :class:`ApiKeyExpired`,
-        whether it was read or remembered.
-        """
-        token_hash = hashlib.sha256(token.encode()).hexdigest()
-        cached = self._api_key_cache.get(token_hash)
-        if cached is not None:
-            if cached[0].expired(datetime.now(UTC)):
-                self._api_key_cache.invalidate(token_hash)
-                raise ApiKeyExpired(cached[0])
-            return cached
-
-        # Two steps, because a credential's tenant has to be known before its
-        # row can be read. `api_keys` is scoped like everything else, so a
-        # session with nothing bound reads nothing from it — this used to be a
-        # single unbound read, and under the restricted runtime role it failed
-        # on every request that missed the cache. The hash is resolved to a
-        # tenant through the `SECURITY DEFINER` exemption
-        # (`db/tenant_lookup.py`), which answers with a tenant id and nothing
-        # else, and the row itself is then read the ordinary scoped way.
-        #
-        # An unknown token resolves to no tenant and stops here, without a
-        # second round trip — which is also the shape that matters for load,
-        # since an unauthenticated flood never reaches the second query.
-        lookups = self._token_lookups
-        if lookups is None or lookups.vouched(token_hash):
-            found = await self._look_up(token_hash)
-        else:
-            async with lookups.unknown():
-                found = await self._look_up(token_hash)
-        if found is None:
-            if lookups is not None:
-                lookups.forget(token_hash)
-            return None, None
-        api_key, agent = found
-        if lookups is not None:
-            lookups.vouch(token_hash)
-        # A suspended agent is refused on every request, and not remembered,
-        # so it is let in again as soon as the suspension is lifted.
-        if agent is not None and agent.suspended_at is None:
-            self._api_key_cache.put(token_hash, api_key, agent)
-        return api_key, agent
-
-    async def _look_up(self, token_hash: str) -> tuple[ApiKey, Agent | None] | None:
-        """The key row the hash names, and its agent if it is an agent key,
-        or None when no workspace holds it. Raises as `_resolve_api_key`
-        documents for an expired key, an archived workspace or a suspended
-        account."""
-        tenant_id = await tenant_of_api_key(self._session_factory, token_hash)
-        if tenant_id is None:
-            return None
-
-        async with tenant_session(self._session_factory, tenant_id) as session:
-            found = await self._api_key_store.get_with_agent_by_hash(
-                session, token_hash
-            )
-            if found is None:
-                return None
-            api_key, agent = found
-            if api_key.expired(datetime.now(UTC)):
-                raise ApiKeyExpired(api_key)
-            # Read only here, where the row is: a remembered key is forgotten
-            # as its workspace is archived (`workspace_archive.py`).
-            if await is_archived(session, tenant_id):
-                raise WorkspaceArchivedError(tenant_id)
-            if api_key.type != "agent":
-                agent = None
-                if await session.scalar(
-                    select(User.suspended_at).where(User.id == api_key.user_id)
-                ):
-                    raise AccountSuspendedError(api_key)
-            session.expunge_all()
-        return api_key, agent
-
     async def _try_oidc(self, token: str) -> Agent | None:
         assert self._oidc_validator is not None
         try:
@@ -803,10 +605,12 @@ class BearerAuthMiddleware:
             logger.warning("OIDC token has no azp or client_id claim")
             return None
 
-        # Same two steps as `_resolve_api_key`, for the same reason: `agents`
-        # is scoped, and this is the read that decides which agent — and so
-        # which tenant — is asking. `oauth_client_id` is unique across the
-        # deployment, so at most one tenant answers.
+        # Two steps, because `agents` is scoped and this is the read that
+        # decides which agent, and so which tenant, is asking: the client id
+        # is resolved to a tenant through the `SECURITY DEFINER` exemption
+        # (`db/tenant_lookup.py`), and the row is then read the ordinary
+        # scoped way. `oauth_client_id` is unique across the deployment, so at
+        # most one tenant answers.
         tenant_id = await tenant_of_agent_oauth_client(self._session_factory, client_id)
         if tenant_id is None:
             return None
@@ -866,8 +670,7 @@ def _controller_refusal(
 def _is_agent_route(path: str) -> bool:
     if path.startswith(_AGENT_SESSIONS_PREFIX):
         return True
-    match = _AGENT_PATH.fullmatch(path)
-    return match is not None and match["segment"] not in _REGISTRATION_SEGMENTS
+    return _AGENT_PATH.fullmatch(path) is not None
 
 
 def _path_agent(path: str) -> tuple[str | None, str]:

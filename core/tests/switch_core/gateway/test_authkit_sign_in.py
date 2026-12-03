@@ -73,7 +73,6 @@ def _config(**overrides: object) -> SwitchConfig:
         db_password="p",
         db_name="d",
         id_server_name="m",
-        agent_registration_token="t",
         secret_keys="test:" + "x" * 40,
         gateway_admin_email="a@b.c",
         gateway_admin_password="pw",

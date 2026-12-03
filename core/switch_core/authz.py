@@ -153,7 +153,7 @@ def owns(principal: Principal, owner_id: str | None) -> bool:
 
     For what only the owner may do, where administering the workspace is not
     enough: an agent's own capabilities and the service access it holds on its
-    owner's connections, and a person's own API keys, devices and connections.
+    owner's connections, and a person's own devices and connections.
     """
     return owner_id is not None and owner_id == principal.id
 
@@ -288,31 +288,6 @@ def can_delete_workspace(
         and not is_default
         and not is_last_open
     )
-
-
-# The keys a workspace's admins may delete whoever holds them: the ones that
-# add agents to it, and a retired one left on the page for someone to remove.
-# An agent's own key stays with its owner, and the deployment's bootstrap key
-# with the operator it was seeded for.
-ADMIN_REMOVABLE_KEY_TYPES = ("registration", "retired")
-
-
-def can_delete_api_key(
-    principal: Principal,
-    owner_id: str | None,
-    key_type: str,
-    *,
-    an_agent_holds_it: bool,
-) -> bool:
-    """Whether `principal` may delete an API key: their own, or, administering
-    the workspace, anyone's key for adding agents or retired one; never one an
-    agent still holds, as its own key or a retired one (`AgentStore.holders_of_keys`).
-    That key goes with its agent; once the agent is deleted, what is left of it
-    may go too."""
-    reaches = owns(principal, owner_id) or (
-        principal.is_admin and key_type in ADMIN_REMOVABLE_KEY_TYPES
-    )
-    return reaches and not an_agent_holds_it
 
 
 def require_group_filing(is_admin: bool) -> None:

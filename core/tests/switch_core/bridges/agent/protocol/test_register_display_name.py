@@ -1,12 +1,10 @@
 """Registration and the agent's human display name.
 
-Two things are load-bearing here. First, that the Matrix client keeps the
-*identifier* as its display name: the bridges recognise an agent's own echo
-coming back from a platform by matching `sender_name`, so a human name on the
-client would make an agent re-import its own messages as a stranger and appear
-in the room twice. Second, that a re-registration which says nothing about the
-icon or the display name keeps both — a client that re-registers with
-`overwrite=True` on every launch knows nothing about either.
+What is load-bearing here is that the Matrix client keeps the *identifier*
+as its display name: the bridges recognise an agent's own echo coming back
+from a platform by matching `sender_name`, so a human name on the client would
+make an agent re-import its own messages as a stranger and appear in the room
+twice.
 """
 
 from __future__ import annotations
@@ -23,8 +21,6 @@ from tests.switch_core.bridges.agent.protocol.registration_harness import (
     make_service,
     register,
 )
-
-_ICON = "https://cdn.example.com/9.x/bottts/png?seed=switchdev"
 
 
 async def _agent(
@@ -89,46 +85,3 @@ class TestDisplayNameValidationAtRegistration:
         owner_id = await make_owner(session_factory)
         with pytest.raises(InvalidDisplayName):
             await register(svc, "forged", owner_id, display_name="Switch\nDev")
-
-
-class TestReregistrationKeepsWhatItWasNotTold:
-    async def test_omitting_both_preserves_icon_and_display_name(
-        self, session_factory: async_sessionmaker[AsyncSession]
-    ) -> None:
-        # A client that re-registers with overwrite=True on every launch
-        # knows nothing about either field.
-        svc = make_service(session_factory)
-        owner_id = await make_owner(session_factory)
-        agent_id = await register(
-            svc, "connected", owner_id, icon_url=_ICON, display_name="Switch Dev"
-        )
-
-        again = await register(svc, "connected", owner_id, overwrite=True)
-        assert again == agent_id
-
-        agent = await _agent(svc, session_factory, agent_id)
-        assert agent.icon_url == _ICON
-        assert agent.display_name == "Switch Dev"
-
-    async def test_supplying_them_replaces_them(
-        self, session_factory: async_sessionmaker[AsyncSession]
-    ) -> None:
-        svc = make_service(session_factory)
-        owner_id = await make_owner(session_factory)
-        agent_id = await register(
-            svc, "renamed", owner_id, icon_url=_ICON, display_name="Switch Dev"
-        )
-
-        other_icon = "https://cdn.example.com/9.x/shapes/png?seed=switchdev"
-        await register(
-            svc,
-            "renamed",
-            owner_id,
-            overwrite=True,
-            icon_url=other_icon,
-            display_name="Switch Reviewer",
-        )
-
-        agent = await _agent(svc, session_factory, agent_id)
-        assert agent.icon_url == other_icon
-        assert agent.display_name == "Switch Reviewer"

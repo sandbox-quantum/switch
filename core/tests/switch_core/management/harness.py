@@ -36,7 +36,6 @@ from switch_core.bridges.agent import dependencies as bridge_deps
 from switch_core.bridges.agent.api.activity_routes import router as activity_router
 from switch_core.bridges.agent.api.handlers import router as api_router
 from switch_core.bridges.agent.api.operations import router as operations_router
-from switch_core.bridges.agent.api_key_cache import ApiKeyCache
 from switch_core.bridges.agent.auth import BearerAuthMiddleware, ControllerPrincipal
 from switch_core.bridges.agent.controller_auth_cache import ControllerAuthCache
 from switch_core.bridges.agent.protocol.agent_connections import AgentConnectionRegistry
@@ -49,6 +48,7 @@ from switch_core.config import ControllerRelease, DeploymentKind
 from switch_core.connections.broker import ServiceBroker
 from switch_core.db.models import (
     TENANT_ZERO_ID,
+    Agent,
     Client,
     Room,
     Tenant,
@@ -98,6 +98,16 @@ def fixture(name: str) -> Any:
 
 # Where the status fixture's controller says it makes agents' workspaces.
 WORKSPACES_DIR: str = fixture("status_request.json")["machine"]["workspaces_dir"]
+
+
+class OIDCByClientId:
+    """An OIDC validator that reads every token as signed for the client the
+    token names: the token *is* the client id. The bearer middleware maps the
+    client to the agent whose `oauth_client_id` it is, the one credential an
+    agent can still present itself (`agent_with_credential`)."""
+
+    def validate(self, token: str) -> dict[str, Any]:
+        return {"azp": token}
 
 
 @dataclass
@@ -154,14 +164,10 @@ class _NoBridges:
         return []
 
 
-def protocol_service(
-    session_factory: async_sessionmaker[AsyncSession], cache: ApiKeyCache
-) -> AgentCore:
+def protocol_service(session_factory: async_sessionmaker[AsyncSession]) -> AgentCore:
     svc = object.__new__(AgentCore)
     svc.session_factory = session_factory  # type: ignore[assignment]
     svc.agent_store = AgentStore()
-    svc.api_key_store = ApiKeyStore()
-    svc.api_key_cache = cache
     svc.client_lifecycle = _FakeClientLifecycle(session_factory)  # type: ignore[assignment]
     svc.collab_lifecycle = _NoBridges()  # type: ignore[assignment]
     svc.config = SimpleNamespace(  # type: ignore[assignment]
@@ -188,7 +194,6 @@ class Harness:
     # processes against one database.
     bus: SignalBus
     protocol: AgentCore
-    cache: ApiKeyCache
     controller_auth_cache: ControllerAuthCache
     clock: Clock
     session_factory: async_sessionmaker[AsyncSession]
@@ -208,9 +213,8 @@ class Harness:
         return BearerAuthMiddleware(
             _app,
             agent_store=AgentStore(),
-            api_key_store=ApiKeyStore(),
-            api_key_cache=self.cache,
             session_factory=self.session_factory,
+            oidc_validator=OIDCByClientId(),  # type: ignore[arg-type]
             controller_auth=self.management.authenticator,
         )
 
@@ -236,11 +240,10 @@ def build_harness(
     """The controller-token cache is on, as it is by default in production,
     so every management test runs through it."""
     clock = Clock()
-    cache = ApiKeyCache(ttl_seconds=5, max_entries=64)
     controller_auth_cache = ControllerAuthCache(
         ttl_seconds=controller_auth_ttl_seconds, max_entries=64
     )
-    protocol = protocol_service(session_factory, cache)
+    protocol = protocol_service(session_factory)
     protocol.telemetry = telemetry
     process_id = str(uuid.uuid4())
     signal_bus = SignalBus(session_factory, signal_engine, process_id=process_id)
@@ -330,9 +333,8 @@ def build_harness(
     agent_app.add_middleware(
         BearerAuthMiddleware,
         agent_store=AgentStore(),
-        api_key_store=ApiKeyStore(),
-        api_key_cache=cache,
         session_factory=session_factory,
+        oidc_validator=OIDCByClientId(),
         controller_auth=management.authenticator,
     )
     return Harness(
@@ -341,7 +343,6 @@ def build_harness(
         management=management,
         bus=signal_bus,
         protocol=protocol,
-        cache=cache,
         controller_auth_cache=controller_auth_cache,
         clock=clock,
         session_factory=session_factory,
@@ -363,6 +364,41 @@ async def add_member(
         session.add(TenantMember(tenant_id=tenant_id, user_id=user.id, role="member"))
         await session.commit()
         return user
+
+
+async def agent_with_credential(
+    session_factory: async_sessionmaker[AsyncSession],
+    owner: User | None,
+    name: str,
+    *,
+    can_manage_agents: bool = False,
+    metadata: dict[str, Any] | None = None,
+) -> tuple[str, str]:
+    """An agent no controller runs, with a credential of its own: an OIDC
+    client, whose bearer token the harness's middleware accepts for it.
+    Returns its id and that token."""
+    token = f"oidc-{name}-{secrets.token_hex(8)}"
+    async with session_factory() as session:
+        client = Client(
+            type="agent", transport_user_id=f"@{name}:test", display_name=name
+        )
+        session.add(client)
+        await session.flush()
+        agent = Agent(
+            name=name,
+            description=f"{name} desc",
+            agent_type="auto_session",
+            connector_type="claude_code",
+            integration_profile={"connection_model": "auto_session"},
+            client_id=client.id,
+            owner_id=owner.id if owner is not None else None,
+            can_manage_agents=can_manage_agents,
+            metadata_=metadata,
+            oauth_client_id=token,
+        )
+        session.add(agent)
+        await session.commit()
+        return agent.id, token
 
 
 async def set_archived(harness: Harness, *, archived: bool) -> None:

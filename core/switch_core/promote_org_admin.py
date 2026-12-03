@@ -23,7 +23,7 @@ from dataclasses import dataclass
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.authz import ORGANIZATION_ADMIN_ROLE
-from switch_core.bridges.agent.registration_bootstrap import (
+from switch_core.bridges.agent.bootstrap_owner import (
     SERVICE_ACCOUNT_ADMIN_REFUSAL,
     is_bootstrap_owner,
 )

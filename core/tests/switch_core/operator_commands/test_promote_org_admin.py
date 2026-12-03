@@ -6,7 +6,7 @@ from __future__ import annotations
 import pytest
 from sqlalchemy import select
 
-from switch_core.bridges.agent.registration_bootstrap import (
+from switch_core.bridges.agent.bootstrap_owner import (
     BOOTSTRAP_OWNER_MARKER_META_KEY,
 )
 from switch_core.db.audit import OrganizationAuditAction

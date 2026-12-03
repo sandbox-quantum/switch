@@ -7,7 +7,6 @@ are stand-ins.
 
 from __future__ import annotations
 
-import hashlib
 import secrets
 from collections.abc import AsyncIterator, Iterator
 from datetime import timedelta
@@ -26,7 +25,6 @@ from switch_core.connections.loader import CATALOG
 from switch_core.db.models import (
     TENANT_ZERO_ID,
     Agent,
-    ApiKey,
     Client,
     CollaborationBridge,
     ExternalUser,
@@ -145,16 +143,9 @@ async def _agent(
     addressing: str = "owner_only",
     known_agent_type: str | None = "claude-code",
 ) -> tuple[Agent, str]:
-    key = secrets.token_urlsafe(32)
+    key = f"oidc-{name}-{secrets.token_hex(8)}"
     client = Client(type="agent", transport_user_id=f"@{name}:test", display_name=name)
-    api_key = ApiKey(
-        type="agent",
-        key_hash=hashlib.sha256(key.encode()).hexdigest(),
-        encrypted_key="",
-        label=name,
-        user_id=owner.id,
-    )
-    session.add_all([client, api_key])
+    session.add(client)
     await session.flush()
     agent = Agent(
         name=name,
@@ -163,11 +154,11 @@ async def _agent(
         connector_type="claude_code",
         integration_profile={"connection_model": "auto_session"},
         client_id=client.id,
-        api_key_id=api_key.id,
         owner_id=owner.id,
         can_manage_agents=can_manage_agents,
         addressing_policy=addressing_policy_for(addressing),
         metadata_={"known_agent_type": known_agent_type} if known_agent_type else {},
+        oauth_client_id=key,
     )
     session.add(agent)
     await session.flush()

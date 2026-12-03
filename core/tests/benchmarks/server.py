@@ -4,9 +4,15 @@ The point of this module is what it does *not* do. It calls
 `create_agent_bridge_app` with the same arguments `switch_core.main` passes, and
 serves the app it gets back over uvicorn on a loopback port. Nothing is
 reimplemented, stubbed or monkeypatched: routing, authentication, the
-connection registry and its placements, the event buffer, the SSE stream, the
-session activity routes and the approval outcomes are the shipped ones, so a
-measurement taken here is a measurement of the server.
+connection registry, agent management and its controller connections, the
+event buffer, the session activity routes and the approval outcomes are the
+shipped ones, so a measurement taken here is a measurement of the server.
+
+Agents are acted as only through an agent controller, so an agent the
+benchmark drives over HTTP is a managed agent placed on a controller the
+benchmark enrolls (`enroll_controller`, `place_agent`); the controller's one
+connection carries its agents' events, and its access token acts for each of
+them on the agent routes.
 
 Two things are added from the outside, both wrapping objects this module owns
 rather than anything under `switch_core`: an ASGI layer around the returned app,
@@ -22,13 +28,17 @@ from __future__ import annotations
 
 import asyncio
 import socket
+import time
 from collections import Counter
 from collections.abc import AsyncIterator
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import cast
 
+import httpx
 import uvicorn
+from fastapi import FastAPI
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -71,10 +81,15 @@ from switch_core.main import (
     _agent_event_retention_loop,
     _connection_sweep_loop,
     _runtime_state_sweep_loop,
-    _seed_agent_registration_bootstrap_key,
 )
+from switch_core.management.schemas import (
+    ControllerDescription,
+    CreateManagedAgentRequest,
+    DefinitionV1,
+    Platform,
+)
+from switch_core.management.wiring import Management, create_management
 from switch_core.messages.notify import MessageListener
-from switch_core.observability.runtime import EventLoopLag
 from switch_core.ownership import Ownership
 from switch_core.provisioning import Provisioning
 from switch_core.provisioning.postgres import PostgresProvisioning
@@ -94,6 +109,7 @@ from switch_core.transport.ephemeral import EphemeralBus
 from switch_core.transport.invites import InviteBus
 from switch_core.transport.room_cache import RoomCacheLimits, RoomDeliveryCache
 from switch_core.trust.client import NullTrustClient
+from switch_core.user_changes import LocalUserChanges, SignalUserChanges
 from tests.benchmarks.instrumentation import (
     RequestCounter,
     TracingMiddleware,
@@ -123,11 +139,29 @@ BENCH_PROFILE = IntegrationProfile(
 )
 
 
+#: What a benchmark controller says it runs on; Switch only records it.
+BENCH_PLATFORM = Platform(os="linux", arch="x64", os_version="6.1.0")
+BENCH_CONTROLLER_VERSION = "0.1.0"
+
+
 @dataclass(frozen=True, slots=True)
 class BenchAgent:
     agent_id: str
     name: str
-    api_key: str
+
+
+@dataclass(frozen=True, slots=True)
+class BenchController:
+    """A controller enrolled for the benchmark's owner, and the access
+    token its credential was exchanged for."""
+
+    controller_id: str
+    credential: str
+    access_token: str
+
+    @property
+    def headers(self) -> dict[str, str]:
+        return {"Authorization": f"Bearer {self.access_token}"}
 
 
 class _Server(uvicorn.Server):
@@ -159,6 +193,7 @@ class BenchServer:
         owner_id: str,
         session_factory: async_sessionmaker[AsyncSession],
         activity: AgentSessionActivityService,
+        management: Management,
         agents: tuple[BenchAgent, ...],
     ) -> None:
         self.base_url = base_url
@@ -174,14 +209,15 @@ class BenchServer:
         self.owner_id = owner_id
         self._session_factory = session_factory
         self._activity = activity
+        self._management = management
         self._agents: list[BenchAgent] = list(agents)
 
     @property
     def agents(self) -> tuple[BenchAgent, ...]:
         """The agents registered here, for a Core that takes this one's place.
 
-        Their keys are held by host processes that outlive a restart, so a
-        replacement adopts them rather than registering the agents again.
+        They are rows that outlive a restart, so a replacement adopts them
+        rather than registering the agents again.
         """
         return tuple(self._agents)
 
@@ -263,16 +299,98 @@ class BenchServer:
         )
 
     async def register_agent(self, name: str) -> BenchAgent:
-        result = await self.protocol.register_agent(
+        """Register an agent on no controller, as Management does for a
+        managed agent created unplaced. Nothing can act as it over HTTP; it
+        is for an agent the benchmark drives in-process, such as a poster."""
+        agent_id = await self.protocol.register_agent(
             name=name,
             description=f"benchmark agent {name}",
+            icon_url=None,
+            display_name=None,
             connector_type="claude-code",
             integration_profile=BENCH_PROFILE,
+            tools=[],
+            models=[],
+            metadata={},
             owner_id=self.owner_id,
-            overwrite=True,
-            addressing_policy=None,
+            registration_path="managed",
+            placement="none",
+            from_template=False,
         )
-        agent = BenchAgent(agent_id=result.agent_id, name=name, api_key=result.api_key)
+        # Open, so any benchmark sender reaches it.
+        async with tenant_session(self._session_factory, TENANT_ZERO_ID) as db:
+            await self.protocol.agent_store.update(db, agent_id, addressing_policy=None)
+            await db.commit()
+        agent = BenchAgent(agent_id=agent_id, name=name)
+        self._agents.append(agent)
+        return agent
+
+    async def enroll_controller(self, name: str) -> BenchController:
+        """Enroll a controller for the owner, as Switch Console does from the
+        gateway, and exchange its credential over the controller route."""
+        async with tenant_session(self._session_factory, TENANT_ZERO_ID) as db:
+            enrolled = await self._management.service.create_controller(
+                db,
+                owner_id=self.owner_id,
+                description=ControllerDescription(
+                    kind="console",
+                    name=name,
+                    platform=BENCH_PLATFORM,
+                    version=BENCH_CONTROLLER_VERSION,
+                ),
+                public_key=None,
+            )
+        controller_id = enrolled.controller.id
+        async with httpx.AsyncClient(base_url=self.base_url, timeout=30.0) as client:
+            exchanged = await client.post(
+                f"/v1/management/controllers/{controller_id}/token",
+                json={"credential": enrolled.credential},
+            )
+        if exchanged.status_code != 200:
+            raise RuntimeError(
+                f"controller {controller_id}'s credential was refused: "
+                f"{exchanged.status_code} {exchanged.text}"
+            )
+        return BenchController(
+            controller_id=controller_id,
+            credential=enrolled.credential,
+            access_token=exchanged.json()["access_token"],
+        )
+
+    async def place_agent(self, controller: BenchController, name: str) -> BenchAgent:
+        """Create a managed agent on `controller`, which must be connected
+        (its socket attached) as Switch places agents only on a running
+        controller. Its status is reported first, saying the agent's provider
+        is installed."""
+        async with httpx.AsyncClient(base_url=self.base_url, timeout=30.0) as client:
+            reported = await client.put(
+                f"/v1/management/controllers/{controller.controller_id}/status",
+                json=_status_report(),
+                headers=controller.headers,
+            )
+        if reported.status_code != 200:
+            raise RuntimeError(
+                f"controller {controller.controller_id}'s status was refused: "
+                f"{reported.status_code} {reported.text}"
+            )
+        # The connection is written by the ledger in the background; placement
+        # reads it from the controller's row.
+        await self._management.flush()
+        async with tenant_session(self._session_factory, TENANT_ZERO_ID) as db:
+            view = await self._management.service.create_managed_agent(
+                db,
+                TENANT_ZERO_ID,
+                self.owner_id,
+                CreateManagedAgentRequest(
+                    name=name,
+                    description=f"benchmark agent {name}",
+                    controller_id=controller.controller_id,
+                    desired_state="running",
+                    definition=DefinitionV1(provider="claude"),
+                ),
+                self.protocol,
+            )
+        agent = BenchAgent(agent_id=str(view["agent_id"]), name=name)
         self._agents.append(agent)
         return agent
 
@@ -423,14 +541,47 @@ async def _prepare(session_env: SessionEnv) -> str:
         async with session_factory() as session:
             await session_env.user_store.create(session, owner)
             await session.commit()
-        await _seed_agent_registration_bootstrap_key(
-            session_factory,
-            session_env.user_store,
-            session_env.api_key_store,
-            session_env.agent_store,
-            session_env.config,
-        )
     return owner.id
+
+
+def _status_report() -> dict[str, object]:
+    """A benchmark controller's status: running, with Claude Code installed
+    and signed in, which is what lets Switch place an agent on it."""
+    now = datetime.now(UTC).isoformat()
+    return {
+        "seq": int(time.time() * 1000),
+        "observed_at": now,
+        "controller": {
+            "version": BENCH_CONTROLLER_VERSION,
+            "protocol": 2,
+            "assignment_revision": 0,
+            "updated_by": "self",
+            "started_at": now,
+            "features": [],
+        },
+        "machine": {
+            "platform": BENCH_PLATFORM.model_dump(),
+            "disk_free_bytes": 53687091200,
+            "disk_total_bytes": 107374182400,
+            "mem_free_bytes": 8589934592,
+            "mem_total_bytes": 17179869184,
+            "sessions_running": 0,
+            "sessions_max": 64,
+            "workspaces_dir": "/tmp/switch-bench/workspaces",
+        },
+        "providers": [
+            {
+                "provider": "claude",
+                "installed": True,
+                "version": "2.0.0",
+                "auth": "ok",
+                "auth_source": "local",
+                "checked_at": now,
+            }
+        ],
+        "tools": [],
+        "agents": [],
+    }
 
 
 @asynccontextmanager
@@ -450,8 +601,7 @@ async def _serve(
     another is what a restart is, and is fine.
 
     `port` is 0 for a free port, or the port a previous Core was serving on.
-    `agents` are the ones already registered in the database, whose keys the
-    hosts still hold.
+    `agents` are the ones already registered in the database.
     """
     config = session_env.config
     # The fixture types this as `object`; every consumer below needs the real
@@ -595,8 +745,14 @@ async def _serve(
 
     # This process's lease and what it owns, as `main` wires them. Only agent
     # clients run here, which have no consumer, so nothing is ever claimed;
-    # the signal bus is never started.
+    # the signal bus is never started. The lease is renewed here, though:
+    # agent management reads a controller's connection against it.
     lease = process_lease_on(session_factory)
+    signal_bus = SignalBus(
+        session_factory,
+        lambda: create_unpooled_engine(config),
+        process_id=lease.process_id,
+    )
     client_lifecycle = ClientLifecycleService(
         provisioning=provisioning,
         client_store=session_env.client_store,
@@ -608,11 +764,7 @@ async def _serve(
         ownership=Ownership(
             lease=lease,
             session_factory=session_factory,
-            bus=SignalBus(
-                session_factory,
-                lambda: create_unpooled_engine(config),
-                process_id=lease.process_id,
-            ),
+            bus=signal_bus,
             store=OwnershipLeaseStore(),
             processes=SwitchCoreProcessStore(),
         ),
@@ -636,6 +788,18 @@ async def _serve(
         room_cache=room_cache,
     )
 
+    # Built before the app, whose bearer middleware authenticates
+    # controllers with it, and installed once the app exists, as `main` does.
+    management = create_management(
+        config,
+        session_factory,
+        connections.controllers,
+        signal_bus,
+        lease,
+        SignalUserChanges(local=LocalUserChanges(), bus=signal_bus),
+        box_cluster=False,
+        telemetry=None,
+    )
     app, protocol = create_agent_bridge_app(
         agent_store=session_env.agent_store,
         agent_session_store=session_env.agent_session_store,
@@ -645,17 +809,23 @@ async def _serve(
         collab_lifecycle=collab_lifecycle,  # type: ignore[arg-type]
         event_buffer=event_buffer,
         resource_service=resource_service,
-        api_key_store=session_env.api_key_store,
         external_user_store=session_env.external_user_store,
         bridge_store=session_env.bridge_store,
         session_factory=session_factory,
         config=config,
         approval_outcomes=ApprovalOutcomes(activity_listener, activity),
-        controller_auth=None,
+        controller_auth=management.authenticator,
         trust_client=NullTrustClient(),
         gateway_ui=None,
         connections=connections,
     )
+
+    # The gateway's management routes are installed on an app nothing serves:
+    # the benchmark enrolls and places through the service in-process.
+    management.install(agent_bridge_app=app, gateway_app=FastAPI(), protocol=protocol)
+    await management.load_bindings()
+    await management.load_connections()
+    await lease.renew()
 
     detach_commits = trace_commits(session_env.engine, collector)
     statements, detach_statements = count_statements(session_env.engine)
@@ -694,9 +864,11 @@ async def _serve(
     # and both the connection count and the recovery case measure a
     # harness defect instead of the topology.
     sweeps = [
-        asyncio.create_task(_connection_sweep_loop(protocol, EventLoopLag())),
+        asyncio.create_task(_connection_sweep_loop(protocol)),
         asyncio.create_task(_runtime_state_sweep_loop(protocol)),
         asyncio.create_task(_agent_event_retention_loop(session_factory, event_buffer)),
+        asyncio.create_task(lease.run()),
+        asyncio.create_task(management.run()),
     ]
 
     bench = BenchServer(
@@ -713,6 +885,7 @@ async def _serve(
         owner_id=owner_id,
         session_factory=session_factory,
         activity=activity,
+        management=management,
         agents=agents,
     )
     try:
@@ -723,6 +896,8 @@ async def _serve(
         await asyncio.gather(*sweeps, return_exceptions=True)
         server.should_exit = True
         await serving
+        await management.flush()
+        await lease.stop()
         detach_commits()
         detach_statements()
         await client_lifecycle.stop_all()

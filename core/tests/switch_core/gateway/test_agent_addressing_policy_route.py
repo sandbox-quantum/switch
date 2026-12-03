@@ -10,7 +10,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.addressing import default_agent_policy, owner_only_policy
-from switch_core.bridges.agent.registration_bootstrap import (
+from switch_core.bridges.agent.bootstrap_owner import (
     BOOTSTRAP_OWNER_MARKER_META_KEY,
 )
 from switch_core.db.models import Agent, AuditEvent, User

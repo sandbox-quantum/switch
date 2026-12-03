@@ -35,7 +35,6 @@ from switch_core.room_admins import (
 )
 from switch_core.room_policy import RoomCaller
 from switch_core.room_service import names_the_owner
-from tests.conftest import TEST_KEYRING
 from tests.switch_core.gateway.agent_route_harness import add_agent
 
 STORE = RoomStore()
@@ -256,7 +255,6 @@ async def test_being_handed_the_room_takes_them_off_the_list(
             resource_id=room.id,
             new_owner_id=max_.id,
             caller=Principal(olivia.id, False),
-            keyring=TEST_KEYRING,
         )
 
         assert await list_admins(session, STORE, room.id) == []

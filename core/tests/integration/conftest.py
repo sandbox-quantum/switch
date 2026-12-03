@@ -37,21 +37,13 @@ from testcontainers.postgres import PostgresContainer
 
 # Importing models registers every table on Base.metadata for create_all.
 import switch_core.db.models  # noqa: F401
-from switch_core.bridges.agent.api.handlers import (
-    _resolve_registration_user_id,
-    registration_path,
-)
-from switch_core.bridges.agent.api_key_cache import ApiKeyCache
 from switch_core.bridges.agent.protocol.agent_connections import AgentConnectionRegistry
 from switch_core.bridges.agent.protocol.agent_core import AgentCore
 from switch_core.bridges.agent.protocol.event_buffer import (
     EventBuffer,
     session_slots_for,
 )
-from switch_core.bridges.agent.protocol.types import (
-    IntegrationProfile,
-    RegistrationResult,
-)
+from switch_core.bridges.agent.protocol.types import IntegrationProfile
 from switch_core.bridges.collaboration.lifecycle_service import (
     CollaborationBridgeLifecycleService,
 )
@@ -70,7 +62,6 @@ from switch_core.db.models import TENANT_ZERO_ID, Tenant, User
 from switch_core.db.runtime_role import grant_runtime_role, verify_restricted_role
 from switch_core.db.stores.agent_session_store import AgentSessionStore
 from switch_core.db.stores.agent_store import AgentStore
-from switch_core.db.stores.api_key_store import ApiKeyStore
 from switch_core.db.stores.bridge_message_map_store import BridgeMessageMapStore
 from switch_core.db.stores.budget_store import BudgetStore
 from switch_core.db.stores.client_store import ClientStore
@@ -95,7 +86,6 @@ from switch_core.decision.gate import DecisionGate
 from switch_core.delivery.conversation import ConversationRules, ConversationSettings
 from switch_core.delivery.recipient import RecipientServices
 from switch_core.delivery.router import MessageRouter
-from switch_core.main import _seed_agent_registration_bootstrap_key
 from switch_core.messages.notify import MessageListener
 from switch_core.ownership import Ownership
 from switch_core.provisioning import Provisioning
@@ -133,9 +123,9 @@ RUNTIME_ROLE_PREFIX = "switch_app"
 # ── Throwaway test constants (not secrets — local ephemeral infra) ──────────────
 SERVER_NAME = "localhost"
 SECRET_KEYS = "test:dev-secret-key-for-integration-tests-0000"
-REGISTRATION_TOKEN = "dev-test-token"
 GATEWAY_ADMIN_EMAIL = "admin@switch.local"
 GATEWAY_ADMIN_PASSWORD = "admin"
+CONTROLLER_TOKEN_SECRET = "integration-test-controller-token-secret-0000"
 
 
 class _NoBridges:
@@ -183,7 +173,6 @@ class SessionEnv:
     client_store: ClientStore
     bridge_store: CollaborationBridgeStore
     external_user_store: ExternalUserStore
-    api_key_store: ApiKeyStore
     reference_store: ReferenceStore
     reference_type_store: ReferenceTypeStore
     document_store: DocumentStore
@@ -248,10 +237,10 @@ def _build_config(
         db_password=password or pg.password,
         db_name=db_name,
         id_server_name=SERVER_NAME,
-        agent_registration_token=REGISTRATION_TOKEN,
         secret_keys=SECRET_KEYS,
         gateway_admin_email=GATEWAY_ADMIN_EMAIL,
         gateway_admin_password=GATEWAY_ADMIN_PASSWORD,
+        controller_token_secret=CONTROLLER_TOKEN_SECRET,
         frontend_base_url=None,
     )
 
@@ -263,6 +252,12 @@ _PROFILE = IntegrationProfile(
     post_invocation_mediation=[],
     event_reporting=[],
 )
+
+
+@dataclass(frozen=True)
+class RegisteredAgent:
+    agent_id: str
+    name: str
 
 
 class Harness:
@@ -308,49 +303,34 @@ class Harness:
         self.session_factory = session_factory
         self._registered: list[str] = []
 
-    async def register_agent(self, name: str) -> RegistrationResult:
-        result = await self.protocol.register_agent(
+    async def register_agent(self, name: str) -> RegisteredAgent:
+        """Register an agent as Management does when a managed agent is
+        created, with no controller to place it on: these tests drive the
+        agent's client in-process and never authenticate as it."""
+        agent_id = await self.protocol.register_agent(
             name=name,
             description=f"integration test agent {name}",
+            icon_url=None,
+            display_name=None,
             connector_type="test",
             integration_profile=_PROFILE,
+            tools=[],
+            models=[],
+            metadata={},
             owner_id=self.owner_id,
-            overwrite=True,
-            # Harness agents are open, so any test sender reaches them. Tests
-            # that exercise scoped addressing set a policy explicitly.
-            addressing_policy=None,
+            registration_path="managed",
+            placement="none",
+            from_template=False,
         )
-        self._registered.append(result.agent_id)
-        return result
-
-    async def register_agent_via_registration_token(
-        self, name: str, token: str
-    ) -> RegistrationResult:
-        """Register the way a standalone agent does: with a bearer token
-        presented to `POST /agents`, its owner resolved by the endpoint's own
-        dependency rather than over real HTTP.
-
-        The tenant is the harness's, tenant zero, which is where the bootstrap
-        key lives; binding the token's own tenant is `BearerAuthMiddleware`'s
-        part, covered by `test_bearer_auth_tenant_binding.py`."""
+        # Harness agents are open, so any test sender reaches them. Tests
+        # that exercise scoped addressing set a policy explicitly.
         async with self.session_factory() as session:  # type: ignore[operator]
-            owner_id = await _resolve_registration_user_id(
-                authorization=f"Bearer {token}",
-                session=session,
-                api_key_store=ApiKeyStore(),
-                protocol=self.protocol,
+            await self.protocol.agent_store.update(
+                session, agent_id, addressing_policy=None
             )
-        result = await self.protocol.register_agent(
-            name=name,
-            description=f"integration test agent {name}",
-            connector_type="test",
-            integration_profile=_PROFILE,
-            owner_id=owner_id,
-            overwrite=True,
-            registration_path=registration_path(),
-        )
-        self._registered.append(result.agent_id)
-        return result
+            await session.commit()
+        self._registered.append(agent_id)
+        return RegisteredAgent(agent_id=agent_id, name=name)
 
     async def start_clients(self, timeout: float = 20.0) -> None:
         """Start every registered agent's client and await readiness.
@@ -504,7 +484,6 @@ async def session_env(switch_stack: StackInfo) -> AsyncIterator[SessionEnv]:
         client_store=ClientStore(),
         bridge_store=CollaborationBridgeStore(),
         external_user_store=ExternalUserStore(),
-        api_key_store=ApiKeyStore(),
         reference_store=ReferenceStore(),
         reference_type_store=ReferenceTypeStore(),
         document_store=DocumentStore(),
@@ -558,24 +537,13 @@ async def harness(
     # request-shaped code that assumes a tenant is already bound, not the
     # tenant-context machinery itself.
     with tenant_scope(TENANT_ZERO_ID):
-        # Owner user for agent registration (api keys are owned by a user); recreated
-        # each test because the users table was just truncated.
+        # Owner of every agent the test registers; recreated each test because
+        # the users table was just truncated.
         owner = User(name="Admin", email=GATEWAY_ADMIN_EMAIL, role="admin")
         async with session_factory() as session:  # type: ignore[operator]
             await session_env.user_store.create(session, owner)
             await session.commit()
         owner_id = owner.id
-
-        # Seeds the same deployment-wide bootstrap key `main.py` would on a real
-        # boot, so a test can register through REGISTRATION_TOKEN exactly as a
-        # standalone agent does, without duplicating that seeding logic here.
-        await _seed_agent_registration_bootstrap_key(
-            session_factory,
-            session_env.user_store,
-            session_env.api_key_store,
-            session_env.agent_store,
-            config,
-        )
 
         # Per-test wiring: a fresh EventBuffer / client registry so the readers'
         # bookkeeping and client registrations never leak across tests. The
@@ -785,11 +753,6 @@ async def harness(
             collab_lifecycle=collab_lifecycle,  # type: ignore[arg-type]
             event_buffer=event_buffer,
             resource_service=resource_service,
-            api_key_store=session_env.api_key_store,
-            api_key_cache=ApiKeyCache(
-                ttl_seconds=config.agent_auth_cache_ttl_seconds,
-                max_entries=config.agent_auth_cache_max_entries,
-            ),
             external_user_store=session_env.external_user_store,
             bridge_store=session_env.bridge_store,
             session_factory=session_factory,

@@ -25,19 +25,10 @@ from switch_core.accounts.transfer import (
     transfer_ownership,
 )
 from switch_core.authz import Principal
-from switch_core.bridges.agent.protocol.agent_connections import (
-    KEY_REISSUED,
-    AgentConnection,
-    AgentConnectionRegistry,
-    ClientDeclaration,
-)
-from switch_core.bridges.agent.protocol.positions import OWN_EVENTS
 from switch_core.db.models import (
     TENANT_ZERO_ID,
     Agent,
-    AgentConnectionRecord,
     AgentDefinition,
-    ApiKey,
     AuditEvent,
     Document,
     Package,
@@ -53,13 +44,12 @@ from switch_core.db.session_scope import tenant_session
 from switch_core.gateway import dependencies as gw_deps
 from switch_core.gateway.auth import get_current_user, get_tenant_is_admin
 from switch_core.gateway.ownership import router as ownership_router
-from tests.conftest import TEST_KEYRING
 from tests.switch_core.accounts.test_account_deletion import _agent, _member, _user
 from tests.switch_core.gateway.test_tenant_api_routes import (
     TENANT_A,
     _app,
     _client,
-    _make_agent_with_key,
+    _make_agent,
     _make_member,
     _make_tenant,
     _token,
@@ -102,7 +92,6 @@ async def _transfer(
         resource_id=resource_id,
         new_owner_id=to.id,
         caller=by,
-        keyring=TEST_KEYRING,
     )
 
 
@@ -131,11 +120,7 @@ async def test_the_owner_hands_a_reference_to_a_member_and_it_is_audited(
         assert event is not None
         assert event.action == "ownership.transferred"
         assert event.actor_user_id == owner.id
-        assert event.details == {
-            "from": owner.id,
-            "to": member.id,
-            "agent_key_reissued": False,
-        }
+        assert event.details == {"from": owner.id, "to": member.id}
 
 
 async def test_a_writer_who_is_not_the_owner_is_refused(
@@ -200,16 +185,13 @@ async def test_someone_outside_the_workspace_cannot_receive_it(
         assert "current member of this workspace" in str(refused.value)
 
 
-async def test_an_agent_moves_with_a_new_key_its_new_owner_holds(
+async def test_an_agent_moves_to_its_new_owner_and_it_is_audited(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
     async with session_factory() as session:
         owner, member, _ = await _people(session)
         agent = await _agent(session, TENANT_ZERO_ID, owner, "helper")
         await session.commit()
-        key = await session.get(ApiKey, agent.api_key_id)
-        assert key is not None
-        old_hash = key.key_hash
 
         done = await transfer_ownership(
             session,
@@ -218,16 +200,18 @@ async def test_an_agent_moves_with_a_new_key_its_new_owner_holds(
             resource_id=agent.id,
             new_owner_id=member.id,
             caller=Principal(owner.id, False),
-            keyring=TEST_KEYRING,
         )
         await session.commit()
 
-        assert done.retired_key_hash == old_hash
-        await session.refresh(key)
+        assert (done.previous_owner_id, done.new_owner_id) == (owner.id, member.id)
         await session.refresh(agent)
         assert agent.owner_id == member.id
-        assert key.user_id == member.id
-        assert key.key_hash != old_hash
+        event = await session.scalar(
+            select(AuditEvent).where(AuditEvent.target_id == agent.id)
+        )
+        assert event is not None
+        assert event.action == "ownership.transferred"
+        assert event.details == {"from": owner.id, "to": member.id}
 
 
 async def _grant_github(session: AsyncSession, owner: User, agent: Agent) -> None:
@@ -389,7 +373,6 @@ async def test_an_unknown_kind_is_refused() -> None:
             resource_id="x",
             new_owner_id="y",
             caller=Principal("z", True),
-            keyring=TEST_KEYRING,
         )
     assert refused.value.status == 400
 
@@ -433,44 +416,8 @@ async def test_an_agent_a_server_connector_registered_can_change_owner(
         assert agent_transfer_refusal(facts[agent.id], to_owner=True) is None
 
 
-async def test_an_agents_connection_rows_go_with_its_old_key(
-    session_factory: async_sessionmaker[AsyncSession],
-) -> None:
-    """Its connections authenticated with the old key; with their rows gone,
-    every process that holds one ends it."""
-    async with session_factory() as session:
-        owner, member, _ = await _people(session)
-        agent = await _agent(session, TENANT_ZERO_ID, owner, "connected")
-        session.add(
-            AgentConnectionRecord(
-                id="conn-1",
-                agent_id=agent.id,
-                process_id="some-process",
-                incarnation=1,
-                scope="single",
-                delivery_filter="addressed",
-                spawn_capable=False,
-                transport="websocket",
-            )
-        )
-        await session.commit()
-
-        await _transfer(session, "agent", agent.id, member, Principal(owner.id, False))
-        await session.commit()
-
-        assert (
-            await session.scalar(
-                select(AgentConnectionRecord.id).where(
-                    AgentConnectionRecord.agent_id == agent.id
-                )
-            )
-        ) is None
-
-
 def _ownership_app(
-    session_factory: async_sessionmaker[AsyncSession],
-    caller: User,
-    connections: AgentConnectionRegistry,
+    session_factory: async_sessionmaker[AsyncSession], caller: User
 ) -> FastAPI:
     async def _session_dep():
         async with session_factory() as session:
@@ -486,32 +433,10 @@ def _ownership_app(
     overrides[gw_deps.get_session] = _session_dep
     overrides[get_current_user] = lambda: caller
     overrides[get_tenant_is_admin] = lambda: False
-    overrides[gw_deps.get_config] = lambda: SimpleNamespace(keyring=TEST_KEYRING)
-    overrides[gw_deps.get_protocol] = lambda: SimpleNamespace(
-        api_key_cache=SimpleNamespace(
-            invalidate=lambda key_hash: None, invalidate_agent=lambda agent_id: None
-        ),
-        connections=connections,
-    )
     return app
 
 
-async def _open(connections: AgentConnectionRegistry, agent_id: str) -> AgentConnection:
-    async with connections.slots(agent_id):
-        async with connections.recorded(agent_id):
-            return connections.open(
-                agent_id=agent_id,
-                connection_id="conn-1",
-                scope="single",
-                delivery_filter="addressed",
-                spawn_capable=False,
-                position={OWN_EVENTS: 0},
-                declaration=ClientDeclaration(speaks=None),
-                expected_generation=None,
-            )
-
-
-async def test_the_route_ends_the_agents_open_connections(
+async def test_the_route_moves_the_agent_and_answers_with_its_new_owner(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
     async with session_factory() as session:
@@ -519,10 +444,8 @@ async def test_the_route_ends_the_agents_open_connections(
         agent = await _agent(session, TENANT_ZERO_ID, owner, "live")
         await session.commit()
         agent_id, member_id = agent.id, member.id
-    connections = AgentConnectionRegistry()
-    conn = await _open(connections, agent_id)
 
-    app = _ownership_app(session_factory, owner, connections)
+    app = _ownership_app(session_factory, owner)
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url="http://test"
     ) as client:
@@ -531,8 +454,11 @@ async def test_the_route_ends_the_agents_open_connections(
             json={"kind": "agent", "id": agent_id, "new_owner_id": member_id},
         )
     assert response.status_code == 200, response.text
-    assert conn.closure == KEY_REISSUED
-    assert not connections.is_live(agent_id)
+    assert response.json() == {"kind": "agent", "id": agent_id, "owner_id": member_id}
+    async with session_factory() as session:
+        assert (
+            await session.scalar(select(Agent.owner_id).where(Agent.id == agent_id))
+        ) == member_id
 
 
 async def test_two_transfers_of_one_agent_take_turns(
@@ -605,7 +531,7 @@ async def test_a_removal_waits_for_a_transfer_to_the_member(
     member_id = await _make_member(
         session_factory, name="taker", tenant_id=TENANT_A, role="member"
     )
-    agent_id, agent_name, _ = await _make_agent_with_key(
+    agent_id, agent_name = await _make_agent(
         session_factory, tenant_id=TENANT_A, owner_id=owner_id
     )
 
@@ -617,7 +543,6 @@ async def test_a_removal_waits_for_a_transfer_to_the_member(
             resource_id=agent_id,
             new_owner_id=member_id,
             caller=Principal(owner_id, False),
-            keyring=TEST_KEYRING,
         )
         token = _token(owner_id, "giver@example.invalid", TENANT_A)
         async with _client(_app(session_factory), token) as client:

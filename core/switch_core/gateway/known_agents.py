@@ -26,8 +26,8 @@ if TYPE_CHECKING:
 class KnownAgentOptions(BaseModel):
     """Base class for per-known-agent registration options.
 
-    Subclasses define the typed config fields that the gateway UI and the
-    `register-known` endpoints accept for a given known agent type. Field
+    Subclasses define the typed config fields that creating or editing an
+    agent accepts for a given known agent type. Field
     defaults must preserve the behaviour of pre-existing registrations (which
     carry no options on file).
     """
@@ -239,8 +239,8 @@ def known_agent_for(
 ) -> tuple[KnownAgent, KnownAgentOptions] | None:
     """Resolve the KnownAgent spec and parsed options for a registered Agent.
 
-    Returns None when the agent was not registered via `/agents/register`
-    (e.g. `register-other` agents have no `known_agent_type` in metadata).
+    Returns None when the agent has no `known_agent_type` in its metadata
+    (agents registered without a known type before that was removed).
     """
     md = agent.metadata_ if isinstance(agent.metadata_, dict) else {}
     agent_type = md.get("known_agent_type")

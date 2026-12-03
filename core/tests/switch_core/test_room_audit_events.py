@@ -5,16 +5,17 @@ from __future__ import annotations
 
 from typing import Any
 
+import pytest
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from switch_core.bridges.agent.protocol.agent_core import AgentExistsError
 from switch_core.db.audit import AuditAction
 from switch_core.db.models import Agent, AuditEvent, Client
 from switch_core.db.stores.room_store import RoomStore
 from switch_core.logging_context import log_context
 from switch_core.room_service import RoomService
 from tests.switch_core.bridges.agent.protocol.test_room_roster_authz import (
-    _PROFILE,
     _make_public_room,
     _make_user,
     _register,
@@ -203,22 +204,14 @@ class TestDelete:
 
 
 class TestRegistration:
-    async def test_a_new_agent_and_a_reregistration_are_recorded(
+    async def test_a_new_agent_is_recorded_and_a_taken_name_records_nothing(
         self, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:
         owner = await _make_user(session_factory, "owner")
         svc = _service(session_factory)
-        svc.api_key_cache = _Listeners()  # type: ignore[assignment]
         agent_id = await _register(svc, "newcomer", owner)
-        await svc.register_agent(
-            name="newcomer",
-            description="again",
-            connector_type="test",
-            integration_profile=_PROFILE,
-            owner_id=owner,
-            overwrite=True,
-            registration_path="token",
-        )
+        with pytest.raises(AgentExistsError):
+            await _register(svc, "newcomer", owner)
 
         [registered] = await _events(session_factory, AuditAction.AGENT_REGISTERED)
         assert registered.target_type == "agent"
@@ -226,11 +219,7 @@ class TestRegistration:
         assert registered.actor_user_id == owner
         assert registered.details is not None
         assert registered.details["agent_name"] == "newcomer"
-        assert registered.details["registration_path"] == "other"
-        [again] = await _events(session_factory, AuditAction.AGENT_REREGISTERED)
-        assert again.target_id == agent_id
-        assert again.details is not None
-        assert again.details["registration_path"] == "token"
+        assert registered.details["registration_path"] == "managed"
 
 
 async def _agent_id_client(session: AsyncSession, agent_id: str) -> str:

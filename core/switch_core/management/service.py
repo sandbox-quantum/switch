@@ -2701,7 +2701,7 @@ class ManagementService:
         placement = controller.kind if controller is not None else "none"
         await session.commit()
         try:
-            result = await protocol.register_agent(
+            agent_id = await protocol.register_agent(
                 registration_path="managed",
                 placement=placement,
                 name=request.name,
@@ -2722,7 +2722,7 @@ class ManagementService:
             raise ManagementError(422, reason_codes.VALIDATION_ERROR, str(exc)) from exc
         row = await self.definitions.create(
             session,
-            agent_id=result.agent_id,
+            agent_id=agent_id,
             owner_id=owner_id,
             controller_id=request.controller_id,
             desired_state=request.desired_state,
@@ -2730,21 +2730,21 @@ class ManagementService:
         )
         if definition.auto_approve:
             await self._record_auto_approve(
-                session, tenant_id, owner_id, result.agent_id, request.name, "created"
+                session, tenant_id, owner_id, agent_id, request.name, "created"
             )
         revisions = await self._bump_and_collect(
             session, tenant_id, {request.controller_id}
         )
         await session.commit()
-        self.user_changes.publish(tenant_id, owner_id, MANAGED_AGENT, result.agent_id)
+        self.user_changes.publish(tenant_id, owner_id, MANAGED_AGENT, agent_id)
         await self._bind(session, tenant_id, row)
         self._nudge(tenant_id, revisions)
         logger.info(
             "Created managed agent %s on controller %s",
-            result.agent_id,
+            agent_id,
             request.controller_id,
         )
-        agent = await self._owned_agent(session, owner_id, result.agent_id)
+        agent = await self._owned_agent(session, owner_id, agent_id)
         return await self._view(
             session, tenant_id, row, agent, {}, await self.leases(session)
         )
@@ -2997,7 +2997,9 @@ class ManagementService:
         owner_id: str | None,
     ) -> None:
         """Stop managing the agent. Its controller stops it; the agent itself
-        is not deleted.
+        is not deleted, and keeps its rooms. It has no credential of its own,
+        so nothing runs it until it is placed on a controller again
+        (`put_managed_agent`).
 
         With `owner_id`, only that person's agent, 404 for anyone else's;
         without, anyone's, for a caller that has made sure it may (an admin of

@@ -26,8 +26,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.archived_workspace import WORKSPACE_ARCHIVED, archived_since
-from switch_core.bridges.agent.protocol.agent_core import AgentCore
-from switch_core.bridges.agent.registration_bootstrap import (
+from switch_core.bridges.agent.bootstrap_owner import (
     SERVICE_ACCOUNT_ADMIN_REFUSAL,
     is_bootstrap_owner,
 )
@@ -72,7 +71,6 @@ from switch_core.gateway.dependencies import (
     get_invite_mailer,
     get_organization_directory,
     get_organization_store,
-    get_protocol,
     get_session,
     get_session_factory,
     get_user_store,
@@ -470,7 +468,6 @@ async def remove_organization_workspace_member(
     agent_store: Annotated[AgentStore, Depends(get_agent_store)],
     api_key_store: Annotated[ApiKeyStore, Depends(get_api_key_store)],
     broker: Annotated[ServiceBroker, Depends(get_service_broker)],
-    protocol: Annotated[AgentCore, Depends(get_protocol)],
     config: Annotated[SwitchConfig, Depends(get_config)],
     user: Annotated[User, Depends(get_current_user)],
 ) -> dict | JSONResponse:
@@ -486,7 +483,6 @@ async def remove_organization_workspace_member(
         agent_store=agent_store,
         api_key_store=api_key_store,
         broker=broker,
-        protocol=protocol,
         sign_in_flows=request.app.state.sign_in_flows,
     )
     try:

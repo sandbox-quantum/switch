@@ -32,6 +32,7 @@ from switch_core.bridges.agent.agent_change_requests import (
     record_change_by_agent,
 )
 from switch_core.bridges.agent.api.handlers import parse_timestamp_ms
+from switch_core.bridges.agent.bootstrap_owner import acting_owner_id
 from switch_core.bridges.agent.operations.agent_management import (
     management_permission,
     management_port,
@@ -67,7 +68,6 @@ from switch_core.bridges.agent.protocol.agent_detail import (
 from switch_core.bridges.agent.protocol.agent_management import ManagedAgentChanges
 from switch_core.bridges.agent.protocol.instructions import build_room_instructions
 from switch_core.bridges.agent.protocol.types import IntegrationProfile, TrustFeedback
-from switch_core.bridges.agent.registration_bootstrap import acting_owner_id
 from switch_core.clients.agent_admin import CONFIRM_SECONDS
 from switch_core.db.models import CollaborationBridge, User, require_tenant_id
 from switch_core.db.session_scope import shared_tenant_session

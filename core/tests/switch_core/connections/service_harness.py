@@ -11,9 +11,7 @@ sees it: whether an admin's switch applies.
 
 from __future__ import annotations
 
-import hashlib
 import json
-import secrets
 import time
 from datetime import timedelta
 from typing import Any
@@ -29,9 +27,6 @@ from switch_core.connections.loader import CATALOG
 from switch_core.connections.sign_in_flows import SignInFlows
 from switch_core.db.models import (
     TENANT_ZERO_ID,
-    Agent,
-    ApiKey,
-    Client,
     ServiceGrant,
     Tenant,
     User,
@@ -50,6 +45,7 @@ from tests.switch_core.connections.fake_vendor import FakeVendor
 from tests.switch_core.management.harness import (
     EnrolledController,
     Harness,
+    agent_with_credential,
     build_harness,
     cookies_for,
     definition,
@@ -107,47 +103,24 @@ async def services_on_by_default(
         await session.commit()
 
 
-async def agent_with_key(
+async def service_agent(
     session_factory: async_sessionmaker[AsyncSession],
     owner: User,
     name: str,
     *,
     known_agent_type: str | None = "claude-code",
 ) -> tuple[str, str]:
-    """An agent with a real API key, run by Console unless told otherwise.
-    Returns its id and the key."""
-    key = secrets.token_urlsafe(32)
-    async with session_factory() as session:
-        client = Client(
-            type="agent", transport_user_id=f"@{name}:test", display_name=name
-        )
-        api_key = ApiKey(
-            type="agent",
-            key_hash=hashlib.sha256(key.encode()).hexdigest(),
-            encrypted_key="",
-            label=name,
-            user_id=owner.id,
-        )
-        session.add_all([client, api_key])
-        await session.flush()
-        agent = Agent(
-            name=name,
-            description=f"{name} desc",
-            agent_type="auto_session",
-            connector_type="claude_code",
-            integration_profile={"connection_model": "auto_session"},
-            client_id=client.id,
-            api_key_id=api_key.id,
-            owner_id=owner.id,
-            metadata_=(
-                None
-                if known_agent_type is None
-                else {"known_agent_type": known_agent_type}
-            ),
-        )
-        session.add(agent)
-        await session.commit()
-        return agent.id, key
+    """An agent no controller runs, with a credential of its own
+    (`agent_with_credential`), run by Console unless told otherwise. Returns
+    its id and the bearer token."""
+    return await agent_with_credential(
+        session_factory,
+        owner,
+        name,
+        metadata=(
+            None if known_agent_type is None else {"known_agent_type": known_agent_type}
+        ),
+    )
 
 
 async def connect(

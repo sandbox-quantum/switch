@@ -21,12 +21,10 @@ from switch_core.db.models import (
     TENANT_ZERO_ID,
     Agent,
     AgentEventRow,
-    ApiKey,
     Client,
     ClientRoom,
     Message,
     Room,
-    User,
 )
 from switch_core.db.session_scope import tenant_session
 from switch_core.db.stores.message_store import MessageStore
@@ -85,7 +83,7 @@ async def seed_agent(
     *,
     tenant_id: str = TENANT_ZERO_ID,
 ) -> str:
-    """An agent row with this id, and the client, key and owner it needs.
+    """An agent row with this id, and the client it needs.
 
     Idempotent, so a test can name the agents it uses without tracking which
     it has made.
@@ -94,22 +92,12 @@ async def seed_agent(
         if await session.scalar(select(Agent.id).where(Agent.id == agent_id)):
             return agent_id
         suffix = uuid.uuid4().hex[:12]
-        user = User(name=f"owner-{suffix}", email=f"{suffix}@test.local", role="user")
-        session.add(user)
-        await session.flush()
-        api_key = ApiKey(
-            user_id=user.id,
-            key_hash=f"hash-{suffix}",
-            encrypted_key="enc",
-            label=agent_id,
-            type="agent",
-        )
         client = Client(
             transport_user_id=f"@{suffix}:test.local",
             display_name=agent_id,
             type="agent",
         )
-        session.add_all([api_key, client])
+        session.add(client)
         await session.flush()
         session.add(
             Agent(
@@ -120,7 +108,6 @@ async def seed_agent(
                 connector_type="claude_code",
                 integration_profile={"connection_model": "always_on"},
                 client_id=client.id,
-                api_key_id=api_key.id,
             )
         )
         await session.commit()

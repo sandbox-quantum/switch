@@ -10,7 +10,6 @@ from switch_core.authz import (
     administers_tenant,
     can,
     can_change_workspace_member,
-    can_delete_api_key,
     can_delete_room_document,
     can_delete_workspace,
     can_manage,
@@ -319,40 +318,3 @@ class TestCanDeleteWorkspace:
 
     def test_nobody_may_delete_a_linked_organizations_last_open_one(self) -> None:
         assert not _can_delete("admin", linked_org_admin=True, is_last_open=True)
-
-
-class TestCanDeleteApiKey:
-    @pytest.mark.parametrize("key_type", ["registration", "agent", "bootstrap"])
-    def test_the_owner_may_delete_their_own_key(self, key_type: str) -> None:
-        assert can_delete_api_key(ALICE, "u-alice", key_type, an_agent_holds_it=False)
-
-    @pytest.mark.parametrize("key_type", ["agent", "retired"])
-    def test_not_one_an_agent_still_holds(self, key_type: str) -> None:
-        assert not can_delete_api_key(
-            ALICE, "u-alice", key_type, an_agent_holds_it=True
-        )
-        assert not can_delete_api_key(
-            ADMIN, "u-alice", key_type, an_agent_holds_it=True
-        )
-
-    @pytest.mark.parametrize("key_type", ["registration", "retired"])
-    def test_an_admin_may_delete_anyones_key_for_adding_agents(
-        self, key_type: str
-    ) -> None:
-        assert can_delete_api_key(ADMIN, "u-alice", key_type, an_agent_holds_it=False)
-
-    @pytest.mark.parametrize("key_type", ["agent", "bootstrap"])
-    def test_not_someone_elses_agent_or_bootstrap_key_even_as_an_admin(
-        self, key_type: str
-    ) -> None:
-        assert not can_delete_api_key(
-            ADMIN, "u-alice", key_type, an_agent_holds_it=False
-        )
-
-    def test_not_someone_elses_as_a_member(self) -> None:
-        assert not can_delete_api_key(
-            Principal("u-bob", False),
-            "u-alice",
-            "registration",
-            an_agent_holds_it=False,
-        )

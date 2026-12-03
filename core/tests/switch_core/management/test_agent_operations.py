@@ -10,8 +10,6 @@ middleware and operations door, against Postgres.
 
 from __future__ import annotations
 
-import hashlib
-import secrets
 from collections.abc import AsyncIterator, Iterator
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -51,7 +49,6 @@ from switch_core.clients.command_consumer import CommandConsumer
 from switch_core.db.models import (
     Agent,
     AgentDefinition,
-    ApiKey,
     AuditEvent,
     Client,
     Room,
@@ -83,6 +80,7 @@ from tests.switch_core.management.harness import (
     EnrolledController,
     Harness,
     add_member,
+    agent_with_credential,
     bearer,
     build_harness,
     cookies_for,
@@ -228,46 +226,14 @@ async def _audited(harness: Harness, action: str) -> list[AuditEvent]:
         )
 
 
-async def _agent_with_key(
+async def _agent_with_credential(
     harness: Harness, owner: User | None, name: str, *, can_manage_agents: bool
 ) -> tuple[str, str]:
-    """An agent with a real API key. Returns its id and the key."""
-    key = secrets.token_urlsafe(32)
-    async with harness.session_factory() as session:
-        holder = owner or await _member(session, f"{name}-former-owner")
-        client = Client(
-            type="agent", transport_user_id=f"@{name}:test", display_name=name
-        )
-        api_key = ApiKey(
-            type="agent",
-            key_hash=hashlib.sha256(key.encode()).hexdigest(),
-            encrypted_key="",
-            label=name,
-            user_id=holder.id,
-        )
-        session.add_all([client, api_key])
-        await session.flush()
-        agent = Agent(
-            name=name,
-            description=f"{name} desc",
-            agent_type="auto_session",
-            connector_type="claude_code",
-            integration_profile={"connection_model": "auto_session"},
-            client_id=client.id,
-            api_key_id=api_key.id,
-            owner_id=owner.id if owner is not None else None,
-            can_manage_agents=can_manage_agents,
-        )
-        session.add(agent)
-        await session.commit()
-        return agent.id, key
-
-
-async def _member(session: AsyncSession, name: str) -> User:
-    user = User(name=name, email=f"{name}@example.invalid", role="user")
-    session.add(user)
-    await session.flush()
-    return user
+    """An agent with a credential of its own. Returns its id and the bearer
+    token for it."""
+    return await agent_with_credential(
+        harness.session_factory, owner, name, can_manage_agents=can_manage_agents
+    )
 
 
 async def _call(
@@ -335,7 +301,7 @@ class TestTheOperationsExistOnlyWithManagement:
         self, harness: Harness, client: httpx.AsyncClient
     ) -> None:
         owner = await add_member(harness.session_factory, "ada")
-        agent_id, key = await _agent_with_key(
+        agent_id, key = await _agent_with_credential(
             harness, owner, "helper", can_manage_agents=True
         )
 
@@ -351,7 +317,7 @@ class TestTheOperationsExistOnlyWithManagement:
     ) -> None:
         disable_agent_management()
         owner = await add_member(harness.session_factory, "ada")
-        agent_id, key = await _agent_with_key(
+        agent_id, key = await _agent_with_credential(
             harness, owner, "helper", can_manage_agents=True
         )
 
@@ -385,7 +351,7 @@ class TestTheCapability:
         owner = await add_member(harness.session_factory, "ada")
         controller = await enroll_console(harness, client, owner)
         await _online(client, controller)
-        agent_id, key = await _agent_with_key(
+        agent_id, key = await _agent_with_credential(
             harness, owner, "helper", can_manage_agents=False
         )
 
@@ -401,7 +367,7 @@ class TestTheCapability:
     async def test_an_agent_with_no_owner_is_refused(
         self, harness: Harness, client: httpx.AsyncClient
     ) -> None:
-        agent_id, key = await _agent_with_key(
+        agent_id, key = await _agent_with_credential(
             harness, None, "orphan", can_manage_agents=True
         )
 
@@ -453,7 +419,7 @@ class TestListMachines:
             cookies=cookies_for(owner),
         )
         assert described.status_code == 200, described.text
-        agent_id, key = await _agent_with_key(
+        agent_id, key = await _agent_with_credential(
             harness, owner, "helper", can_manage_agents=True
         )
         await _online(
@@ -522,7 +488,7 @@ class TestCreateAgent:
         owner = await add_member(harness.session_factory, "ada")
         controller = await enroll_console(harness, client, owner, name="laptop")
         await _online(client, controller)
-        agent_id, key = await _agent_with_key(
+        agent_id, key = await _agent_with_credential(
             harness, owner, "helper", can_manage_agents=True
         )
 
@@ -594,7 +560,7 @@ class TestCreateAgent:
         owner = await add_member(harness.session_factory, "ada")
         controller = await enroll_console(harness, client, owner, name="laptop")
         await _online(client, controller)
-        agent_id, key = await _agent_with_key(
+        agent_id, key = await _agent_with_credential(
             harness, owner, "helper", can_manage_agents=True
         )
 
@@ -623,7 +589,7 @@ class TestCreateAgent:
         owner = await add_member(harness.session_factory, "ada")
         controller = await enroll_console(harness, client, owner, name="laptop")
         await _online(client, controller, providers=[provider("opencode")])
-        agent_id, key = await _agent_with_key(
+        agent_id, key = await _agent_with_credential(
             harness, owner, "helper", can_manage_agents=True
         )
         given = {} if written is None else {"auto_mode": written}
@@ -650,7 +616,7 @@ class TestCreateAgent:
         owner = await add_member(harness.session_factory, "ada")
         controller = await enroll_console(harness, client, owner, name="laptop")
         await _online(client, controller)
-        agent_id, key = await _agent_with_key(
+        agent_id, key = await _agent_with_credential(
             harness, owner, "helper", can_manage_agents=True
         )
 
@@ -672,7 +638,7 @@ class TestCreateAgent:
         stranger = await add_member(harness.session_factory, "grace")
         theirs = await enroll_console(harness, client, stranger, name="theirs")
         await _online(client, theirs)
-        agent_id, key = await _agent_with_key(
+        agent_id, key = await _agent_with_credential(
             harness, owner, "helper", can_manage_agents=True
         )
 
@@ -703,7 +669,7 @@ class TestCreateAgent:
         owner = await add_member(harness.session_factory, "ada")
         first = await enroll_console(harness, client, owner, name="laptop")
         second = await enroll_console(harness, client, owner, name="laptop")
-        agent_id, key = await _agent_with_key(
+        agent_id, key = await _agent_with_credential(
             harness, owner, "helper", can_manage_agents=True
         )
 
@@ -729,7 +695,7 @@ class TestCreateAgent:
             cookies=cookies_for(owner),
         )
         await _online(client, new)
-        agent_id, key = await _agent_with_key(
+        agent_id, key = await _agent_with_credential(
             harness, owner, "helper", can_manage_agents=True
         )
 
@@ -785,7 +751,7 @@ class TestCreateAgent:
         controller = await enroll_console(harness, client, owner, name="laptop")
         if providers is not None:
             await _online(client, controller, providers=providers)
-        agent_id, key = await _agent_with_key(
+        agent_id, key = await _agent_with_credential(
             harness, owner, "helper", can_manage_agents=True
         )
 
@@ -810,7 +776,7 @@ class TestCreateAgent:
             f"/gateway/management/controllers/{controller.controller_id}",
             cookies=cookies_for(owner),
         )
-        agent_id, key = await _agent_with_key(
+        agent_id, key = await _agent_with_credential(
             harness, owner, "helper", can_manage_agents=True
         )
 
@@ -832,7 +798,7 @@ class TestCreateAgent:
         owner = await add_member(harness.session_factory, "ada")
         controller = await enroll_console(harness, client, owner, name="laptop")
         await _online(client, controller)
-        agent_id, key = await _agent_with_key(
+        agent_id, key = await _agent_with_credential(
             harness, owner, "helper", can_manage_agents=True
         )
 
@@ -880,7 +846,7 @@ class TestListManagedAgents:
         theirs = await enroll_console(harness, client, stranger, name="theirs")
         await place_agent(client, theirs, name="not-yours")
         await _online(client, controller)
-        agent_id, key = await _agent_with_key(
+        agent_id, key = await _agent_with_credential(
             harness, owner, "helper", can_manage_agents=True
         )
         created = await _call(
@@ -956,10 +922,10 @@ class TestUpdateAgentDetail:
         self, harness: Harness, client: httpx.AsyncClient
     ) -> None:
         owner = await add_member(harness.session_factory, "ada")
-        helper_id, key = await _agent_with_key(
+        helper_id, key = await _agent_with_credential(
             harness, owner, "helper", can_manage_agents=False
         )
-        target_id, _ = await _agent_with_key(
+        target_id, _ = await _agent_with_credential(
             harness, owner, "plain", can_manage_agents=False
         )
 
@@ -991,7 +957,7 @@ class TestUpdateAgentDetail:
         self, harness: Harness, client: httpx.AsyncClient
     ) -> None:
         owner = await add_member(harness.session_factory, "ada")
-        helper_id, key = await _agent_with_key(
+        helper_id, key = await _agent_with_credential(
             harness, owner, "helper", can_manage_agents=True
         )
 
@@ -1020,7 +986,7 @@ class TestUpdateAgentDetail:
         owner = await add_member(harness.session_factory, "ada")
         controller = await enroll_console(harness, client, owner, name="laptop")
         await _online(client, controller)
-        helper_id, key = await _agent_with_key(
+        helper_id, key = await _agent_with_credential(
             harness, owner, "helper", can_manage_agents=True
         )
         new_id = await _created(client, helper_id, key, "laptop")
@@ -1064,7 +1030,7 @@ class TestUpdateAgentDetail:
         owner = await add_member(harness.session_factory, "ada")
         controller = await enroll_console(harness, client, owner, name="laptop")
         await _online(client, controller)
-        helper_id, key = await _agent_with_key(
+        helper_id, key = await _agent_with_credential(
             harness, owner, "helper", can_manage_agents=True
         )
         new_id = await _created(client, helper_id, key, "laptop")
@@ -1114,7 +1080,7 @@ class TestUpdateAgentDetail:
         owner = await add_member(harness.session_factory, "ada")
         controller = await enroll_console(harness, client, owner, name="laptop")
         await _online(client, controller)
-        helper_id, key = await _agent_with_key(
+        helper_id, key = await _agent_with_credential(
             harness, owner, "helper", can_manage_agents=True
         )
         new_id = await _created(client, helper_id, key, "laptop")
@@ -1164,7 +1130,7 @@ class TestUpdateAgentDetail:
         desktop = await enroll_console(harness, client, owner, name="desktop")
         await _online(client, laptop)
         await _online(client, desktop)
-        helper_id, key = await _agent_with_key(
+        helper_id, key = await _agent_with_credential(
             harness, owner, "helper", can_manage_agents=True
         )
         new_id = await _created(client, helper_id, key, "laptop")
@@ -1203,7 +1169,7 @@ class TestUpdateAgentDetail:
         laptop = await enroll_console(harness, client, owner, name="laptop")
         await enroll_console(harness, client, owner, name="desktop")
         await _online(client, laptop)
-        helper_id, key = await _agent_with_key(
+        helper_id, key = await _agent_with_credential(
             harness, owner, "helper", can_manage_agents=True
         )
         new_id = await _created(client, helper_id, key, "laptop")
@@ -1231,11 +1197,11 @@ class TestUpdateAgentDetail:
         owner = await add_member(harness.session_factory, "ada")
         controller = await enroll_console(harness, client, owner, name="laptop")
         await _online(client, controller)
-        creator_id, creator_key = await _agent_with_key(
+        creator_id, creator_key = await _agent_with_credential(
             harness, owner, "creator", can_manage_agents=True
         )
         new_id = await _created(client, creator_id, creator_key, "laptop")
-        helper_id, key = await _agent_with_key(
+        helper_id, key = await _agent_with_credential(
             harness, owner, "helper", can_manage_agents=False
         )
 
@@ -1260,10 +1226,10 @@ class TestUpdateAgentDetail:
         self, harness: Harness, client: httpx.AsyncClient
     ) -> None:
         owner = await add_member(harness.session_factory, "ada")
-        helper_id, key = await _agent_with_key(
+        helper_id, key = await _agent_with_credential(
             harness, owner, "helper", can_manage_agents=True
         )
-        target_id, _ = await _agent_with_key(
+        target_id, _ = await _agent_with_credential(
             harness, owner, "plain", can_manage_agents=False
         )
 
@@ -1285,10 +1251,10 @@ class TestUpdateAgentDetail:
     ) -> None:
         owner = await add_member(harness.session_factory, "ada")
         stranger = await add_member(harness.session_factory, "grace")
-        helper_id, key = await _agent_with_key(
+        helper_id, key = await _agent_with_credential(
             harness, owner, "helper", can_manage_agents=True
         )
-        target_id, _ = await _agent_with_key(
+        target_id, _ = await _agent_with_credential(
             harness, stranger, "theirs", can_manage_agents=False
         )
 
@@ -1310,7 +1276,7 @@ class TestUpdateAgentDetail:
         await _online(
             client, controller, providers=[provider("claude"), provider("codex")]
         )
-        helper_id, key = await _agent_with_key(
+        helper_id, key = await _agent_with_credential(
             harness, owner, "helper", can_manage_agents=True
         )
         new_id = await _created(client, helper_id, key, "laptop")
@@ -1372,7 +1338,7 @@ class TestTheOwnerConfirms:
         owner = await add_member(harness.session_factory, "ada")
         controller = await enroll_console(harness, client, owner, name="laptop")
         await _online(client, controller)
-        helper_id, key = await _agent_with_key(
+        helper_id, key = await _agent_with_credential(
             harness, owner, "helper", can_manage_agents=True
         )
         new_id = await _created(client, helper_id, key, "laptop")
@@ -1736,10 +1702,10 @@ class TestTheOwnerConfirms:
         """Addressing is any agent's to change on a sibling, capability or
         not, so opening it is held like the managed settings are."""
         owner = await add_member(harness.session_factory, "ada")
-        helper_id, key = await _agent_with_key(
+        helper_id, key = await _agent_with_credential(
             harness, owner, "helper", can_manage_agents=False
         )
-        target_id, _ = await _agent_with_key(
+        target_id, _ = await _agent_with_credential(
             harness, owner, "plain", can_manage_agents=False
         )
         async with harness.session_factory() as session:
@@ -1871,7 +1837,7 @@ class TestTheOwnerConfirms:
         owner = await add_member(harness.session_factory, "ada")
         controller = await enroll_console(harness, client, owner, name="laptop")
         await _online(client, controller)
-        helper_id, key = await _agent_with_key(
+        helper_id, key = await _agent_with_credential(
             harness, owner, "helper", can_manage_agents=True
         )
 
@@ -1925,7 +1891,7 @@ class TestTheOwnerConfirms:
         owner = await add_member(harness.session_factory, "ada")
         controller = await enroll_console(harness, client, owner, name="laptop")
         await _online(client, controller)
-        helper_id, key = await _agent_with_key(
+        helper_id, key = await _agent_with_credential(
             harness, owner, "helper", can_manage_agents=True
         )
 
@@ -1984,7 +1950,7 @@ class TestTheOwnerConfirms:
         owner = await add_member(harness.session_factory, "ada")
         controller = await enroll_console(harness, client, owner, name="laptop")
         await _online(client, controller)
-        helper_id, key = await _agent_with_key(
+        helper_id, key = await _agent_with_credential(
             harness, owner, "helper", can_manage_agents=True
         )
 
@@ -2024,7 +1990,7 @@ class TestTheOwnerConfirms:
         owner = await add_member(harness.session_factory, "ada")
         controller = await enroll_console(harness, client, owner, name="laptop")
         await _online(client, controller)
-        helper_id, key = await _agent_with_key(
+        helper_id, key = await _agent_with_credential(
             harness, owner, "helper", can_manage_agents=True
         )
         new_id = await _created(client, helper_id, key, "laptop")
@@ -2066,7 +2032,7 @@ class TestTheOwnerConfirms:
         owner = await add_member(harness.session_factory, "ada")
         controller = await enroll_console(harness, client, owner, name="laptop")
         await _online(client, controller)
-        helper_id, key = await _agent_with_key(
+        helper_id, key = await _agent_with_credential(
             harness, owner, "helper", can_manage_agents=True
         )
         new_id = await _created(client, helper_id, key, "laptop")
@@ -2116,7 +2082,7 @@ class TestTheOwnerConfirms:
         owner = await add_member(harness.session_factory, "ada")
         controller = await enroll_console(harness, client, owner, name="laptop")
         await _online(client, controller)
-        helper_id, key = await _agent_with_key(
+        helper_id, key = await _agent_with_credential(
             harness, owner, "helper", can_manage_agents=True
         )
 
@@ -2143,7 +2109,7 @@ class TestTheOwnerConfirms:
         owner = await add_member(harness.session_factory, "ada")
         controller = await enroll_console(harness, client, owner, name="laptop")
         await _online(client, controller)
-        helper_id, key = await _agent_with_key(
+        helper_id, key = await _agent_with_credential(
             harness, owner, "helper", can_manage_agents=True
         )
 
@@ -2185,7 +2151,7 @@ class TestTheOwnerConfirms:
             await session.commit()
         controller = await enroll_console(harness, client, owner, name="laptop")
         await _online(client, controller)
-        helper_id, key = await _agent_with_key(
+        helper_id, key = await _agent_with_credential(
             harness, owner, "helper", can_manage_agents=True
         )
         made = await _call(
@@ -2242,7 +2208,7 @@ class TestGetAdvancedConfig:
         self, harness: Harness, client: httpx.AsyncClient
     ) -> None:
         owner = await add_member(harness.session_factory, "ada")
-        agent_id, key = await _agent_with_key(
+        agent_id, key = await _agent_with_credential(
             harness, owner, "helper", can_manage_agents=True
         )
 
@@ -2367,7 +2333,7 @@ class TestRunTemplateCreatesManagedAgents:
             await session.commit()
         controller = await enroll_console(harness, client, owner, name="laptop")
         await _online(client, controller)
-        agent_id, key = await _agent_with_key(
+        agent_id, key = await _agent_with_credential(
             harness, owner, "helper", can_manage_agents=True
         )
         template_id = await _template(harness, owner, SOLO_TEMPLATE)
@@ -2425,7 +2391,7 @@ class TestRunTemplateCreatesManagedAgents:
     ) -> None:
         owner = await add_member(harness.session_factory, "ada")
         controller = await enroll_console(harness, client, owner, name="laptop")
-        agent_id, key = await _agent_with_key(
+        agent_id, key = await _agent_with_credential(
             harness, owner, "helper", can_manage_agents=True
         )
         template_id = await _template(

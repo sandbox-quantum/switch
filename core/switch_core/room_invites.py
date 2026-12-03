@@ -36,7 +36,7 @@ from typing import TYPE_CHECKING
 
 from switch_core.addressing import allows_on_behalf_of, can_address, parse_policy
 from switch_core.agent_display_name import agent_label_with_identifier
-from switch_core.bridges.agent.registration_bootstrap import acting_owner_id
+from switch_core.bridges.agent.bootstrap_owner import acting_owner_id
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession

@@ -31,7 +31,6 @@ from fastmcp.server.middleware import Middleware, MiddlewareContext
 from starlette.datastructures import MutableHeaders
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from switch_core.bridges.agent.admission import TokenLookups
 from switch_core.bridges.agent.auth import BearerAuthMiddleware, OIDCTokenValidator
 from switch_core.bridges.agent.operations import (
     all_operations,
@@ -45,7 +44,6 @@ if TYPE_CHECKING:
     from switch_core.bridges.agent.protocol.agent_core import AgentCore
     from switch_core.config import SwitchConfig
     from switch_core.db.stores.agent_store import AgentStore
-    from switch_core.db.stores.api_key_store import ApiKeyStore
 
 logger = logging.getLogger(__name__)
 
@@ -181,10 +179,8 @@ def mcp_http_app() -> Any:
 def create_mcp_app(
     *,
     agent_store: AgentStore,
-    api_key_store: ApiKeyStore,
     protocol: AgentCore,
     config: SwitchConfig,
-    token_lookups: TokenLookups,
 ) -> tuple[ASGIApp, Any]:
     """Returns (asgi_app, lifespan). The lifespan must be wired into the parent app."""
     init_mcp_protocol(protocol)
@@ -203,10 +199,7 @@ def create_mcp_app(
     app = BearerAuthMiddleware(
         SessionIds(starlette_app),
         agent_store=agent_store,
-        api_key_store=api_key_store,
-        api_key_cache=protocol.api_key_cache,
         session_factory=protocol.session_factory,
         oidc_validator=oidc_validator,
-        token_lookups=token_lookups,
     )
     return app, starlette_app.lifespan

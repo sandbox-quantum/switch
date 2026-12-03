@@ -17,13 +17,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from switch_core.accounts.transfer import TransferRefused, transfer_ownership
 from switch_core.authz import Principal
-from switch_core.bridges.agent.protocol.agent_core import AgentCore
 from switch_core.chats.service import ChatService
-from switch_core.config import SwitchConfig
 from switch_core.db.models import User, require_tenant_id, room_agents
 from switch_core.gateway.auth import get_current_user, get_tenant_is_admin
 from switch_core.gateway.chats import get_chat_service
-from switch_core.gateway.dependencies import get_config, get_protocol, get_session
+from switch_core.gateway.dependencies import get_session
 
 logger = logging.getLogger(__name__)
 
@@ -40,9 +38,6 @@ class OwnershipTransferResponse(BaseModel):
     kind: str
     id: str
     owner_id: str
-    # True for an agent: its API key was re-issued to the new owner, and the
-    # agent has to be reconnected with it.
-    agent_key_reissued: bool
 
 
 @router.post("/ownership/transfer")
@@ -51,9 +46,7 @@ async def transfer(
     session: Annotated[AsyncSession, Depends(get_session)],
     user: Annotated[User, Depends(get_current_user)],
     is_admin: Annotated[bool, Depends(get_tenant_is_admin)],
-    protocol: Annotated[AgentCore, Depends(get_protocol)],
     chat_service: Annotated[ChatService, Depends(get_chat_service)],
-    config: Annotated[SwitchConfig, Depends(get_config)],
 ) -> OwnershipTransferResponse:
     """Make another current member of this workspace the owner of an agent,
     room, package, reference, reference type, library document or template.
@@ -72,7 +65,6 @@ async def transfer(
             resource_id=req.id,
             new_owner_id=req.new_owner_id,
             caller=Principal(user.id, is_admin),
-            keyring=config.keyring,
         )
     except TransferRefused as refused:
         await session.rollback()
@@ -88,12 +80,6 @@ async def transfer(
         )
     await session.commit()
 
-    if done.retired_key_hash is not None:
-        protocol.api_key_cache.invalidate(done.retired_key_hash)
-        protocol.api_key_cache.invalidate_agent(done.resource_id)
-        # Its connections authenticated with the old key when they opened.
-        # After the key is dropped, so a client told cannot open another.
-        await protocol.connections.agent_key_reissued(done.resource_id)
     # A chat membership held only because its holder owned this agent goes
     # with the ownership.
     await chat_service.sync_rooms(tenant_id, rooms)
@@ -109,5 +95,4 @@ async def transfer(
         kind=done.kind,
         id=done.resource_id,
         owner_id=done.new_owner_id,
-        agent_key_reissued=done.retired_key_hash is not None,
     )

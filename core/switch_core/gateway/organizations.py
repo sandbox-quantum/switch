@@ -40,8 +40,7 @@ from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.authz import ORGANIZATION_ADMIN_ROLE, administers_tenant
-from switch_core.bridges.agent.protocol.agent_core import AgentCore
-from switch_core.bridges.agent.registration_bootstrap import (
+from switch_core.bridges.agent.bootstrap_owner import (
     SERVICE_ACCOUNT_ADMIN_REFUSAL,
     is_bootstrap_owner,
 )
@@ -105,7 +104,6 @@ from switch_core.gateway.dependencies import (
     get_organization_admin_notices,
     get_organization_directory,
     get_organization_store,
-    get_protocol,
     get_room_store,
     get_session,
     get_session_factory,
@@ -1238,8 +1236,8 @@ async def _remove_from_workspaces(
 
     Owning agents was refused before the directory was asked
     (`_check_can_leave_workspaces`). One registered since, which their
-    membership lock now holds off, keeps the keys it signs in with, as the
-    mirror does, and the warning says so."""
+    membership lock now holds off, stays, as the mirror leaves it, and the
+    warning says so."""
     warnings: list[str] = []
     for tenant in workspaces:
         async with tenant_session(session_factory, tenant.id) as bound:
@@ -1257,7 +1255,6 @@ async def _remove_from_workspaces(
                 membership,
                 actor_id=actor_id,
                 details={"reason": "removed_from_organization"},
-                keep_agent_keys=owns_agents,
             )
             report_workspace_leave(
                 bound,
@@ -1269,8 +1266,7 @@ async def _remove_from_workspaces(
             warning = await revocation.finish(bound, user_id, removal.revoked)
         if owns_agents:
             warnings.append(
-                f"{tenant.name}: they own agents here, which keep the keys they "
-                "use; transfer or delete them."
+                f"{tenant.name}: they own agents here; transfer or delete them."
             )
         if warning:
             warnings.append(f"{tenant.name}: {warning}")
@@ -1355,7 +1351,6 @@ async def update_organization_member_role(
     agent_store: Annotated[AgentStore, Depends(get_agent_store)],
     api_key_store: Annotated[ApiKeyStore, Depends(get_api_key_store)],
     broker: Annotated[ServiceBroker, Depends(get_service_broker)],
-    protocol: Annotated[AgentCore, Depends(get_protocol)],
     admin_token: Annotated[AdminToken, Depends(signed_in_admin_token)],
     notices: Annotated[
         OrganizationAdminNotices, Depends(get_organization_admin_notices)
@@ -1439,7 +1434,6 @@ async def update_organization_member_role(
                     agent_store=agent_store,
                     api_key_store=api_key_store,
                     broker=broker,
-                    protocol=protocol,
                     sign_in_flows=request.app.state.sign_in_flows,
                 ),
             )
@@ -1529,7 +1523,6 @@ async def remove_organization_member(
     agent_store: Annotated[AgentStore, Depends(get_agent_store)],
     api_key_store: Annotated[ApiKeyStore, Depends(get_api_key_store)],
     broker: Annotated[ServiceBroker, Depends(get_service_broker)],
-    protocol: Annotated[AgentCore, Depends(get_protocol)],
     admin_token: Annotated[AdminToken, Depends(signed_in_admin_token)],
     notices: Annotated[
         OrganizationAdminNotices, Depends(get_organization_admin_notices)
@@ -1581,7 +1574,6 @@ async def remove_organization_member(
         agent_store=agent_store,
         api_key_store=api_key_store,
         broker=broker,
-        protocol=protocol,
         sign_in_flows=request.app.state.sign_in_flows,
     )
 

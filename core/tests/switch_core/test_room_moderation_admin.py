@@ -33,7 +33,6 @@ def _config() -> SwitchConfig:
         db_password="unused",
         db_name="unused",
         id_server_name="test",
-        agent_registration_token="unused",
         secret_keys="test:xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
         gateway_admin_email="admin@switch.local",
         gateway_admin_password="unused",

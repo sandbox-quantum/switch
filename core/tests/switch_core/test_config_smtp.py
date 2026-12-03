@@ -9,7 +9,6 @@ _BASE_KWARGS = dict(
     db_password="pw",
     db_name="switch",
     id_server_name="switch.local",
-    agent_registration_token="token",
     secret_keys="test:xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
     gateway_admin_email="admin@example.com",
     gateway_admin_password="pw",

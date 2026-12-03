@@ -247,7 +247,6 @@ def _environment(config: SwitchConfig) -> dict[str, str]:
         "DB_PASSWORD": config.db_password,
         "DB_NAME": config.db_name,
         "ID_SERVER_NAME": config.id_server_name,
-        "AGENT_REGISTRATION_TOKEN": config.agent_registration_token,
         "SECRET_KEYS": config.secret_keys,
         "GATEWAY_ADMIN_EMAIL": config.gateway_admin_email,
         "GATEWAY_ADMIN_PASSWORD": config.gateway_admin_password,

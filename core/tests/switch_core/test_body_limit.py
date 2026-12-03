@@ -142,7 +142,6 @@ _BASE_SETTINGS = dict(
     db_user="postgres",
     db_name="switch",
     id_server_name="switch.local",
-    agent_registration_token="token",
     secret_keys="test:xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
     gateway_admin_email="admin@example.com",
     db_password="placeholder",  # gitleaks:allow
@@ -172,6 +171,16 @@ def test_the_old_request_cap_name_is_still_read_with_a_warning(
     assert "ATTACHMENT_UPLOAD_MAX_BYTES is no longer read" in warnings
 
 
+def test_a_leftover_registration_token_is_warned_about_and_ignored(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("AGENT_REGISTRATION_TOKEN", "left-over-token")
+    config = SwitchConfig(**_BASE_SETTINGS)  # type: ignore[arg-type]
+    assert not hasattr(config, "agent_registration_token")
+    warnings = " ".join(deprecated_env_names())
+    assert "AGENT_REGISTRATION_TOKEN is no longer read" in warnings
+
+
 class _Config:
     agent_auth_cache_ttl_seconds = 1
     agent_auth_cache_max_entries = 16
@@ -188,14 +197,11 @@ class _Config:
     db_max_overflow = 10
     agent_pool_share = 0.5
     agent_requests_per_caller = 4
-    agent_unknown_token_lookups = 4
     agent_open_caller_share = 0.5
     quota_agents_per_user = 100
     quota_agents_per_workspace = 500
-    quota_subagents_per_agent = 100
     quota_rooms_per_workspace = 5000
     quota_rooms_per_user_per_hour = 100
-    quota_api_keys_per_user = 50
     quota_controllers_per_user = 20
     quota_enrollment_codes_per_user = 10
 
@@ -214,7 +220,6 @@ def _bridge_app() -> FastAPI:
             object(), sequence_base=0, rooms=QuietRooms(), session_slots=None
         ),  # type: ignore[arg-type]
         resource_service=object(),  # type: ignore[arg-type]
-        api_key_store=object(),  # type: ignore[arg-type]
         external_user_store=object(),  # type: ignore[arg-type]
         bridge_store=object(),  # type: ignore[arg-type]
         session_factory=object(),

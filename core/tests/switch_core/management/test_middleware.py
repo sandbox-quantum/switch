@@ -18,13 +18,11 @@ import jwt
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from switch_core.bridges.agent.api_key_cache import ApiKeyCache
 from switch_core.bridges.agent.app import create_agent_bridge_app
 from switch_core.bridges.agent.auth import BearerAuthMiddleware, ControllerPrincipal
 from switch_core.bridges.agent.protocol.event_buffer import EventBuffer
 from switch_core.db.models import TENANT_ZERO_ID, Tenant
 from switch_core.db.stores.agent_store import AgentStore
-from switch_core.db.stores.api_key_store import ApiKeyStore
 from switch_core.keys import Keyring
 from switch_core.management import tokens
 from switch_core.management.auth import ManagementAuthenticator
@@ -59,8 +57,6 @@ def _middleware(
     mw = BearerAuthMiddleware(
         _app,
         agent_store=AgentStore(),
-        api_key_store=ApiKeyStore(),
-        api_key_cache=ApiKeyCache(ttl_seconds=5, max_entries=8),
         session_factory=harness.session_factory,
         controller_auth=controller_auth,
     )
@@ -288,10 +284,8 @@ class TestWithoutManagementInstalled:
             oauth_audience = None
             quota_agents_per_user = 100
             quota_agents_per_workspace = 500
-            quota_subagents_per_agent = 100
             quota_rooms_per_workspace = 5000
             quota_rooms_per_user_per_hour = 100
-            quota_api_keys_per_user = 50
             quota_controllers_per_user = 20
             quota_enrollment_codes_per_user = 10
             oauth_verify_issuer = True
@@ -301,7 +295,6 @@ class TestWithoutManagementInstalled:
             db_max_overflow = 10
             agent_pool_share = 0.5
             agent_requests_per_caller = 4
-            agent_unknown_token_lookups = 4
             agent_open_caller_share = 0.5
 
         app, _ = create_agent_bridge_app(
@@ -315,7 +308,6 @@ class TestWithoutManagementInstalled:
                 object(), sequence_base=0, rooms=QuietRooms(), session_slots=None
             ),  # type: ignore[arg-type]
             resource_service=object(),  # type: ignore[arg-type]
-            api_key_store=object(),  # type: ignore[arg-type]
             external_user_store=object(),  # type: ignore[arg-type]
             bridge_store=object(),  # type: ignore[arg-type]
             session_factory=object(),

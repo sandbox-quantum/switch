@@ -18,13 +18,6 @@ first:
 - an agent that signs in with an OAuth client of its own holds a credential
   this module does not rotate.
 
-What is left is the agent's API key, which its owner can reveal. It is
-re-issued to the new owner, so a copy the previous owner holds stops working.
-The agent's open connections authenticated with the old key, so their rows go
-in the same transaction, and the caller ends them in every process once it has
-committed (`AgentConnectionRegistry.agent_key_reissued`): the agent has to be
-reconnected with the new key.
-
 The thing's row is locked before anything is checked and held until the caller
 commits, so two transfers of the same thing take turns, and the second is
 judged on the owner the first left. The new owner's membership row is locked
@@ -34,8 +27,6 @@ removed cannot be handed an agent between the removal's check and its commit.
 
 from __future__ import annotations
 
-import hashlib
-import secrets
 from collections.abc import Collection
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal, cast, get_args
@@ -48,7 +39,6 @@ from switch_core.db.audit import AuditAction, record_audit_event
 from switch_core.db.models import (
     Agent,
     AgentDefinition,
-    ApiKey,
     Document,
     Package,
     Reference,
@@ -59,13 +49,10 @@ from switch_core.db.models import (
     TenantMember,
     User,
 )
-from switch_core.db.stores.agent_connection_store import AgentConnectionStore
 from switch_core.db.stores.room_store import RoomStore
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
-
-    from switch_core.keys import Keyring
 
 TransferKind = Literal[
     "agent",
@@ -106,9 +93,6 @@ class Transferred:
     resource_id: str
     previous_owner_id: str | None
     new_owner_id: str
-    # The hash of the agent key that stopped working, for the caller to drop
-    # from its cache once this has committed. None for anything but an agent.
-    retired_key_hash: str | None
 
 
 async def _load(
@@ -297,34 +281,6 @@ async def _refuse(
             )
 
 
-@dataclass(frozen=True)
-class ReissuedKey:
-    """An agent's key given a new secret: its row, the retired secret's hash
-    for the caller to drop from the key cache, and the new secret."""
-
-    key: ApiKey
-    retired_hash: str
-    plaintext: str
-
-
-async def reissue_agent_key(
-    session: AsyncSession, agent: Agent, keyring: Keyring
-) -> ReissuedKey:
-    """Give the agent's key a new secret, on `session`. The row keeps its id,
-    so everything naming the key still does; the old secret matches nothing
-    once the caller commits. The caller also deletes the agent's connection
-    rows and, once committed, ends its connections
-    (`AgentConnectionRegistry.agent_key_reissued`)."""
-    key = await session.get(ApiKey, agent.api_key_id, with_for_update=True)
-    if key is None:
-        raise RuntimeError(f"Agent {agent.id} has no API key row {agent.api_key_id}")
-    retired = key.key_hash
-    plaintext = secrets.token_urlsafe(32)
-    key.key_hash = hashlib.sha256(plaintext.encode()).hexdigest()
-    key.encrypted_key = keyring.encrypt(plaintext)
-    return ReissuedKey(key=key, retired_hash=retired, plaintext=plaintext)
-
-
 async def transfer_ownership(
     session: AsyncSession,
     *,
@@ -333,12 +289,9 @@ async def transfer_ownership(
     resource_id: str,
     new_owner_id: str,
     caller: Principal,
-    keyring: Keyring,
 ) -> Transferred:
     """Make `new_owner_id` the owner, on `session`, with its audit event; the
-    caller commits, and for an agent then ends its connections
-    (`AgentConnectionRegistry.agent_key_reissued`). Raises `TransferRefused`
-    and changes nothing otherwise."""
+    caller commits. Raises `TransferRefused` and changes nothing otherwise."""
     if kind not in TRANSFER_KINDS:
         raise TransferRefused(
             400,
@@ -377,7 +330,7 @@ async def transfer_ownership(
             "suspension first.",
         )
     if new_owner_id == caller.id:
-        # An admin taking someone's agent would also take its key.
+        # An admin may manage someone's things, but not make them their own.
         raise TransferRefused(
             403,
             f"You can't transfer someone else's {label} to yourself. "
@@ -385,14 +338,6 @@ async def transfer_ownership(
         )
     await _refuse(session, tenant_id, kind, resource, new_owner_id, caller)
 
-    retired: str | None = None
-    if isinstance(resource, Agent):
-        reissued = await reissue_agent_key(session, resource, keyring)
-        reissued.key.user_id = new_owner_id
-        retired = reissued.retired_hash
-        await AgentConnectionStore().delete_agent(
-            session, tenant_id=tenant_id, agent_id=resource.id
-        )
     resource.owner_id = new_owner_id
     await session.flush()
     if isinstance(resource, Room):
@@ -408,7 +353,6 @@ async def transfer_ownership(
         details={
             "from": previous,
             "to": new_owner_id,
-            "agent_key_reissued": retired is not None,
         },
     )
     return Transferred(
@@ -416,7 +360,6 @@ async def transfer_ownership(
         resource_id=resource_id,
         previous_owner_id=previous,
         new_owner_id=new_owner_id,
-        retired_key_hash=retired,
     )
 
 
@@ -481,7 +424,6 @@ async def hand_over_everything(
                     "from": previous_owner_id,
                     "to": heir_id,
                     "reason": reason,
-                    "agent_key_reissued": False,
                 },
             )
             handed[kind] = handed.get(kind, 0) + 1

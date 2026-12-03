@@ -55,7 +55,6 @@ def _effects(harness: Harness) -> SuspensionEffects:
     return SuspensionEffects(
         session_factory=harness.session_factory,
         connections=harness.protocol.connections,
-        api_key_cache=harness.cache,
         broker=harness.broker,
         management=harness.management.service,
     )

@@ -34,7 +34,6 @@ from switch_core.db.auth_rows_notify_ddl import (
 from switch_core.db.models import TENANT_ZERO_ID, Agent, AgentController
 from switch_core.db.session_scope import tenant_session
 from switch_core.db.stores.agent_store import AgentStore
-from switch_core.db.stores.api_key_store import ApiKeyStore
 from switch_core.signals import SIGNAL_CHANNEL
 from tests.switch_core.management.harness import (
     EnrolledController,
@@ -95,8 +94,6 @@ def middleware(harness: Harness) -> BearerAuthMiddleware:
     return BearerAuthMiddleware(
         _app,
         agent_store=AgentStore(),
-        api_key_store=ApiKeyStore(),
-        api_key_cache=harness.cache,
         session_factory=harness.session_factory,
         controller_auth=harness.management.authenticator,
     )

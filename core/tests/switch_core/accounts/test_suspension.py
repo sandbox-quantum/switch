@@ -2,16 +2,16 @@
 
 Against real Postgres: what the suspension writes, what the bearer middleware
 then refuses, the connections it ends and the service tokens it queues, who
-may lift it, and that lifting it lets the same credentials in again.
+may lift it, and that lifting it lets the same credentials in again. An
+agent's credential here is a token from its OIDC client, which the middleware
+reads the agent for on every request.
 """
 
 from __future__ import annotations
 
-import hashlib
 import json
 from datetime import UTC, datetime, timedelta
-from types import SimpleNamespace
-from typing import Any, cast
+from typing import Any
 
 import pytest
 from fastapi import HTTPException
@@ -30,23 +30,18 @@ from switch_core.accounts.suspension import (
     unsuspend_agent,
     unsuspend_user,
 )
-from switch_core.bridges.agent.api_key_cache import ApiKeyCache
 from switch_core.bridges.agent.auth import BearerAuthMiddleware
 from switch_core.bridges.agent.protocol.agent_connections import (
     AGENT_SUSPENDED,
-    KEY_REISSUED,
     AgentConnectionRegistry,
     ClientDeclaration,
 )
-from switch_core.bridges.agent.protocol.agent_core import AgentCore
 from switch_core.bridges.agent.protocol.positions import OWN_EVENTS
-from switch_core.config import SwitchConfig
 from switch_core.db.models import (
     TENANT_ZERO_ID,
     Agent,
     AgentConnectionRecord,
     AgentDefinition,
-    ApiKey,
     AuditEvent,
     ServerAuditEvent,
     ServiceTokenIssuance,
@@ -57,47 +52,33 @@ from switch_core.db.models import (
 from switch_core.db.session_scope import tenant_session
 from switch_core.db.stores.agent_connection_store import AgentConnectionStore
 from switch_core.db.stores.agent_store import AgentStore
-from switch_core.db.stores.api_key_store import ApiKeyStore
 from switch_core.db.stores.user_store import UserStore
-from switch_core.gateway.agent_key_rotation import rotate_agent_key
 from switch_core.gateway.auth import refuse_suspended_account
 from switch_core.management.schemas import assignment_entry
 from switch_core.tenant_context import tenant_scope
-from tests.conftest import TEST_KEYRING
 from tests.switch_core.gateway.agent_route_harness import add_agent, add_user
 
 TENANT = TENANT_ZERO_ID
 
 
-def _hash(token: str) -> str:
-    return hashlib.sha256(token.encode()).hexdigest()
-
-
 async def _agent(session: AsyncSession, name: str, owner: User) -> Agent:
-    """An agent of `owner` whose key is the token `tok-<name>`."""
+    """An agent of `owner` whose OIDC client hands out the token `tok-<name>`."""
     agent = await add_agent(session, name=name, owner_id=owner.id)
-    key = await session.get(ApiKey, agent.api_key_id)
-    assert key is not None
-    key.key_hash = _hash(f"tok-{name}")
+    agent.oauth_client_id = f"client-{name}"
     await session.flush()
     return agent
 
 
-async def _registration_key(session: AsyncSession, owner: User, token: str) -> None:
-    session.add(
-        ApiKey(
-            user_id=owner.id,
-            key_hash=_hash(token),
-            encrypted_key="enc",
-            label="registration",
-            type="registration",
-        )
-    )
-    await session.flush()
+class _Issuer:
+    """Signs `tok-<name>` for the OIDC client `client-<name>`."""
+
+    def validate(self, token: str) -> dict[str, Any]:
+        assert token.startswith("tok-")
+        return {"azp": f"client-{token.removeprefix('tok-')}"}
 
 
 def _middleware(
-    session_factory: async_sessionmaker[AsyncSession], cache: ApiKeyCache
+    session_factory: async_sessionmaker[AsyncSession],
 ) -> tuple[BearerAuthMiddleware, list[str]]:
     reached: list[str] = []
 
@@ -108,9 +89,8 @@ def _middleware(
         BearerAuthMiddleware(
             _app,
             agent_store=AgentStore(),
-            api_key_store=ApiKeyStore(),
-            api_key_cache=cache,
             session_factory=session_factory,
+            oidc_validator=_Issuer(),  # type: ignore[arg-type]
         ),
         reached,
     )
@@ -162,13 +142,11 @@ class _Management:
 def _effects(
     session_factory: async_sessionmaker[AsyncSession],
     registry: AgentConnectionRegistry,
-    cache: ApiKeyCache,
     management: _Management,
 ) -> SuspensionEffects:
     return SuspensionEffects(
         session_factory=session_factory,
         connections=registry,
-        api_key_cache=cache,
         broker=None,
         management=management,
     )
@@ -241,11 +219,9 @@ class TestSuspendingAnAgent:
             await session.commit()
         registry = AgentConnectionRegistry()
         conn = _open(registry, agent.id)
-        cache = ApiKeyCache(ttl_seconds=5, max_entries=8)
-        mw, reached = _middleware(session_factory, cache)
+        mw, reached = _middleware(session_factory)
         post = f"/agents/{agent.id}/ops/post_message"
         assert await _dispatch(mw, "tok-helper", post) == []
-        assert cache.get(_hash("tok-helper")) is not None
         management = _Management()
 
         async with session_factory() as session:
@@ -258,13 +234,10 @@ class TestSuspendingAnAgent:
             )
             await session.commit()
         with tenant_scope(TENANT):
-            await _effects(session_factory, registry, cache, management).committed(
-                changes
-            )
+            await _effects(session_factory, registry, management).committed(changes)
 
         assert conn.closure == AGENT_SUSPENDED
         assert not registry.is_live(agent.id)
-        assert cache.get(_hash("tok-helper")) is None
         assert _refusal(await _dispatch(mw, "tok-helper", post)) == (
             403,
             "agent_suspended",
@@ -340,7 +313,7 @@ class TestSuspendingAnAgent:
                 == "running"
             )
 
-    async def test_lifting_it_lets_the_same_key_in_again(
+    async def test_lifting_it_lets_the_same_credential_in_again(
         self, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:
         async with session_factory() as session:
@@ -354,11 +327,9 @@ class TestSuspendingAnAgent:
                 reason="check",
             )
             await session.commit()
-        cache = ApiKeyCache(ttl_seconds=5, max_entries=8)
-        mw, reached = _middleware(session_factory, cache)
+        mw, reached = _middleware(session_factory)
         path = f"/agents/{agent.id}/ops"
         assert _refusal(await _dispatch(mw, "tok-helper", path))[0] == 403
-        assert cache.get(_hash("tok-helper")) is None
 
         async with session_factory() as session:
             changes = await unsuspend_agent(
@@ -499,7 +470,7 @@ async def _join(session: AsyncSession, tenant_id: str, user: User, role: str) ->
 
 
 class TestSuspendingAPerson:
-    async def test_their_keys_sessions_and_agents_are_refused_until_it_is_lifted(
+    async def test_their_sessions_and_agents_are_refused_until_it_is_lifted(
         self, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:
         async with session_factory() as session:
@@ -507,7 +478,6 @@ class TestSuspendingAPerson:
             await _join(session, TENANT, person, "member")
             await _agent(session, "first", person)
             second = await _agent(session, "second", person)
-            await _registration_key(session, person, "reg-person")
             await session.commit()
             version = person.session_version
         async with session_factory() as session:
@@ -520,8 +490,7 @@ class TestSuspendingAPerson:
                 reason="separately",
             )
             await session.commit()
-        cache = ApiKeyCache(ttl_seconds=5, max_entries=8)
-        mw, _ = _middleware(session_factory, cache)
+        mw, _ = _middleware(session_factory)
         assert await _dispatch(mw, "tok-first", "/agents/x/ops") == []
 
         done = await suspend_user(
@@ -532,7 +501,7 @@ class TestSuspendingAPerson:
         )
         registry = AgentConnectionRegistry()
         with tenant_scope(TENANT):
-            await _effects(session_factory, registry, cache, _Management()).committed(
+            await _effects(session_factory, registry, _Management()).committed(
                 done.changes
             )
 
@@ -542,10 +511,6 @@ class TestSuspendingAPerson:
         assert _refusal(await _dispatch(mw, "tok-first", "/agents/x/ops")) == (
             403,
             "agent_suspended",
-        )
-        assert _refusal(await _dispatch(mw, "reg-person", "/agents/register")) == (
-            403,
-            "account_suspended",
         )
         async with session_factory() as session:
             stored = await session.get(User, person.id, populate_existing=True)
@@ -578,7 +543,6 @@ class TestSuspendingAPerson:
 
         assert lifted.changes.agents == {TENANT: [first_id]}
         assert await _dispatch(mw, "tok-first", "/agents/x/ops") == []
-        assert await _dispatch(mw, "reg-person", "/agents/register") == []
         assert _refusal(await _dispatch(mw, "tok-second", "/agents/x/ops")) == (
             403,
             "agent_suspended",
@@ -681,67 +645,3 @@ class TestSuspendingAPerson:
 
         assert own.value.status == 400
         assert theirs.value.status == 403
-
-
-class TestRotatingAnAgentsKey:
-    async def test_the_old_key_is_refused_and_its_connections_closed(
-        self, session_factory: async_sessionmaker[AsyncSession]
-    ) -> None:
-        async with session_factory() as session:
-            owner = await add_user(session, name="owner")
-            agent = await _agent(session, "helper", owner)
-            await _record_connection(session, agent.id)
-            await session.commit()
-        registry = AgentConnectionRegistry()
-        conn = _open(registry, agent.id)
-        cache = ApiKeyCache(ttl_seconds=5, max_entries=8)
-        mw, reached = _middleware(session_factory, cache)
-        path = f"/agents/{agent.id}/ops"
-        assert await _dispatch(mw, "tok-helper", path) == []
-
-        async with session_factory() as session:
-            rotated = await rotate_agent_key(
-                agent.id,
-                session=session,
-                user=owner,
-                is_admin=False,
-                protocol=cast(
-                    AgentCore,
-                    SimpleNamespace(api_key_cache=cache, connections=registry),
-                ),
-                config=cast(SwitchConfig, SimpleNamespace(keyring=TEST_KEYRING)),
-            )
-
-        assert conn.closure == KEY_REISSUED
-        assert (await _dispatch(mw, "tok-helper", path))[0]["status"] == 401
-        assert await _dispatch(mw, rotated.api_key, path) == []
-        assert reached == [path, path]
-        async with session_factory() as session:
-            assert not await session.scalar(
-                select(AgentConnectionRecord.id).where(
-                    AgentConnectionRecord.agent_id == agent.id
-                )
-            )
-            event = await session.scalar(
-                select(AuditEvent).where(AuditEvent.action == "agent.key_rotated")
-            )
-            assert event is not None and event.target_id == agent.id
-
-    async def test_someone_else_may_not_rotate_it(
-        self, session_factory: async_sessionmaker[AsyncSession]
-    ) -> None:
-        async with session_factory() as session:
-            owner = await add_user(session, name="owner")
-            other = await add_user(session, name="other")
-            agent = await _agent(session, "helper", owner)
-            await session.commit()
-            with pytest.raises(HTTPException) as refused:
-                await rotate_agent_key(
-                    agent.id,
-                    session=session,
-                    user=other,
-                    is_admin=False,
-                    protocol=cast(AgentCore, SimpleNamespace()),
-                    config=cast(SwitchConfig, SimpleNamespace(keyring=TEST_KEYRING)),
-                )
-        assert refused.value.status_code == 403

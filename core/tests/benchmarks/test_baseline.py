@@ -30,7 +30,6 @@ import pytest
 from tests.benchmarks.host import (
     BenchWatcher,
     alive,
-    bench_watcher,
     build_bench_bundle,
     controller_connection_id,
     dispatched,
@@ -66,7 +65,24 @@ from tests.benchmarks.workload import (
     score,
 )
 
-pytestmark = [pytest.mark.benchmark, pytest.mark.asyncio(loop_scope="session")]
+#: Why none of this runs now. The watcher below opens the agent's own
+#: connection (`/agents/{id}/connection/ws`) with a credential of the agent's,
+#: and agents no longer have one: each is acted as only by the controller it is
+#: placed on, whose token Switch refuses on the agent's own event and
+#: connection routes (`managed_by_controller`), because a controller takes its
+#: agents' events on its one connection. Measuring again needs the benchmark
+#: host (`console/packages/agent-providers/src/host/bench/`) to run behind a
+#: controller's connection, and this module to measure that topology.
+NO_AGENT_CREDENTIAL = (
+    "the watcher topology measured here connects with the agent's own "
+    "credential, which agents no longer have; see NO_AGENT_CREDENTIAL"
+)
+
+pytestmark = [
+    pytest.mark.benchmark,
+    pytest.mark.asyncio(loop_scope="session"),
+    pytest.mark.skip(reason=NO_AGENT_CREDENTIAL),
+]
 
 #: Session counts to measure. One is the floor the topology cannot go below;
 #: fifty is past the point where a per-session cost dominates.
@@ -134,15 +150,7 @@ def _watch(
     home: Path,
     environment: Mapping[str, str],
 ):
-    home.mkdir(parents=True)
-    return bench_watcher(
-        bundle=bundle,
-        home=home,
-        base_url=bench.base_url,
-        agent_id=target.agent_id,
-        api_key=target.api_key,
-        environment=environment,
-    )
+    raise RuntimeError(f"Cannot start a watcher: {NO_AGENT_CREDENTIAL}.")
 
 
 async def _send(

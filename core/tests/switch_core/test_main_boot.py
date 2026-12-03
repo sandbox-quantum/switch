@@ -124,7 +124,6 @@ def _boot_env(tmp_path: Path, db: BootDatabase, port: int) -> dict[str, str]:
         "SERVER_HOST": "127.0.0.1",
         "SERVER_PORT": str(port),
         "SECRET_KEYS": f"boot:{secrets.token_hex(32)}",
-        "AGENT_REGISTRATION_TOKEN": secrets.token_hex(24),
         "CONTROLLER_TOKEN_SECRET": secrets.token_hex(32),
         "ID_SERVER_NAME": "boot-test.invalid",
         "GATEWAY_ADMIN_EMAIL": "boot-admin@example.com",

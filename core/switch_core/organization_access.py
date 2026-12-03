@@ -21,7 +21,6 @@ from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.accounts.transfer import hand_over_everything
-from switch_core.bridges.agent.protocol.agent_core import AgentCore
 from switch_core.connections.broker import ServiceBroker
 from switch_core.connections.sign_in_flows import SignInFlows
 from switch_core.db.audit import AuditAction, record_audit_event
@@ -56,16 +55,13 @@ class AccessRevocation:
     agent_store: AgentStore
     api_key_store: ApiKeyStore
     broker: ServiceBroker
-    protocol: AgentCore
     sign_in_flows: SignInFlows
 
     async def finish(
         self, session: AsyncSession, user_id: str, revoked: RevokedAccess
     ) -> str | None:
         """`finish_revocation`, once the step's transaction has committed."""
-        return await finish_revocation(
-            session, user_id, revoked, protocol=self.protocol, broker=self.broker
-        )
+        return await finish_revocation(session, user_id, revoked, broker=self.broker)
 
 
 async def workspaces_where_they_own_agents(
@@ -126,13 +122,12 @@ async def end_organization_admin_access(
     user_id: str,
     actor_id: str | None,
     details: dict[str, Any],
-    keep_agent_keys: bool,
 ) -> RevokedAccess:
     """In workspace `tenant_id`, bound on `session`, where `user_id` stands
     only as their organization's `org_admin`: remove their keys, service
     connections and sign-ins under way, and revoke the invitations they made
     there (`invitation_revocation.py`), recorded in its audit log with
-    `details`; `keep_agent_keys` as `revoke_workspace_access` has it.
+    `details`.
 
     What they own there passes to an heir, as `remove_membership` does it,
     since they can no longer reach it either. Raises `ServiceError` when a
@@ -143,7 +138,6 @@ async def end_organization_admin_access(
         api_key_store=revocation.api_key_store,
         broker=revocation.broker,
         sign_in_flows=revocation.sign_in_flows,
-        keep_agent_keys=keep_agent_keys,
     )
     heir, handed = await _hand_over_to_heir(
         session,
@@ -168,7 +162,7 @@ async def end_organization_admin_access(
         target_id=user_id,
         details={
             **details,
-            "api_keys_deleted": len(revoked.key_hashes),
+            "api_keys_deleted": revoked.keys_deleted,
             "service_connections_deleted": len(revoked.removed_services),
             "invitations_revoked": invitations,
             "handed_over_to": heir,
@@ -185,13 +179,11 @@ async def remove_membership(
     *,
     actor_id: str | None,
     details: dict[str, Any],
-    keep_agent_keys: bool,
 ) -> MembershipRemoval:
     """Remove `membership` from its workspace, bound on `session`, with the
     member's keys, service connections and sign-ins under way there and the
     invitations they made there (`invitation_revocation.py`), recorded in its
-    audit log with `details`; `keep_agent_keys` as `revoke_workspace_access`
-    has it.
+    audit log with `details`.
 
     What they own there passes to an heir (`removal_heir`), so the workspace
     is not left with rooms, packages and the like owned by someone who can no
@@ -204,7 +196,6 @@ async def remove_membership(
         api_key_store=revocation.api_key_store,
         broker=revocation.broker,
         sign_in_flows=revocation.sign_in_flows,
-        keep_agent_keys=keep_agent_keys,
     )
     heir, handed = await _hand_over_to_heir(
         session,
@@ -230,7 +221,7 @@ async def remove_membership(
         details={
             **details,
             "role": membership.role,
-            "api_keys_deleted": len(revoked.key_hashes),
+            "api_keys_deleted": revoked.keys_deleted,
             "service_connections_deleted": len(revoked.removed_services),
             "invitations_revoked": invitations,
             "handed_over_to": heir,
@@ -337,7 +328,6 @@ async def end_access_through_organization(
                 user_id=user_id,
                 actor_id=actor_id,
                 details=details,
-                keep_agent_keys=False,
             )
             await session.commit()
             warning = await revocation.finish(session, user_id, revoked)

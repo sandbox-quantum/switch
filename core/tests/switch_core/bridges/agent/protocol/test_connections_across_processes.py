@@ -37,7 +37,6 @@ from switch_core.bridges.agent.api.schemas import (
 from switch_core.bridges.agent.protocol.agent_connections import (
     AGENT_SUSPENDED,
     HEARTBEAT_TTL_SECONDS,
-    KEY_REISSUED,
     PROTOCOL_VERSION,
     WORKSPACE_ARCHIVED,
     AgentConnection,
@@ -1325,8 +1324,8 @@ async def _delete_agent_row(session_factory: SessionFactory) -> None:
 
 
 async def _end_agent_rows(session_factory: SessionFactory) -> None:
-    """Delete the agent's connection rows and keep the agent, as handing it to
-    a new owner does when it re-issues the agent's key."""
+    """Delete the agent's connection rows and keep the agent, as archiving its
+    workspace or suspending it does."""
     async with session_factory() as session:
         await AgentConnectionStore().delete_agent(
             session, tenant_id=TENANT_ZERO_ID, agent_id=AGENT
@@ -1346,67 +1345,9 @@ async def _set_workspace_archived(
         await session.commit()
 
 
-class TestAnAgentWhoseKeyWasReissued:
-    """The agent stays, but its connections authenticated with the old key
-    when they opened. They end wherever their sockets are held."""
-
-    async def test_reissued_through_the_other_process_its_connection_closes(
-        self,
-        processes: tuple[Process, Process],
-        session_factory: SessionFactory,
-    ) -> None:
-        a, b = processes
-        told: list[str] = []
-        a.registry.set_ended_elsewhere_listener(told.append)
-        conn = await _open(a)
-        await _eventually(lambda: b.registry.is_live(AGENT))
-
-        await _end_agent_rows(session_factory)
-        with tenant_scope(TENANT_ZERO_ID):
-            await b.registry.agent_key_reissued(AGENT)
-
-        await _eventually(lambda: conn.closure is not None)
-        assert conn.closure == KEY_REISSUED
-        assert told == [AGENT]
-        assert not a.registry.is_live(AGENT)
-        assert not b.registry.is_live(AGENT)
-        async with session_factory() as session:
-            assert await session.get(Agent, AGENT) is not None
-
-    async def test_a_holder_never_told_closes_it_on_its_next_pass(
-        self,
-        processes: tuple[Process, Process],
-        session_factory: SessionFactory,
-    ) -> None:
-        a, _ = processes
-        conn = await _open(a)
-
-        await _end_agent_rows(session_factory)
-        await a.shared.reload_all()
-
-        assert conn.closure is not None
-        assert conn.closure.code == "closed"
-        assert not a.registry.is_live(AGENT)
-
-    async def test_the_agent_reconnects_afterwards(
-        self,
-        processes: tuple[Process, Process],
-        session_factory: SessionFactory,
-    ) -> None:
-        a, b = processes
-        await _open(a)
-        await _end_agent_rows(session_factory)
-        with tenant_scope(TENANT_ZERO_ID):
-            await a.registry.agent_key_reissued(AGENT)
-        assert not a.registry.is_live(AGENT)
-
-        await _open(b)
-        await _eventually(lambda: a.registry.is_live(AGENT))
-
-
 class TestAnAgentWhoseWorkspaceWasArchived:
-    """As for a re-issued key: the rows go, and its connections end wherever
-    their sockets are held, with the ending saying why."""
+    """The rows go, and its connections end wherever their sockets are held,
+    with the ending saying why."""
 
     async def test_archived_through_the_other_process_its_connection_closes(
         self,
@@ -1414,8 +1355,6 @@ class TestAnAgentWhoseWorkspaceWasArchived:
         session_factory: SessionFactory,
     ) -> None:
         a, b = processes
-        told: list[str] = []
-        a.registry.set_ended_elsewhere_listener(told.append)
         conn = await _open(a)
         await _eventually(lambda: b.registry.is_live(AGENT))
 
@@ -1425,7 +1364,6 @@ class TestAnAgentWhoseWorkspaceWasArchived:
 
         await _eventually(lambda: conn.closure is not None)
         assert conn.closure == WORKSPACE_ARCHIVED
-        assert told == [AGENT]
         assert not a.registry.is_live(AGENT)
         assert not b.registry.is_live(AGENT)
 
@@ -1434,9 +1372,9 @@ class TestAnAgentWhoseWorkspaceWasArchived:
         processes: tuple[Process, Process],
         session_factory: SessionFactory,
     ) -> None:
-        """Let in on a key another process remembered a moment longer, its
-        row is written after the archive deleted the others, and nothing is
-        told: the re-check that reads it ends it, wherever its socket is."""
+        """Let in on a credential another process remembered a moment longer,
+        its row is written after the archive deleted the others, and nothing
+        is told: the re-check that reads it ends it, wherever its socket is."""
         a, b = processes
         conn = await _open(a)
         await _eventually(lambda: b.registry.is_live(AGENT))
@@ -1466,8 +1404,8 @@ async def _set_suspended(session_factory: SessionFactory, *, suspended: bool) ->
 
 
 class TestASuspendedAgent:
-    """As for a re-issued key: the rows go, and its connections end wherever
-    their sockets are held, with the ending saying it was suspended."""
+    """The rows go, and its connections end wherever their sockets are held,
+    with the ending saying it was suspended."""
 
     async def test_suspended_through_the_other_process_its_connection_closes(
         self,
@@ -1475,8 +1413,6 @@ class TestASuspendedAgent:
         session_factory: SessionFactory,
     ) -> None:
         a, b = processes
-        told: list[str] = []
-        a.registry.set_ended_elsewhere_listener(told.append)
         conn = await _open(a)
         await _eventually(lambda: b.registry.is_live(AGENT))
 
@@ -1486,7 +1422,6 @@ class TestASuspendedAgent:
 
         await _eventually(lambda: conn.closure is not None)
         assert conn.closure == AGENT_SUSPENDED
-        assert told == [AGENT]
         assert not a.registry.is_live(AGENT)
         assert not b.registry.is_live(AGENT)
 
@@ -1495,12 +1430,10 @@ class TestASuspendedAgent:
         processes: tuple[Process, Process],
         session_factory: SessionFactory,
     ) -> None:
-        """Let in on a key another process remembered a moment longer, or
+        """Let in on a credential another process remembered a moment longer, or
         suspended by the operator's command line while no signal reached
         this process: the re-check that reads its row ends it."""
         a, b = processes
-        told: list[str] = []
-        a.registry.set_ended_elsewhere_listener(told.append)
         conn = await _open(a)
         await _eventually(lambda: b.registry.is_live(AGENT))
         await _set_suspended(session_factory, suspended=True)
@@ -1511,7 +1444,6 @@ class TestASuspendedAgent:
             await _set_suspended(session_factory, suspended=False)
 
         assert conn.closure == AGENT_SUSPENDED
-        assert told == [AGENT]
         assert not a.registry.is_live(AGENT)
         assert not b.registry.is_live(AGENT)
 

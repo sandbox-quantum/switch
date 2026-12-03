@@ -21,7 +21,7 @@ from pydantic_core import PydanticCustomError
 
 from switch_core.addressing import AddressingKind, AddressingPolicy
 from switch_core.box_cluster import box_cluster_on
-from switch_core.bridges.agent.protocol.types import SUBAGENTS_MAX, OverallStatus
+from switch_core.bridges.agent.protocol.types import OverallStatus
 from switch_core.bridges.collaboration.models import (
     BridgeInstallLink,
     ChannelRetirement,
@@ -532,8 +532,8 @@ class AgentSummary(BaseModel):
     # Set when this agent is a child of another (e.g. a Claude Code subagent
     # under the user's main agent). The UI nests children under their parent.
     parent_agent_id: str | None = None
-    # `known_agent_type` is set when this agent was registered via
-    # `/agents/register` with one of the `known_agents()` specs (e.g. "claude-code").
+    # `known_agent_type` is set when this agent was registered with one of
+    # the `known_agents()` specs (e.g. "claude-code").
     # `known_agent_options` is the last validated options payload. Together
     # they let the UI render an "edit options" form against the spec's schema.
     known_agent_type: str | None = None
@@ -840,141 +840,16 @@ class KnownAgentType(BaseModel):
     options_schema: dict[str, Any]
 
 
-class RegisterKnownAgentRequest(BaseModel):
-    agent_type: str
-    name: AgentName
-    description: Description
-    # Optional at registration: an agent may be given its icon later, and a
-    # re-registration that omits it keeps whatever icon the agent already has
-    # rather than clearing it.
-    icon_url: str | None = None
-    # Optional at registration, and re-registration that omits it keeps
-    # whatever the agent already has, exactly like `icon_url`.
-    display_name: str | None = None
-    options: dict[str, Any] = {}
-    overwrite: bool = False
-
-
-class BulkSubagentSpec(BaseModel):
-    """One Claude Code subagent to register under a parent agent.
-
-    `subagent_name` is the bare Claude Code subagent identifier (the `name`
-    frontmatter field, used for the `--agent <name>` launch flag); the Switch
-    agent name is derived server-side as `<parent-name>.<subagent_name>`.
-    """
-
-    subagent_name: str
-    description: Description
-
-
-class RegisterKnownSubagentsRequest(BaseModel):
-    """Register many Claude Code subagents under one parent agent.
-
-    Session-authed counterpart of the agent-bridge `register-known-bulk`
-    endpoint: the caller must own the parent. `options` is the shared base
-    applied to every subagent (the per-subagent `subagent_name` is merged on
-    top); when omitted, each subagent inherits the parent's `channels_enabled`
-    and `repo_dir`.
-    """
-
-    agent_type: str
-    parent_agent_id: str
-    options: dict[str, Any] = {}
-    subagents: list[BulkSubagentSpec] = Field(max_length=SUBAGENTS_MAX)
-    overwrite: bool = False
-
-
-class BulkRegisterResult(BaseModel):
-    subagent_name: str
-    name: str
-    id: str
-    api_key: str
-
-
-class RegisterKnownSubagentsResponse(BaseModel):
-    results: list[BulkRegisterResult]
-
-
 class UpdateAgentOptionsRequest(BaseModel):
     """Full-replacement update of a known-agent's options.
 
     The body must contain every option the spec defines (no partial merge).
     The new options are validated against the spec's `options_schema`, and
     the agent's `integration_profile` is rebuilt from them — keeping the
-    two consistent the same way `register-known` does at registration.
+    two consistent the same way creating a managed agent does.
     """
 
     options: dict[str, Any]
-
-
-class RegisterOtherAgentRequest(BaseModel):
-    name: AgentName
-    description: Description
-    icon_url: str | None = None
-    display_name: str | None = None
-    overwrite: bool = False
-
-
-class RegisterAgentResponse(BaseModel):
-    id: str
-    api_key: str
-    oauth_client_id: str | None = None
-
-
-# ── API Keys ────────────────────────────────────────────────────────────────
-
-
-API_KEY_DEFAULT_LIFETIME_DAYS = 90
-API_KEY_MAX_LIFETIME_DAYS = 365
-
-
-class CreateApiKeyRequest(BaseModel):
-    label: str
-    expires_in_days: (
-        Annotated[int, Field(ge=1, le=API_KEY_MAX_LIFETIME_DAYS)] | Literal["never"]
-    ) = Field(
-        default=API_KEY_DEFAULT_LIFETIME_DAYS,
-        description=(
-            "Days until the key stops working, at most "
-            f"{API_KEY_MAX_LIFETIME_DAYS}, or `never` for a key that does not "
-            "expire."
-        ),
-    )
-
-
-class ApiKeyDetail(BaseModel):
-    id: str
-    label: str
-    type: str
-    # The start of the key's hash, not of the key: a fingerprint to tell keys
-    # apart by, which gives away nothing of the secret to whoever reads it.
-    key_prefix: str
-    created_at: str
-    expires_at: datetime | None
-    owner_id: str
-    owner_name: str
-    # The agent that signs in with it, by its name now: an agent key's label is
-    # the name it registered under. Null for any other key, and for an agent
-    # key whose agent is gone.
-    agent_id: str | None
-    agent_name: str | None
-    # What the caller may do with it: reveal and copy it, their own only; and
-    # delete it, their own, or as an admin anyone's key for adding agents,
-    # unless an agent still holds it (`authz.can_delete_api_key`).
-    can_reveal: bool
-    can_delete: bool
-
-
-class CreateApiKeyResponse(BaseModel):
-    id: str
-    label: str
-    key: str
-    created_at: str
-    expires_at: datetime | None
-
-
-class RevealKeyResponse(BaseModel):
-    key: str
 
 
 # ── Collaborations ───────────────────────────────────────────────────────────
@@ -3139,11 +3014,3 @@ class PersonSuspensionResponse(BaseModel):
     by_role: str | None
     # The agents suspended, or let back in, with the person, by workspace.
     agents: dict[str, list[str]]
-
-
-class RotateAgentKeyResponse(BaseModel):
-    """The agent's new key, shown this once as when the agent was registered.
-    Every connection made with the old key has been closed."""
-
-    agent_id: str
-    api_key: str
