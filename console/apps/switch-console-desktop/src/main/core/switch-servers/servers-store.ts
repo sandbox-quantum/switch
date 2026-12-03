@@ -18,6 +18,7 @@ import {
 import { db } from '@main/db/client';
 import { type SwitchServerRow, switchServers } from '@main/db/schema';
 import { log } from '@main/lib/logger';
+import { shownServerName } from '@shared/core/switch-servers/switch-cloud';
 import {
   normaliseServerUrl,
   sameApiEndpoint,
@@ -51,7 +52,7 @@ function mapRow(row: SwitchServerRow): SwitchServer {
     : null;
   return {
     id: row.id,
-    name: row.name,
+    name: shownServerName(row, namedCloudUrl()),
     url: row.url,
     dashboardUrl: row.dashboardUrl ?? null,
     managed: row.managed,
@@ -60,6 +61,19 @@ function mapRow(row: SwitchServerRow): SwitchServer {
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
   };
+}
+
+/**
+ * Where this build or run says Switch Cloud is, for naming rows: null when it
+ * names none, and when its setting cannot be read — that is raised wherever
+ * the Cloud is offered, not on every read of the server list.
+ */
+function namedCloudUrl(): string | null {
+  try {
+    return switchCloudEndpoint()?.url ?? null;
+  } catch {
+    return null;
+  }
 }
 
 /** The spelling an address is stored and compared in; see {@link normaliseServerUrl}. */
