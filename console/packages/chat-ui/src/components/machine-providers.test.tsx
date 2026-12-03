@@ -178,6 +178,7 @@ describe('GiveMachineLogin', () => {
       ],
       thisComputer: false,
       browser: null,
+      browserNote: null,
       queryKey: KEY,
       give: vi.fn(async () => 'op-9'),
       outcome: vi.fn(async (): Promise<OperationOutcome> => ({ state: 'succeeded' })),
@@ -282,6 +283,19 @@ describe('GiveMachineLogin', () => {
       kind: 'auth-json',
       credential: auth,
     });
+  });
+
+  it('says to update a machine too old for a browser sign-in, beside the key it takes', () => {
+    renderWith(
+      <GiveMachineLogin
+        {...form({ browserNote: 'Update this machine to sign in with a browser.' })}
+      />
+    );
+    expect(screen.getByRole('note')).toHaveTextContent(
+      'Update this machine to sign in with a browser.'
+    );
+    expect(screen.queryByRole('button', { name: 'Start sign-in' })).toBeNull();
+    expect(screen.getByLabelText('API key', { selector: 'input' })).toBeInTheDocument();
   });
 
   describe('signing in through a browser', () => {

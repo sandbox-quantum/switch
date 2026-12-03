@@ -157,6 +157,7 @@ function controller(auth: "ok" | "missing" | "expired", problem?: string): Contr
       ],
     },
     public_key: { alg: "x25519", key: "k", key_id: "id" },
+    browser_sign_in: true,
   } as unknown as Controller;
 }
 
@@ -512,6 +513,31 @@ describe("GetStartedPage", () => {
     expect(field.type).toBe("text");
     fireEvent.click(screen.getByRole("button", { name: "Hide key" }));
     expect(field.type).toBe("password");
+  });
+
+  it("offers Codex on a Switch Cloud too old for a browser sign-in only the API key, and says to update it", async () => {
+    device.snapshot = snapshot({
+      controller: { ...reporting(["claude", "codex"]), browser_sign_in: false } as Controller,
+    });
+    renderPage();
+    await screen.findByText(PROVIDER_ASK);
+    fireEvent.click(screen.getByRole("button", { name: "Sign in to Codex" }));
+    expect(screen.queryByRole("group", { name: "How it signs in" })).toBeNull();
+    expect(screen.queryByLabelText("Sign in with browser")).toBeNull();
+    expect(screen.getByRole("note").textContent).toBe("Update this machine to sign in with a browser.");
+    expect(screen.getByText("Connect Codex with an API key")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Start with Codex" })).toBeNull();
+  });
+
+  it("offers a browser sign-in on a Switch Cloud that has not reported yet", async () => {
+    device.snapshot = snapshot({
+      controller: { ...controller("missing"), status: null, browser_sign_in: false } as Controller,
+    });
+    renderPage();
+    await screen.findByText(PROVIDER_ASK);
+    fireEvent.click(screen.getByRole("button", { name: /Claude/, pressed: false }));
+    expect(screen.getByLabelText("Sign in with browser").getAttribute("aria-pressed")).toBe("true");
+    expect(screen.queryByRole("note")).toBeNull();
   });
 
   it("refuses what isn't an OpenAI key without sending anything", async () => {
@@ -1096,6 +1122,20 @@ describe("GetStartedPage", () => {
       { timeout: 5000 },
     );
   }, 20000);
+
+  it("gives a device of your own too old for a browser sign-in a token, and says to update it", async () => {
+    device.snapshot = snapshot({ available: false, machine: null, controller: null });
+    setControllers([{ ...controller("missing"), browser_sign_in: false }]);
+    renderPage();
+
+    fireEvent.click(await screen.findByRole("button", { name: "Set up AI provider" }, { timeout: 6000 }));
+    fireEvent.click(screen.getByRole("button", { name: /Claude/, pressed: false }));
+    expect(screen.queryByLabelText("Sign in with browser")).toBeNull();
+    expect(screen.getByRole("note").textContent).toBe("Update this machine to sign in with a browser.");
+    expect(screen.getByRole("button", { name: "Setup token" }).getAttribute("aria-pressed")).toBe("true");
+    expect(screen.getByPlaceholderText("Setup token")).toBeTruthy();
+    expect(management.startBrowserSignIn).not.toHaveBeenCalled();
+  });
 
   it("goes back to the providers with the device's reason when the browser sign-in fails", async () => {
     device.snapshot = snapshot({ available: false, machine: null, controller: null });

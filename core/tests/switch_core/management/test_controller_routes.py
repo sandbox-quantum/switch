@@ -769,6 +769,41 @@ class TestStatus:
         assert after_changed[0] == 4
         assert after_changed[2] != settled[2]
 
+    async def test_a_report_with_features_the_row_lacks_is_stored(
+        self, harness: Harness
+    ) -> None:
+        """A report sent before the row kept features (the same status, the
+        column still null) is stored again rather than skipped as unchanged."""
+        owner = await add_member(harness.session_factory, "ada")
+        async with harness.client() as client:
+            controller = await enroll_console(harness, client, owner)
+            await report_status(client, controller, 1)
+            harness.clock.advance(seconds=61)
+            await report_status(client, controller, 2)
+            async with tenant_session(
+                harness.session_factory, TENANT_ZERO_ID
+            ) as session:
+                await session.execute(
+                    update(AgentController)
+                    .where(AgentController.id == controller.controller_id)
+                    .values(features=None)
+                )
+                await session.commit()
+            settled = await _report_row(harness, controller)
+            before = await client.get(
+                "/gateway/management/controllers", cookies=cookies_for(owner)
+            )
+            harness.clock.advance(seconds=60)
+            await report_status(client, controller, 3)
+            stored = await _report_row(harness, controller)
+            after = await client.get(
+                "/gateway/management/controllers", cookies=cookies_for(owner)
+            )
+        assert before.json()[0]["browser_sign_in"] is False
+        assert stored[0] == 3
+        assert stored[2] != settled[2]
+        assert after.json()[0]["browser_sign_in"] is True
+
     async def test_an_unchanged_report_is_stored_once_the_stored_one_is_old(
         self, harness: Harness
     ) -> None:

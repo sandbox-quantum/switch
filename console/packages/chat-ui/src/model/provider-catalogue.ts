@@ -114,6 +114,25 @@ export function browserSignInKind(provider: string, cloud: boolean): LoginKindOp
   return { value: 'browser', label: 'Sign in with browser' };
 }
 
+/** Said where a machine's controller is too old to sign `provider` in through a browser. */
+export const BROWSER_SIGN_IN_UPDATE_NOTE = 'Update this machine to sign in with a browser.';
+
+/**
+ * Signing in through a browser on a machine, where it can be: offered
+ * (`kind`) only where the provider signs in that way and the machine's
+ * controller says it can (`machineCan`, the server's `browser_sign_in`).
+ * Where only the controller stands in the way, `note` says to update it.
+ */
+export function browserSignInOffer(
+  provider: string,
+  cloud: boolean,
+  machineCan: boolean
+): { kind: LoginKindOption | null; note: string | null } {
+  const kind = browserSignInKind(provider, cloud);
+  if (kind === null) return { kind: null, note: null };
+  return machineCan ? { kind, note: null } : { kind: null, note: BROWSER_SIGN_IN_UPDATE_NOTE };
+}
+
 /** What to give for a login of `kind`, for the provider called `name`. */
 export function loginHint(
   provider: string,

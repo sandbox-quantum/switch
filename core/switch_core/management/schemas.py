@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import re
 from datetime import UTC, datetime
-from typing import Any, Literal, Self
+from typing import Annotated, Any, Literal, Self
 
 from pydantic import (
     BaseModel,
@@ -24,6 +24,7 @@ from pydantic import (
     Field,
     ModelWrapValidatorHandler,
     StrictBool,
+    StringConstraints,
     field_validator,
     model_validator,
 )
@@ -60,6 +61,17 @@ MAX_STATUS_BYTES = 64 * 1024
 MAX_OPERATION_OUTPUT_BYTES = 64 * 1024
 MAX_OPERATION_MESSAGE_CHARS = 2_000
 MAX_OPERATION_CODE_CHARS = 64
+
+# What a controller says it can do, in its status (`controller.features`), so
+# Core offers only what it accepts: every controller reports the same version.
+# Absent from a controller older than the field, which can do none of them.
+MAX_CONTROLLER_FEATURES = 32
+CONTROLLER_FEATURE_PATTERN = r"^[a-z0-9][a-z0-9._-]{0,63}$"
+ControllerFeature = Annotated[
+    str, StringConstraints(pattern=CONTROLLER_FEATURE_PATTERN)
+]
+# It runs a `provider.login` with `method: "browser"`.
+BROWSER_SIGN_IN_FEATURE = "provider.login.browser"
 
 # Process states that must carry a reason code.
 FAILED_PROCESS_STATES = frozenset({"crashed", "failed"})
@@ -288,6 +300,11 @@ class StatusControllerInfo(_StatusBody):
     # restart (`switch.hosted.controller_restarts`). Absent from a controller
     # older than this field.
     started_at: datetime | None = None
+    # What it can do (`MAX_CONTROLLER_FEATURES`). Absent from a controller
+    # older than this field.
+    features: list[ControllerFeature] | None = Field(
+        default=None, max_length=MAX_CONTROLLER_FEATURES
+    )
 
 
 class MachineStatus(_StatusBody):
@@ -920,6 +937,7 @@ def controller_view(
         "platform": controller.platform,
         "version": controller.version,
         "release": release_view(controller, release),
+        "browser_sign_in": can_sign_in_through_a_browser(controller),
         "state": state,
         "last_seen_at": wire_time_or_none(controller.last_seen_at),
         "connection": connection_view(controller, leases),
@@ -930,6 +948,13 @@ def controller_view(
         "created_at": wire_time(controller.created_at),
         "revoked_at": wire_time_or_none(controller.revoked_at),
     }
+
+
+def can_sign_in_through_a_browser(controller: AgentController) -> bool:
+    """Whether the controller runs a browser sign-in: one that says so in its
+    status. Which providers it signs in that way is the client's list, as
+    before."""
+    return BROWSER_SIGN_IN_FEATURE in (controller.features or [])
 
 
 def public_key_view(controller: AgentController) -> dict[str, str] | None:

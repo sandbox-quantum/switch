@@ -116,6 +116,7 @@ from switch_core.management.schemas import (
     DefinitionV1,
     StatusReport,
     assignment_entry,
+    can_sign_in_through_a_browser,
     controller_release_view,
     controller_view,
     managed_agent_view,
@@ -987,6 +988,7 @@ class ManagementService:
             seq=report.seq,
             status=new_status,
             version=report.controller.version,
+            features=report.controller.features,
             platform=platform,
             device_hash=new_device_hash,
             seen_at=seen_at,
@@ -1010,6 +1012,7 @@ class ManagementService:
             seq=report.seq,
             status=new_status,
             version=report.controller.version,
+            features=report.controller.features,
             platform=platform,
             device_hash=new_device_hash,
             seen_at=seen_at,
@@ -1141,6 +1144,7 @@ class ManagementService:
         seq: int,
         status: dict[str, Any],
         version: str,
+        features: list[str] | None,
         platform: dict[str, Any],
         device_hash: str | None,
         seen_at: datetime,
@@ -1179,6 +1183,7 @@ class ManagementService:
             return False
         return (
             version == controller.version
+            and features == controller.features
             and platform == controller.platform
             and (device_hash is None or device_hash == controller.device_hash)
             and _status_signature(status) == _status_signature(controller.status)
@@ -2046,6 +2051,13 @@ class ManagementService:
                 reason_codes.VALIDATION_ERROR,
                 f"{provider} can't be signed in through a browser on this device; "
                 "give it a key or token instead.",
+            )
+        if not can_sign_in_through_a_browser(controller):
+            raise ManagementError(
+                409,
+                reason_codes.VALIDATION_ERROR,
+                "This machine's controller is too old to sign in through a "
+                "browser. Give it a key or token instead, or update it.",
             )
         if controller.public_key is None:
             raise ManagementError(
