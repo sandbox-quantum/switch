@@ -812,7 +812,7 @@ class TestDisconnect:
         secret = await _sign_in(adapter, vendor)
         with pytest.raises(
             ConnectionNotRevocable,
-            match="cannot end it. Remove Switch under Connected apps in Example.",
+            match="stays valid there, unused. Remove Switch under Connected apps in Example.",
         ):
             await adapter.revoke_connection(secret, "oauth")
         assert vendor.revoked == []
@@ -1186,7 +1186,7 @@ class TestThroughTheBroker:
             warning = await broker.disconnect(session, owner.id, "example")
 
         assert warning is not None
-        assert "sign-in still works, because Switch cannot end it" in warning
+        assert "Switch cannot end the sign-in at" in warning
         assert "could not revoke" not in warning
         assert not [r for r in caplog.records if r.levelname == "ERROR"]
         assert vendor.revoked == []

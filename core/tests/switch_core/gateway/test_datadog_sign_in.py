@@ -444,8 +444,9 @@ class TestUse:
             )
         assert removed.status_code == 200, removed.text
         assert removed.json()["warning"] == (
-            "Your Datadog sign-in still works, because Switch cannot end it. "
-            "Remove it in Datadog under Personal Settings, Authorized Apps."
+            "Agents no longer have Datadog access. Switch cannot end the sign-in "
+            "at Datadog, so it stays valid there, unused. Remove it in Datadog "
+            "under Personal Settings, Authorized Apps."
         )
         assert await _connection(session_factory, ada.id) is None
 
