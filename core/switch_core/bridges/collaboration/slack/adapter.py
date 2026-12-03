@@ -810,6 +810,15 @@ class SlackAdapter(PlatformAdapter):
             seen = seen.__cause__
         return "transient"
 
+    @classmethod
+    def refused_as_archived(cls, exc: BaseException) -> bool:
+        seen: BaseException | None = exc
+        while seen is not None:
+            if isinstance(seen, SlackApiError):
+                return bool(_slack_response_field(seen, "error") == "is_archived")
+            seen = seen.__cause__
+        return False
+
     draws_session_activity: ClassVar[bool] = True
     separate_attention_slot: ClassVar[bool] = True
     #: `reply_broadcast`: the same message in the thread and in the channel,
@@ -1149,7 +1158,10 @@ class SlackAdapter(PlatformAdapter):
                     pending[:0] = split_markdown(part, _MESSAGE_TEXT_RECOMMENDED)
                     continue
                 if first_ref is None:
-                    logger.error(
+                    # An archived channel is a stale link, not a failure: the
+                    # bridge unlinks the room and says so.
+                    logger.log(
+                        logging.WARNING if refusal == "is_archived" else logging.ERROR,
                         "Slack refused a message for channel %s (%s), so none of "
                         "it was posted",
                         channel_id,
@@ -2742,6 +2754,8 @@ class SlackAdapter(PlatformAdapter):
             # it is in the channel: it is uploaded again later, whole.
             raise
         except SlackApiError as e:
+            if self.refused_as_archived(e):
+                raise
             logger.error(
                 "Failed to upload attachment '%s' to Slack channel %s: %s",
                 filename,
@@ -2820,6 +2834,8 @@ class SlackAdapter(PlatformAdapter):
         except SlackStillRateLimited:
             raise
         except SlackApiError as e:
+            if self.refused_as_archived(e):
+                raise
             logger.error(
                 "Failed to upload %d attachments to Slack channel %s: %s",
                 len(files),
