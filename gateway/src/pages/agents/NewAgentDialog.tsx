@@ -100,18 +100,14 @@ function WebConfirmButton(props: { type: "button"; onClick: () => void; disabled
  * The New agent dialog Switch Console has, on the web: the agent runs on the
  * person's Switch Cloud machine where the server offers one (made and woken
  * here when needed, as Get started does), otherwise on one of their devices; it is created
- * through the dashboard's own routes, and opens once it exists. An admin can
- * still add an agent that runs elsewhere, from a link in the footer.
+ * through the dashboard's own routes, and opens once it exists.
  */
 export function NewAgentDialog({
   open,
   onClose,
-  onAddOutsideAgent,
 }: {
   open: boolean;
   onClose: () => void;
-  /** Opens the dialog for an agent that runs elsewhere; null where the person may not. */
-  onAddOutsideAgent: (() => void) | null;
 }) {
   const [guarded, setGuarded] = useState(false);
   return (
@@ -122,7 +118,7 @@ export function NewAgentDialog({
       <DialogContent className="sm:max-w-2xl">
         {open && (
           <QueryClientProvider client={providersQueryClient}>
-            <NewAgent onClose={onClose} setGuarded={setGuarded} onAddOutsideAgent={onAddOutsideAgent} />
+            <NewAgent onClose={onClose} setGuarded={setGuarded} />
           </QueryClientProvider>
         )}
       </DialogContent>
@@ -133,11 +129,9 @@ export function NewAgentDialog({
 function NewAgent({
   onClose,
   setGuarded,
-  onAddOutsideAgent,
 }: {
   onClose: () => void;
   setGuarded: (guarded: boolean) => void;
-  onAddOutsideAgent: (() => void) | null;
 }) {
   const navigate = useNavigate();
   const { capabilities } = useAuth();
@@ -257,8 +251,8 @@ function NewAgent({
     },
     openAgent: (agentId) => navigate(agentPath(agentId, capabilities)),
     startFromTemplate: () => navigate("/templates"),
-    addExternalAgent: onAddOutsideAgent,
-    showExternalAgentOption: true,
+    addExternalAgent: null,
+    showExternalAgentOption: false,
     addDevice: () => {
       onClose();
       navigate("/settings/devices");

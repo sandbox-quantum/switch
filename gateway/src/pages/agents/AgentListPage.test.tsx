@@ -581,21 +581,19 @@ describe("AgentListPage", () => {
       expect(screen.getByRole("dialog")).toBe(dialog);
     });
 
-    it("offers an admin the dialog for an agent that runs elsewhere, from a link in it", async () => {
+    it("offers an admin no agent that runs elsewhere either", async () => {
       signedInAs("admin", managed);
       answer({
         "GET /agents": [200, []],
-        "GET /agents/known-types": [200, []],
         "GET /management/controllers": [200, []],
         "GET /management/providers": [200, providers],
       });
       show();
 
       fireEvent.click(await screen.findByRole("button", { name: "Add agent" }));
-      fireEvent.click(await screen.findByRole("button", { name: "Add an agent that runs elsewhere" }));
-      // Console's New agent closes, and the dialog for an outside agent opens.
-      await waitFor(() => expect(screen.queryByText("New agent")).toBeNull());
-      expect(await screen.findByRole("heading", { name: "Add agent" })).toBeTruthy();
+      const dialog = await screen.findByRole("dialog");
+      expect(within(dialog).getByText("New agent")).toBeTruthy();
+      expect(within(dialog).queryByText("Add an agent that runs elsewhere")).toBeNull();
     });
   });
 });

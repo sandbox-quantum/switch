@@ -51,8 +51,6 @@ function settingsPath(tab: string | null): string | null {
   switch (tab) {
     case "messaging-apps":
       return "/settings/messaging-apps";
-    case "api-keys":
-      return "/settings/api-keys";
     case "devices":
     case "remote-hosts":
     case "managed-agents":

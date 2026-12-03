@@ -108,7 +108,6 @@ export const PAGES: readonly MatrixPage[] = [
   page("/settings/room-graph", EVERYONE),
   page("/settings/messaging-apps", EVERYONE),
   page("/settings/connectors", EVERYONE),
-  page("/settings/api-keys", EVERYONE),
   page("/settings/guardrails", EVERYONE),
   page("/settings/message-routing", ADMINS, "decision_routing"),
   page("/settings/ai-providers", EVERYONE),
@@ -141,7 +140,6 @@ export const REDIRECTS: readonly MatrixRedirect[] = [
   { from: "/resources/templates/:id", to: "/templates/:id" },
   { from: "/machines", to: "/settings/devices" },
   { from: "/collaborations", to: "/settings/messaging-apps" },
-  { from: "/registration-keys", to: "/settings/api-keys" },
   { from: "/workspace", to: "/settings/users" },
   { from: "/workspace/private-channel-rooms", to: "/settings/general/private-channel-rooms" },
   { from: "/organization", to: "/settings/org" },
@@ -190,7 +188,6 @@ const WORKSPACE_MENU_EVERYONE = [
   "Rooms graph",
   "Messaging apps",
   "Connectors",
-  "API keys",
   "Guardrails",
 ];
 const WORKSPACE_MENU_MEMBER = [...WORKSPACE_MENU_EVERYONE, "AI providers", "Devices", "Your account"];

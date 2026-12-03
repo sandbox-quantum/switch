@@ -5,7 +5,6 @@ import {
   cancelLinkRequest,
   claimBridgeIdentity,
   changePassword,
-  createApiKey,
   createBridge,
   detachLinkedRoom,
   errorText,
@@ -16,10 +15,7 @@ import {
   issueLinkCode,
   logout,
   oidcLoginUrl,
-  registerKnownAgent,
-  registerOtherAgent,
   removeBridgeFromTeam,
-  revealApiKey,
   setDefaultTeamsTeam,
   signOutEverywhere,
 } from "./api";
@@ -313,26 +309,6 @@ describe("logout", () => {
   });
 });
 
-describe("createApiKey", () => {
-  afterEach(() => vi.unstubAllGlobals());
-
-  it.each([[90], [365], ["never" as const]])("sends the chosen lifetime %s", async (lifetime) => {
-    const fetchMock = vi.fn(
-      async () =>
-        new Response(
-          JSON.stringify({ id: "k", label: "l", key: "s", created_at: "c", expires_at: null }),
-          { status: 200 },
-        ),
-    );
-    vi.stubGlobal("fetch", fetchMock);
-
-    await createApiKey("l", lifetime);
-
-    const [, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
-    expect(JSON.parse(init.body as string)).toEqual({ label: "l", expires_in_days: lifetime });
-  });
-});
-
 describe("linking a chat account", () => {
   afterEach(() => vi.unstubAllGlobals());
 
@@ -405,10 +381,6 @@ describe("a write refused as invalid", () => {
   const invalid = { detail: [{ msg: "String should have at most 200 characters" }] };
 
   it.each([
-    ["registerKnownAgent", () => registerKnownAgent("claude-code", "n", "d")],
-    ["registerOtherAgent", () => registerOtherAgent("n", "d")],
-    ["createApiKey", () => createApiKey("l", 90)],
-    ["revealApiKey", () => revealApiKey("k")],
     ["createBridge", () => createBridge("slack", "n", {}, true, false)],
     ["detachLinkedRoom", () => detachLinkedRoom("r1", "r2")],
   ])("%s says what was wrong, not [object Object]", async (_name, send) => {

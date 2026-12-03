@@ -162,12 +162,6 @@ export function TransferOwnershipDialog({
         <DialogContentText sx={{ mb: 2 }}>
           Make another member of this workspace the owner of <b>{resourceLabel}</b>.
         </DialogContentText>
-        {kind === "agent" && (
-          <Alert severity="warning" sx={{ mb: 2 }}>
-            The agent gets a new API key that only the new owner can see. It stops
-            working with the old key until it is reconnected.
-          </Alert>
-        )}
         {members === null && !error ? (
           <CircularProgress size={20} />
         ) : members !== null && candidates.length === 0 ? (

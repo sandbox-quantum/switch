@@ -95,9 +95,9 @@ function workspacesLeft(member: OrganizationMemberEntry, self: boolean): string 
   if (member.workspaces.length === 0) return "";
   const names = member.workspaces.map((w) => w.name).join(", ");
   if (self) {
-    return ` You also leave its workspaces and lose your API keys there: ${names}.`;
+    return ` You also leave its workspaces: ${names}.`;
   }
-  return ` They also leave its workspaces and lose their API keys there: ${names}.`;
+  return ` They also leave its workspaces: ${names}.`;
 }
 
 /** The workspaces someone is in, each with their role there; an org admin in

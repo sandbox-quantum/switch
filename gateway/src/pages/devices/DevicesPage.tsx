@@ -425,7 +425,7 @@ function Devices({
         onSaved={() => void refresh()}
       />
 
-      <NewAgentDialog open={newAgentOpen} onClose={() => setNewAgentOpen(false)} onAddOutsideAgent={null} />
+      <NewAgentDialog open={newAgentOpen} onClose={() => setNewAgentOpen(false)} />
 
       <ConfirmDialog
         open={unmanageOpen}

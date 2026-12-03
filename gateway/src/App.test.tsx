@@ -562,7 +562,6 @@ describe("the layout", () => {
   it("moves today's pages, keeping the query and fragment", async () => {
     const moves: [string, string][] = [
       ["/collaborations?bridge=b1#teams", "/settings/messaging-apps?bridge=b1#teams"],
-      ["/registration-keys", "/settings/api-keys"],
       ["/workspace", "/settings/users"],
       ["/workspace/private-channel-rooms", "/settings/general/private-channel-rooms"],
       ["/resources/templates/tpl-1", "/templates/tpl-1"],
@@ -646,7 +645,6 @@ describe("the layout", () => {
         "Room groups",
         "Rooms graph",
         "Messaging apps",
-        "API keys",
         "Guardrails",
         "Your account",
       ]);
@@ -666,7 +664,6 @@ describe("the layout", () => {
         "Rooms graph",
         "Messaging apps",
         "Connectors",
-        "API keys",
         "Guardrails",
         "Message routing",
         "AI providers",
@@ -718,10 +715,10 @@ describe("the layout", () => {
     });
 
     it("opens on the page last used there", async () => {
-      window.localStorage.setItem("switch.settings.lastPage.workspace", "/settings/api-keys");
+      window.localStorage.setItem("switch.settings.lastPage.workspace", "/settings/room-groups");
       mockFetch(signedInAs("member"));
       renderAt("/settings");
-      await landsOn("/settings/api-keys");
+      await landsOn("/settings/room-groups");
     });
 
     it("opens on General when the page last used there may no longer be opened", async () => {
@@ -743,10 +740,10 @@ describe("the layout", () => {
     });
 
     it("carries a settings page across a workspace switch", async () => {
-      window.sessionStorage.setItem("switch.settings.afterSwitch", "/settings/api-keys");
+      window.sessionStorage.setItem("switch.settings.afterSwitch", "/settings/room-groups");
       mockFetch(signedInAs("member"));
       renderAt("/settings");
-      await landsOn("/settings/api-keys");
+      await landsOn("/settings/room-groups");
       expect(window.sessionStorage.getItem("switch.settings.afterSwitch")).toBeNull();
     });
 
@@ -1185,11 +1182,11 @@ describe("the layout", () => {
 
     it("comes back out on the workspace settings page it was entered from", async () => {
       mockFetch(signedInAs("org_admin"));
-      renderAt("/settings/api-keys");
+      renderAt("/settings/room-groups");
       fireEvent.click(await screen.findByRole("link", { name: "Organization settings" }));
       await landsOn("/settings/org/general");
       fireEvent.click(await screen.findByRole("link", { name: "Back to workspace" }));
-      await landsOn("/settings/api-keys");
+      await landsOn("/settings/room-groups");
     });
 
     it("shows someone it refuses, or a page that is not there, in the workspace's own chrome", async () => {
@@ -1519,8 +1516,8 @@ describe("what the server's answers say about the session", () => {
     mockFetch(signedInAs("member"));
     renderAt("/agents");
     await railLabels();
-    mockFetch({ ...signedInAs("member"), "/api-keys": [200, {}] });
-    await gatewayFetch("/gateway/api-keys", { method: "POST" });
+    mockFetch({ ...signedInAs("member"), "/rooms": [200, {}] });
+    await gatewayFetch("/gateway/rooms", { method: "POST" });
     const [, init] = vi.mocked(fetch).mock.calls[0];
     expect(new Headers(init?.headers).get("X-Switch-Workspace")).toBe("t1");
   });
@@ -1531,7 +1528,7 @@ describe("what the server's answers say about the session", () => {
     await railLabels();
     mockFetch({
       ...signedInAs("member"),
-      "/api-keys": [
+      "/rooms": [
         409,
         {
           detail: {
@@ -1541,7 +1538,7 @@ describe("what the server's answers say about the session", () => {
         },
       ],
     });
-    await gatewayFetch("/gateway/api-keys", { method: "POST" });
+    await gatewayFetch("/gateway/rooms", { method: "POST" });
 
     const banner = await screen.findByText("This tab is showing another workspace. Reload to continue.");
     fireEvent.click(within(banner.closest("[role=alert]") as HTMLElement).getByRole("button", { name: "Reload" }));
