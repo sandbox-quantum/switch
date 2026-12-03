@@ -189,7 +189,8 @@ class OAuthClient(BaseModel):
     authorization server's advertised revocation endpoint instead. A vendor
     with neither needs `remove_access`: where the person removes Switch
     themselves, and what the sign-in does until they do, said whenever Switch
-    drops one it cannot revoke.
+    drops one it cannot revoke. An entry sets it to null, explicitly, where
+    there is nothing for the person to do.
 
     `revocation_ends_grant`: revoking any of an account's sign-ins through
     the client ends all of them, as Google's does. A reconnect to the same
@@ -343,11 +344,12 @@ class OAuthClient(BaseModel):
         if (
             self.revocation_url is None
             and not self.revocation_discovered
-            and self.remove_access is None
+            and "remove_access" not in self.model_fields_set
         ):
             raise ValueError(
                 "a vendor Switch cannot revoke a sign-in at needs remove_access: "
-                "where people remove Switch themselves"
+                "where people remove Switch themselves, or null where they "
+                "have nothing to do"
             )
         return self
 

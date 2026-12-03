@@ -155,7 +155,10 @@ REVOCATION_BUDGET_SECONDS = 10.0
 REVOCATION_CLAIM = timedelta(seconds=90)
 VENDOR_CALL_SECONDS = 8
 ACCESS_WARNING = "Some access already given out may remain for up to 1 hour."
-UNREVOCABLE_UNKNOWN = "The last token may work at the service until it expires."
+UNREVOCABLE_UNKNOWN = (
+    "The existing token may remain valid on the service's side until it "
+    "expires, but Switch will no longer use it."
+)
 SWITCHED_OFF = "Switched off here."
 # Why a connection needs reconnecting: the operator replaced the app it
 # signed in through.
@@ -3163,8 +3166,9 @@ class ServiceBroker:
             )
             until = max(withdrawn.values()).astimezone(UTC)
             warnings.append(
-                f"The last {names} token works at {names} until "
-                f"{until:%b} {until.day}, {until:%H:%M} UTC."
+                f"The existing token remains valid on {names}'s side until "
+                f"{until:%b} {until.day}, {until:%H:%M} UTC, but Switch will no "
+                "longer use it."
             )
         return " ".join(warnings) or None
 
