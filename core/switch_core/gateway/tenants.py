@@ -34,7 +34,10 @@ from switch_core.box_cluster import box_cluster_on
 from switch_core.bridges.agent.protocol.agent_core import AgentCore
 from switch_core.bridges.agent.registration_bootstrap import (
     SERVICE_ACCOUNT_ADMIN_REFUSAL,
+    SERVICE_ACCOUNT_REMOVAL_REFUSAL,
     is_bootstrap_owner,
+    is_registration_workspace,
+    service_account_removal_refusal,
 )
 from switch_core.bridges.collaboration.lifecycle_service import (
     CollaborationBridgeLifecycleService,
@@ -301,10 +304,13 @@ def _member_detail(
     caller_id: str,
     administers: bool,
     admin_count: int,
+    registration_workspace: bool,
 ) -> MemberDetail:
     """`admin_count` is the tenant's admin memberships, read without a lock:
     the reasons it gives are what the routes would answer now, and the routes
-    check again, locked, when asked."""
+    check again, locked, when asked. `registration_workspace` is whether the
+    shared registration token adds agents here
+    (`registration_bootstrap.is_registration_workspace`)."""
     may_change = can_change_workspace_member(
         administers=administers,
         member_is_organization_admin=organization_role == ORGANIZATION_ADMIN_ROLE,
@@ -318,6 +324,8 @@ def _member_detail(
         elif membership.role != "admin" and is_bootstrap_owner(user):
             # Admin is the only other role, so there is nothing to change it to.
             change_refusal = SERVICE_ACCOUNT_ADMIN_REFUSAL
+            if registration_workspace:
+                remove_refusal = SERVICE_ACCOUNT_REMOVAL_REFUSAL
     return MemberDetail(
         user_id=user.id,
         name=user.name,
@@ -2703,6 +2711,7 @@ async def list_members(
             session, organization_directory, tenant.organization_id
         )
     )
+    registration_workspace = await is_registration_workspace(session, tenant_id)
     roster = [
         _member_detail(
             person,
@@ -2711,6 +2720,7 @@ async def list_members(
             caller_id=caller_id,
             administers=changes_members,
             admin_count=admin_count,
+            registration_workspace=registration_workspace,
         )
         for person, membership in members
     ]
@@ -2779,6 +2789,7 @@ async def update_member_role(
         # Read again: an admin who just stepped down no longer administers.
         administers=await user_store.administers(session, admin),
         admin_count=await user_store.count_admins(session),
+        registration_workspace=await is_registration_workspace(session, tenant_id),
     )
 
 
@@ -2904,7 +2915,9 @@ async def remove_member(
     membership included, so an admin leaves while another remains; the
     session then moves off the workspace (`rebind_if_left`).
 
-    Refuses to remove the last admin, as demoting one does.
+    Refuses to remove the last admin, as demoting one does, and the
+    agent-registration service account from the workspace the shared token
+    adds agents to (`registration_bootstrap.service_account_removal_refusal`).
 
     Removal also revokes what the member's own credentials in this tenant let
     them do here, in the same transaction as the membership row going away —
@@ -2982,6 +2995,12 @@ async def remove_member_from_workspace(
     )
     if membership is None:
         raise HTTPException(status_code=404, detail="Not a member of this workspace")
+    member = await user_store.get(session, user_id)
+    if member is None:
+        raise RuntimeError(f"Workspace member {user_id} has no user")
+    refusal = await service_account_removal_refusal(session, member, tenant_id)
+    if refusal is not None:
+        raise HTTPException(status_code=409, detail=refusal)
     await _refuse_organization_admin(session, user_store, tenant_id, user_id)
 
     if membership.role == "admin" and admins <= 1:
