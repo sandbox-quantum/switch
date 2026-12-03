@@ -71,6 +71,9 @@ class _Adapter:
     async def check_channel_usable(self, channel_id: str) -> None:
         return None
 
+    async def get_channel_type(self, channel_id: str) -> str:
+        return "channel_public"
+
     async def add_agents_to_channel(
         self, channel_id: str, agent_names: list[str]
     ) -> None:

@@ -79,6 +79,7 @@ from switch_core.quotas import (
 from switch_core.room_policy import (
     FIXED_MEMBERSHIP,
     PRIVATE_CHANNELS,
+    channel_is_public,
     visibility_for_channel,
     visible_from_outside,
 )
@@ -247,6 +248,7 @@ _CHANNEL_WORDS = {
     "channel_private": "private channel",
     "group": "group conversation",
     "direct": "direct message",
+    "lobby": "direct message with the Switch app",
 }
 
 
@@ -799,8 +801,7 @@ class RoomService:
         if acting_is_admin:
             return
         adapter = collaboration_core.adapter
-        channel_type = await adapter.get_channel_type(external_channel_id)
-        if channel_type == "channel_public":
+        if channel_is_public(await adapter.get_channel_type(external_channel_id)):
             return
         platform = adapter.platform_name
         if not adapter.checks_channel_membership:
@@ -827,6 +828,36 @@ class RoomService:
             f"private {platform} channel to a room, and the {platform} account "
             "linked to you is not in it. Join the channel first, or ask a "
             "workspace admin."
+        )
+
+    async def _keep_private_channel_private(
+        self,
+        session: AsyncSession,
+        room: Room,
+        channel_type: ChannelType,
+        *,
+        bound_by_id: bool,
+    ) -> None:
+        """Make a room private when it is bound to an existing channel that
+        is not public, in the same transaction as the binding.
+
+        A public room is open to the whole workspace, so one left public on a
+        private channel would show that channel's messages to everyone, the
+        admin's move as much as anyone's. A channel made for the room follows
+        the room's own visibility instead, so is left alone.
+        """
+        if not bound_by_id or channel_is_public(channel_type):
+            return
+        if room.read_visibility == "private":
+            return
+        await self._room_store.update_fields(
+            session, room.id, read_visibility="private"
+        )
+        logger.warning(
+            "Room %s made private: it is now bound to a %s, whose messages only "
+            "the channel's members may read",
+            room.id,
+            _CHANNEL_WORDS.get(channel_type, channel_type),
         )
 
     async def _confirmed_accounts(
@@ -1247,11 +1278,16 @@ class RoomService:
         # A channel the platform delivered to this bridge is its own by
         # construction; one named by the caller has to be shown to be, and to
         # be free and usable — asked even when the caller also gave its type.
-        if (
-            collaboration_core
+        # What it is comes from the platform too, not from the caller: a
+        # private channel bound as public would show its messages to the
+        # whole workspace.
+        bound_by_id = (
+            collaboration_core is not None
             and external_channel_id is not None
             and config.created_by_kind != "system"
-        ):
+        )
+        if bound_by_id:
+            assert collaboration_core is not None and external_channel_id is not None
             await self._check_existing_channel(
                 collaboration_core,
                 bridge_id,  # type: ignore[arg-type]
@@ -1259,8 +1295,10 @@ class RoomService:
                 acting_user_id=config.acting_user_id,
                 acting_is_admin=config.acting_is_admin,
             )
-
-        if (
+            channel_type = await collaboration_core.adapter.get_channel_type(
+                external_channel_id
+            )
+        elif (
             collaboration_core
             and external_channel_id is not None
             and channel_type is None
@@ -1319,7 +1357,11 @@ class RoomService:
                     ),
                 }
 
-        read_visibility = config.read_visibility or visibility_for_channel(channel_type)
+        read_visibility = config.read_visibility or (
+            "private"
+            if bound_by_id and not channel_is_public(channel_type)
+            else visibility_for_channel(channel_type)
+        )
         if read_visibility not in VISIBILITIES:
             raise ValueError(
                 f"Invalid read_visibility '{read_visibility}' (expected public|private)"
@@ -1327,7 +1369,10 @@ class RoomService:
         if (
             collaboration_core is not None
             and read_visibility == "public"
-            and channel_type in PRIVATE_CHANNELS
+            and (
+                channel_type in PRIVATE_CHANNELS
+                or (bound_by_id and not channel_is_public(channel_type))
+            )
         ):
             raise ValueError(
                 f"A room on a {_CHANNEL_WORDS.get(channel_type, channel_type)} "
@@ -2592,6 +2637,7 @@ class RoomService:
 
         created_channel_name: str | None = None
         creator: ExternalUser | None = None
+        bound_by_id = False
         if external_channel_id is None and collaboration_core is not None:
             await self._require_channel_creation(bridge_id)
             created, creator = await self._create_channel(
@@ -2605,6 +2651,7 @@ class RoomService:
             external_channel_id = created.id
             created_channel_name = created.name
         elif external_channel_id is not None and collaboration_core is not None:
+            bound_by_id = True
             await self._check_existing_channel(
                 collaboration_core,
                 bridge_id,
@@ -2612,6 +2659,9 @@ class RoomService:
                 acting_user_id=acting_user_id,
                 acting_is_admin=acting_is_admin,
                 except_room_id=room_id,
+            )
+            channel_type = await collaboration_core.adapter.get_channel_type(
+                external_channel_id
             )
 
         async with tenant_session(self._session_factory, room.tenant_id) as session:
@@ -2622,6 +2672,9 @@ class RoomService:
                     bridge_id=bridge_id,
                     channel_type=channel_type,
                     external_channel_id=external_channel_id,
+                )
+                await self._keep_private_channel_private(
+                    session, room, channel_type, bound_by_id=bound_by_id
                 )
                 if created_channel_name is not None:
                     await self._room_store.set_created_channel_name(
@@ -2876,6 +2929,9 @@ class RoomService:
         (`require_bindable_channel`); agents are still (re-)added to it. A
         private channel is bound only for a workspace admin or a member of it
         (``acting_user_id``, ``acting_is_admin``: the person the move is for).
+        The channel's type is then the platform's, whatever ``channel_type``
+        says, and a room bound to one that is not public is made private in
+        the same write, so the move shows its messages to nobody new.
 
         Human users are **not** carried over. A user's identity is
         bridge-specific (a Mattermost account is not the same as a Slack
@@ -2929,6 +2985,7 @@ class RoomService:
         created_channel_name: str | None = None
         creator: ExternalUser | None = None
         creator_left_out = False
+        bound_by_id = external_channel_id is not None
         if external_channel_id is None:
             await self._require_channel_creation(bridge_id)
             created, creator = await self._create_channel(
@@ -2950,6 +3007,9 @@ class RoomService:
                 acting_is_admin=acting_is_admin,
                 except_room_id=room_id,
             )
+            resolved_channel_type = await new_bridge.adapter.get_channel_type(
+                external_channel_id
+            )
 
         # One binding for everything from here on: the bridge-column update,
         # and the invite/kick below, both write rows scoped to this room's
@@ -2969,6 +3029,12 @@ class RoomService:
                             bridge_id=bridge_id,
                             channel_type=resolved_channel_type,
                             external_channel_id=external_channel_id,
+                        )
+                        await self._keep_private_channel_private(
+                            session,
+                            room,
+                            resolved_channel_type,
+                            bound_by_id=bound_by_id,
                         )
                         if created_channel_name is not None:
                             await self._room_store.set_created_channel_name(
