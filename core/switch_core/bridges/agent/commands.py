@@ -40,6 +40,7 @@ from switch_core.bridges.agent.protocol.types import (
     AgentStatus,
     CommandPayload,
 )
+from switch_core.bridges.agent.registration_bootstrap import acting_owner_id
 from switch_core.chat_account_links import (
     LINK_USAGE,
     confirm_with_code,
@@ -2073,10 +2074,13 @@ async def _room_decision(
 
     owns_as_agent = False
     if sender is not None and sender.kind == "agent" and target is not None:
+        acting_owner = (
+            await acting_owner_id(session, acting) if acting is not None else None
+        )
         owns_as_agent = (
             acting is not None
-            and acting.owner_id is not None
-            and acting.owner_id == target.owner_id
+            and acting_owner is not None
+            and acting_owner == target.owner_id
             and (
                 acting.id == target.id
                 or acting.can_manage_agents

@@ -1,12 +1,14 @@
 """Switch Cloud machines, which run the agent controller.
 
-A cloud machine is its owner's, whichever workspaces it serves
-(`CloudMachine`). For each workspace it boots a `switch-agent-controller` of
-its own, and enrolls it with a one-time code Core mints in that workspace and
-hands over when it prepares the machine. The controller it enrolls as is
-linked to the workspace's row on the machine (`MachineWorkspace.controller_id`);
-the owner's managed agents placed on it run there, each as a Linux user of its
-own, and its status reports are what make the machine ready.
+A cloud machine is its owner's (`CloudMachine`). A box serves one workspace; a
+v1 machine may serve several. For each workspace it boots a
+`switch-agent-controller` of its own, and enrolls it with a one-time code Core
+mints in that workspace and hands over when it prepares the machine. The
+controller it enrolls as is linked to the workspace's row on the machine
+(`MachineWorkspace.controller_id`); the owner's managed agents placed on it run
+there, and its status reports are what make the machine ready. On a box every
+agent runs as the same OS user on one shared disk, so the agents on a box share
+one trust domain.
 
 Enrollment codes and controllers belong to agent management, which Core does
 not import (`management/wiring.py` installs it here with

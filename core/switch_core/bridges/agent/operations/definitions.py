@@ -67,6 +67,7 @@ from switch_core.bridges.agent.protocol.agent_detail import (
 from switch_core.bridges.agent.protocol.agent_management import ManagedAgentChanges
 from switch_core.bridges.agent.protocol.instructions import build_room_instructions
 from switch_core.bridges.agent.protocol.types import IntegrationProfile, TrustFeedback
+from switch_core.bridges.agent.registration_bootstrap import acting_owner_id
 from switch_core.clients.agent_admin import CONFIRM_SECONDS
 from switch_core.db.models import CollaborationBridge, User, require_tenant_id
 from switch_core.db.session_scope import shared_tenant_session
@@ -2002,7 +2003,8 @@ async def _acting_for() -> ActingFor:
         agent = await protocol.agent_store.get(session, agent_id)
         if agent is None:
             raise ValueError(f"Unknown agent: {agent_id}")
-        owner = await session.get(User, agent.owner_id) if agent.owner_id else None
+        owner_id = await acting_owner_id(session, agent)
+        owner = await session.get(User, owner_id) if owner_id else None
         if owner is None:
             raise ValueError(
                 f"Agent {agent_id} has no owner and cannot provision rooms"
@@ -2311,9 +2313,11 @@ async def run_template(
     problem with its reason code. If the rooms then fail, the agents created
     are deleted again. Confirm what will be created with the person asking
     first: it starts real agents on their machines. An agent with bypass mode
-    on, or ``permissionMode: bypassPermissions`` in its ``advanced_config``,
-    is refused (``needs_owner_confirmation``): your owner confirms those, so
-    create it with ``create_agent`` or ask them to run the template.
+    on, ``permissionMode: bypassPermissions`` in its ``advanced_config``,
+    ``can_manage_agents: true``, ``addressing: anyone`` or any
+    ``connections`` is refused (``needs_owner_confirmation``): your owner
+    confirms those, so ask them to run the template, or create the agent
+    without them with ``create_agent``.
 
     Args:
         template_id: The id from ``list_templates``.

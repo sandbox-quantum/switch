@@ -210,27 +210,45 @@ def asking_instead_of_default_bypass(
 
 
 def owner_confirmation_problems(plans: Sequence[NewAgentPlan]) -> list[Problem]:
-    """The agents of a run that would have bypass mode on, or the provider's
-    own permission mode set to bypass (`bypass_fields`), which its owner
-    confirms when an agent asks for them with `create_agent`. A run an agent
+    """The agents of a run that would get more than `create_agent` gives an
+    agent without its owner: bypass mode on, or the provider's own permission
+    mode set to bypass (`bypass_fields`), which its owner confirms; or "can
+    manage agents", anyone allowed to address it, or a connection to one of
+    the owner's services, which `create_agent` never gives. A run an agent
     asks for is refused for them rather than held, since its rooms are made
     with its agents; a person runs such a template themselves.
 
     A folder other than the machine's own workspace, which `create_agent`
     also holds, is not refused here: the machine runs an agent in one only
     once the person using it allows that, so a folder the person chose (the
-    one switch-buddy passes when it runs switch-expert, say) still works."""
-    return [
-        Problem(
-            plan.slot,
-            "needs_owner_confirmation",
-            "it would be created with bypass mode on, which your owner has to "
-            "confirm. Create it with create_agent, which asks them, or ask "
-            "them to run the template themselves.",
-        )
-        for plan in plans
-        if bypass_fields(plan.auto_approve, plan.advanced_config)
-    ]
+    one switch-buddy passes when it runs switch-expert, say) still works.
+    Nor is an agent opened only to the rooms the run itself makes."""
+    problems = []
+    for plan in plans:
+        held = []
+        if bypass_fields(plan.auto_approve, plan.advanced_config):
+            held.append("bypass mode on")
+        if plan.can_manage_agents:
+            held.append('"can manage agents"')
+        if plan.addressing == "anyone":
+            held.append("anyone allowed to address it")
+        if plan.connections:
+            held.append(
+                "access to your owner's "
+                + ", ".join(sorted({c.service for c in plan.connections}))
+            )
+        if held:
+            problems.append(
+                Problem(
+                    plan.slot,
+                    "needs_owner_confirmation",
+                    f"it would be created with {', '.join(held)}, which your "
+                    "owner has to confirm. Ask them to run the template "
+                    "themselves; create_agent asks them to confirm bypass mode, "
+                    "and gives none of the rest.",
+                )
+            )
+    return problems
 
 
 def pending_addressing(

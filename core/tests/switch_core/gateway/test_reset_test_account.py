@@ -762,7 +762,7 @@ async def test_starting_over_purges_what_the_account_owns_and_keeps_the_login(
         )
 
 
-async def test_starting_over_asks_about_the_team_and_the_license_again(
+async def test_starting_over_asks_about_the_team_and_the_license_again_and_allows_a_new_organization(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
     user_id, email, solo, _ = await _solo_workspace(session_factory)
@@ -773,6 +773,7 @@ async def test_starting_over_asks_about_the_team_and_the_license_again(
         user.team_survey_answered_at = datetime.now(UTC)
         user.license_accepted_version = "v1"
         user.license_accepted_at = datetime.now(UTC)
+        user.organizations_created = 1
         await session.commit()
 
     app, _, _ = _app(session_factory, enabled=True)
@@ -791,6 +792,7 @@ async def test_starting_over_asks_about_the_team_and_the_license_again(
         assert user.team_survey_answered_at is None
         assert user.license_accepted_version is None
         assert user.license_accepted_at is None
+        assert user.organizations_created == 0
 
 
 async def test_starting_over_waits_for_the_cloud_machine_signing_nobody_out(
