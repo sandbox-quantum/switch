@@ -33,6 +33,7 @@ from switch_core.db.models import (
     ExternalUser,
     ExternalUserClaim,
     ExternalUserLinkRequest,
+    require_tenant_id,
 )
 from switch_core.db.stores.user_store import UserStore
 
@@ -78,7 +79,13 @@ class ExternalUserStore:
         return result.scalar_one_or_none() is not None
 
     async def get(self, session: AsyncSession, user_id: str) -> ExternalUser | None:
-        return await session.get(ExternalUser, user_id)
+        result = await session.execute(
+            select(ExternalUser).where(
+                ExternalUser.id == user_id,
+                ExternalUser.tenant_id == require_tenant_id(),
+            )
+        )
+        return result.scalar_one_or_none()
 
     async def rename(
         self, session: AsyncSession, user_id: str, external_username: str
@@ -206,7 +213,8 @@ class ExternalUserStore:
             return {}
         result = await session.execute(
             select(ExternalUserClaim).where(
-                ExternalUserClaim.external_user_id.in_(external_user_ids)
+                ExternalUserClaim.tenant_id == require_tenant_id(),
+                ExternalUserClaim.external_user_id.in_(external_user_ids),
             )
         )
         claims: dict[str, list[ExternalUserClaim]] = {}
@@ -238,14 +246,17 @@ class ExternalUserStore:
         writes the claim, and taking the two in the other order here could
         deadlock against it.
         """
+        tenant_id = require_tenant_id()
         requests = await session.execute(
             delete(ExternalUserLinkRequest).where(
+                ExternalUserLinkRequest.tenant_id == tenant_id,
                 ExternalUserLinkRequest.external_user_id == external_user.id,
                 ExternalUserLinkRequest.user_id == switch_user_id,
             )
         )
         claims = await session.execute(
             delete(ExternalUserClaim).where(
+                ExternalUserClaim.tenant_id == tenant_id,
                 ExternalUserClaim.external_user_id == external_user.id,
                 ExternalUserClaim.user_id == switch_user_id,
             )
@@ -424,8 +435,10 @@ class ExternalUserStore:
         """Drop a request waiting for the account to confirm it, leaving any
         claim the pair already has (one made before links needed confirming)
         as it is. Raises `NoSuchLink` when nothing was waiting."""
+        tenant_id = require_tenant_id()
         result = await session.execute(
             delete(ExternalUserLinkRequest).where(
+                ExternalUserLinkRequest.tenant_id == tenant_id,
                 ExternalUserLinkRequest.external_user_id == external_user.id,
                 ExternalUserLinkRequest.user_id == switch_user_id,
             )

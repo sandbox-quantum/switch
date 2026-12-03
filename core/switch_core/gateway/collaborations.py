@@ -1271,7 +1271,11 @@ async def _identity_on_bridge(
     external_user_row_id: str,
 ) -> ExternalUser:
     external_user = await external_user_store.get(session, external_user_row_id)
-    if external_user is None or external_user.bridge_id != bridge_id:
+    if (
+        external_user is None
+        or external_user.bridge_id != bridge_id
+        or external_user.tenant_id != require_tenant_id()
+    ):
         raise HTTPException(status_code=404, detail="Identity not found")
     return external_user
 
@@ -1668,11 +1672,11 @@ async def cancel_identity_link_request(
     `release_bridge_identity`.
     """
     viewer = Principal(user.id, is_admin)
-    external_user = await _identity_on_bridge(
-        session, external_user_store, bridge_id, external_user_row_id
-    )
     target_user_id = _require_self_or_admin(
         user, is_admin, user_id, "cancel a link to a messaging identity"
+    )
+    external_user = await _identity_on_bridge(
+        session, external_user_store, bridge_id, external_user_row_id
     )
     try:
         await external_user_store.cancel_link_request(
@@ -1718,11 +1722,11 @@ async def release_bridge_identity(
     be confirmed — your own, or someone else's if you are an admin. Anyone
     else's claim on the same account is left standing."""
     viewer = Principal(user.id, is_admin)
-    external_user = await _identity_on_bridge(
-        session, external_user_store, bridge_id, external_user_row_id
-    )
     target_user_id = _require_self_or_admin(
         user, is_admin, user_id, "release a messaging identity"
+    )
+    external_user = await _identity_on_bridge(
+        session, external_user_store, bridge_id, external_user_row_id
     )
 
     try:

@@ -40,6 +40,7 @@ from switch_core.gateway.auth import get_current_user, require_tenant_admin
 from switch_core.gateway.collaborations import (
     _claimants,
     _require_directory_account,
+    cancel_identity_link_request,
     claim_bridge_identity,
     delete_bridge,
     release_bridge_identity,
@@ -48,6 +49,7 @@ from switch_core.gateway.collaborations import (
     update_bridge,
 )
 from switch_core.gateway.schemas import BridgeUpdateRequest, ClaimIdentityRequest
+from switch_core.tenant_context import tenant_scope
 
 _BRIDGE_STORE = CollaborationBridgeStore()
 _ROOM_STORE = RoomStore()
@@ -157,7 +159,7 @@ class TestIdentityRoutesAreSelfOrAdmin:
     async def test_releasing_another_users_claim_is_refused(self) -> None:
         # Releasing names the claimant to drop; anyone else's claim on the same
         # account is not the caller's to touch.
-        theirs = SimpleNamespace(id="ext-1", bridge_id="b1")
+        theirs = SimpleNamespace(id="ext-1", bridge_id="b1", tenant_id="tenant-a")
         with pytest.raises(HTTPException) as excinfo:
             await release_bridge_identity(
                 bridge_id="b1",
@@ -170,6 +172,42 @@ class TestIdentityRoutesAreSelfOrAdmin:
                 user_id="someone-else",
             )
         assert excinfo.value.status_code == 403
+
+    async def test_releasing_cross_tenant_identity_is_404(self) -> None:
+        other_tenant_identity = SimpleNamespace(
+            id="ext-1", bridge_id="b1", tenant_id="tenant-b"
+        )
+        with tenant_scope("tenant-a"):
+            with pytest.raises(HTTPException) as excinfo:
+                await release_bridge_identity(
+                    bridge_id="b1",
+                    external_user_row_id="ext-1",
+                    session=object(),  # type: ignore[arg-type]
+                    external_user_store=_StubGet(other_tenant_identity),  # type: ignore[arg-type]
+                    user_store=_StubGet(None),  # type: ignore[arg-type]
+                    user=_user(id="admin-a", role="user"),
+                    is_admin=True,
+                    user_id="victim-b",
+                )
+        assert excinfo.value.status_code == 404
+
+    async def test_cancelling_cross_tenant_identity_link_request_is_404(self) -> None:
+        other_tenant_identity = SimpleNamespace(
+            id="ext-1", bridge_id="b1", tenant_id="tenant-b"
+        )
+        with tenant_scope("tenant-a"):
+            with pytest.raises(HTTPException) as excinfo:
+                await cancel_identity_link_request(
+                    bridge_id="b1",
+                    external_user_row_id="ext-1",
+                    session=object(),  # type: ignore[arg-type]
+                    external_user_store=_StubGet(other_tenant_identity),  # type: ignore[arg-type]
+                    user_store=_StubGet(None),  # type: ignore[arg-type]
+                    user=_user(id="admin-a", role="user"),
+                    is_admin=True,
+                    user_id="victim-b",
+                )
+        assert excinfo.value.status_code == 404
 
 
 class TestProvisioningNeedsARealAccount:
