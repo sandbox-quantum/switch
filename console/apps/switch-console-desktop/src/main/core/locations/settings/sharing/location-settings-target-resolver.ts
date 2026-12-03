@@ -69,7 +69,10 @@ export async function resolveLocationSettingsTarget(
   );
   if (target) return target;
 
-  if (request.target.type === 'location-runtime') {
+  if (
+    request.target.type === 'location-runtime' &&
+    request.target.locationId === location.locationId
+  ) {
     const runtime = resolveLocationRuntime(request.target.locationId);
     return runtime
       ? {

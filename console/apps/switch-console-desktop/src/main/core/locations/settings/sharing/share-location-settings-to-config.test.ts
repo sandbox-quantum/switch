@@ -331,6 +331,46 @@ describe('shareLocationSettingsToConfig', () => {
     });
   });
 
+  it('rejects location-runtime targets that belong to a different location', async () => {
+    const otherRuntimeWrite = vi.fn();
+    mocks.runtimeGet.mockImplementation((id: string) =>
+      id === 'location-2'
+        ? {
+            id: 'location-2',
+            path: '/other-repo',
+            fs: {
+              exists: vi.fn().mockResolvedValue(false),
+              write: otherRuntimeWrite,
+            },
+          }
+        : undefined
+    );
+
+    const result = await shareLocationSettingsToConfig(
+      {
+        locationId: 'location-1',
+        settings: {
+          get: vi.fn(),
+        },
+      } as never,
+      {
+        target: { type: 'location-runtime', locationId: 'location-2' },
+        fields: ['preservePatterns'],
+      },
+      []
+    );
+
+    expect(result).toEqual({
+      success: false,
+      error: {
+        type: 'write-config-failed',
+        message: 'Could not resolve the selected working copy.',
+      },
+    });
+    expect(mocks.runtimeGet).not.toHaveBeenCalled();
+    expect(otherRuntimeWrite).not.toHaveBeenCalled();
+  });
+
   it('resolves only the location target and reads its override state', async () => {
     const locationRootFs = {
       exists: vi.fn().mockResolvedValue(true),
