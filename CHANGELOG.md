@@ -261,6 +261,10 @@ version of their own to them without also giving them a release of their own.
   breaker staying open and auto-route left turned off.
 
 #### Changed
+- **The license-first refusal is coded.** Creating an organization before
+  accepting the license answers 409 with `code: "license_first"` beside the
+  sentence in `detail`, so a client can show the license instead of the
+  refusal.
 - **On Discord, what answers a channel message stays in the channel.** A turn's
   status, a command's result, the replies Switch posts for an agent and its
   notices no longer open a new thread under the message: they go beside it,
@@ -559,6 +563,20 @@ version of their own to them without also giving them a release of their own.
   already refuse it.
 
 #### Fixed
+- **A Switch Console sign-in that fails in the browser now says so in
+  Console.** When Console started the sign-in, a cancel at the identity
+  provider, a refusal, an unverified e-mail or an identity conflict goes back
+  to Console's own listener with the reason, rather than to the web sign-in
+  page, so Console stops waiting and shows why. A Console sign-in also keeps
+  its way back through an AuthKit restart (an expired or evicted login
+  cookie): its hand-off travels in the sign-in's state, encrypted with the
+  server's key, for up to an hour.
+- **Retry starts a stalled cloud box over.** A box still queued or
+  provisioning two minutes after its start began can be started over by its
+  owner straight away, as the connect timeout and a Retry after it would,
+  rather than waiting for the ten-minute sweep. Refused, with nothing changed,
+  before two minutes, while the box waits for room or is still being made, and
+  for a box that is ready.
 - **A machine whose controller is too old for a browser sign-in is offered a
   key instead.** Core, the dashboard's AI providers page and Get started
   offered a browser sign-in to every machine, but a controller from before
@@ -5955,6 +5973,17 @@ version of their own to them without also giving them a release of their own.
 
 #### Added
 
+- **Switch Cloud can be chosen in builds told where it is.** Canary and dev
+  builds offer it in first run (recommended, straight on to signing in) and in
+  Add server; stable builds keep it as coming soon, and a build whose Cloud
+  setting cannot be read says why.
+- **First run asks for the license where the server needs it first** (a server
+  whose organizations live in a shared directory), before creating the
+  workspace, and picks up where it stopped when Console is quit part-way
+  through.
+- **Sessions are renewed in the background**, on a timer, at start and on
+  waking, so a Console left asleep or closed for less than a day stays signed
+  in.
 - **Choosing a workspace says when the account's e-mail address isn't
   confirmed yet**, which a server now needs before it shows invitations to
   that address or workspaces open to its domain, and sends the link that
@@ -6091,6 +6120,32 @@ version of their own to them without also giving them a release of their own.
   digest-pinned Postgres image.
 
 #### Fixed
+- **Browser sign-in:** a cancelled or failed sign-in comes back to Console
+  with the reason instead of waiting five minutes and timing out; the wait is
+  now an hour with Cancel on screen; leaving the form gives it up; and signing
+  out also ends the identity provider's session in the browser, so the next
+  sign-in can be someone else.
+- **Switch Cloud sign-in says it is also where you sign up**, with one
+  "Continue in your browser" button rather than the name of the identity
+  provider behind it.
+- **Cloud machines:** Try again starts a stalled machine over; the slow notice
+  is timed from the machine's own start, so leaving the page does not reset
+  it, and a box made from scratch gets longer; the new-agent form keeps
+  waiting through errors; a sleeping machine says it is asleep and offers to
+  wake it; and a cloud machine's login no longer asks you to check its key on
+  a machine you cannot reach.
+- **Canary and dev builds have their own return-link scheme**, so the link
+  after a browser sign-in opens the build that started it, not stable.
+- **A server that is no longer the Cloud stops calling itself Switch Cloud**,
+  and an unreadable Switch Cloud setting is shown rather than silently
+  dropped.
+- **Deleting the account stops this computer's agents for it**, instead of
+  each one retrying with a credential that no longer works.
+- **The workspace picker tells an unreadable organization directory apart from
+  having no invitation**, offering Retry or sign-in again rather than "ask an
+  admin".
+- **A cloud machine wait counts as one warm-up in usage data**, not one per
+  poll.
 - **Resetting a test account says when it's still waiting on a cloud machine
   being torn down,** and keeps you signed in until it's finished, instead of
   showing it as refused.
@@ -9257,6 +9312,11 @@ The Switch protocol client and MCP runtime
 (`console/packages/switch-agent-runtime/`). Version lives in its `package.json`.
 
 ### [Unreleased]
+
+#### Fixed
+- **An agent's stream reopens when its socket goes silent**, as after the
+  computer sleeps, instead of staying connected to nothing and missing every
+  message.
 
 #### Changed
 - **Hosted sessions are told about rooms' routing modes**: a room set to One
