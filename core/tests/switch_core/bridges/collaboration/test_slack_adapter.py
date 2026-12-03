@@ -28,6 +28,8 @@ from switch_core.bridges.collaboration.slack.adapter import (
     SlackUser,
 )
 
+from .agent_senders import every_sender_an_agent
+
 
 def _adapter() -> SlackAdapter:
     adapter = SlackAdapter(
@@ -37,6 +39,7 @@ def _adapter() -> SlackAdapter:
             workspace_id="T123",
         )
     )
+    every_sender_an_agent(adapter)
     adapter.set_tenant_id("tenant-1")
     return adapter
 

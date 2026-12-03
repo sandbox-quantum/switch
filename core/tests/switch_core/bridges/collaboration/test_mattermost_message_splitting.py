@@ -20,6 +20,8 @@ from switch_core.bridges.collaboration.mattermost.adapter import (
     MattermostConnectionConfig,
 )
 
+from .agent_senders import every_sender_an_agent
+
 
 class _FakePosts:
     def __init__(self) -> None:
@@ -90,6 +92,7 @@ def _adapter(
             team_name="team",
         )
     )
+    every_sender_an_agent(adapter)
     posts = _FakePosts()
     client = _FakeClient(client_config)
     adapter._bot_drivers["worker"] = _FakeDriver(posts, client)  # type: ignore[assignment]

@@ -48,6 +48,7 @@ from switch_core.bridges.collaboration.webex.client import (
 )
 from switch_core.bridges.collaboration.webex.text import MAX_MESSAGE_BYTES
 
+from .agent_senders import every_sender_an_agent
 from .session_fixtures import (
     EXAMPLES_PATH,
     _item,
@@ -262,10 +263,12 @@ def webex() -> FakeWebex:
 
 
 def _adapter(webex: FakeWebex) -> WebexAdapter:
-    return WebexAdapter(
+    adapter = WebexAdapter(
         config=WebexConnectionConfig(bot_token="bot-token"),
         http=httpx.AsyncClient(transport=httpx.MockTransport(webex)),
     )
+    every_sender_an_agent(adapter)
+    return adapter
 
 
 async def _started(

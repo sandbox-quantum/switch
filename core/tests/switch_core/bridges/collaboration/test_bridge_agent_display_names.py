@@ -170,11 +170,13 @@ class TestCollaborationCoreResolver:
 
 class TestAdapterLabelSelection:
     async def test_falls_back_to_the_identifier_with_no_resolver(self) -> None:
+        # Nothing says the sender is an agent, and a person relayed from
+        # another platform must not be labelled as one.
         adapter = _BareAdapter()
-        assert (
-            await adapter.agent_rendering("worker")
-        ).field_label == "worker (AI agent)"
-        assert await adapter.agent_label_for_body("worker") == "worker (AI agent)"
+        rendering = await adapter.agent_rendering("worker")
+        assert rendering.field_label == "worker"
+        assert rendering.is_agent is False
+        assert await adapter.agent_label_for_body("worker") == "worker"
 
     async def test_an_end_to_end_override_through_the_bridge_resolver(self) -> None:
         """The two halves wired together, which is the thing that has to work

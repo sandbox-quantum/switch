@@ -19,6 +19,8 @@ from switch_core.bridges.collaboration.mattermost.adapter import (
 from switch_core.bridges.collaboration.mattermost.http_client import NoRedirectClient
 from switch_core.bridges.collaboration.models import PendingFile
 
+from .agent_senders import every_sender_an_agent
+
 
 class _FakeFiles:
     """Stand-in for driver.files: canned metadata per file id."""
@@ -52,6 +54,7 @@ def _adapter(files: _FakeFiles, client: _FakeClient) -> MattermostAdapter:
             team_name="team",
         )
     )
+    every_sender_an_agent(adapter)
     adapter._admin_driver = type("_Driver", (), {"files": files, "client": client})()  # type: ignore[assignment]
     return adapter
 
@@ -208,6 +211,7 @@ def _egress_adapter(
             team_name="team",
         )
     )
+    every_sender_an_agent(adapter)
     files = _FakeUploadFiles(fail=upload_fail)
     posts = _FakePosts()
     driver = type("_Driver", (), {"files": files, "posts": posts})()

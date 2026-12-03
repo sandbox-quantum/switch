@@ -43,6 +43,7 @@ from switch_core.bridges.collaboration.zulip.adapter import (
 )
 from switch_core.outbound import GuardedAsyncClient, OutboundPolicy, OutboundURLRefused
 
+from .agent_senders import every_sender_an_agent
 from .session_fixtures import open_request
 
 SERVER = "https://chat.example.com"
@@ -144,6 +145,7 @@ async def _started(server: Zulip) -> tuple[ZulipAdapter, list[Any]]:
         return None
 
     adapter = ZulipAdapter(config=ZulipConnectionConfig.model_validate(CONFIG))
+    every_sender_an_agent(adapter)
     adapter.set_listening(False)
     adapter.set_outbound_policy(OutboundPolicy.parse(""))
     await adapter.start(hear, hear, ignore, ignore, ignore)
@@ -522,6 +524,7 @@ async def test_a_start_that_fails_closes_its_client(server: Zulip) -> None:
         ),
     )
     adapter = ZulipAdapter(config=ZulipConnectionConfig.model_validate(CONFIG))
+    every_sender_an_agent(adapter)
     adapter.set_outbound_policy(OutboundPolicy.parse(""))
 
     async def ignore(item: Any) -> None:
@@ -579,6 +582,7 @@ async def test_the_api_client_refuses_a_link_local_server() -> None:
 
 async def test_the_api_is_not_called_before_start() -> None:
     adapter = ZulipAdapter(config=ZulipConnectionConfig.model_validate(CONFIG))
+    every_sender_an_agent(adapter)
     with pytest.raises(RuntimeError, match="before it started"):
         await adapter._call("GET", "/api/v1/users/me")
 
@@ -727,6 +731,7 @@ async def test_a_refusal_part_way_through_a_long_post_says_so_and_raises(
 
 def test_the_apps_own_mention_in_a_notice_still_reads_as_one() -> None:
     adapter = ZulipAdapter(config=ZulipConnectionConfig.model_validate(CONFIG))
+    every_sender_an_agent(adapter)
     adapter._bot_name = "Switch"
 
     text = adapter.translate_outbound(

@@ -34,6 +34,7 @@ from switch_core.bridges.collaboration.signal.adapter import (
 )
 from switch_core.outbound import OutboundPolicy
 
+from .agent_senders import every_sender_an_agent
 from .session_fixtures import open_request
 
 DAEMON = "http://localhost:8080"
@@ -130,6 +131,7 @@ async def _started(
     listening: bool = False, **overrides: Any
 ) -> tuple[SignalAdapter, Heard]:
     adapter = SignalAdapter(config=_config(**overrides))
+    every_sender_an_agent(adapter)
     adapter.set_listening(listening)
     heard = Heard()
     await adapter.start(heard.message, heard.command, _ignore, _ignore, _ignore)
@@ -565,6 +567,7 @@ def _sse(*events: tuple[str, dict[str, Any]]) -> bytes:
 async def test_the_event_stream_is_read_and_resumed(daemon: Daemon) -> None:
     daemon.stream = _sse(("7", _received("one")), ("8", _received("two", ts=2)))
     adapter = SignalAdapter(config=_config())
+    every_sender_an_agent(adapter)
     events = [e async for e in adapter._events()]
     assert [e["params"]["envelope"]["dataMessage"]["message"] for e in events] == [
         "one",

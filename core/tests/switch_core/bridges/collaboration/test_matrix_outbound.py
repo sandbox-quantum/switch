@@ -44,6 +44,8 @@ from tests.switch_core.bridges.collaboration.matrix_fakes import (
     start,
 )
 
+from .agent_senders import every_sender_an_agent
+
 ONE = "1\ufe0f\u20e3"
 TWO = "2\ufe0f\u20e3"
 
@@ -53,6 +55,7 @@ async def _adapter(
 ) -> tuple[MatrixAdapter, FakeHomeserver]:
     homeserver = homeserver or FakeHomeserver()
     adapter = make_adapter(monkeypatch, homeserver, listening=False)
+    every_sender_an_agent(adapter)
     await start(adapter, Recorder())
     return adapter, homeserver
 

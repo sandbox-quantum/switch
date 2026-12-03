@@ -166,8 +166,9 @@ class AgentRendering:
     body_label: str
     # None when the platform should draw its own default icon for the sender.
     icon_url: str | None
-    # Whether the sender is drawn as an agent, and so both labels carry
-    # `AI_AGENT_LABEL`. False for a person relayed from another platform.
+    # Whether the sender is known to be an agent, and so both labels carry
+    # `AI_AGENT_LABEL`. False for a person relayed from another platform, and
+    # for every sender when the adapter has no presentation resolver.
     is_agent: bool
 
 
@@ -3129,30 +3130,32 @@ class PlatformAdapter(ABC):
         # failed to recognise.
         #
         # Without a resolver nothing can say who is who. The senders an adapter
-        # draws are overwhelmingly agents, so it draws them as agents rather
-        # than turning every agent into a person. The bridge core installs one
-        # before the adapter starts, so a running bridge without it is a wiring
-        # fault, and said so once.
+        # draws are overwhelmingly agents, so it gives them an agent's face,
+        # but labels nobody: a label is a claim about the sender, and a person
+        # relayed from another platform must never carry it. The bridge core
+        # installs a resolver before the adapter starts, so a running bridge
+        # without it is a wiring fault, logged once as an error.
         #
         # The face and the badge are both drawn by outside services that see
         # the name. With third-party avatars off neither is built, and a stored
         # icon on one of those services is withheld too, so the sender goes out
         # with no icon and the platform draws its own default.
         #
-        # Whoever is drawn as an agent is also labelled as one, with a label
-        # its display name cannot carry (`validate_display_name`), so a reader
-        # can always tell an agent from a person. A person relayed from
+        # Whoever the resolver says is an agent is also labelled as one, with a
+        # label its display name cannot carry (`validate_display_name`), so a
+        # reader can always tell an agent from a person. A person relayed from
         # another platform is not labelled.
         if self._resolve_agent_presentation is None:
             if not self._reported_missing_resolver:
                 self._reported_missing_resolver = True
-                logger.warning(
+                logger.error(
                     "%s has no agent presentation resolver: every sender is "
-                    "drawn as an agent under its identifier, people included",
+                    "drawn under its identifier with an agent's face, people "
+                    "included, and none is labelled as an AI agent",
                     type(self).__name__,
                 )
             label = agent_name
-            is_agent = True
+            is_agent = False
             icon_url = self._generated_icon(agent_name)
         else:
             found = await self._resolve_agent_presentation(agent_name)

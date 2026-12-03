@@ -23,6 +23,8 @@ from switch_core.bridges.collaboration.telegram.adapter import (
     TelegramConnectionConfig,
 )
 
+from .agent_senders import every_sender_an_agent
+
 CHAT_ID = -1001234567890
 BOT_USER_ID = 42
 BOT_USERNAME = "acme_switch_bot"
@@ -282,6 +284,7 @@ def _adapter() -> TelegramAdapter:
     adapter.set_feature_flags({})
     adapter._bot_user_id = BOT_USER_ID
     adapter._bot = _FakeBot()
+    every_sender_an_agent(adapter)
     return adapter
 
 

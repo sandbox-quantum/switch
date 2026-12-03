@@ -27,6 +27,8 @@ from switch_core.bridges.collaboration.models import (
     PendingFile,
 )
 
+from .agent_senders import every_sender_an_agent
+
 GUILD_ID = 900
 CHANNEL_ID = 100
 BOT_USER_ID = 42
@@ -37,6 +39,7 @@ def _adapter() -> DiscordAdapter:
     adapter = DiscordAdapter(
         config=DiscordConnectionConfig(bot_token="token", guild_id=str(GUILD_ID))
     )
+    every_sender_an_agent(adapter)
     adapter.set_feature_flags({})
     adapter._connection._bot_user_id = BOT_USER_ID
     adapter.set_third_party_avatars(True)
@@ -1559,6 +1562,7 @@ def test_start_becomes_ready_then_stop_closes_client() -> None:
     adapter = DiscordAdapter(
         config=DiscordConnectionConfig(bot_token="token", guild_id=str(GUILD_ID))
     )
+    every_sender_an_agent(adapter)
     adapter.set_feature_flags({})
     fake = _FakeGatewayClient()
     fake._ready_event.set()  # ready as soon as start() waits
@@ -1596,6 +1600,7 @@ def test_start_raises_when_gateway_connection_fails() -> None:
     adapter = DiscordAdapter(
         config=DiscordConnectionConfig(bot_token="token", guild_id=str(GUILD_ID))
     )
+    every_sender_an_agent(adapter)
     adapter.set_feature_flags({})
     fake = _FakeGatewayClient()
     fake.connect_behavior = "raise"
@@ -1619,6 +1624,7 @@ def test_a_quiet_copy_logs_in_for_the_api_and_opens_no_socket() -> None:
     adapter = DiscordAdapter(
         config=DiscordConnectionConfig(bot_token="token", guild_id=str(GUILD_ID))
     )
+    every_sender_an_agent(adapter)
     adapter.set_feature_flags({})
     adapter.set_listening(False)
     fake = _FakeGatewayClient()
@@ -1642,6 +1648,7 @@ def test_start_times_out_when_never_ready_and_stops() -> None:
     adapter = DiscordAdapter(
         config=DiscordConnectionConfig(bot_token="token", guild_id=str(GUILD_ID))
     )
+    every_sender_an_agent(adapter)
     adapter.set_feature_flags({})
     fake = _FakeGatewayClient()  # hangs on connect, never becomes ready
 

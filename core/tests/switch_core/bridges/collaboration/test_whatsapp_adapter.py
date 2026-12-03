@@ -51,6 +51,8 @@ from switch_core.bridges.collaboration.whatsapp.client import (
 from switch_core.outbound import OutboundPolicy
 from switch_core.sessions.contract import TurnUpsert
 
+from .agent_senders import every_sender_an_agent
+
 APP_ID = "1234567890123456"
 PHONE_NUMBER_ID = "106540352242922"
 BUSINESS_NUMBER = "15550783881"
@@ -154,6 +156,7 @@ def graph(monkeypatch: pytest.MonkeyPatch) -> FakeGraph:
 @pytest.fixture
 async def adapter(graph: FakeGraph) -> Any:
     adapter = WhatsAppAdapter(config=WhatsAppConnectionConfig.model_validate(CONFIG))
+    every_sender_an_agent(adapter)
     adapter.set_webhook_url("https://switch.example/messaging/bridges/b-1/events")
     yield adapter
     await adapter.stop()
@@ -514,6 +517,7 @@ class TestStarting:
         adapter = WhatsAppAdapter(
             config=WhatsAppConnectionConfig.model_validate(CONFIG)
         )
+        every_sender_an_agent(adapter)
 
         async def ignore(_: Any) -> None:
             return None

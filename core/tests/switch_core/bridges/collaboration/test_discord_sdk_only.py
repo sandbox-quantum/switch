@@ -35,6 +35,7 @@ from switch_core.bridges.collaboration.discord.adapter import (
 )
 from switch_core.bridges.collaboration.session.renderers import RequestReference
 
+from .agent_senders import every_sender_an_agent
 from .session_fixtures import _item, _turn, open_request
 
 GUILD_ID = 900
@@ -325,6 +326,7 @@ def _adapter(channels: dict[int, Any]) -> DiscordAdapter:
     adapter = DiscordAdapter(
         config=DiscordConnectionConfig(bot_token="token", guild_id=str(GUILD_ID))
     )
+    every_sender_an_agent(adapter)
     adapter._connection._bot_user_id = BOT_USER_ID
     adapter._connection._client = _Client(channels)  # type: ignore[assignment]
     return adapter
