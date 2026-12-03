@@ -107,6 +107,7 @@ const {
   deleteBridge,
   deleteRoom,
   CloudBoxesFullError,
+  CloudMachineRefusedError,
   ensureCloudMachine,
   fetchAuthConfig,
   probeGateway,
@@ -2788,9 +2789,17 @@ describe('sign-up support', () => {
     fetchMock.mockResolvedValueOnce(
       errorResponse(503, JSON.stringify({ detail: 'Cloud machines are not offered here.' }))
     );
-    await expect(ensureCloudMachine(SERVER)).rejects.toThrow(
-      new Error('Cloud machines are not offered here.')
-    );
+    const refusal = await ensureCloudMachine(SERVER).catch((error: unknown) => error);
+    expect(refusal).toBeInstanceOf(CloudMachineRefusedError);
+    expect(refusal).toMatchObject({ message: 'Cloud machines are not offered here.', status: 503 });
+  });
+
+  it('keeps a failure without the server’s explanation as it came, for the form to retry', async () => {
+    fetchMock.mockResolvedValueOnce(errorResponse(504, '<html>Gateway Timeout</html>'));
+    await expect(ensureCloudMachine(SERVER)).rejects.toMatchObject({
+      name: 'GatewayError',
+      status: 504,
+    });
   });
 
   it('raises the per-person cloud box limit as its own refusal, with the server’s number', async () => {
@@ -2819,7 +2828,9 @@ describe('sign-up support', () => {
     fetchMock.mockResolvedValueOnce(
       errorResponse(409, JSON.stringify({ detail: 'In use.', code: 'box_one_workspace' }))
     );
-    await expect(ensureCloudMachine(SERVER)).rejects.toThrow(new Error('In use.'));
+    await expect(ensureCloudMachine(SERVER)).rejects.toThrow(
+      new CloudMachineRefusedError('In use.', 409)
+    );
   });
 
   it('raises any other coded refusal as the server’s explanation, as before', async () => {
@@ -2828,7 +2839,7 @@ describe('sign-up support', () => {
     );
     const refusal = await ensureCloudMachine(SERVER).catch((error: unknown) => error);
     expect(refusal).not.toBeInstanceOf(CloudBoxesFullError);
-    expect(refusal).toEqual(new Error('None free.'));
+    expect(refusal).toEqual(new CloudMachineRefusedError('None free.', 409));
   });
 });
 

@@ -4502,6 +4502,21 @@ export class CloudBoxesFullError extends Error {
   }
 }
 
+/**
+ * The server answered a claim with its own explanation (`message`): `status`
+ * 503 when it offers this account no cloud machines, 409 when none can be had
+ * now (all in use, the previous one still being removed, paused, and so on).
+ */
+export class CloudMachineRefusedError extends Error {
+  constructor(
+    message: string,
+    readonly status: number | null
+  ) {
+    super(message);
+    this.name = 'CloudMachineRefusedError';
+  }
+}
+
 /** The `max` beside a `person_boxes_full` refusal, or null without a usable one. */
 function boxesMax(body: string | undefined): number | null {
   if (!body) return null;
@@ -4518,8 +4533,9 @@ function boxesMax(body: string | undefined): number | null {
 /**
  * Claim and start the signed-in user's cloud machine so it is warm before an
  * agent needs it. Idempotent on the server. A refusal (409 none free, 503 not
- * offered) is raised with the server's own explanation; one because the person
- * already has a box in as many workspaces as they may as {@link CloudBoxesFullError}.
+ * offered) is raised with the server's own explanation as
+ * {@link CloudMachineRefusedError}; one because the person already has a box in
+ * as many workspaces as they may as {@link CloudBoxesFullError}.
  */
 export async function ensureCloudMachine(server: SwitchServer) {
   let response: Response;
@@ -4535,7 +4551,8 @@ export async function ensureCloudMachine(server: SwitchServer) {
         boxesMax(error.body)
       );
     }
-    if (error instanceof GatewayError && error.detail) throw new Error(error.detail);
+    if (error instanceof GatewayError && error.kind === 'http' && error.detail)
+      throw new CloudMachineRefusedError(error.detail, error.status ?? null);
     throw error;
   }
   return cloudMachineSchema.parse(await response.json());
