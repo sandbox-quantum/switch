@@ -622,6 +622,12 @@ version of their own to them without also giving them a release of their own.
   already refuse it.
 
 #### Fixed
+- **A generic OIDC callback hands Switch Console only its own sign-in.** The
+  login keeps its state in the session, and a stale callback (an older tab, a
+  second sign-in in the same browser) no longer reaches the Console waiting on
+  another one. A cloud box's start summary, and so Console's Try again, now
+  follows the box's own state, so it is offered only where a retry can start
+  it over.
 - **A Switch Console sign-in that fails in the browser now says so in
   Console.** When Console started the sign-in, a cancel at the identity
   provider, a refusal, an unverified e-mail or an identity conflict goes back
@@ -6032,6 +6038,11 @@ version of their own to them without also giving them a release of their own.
 
 #### Added
 
+- **Sign a machine's provider in with a browser.** Giving a machine (a Switch
+  Cloud machine included) a provider login now offers "Sign in with browser"
+  first where the machine's controller can run one, so a login no longer needs
+  a setup token from a terminal or a key; the page opens in the system browser
+  without closing the dialog.
 - **Switch Cloud can be chosen in builds told where it is.** Canary and dev
   builds offer it in first run (recommended, straight on to signing in) and in
   Add server; stable builds keep it as coming soon, and a build whose Cloud
