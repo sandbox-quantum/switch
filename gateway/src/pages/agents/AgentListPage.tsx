@@ -427,11 +427,7 @@ function AgentList({
 
       {body}
 
-      <NewAgentDialog
-        open={newOpen}
-        onClose={() => setNewOpen(false)}
-        onAddOutsideAgent={capabilities.administersWorkspace ? () => setRegisterOpen(true) : null}
-      />
+      <NewAgentDialog open={newOpen} onClose={() => setNewOpen(false)} />
       <RegisterAgentDialog open={registerOpen} onClose={() => setRegisterOpen(false)} onRegistered={refetch} />
 
       {renaming && (
