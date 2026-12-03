@@ -30,6 +30,11 @@ auth:
     # operator registers the Core callback and one loopback URL per port.
     redirect: [core, loopback]
     loopback_ports: [39231, 39232, 39233]
+    # Asked on every connect. Measured: Asana shows no consent page when the
+    # browser's Asana login approved this app before, even after a
+    # revocation, so a reconnect stays in the workspace picked then. With
+    # prompt=consent the page and its workspace switcher show every time.
+    prompt: consent
     # Asana's token endpoint answers invalid_grant to a made-up code whatever
     # is wrong with the client (measured with a wrong secret, a wrong client
     # id and an unregistered redirect URL), so the app check cannot tell a

@@ -83,8 +83,10 @@ refuses a client saved in the dashboard.
 2. On an agent's page, the agent's owner turns Asana on. The agent acts as its
    owner, in that workspace only: what it creates, changes or comments on
    shows in Asana as done by them.
-3. To work in another workspace, the person connects again and picks it. A
-   connection reaches one workspace at a time.
+3. To work in another workspace, the person connects again and picks it on
+   Asana's consent page. A connection reaches one workspace at a time. An
+   agent session that is already running keeps the earlier workspace until
+   its access ends, at most an hour later; disconnecting ends it at once.
 
 Disconnecting revokes the sign-in at Asana, which also ends the tokens agents
 hold.

@@ -1092,6 +1092,14 @@ operator's setup is in [`docs/old/asana-setup.md`](../old/asana-setup.md).
 - A sign-in reaches one workspace, picked on Asana's consent page. The
   account is the user's gid, which is the same in every workspace, so a
   reconnect to another workspace keeps the account and its grants.
+- Asana skips its consent page when the browser's login approved the app
+  before, even after a revocation, and then signs in to the workspace
+  picked last time. The entry sends `prompt=consent`, which shows the page
+  and its workspace switcher on every connect (measured).
+- An agent that holds a token from before a reconnect keeps it until its
+  `use_until`, at most an hour, and so keeps the earlier workspace: Switch
+  cannot revoke that one sign-in without ending the new one
+  (`revocation_ends_grant`). Disconnecting revokes them all.
 - MCP-app tokens work only with the MCP server: `/api/1.0/users/me` answers
   401. The account comes from the read-only `get_me` tool, with no
   arguments, read at `data.gid` and labelled by `data.email`. `get_user` is

@@ -528,7 +528,9 @@ def test_the_shipped_asana_entry_signs_in_through_an_operators_mcp_app():
     # Asana matches the loopback port exactly, so the ports are fixed.
     assert oauth.redirect == ["core", "loopback"]
     assert oauth.loopback_ports == [39231, 39232, 39233]
-    assert oauth.prompt is None
+    # Without it Asana approves a reconnect silently, in the workspace picked
+    # before, so nobody can move a connection to another workspace.
+    assert oauth.prompt == "consent"
     # Endpoints come from app.asana.com's metadata, revocation included.
     assert (oauth.authorization_url, oauth.token_url, oauth.revocation_url) == (
         None,
