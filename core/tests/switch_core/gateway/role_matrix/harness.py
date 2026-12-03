@@ -553,6 +553,9 @@ async def seed_people(session_factory: async_sessionmaker[AsyncSession]) -> Peop
                     name=persona.value,
                     email=email_of(persona),
                     role="admin" if persona is Persona.OPERATOR else "user",
+                    # Confirmed, so routes that need a confirmed address are
+                    # asked about the role alone.
+                    email_verified_at=datetime.now(UTC),
                 )
                 session.add(user)
                 ids[persona] = user.id

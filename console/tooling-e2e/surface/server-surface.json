@@ -1327,6 +1327,16 @@
       "flags": []
     },
     {
+      "route": "POST /gateway/auth/email/confirm",
+      "auth": "session",
+      "flags": []
+    },
+    {
+      "route": "POST /gateway/auth/email/confirmation",
+      "auth": "session",
+      "flags": []
+    },
+    {
       "route": "POST /gateway/auth/handoff",
       "auth": "session",
       "flags": []

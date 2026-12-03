@@ -100,6 +100,13 @@ class ChannelInUse(ValueError):
         self.external_channel_id = external_channel_id
 
 
+class PrivateChannelBindRefused(PermissionError):
+    """A room was asked to bind to an existing private channel by someone who
+    may not: neither a workspace admin nor, through an account they linked,
+    a member of the channel. Binding it would give them every message posted
+    there."""
+
+
 class PrivateChannelOwnerMissing(ValueError):
     """A private channel was asked for on a platform that needs a person to own
     it, and the person asking has no linked account there to name."""

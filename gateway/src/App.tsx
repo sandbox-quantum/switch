@@ -14,6 +14,7 @@ import {
   appView,
   dashboardLocation,
   nextAfterSignIn,
+  readPendingEmailConfirmation,
   readPendingInvite,
 } from "./data/sessionState";
 import { DevRoleCorner } from "./layout/DevRoleSlot";
@@ -23,6 +24,8 @@ import { NotFoundPage } from "./routes/StatusPages";
 import BrowserHandoffPage from "./pages/auth/BrowserHandoffPage";
 import LoginPage, { signInErrorMessage } from "./pages/auth/LoginPage";
 import AcceptInvitePage from "./pages/onboarding/AcceptInvitePage";
+import ConfirmEmailCapture from "./pages/onboarding/ConfirmEmailCapture";
+import ConfirmEmailPage from "./pages/onboarding/ConfirmEmailPage";
 import InviteCapture from "./pages/onboarding/InviteCapture";
 import OnboardingPage from "./pages/onboarding/OnboardingPage";
 import SetupGate from "./pages/onboarding/SetupGate";
@@ -120,14 +123,20 @@ export function AppRoutes() {
       <Routes>
         <Route path="/login" element={<LoginPage />} />
         <Route path="/invite" element={<InviteCapture />} />
+        <Route path="/confirm-email" element={<ConfirmEmailCapture />} />
         <Route path="*" element={<ToSignIn />} />
       </Routes>
     );
   }
 
-  if (view !== "ready") {
+  // Confirming the address comes first: an invitation waiting in this tab may
+  // be one only a confirmed address can accept.
+  const pendingConfirmation = readPendingEmailConfirmation();
+  if (view !== "ready" || pendingConfirmation !== null) {
     const screen =
-      view === "accept_invite" && pendingInvite !== null ? (
+      pendingConfirmation !== null ? (
+        <ConfirmEmailPage token={pendingConfirmation} />
+      ) : view === "accept_invite" && pendingInvite !== null ? (
         <AcceptInvitePage token={pendingInvite} />
       ) : view === "needs_selection" ? (
         <WorkspacePickerPage />
@@ -138,6 +147,7 @@ export function AppRoutes() {
       <>
         <Routes>
           <Route path="/invite" element={<InviteCapture />} />
+          <Route path="/confirm-email" element={<ConfirmEmailCapture />} />
           <Route path="/" element={screen} />
           <Route path="/login" element={<FromSignIn />} />
           <Route path="*" element={<Navigate to="/" replace />} />
@@ -155,6 +165,7 @@ export function AppRoutes() {
           <Route path="*" element={<NotFoundPage />} />
         </Route>
         <Route path="/invite" element={<InviteCapture />} />
+        <Route path="/confirm-email" element={<ConfirmEmailCapture />} />
         <Route path="/login" element={<FromSignIn />} />
       </Routes>
     </SetupGate>

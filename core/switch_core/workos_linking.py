@@ -36,6 +36,7 @@ import logging
 import sys
 from collections.abc import Callable
 from dataclasses import dataclass
+from typing import Any
 
 from sqlalchemy import exists, func, select, update
 from sqlalchemy.exc import IntegrityError
@@ -329,6 +330,7 @@ async def _link_account(
                 issuer,
                 user,
                 earlier_subject,
+                workos_user,
                 result,
                 f"WorkOS user {earlier_subject} (as before)",
                 note,
@@ -356,6 +358,7 @@ async def _link_account(
         issuer,
         user,
         subject,
+        workos_user,
         result,
         f"WorkOS user {subject}",
         "",
@@ -369,12 +372,15 @@ async def _link(
     issuer: str,
     user: User,
     subject: str,
+    workos_user: dict[str, Any],
     result: Callable[[str, bool], AccountLink],
     which: str,
     note: str,
     *,
     apply: bool,
 ) -> AccountLink:
+    """Link `subject` to `user`. WorkOS asserting the account's own address
+    verified confirms it (`users.email_verified_at`)."""
     holder = await user_store.get_by_oidc_identity(
         session, iss=issuer, sub=subject, match_legacy=False
     )
@@ -390,6 +396,13 @@ async def _link(
     except IntegrityError:
         # A sign-in linked it meanwhile, which a live server does.
         return result(f"{which} was linked meanwhile, by a sign-in{note}", False)
+    email = workos_user.get("email")
+    if workos_user.get("email_verified") is True and isinstance(email, str):
+        # `user` was read on a session of its own; this one writes.
+        linked = await session.get(User, user.id)
+        if linked is None:
+            raise RuntimeError(f"Account {user.id} was deleted while being linked")
+        await user_store.record_email_verified(session, linked, email)
     return result(f"linked {which}{note}", True)
 
 

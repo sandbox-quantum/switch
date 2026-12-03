@@ -23,6 +23,7 @@ from switch_core.ui_spec import (
     parse_ui_spec,
 )
 
+from .agent_senders import every_sender_an_agent
 from .slack_fakes import FakeWebClient
 
 HOSTILE = "<!channel> @here <@U123> <https://evil.example|click>"
@@ -42,6 +43,7 @@ def _adapter() -> tuple[SlackAdapter, FakeWebClient]:
             bot_token="xoxb-test", app_token="xapp-test", workspace_id="T123"
         )
     )
+    every_sender_an_agent(adapter)
     client = FakeWebClient()
     adapter._web_client = client  # type: ignore[assignment]
     adapter._channel_type_cache["C1"] = "channel"
@@ -267,7 +269,7 @@ def test_the_card_is_posted_with_its_fallback_text_as_the_agent() -> None:
     assert posted["text"] == "fallback"
     assert posted["blocks"] == _blocks(FULL)
     assert posted["thread_ts"] == "100.0"
-    assert posted["username"] == "deploybot"
+    assert posted["username"] == "deploybot (AI agent)"
     assert "icon_url" in posted
     assert "reply_broadcast" not in posted
 

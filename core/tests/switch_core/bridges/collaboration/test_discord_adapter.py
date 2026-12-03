@@ -27,6 +27,8 @@ from switch_core.bridges.collaboration.models import (
     PendingFile,
 )
 
+from .agent_senders import every_sender_an_agent
+
 GUILD_ID = 900
 CHANNEL_ID = 100
 BOT_USER_ID = 42
@@ -37,6 +39,7 @@ def _adapter() -> DiscordAdapter:
     adapter = DiscordAdapter(
         config=DiscordConnectionConfig(bot_token="token", guild_id=str(GUILD_ID))
     )
+    every_sender_an_agent(adapter)
     adapter.set_feature_flags({})
     adapter._connection._bot_user_id = BOT_USER_ID
     adapter.set_third_party_avatars(True)
@@ -720,7 +723,7 @@ def test_send_message_posts_via_webhook_with_agent_identity() -> None:
     assert len(webhook.sent) == 1
     call = webhook.sent[0]
     assert call["content"] == "**hello**"
-    assert call["username"] == "my-agent"
+    assert call["username"] == "my-agent (AI agent)"
     assert "my-agent" in call["avatar_url"]
     assert call["suppress_embeds"] is True
     assert call["wait"] is True
@@ -962,7 +965,7 @@ def test_long_message_is_split_across_posts_not_dropped() -> None:
     assert all(len(c["content"]) <= 2000 for c in webhook.sent)
     assert "\n".join(c["content"] for c in webhook.sent) == body
     # Every part keeps the agent's identity.
-    assert {c["username"] for c in webhook.sent} == {"my-agent"}
+    assert {c["username"] for c in webhook.sent} == {"my-agent (AI agent)"}
     # The ref is the FIRST part: replies thread under where the message starts.
     assert ref == f"{CHANNEL_ID}:901"
 
@@ -1186,7 +1189,7 @@ def test_send_message_to_dm_falls_back_to_bot_post() -> None:
 
     ref = _run(adapter.send_message(str(dm.id), "my-agent", "hi"))
 
-    assert dm.sent[0]["content"] == "**my-agent**: hi"
+    assert dm.sent[0]["content"] == "**my-agent (AI agent)**: hi"
     assert ref == f"{dm.id}:501"
 
 
@@ -1214,7 +1217,7 @@ def test_send_attachment_posts_via_webhook_with_agent_identity() -> None:
     assert len(webhook.sent) == 1
     call = webhook.sent[0]
     assert call["content"] == "look **here**"
-    assert call["username"] == "my-agent"
+    assert call["username"] == "my-agent (AI agent)"
     assert "my-agent" in call["avatar_url"]
     assert isinstance(call["file"], discord.File)
     assert call["file"].filename == "shot.png"
@@ -1275,7 +1278,7 @@ def test_send_attachment_to_dm_posts_file_as_bot() -> None:
         )
     )
 
-    assert dm.sent[0]["content"] == "**my-agent**: hi"
+    assert dm.sent[0]["content"] == "**my-agent (AI agent)**: hi"
     assert dm.sent[0]["file"].filename == "shot.png"
     assert ref == f"{dm.id}:501"
 
@@ -1559,6 +1562,7 @@ def test_start_becomes_ready_then_stop_closes_client() -> None:
     adapter = DiscordAdapter(
         config=DiscordConnectionConfig(bot_token="token", guild_id=str(GUILD_ID))
     )
+    every_sender_an_agent(adapter)
     adapter.set_feature_flags({})
     fake = _FakeGatewayClient()
     fake._ready_event.set()  # ready as soon as start() waits
@@ -1596,6 +1600,7 @@ def test_start_raises_when_gateway_connection_fails() -> None:
     adapter = DiscordAdapter(
         config=DiscordConnectionConfig(bot_token="token", guild_id=str(GUILD_ID))
     )
+    every_sender_an_agent(adapter)
     adapter.set_feature_flags({})
     fake = _FakeGatewayClient()
     fake.connect_behavior = "raise"
@@ -1619,6 +1624,7 @@ def test_a_quiet_copy_logs_in_for_the_api_and_opens_no_socket() -> None:
     adapter = DiscordAdapter(
         config=DiscordConnectionConfig(bot_token="token", guild_id=str(GUILD_ID))
     )
+    every_sender_an_agent(adapter)
     adapter.set_feature_flags({})
     adapter.set_listening(False)
     fake = _FakeGatewayClient()
@@ -1642,6 +1648,7 @@ def test_start_times_out_when_never_ready_and_stops() -> None:
     adapter = DiscordAdapter(
         config=DiscordConnectionConfig(bot_token="token", guild_id=str(GUILD_ID))
     )
+    every_sender_an_agent(adapter)
     adapter.set_feature_flags({})
     fake = _FakeGatewayClient()  # hangs on connect, never becomes ready
 

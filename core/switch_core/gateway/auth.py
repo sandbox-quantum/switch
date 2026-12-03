@@ -905,6 +905,9 @@ class AuthenticatedCaller:
 
     id: str
     email: str
+    # `users.email_verified_at`: when the account proved it owns `email`, or
+    # None while it has not (`gateway/email_verification.py`).
+    email_verified_at: datetime.datetime | None
     is_operator: bool
 
 
@@ -937,7 +940,10 @@ async def get_authenticated_caller(
         refuse_suspended_account(user)
     bind_person(user.id)
     return AuthenticatedCaller(
-        id=user.id, email=user.email, is_operator=user.role == "admin"
+        id=user.id,
+        email=user.email,
+        email_verified_at=user.email_verified_at,
+        is_operator=user.role == "admin",
     )
 
 

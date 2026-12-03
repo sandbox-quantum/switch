@@ -757,6 +757,11 @@ switchCore:
     # open anyone can create a workspace, so this keeps the relay from being used
     # to mail arbitrary addresses. Operators are exempt.
     emailsPerDayPerWorkspace: 50
+    # Email-confirmation links the whole server may send per 24 hours, across
+    # every account. Each account is limited on its own as well (5 a day, and
+    # none after 10 go unanswered); this bounds what many accounts signed up
+    # with other people's addresses could send.
+    emailConfirmationsPerDay: 500
   # Public origin every distributed messaging app (Slack, Discord, Teams,
   # Telegram) is reached on — scheme + host, https, no path. Required when any
   # of them is enabled, and add /messaging to ingress.agentApiPaths as well. Earlier

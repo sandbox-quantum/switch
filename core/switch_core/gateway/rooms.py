@@ -21,6 +21,7 @@ from switch_core.bridges.collaboration.models import (
     ChannelInUse,
     ChannelRetirement,
     ChannelType,
+    PrivateChannelBindRefused,
     RetireOutcome,
 )
 from switch_core.chats import is_console_chat, people_are_members
@@ -677,6 +678,8 @@ async def create_room(
         # The channel is someone else's room's: not a malformed request, a
         # conflict with what exists.
         raise HTTPException(status_code=409, detail=str(e)) from e
+    except PrivateChannelBindRefused as e:
+        raise HTTPException(status_code=403, detail=str(e)) from e
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     except BridgeOperationError as e:

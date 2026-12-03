@@ -68,6 +68,17 @@ version of their own to them without also giving them a release of their own.
   includes one removed since its move. An operator from before sends nothing,
   and then no rollout metrics are reported. Adds a `rollout` column to
   `hosted_operator_reports` (expand only).
+- **The Bitbucket connection.** A person connects Bitbucket Cloud from Switch
+  Console, and a granted agent reads repositories, files, commits, pull
+  requests and pipelines, and at the write level comments on, creates,
+  approves, declines and merges pull requests, makes branches and commits, and
+  runs pipelines, as that person. It signs in through Atlassian's MCP server,
+  with the same dynamic OAuth as the Atlassian connection, but is its own entry
+  with its own client and MCP server name (`bitbucket`), so granting Jira and
+  Confluence does not give an agent repositories, and the reverse. It asks
+  only for Bitbucket scopes, `read:bitbucket:agent-interface` and, for write,
+  `write:bitbucket:agent-interface`. The workspace must be linked to an
+  Atlassian organization. Tokens last 8 hours, as Atlassian's do (#818).
 - **The Salesforce connection.** A person connects Salesforce from Switch
   Console, and a granted agent reads, queries, creates and updates records, as
   that person, through Salesforce's hosted SObject Mutations MCP server, which
@@ -620,6 +631,30 @@ version of their own to them without also giving them a release of their own.
   or skipped.
 
 #### Security
+- **Joining by e-mail domain, accepting an invitation sent to an address, and
+  having a sign-in linked to an account by address need a confirmed address.**
+  Signing up with a password never proved the address was the person's, so
+  someone could sign up as another person's address and take what was sent
+  to it. An account now records when it proved its address
+  (`users.email_verified_at`, added by a migration and left empty for every
+  existing account): a sign-in whose identity provider says the address is
+  verified confirms it, as does WorkOS when `switch-link-workos` links the
+  account, `switch-accounts verify-email`, or a link mailed to the address
+  (`POST /gateway/auth/email/confirmation`, then
+  `POST /gateway/auth/email/confirm` while signed in to that account; it lasts
+  24 hours and works once). A password sign-up is mailed the link where the
+  server has a mail relay (`GATEWAY_SMTP_HOST`). Until then
+  `GET /gateway/invitations/mine`, `GET /gateway/joinable-tenants`, joining by
+  domain, accepting or previewing an invitation addressed to the account, and
+  opening a workspace to the account's domain answer 403 with
+  `{"error": "email_unverified"}`; a shareable invitation link, which names no
+  address, is unaffected. An address that changes is unconfirmed again.
+  `GATEWAY_OIDC_REQUIRE_EMAIL_VERIFIED=false` still lets an unverified sign-in
+  in, but no longer confirms its address. A sign-in through an identity
+  provider is no longer linked to an existing account that has a password
+  and never confirmed its address. The session response carries
+  `email_verified`. The web dashboard and Switch Console say what to do and
+  send the link.
 - **The dashboard's react-router is 7.18.7,** past an advisory where a URL
   with a long run of slashes made its route matching use excessive CPU
   (GHSA-x8j4-g9rr-8j87).
@@ -5920,6 +5955,10 @@ version of their own to them without also giving them a release of their own.
 
 #### Added
 
+- **Choosing a workspace says when the account's e-mail address isn't
+  confirmed yet**, which a server now needs before it shows invitations to
+  that address or workspaces open to its domain, and sends the link that
+  confirms it.
 - **Usage data tells Switch Cloud from a server you run, and covers the whole
   first run.** Console asks each server what kind it is, falling back to its
   address only for a server too old to say, and carries the answer on agent,

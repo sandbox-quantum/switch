@@ -122,6 +122,8 @@ _AFTER_SEVENTEENTH = (
     "a6f3c2d91e07",  # room schedules' skipped runs
     "b8e4d1c7a259",  # a room's run of agents naming agents
     "d4f8b2a6c913",  # agent_controllers.features
+    "d2f7a3c9e5b1",  # users.email_verified_at
+    "d4a8f2c6e1b7",  # channel_connection_notices
     "e7a2c9f4b816",  # hosted_operator_reports.rollout
 )
 _HEAD = _AFTER_SEVENTEENTH[-1]

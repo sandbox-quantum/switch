@@ -55,6 +55,8 @@ export function signInErrorMessage(code: string): string {
       return "Your identity provider doesn't say your email address is verified. Verify it there, then sign in again.";
     case "account_conflict":
       return "Your email address belongs to a Switch account that isn't linked to this sign-in yet. Sign in the way you did before, or ask your administrator to link your account.";
+    case "email_unconfirmed_link":
+      return "Sign in with your password and confirm your email address first, or ask your administrator to confirm it.";
     case "signup_refused":
       return "Switch can't make an account for you from where you're signing in.";
     case "impersonation":

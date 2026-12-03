@@ -9,7 +9,7 @@ that doesn't send it.
 Expand only: a release from before this revision never reads the column.
 
 Revision ID: e7a2c9f4b816
-Revises: d4f8b2a6c913
+Revises: d4a8f2c6e1b7
 Create Date: 2026-12-03 18:00:00.000000
 
 """
@@ -21,7 +21,7 @@ from alembic import op
 from sqlalchemy.dialects import postgresql
 
 revision: str = "e7a2c9f4b816"
-down_revision: str | None = "d4f8b2a6c913"
+down_revision: str | None = "d4a8f2c6e1b7"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 expand_only: bool = True

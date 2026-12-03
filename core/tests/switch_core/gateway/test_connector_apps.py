@@ -529,6 +529,7 @@ class TestOnlyTheOperator:
         assert not {
             "amplitude",
             "atlassian",
+            "bitbucket",
             "linear",
             "notion",
             "sentry",

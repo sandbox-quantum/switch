@@ -777,6 +777,7 @@ class SlackAdapter(PlatformAdapter):
     # Slack routes events to a new Socket Mode connection about a second
     # after it opens; a post in that second would otherwise come a minute late.
     listening_settles_seconds: ClassVar[float] = 5.0
+    checks_channel_membership: ClassVar[bool] = True
 
     @classmethod
     def classify_failure(cls, exc: BaseException) -> FailureReason | None:
@@ -813,6 +814,9 @@ class SlackAdapter(PlatformAdapter):
     channel_mention: ClassVar[str | None] = "<!channel>"
     #: `chat.postEphemeral`: in the channel, to one member alone.
     private_notice_delivery: ClassVar[PrivateNoticeDelivery] = "ephemeral"
+
+    # Slack's own cap on a display name; a longer `username` is cut short.
+    sender_field_limit: ClassVar[int | None] = 80
     #: Cheap on a stream in a way it never was on an edit. An append is rate
     #: limited at 100+/min and redraws nothing, so the clock ticks in the one
     #: message without disturbing what is open in front of a reader.
@@ -1990,6 +1994,7 @@ class SlackAdapter(PlatformAdapter):
         thread_ts = self._thread_ts_of(thread_root_id)
         requester = self._requester_for(thread_root_id)
         assert thread_ts is not None and requester is not None
+        agent = await self.agent_rendering(agent_name)
         try:
             opened = await client.chat_startStream(
                 channel=channel_id,
@@ -1997,10 +2002,8 @@ class SlackAdapter(PlatformAdapter):
                 recipient_user_id=requester,
                 recipient_team_id=self._team_id,
                 task_display_mode="plan",
-                username=agent_name,
-                icon_url=slack_icon_argument(
-                    await self.agent_icon_url(agent_name), agent_name
-                ),
+                username=agent.field_label,
+                icon_url=slack_icon_argument(agent.icon_url, agent_name),
             )
         except SlackApiError as error:
             logger.warning(
@@ -3274,6 +3277,32 @@ class SlackAdapter(PlatformAdapter):
                 "to the channel (/invite @Switch, public or private), then "
                 "try again."
             )
+
+    async def is_channel_member(self, channel_id: str, external_user_id: str) -> bool:
+        """From `conversations.members`, page by page, stopping at the person.
+
+        Needs `channels:read` for a public channel, `groups:read` for a private
+        one, `im:read` / `mpim:read` for a direct or group message."""
+        if not self._web_client:
+            raise RuntimeError("Slack client not connected")
+        cursor: str | None = None
+        try:
+            while True:
+                page = await self._web_client.conversations_members(
+                    channel=channel_id, limit=200, cursor=cursor
+                )
+                if external_user_id in (str(m) for m in page.get("members") or []):
+                    return True
+                cursor = (page.get("response_metadata") or {}).get(
+                    "next_cursor"
+                ) or None
+                if not cursor:
+                    return False
+        except SlackApiError as error:
+            reason = str(error.response.get("error") or error)
+            raise BridgeOperationError(
+                f"Slack would not say who is in channel {channel_id}: {reason}."
+            ) from error
 
     async def get_channel_type(self, channel_id: str) -> ChannelType:
         if not self._web_client:

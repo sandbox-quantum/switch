@@ -148,6 +148,9 @@ async def _user(
                 email=email,
                 role=role,
                 password_hash=hash_password(password) if password is not None else None,
+                # Confirmed, so a single sign-on with the same address links
+                # to it.
+                email_verified_at=datetime.now(UTC),
             )
             await UserStore().create(session, user)
             await session.commit()
