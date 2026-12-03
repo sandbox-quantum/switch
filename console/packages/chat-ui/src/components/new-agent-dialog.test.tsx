@@ -29,6 +29,8 @@ const cloud: NewAgentDevice = {
   providersSettled: false,
 };
 
+const laptop: NewAgentDevice = { ...cloud, id: 'laptop', name: 'laptop', cloud: false };
+
 const providers: NewAgentProvider[] = [
   { id: 'claude', name: 'Claude', fields: [] },
   { id: 'codex', name: 'Codex', fields: [] },
@@ -67,7 +69,9 @@ function hostWith(overrides: Partial<NewAgentHost>): NewAgentHost {
     createAgent: vi.fn(async () => ({ agentId: 'a1' })),
     finishSetup: vi.fn(async () => {}),
     openAgent: vi.fn(),
-    otherWays: [],
+    startFromTemplate: () => {},
+    addExternalAgent: null,
+    showExternalAgentOption: true,
     addDevice: vi.fn(),
     setCloseGuard: vi.fn(),
     onClose: vi.fn(),
@@ -108,12 +112,12 @@ describe('NewAgentDialog', () => {
         'true'
       )
     );
-    // Codex is installed but not signed in: its card carries a button giving the device a login.
-    expect(screen.queryByText(/a login for/)).toBeNull();
-    fireEvent.click(screen.getByRole('button', { name: 'Give Switch Cloud a login for Codex' }));
+    // Codex is installed but not signed in: its card carries a button to sign in on the device.
+    expect(screen.queryByText('Give Switch Cloud a codex login')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Sign in with Codex on Switch Cloud' }));
     expect(screen.getByText('Give Switch Cloud a codex login')).toBeTruthy();
     expect(
-      screen.queryByRole('button', { name: 'Give Switch Cloud a login for Claude' })
+      screen.queryByRole('button', { name: 'Sign in with Claude on Switch Cloud' })
     ).toBeNull();
 
     const add = screen.getByRole('button', { name: 'Add agent' }) as HTMLButtonElement;
@@ -145,7 +149,7 @@ describe('NewAgentDialog', () => {
     expect(host.openAgent).toHaveBeenCalledWith('a1');
   });
 
-  it('says in each card why a provider cannot be picked, with Give login where a login helps', () => {
+  it('says in each card why a provider cannot be picked, with Sign in where a login helps', () => {
     show(
       hostWith({
         devices: [
@@ -165,17 +169,18 @@ describe('NewAgentDialog', () => {
         loginOffered: () => true,
       })
     );
+    // Not on Switch Cloud yet, but on its way there.
     const opencode = screen.getByRole('button', { name: /^OpenCode/ });
-    expect(opencode.textContent).toContain('Not installed on Switch Cloud');
+    expect(opencode.textContent).toContain('Coming soon');
     expect(
-      screen.queryByRole('button', { name: 'Give Switch Cloud a login for OpenCode' })
+      screen.queryByRole('button', { name: 'Sign in with OpenCode on Switch Cloud' })
     ).toBeNull();
     // Not reported yet, so a login may be what it needs.
     expect(screen.getByRole('button', { name: /^Antigravity/ }).textContent).toContain(
       'Not checked yet'
     );
     fireEvent.click(
-      screen.getByRole('button', { name: 'Give Switch Cloud a login for Antigravity' })
+      screen.getByRole('button', { name: 'Sign in with Antigravity on Switch Cloud' })
     );
     expect(screen.getByText('Give Switch Cloud a antigravity login')).toBeTruthy();
   });
@@ -183,17 +188,50 @@ describe('NewAgentDialog', () => {
   it('says a provider left out of a settled report is not available, offering no login for it', () => {
     show(
       hostWith({
-        devices: [{ ...cloud, providersSettled: true }],
+        devices: [{ ...laptop, providersSettled: true }],
         providers: [...providers, { id: 'opencode', name: 'OpenCode', fields: [] }],
         loginOffered: () => true,
       })
     );
     expect(screen.getByRole('button', { name: /^OpenCode/ }).textContent).toContain(
-      'Not available on Switch Cloud'
+      'Not available on laptop'
     );
-    expect(
-      screen.queryByRole('button', { name: 'Give Switch Cloud a login for OpenCode' })
-    ).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Sign in with OpenCode on laptop' })).toBeNull();
+  });
+
+  it('says a provider missing on a person’s own computer is not installed there', () => {
+    show(
+      hostWith({
+        devices: [
+          {
+            ...laptop,
+            providers: [
+              ...laptop.providers,
+              { provider: 'opencode', ready: false, problem: 'not installed' },
+            ],
+          },
+        ],
+        providers: [...providers, { id: 'opencode', name: 'OpenCode', fields: [] }],
+      })
+    );
+    expect(screen.getByRole('button', { name: /^OpenCode/ }).textContent).toContain(
+      'Not installed on laptop'
+    );
+  });
+
+  it('puts the other ways to add an agent in the footer, the one for an agent elsewhere behind its flag', () => {
+    const addExternalAgent = vi.fn();
+    const startFromTemplate = vi.fn();
+    show(hostWith({ startFromTemplate, addExternalAgent, showExternalAgentOption: true }));
+    fireEvent.click(screen.getByRole('button', { name: 'Add an agent that runs elsewhere' }));
+    expect(addExternalAgent).toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Start from a template' }));
+    expect(startFromTemplate).toHaveBeenCalled();
+    cleanup();
+
+    show(hostWith({ addExternalAgent, showExternalAgentOption: false }));
+    expect(screen.getByRole('button', { name: 'Start from a template' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Add an agent that runs elsewhere' })).toBeNull();
   });
 
   it('asks no Run location where the agent always runs on Switch Cloud', async () => {

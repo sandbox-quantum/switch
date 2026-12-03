@@ -158,12 +158,12 @@ describe('giving a machine a Claude login through Vertex AI', () => {
     expect(el.textContent).not.toContain('all of your Google Cloud access');
     expect(byLabel<HTMLInputElement>(el, 'Google Cloud project').value).toBe('');
     expect(byLabel<HTMLInputElement>(el, 'Region').value).toBe('global');
-    expect(button(el, 'Give login').disabled).toBe(true);
+    expect(button(el, 'Sign in').disabled).toBe(true);
 
     await type(byLabel<HTMLTextAreaElement>(el, 'Service account key'), KEY);
     await type(byLabel<HTMLInputElement>(el, 'Google Cloud project'), 'acme-ai');
     await type(byLabel<HTMLInputElement>(el, 'Region'), 'us-east5');
-    await click(button(el, 'Give login'));
+    await click(button(el, 'Sign in'));
 
     expect(giveMachineLogin).toHaveBeenCalledWith({
       serverId: 'server-1',
@@ -197,7 +197,7 @@ describe('giving a machine a Claude login through Vertex AI', () => {
     });
     expect(el.textContent).toContain('Read vertex-sa.json');
     await type(byLabel<HTMLInputElement>(el, 'Google Cloud project'), 'acme-ai');
-    await click(button(el, 'Give login'));
+    await click(button(el, 'Sign in'));
     expect(giveMachineLogin.mock.calls[0]![0].login.credentials).toEqual({
       from: 'key',
       json: KEY,
@@ -214,9 +214,9 @@ describe('giving a machine a Claude login through Vertex AI', () => {
     );
     expect(el.querySelector('[aria-label="Service account key"]')).toBeNull();
     await type(byLabel<HTMLInputElement>(el, 'Google Cloud project'), 'acme-ai');
-    expect(button(el, 'Give login').disabled).toBe(false);
+    expect(button(el, 'Sign in').disabled).toBe(false);
 
-    await click(button(el, 'Give login'));
+    await click(button(el, 'Sign in'));
     expect(giveMachineLogin.mock.calls[0]![0].login).toEqual({
       source: 'vertex',
       project: 'acme-ai',
@@ -235,7 +235,7 @@ describe('giving a machine a Claude login through Vertex AI', () => {
     await chooseVertex(el);
     await click(byLabel(el, "This computer's Google sign-in"));
     await type(byLabel<HTMLInputElement>(el, 'Google Cloud project'), 'acme-ai');
-    await click(button(el, 'Give login'));
+    await click(button(el, 'Sign in'));
 
     expect(el.querySelector('[role="alert"]')?.textContent).toContain(
       'Run `gcloud auth application-default login` on this computer first.'
@@ -250,8 +250,8 @@ describe('giving a machine a Claude login through Vertex AI', () => {
     expect(byLabel<HTMLInputElement>(el, 'Google Cloud project').placeholder).toBe(
       'my-gcp-project'
     );
-    expect(button(el, 'Give login').disabled).toBe(true);
+    expect(button(el, 'Sign in').disabled).toBe(true);
     await type(byLabel<HTMLInputElement>(el, 'Google Cloud project'), ' ');
-    expect(button(el, 'Give login').disabled).toBe(true);
+    expect(button(el, 'Sign in').disabled).toBe(true);
   });
 });

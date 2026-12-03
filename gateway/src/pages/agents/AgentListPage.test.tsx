@@ -471,12 +471,14 @@ describe("AgentListPage", () => {
       fireEvent.click(await screen.findByRole("button", { name: "Add agent" }));
       const dialog = await screen.findByRole("dialog");
       expect(within(dialog).getByText("New agent")).toBeTruthy();
+      expect(within(dialog).getByRole("button", { name: "Change the agent's icon" })).toBeTruthy();
+      expect(within(dialog).getByRole("button", { name: "Start from a template" })).toBeTruthy();
       // A member adds no agent that runs elsewhere.
-      expect(within(dialog).queryByText("Or add an agent that runs elsewhere")).toBeNull();
+      expect(within(dialog).queryByText("Add an agent that runs elsewhere")).toBeNull();
       expect(await within(dialog).findByText("Runs as a managed agent on Switch Cloud.")).toBeTruthy();
       expect(within(dialog).getByText("Run location")).toBeTruthy();
-      // Codex is installed there but not signed in: its card gives the device a login for it.
-      expect(within(dialog).getByRole("button", { name: "Give Switch Cloud a login for Codex" })).toBeTruthy();
+      // Codex is installed there but not signed in: its card offers to sign in on the device.
+      expect(within(dialog).getByRole("button", { name: "Sign in with Codex on Switch Cloud" })).toBeTruthy();
       await waitFor(() =>
         expect(within(dialog).getByRole("button", { name: /^Claude/ }).getAttribute("aria-pressed")).toBe("true"),
       );
@@ -590,7 +592,7 @@ describe("AgentListPage", () => {
       show();
 
       fireEvent.click(await screen.findByRole("button", { name: "Add agent" }));
-      fireEvent.click(await screen.findByRole("button", { name: "Or add an agent that runs elsewhere" }));
+      fireEvent.click(await screen.findByRole("button", { name: "Add an agent that runs elsewhere" }));
       // Console's New agent closes, and the dialog for an outside agent opens.
       await waitFor(() => expect(screen.queryByText("New agent")).toBeNull());
       expect(await screen.findByRole("heading", { name: "Add agent" })).toBeTruthy();

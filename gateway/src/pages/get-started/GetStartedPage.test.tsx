@@ -736,7 +736,7 @@ describe("GetStartedPage", () => {
         } as unknown as Controller,
       }),
     );
-    await waitFor(() => expect(card(/Codex/).textContent).toMatch(/Not installed on Switch Cloud/));
+    await waitFor(() => expect(card(/Codex/).textContent).toMatch(/Coming soon/));
     expect(card(/Codex/).disabled).toBe(true);
     expect(screen.queryByText("Switch Cloud is starting…")).toBeNull();
     // Not checked yet: it waits for the device's check rather than being left out.
@@ -746,7 +746,7 @@ describe("GetStartedPage", () => {
     expect(card(/Antigravity/).disabled).toBe(false);
   });
 
-  it("says a provider the device left out of its settled report is not available, not checking", async () => {
+  it("says a provider Switch Cloud left out of its settled report is coming soon, not checking", async () => {
     const reported = (observedAt: string) =>
       ({
         ...reporting(["claude", "codex", "antigravity", "cursor"]),
@@ -763,7 +763,7 @@ describe("GetStartedPage", () => {
     expect(pi().textContent).toMatch(/Checking Switch Cloud/);
 
     setDevice(snapshot({ controller: reported("2026-11-26T10:02:00Z") }));
-    await waitFor(() => expect(pi().textContent).toMatch(/Not available on Switch Cloud/));
+    await waitFor(() => expect(pi().textContent).toMatch(/Coming soon/));
     expect(pi().disabled).toBe(true);
     expect(screen.queryByRole("button", { name: "Sign in to Pi" })).toBeNull();
   });

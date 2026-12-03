@@ -148,8 +148,12 @@ export type NewAgentHost = {
     settings: { addressingPolicy: AddressingPolicy | null; canManageAgents: boolean }
   ) => Promise<void>;
   openAgent: (agentId: string) => void;
-  /** The other ways to add an agent, as links under the title; each closes the dialog first. */
-  otherWays: { label: string; onClick: () => void }[];
+  /** Leaves for the templates, from a link in the footer; the dialog closes first. */
+  startFromTemplate: () => void;
+  /** Leaves for adding an agent that runs elsewhere, from a link in the footer; null where the person may not. */
+  addExternalAgent: (() => void) | null;
+  /** Whether that link is shown at all, where the person may use it. */
+  showExternalAgentOption: boolean;
   /** Where a person adds a device. */
   addDevice: () => void;
   /** Keeps the dialog open while a create is under way. */
@@ -451,6 +455,8 @@ export function NewAgentDialog({ host }: { host: NewAgentHost }) {
     }
   };
 
+  const addExternalAgent = host.showExternalAgentOption ? host.addExternalAgent : null;
+
   const entries: RunLocationEntry[] = (devices ?? []).map((candidate) => ({
     value: candidate.id,
     label: candidate.online ? candidate.name : `${candidate.name} (offline)`,
@@ -462,16 +468,7 @@ export function NewAgentDialog({ host }: { host: NewAgentHost }) {
 
   return (
     <>
-      <NewAgentHeader
-        closable={submitState === 'idle'}
-        otherWays={host.otherWays.map((way) => ({
-          label: way.label,
-          onClick: () => {
-            host.onClose();
-            way.onClick();
-          },
-        }))}
-      />
+      <NewAgentHeader closable={submitState === 'idle'} />
       <DialogContentArea
         data-autofocus
         tabIndex={-1}
@@ -558,6 +555,7 @@ export function NewAgentDialog({ host }: { host: NewAgentHost }) {
         {device && (
           <MachineProviderPicker
             machineName={device.name}
+            cloud={device.cloud}
             reportedTo={host.reportedTo}
             reported={device.providers.length > 0}
             options={options}
@@ -620,6 +618,17 @@ export function NewAgentDialog({ host }: { host: NewAgentHost }) {
         )}
       </DialogContentArea>
       <NewAgentFooter
+        startFromTemplate={() => {
+          host.onClose();
+          host.startFromTemplate();
+        }}
+        addExternalAgent={
+          addExternalAgent &&
+          (() => {
+            host.onClose();
+            addExternalAgent();
+          })
+        }
         waitingFor={null}
         onBack={null}
         onCancel={host.onClose}

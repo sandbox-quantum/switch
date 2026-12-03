@@ -194,7 +194,7 @@ export function DeviceLoginForm({
 
 /**
  * A device's AI providers, as Switch Console shows a machine's: whether each
- * is installed and signed in, with Give login (sealed in this browser for the
+ * is installed and signed in, with Sign in (sealed in this browser for the
  * device alone) and Recheck. Needs `providersQueryClient` above it.
  */
 export function DeviceProviders({ device, label }: { device: Controller; label: (provider: string) => string }) {

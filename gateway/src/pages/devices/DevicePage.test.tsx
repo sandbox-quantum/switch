@@ -108,7 +108,7 @@ describe("DevicePage", () => {
     const calls = serve([THEIRS]);
     renderAt("grace-laptop");
 
-    expect(await screen.findByText(/Only Grace can give its providers a login or recheck them\./)).toBeTruthy();
+    expect(await screen.findByText(/Only Grace can sign in to its providers or recheck them\./)).toBeTruthy();
     expect(screen.queryByRole("button", { name: /Rename/ })).toBeNull();
     expect(screen.queryByRole("button", { name: /Restart controller/ })).toBeNull();
     expect(screen.queryByRole("button", { name: /Recheck/ })).toBeNull();

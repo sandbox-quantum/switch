@@ -157,10 +157,10 @@ describe('MachineProvidersTable', () => {
       />
     );
     const [claude, codex] = screen.getAllByRole('row').slice(1);
-    expect(within(codex!).queryByRole('button', { name: /Give login/ })).toBeNull();
+    expect(within(codex!).queryByRole('button', { name: /^Sign in$/ })).toBeNull();
     expect(within(codex!).queryByRole('button', { name: /Recheck/ })).toBeNull();
 
-    await userEvent.click(within(claude!).getByRole('button', { name: /Give login/ }));
+    await userEvent.click(within(claude!).getByRole('button', { name: /^Sign in$/ }));
     await userEvent.click(screen.getByRole('button', { name: 'the login form' }));
     expect(screen.queryByRole('button', { name: 'the login form' })).toBeNull();
   });
@@ -194,10 +194,10 @@ describe('GiveMachineLogin', () => {
     const props = form();
     const read = renderWith(<GiveMachineLogin {...props} />);
     await waitFor(() => expect(read).toHaveBeenCalledTimes(1));
-    expect(screen.getByRole('button', { name: 'Give login' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Sign in' })).toBeDisabled();
 
     await userEvent.type(screen.getByLabelText('API key', { selector: 'input' }), 'sk-test');
-    await userEvent.click(screen.getByRole('button', { name: 'Give login' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Sign in' }));
 
     expect(props.give).toHaveBeenCalledWith({
       source: 'typed',
@@ -219,7 +219,7 @@ describe('GiveMachineLogin', () => {
     await userEvent.click(screen.getByLabelText('Service account key'));
     await userEvent.paste('{"type":"service_account"}');
     await userEvent.type(screen.getByLabelText('Google Cloud project'), 'acme-ai');
-    await userEvent.click(screen.getByRole('button', { name: 'Give login' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Sign in' }));
     expect(props.give).toHaveBeenCalledWith({
       source: 'vertex',
       project: 'acme-ai',
@@ -244,11 +244,11 @@ describe('GiveMachineLogin', () => {
     });
     renderWith(<GiveMachineLogin {...props} />);
     await userEvent.type(screen.getByLabelText('API key', { selector: 'input' }), 'bad');
-    await userEvent.click(screen.getByRole('button', { name: 'Give login' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Sign in' }));
     expect(await screen.findByRole('alert')).toHaveTextContent('That is not a project id.');
 
     await userEvent.type(screen.getByLabelText('API key', { selector: 'input' }), 'bad');
-    await userEvent.click(screen.getByRole('button', { name: 'Give login' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Sign in' }));
     expect(await screen.findByText('The key was refused.')).toBeInTheDocument();
   });
 
@@ -272,12 +272,12 @@ describe('GiveMachineLogin', () => {
       new File(['not json'], 'broken.json', { type: 'application/json' })
     );
     expect(await screen.findByRole('alert')).toHaveTextContent('broken.json cannot be used.');
-    expect(screen.getByRole('button', { name: 'Give login' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Sign in' })).toBeDisabled();
 
     const auth = '{"auth_mode":"chatgpt","tokens":{"refresh_token":"placeholder"}}';
     await userEvent.upload(picker, new File([auth], 'auth.json', { type: 'application/json' }));
     expect(await screen.findByText('Read auth.json')).toBeInTheDocument();
-    await userEvent.click(screen.getByRole('button', { name: 'Give login' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Sign in' }));
     expect(props.give).toHaveBeenCalledWith({
       source: 'typed',
       kind: 'auth-json',

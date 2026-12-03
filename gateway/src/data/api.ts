@@ -873,6 +873,13 @@ export async function fetchAvatarSettings(): Promise<{ third_party_avatars_enabl
   return jsonRequest<{ third_party_avatars_enabled: boolean }>("/agents/avatar-settings", "GET");
 }
 
+/** One page of the icons the server generates for an agent called `name`; page 0 leads with the one it gets unpicked. */
+export async function fetchAgentIconChoices(name: string, page: number): Promise<string[]> {
+  const query = new URLSearchParams({ name, page: String(page) });
+  const { choices } = await jsonRequest<{ choices: string[] }>(`/agents/icon-choices?${query.toString()}`, "GET");
+  return choices;
+}
+
 export async function loadAgents(): Promise<AgentListEntry[]> {
   return jsonRequest<AgentListEntry[]>("/agents", "GET");
 }
