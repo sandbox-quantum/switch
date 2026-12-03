@@ -1246,8 +1246,9 @@ class ConnectionDefinition(BaseModel):
         choices = set() if oauth is None else {field.name for field in oauth.choices}
         urls: list[tuple[str, str | None]] = [
             *(
-                (f"MCP server {server.name}", server.url)
+                (f"MCP server {server.name}", url)
                 for server in (self.mcp.servers if self.mcp is not None else [])
+                for url in (server.url, server.read_url)
             ),
             (
                 "the identity call",
