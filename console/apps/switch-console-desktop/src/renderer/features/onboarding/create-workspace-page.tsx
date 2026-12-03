@@ -1,6 +1,7 @@
 import { Button } from '@switch-console/chat-ui/primitives/button';
 import { Field, FieldGroup, FieldLabel } from '@switch-console/chat-ui/primitives/field';
 import { Input } from '@switch-console/chat-ui/primitives/input';
+import { observer } from 'mobx-react-lite';
 import { useState } from 'react';
 import { createWorkspaceFailureText } from '@renderer/features/workspaces/describe-create-failure';
 import { workspacesStore } from '@renderer/features/workspaces/workspaces-store';
@@ -8,7 +9,7 @@ import { failureText } from '@renderer/lib/errors/describe-failure';
 import { ConfirmButton } from '@renderer/lib/ui/confirm-button';
 import { WizardFrame } from '@renderer/lib/ui/wizard-frame';
 import type { SwitchServer } from '@shared/core/switch-servers/switch-servers';
-import type { Workspace } from '@shared/core/workspaces/workspaces';
+import { onboardingStore } from './onboarding-store';
 
 /**
  * Make the workspace the account will work in.
@@ -21,7 +22,7 @@ import type { Workspace } from '@shared/core/workspaces/workspaces';
  * by email domain is a thing no Switch server can do yet, so a switch for it
  * would silently do nothing.
  */
-export function CreateWorkspacePage({
+export const CreateWorkspacePage = observer(function CreateWorkspacePage({
   server,
   onBack,
   onCreated,
@@ -41,9 +42,10 @@ export function CreateWorkspacePage({
    * Asking again would offer a name the server has just taken and come back
    * with a conflict that reads as the name being refused. On the page reached
    * with no memberships there is no Back either, so the only remaining move has
-   * to be the one that can still work: entering what exists.
+   * to be the one that can still work: entering what exists. Kept by the flow
+   * rather than this page, so drawing the page again does not lose it.
    */
-  const [created, setCreated] = useState<Workspace | null>(null);
+  const created = onboardingStore.createdOn(server.id);
 
   const trimmed = name.trim();
 
@@ -53,22 +55,24 @@ export function CreateWorkspacePage({
     setError(null);
     try {
       const workspace = created ?? (await workspacesStore.create(server.id, trimmed));
-      setCreated(workspace);
+      onboardingStore.rememberCreated(workspace);
       await workspacesStore.setActive(workspace.id);
+      onboardingStore.rememberCreated(null);
       onCreated();
     } catch (cause) {
       // Two different failures wear the same button. Before the workspace
       // exists the likeliest one is the name, and after it exists the name is
       // settled and what failed was the move into it — saying "could not
       // create" then would be describing the wrong step.
+      const opening = onboardingStore.createdOn(server.id);
       setError(
-        created === null
+        opening === null
           ? createWorkspaceFailureText(
               cause,
               server.name,
               `${server.name} could not create the workspace.`
             )
-          : failureText(cause, `This window could not be moved into ${created.name}.`)
+          : failureText(cause, `This window could not be moved into ${opening.name}.`)
       );
       setSubmitting(false);
     }
@@ -113,7 +117,7 @@ export function CreateWorkspacePage({
         <Field>
           <FieldLabel>Name</FieldLabel>
           <Input
-            value={name}
+            value={name || created?.name || ''}
             onChange={(e) => setName(e.target.value)}
             placeholder="Acme Robotics"
             autoFocus
@@ -134,4 +138,4 @@ export function CreateWorkspacePage({
       </FieldGroup>
     </WizardFrame>
   );
-}
+});

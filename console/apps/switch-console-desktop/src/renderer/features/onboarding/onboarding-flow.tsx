@@ -11,6 +11,7 @@ import { rpc } from '@renderer/lib/ipc';
 import { useNavigate } from '@renderer/lib/layout/navigation-provider';
 import { report } from '@renderer/lib/telemetry/report';
 import { WizardChromeProvider } from '@renderer/lib/ui/wizard-frame';
+import { log } from '@renderer/utils/logger';
 import type {
   AddServerChoiceName,
   AddServerStepName,
@@ -102,6 +103,18 @@ function funnelPath(page: OnboardingPage): RendererTelemetryEvents['onboarding_p
 export const OnboardingFlow = observer(function OnboardingFlow() {
   const { navigate } = useNavigate();
   const page = onboardingStore.page;
+  // A first run picked up at launch whose server has been removed since has
+  // nothing left to set up: it ends, rather than drawing the address form a
+  // flow falls back to when its server goes from under it.
+  const lost =
+    onboardingStore.resumed &&
+    onboardingStore.serverId !== null &&
+    switchServersStore.serverById(onboardingStore.serverId) === null;
+  useEffect(() => {
+    if (!lost) return;
+    log.info('onboarding: the server a resumed first run was setting up is gone; ending it');
+    onboardingStore.reset();
+  }, [lost]);
   // switch-buddy runs on this computer at the end, whatever server is chosen:
   // its providers are checked now, while the person signs in, so the buddy's
   // page knows what is signed in by the time it opens.
@@ -114,15 +127,15 @@ export const OnboardingFlow = observer(function OnboardingFlow() {
   useEffect(() => {
     // The workspace picker says so itself: it often moves straight on, and a
     // page the person never saw must not count as reached.
-    if (page === 'pickWorkspace') return;
+    if (page === 'pickWorkspace' || lost) return;
     // Welcome is behind the intro while it plays, and is reached when it ends.
     if (page === 'welcome' && introPending) return;
     report(
       'onboarding_page',
       { page: FUNNEL_PAGE[page], path: funnelPath(page), rehearsal: onboardingStore.rehearsal },
-      onboardingStore.server?.id ?? null
+      onboardingStore.serverId
     );
-  }, [page, introPending]);
+  }, [page, introPending, lost]);
 
   const goTo = (page: OnboardingPage) => {
     onboardingStore.goTo(page);
@@ -210,7 +223,7 @@ export const OnboardingFlow = observer(function OnboardingFlow() {
     <WizardChromeProvider chrome="page" exit={exit}>
       {/* Keyed by page, so each one opens afresh, with its entrance. */}
       <Fragment key={page}>
-        {currentPage(server, cloudChoice, goTo, back, finish, finishWithBuddy)}
+        {lost ? null : currentPage(server, cloudChoice, goTo, back, finish, finishWithBuddy)}
       </Fragment>
     </WizardChromeProvider>
   );
@@ -225,7 +238,7 @@ function pageServerId(): string | null {
   const page = onboardingStore.page;
   if (onboardingStore.registeredOn?.page === page) return onboardingStore.registeredOn.serverId;
   if (CHOICE_FOR_PAGE[page] !== 'external') return null;
-  return onboardingStore.server?.id ?? null;
+  return onboardingStore.serverId;
 }
 
 /**

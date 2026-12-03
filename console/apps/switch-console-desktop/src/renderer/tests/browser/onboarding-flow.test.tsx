@@ -497,7 +497,7 @@ describe('the first-run flow with Switch Cloud named', () => {
 
     expect(connectToSwitchCloud).toHaveBeenCalledOnce();
     expect(onboardingStore.page).toBe('signIn');
-    expect(onboardingStore.server?.id).toBe('cloud-1');
+    expect(onboardingStore.serverId).toBe('cloud-1');
   });
 
   it('goes back from signing in to the question, not to a connect page it never showed', async () => {

@@ -101,6 +101,7 @@ vi.mock('@renderer/lib/layout/navigation-provider', () => ({
 
 vi.mock('@renderer/lib/telemetry/report', () => ({ report: vi.fn() }));
 
+import { runInAction } from 'mobx';
 import { OnboardingFlow } from '@renderer/features/onboarding/onboarding-flow';
 import { onboardingStore } from '@renderer/features/onboarding/onboarding-store';
 
@@ -160,7 +161,13 @@ afterEach(async () => {
 async function renderAtPickWorkspace(): Promise<HTMLDivElement> {
   onboardingStore.connected(SERVER as never, 'external', false);
   onboardingStore.goTo('pickWorkspace');
+  return renderFlow();
+}
 
+/** The flow, drawn afresh where the store has it: as on returning from Settings. */
+async function renderFlow(): Promise<HTMLDivElement> {
+  if (root) await act(async () => root!.unmount());
+  container?.remove();
   container = document.createElement('div');
   document.body.appendChild(container);
   root = createRoot(container);
@@ -491,5 +498,82 @@ describe('picking a workspace after signing in', () => {
 
     expect(el.textContent).toContain('already taken');
     expect(onboardingStore.page).toBe('createWorkspace');
+  });
+
+  /**
+   * The workspace stays where it is once made, whatever happens to the page:
+   * Settings takes the window away from the flow, and drawing the page again
+   * must not offer to make it a second time.
+   */
+  it('still offers to open the workspace it made after the page is drawn again', async () => {
+    resolveWorkspaces.mockResolvedValue([]);
+    createWorkspace.mockResolvedValue(workspace('ws-9', 'Acme'));
+    setActiveWorkspace.mockRejectedValueOnce(new Error('could not switch'));
+
+    let el = await renderAtPickWorkspace();
+    await typeName(el, 'Acme');
+    await click(el, 'Create workspace');
+    el = await renderFlow();
+
+    expect(onboardingStore.page).toBe('createWorkspace');
+    expect(el.textContent).toContain('Acme was created on switch.example.com');
+    setActiveWorkspace.mockResolvedValue(undefined);
+    await click(el, 'Open workspace');
+
+    expect(createWorkspace).toHaveBeenCalledTimes(1);
+    expect(setActiveWorkspace).toHaveBeenLastCalledWith('ws-9');
+    expect(onboardingStore.page).toBe('meetBuddy');
+    expect(onboardingStore.createdOn('srv-1')).toBeNull();
+  });
+});
+
+describe('a first run picked up at launch', () => {
+  it('ends, rather than asking for an address, when its server has been removed since', async () => {
+    runInAction(() => {
+      onboardingStore.serverId = 'srv-removed';
+      onboardingStore.page = 'pickWorkspace';
+      onboardingStore.begun = true;
+      onboardingStore.resumed = true;
+    });
+
+    const el = await renderFlow();
+
+    expect(onboardingStore.inProgress).toBe(false);
+    expect(onboardingStore.serverId).toBeNull();
+    expect(el.textContent).not.toContain('Server address');
+    expect(resolveWorkspaces).not.toHaveBeenCalled();
+  });
+
+  it('carries on at the picker on a server that is still there', async () => {
+    resolveWorkspaces.mockResolvedValue([workspace('ws-1', 'Acme'), workspace('ws-2', 'Skunk')]);
+    runInAction(() => {
+      onboardingStore.serverId = SERVER.id;
+      onboardingStore.page = 'pickWorkspace';
+      onboardingStore.begun = true;
+      onboardingStore.resumed = true;
+    });
+
+    const el = await renderFlow();
+
+    expect(el.textContent).toContain('Choose your workspace');
+    expect(resolveWorkspaces).toHaveBeenCalledWith('srv-1');
+  });
+
+  it('stays in the flow when walked back past the pages that draw its server', async () => {
+    resolveWorkspaces.mockResolvedValue([workspace('ws-1', 'Acme'), workspace('ws-2', 'Skunk')]);
+    runInAction(() => {
+      onboardingStore.serverId = SERVER.id;
+      onboardingStore.via = 'local';
+      onboardingStore.page = 'pickWorkspace';
+      onboardingStore.begun = true;
+      onboardingStore.resumed = true;
+    });
+
+    const el = await renderFlow();
+    await click(el, 'Back');
+
+    expect(onboardingStore.page).toBe('howToRun');
+    expect(onboardingStore.inProgress).toBe(true);
+    expect(onboardingStore.serverId).toBe('srv-1');
   });
 });
