@@ -120,9 +120,11 @@ function WebConfirmButton(props: { type: "button"; onClick: () => void; disabled
 /**
  * The New agent dialog Switch Console has, on the web: the agent runs on the
  * person's Switch Cloud machine where the server offers one (made and woken
- * here when needed, as Get started does), otherwise on one of their devices; it is created
- * through the dashboard's own routes, and opens once it exists. Its note on
- * where else agents run opens Add device in its place.
+ * here when needed, as Get started does) and they have added no device of
+ * their own; with one, they pick Switch Cloud or a device; otherwise one of
+ * their devices. It is created through the dashboard's own routes, and opens
+ * once it exists. Its note on where else agents run opens Add device in its
+ * place.
  */
 export function NewAgentDialog({ open, onClose }: { open: boolean; onClose: () => void }) {
   const [guarded, setGuarded] = useState(false);
@@ -172,8 +174,13 @@ function NewAgent({
     },
     refetchInterval: REFRESH_MS,
   });
-  const cloudOnly = hosted.data !== null;
   const cloudMachine = hosted.data ?? null;
+  // Switch Cloud is the only place offered until the person adds a device of
+  // their own (from Switch Console or the CLI); then they choose, Switch Cloud first.
+  const ownDevices = (devices.data ?? []).filter(
+    (device) => device.kind !== "ec2" && device.id !== cloudMachine?.controller_id,
+  );
+  const cloudOnly = cloudMachine !== null && ownDevices.length === 0;
   const [wakeError, setWakeError] = useState<unknown>(null);
   const woken = useRef(false);
   useEffect(() => {
@@ -185,9 +192,9 @@ function NewAgent({
   const agents = useQuery({ queryKey: [...PROVIDERS_KEY, "agent-names"], queryFn: loadAgents });
   const avatars = useQuery({ queryKey: [...PROVIDERS_KEY, "avatars"], queryFn: fetchAvatarSettings });
   const thirdParty = avatars.data?.third_party_avatars_enabled ?? null;
-  const controllers = (devices.data ?? []).filter(
-    (device) => !cloudOnly || device.id === cloudMachine?.controller_id,
-  );
+  const controllers = (devices.data ?? [])
+    .filter((device) => !cloudOnly || device.id === cloudMachine?.controller_id)
+    .sort((a, b) => Number(b.id === cloudMachine?.controller_id) - Number(a.id === cloudMachine?.controller_id));
   const providerName = (id: string) => providers.data?.find((each) => each.id === id)?.label ?? id;
 
   const host: NewAgentHost = {

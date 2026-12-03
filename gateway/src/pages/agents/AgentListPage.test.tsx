@@ -513,7 +513,7 @@ describe("AgentListPage", () => {
         "POST /hosted-machines/ensure": [200, machine],
         "GET /agents": [200, []],
         "GET /agents/avatar-settings": [200, { third_party_avatars_enabled: true }],
-        "GET /management/controllers": [200, [{ ...cloudDevice, id: "laptop", kind: "console", name: "Laptop" }, cloudDevice]],
+        "GET /management/controllers": [200, [cloudDevice]],
         "GET /management/providers": [200, providers],
         "POST /management/agents": [201, { agent_id: "a9", name: "helper" }],
         "PUT /agents/a9/addressing-policy": [200, {}],
@@ -543,6 +543,33 @@ describe("AgentListPage", () => {
       expect(await screen.findByText("agent page")).toBeTruthy();
       const post = vi.mocked(fetch).mock.calls.find(([input, init]) => init?.method === "POST" && String(input).endsWith("/management/agents"));
       expect(JSON.parse(String(post?.[1]?.body))).toMatchObject({ controller_id: "box", definition: { isolation: "isolated" } });
+    });
+
+    it("offers Switch Cloud or the person's own devices once they have added one, Switch Cloud first", async () => {
+      signedInAs("member", managed);
+      const machine = {
+        machine_id: "m1",
+        state: "running",
+        desired_state: "running",
+        stopped_by_admin: false,
+        sleeping: false,
+        revision: 1,
+        controller_id: "box",
+      };
+      answer({
+        "GET /hosted-machines": [200, { available: true, machines: [machine] }],
+        "GET /agents": [200, []],
+        "GET /agents/avatar-settings": [200, { third_party_avatars_enabled: true }],
+        "GET /management/controllers": [200, [{ ...cloudDevice, id: "laptop", kind: "daemon", name: "Laptop" }, cloudDevice]],
+        "GET /management/providers": [200, providers],
+      });
+      show();
+
+      fireEvent.click(await screen.findByRole("button", { name: "Add agent" }));
+      const dialog = await screen.findByRole("dialog");
+      expect(await within(dialog).findByText("Run location")).toBeTruthy();
+      expect(within(dialog).queryByText("Runs on your Switch Cloud device.")).toBeNull();
+      expect(await within(dialog).findByText("Runs as a managed agent on Switch Cloud.")).toBeTruthy();
     });
 
     it("closes on a click outside it, but not while the agent is being made", async () => {

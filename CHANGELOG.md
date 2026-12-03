@@ -267,7 +267,10 @@ version of their own to them without also giving them a release of their own.
   management is off. Under "Runs on your Switch Cloud device." the dialog now
   also says "To run agents on any device, use the CLI.", and the CLI link
   opens Add device, with its enrollment code and install commands, in the New
-  agent dialog's place.
+  agent dialog's place. Once the person has added a device of their own, from
+  Switch Console or the CLI, the dialog offers a Run location to choose between
+  Switch Cloud, listed first, and those devices, instead of placing every agent
+  on Switch Cloud.
 - **The dashboard opens a channel in the messaging app's desktop app.** Open
   Discord, Open Slack and the rest (switch-buddy's private channel, a room
   whose conversation is on a messaging app, and a messaging app's Open in the
