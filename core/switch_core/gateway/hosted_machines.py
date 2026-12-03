@@ -250,7 +250,7 @@ async def machine_summary(
         **({"backend": machine.backend} if boxes else {}),
         # A box still starting: `{kind, since}`, else null. Without a box
         # cluster, absent.
-        **({"start": start_summary(machine, state)} if boxes else {}),
+        **({"start": start_summary(machine)} if boxes else {}),
         # Your cloud: from this workspace's controller only.
         **(
             your_cloud(None if controller is None else controller.status)

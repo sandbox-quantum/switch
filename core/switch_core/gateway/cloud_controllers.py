@@ -635,11 +635,15 @@ def waiting_for_room(machine: CloudMachine) -> bool:
     return isinstance(marked, dict) and marked.get("revision") == machine.revision
 
 
-def start_summary(machine: CloudMachine, state: str) -> dict | None:
+def start_summary(machine: CloudMachine) -> dict | None:
     """What the owner's summary says about a v2 box still starting, for the
-    Console's "still starting" hint: None unless it's a box wanted running
-    whose state, as the workspace sees it, is `queued` or `provisioning`.
-    `kind` is `first` until the box has ever been ready, then `wake`; `since`
+    Console's "still starting" hint and its Try again: None unless it's a box
+    wanted running whose own state is `queued` or `provisioning`, the start
+    the owner's Retry starts over once it stalls. A box that is up but reads
+    `provisioning` in the workspace (its controller there hasn't reported, or
+    an operator's move holds the agents on v1) has no start to start over, so
+    it says nothing; Console then times the wait itself and offers no Try
+    again. `kind` is `first` until the box has ever been ready, then `wake`; `since`
     is when the first request that needed this start came in, at the current
     revision (`note_start_click`'s marker), or None when there's no marker for
     it. Core doesn't say "slow": the Console works that out from `since`.
@@ -650,7 +654,7 @@ def start_summary(machine: CloudMachine, state: str) -> dict | None:
     if (
         machine.backend != "box"
         or machine.desired_state != "running"
-        or state not in ("queued", "provisioning")
+        or machine.state not in ("queued", "provisioning")
     ):
         return None
     marker = (machine.heartbeat or {}).get(START_KEY)

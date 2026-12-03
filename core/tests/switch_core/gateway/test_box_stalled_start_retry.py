@@ -14,7 +14,10 @@ import httpx
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from switch_core.db.stores.hosted_machine_store import CloudMachineStore
+from switch_core.db.models import CloudMachine
+from switch_core.db.session_scope import tenant_session
+from switch_core.db.stores.hosted_machine_store import CloudMachineStore, workspace_on
+from switch_core.db.tenant_lookup import tenants_of_cloud_machine
 from switch_core.gateway.cloud_controllers import (
     ROOM_KEY,
     STALLED_START,
@@ -235,6 +238,83 @@ async def test_a_ready_box_is_not_retried(harness: Harness) -> None:
         assert refused.status_code == 409, refused.text
         assert "slow to start" in refused.json()["detail"]
         assert (await _state(harness, box)).revision == ready.revision
+
+
+async def _summary(hosted: httpx.AsyncClient) -> dict:
+    listed = await hosted.get("/hosted-machines")
+    assert listed.status_code == 200, listed.text
+    (machine,) = listed.json()["machines"]
+    return dict(machine)
+
+
+async def _up(harness: Harness, box: Box) -> CloudMachine:
+    """The box ready, its start begun long enough ago for Console to call it
+    slow if it still read as starting."""
+    await _report(box, 1)
+    await _running(box)
+    async with harness.session_factory() as session:
+        machine = await CloudMachineStore().locked(session, box.machine_id)
+        assert machine is not None and machine.state == "ready"
+        machine.heartbeat = {
+            **(machine.heartbeat or {}),
+            START_KEY: {
+                "revision": machine.revision,
+                "case": "first_start",
+                "clicked_at": (
+                    datetime.now(UTC) - STALLED_START - timedelta(minutes=1)
+                ).isoformat(),
+            },
+        }
+        await session.commit()
+    return await _state(harness, box)
+
+
+async def test_a_box_up_but_held_for_a_move_offers_no_retry(harness: Harness) -> None:
+    """Up, but an operator's move keeps the agents on v1 until the copy is
+    verified, so the workspace reads it as provisioning. It has no start for
+    Console to offer Try again on, and Retry, which would restart the box
+    under the copy, is refused."""
+    owner = await add_member(harness.session_factory, "ada")
+    async with _hosted_app(harness, owner) as hosted, harness.client() as client:
+        box = await _box(harness, owner, hosted, client)
+        ready = await _up(harness, box)
+        [tenant_id] = await tenants_of_cloud_machine(
+            harness.session_factory, box.machine_id
+        )
+        async with tenant_session(harness.session_factory, tenant_id) as scoped:
+            row = await workspace_on(scoped, box.machine_id)
+            assert row is not None
+            row.moving_from_controller_id = "v1-controller"
+            await scoped.commit()
+        summary = await _summary(hosted)
+        assert (summary["state"], summary["start"]) == ("provisioning", None)
+        refused = await _retry(hosted, box, ready.revision)
+        assert refused.status_code == 409, refused.text
+        after = await _state(harness, box)
+    assert (after.state, after.revision) == ("ready", ready.revision)
+
+
+async def test_a_box_up_whose_workspace_has_not_reported_offers_no_retry(
+    harness: Harness,
+) -> None:
+    """Up, but this workspace's controller hasn't reported since, so the
+    workspace reads it as provisioning (and in error after the connect
+    timeout). The box's own start is over: no start, no Try again."""
+    owner = await add_member(harness.session_factory, "ada")
+    async with _hosted_app(harness, owner) as hosted, harness.client() as client:
+        box = await _box(harness, owner, hosted, client)
+        ready = await _up(harness, box)
+        async with harness.session_factory() as session:
+            machine = await CloudMachineStore().locked(session, box.machine_id)
+            assert machine is not None
+            machine.heartbeat = {**(machine.heartbeat or {}), "controllers": {}}
+            await session.commit()
+        summary = await _summary(hosted)
+        assert (summary["state"], summary["start"]) == ("provisioning", None)
+        refused = await _retry(hosted, box, ready.revision)
+        assert refused.status_code == 409, refused.text
+        after = await _state(harness, box)
+    assert (after.state, after.revision) == ("ready", ready.revision)
 
 
 async def test_a_starting_v1_machine_is_not_retried(harness: Harness) -> None:
