@@ -173,6 +173,21 @@ class TestIdentityRoutesAreSelfOrAdmin:
             )
         assert excinfo.value.status_code == 403
 
+    async def test_cancelling_another_users_link_request_is_refused(self) -> None:
+        theirs = SimpleNamespace(id="ext-1", bridge_id="b1", tenant_id="tenant-a")
+        with pytest.raises(HTTPException) as excinfo:
+            await cancel_identity_link_request(
+                bridge_id="b1",
+                external_user_row_id="ext-1",
+                session=object(),  # type: ignore[arg-type]
+                external_user_store=_StubGet(theirs),  # type: ignore[arg-type]
+                user_store=_StubGet(None),  # type: ignore[arg-type]
+                user=_user(id="me", role="user"),
+                is_admin=False,
+                user_id="someone-else",
+            )
+        assert excinfo.value.status_code == 403
+
     async def test_releasing_cross_tenant_identity_is_404(self) -> None:
         other_tenant_identity = SimpleNamespace(
             id="ext-1", bridge_id="b1", tenant_id="tenant-b"

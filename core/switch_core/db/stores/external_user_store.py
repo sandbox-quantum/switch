@@ -247,6 +247,10 @@ class ExternalUserStore:
         deadlock against it.
         """
         tenant_id = require_tenant_id()
+        if external_user.tenant_id != tenant_id:
+            raise NoSuchLink(
+                f"User {switch_user_id} has no link to account {external_user.id}"
+            )
         requests = await session.execute(
             delete(ExternalUserLinkRequest).where(
                 ExternalUserLinkRequest.tenant_id == tenant_id,
@@ -404,9 +408,14 @@ class ExternalUserStore:
     async def get_link_request(
         self, session: AsyncSession, external_user_id: str, switch_user_id: str
     ) -> ExternalUserLinkRequest | None:
-        return await session.get(
-            ExternalUserLinkRequest, (external_user_id, switch_user_id)
+        result = await session.execute(
+            select(ExternalUserLinkRequest).where(
+                ExternalUserLinkRequest.tenant_id == require_tenant_id(),
+                ExternalUserLinkRequest.external_user_id == external_user_id,
+                ExternalUserLinkRequest.user_id == switch_user_id,
+            )
         )
+        return result.scalar_one_or_none()
 
     async def lock_link_request(
         self, session: AsyncSession, external_user_id: str, switch_user_id: str
@@ -421,6 +430,7 @@ class ExternalUserStore:
         result = await session.execute(
             select(ExternalUserLinkRequest)
             .where(
+                ExternalUserLinkRequest.tenant_id == require_tenant_id(),
                 ExternalUserLinkRequest.external_user_id == external_user_id,
                 ExternalUserLinkRequest.user_id == switch_user_id,
             )
@@ -436,6 +446,11 @@ class ExternalUserStore:
         claim the pair already has (one made before links needed confirming)
         as it is. Raises `NoSuchLink` when nothing was waiting."""
         tenant_id = require_tenant_id()
+        if external_user.tenant_id != tenant_id:
+            raise NoSuchLink(
+                f"User {switch_user_id} has no link to account {external_user.id} "
+                "waiting to be confirmed"
+            )
         result = await session.execute(
             delete(ExternalUserLinkRequest).where(
                 ExternalUserLinkRequest.tenant_id == tenant_id,

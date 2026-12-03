@@ -1270,11 +1270,12 @@ async def _identity_on_bridge(
     bridge_id: str,
     external_user_row_id: str,
 ) -> ExternalUser:
+    tenant_id = require_tenant_id()
     external_user = await external_user_store.get(session, external_user_row_id)
     if (
         external_user is None
         or external_user.bridge_id != bridge_id
-        or external_user.tenant_id != require_tenant_id()
+        or external_user.tenant_id != tenant_id
     ):
         raise HTTPException(status_code=404, detail="Identity not found")
     return external_user
