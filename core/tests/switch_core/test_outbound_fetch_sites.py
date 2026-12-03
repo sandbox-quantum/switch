@@ -30,7 +30,7 @@ from switch_core.bridges.collaboration.mattermost.http_client import (
     MattermostRedirectRefused,
     NoRedirectClient,
 )
-from switch_core.bridges.collaboration.models import BridgeStartRefused
+from switch_core.bridges.collaboration.models import BridgeStartRefused, PendingFile
 from switch_core.bridges.collaboration.slack.adapter import (
     SlackAdapter,
     SlackConnectionConfig,
@@ -331,7 +331,9 @@ class TestSlackFileDownloads:
             )
         )
         with pytest.raises(ValueError, match="not a Slack file URL"):
-            await adapter._download_file(url)
+            await adapter.download_inbound_file(
+                PendingFile(filename="f", mimetype="text/plain", size=None, source=url)
+            )
 
     @pytest.mark.parametrize(
         "url",
@@ -365,6 +367,8 @@ class TestSlackFileDownloads:
                 bot_token="xoxb-test-token", app_token="xapp-test", workspace_id="T1"
             )
         )
-        data = await adapter._download_file(url)
-        assert data == b"slack-file-content"
+        downloaded = await adapter.download_inbound_file(
+            PendingFile(filename="f", mimetype="text/plain", size=None, source=url)
+        )
+        assert downloaded.data == b"slack-file-content"
         assert captured_headers.get("authorization") == "Bearer xoxb-test-token"

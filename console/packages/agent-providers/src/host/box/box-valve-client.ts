@@ -1,3 +1,4 @@
+import type { GiveUpReason, RoomWaiter } from '../room-wait';
 import {
   type AdmitKind,
   type BoxConnection,
@@ -17,7 +18,6 @@ import {
   readBoxScaleUsage,
   startReserveFromEnv,
 } from './memory-pressure';
-import type { GiveUpReason, RoomWaiter } from './room-wait';
 
 /**
  * An agent host's side of the box valve: one interface, three ways in.

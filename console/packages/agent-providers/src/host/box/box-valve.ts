@@ -1,8 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { SESSION_READY_MS } from '../room-control-followup';
+import { WAIT_FOR_ROOM_MAX, WAIT_FOR_ROOM_MS, WAIT_FOR_ROOM_RETRY_MS } from '../room-wait';
 import { type ParkCandidate, parkOrder } from './memory-pressure';
-import { WAIT_FOR_ROOM_MAX, WAIT_FOR_ROOM_MS, WAIT_FOR_ROOM_RETRY_MS } from './room-wait';
 
 /**
  * One valve and one wait list for the whole box.

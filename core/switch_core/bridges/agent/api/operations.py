@@ -46,6 +46,7 @@ from switch_core.bridges.collaboration.error_kind import classify_bridge_error
 from switch_core.bridges.collaboration.models import BridgeOperationError
 from switch_core.budgets import BudgetExceeded
 from switch_core.db.models import Agent
+from switch_core.delivery.fan_out import ReachRefused
 from switch_core.delivery.send_limits import MessageTooLong, SendRateLimited
 from switch_core.observability.catalogue import (
     BRIDGE_CALL_DURATION,
@@ -80,7 +81,7 @@ def refusal_status(exc: Exception) -> int | None:
         return 400
     if isinstance(exc, BudgetExceeded | SendRateLimited):
         return 429
-    if isinstance(exc, MessageTooLong):
+    if isinstance(exc, MessageTooLong | ReachRefused):
         return 422
     if isinstance(exc, GuardrailBlockedError):
         return 422

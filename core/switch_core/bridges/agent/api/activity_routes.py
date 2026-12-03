@@ -6,6 +6,7 @@ shows and what the server must check when a person answers. The agent is the
 one the API key belongs to, so a host can only ever write for its own agent.
 """
 
+import logging
 from datetime import datetime
 from typing import Annotated, Any, Literal
 from uuid import UUID
@@ -18,12 +19,14 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from switch_core.announcer import Announcer
 from switch_core.bridges.agent.auth import get_agent_from_scope
 from switch_core.bridges.agent.dependencies import (
+    get_activity_allowance,
     get_announcer,
     get_session_factory,
     get_session_start_limiter,
     get_telemetry,
 )
-from switch_core.db.models import Agent, ApprovalRequest
+from switch_core.db.models import Agent, ApprovalRequest, require_tenant_id
+from switch_core.session_activity.allowance import ActivityAllowance
 from switch_core.session_activity.service import (
     MAX_DETAIL_CHARS,
     MAX_MODEL_CHARS,
@@ -41,6 +44,7 @@ from switch_core.session_activity.service import (
     QuestionOption,
     TokenSpend,
 )
+from switch_core.sessions.errors import SessionError
 from switch_core.telemetry import TelemetryService
 from switch_core.telemetry.session_start import (
     SessionStartLimiter,
@@ -48,12 +52,15 @@ from switch_core.telemetry.session_start import (
     report_session_started,
 )
 
+logger = logging.getLogger(__name__)
+
 router = APIRouter(prefix="/agent-sessions")
 Factory = Annotated[async_sessionmaker[AsyncSession], Depends(get_session_factory)]
 ProcessAnnouncer = Annotated[Announcer | None, Depends(get_announcer)]
 AuthenticatedAgent = Annotated[Agent, Depends(get_agent_from_scope)]
 Telemetry = Annotated[TelemetryService | None, Depends(get_telemetry)]
 Limiter = Annotated[SessionStartLimiter, Depends(get_session_start_limiter)]
+Allowance = Annotated[ActivityAllowance, Depends(get_activity_allowance)]
 
 _Id = Annotated[str, Field(min_length=1, max_length=200)]
 
@@ -219,9 +226,34 @@ async def report_activity(
     body: ActivityReport,
     agent: AuthenticatedAgent,
     factory: Factory,
+    allowance: Allowance,
     telemetry: Telemetry,
     announcer: ProcessAnnouncer,
 ) -> ActivityReceipt:
+    try:
+        await allowance.admit(
+            factory,
+            tenant_id=require_tenant_id(),
+            agent_id=agent.id,
+            session_id=session_id,
+            turn_id=body.turn_id,
+            item_id=body.item_id,
+        )
+    except SessionError as refused:
+        if refused.code != "LIMIT_REACHED":
+            raise
+        # At a row cap the step is left out and the host is told it was not
+        # recorded. Not a 429: the session hosts already installed send a
+        # report again every half second for as long as they get one, with
+        # the session's approvals and answers queued behind it, and a cap
+        # lifts only as rows reach their retention.
+        logger.warning(
+            "Left out a session activity step of agent %s, session %s: %s",
+            agent.id,
+            session_id,
+            refused,
+        )
+        return ActivityReceipt(recorded=False)
     recorded = await AgentSessionActivityService(factory, telemetry).report_item(
         agent.id,
         session_id,

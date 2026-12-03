@@ -10,6 +10,7 @@ from sqlalchemy import select, update
 
 from switch_core.addressing import owner_only_policy
 from switch_core.db.models import AgentSessionActivityItem, ApprovalRequest, TenantUsage
+from switch_core.session_activity import service as activity_service
 from switch_core.session_activity.service import (
     ApprovalOption,
     PlatformPerson,
@@ -198,6 +199,32 @@ async def _tokens_counted(session_factory) -> list[tuple[str, str, int]]:
             )
         )
         return sorted(tuple(row) for row in rows)
+
+
+async def test_models_past_the_hourly_bound_are_counted_under_one_name(
+    service, session_factory, monkeypatch
+):
+    monkeypatch.setattr(activity_service, "MAX_MODELS_PER_AGENT_PER_HOUR", 2)
+    await service.report_item(
+        AGENT,
+        SESSION,
+        **_turn("turn-1", 1, "completed", [_spend("a", 1), _spend("b", 2)]),
+    )
+    await service.report_item(
+        AGENT,
+        SESSION,
+        **_turn(
+            "turn-2", 1, "completed", [_spend("a", 3), _spend("c", 4), _spend("d", 5)]
+        ),
+    )
+    assert await _tokens_counted(session_factory) == [
+        ("input_tokens", activity_service.OTHER_MODELS, 9),
+        ("input_tokens", "a", 4),
+        ("input_tokens", "b", 2),
+        ("output_tokens", activity_service.OTHER_MODELS, 2),
+        ("output_tokens", "a", 2),
+        ("output_tokens", "b", 1),
+    ]
 
 
 async def test_a_turns_tokens_are_counted_once_when_it_first_ends(

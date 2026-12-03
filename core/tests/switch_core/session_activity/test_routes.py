@@ -9,8 +9,13 @@ from sqlalchemy import select
 
 from switch_core.bridges.agent.api.activity_routes import router
 from switch_core.bridges.agent.auth import get_agent_from_scope
-from switch_core.bridges.agent.dependencies import get_session_factory, get_telemetry
+from switch_core.bridges.agent.dependencies import (
+    get_activity_allowance,
+    get_session_factory,
+    get_telemetry,
+)
 from switch_core.db.models import Agent, ApprovalRequest, TenantUsage
+from switch_core.session_activity.allowance import ActivityAllowance
 from switch_core.session_activity.service import ApprovalOption, PlatformPerson
 from switch_core.sessions.contract import Answer, QuestionsResult
 from switch_core.sessions.errors import SessionError
@@ -22,15 +27,24 @@ from .conftest import AGENT, make_agent, pick
 SESSION = "session-demo"
 
 
-@pytest.fixture
-async def client(service, session_factory):
+def _app(session_factory, allowance: ActivityAllowance) -> FastAPI:
     app = FastAPI()
     app.include_router(router)
     app.add_exception_handler(SessionError, session_error_response)
     app.dependency_overrides[get_session_factory] = lambda: session_factory
+    app.dependency_overrides[get_activity_allowance] = lambda: allowance
     app.dependency_overrides[get_agent_from_scope] = lambda: Agent(id=AGENT)
+    return app
+
+
+@pytest.fixture
+async def client(service, session_factory):
+    generous = ActivityAllowance(
+        burst=1000, per_second=100, max_rows_per_agent=1000, max_rows_per_session=1000
+    )
     async with httpx.AsyncClient(
-        transport=httpx.ASGITransport(app=app), base_url="http://test"
+        transport=httpx.ASGITransport(app=_app(session_factory, generous)),
+        base_url="http://test",
     ) as http:
         yield http
 
@@ -192,6 +206,9 @@ async def test_a_failed_turn_says_why_and_the_reason_reaches_its_telemetry(
     app.include_router(router)
     app.add_exception_handler(SessionError, session_error_response)
     app.dependency_overrides[get_session_factory] = lambda: session_factory
+    app.dependency_overrides[get_activity_allowance] = lambda: ActivityAllowance(
+        burst=1000, per_second=100, max_rows_per_agent=1000, max_rows_per_session=1000
+    )
     app.dependency_overrides[get_agent_from_scope] = lambda: Agent(id=AGENT)
     app.dependency_overrides[get_telemetry] = lambda: telemetry
     async with httpx.AsyncClient(
@@ -354,3 +371,92 @@ async def test_a_host_only_sees_its_own_agents_requests(
             select(ApprovalRequest.state).where(ApprovalRequest.request_id == "theirs")
         )
     assert state == "open"
+
+
+async def test_a_new_row_past_the_agents_allowance_is_a_429_with_its_code(
+    service, session_factory
+):
+    tight = ActivityAllowance(
+        burst=1,
+        per_second=0.001,
+        max_rows_per_agent=1000,
+        max_rows_per_session=1000,
+    )
+    url = f"/agent-sessions/{SESSION}/activity"
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=_app(session_factory, tight)),
+        base_url="http://test",
+    ) as http:
+        first = await http.post(url, json=_activity())
+        # A newer revision of a row already stored is never counted.
+        revised = await http.post(url, json=_activity(revision=2, status="completed"))
+        refused = await http.post(url, json=_activity(item_id="tool-2"))
+
+    assert (first.status_code, revised.status_code) == (200, 200)
+    assert refused.status_code == 429
+    assert refused.json()["code"] == "RATE_LIMITED"
+
+
+async def test_a_new_row_past_a_row_cap_is_left_out_and_said_not_recorded(
+    service, session_factory
+):
+    """Not a 429: installed session hosts send a report again for as long as
+    they get one, and a cap does not lift for days."""
+    capped = ActivityAllowance(
+        burst=1000, per_second=100, max_rows_per_agent=1, max_rows_per_session=1000
+    )
+    url = f"/agent-sessions/{SESSION}/activity"
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=_app(session_factory, capped)),
+        base_url="http://test",
+    ) as http:
+        first = await http.post(url, json=_activity())
+        past = await http.post(url, json=_activity(item_id="tool-2"))
+        # The row already held still takes its newer revision.
+        revised = await http.post(url, json=_activity(revision=2, status="completed"))
+
+    assert (first.status_code, first.json()["recorded"]) == (200, True)
+    assert (past.status_code, past.json()["recorded"]) == (200, False)
+    assert revised.status_code == 200
+
+
+async def test_a_question_or_an_approval_is_stored_past_a_row_cap(
+    service, session_factory
+):
+    """Questions and approvals travel on their own route, which no row cap
+    holds back: a step left out at the cap never takes one with it."""
+    capped = ActivityAllowance(
+        burst=1000, per_second=100, max_rows_per_agent=1, max_rows_per_session=1
+    )
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=_app(session_factory, capped)),
+        base_url="http://test",
+    ) as http:
+        url = f"/agent-sessions/{SESSION}/activity"
+        await http.post(url, json=_activity())
+        past = await http.post(url, json=_activity(item_id="tool-2"))
+        approval = await http.post(
+            f"/agent-sessions/{SESSION}/approvals", json=_approval()
+        )
+        questions = await http.post(
+            f"/agent-sessions/{SESSION}/approvals",
+            json=_approval(
+                request_id="req-2",
+                kind="questions",
+                options=[],
+                questions=[
+                    {
+                        "id": "q-env",
+                        "title": "Environment",
+                        "prompt": "Where should it go?",
+                        "options": [],
+                        "multi_select": False,
+                        "allow_custom_answer": True,
+                    }
+                ],
+            ),
+        )
+
+    assert past.json()["recorded"] is False
+    assert (approval.status_code, approval.json()["state"]) == (200, "open")
+    assert (questions.status_code, questions.json()["state"]) == (200, "open")

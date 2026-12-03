@@ -25,6 +25,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.bridges.collaboration.adapter import AgentIdentity, PlatformAdapter
+from switch_core.bridges.collaboration.inbound_limits import DEFAULT_INBOUND_LIMITS
 from switch_core.bridges.collaboration.lifecycle_service import (
     CollaborationBridgeLifecycleService,
 )
@@ -66,6 +67,10 @@ def _service(
     config.collaboration_callback_host = "127.0.0.1"
     config.collaboration_callback_port = callback_port
     config.keyring = Keyring.parse("test:" + "x" * 40, legacy_secret=None)
+    config.bridge_inbound_files_max = DEFAULT_INBOUND_LIMITS.files_per_message
+    config.bridge_inbound_downloads_max = DEFAULT_INBOUND_LIMITS.downloads_at_once
+    config.bridge_people_max = None
+    config.bridge_auto_rooms_max = None
     return CollaborationBridgeLifecycleService(
         bridge_store=CollaborationBridgeStore(),
         external_user_store=MagicMock(),

@@ -25,6 +25,7 @@ import json
 import logging
 from collections import deque
 from collections.abc import AsyncGenerator, Awaitable, Callable, Coroutine
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Annotated, Any
 
@@ -120,6 +121,31 @@ _SUPPORTED_PROTOCOL_VERSIONS = frozenset({"2"})
 # late, so every few seconds its agents read as connecting. Half of that keeps
 # one late ping from costing the socket. The beat's TTL is unchanged.
 PING_INTERVAL_SECONDS = 5.0
+
+# The largest frame a controller may send on its socket. A call carries an
+# agent operation's arguments as the agent's own HTTP request would, whole
+# documents included; 4 MiB holds the largest of them with the frame around
+# it. Uvicorn's own limit (16 MiB) covers every socket.
+MAX_INBOUND_FRAME_BYTES = 4 * 1024 * 1024
+# A controller sends a pong for each ping, 12 a minute, and a call for each
+# operation its agents run, with at most `MAX_CALLS_IN_FLIGHT` unanswered.
+# 6,000 a minute is a hundred calls a second kept up for the whole minute;
+# past it the controller is broken or abusing the socket, and it is closed.
+INBOUND_WINDOW_SECONDS = 60.0
+MAX_INBOUND_FRAMES_PER_WINDOW = 6000
+# Answers waiting for the socket's writer. A controller keeps at most
+# `MAX_CALLS_IN_FLIGHT` calls unanswered, so twice that waiting is a
+# controller that has stopped reading its socket, and it is closed.
+MAX_WAITING_ANSWERS = 2 * socket_calls.MAX_CALLS_IN_FLIGHT
+# How long one frame may take to go out before the controller is taken to
+# have stopped reading, and its socket is closed.
+SEND_TIMEOUT_SECONDS = 30.0
+
+# Close codes for a controller closed for what it sent or failed to read
+# (RFC 6455, 7.4.1). It reconnects, as after any drop.
+_CLOSE_UNSUPPORTED_DATA = 1003
+_CLOSE_POLICY_VIOLATION = 1008
+_CLOSE_MESSAGE_TOO_BIG = 1009
 
 # How long a socket reattaching through this process waits for the process
 # that held its connection to record the socket going, and how often it reads
@@ -701,6 +727,21 @@ async def operation_result(
     management: Management,
     session: Session,
 ) -> Response:
+    refusal = body.refusal()
+    if refusal is not None:
+        await management.complete_operation(
+            session,
+            principal,
+            operation_id,
+            {
+                "outcome": "failed",
+                "error": {
+                    "code": reason_codes.VALIDATION_ERROR,
+                    "message": f"Switch refused the controller's result: {refusal}",
+                },
+            },
+        )
+        raise ManagementError(413, reason_codes.VALIDATION_ERROR, refusal)
     await management.complete_operation(session, principal, operation_id, body.stored())
     return Response(status_code=204)
 
@@ -866,7 +907,7 @@ async def record_beat(
     protocol: AgentCore,
     connection_id: str,
     generation: int,
-    cursors: dict[str, int],
+    cursors: Any,
 ) -> list[str]:
     """Keep the controller, and so every agent on it, live; confirm cursors.
 
@@ -876,11 +917,14 @@ async def record_beat(
     presence's refusal: `taken_over` once another connection has replaced
     this one, terminal for the client, and `no_stream` or
     `unknown_connection` when the connection has to be opened again.
+
+    `cursors` is the pong's own `cursors`, `{agent_id: n}`, read only for
+    the agents bound to this controller.
     """
     presence = protocol.connections.controllers
     conn = presence.beat(principal.controller_id, connection_id, generation)
     agents = presence.agents_of(principal.controller_id)
-    for agent_id, cursor in cursors.items():
+    for agent_id, cursor in _bound_cursors(cursors, agents).items():
         binding = presence.binding(agent_id)
         if agent_id not in agents or binding is None:
             continue
@@ -909,18 +953,17 @@ def _refused(error: ManagementError) -> dict[str, Any]:
     }
 
 
-def _cursors_of(message: dict[str, Any]) -> dict[str, int]:
-    raw = message.get("cursors")
+def _bound_cursors(raw: Any, agents: set[str]) -> dict[str, int]:
+    """The cursors a pong names for the controller's own agents. Only those
+    are read, however many entries the pong carries."""
     if not isinstance(raw, dict):
         return {}
-    return {
-        agent_id: cursor
-        for agent_id, cursor in raw.items()
-        if isinstance(agent_id, str)
-        and isinstance(cursor, int)
-        and not isinstance(cursor, bool)
-        and cursor >= 0
-    }
+    cursors: dict[str, int] = {}
+    for agent_id in agents:
+        cursor = raw.get(agent_id)
+        if isinstance(cursor, int) and not isinstance(cursor, bool) and cursor >= 0:
+            cursors[agent_id] = cursor
+    return cursors
 
 
 @router.websocket("/v1/controllers/{controller_id}/connection/ws")
@@ -946,7 +989,11 @@ async def connection_socket(
     `{"type": "call", ...}` runs one of its agents' operations and is answered
     with a `call.result` frame (`socket_calls`). A refused attach is a
     `refused` frame, then a close with 4000 plus the status; a refused beat is
-    an `evicted` frame naming why, then a close.
+    an `evicted` frame naming why, then a close. A controller that sends a
+    frame over `MAX_INBOUND_FRAME_BYTES`, more than
+    `MAX_INBOUND_FRAMES_PER_WINDOW` in a window, or what is not JSON, or one
+    that stops reading its socket, is closed with a close code and reason
+    saying which, and reconnects.
     """
     await websocket.accept()
     try:
@@ -968,7 +1015,7 @@ async def connection_socket(
             pass
         return
 
-    outbox = _Outbox(_SOCKET_OUTBOX)
+    outbox = _Outbox(_SOCKET_OUTBOX, MAX_WAITING_ANSWERS)
     pump = asyncio.create_task(_pump(frames, outbox))
     receiver = asyncio.create_task(
         _receive(
@@ -988,25 +1035,41 @@ async def connection_socket(
     receiver.add_done_callback(lambda _: outbox.wake())
     loop = asyncio.get_running_loop()
     next_ping = loop.time() + PING_INTERVAL_SECONDS
+    close_code, close_reason = 1000, None
     try:
         # One writer: frames, call answers and pings all go out from this loop.
         while not pump.done() or not outbox.empty():
             if receiver.done():
-                refusal = receiver.result()
-                if refusal is not None:
-                    await websocket.send_json(
+                ended = receiver.result()
+                if isinstance(ended, _Misbehaved):
+                    close_code, close_reason = ended.code, ended.reason
+                elif ended is not None:
+                    await _send(
+                        websocket,
                         {
                             "event": "evicted",
-                            "data": {"code": refusal.code, "reason": str(refusal)},
-                        }
+                            "data": {"code": ended.code, "reason": str(ended)},
+                        },
                     )
+                return
+            if outbox.overflowed:
+                close_code, close_reason = (
+                    _CLOSE_POLICY_VIOLATION,
+                    f"left more than {MAX_WAITING_ANSWERS} call answers unread",
+                )
                 return
             frame = await outbox.get(timeout=max(0.0, next_ping - loop.time()))
             if frame is not None and frame is not IDLE:
-                await websocket.send_json(frame)
+                await _send(websocket, frame)
             if loop.time() >= next_ping:
-                await websocket.send_json({"event": "ping", "data": {}})
+                await _send(websocket, {"event": "ping", "data": {}})
                 next_ping = loop.time() + PING_INTERVAL_SECONDS
+    except _SendStalled:
+        close_code, close_reason = (
+            _CLOSE_POLICY_VIOLATION,
+            f"did not read a frame within {SEND_TIMEOUT_SECONDS:g} seconds",
+        )
+        return
     except WebSocketDisconnect:
         return
     except RuntimeError:
@@ -1027,10 +1090,48 @@ async def connection_socket(
                 connection_id,
                 exc_info=failure,
             )
+            close_code, close_reason = 1011, None
+        elif close_reason is not None:
+            logger.warning(
+                "Controller %s connection %s: closing its socket, as it %s",
+                principal.controller_id,
+                connection_id,
+                close_reason,
+            )
         try:
-            await websocket.close(code=1011 if failure is not None else 1000)
+            async with asyncio.timeout(SEND_TIMEOUT_SECONDS):
+                await websocket.close(code=close_code, reason=close_reason)
         except RuntimeError:
             pass  # the client closed it first
+        except TimeoutError:
+            logger.warning(
+                "Controller %s connection %s: its socket did not take the close "
+                "within %g seconds",
+                principal.controller_id,
+                connection_id,
+                SEND_TIMEOUT_SECONDS,
+            )
+
+
+class _SendStalled(Exception):
+    """A frame did not go out within `SEND_TIMEOUT_SECONDS`."""
+
+
+async def _send(websocket: WebSocket, frame: dict[str, Any]) -> None:
+    try:
+        async with asyncio.timeout(SEND_TIMEOUT_SECONDS):
+            await websocket.send_json(frame)
+    except TimeoutError:
+        raise _SendStalled from None
+
+
+@dataclass(frozen=True)
+class _Misbehaved:
+    """A controller closed for what it sent on its socket: the close code,
+    and why."""
+
+    code: int
+    reason: str
 
 
 # Frames buffered between the stream and the socket.
@@ -1042,13 +1143,16 @@ class _Outbox:
 
     The stream's frames wait here, at most `size` of them, so the stream is
     read only as fast as the socket takes them. A call's answer never waits
-    for room, as there are no more of them than calls in flight, and goes out
-    before any frame still waiting, so a backlog of events does not hold a
-    call up.
+    for room, and goes out before any frame still waiting, so a backlog of
+    events does not hold a call up. More than `answers` of them waiting is a
+    controller that has stopped reading: the outbox is then `overflowed`, and
+    the writer closes the socket.
     """
 
-    def __init__(self, size: int) -> None:
+    def __init__(self, size: int, answers: int) -> None:
         self._size = size
+        self._answers_max = answers
+        self.overflowed = False
         self._frames: deque[ControllerFrame] = deque()
         self._answers: deque[ControllerFrame] = deque()
         self._waiting = asyncio.Event()
@@ -1066,7 +1170,10 @@ class _Outbox:
         self._waiting.set()
 
     def put_answer(self, answer: ControllerFrame) -> None:
-        self._answers.append(answer)
+        if len(self._answers) >= self._answers_max:
+            self.overflowed = True
+        else:
+            self._answers.append(answer)
         self._waiting.set()
 
     def wake(self) -> None:
@@ -1124,24 +1231,51 @@ async def _receive(
     connection_id: str,
     generation: int,
     outbox: _Outbox,
-) -> ControllerConnectionError | None:
+) -> ControllerConnectionError | _Misbehaved | None:
     """Turn each pong into a beat and start answering each call, until the
-    controller goes or a beat is refused. Returns the refusal, so the socket
-    can say which before it closes; None when the controller simply went
-    away."""
-    in_flight: set[asyncio.Task[None]] = set()
+    controller goes, a beat is refused, or the controller sends what no
+    controller should. Returns the refusal, so the socket can say which before
+    it closes; `_Misbehaved` for a frame over the size limit, one that is not
+    JSON text, or more frames than the window allows; None when the controller
+    simply went away."""
+    loop = asyncio.get_running_loop()
+    frames: deque[float] = deque()
     while True:
         try:
-            message = await websocket.receive_json()
-        except (WebSocketDisconnect, ValueError, RuntimeError):
+            received = await websocket.receive()
+        except RuntimeError:
             return None
+        if received["type"] == "websocket.disconnect":
+            return None
+        text = received.get("text")
+        raw = text if text is not None else received.get("bytes") or b""
+        if _frame_bytes(raw) > MAX_INBOUND_FRAME_BYTES:
+            return _Misbehaved(
+                _CLOSE_MESSAGE_TOO_BIG,
+                f"sent a frame over {MAX_INBOUND_FRAME_BYTES} bytes",
+            )
+        if text is None:
+            return _Misbehaved(_CLOSE_UNSUPPORTED_DATA, "sent a binary frame")
+        now = loop.time()
+        frames.append(now)
+        while frames[0] <= now - INBOUND_WINDOW_SECONDS:
+            frames.popleft()
+        if len(frames) > MAX_INBOUND_FRAMES_PER_WINDOW:
+            return _Misbehaved(
+                _CLOSE_POLICY_VIOLATION,
+                f"sent more than {MAX_INBOUND_FRAMES_PER_WINDOW} frames in "
+                f"{INBOUND_WINDOW_SECONDS:g} seconds",
+            )
+        try:
+            message = json.loads(text)
+        except ValueError:
+            return _Misbehaved(_CLOSE_UNSUPPORTED_DATA, "sent a frame that is not JSON")
         if not isinstance(message, dict):
             continue
         kind = message.get("type")
         if kind == socket_calls.CALL:
             _start_call(
                 message,
-                in_flight=in_flight,
                 outbox=outbox,
                 principal=principal,
                 protocol=protocol,
@@ -1156,22 +1290,32 @@ async def _receive(
                 protocol=protocol,
                 connection_id=connection_id,
                 generation=generation,
-                cursors=_cursors_of(message),
+                cursors=message.get("cursors"),
             )
         except ControllerConnectionError as refusal:
             return refusal
 
 
-# Every call still running, whatever socket it came on. The event loop keeps
-# only a weak reference to a task, and a call outlives its socket when the
-# controller goes before it is answered.
-_running_calls: set[asyncio.Task[None]] = set()
+def _frame_bytes(frame: str | bytes) -> int:
+    """The frame's size in bytes, or a lower bound once that is over the limit
+    (a character is at least one byte), so an oversized frame is never encoded
+    just to be measured."""
+    if isinstance(frame, bytes) or len(frame) > MAX_INBOUND_FRAME_BYTES:
+        return len(frame)
+    return len(frame.encode())
+
+
+# Every call still running, by the controller that sent it, whatever socket
+# it came on: a call outlives its socket when the controller goes before it
+# is answered, and still counts against the controller's calls in flight on
+# the socket it opens next. The event loop keeps only a weak reference to a
+# task, so this one is what keeps it running.
+_running_calls: dict[str, set[asyncio.Task[None]]] = {}
 
 
 def _start_call(
     message: dict[str, Any],
     *,
-    in_flight: set[asyncio.Task[None]],
     outbox: _Outbox,
     principal: ControllerPrincipal,
     protocol: AgentCore,
@@ -1186,6 +1330,8 @@ def _start_call(
             principal.controller_id,
         )
         return
+    controller_id = principal.controller_id
+    in_flight = _running_calls.setdefault(controller_id, set())
     if len(in_flight) >= socket_calls.MAX_CALLS_IN_FLIGHT:
         outbox.put_answer(socket_calls.capacity_exceeded(id_))
         return
@@ -1202,6 +1348,11 @@ def _start_call(
         )
 
     task = asyncio.create_task(run())
-    for tasks in (in_flight, _running_calls):
-        tasks.add(task)
-        task.add_done_callback(tasks.discard)
+    in_flight.add(task)
+
+    def finished(done: asyncio.Task[None]) -> None:
+        in_flight.discard(done)
+        if not in_flight and _running_calls.get(controller_id) is in_flight:
+            del _running_calls[controller_id]
+
+    task.add_done_callback(finished)

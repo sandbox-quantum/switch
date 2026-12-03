@@ -225,7 +225,9 @@ def _build_service(
     # that an agent's archive is reported like any other. This stand-in keeps
     # the fake store as the thing under test.
     class _RoomServiceStub:
-        async def set_room_archived(self, room_id: str, archived: bool) -> None:
+        async def set_room_archived(
+            self, room_id: str, archived: bool, *, acting_user_id: str | None
+        ) -> None:
             async with _session_factory() as session:
                 await svc.room_store.set_archived(session, room_id, archived)
 

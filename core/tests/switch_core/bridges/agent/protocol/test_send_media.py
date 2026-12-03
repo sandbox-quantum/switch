@@ -8,6 +8,11 @@ import pytest
 
 from switch_core.bridges.agent.protocol.agent_connections import AgentConnectionRegistry
 from switch_core.bridges.agent.protocol.agent_core import AgentCore
+from switch_core.delivery.media_limits import (
+    MediaPostTooLarge,
+    MediaRateLimited,
+    WorkspaceMediaFull,
+)
 from switch_core.tenant_context import tenant_scope
 
 
@@ -23,8 +28,15 @@ class _FakeClient:
     def __init__(self) -> None:
         self.uploads: list[tuple[bytes, str, str]] = []
         self.sends: list[dict[str, Any]] = []
+        self.admitted_sizes: list[list[int]] = []
+        self.media_refusal: Exception | None = None
 
-    def admit_message(self, authored: str | None) -> None:
+    async def admit_media(self, sizes: list[int]) -> None:
+        self.admitted_sizes.append(sizes)
+        if self.media_refusal is not None:
+            raise self.media_refusal
+
+    def admit_message(self, authored: str | None, room_id: str) -> None:
         return None
 
     async def upload_media(self, data: bytes, content_type: str, filename: str) -> str:
@@ -220,3 +232,38 @@ async def test_send_media_rejects_empty_batch() -> None:
 
     with pytest.raises(ValueError, match="no attachments"):
         await svc.send_media("agent-1", "room-1", [])
+
+
+async def test_a_posts_files_are_admitted_together_before_any_is_stored() -> None:
+    client = _FakeClient()
+    svc = _build_service(client)
+
+    await svc.send_media(
+        "agent-1",
+        "room-1",
+        [(b"abc", "a.png", "image/png"), (b"defgh", "b.md", "text/markdown")],
+    )
+
+    assert client.admitted_sizes == [[3, 5]]
+
+
+@pytest.mark.parametrize(
+    "refusal",
+    [
+        MediaPostTooLarge("This post has 11 files"),
+        WorkspaceMediaFull("This workspace already stores"),
+        MediaRateLimited(retry_after=5.0, first=True, message="Files are coming"),
+    ],
+)
+async def test_a_post_the_file_limits_refuse_stores_nothing(
+    refusal: Exception,
+) -> None:
+    client = _FakeClient()
+    client.media_refusal = refusal
+    svc = _build_service(client)
+
+    with pytest.raises(type(refusal)):
+        await svc.send_media("agent-1", "room-1", [(b"abc", "a.png", "image/png")])
+
+    assert client.uploads == []
+    assert client.sends == []

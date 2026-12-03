@@ -68,6 +68,13 @@ from switch_core.db.stores.room_store import (
 )
 from switch_core.db.tenant_lookup import all_tenant_ids
 from switch_core.provisioning import Provisioning
+from switch_core.quotas import (
+    UNLIMITED,
+    CreationQuotas,
+    require_room_room,
+    require_unarchive_room,
+    utc_now,
+)
 from switch_core.room_policy import (
     FIXED_MEMBERSHIP,
     PRIVATE_CHANNELS,
@@ -246,6 +253,27 @@ class MembershipFixed(ValueError):
     """Who is in a direct or group conversation is not changed from outside it."""
 
 
+# The most agents one room holds, however they are added. Every message in a
+# room is decided for each agent in it, inside its writer's transaction.
+ROOM_AGENTS_MAX = 50
+
+
+class RoomAgentsFull(ValueError):
+    """Adding these agents would take a room past `ROOM_AGENTS_MAX`."""
+
+
+def require_room_agents_fit(present: int, adding: int) -> None:
+    """Raise `RoomAgentsFull` if a room holding `present` agents cannot take
+    `adding` more. A room already past the limit keeps its agents, and takes
+    none."""
+    if adding and present + adding > ROOM_AGENTS_MAX:
+        raise RoomAgentsFull(
+            f"A room holds at most {ROOM_AGENTS_MAX} agents. This one has "
+            f"{present}, and adding {adding} would make {present + adding}. "
+            "Remove agents it no longer needs, or use another room."
+        )
+
+
 def require_membership_changeable_from_outside(room: Room) -> None:
     """Raise `MembershipFixed` for a direct or group conversation.
 
@@ -312,6 +340,7 @@ class RoomService:
     # attributes. Telemetry is genuinely optional here; `emit_safely` treats
     # None as "report nothing".
     _telemetry: TelemetryService | None = None
+    _quotas: CreationQuotas = UNLIMITED
     _room_agents_listeners: tuple[Callable[[str, list[str]], Awaitable[None]], ...] = ()
     _room_listeners: tuple[
         tuple[Callable[[str, str, list[str]], None], Callable[[str, list[str]], None]],
@@ -392,6 +421,11 @@ class RoomService:
                 batch(tenant_id, rooms)
             except Exception:
                 logger.exception("Room listener failed for %d rooms", len(rooms))
+
+    def use_quotas(self, quotas: CreationQuotas) -> None:
+        """What one workspace and one person may create (`quotas.py`). Set
+        by the server as it starts; without it nothing is counted."""
+        self._quotas = quotas
 
     def use_chats(self, chats: ChatService) -> None:
         """How people reach a room with no messaging app: their Switch Console
@@ -1124,6 +1158,8 @@ class RoomService:
             validate_role_name(spec.name)
         for alias in (config.aliases or {}).values():
             validate_alias_format(alias)
+        async with self._session_factory() as session:
+            await require_room_room(session, self._quotas, config.created_by, utc_now())
         # Validate the group up front so a bad id fails before we provision a
         # room / external channel. Filing a room in a group needs a workspace
         # admin; checked first, so a refusal does not reveal which groups exist.
@@ -1133,6 +1169,7 @@ class RoomService:
                 if await session.get(RoomGroup, config.group_id) is None:
                     raise ValueError(f"Room group not found: {config.group_id}")
         agent_ids = await self._resolve_agent_ids(config)
+        require_room_agents_fit(0, len(set(agent_ids)))
         join_event_listeners = await self._resolve_join_event_listeners(config)
         channel_type = config.channel_type
         external_channel_id = config.external_channel_id
@@ -1778,7 +1815,10 @@ class RoomService:
 
             existing = await self._room_store.get_agent_ids(session, room.id)
 
-        new_agent_ids = [aid for aid in agent_ids if aid not in existing]
+        new_agent_ids = list(
+            dict.fromkeys(aid for aid in agent_ids if aid not in existing)
+        )
+        require_room_agents_fit(len(existing), len(new_agent_ids))
         if not new_agent_ids:
             logger.debug(
                 "All agents are already part of the room, existing %s, new agent ids %s, agent ids %s",
@@ -2036,15 +2076,28 @@ class RoomService:
             },
         )
 
-    async def set_room_archived(self, room_id: str, archived: bool) -> None:
+    async def require_unarchive(
+        self, session: AsyncSession, acting_user_id: str | None, adding: int
+    ) -> None:
+        """Refuse bringing `adding` archived rooms back past the workspace's
+        room quota (`quotas.require_unarchive_room`)."""
+        await require_unarchive_room(session, self._quotas, acting_user_id, adding)
+
+    async def set_room_archived(
+        self, room_id: str, archived: bool, *, acting_user_id: str | None
+    ) -> None:
         """Archive or unarchive a room (metadata-only, reversible).
 
-        Raises ValueError if the room does not exist.
+        Raises ValueError if the room does not exist, and `QuotaExceeded` (a
+        ValueError) when bringing it back would pass the workspace's room
+        quota (`quotas.py`), which `acting_user_id` may be exempt from.
         """
         # The whole row: archiving reports its age and platform.
         room = await self._load_room(room_id)
         was_archived = room.archived_at is not None
         async with tenant_session(self._session_factory, room.tenant_id) as session:
+            if was_archived and not archived:
+                await self.require_unarchive(session, acting_user_id, 1)
             await self._room_store.set_archived(session, room_id, archived)
             if archived != was_archived:
                 await self._record_room_change(
@@ -2072,14 +2125,26 @@ class RoomService:
         )
 
     async def set_rooms_archived(
-        self, tenant_id: str, room_ids: Collection[str], archived: bool
+        self,
+        tenant_id: str,
+        room_ids: Collection[str],
+        archived: bool,
+        *,
+        acting_user_id: str | None,
     ) -> list[str]:
         """`set_room_archived` for many rooms of one tenant: one transaction
         and one `rooms_changed` for them all, so archiving hundreds of rooms
         holds one connection instead of asking for one per room. Returns the
-        rooms that changed; an id with no room is left out."""
+        rooms that changed; an id with no room is left out. Bringing back more
+        than the room quota allows refuses them all."""
         async with tenant_session(self._session_factory, tenant_id) as session:
             rooms = list((await self._room_store.get_many(session, room_ids)).values())
+            if not archived:
+                await self.require_unarchive(
+                    session,
+                    acting_user_id,
+                    sum(1 for room in rooms if room.archived_at is not None),
+                )
             await self._room_store.set_archived_many(
                 session, [room.id for room in rooms], archived
             )

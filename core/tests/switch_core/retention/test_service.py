@@ -18,12 +18,17 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.attachments import ATTACHMENT_GROUP_KEY
 from switch_core.db.models import (
+    CONTROLLER_ENROLLMENT_KEY_TYPE,
     TENANT_ZERO_ID,
     Agent,
+    AgentController,
+    AgentControllerEnrollmentCode,
+    AgentControllerOperation,
     AgentEventRow,
     ApiKey,
     ApprovalRequest,
     BridgeMessageMap,
+    ChatOperation,
     Client,
     CollaborationBridge,
     Invitation,
@@ -45,6 +50,7 @@ from switch_core.tenant_context import tenant_scope
 
 NOW = datetime(2026, 10, 6, 12, 0, tzinfo=UTC)
 BUDGET = timedelta(minutes=5)
+UPLOAD_TTL = timedelta(days=1)
 OTHER_TENANT = "retention-other-tenant"
 
 
@@ -141,7 +147,9 @@ class TestMessages:
             await _message(session, room, "$ancient", age_days=3000)
             await session.commit()
 
-        result = await RetentionService(session_factory).apply(NOW, BUDGET)
+        result = await RetentionService(
+            session_factory, staged_upload_ttl=UPLOAD_TTL
+        ).apply(NOW, BUDGET)
 
         async with session_factory() as session:
             assert await _event_ids(session) == {"$ancient"}
@@ -159,7 +167,9 @@ class TestMessages:
             await session.commit()
         await _set_policy(session_factory, 30, TENANT_ZERO_ID)
 
-        result = await RetentionService(session_factory).apply(NOW, BUDGET)
+        result = await RetentionService(
+            session_factory, staged_upload_ttl=UPLOAD_TTL
+        ).apply(NOW, BUDGET)
 
         async with session_factory() as session:
             assert await _event_ids(session) == {"$new-active"}
@@ -201,7 +211,9 @@ class TestMessages:
             await session.commit()
         await _set_policy(session_factory, 30, TENANT_ZERO_ID)
 
-        await RetentionService(session_factory).apply(NOW, BUDGET)
+        await RetentionService(session_factory, staged_upload_ttl=UPLOAD_TTL).apply(
+            NOW, BUDGET
+        )
 
         async with session_factory() as session:
             attachments = await session.scalar(
@@ -258,7 +270,9 @@ class TestMessages:
             await session.commit()
         await _set_policy(session_factory, 30, TENANT_ZERO_ID)
 
-        await RetentionService(session_factory).apply(NOW, BUDGET)
+        await RetentionService(session_factory, staged_upload_ttl=UPLOAD_TTL).apply(
+            NOW, BUDGET
+        )
 
         async with session_factory() as session:
             kept = set(
@@ -283,9 +297,13 @@ class TestMessages:
         await _set_policy(session_factory, 30, OTHER_TENANT)
 
         with tenant_scope(OTHER_TENANT):
-            await RetentionService(session_factory).apply(NOW, BUDGET)
+            await RetentionService(session_factory, staged_upload_ttl=UPLOAD_TTL).apply(
+                NOW, BUDGET
+            )
         with tenant_scope(TENANT_ZERO_ID):
-            await RetentionService(session_factory).apply(NOW, BUDGET)
+            await RetentionService(session_factory, staged_upload_ttl=UPLOAD_TTL).apply(
+                NOW, BUDGET
+            )
 
         async with session_factory() as session:
             assert await _event_ids(session) == {"$zero-old"}
@@ -304,7 +322,9 @@ class TestNumbering:
             head_before = await store.head_seq(session, room.id)
         await _set_policy(session_factory, 30, TENANT_ZERO_ID)
 
-        await RetentionService(session_factory).apply(NOW, BUDGET)
+        await RetentionService(session_factory, staged_upload_ttl=UPLOAD_TTL).apply(
+            NOW, BUDGET
+        )
 
         async with session_factory() as session:
             head_after = await store.head_seq(session, room.id)
@@ -336,7 +356,9 @@ class TestNumbering:
             await session.commit()
         await _set_policy(session_factory, 30, TENANT_ZERO_ID)
 
-        await RetentionService(session_factory).apply(NOW, BUDGET)
+        await RetentionService(session_factory, staged_upload_ttl=UPLOAD_TTL).apply(
+            NOW, BUDGET
+        )
 
         async with session_factory() as session:
             refreshed = await session.get(Room, room.id)
@@ -426,7 +448,9 @@ class TestMedia:
             await _blob(session, "switch-media://just-uploaded", age_days=0.1)
             await session.commit()
 
-        result = await RetentionService(session_factory).apply(NOW, BUDGET)
+        result = await RetentionService(
+            session_factory, staged_upload_ttl=UPLOAD_TTL
+        ).apply(NOW, BUDGET)
 
         async with session_factory() as session:
             uris = set((await session.execute(select(MediaBlob.uri))).scalars())
@@ -448,17 +472,138 @@ class TestMedia:
             await session.commit()
         await _set_policy(session_factory, 30, TENANT_ZERO_ID)
 
-        await RetentionService(session_factory).apply(NOW, BUDGET)
+        await RetentionService(session_factory, staged_upload_ttl=UPLOAD_TTL).apply(
+            NOW, BUDGET
+        )
         async with session_factory() as session:
             assert (
                 await session.scalar(select(func.count()).select_from(MediaBlob)) == 1
             )
 
-        await RetentionService(session_factory).apply(NOW + timedelta(days=21), BUDGET)
+        await RetentionService(session_factory, staged_upload_ttl=UPLOAD_TTL).apply(
+            NOW + timedelta(days=21), BUDGET
+        )
         async with session_factory() as session:
             assert (
                 await session.scalar(select(func.count()).select_from(MediaBlob)) == 0
             )
+
+
+async def _staged_upload(
+    session: AsyncSession, user: User, room: Room, uri: str, *, age_days: float
+) -> None:
+    session.add(
+        ChatOperation(
+            user_id=user.id,
+            request_id=f"upload:{uuid.uuid4().hex}",
+            kind="upload",
+            payload_hash="hash",
+            state="done",
+            room_id=room.id,
+            result={
+                "uri": uri,
+                "filename": "f.txt",
+                "mimetype": "text/plain",
+                "size": 1,
+            },
+            created_at=NOW - timedelta(days=age_days),
+        )
+    )
+    await session.flush()
+
+
+class TestStagedUploads:
+    async def test_an_upload_no_message_used_goes_after_its_time_and_its_file_with_it(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        async with session_factory() as session:
+            user = await _user(session, "stager")
+            room = await _room(session, "staged")
+            await _blob(session, "switch-media://unsent", age_days=2)
+            await _staged_upload(
+                session, user, room, "switch-media://unsent", age_days=2
+            )
+            await _blob(session, "switch-media://fresh", age_days=0.5)
+            await _staged_upload(
+                session, user, room, "switch-media://fresh", age_days=0.5
+            )
+            await session.commit()
+
+        result = await RetentionService(
+            session_factory, staged_upload_ttl=UPLOAD_TTL
+        ).apply(NOW, BUDGET)
+
+        async with session_factory() as session:
+            uris = set((await session.execute(select(MediaBlob.uri))).scalars())
+            staged = set(
+                (
+                    await session.execute(
+                        select(ChatOperation.result["uri"].astext).where(
+                            ChatOperation.kind == "upload"
+                        )
+                    )
+                ).scalars()
+            )
+        assert uris == {"switch-media://fresh"}
+        assert staged == {"switch-media://fresh"}
+        assert (result.uploads, result.media) == (1, 1)
+
+    async def test_an_upload_a_message_used_is_kept_however_old(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        async with session_factory() as session:
+            user = await _user(session, "sender")
+            room = await _room(session, "sent")
+            await _blob(session, "switch-media://sent", age_days=30)
+            await _staged_upload(
+                session, user, room, "switch-media://sent", age_days=30
+            )
+            await _message(
+                session,
+                room,
+                "$sent",
+                age_days=29,
+                attachment_uri="switch-media://sent",
+            )
+            await session.commit()
+
+        result = await RetentionService(
+            session_factory, staged_upload_ttl=UPLOAD_TTL
+        ).apply(NOW, BUDGET)
+
+        async with session_factory() as session:
+            assert (
+                await session.scalar(select(func.count()).select_from(MediaBlob)) == 1
+            )
+            assert (
+                await session.scalar(
+                    select(func.count())
+                    .select_from(ChatOperation)
+                    .where(ChatOperation.kind == "upload")
+                )
+                == 1
+            )
+        assert (result.uploads, result.media) == (0, 0)
+
+    async def test_the_time_is_the_setting(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        async with session_factory() as session:
+            user = await _user(session, "hourly")
+            room = await _room(session, "hourly")
+            await _staged_upload(
+                session, user, room, "switch-media://two-hours", age_days=2 / 24
+            )
+            await session.commit()
+
+        kept = await RetentionService(
+            session_factory, staged_upload_ttl=UPLOAD_TTL
+        ).apply(NOW, BUDGET)
+        gone = await RetentionService(
+            session_factory, staged_upload_ttl=timedelta(hours=1)
+        ).apply(NOW, BUDGET)
+
+        assert (kept.uploads, gone.uploads) == (0, 1)
 
 
 async def _agent(session: AsyncSession) -> Agent:
@@ -519,7 +664,9 @@ class TestLeftovers:
                 )
             await session.commit()
 
-        result = await RetentionService(session_factory).apply(NOW, BUDGET)
+        result = await RetentionService(
+            session_factory, staged_upload_ttl=UPLOAD_TTL
+        ).apply(NOW, BUDGET)
 
         async with session_factory() as session:
             left = set(
@@ -558,7 +705,9 @@ class TestLeftovers:
                 )
             await session.commit()
 
-        result = await RetentionService(session_factory).apply(NOW, BUDGET)
+        result = await RetentionService(
+            session_factory, staged_upload_ttl=UPLOAD_TTL
+        ).apply(NOW, BUDGET)
 
         async with session_factory() as session:
             hashes = set(
@@ -570,6 +719,108 @@ class TestLeftovers:
         assert hashes == {"expired-recent", "live"}
         assert states == 1
         assert (result.invitations, result.install_states) == (2, 1)
+
+    async def test_finished_controller_operations_go_after_the_grace(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        old = NOW - timedelta(days=31)
+        recent = NOW - timedelta(days=1)
+        async with session_factory() as session:
+            owner = await _user(session, "owner")
+            controller = AgentController(
+                owner_id=owner.id, name="laptop", kind="console"
+            )
+            session.add(controller)
+            await session.flush()
+            for kind, state, created, updated in (
+                ("succeeded-old", "succeeded", old, old),
+                ("failed-old", "failed", old, old),
+                ("expired-old", "expired", old, old),
+                ("cancelled-old", "cancelled", old, old),
+                ("pending-old", "pending", old, old),
+                ("succeeded-recent", "succeeded", old, recent),
+                ("claimed-recent", "claimed", recent, recent),
+            ):
+                session.add(
+                    AgentControllerOperation(
+                        controller_id=controller.id,
+                        kind=kind,
+                        params={},
+                        state=state,
+                        result={"outcome": "succeeded", "output": {"log": "x" * 1000}}
+                        if state == "succeeded"
+                        else None,
+                        created_by=owner.id,
+                        created_at=created,
+                        updated_at=updated,
+                    )
+                )
+            await session.commit()
+
+        result = await RetentionService(
+            session_factory, staged_upload_ttl=UPLOAD_TTL
+        ).apply(NOW, BUDGET)
+
+        async with session_factory() as session:
+            left = set(
+                (await session.execute(select(AgentControllerOperation.kind))).scalars()
+            )
+        assert left == {"succeeded-recent", "claimed-recent"}
+        assert result.operations == 5
+
+    async def test_enrollment_codes_that_expired_unused_go_with_their_credential(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        async with session_factory() as session:
+            user = await _user(session, "enroller")
+            for label, expires, used in (
+                ("expired", NOW - timedelta(minutes=1), None),
+                ("live", NOW + timedelta(minutes=10), None),
+                ("used", NOW - timedelta(days=1), NOW - timedelta(days=2)),
+            ):
+                key = ApiKey(
+                    user_id=user.id,
+                    key_hash=label,
+                    encrypted_key=label,
+                    label=label,
+                    type=CONTROLLER_ENROLLMENT_KEY_TYPE,
+                )
+                session.add(key)
+                await session.flush()
+                session.add(
+                    AgentControllerEnrollmentCode(
+                        owner_id=user.id,
+                        api_key_id=None if used else key.id,
+                        expires_at=expires,
+                        used_at=used,
+                    )
+                )
+            await session.commit()
+
+        result = await RetentionService(
+            session_factory, staged_upload_ttl=UPLOAD_TTL
+        ).apply(NOW, BUDGET)
+
+        async with session_factory() as session:
+            keys = set(
+                (
+                    await session.execute(
+                        select(ApiKey.key_hash).where(
+                            ApiKey.type == CONTROLLER_ENROLLMENT_KEY_TYPE
+                        )
+                    )
+                ).scalars()
+            )
+            codes = set(
+                (
+                    await session.execute(
+                        select(AgentControllerEnrollmentCode.expires_at)
+                    )
+                ).scalars()
+            )
+        assert keys == {"live", "used"}
+        assert codes == {NOW + timedelta(minutes=10), NOW - timedelta(days=1)}
+        assert result.enrollment_codes == 1
 
 
 class _RecordedHealth(SweepHealth):
@@ -598,7 +849,9 @@ class TestPass:
             raise RuntimeError("deleting messages is broken")
 
         monkeypatch.setattr(MessageStore, "delete_sent_before", broken)
-        result = await RetentionService(session_factory).apply(NOW, BUDGET)
+        result = await RetentionService(
+            session_factory, staged_upload_ttl=UPLOAD_TTL
+        ).apply(NOW, BUDGET)
 
         assert result.failed == ("messages",)
         assert result.media == 1
@@ -619,6 +872,7 @@ class TestPass:
 
         assert health.passes == {
             "messages": True,
+            "uploads": False,
             "media": False,
             "leftovers": False,
             "audit_history": False,
@@ -638,6 +892,7 @@ class TestPass:
 
         assert health.passes == {
             "messages": True,
+            "uploads": True,
             "media": True,
             "leftovers": True,
             "audit_history": False,
@@ -656,8 +911,12 @@ class TestPass:
             await session.commit()
         await _set_policy(session_factory, 30, TENANT_ZERO_ID)
 
-        first = await RetentionService(session_factory).apply(NOW, timedelta(0))
-        rest = await RetentionService(session_factory).apply(NOW, BUDGET)
+        first = await RetentionService(
+            session_factory, staged_upload_ttl=UPLOAD_TTL
+        ).apply(NOW, timedelta(0))
+        rest = await RetentionService(
+            session_factory, staged_upload_ttl=UPLOAD_TTL
+        ).apply(NOW, BUDGET)
 
         assert (first.messages, first.backlog) == (2, True)
         assert (rest.messages, rest.backlog) == (3, False)

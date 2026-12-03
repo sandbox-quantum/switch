@@ -27,6 +27,7 @@ from switch_core.agent_icon import (
 from switch_core.bridges.collaboration.ingress import CallbackEndpoint
 from switch_core.bridges.collaboration.install import InboundWebhook, WebhookRequest
 from switch_core.bridges.collaboration.models import (
+    Attachment,
     BridgeErrorKind,
     BridgeInstallLink,
     ChannelCreationUnsupported,
@@ -51,6 +52,7 @@ from switch_core.bridges.collaboration.models import (
     InboundUserLeave,
     KnownUserLabel,
     OutboundAttachment,
+    PendingFile,
     PrivateNoticeDelivery,
     RetireOutcome,
     WebhookDeliveryUnsupported,
@@ -977,6 +979,17 @@ class PlatformAdapter(ABC):
 
     def set_max_attachment_bytes(self, max_bytes: int) -> None:
         self._max_attachment_bytes = max_bytes
+
+    async def download_inbound_file(self, file: PendingFile) -> Attachment:
+        """Download one of the files an inbound message named in its
+        `pending_files`, reading no more than `_max_attachment_bytes` of it.
+
+        Raises `FileTooLarge` for a file over that, and anything else for a
+        download that failed; the bridge tells the room either way. Only an
+        adapter that hands messages over with `pending_files` is asked."""
+        raise NotImplementedError(
+            f"{type(self).__name__} names no pending files to download"
+        )
 
     def set_listening(self, listening: bool) -> None:
         """Whether this process holds the bridge and listens to the platform

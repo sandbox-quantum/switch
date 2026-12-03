@@ -37,6 +37,7 @@ from switch_core.archived_workspace import is_archived
 from switch_core.bridges.collaboration.adapter import PlatformAdapter
 from switch_core.bridges.collaboration.collaboration_core import CollaborationCore
 from switch_core.bridges.collaboration.error_kind import NETWORK_EXCEPTIONS
+from switch_core.bridges.collaboration.inbound_limits import InboundLimits
 from switch_core.bridges.collaboration.ingress import CallbackEndpoint, CallbackIngress
 from switch_core.bridges.collaboration.models import (
     BridgeConnectionConfig,
@@ -1425,6 +1426,9 @@ class CollaborationBridgeLifecycleService:
                 trust_client=self._trust_client,
             )
 
+            collaboration_core.set_inbound_limits(
+                InboundLimits.from_config(self._config)
+            )
             if active and read_back_from is not None:
                 collaboration_core.read_back_from(read_back_from)
 

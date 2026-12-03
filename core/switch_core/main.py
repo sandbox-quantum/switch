@@ -216,6 +216,8 @@ from switch_core.decision.routing_gauge import (
 )
 from switch_core.decision.setup import build_decision_client
 from switch_core.delivery.conversation import ConversationRules, ConversationSettings
+from switch_core.delivery.fan_out import FanOutLimits
+from switch_core.delivery.media_limits import MediaLimits
 from switch_core.delivery.recipient import RecipientServices
 from switch_core.delivery.router import (
     DECISION_SWEEP_SECONDS,
@@ -223,6 +225,7 @@ from switch_core.delivery.router import (
     MessageRouter,
     sweep_pending_decisions,
 )
+from switch_core.delivery.send_ceilings import SendCeilings
 from switch_core.delivery.send_limits import SendLimits
 from switch_core.feature_flags import SWITCH_BUDDY
 from switch_core.gateway.app import create_gateway_app
@@ -262,12 +265,13 @@ from switch_core.process_identity import new_process_id
 from switch_core.process_lease import ProcessLease
 from switch_core.provisioning import Provisioning
 from switch_core.provisioning.postgres import PostgresProvisioning
+from switch_core.quotas import CreationQuotas
 from switch_core.retention.audit_history import check_purge_function
 from switch_core.retention.erasure import ErasureService, erasure_loop
 from switch_core.retention.health import SweepHealth
 from switch_core.retention.service import own_retention
 from switch_core.room_changes import COALESCE_SECONDS, RoomChanges
-from switch_core.room_schedules import own_room_schedules
+from switch_core.room_schedules import ScheduleLimits, own_room_schedules
 from switch_core.room_service import RoomService
 from switch_core.runtime_errors import install_task_exception_counter
 from switch_core.session_activity.listener import AgentSessionActivityListener
@@ -321,12 +325,26 @@ _CONNECTION_SWEEP_INTERVAL = 2.0
 _FORCED_EXIT_GRACE_SECONDS = 3.0
 
 
+# What FORWARDED_ALLOW_IPS holds when it names no proxy, only this host.
+_THIS_HOST = frozenset({"127.0.0.1", "::1", "localhost", ""})
+
+
 def uvicorn_config(app: ASGIApp, config: SwitchConfig) -> uvicorn.Config:
     """How the server listens. A request's client address is taken from
     `X-Forwarded-For` only when it comes from `FORWARDED_ALLOW_IPS`, the
     ingress in front of this server; the access log, sign-in events and the
     refusal breaker all read the address this resolves."""
     trusted = [entry.strip() for entry in config.forwarded_allow_ips.split(",")]
+    if set(trusted) <= _THIS_HOST:
+        logger.warning(
+            "FORWARDED_ALLOW_IPS names no proxy, so each request's address is "
+            "the one that connected. Behind a reverse proxy or load balancer, "
+            "every request then arrives with that proxy's private address, and "
+            "the sign-in and sign-up limits per client address do not apply: "
+            "only the per-email limits and the deployment's sign-up cap do. Set "
+            "FORWARDED_ALLOW_IPS to the proxy's address range to count each "
+            "client on its own."
+        )
     if "*" in trusted:
         logger.warning(
             "FORWARDED_ALLOW_IPS is '*': every caller's X-Forwarded-For is "
@@ -1104,6 +1122,8 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
         decision_gate=decision_gate,
         decision_max_age_seconds=config.decision_pending_max_age_seconds,
         send_limits=SendLimits.from_config(config, clock=time.monotonic),
+        media_limits=MediaLimits.from_config(config, clock=time.monotonic),
+        fan_out=FanOutLimits.from_config(config),
     )
     killswitch: KillSwitchWatcher | None = None
     if config.decision_routing_enabled:
@@ -1116,6 +1136,7 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
         # Before anything is routed: a restart must not route by decision
         # while the operator has auto-route turned off.
         await killswitch.read()
+    metrics().register_observer(router.media_limits.readings)
 
     MembershipSignals(invites=invites, bus=signal_bus, router=router)
     signal_bus.on_resync(lambda: _recheck_agent_rooms(session_factory, router))
@@ -1182,7 +1203,13 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
     # here too (`clients/client_signals.py`).
     ClientSignals(lifecycle=client_lifecycle, bus=signal_bus)
     # Room schedules post from whichever process owns them (`room_schedules.py`).
-    own_room_schedules(ownership, session_factory, client_lifecycle, telemetry)
+    own_room_schedules(
+        ownership,
+        session_factory,
+        client_lifecycle,
+        ScheduleLimits.from_config(config),
+        telemetry,
+    )
     # Every process runs each tenant's admin actor, so the process that wrote
     # a message posts the heads-up it owes (`clients/mention_warnings.py`).
     router.use_admin(
@@ -1217,6 +1244,7 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
         )
 
     router.use_notices(post_decision_notice)
+    router.use_ceilings(SendCeilings.from_config(config, clock=time.monotonic))
 
     # ── Collaboration bridge lifecycle ───────────────────────────────────────
     collab_lifecycle = CollaborationBridgeLifecycleService(
@@ -1261,6 +1289,7 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
         telemetry=telemetry,
         room_cache=room_cache,
     )
+    room_service.use_quotas(CreationQuotas.from_config(config))
     collab_lifecycle._room_service = room_service
 
     # The rename and delete commands reach AgentCore through this, bound once
@@ -1464,6 +1493,9 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
         usage_store=usage_store,
         id_server_name=config.id_server_name,
         media_max_bytes=config.agent_media_max_bytes,
+        staged_upload_max_files=config.chat_staged_upload_max_files,
+        staged_upload_max_bytes=config.chat_staged_upload_max_bytes,
+        staged_upload_ttl=timedelta(seconds=config.chat_staged_upload_ttl_seconds),
         buddy_slack_handoff_enabled=config.buddy_slack_handoff_enabled,
         connections=connections,
         trust_client=trust_client,
@@ -1895,7 +1927,14 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
             sweeps = SweepHealth(time.monotonic)
             metrics().register_observer(sweeps.readings)
             # Owned work: one process runs it, and the ownership stops it.
-            own_retention(ownership, session_factory, sweeps)
+            own_retention(
+                ownership,
+                session_factory,
+                sweeps,
+                staged_upload_ttl=timedelta(
+                    seconds=config.chat_staged_upload_ttl_seconds
+                ),
+            )
             erasure_task = asyncio.create_task(
                 erasure_loop(
                     session_factory,

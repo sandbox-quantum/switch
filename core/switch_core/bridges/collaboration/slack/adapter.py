@@ -44,6 +44,7 @@ from switch_core.bridges.collaboration.adapter import (
 )
 from switch_core.bridges.collaboration.chunking import split_markdown
 from switch_core.bridges.collaboration.cooldown import Cooldown
+from switch_core.bridges.collaboration.inbound_files import read_capped
 from switch_core.bridges.collaboration.models import (
     Attachment,
     AttachmentFailure,
@@ -67,6 +68,7 @@ from switch_core.bridges.collaboration.models import (
     InboundUserJoin,
     InboundUserLeave,
     OutboundAttachment,
+    PendingFile,
     PrivateNoticeDelivery,
     RetireOutcome,
     error_kind_for_status,
@@ -5009,7 +5011,7 @@ class SlackAdapter(PlatformAdapter):
             return
 
         if self._on_message:
-            attachments, attachment_failures = await self._fetch_attachments(
+            pending_files, attachment_failures = self._pending_files(
                 event.get("files", []) or []  # type: ignore[arg-type]
             )
             self_mention = bool(self._bot_user_id) and f"<@{self._bot_user_id}>" in text
@@ -5023,8 +5025,8 @@ class SlackAdapter(PlatformAdapter):
                     message_ref=message_ref,
                     root_id=root_id,
                     channel_name=channel_name,
-                    attachments=attachments,
                     attachment_failures=attachment_failures,
+                    pending_files=pending_files,
                     self_mention_token=self._bot_user_id if self_mention else None,
                     sender_is_app=bool(bot_id),
                 )
@@ -5139,18 +5141,14 @@ class SlackAdapter(PlatformAdapter):
 
     # ── Attachments ──────────────────────────────────────────────────────────
 
-    async def _fetch_attachments(
+    def _pending_files(
         self, files: list[dict[str, object]]
-    ) -> tuple[list[Attachment], list[AttachmentFailure]]:
-        """Download every attachment from a Slack message's `files`, whatever
-        the type.
-
-        Returns the successfully downloaded attachments and, separately, the
-        ones that could not be relayed. A file that is oversize or fails to
-        download is reported as a failure so the bridge can disclose it in the
-        room — never dropped silently.
-        """
-        attachments: list[Attachment] = []
+    ) -> tuple[list[PendingFile], list[AttachmentFailure]]:
+        """The files of a Slack message's `files`, whatever the type, for the
+        bridge to download once it has admitted the message
+        (`download_inbound_file`). A file Slack gives no download URL for is
+        reported as a failure so the bridge can disclose it in the room."""
+        pending: list[PendingFile] = []
         failures: list[AttachmentFailure] = []
         for file in files:
             mimetype = str(file.get("mimetype", "")) or "application/octet-stream"
@@ -5167,45 +5165,24 @@ class SlackAdapter(PlatformAdapter):
                 )
                 continue
             size = file.get("size")
-            if isinstance(size, int) and size > self._max_attachment_bytes:
-                logger.info(
-                    "Slack attachment %s is %d bytes, over the %d cap",
-                    filename,
-                    size,
-                    self._max_attachment_bytes,
+            pending.append(
+                PendingFile(
+                    filename=filename,
+                    mimetype=mimetype,
+                    size=size if isinstance(size, int) else None,
+                    source=url,
                 )
-                failures.append(
-                    AttachmentFailure.too_large(filename, self._max_attachment_bytes)
-                )
-                continue
-            try:
-                data = await self._download_file(url)
-            except Exception:
-                logger.exception("Failed to download Slack attachment %s", filename)
-                failures.append(AttachmentFailure.not_downloaded(filename, "Slack"))
-                continue
-            if len(data) > self._max_attachment_bytes:
-                logger.info(
-                    "Slack attachment %s downloaded as %d bytes, over the %d cap",
-                    filename,
-                    len(data),
-                    self._max_attachment_bytes,
-                )
-                failures.append(
-                    AttachmentFailure.too_large(filename, self._max_attachment_bytes)
-                )
-                continue
-            attachments.append(
-                Attachment(filename=filename, mimetype=mimetype, data=data)
             )
-        return attachments, failures
+        return pending, failures
 
-    async def _download_file(self, url: str) -> bytes:
-        """Fetch a Slack private file URL with the bot token, returning bytes.
+    async def download_inbound_file(self, file: PendingFile) -> Attachment:
+        """Fetch a Slack private file URL with the bot token, a chunk at a
+        time, stopping at the size limit.
 
         Refuses any host but Slack's own: the request carries the bot token,
         and the URL is read out of an event rather than built here.
         """
+        url = file.source
         parts = urlsplit(url)
         host = (parts.hostname or "").lower().rstrip(".")
         if (
@@ -5219,13 +5196,17 @@ class SlackAdapter(PlatformAdapter):
             )
         ):
             raise ValueError(f"{url!r} is not a Slack file URL")
-        async with httpx.AsyncClient() as client:
-            resp = await client.get(
+        async with (
+            httpx.AsyncClient() as client,
+            client.stream(
+                "GET",
                 url,
                 headers={"Authorization": f"Bearer {self._config.bot_token}"},
-            )
+            ) as resp,
+        ):
             resp.raise_for_status()
-            return resp.content
+            data = await read_capped(resp.aiter_bytes(), self._max_attachment_bytes)
+        return Attachment(filename=file.filename, mimetype=file.mimetype, data=data)
 
     # ── User resolution ──────────────────────────────────────────────────────
 
