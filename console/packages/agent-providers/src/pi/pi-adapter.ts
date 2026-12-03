@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, isAbsolute, relative, resolve, sep } from 'node:path';
 import type { ModelChoice } from '@switch-console/shared/session-v1';
 import {
   type ModelSelection,
@@ -211,6 +211,18 @@ function text(value: unknown): string {
   return typeof value === 'string' ? value : '';
 }
 
+function fold(path: string): string {
+  const resolved = resolve(path);
+  return process.platform === 'darwin' || process.platform === 'win32'
+    ? resolved.toLowerCase()
+    : resolved;
+}
+
+function withinDirectory(root: string, path: string): boolean {
+  const rest = relative(fold(root), fold(path));
+  return rest === '' || (rest !== '..' && !rest.startsWith(`..${sep}`) && !isAbsolute(rest));
+}
+
 function firstLine(value: string, fallback: string): string {
   const line = value
     .split('\n')
@@ -386,6 +398,9 @@ export class PiAdapter implements ProviderAdapter {
 
   async sendTurn(input: ProviderSendTurnInput): Promise<ProviderTurnStartResult> {
     const state = this.require(input.sessionId);
+    for (const attachment of input.attachments ?? []) {
+      await this.resolveAttachmentPath(state, attachment.path);
+    }
     state.queue.push(input);
     if (!state.turn) this.drain(state);
     return { turnId: input.turnId };
@@ -529,18 +544,61 @@ export class PiAdapter implements ProviderAdapter {
     });
   }
 
+  private async resolveAttachmentPath(state: State, attachmentPath: string): Promise<string> {
+    if (!attachmentPath || typeof attachmentPath !== 'string' || attachmentPath.includes('\0')) {
+      throw new ProviderSessionError(
+        PROVIDER,
+        state.id,
+        `Invalid attachment path: ${String(attachmentPath)}`
+      );
+    }
+    const target = resolve(state.cwd, attachmentPath);
+    if (!withinDirectory(state.cwd, target)) {
+      throw new ProviderSessionError(
+        PROVIDER,
+        state.id,
+        `Attachment path '${attachmentPath}' is outside the session workspace.`
+      );
+    }
+    let real: string;
+    try {
+      real = await realpath(target);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+        if (this.scopeOf(state, target).scope === 'outside') {
+          throw new ProviderSessionError(
+            PROVIDER,
+            state.id,
+            `Attachment path '${attachmentPath}' is outside the session workspace.`
+          );
+        }
+        return target;
+      }
+      throw error;
+    }
+    if (!withinDirectory(state.cwd, real)) {
+      throw new ProviderSessionError(
+        PROVIDER,
+        state.id,
+        `Attachment path '${attachmentPath}' is outside the session workspace.`
+      );
+    }
+    return real;
+  }
+
   private async prompt(state: State, input: ProviderSendTurnInput): Promise<void> {
     if (input.model) await this.selectModel(state, input.model);
     const images: Array<{ type: 'image'; data: string; mimeType: string }> = [];
     const files: string[] = [];
     for (const attachment of input.attachments ?? []) {
+      const path = await this.resolveAttachmentPath(state, attachment.path);
       if (attachment.mimeType.startsWith('image/'))
         images.push({
           type: 'image',
-          data: (await readFile(attachment.path)).toString('base64'),
+          data: (await readFile(path)).toString('base64'),
           mimeType: attachment.mimeType,
         });
-      else files.push(attachment.path);
+      else files.push(path);
     }
     const message = files.length
       ? `${input.text}\n\nAttached files:\n${files.map((path) => `- ${path}`).join('\n')}`

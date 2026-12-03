@@ -427,6 +427,7 @@ describe('a turn', () => {
   it('sends images inline and names other attachments by path', async () => {
     const { adapter, pi } = await start();
     const image = join(work, 'shot.png');
+    const pdf = join(work, 'notes.pdf');
     await writeFile(image, Buffer.from([137, 80, 78, 71]));
     await adapter.sendTurn({
       sessionId: 's',
@@ -434,13 +435,92 @@ describe('a turn', () => {
       text: 'Look',
       attachments: [
         { path: image, mimeType: 'image/png' },
-        { path: '/files/notes.pdf', mimeType: 'application/pdf' },
+        { path: pdf, mimeType: 'application/pdf' },
       ],
     });
     await vi.waitFor(() => expect(pi.commands('prompt')).toHaveLength(1));
     expect(pi.commands('prompt')).toMatchObject([
       {
-        message: 'Look\n\nAttached files:\n- /files/notes.pdf',
+        message: `Look\n\nAttached files:\n- ${pdf}`,
+        images: [{ type: 'image', data: 'iVBORw==', mimeType: 'image/png' }],
+      },
+    ]);
+  });
+
+  it('refuses attachments with paths outside the workspace or path traversal', async () => {
+    const { adapter } = await start();
+    await expect(
+      adapter.sendTurn({
+        sessionId: 's',
+        turnId: 't1',
+        text: 'Look',
+        attachments: [{ path: '/etc/passwd', mimeType: 'image/png' }],
+      })
+    ).rejects.toBeInstanceOf(ProviderSessionError);
+
+    await expect(
+      adapter.sendTurn({
+        sessionId: 's',
+        turnId: 't1',
+        text: 'Look',
+        attachments: [{ path: '../../../../../etc/shadow', mimeType: 'image/jpeg' }],
+      })
+    ).rejects.toBeInstanceOf(ProviderSessionError);
+
+    await expect(
+      adapter.sendTurn({
+        sessionId: 's',
+        turnId: 't1',
+        text: 'Look',
+        attachments: [{ path: join(work, '..', 'outside.txt'), mimeType: 'text/plain' }],
+      })
+    ).rejects.toBeInstanceOf(ProviderSessionError);
+
+    await expect(
+      adapter.sendTurn({
+        sessionId: 's',
+        turnId: 't1',
+        text: 'Look',
+        attachments: [{ path: 'invalid\0path.txt', mimeType: 'text/plain' }],
+      })
+    ).rejects.toBeInstanceOf(ProviderSessionError);
+  });
+
+  it('refuses attachments whose symlink target resolves outside the workspace', async () => {
+    const { adapter } = await start();
+    const outside = join(home, 'secret.png');
+    await writeFile(outside, Buffer.from([137, 80, 78, 71]));
+    const linked = join(work, 'symlink.png');
+    await symlink(outside, linked);
+    await expect(
+      adapter.sendTurn({
+        sessionId: 's',
+        turnId: 't1',
+        text: 'Look',
+        attachments: [{ path: linked, mimeType: 'image/png' }],
+      })
+    ).rejects.toBeInstanceOf(ProviderSessionError);
+  });
+
+  it('accepts relative attachment paths within workspace and resolves them against cwd', async () => {
+    const { adapter, pi } = await start();
+    const subdir = join(work, 'relative');
+    await mkdir(subdir, { recursive: true });
+    const image = join(subdir, 'shot.png');
+    await writeFile(image, Buffer.from([137, 80, 78, 71]));
+    await adapter.sendTurn({
+      sessionId: 's',
+      turnId: 't1',
+      text: 'Look',
+      attachments: [
+        { path: 'relative/shot.png', mimeType: 'image/png' },
+        { path: 'relative/notes.pdf', mimeType: 'application/pdf' },
+      ],
+    });
+    await vi.waitFor(() => expect(pi.commands('prompt')).toHaveLength(1));
+    expect(pi.commands('prompt')).toMatchObject([
+      {
+        message: `Look\n\nAttached files:\n- ${join(subdir, 'notes.pdf')}`,
         images: [{ type: 'image', data: 'iVBORw==', mimeType: 'image/png' }],
       },
     ]);
