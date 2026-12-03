@@ -15,6 +15,9 @@ from switch_core.db.models import (
     Tenant,
     User,
 )
+from switch_core.db.stores.agent_controller_operation_store import (
+    AgentControllerOperationStore,
+)
 from switch_core.management.service import (
     CHECK_LOGIN_KIND,
     CHECK_LOGIN_TTL,
@@ -61,6 +64,21 @@ async def _workspace_with_checks(rls_harness: RLSHarness) -> str:
     return tenant_id
 
 
+async def _rows(rls_harness: RLSHarness, tenant_id: str) -> list[tuple[str, dict]]:
+    async with rls_harness.owner() as session:
+        rows = (
+            await session.execute(
+                select(AgentControllerOperation.state, AgentControllerOperation.params)
+                .where(AgentControllerOperation.tenant_id == tenant_id)
+                .order_by(AgentControllerOperation.state)
+            )
+        ).all()
+    return [(state, params) for state, params in rows]
+
+
+SWEPT = [("expired", {"provider": "codex"}), ("succeeded", {"provider": "codex"})]
+
+
 async def test_the_sweep_reaches_every_workspace_on_the_restricted_role(
     rls_harness: RLSHarness,
 ) -> None:
@@ -70,19 +88,24 @@ async def test_the_sweep_reaches_every_workspace_on_the_restricted_role(
         await sweep_login_checks(rls_harness.restricted, NOW)
 
     for tenant_id in tenants:
-        with tenant_scope(tenant_id):
-            async with rls_harness.owner() as session:
-                rows = (
-                    await session.execute(
-                        select(
-                            AgentControllerOperation.state,
-                            AgentControllerOperation.params,
-                        )
-                        .where(AgentControllerOperation.tenant_id == tenant_id)
-                        .order_by(AgentControllerOperation.state)
-                    )
-                ).all()
-        assert [(state, params) for state, params in rows] == [
-            ("expired", {"provider": "codex"}),
-            ("succeeded", {"provider": "codex"}),
-        ]
+        assert await _rows(rls_harness, tenant_id) == SWEPT
+
+
+async def test_one_workspace_failing_leaves_the_others_swept(
+    rls_harness: RLSHarness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    broken, fine = [await _workspace_with_checks(rls_harness) for _ in range(2)]
+    cut_sealed = AgentControllerOperationStore.cut_sealed
+
+    async def failing_in_one(self, session, tenant_id, kind, created_before):  # type: ignore[no-untyped-def]
+        if tenant_id == broken:
+            raise RuntimeError("this workspace's transaction failed")
+        return await cut_sealed(self, session, tenant_id, kind, created_before)
+
+    monkeypatch.setattr(AgentControllerOperationStore, "cut_sealed", failing_in_one)
+
+    with no_tenant():
+        await sweep_login_checks(rls_harness.restricted, NOW)
+
+    assert await _rows(rls_harness, fine) == SWEPT
+    assert await _rows(rls_harness, broken) != SWEPT

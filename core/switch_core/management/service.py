@@ -3200,15 +3200,20 @@ async def sweep_login_checks(
     """Expire every check left open past `CHECK_LOGIN_TTL` and cut the sealed
     copy from every finished one, on every controller: so a check on a box
     that never polls again (asleep, or gone) holds it no longer than that.
-    Each workspace is bound before it is touched, in a transaction of its own."""
+    Each workspace is bound before it is touched, in a transaction of its own,
+    and one that fails is logged and leaves the others to run."""
     store = AgentControllerOperationStore()
     for tenant_id in await all_tenant_ids(session_factory):
-        with tenant_scope(tenant_id):
-            async with session_factory() as session:
-                expired, cut = await store.cut_sealed(
-                    session, tenant_id, CHECK_LOGIN_KIND, now - CHECK_LOGIN_TTL
-                )
-                await session.commit()
+        try:
+            with tenant_scope(tenant_id):
+                async with session_factory() as session:
+                    expired, cut = await store.cut_sealed(
+                        session, tenant_id, CHECK_LOGIN_KIND, now - CHECK_LOGIN_TTL
+                    )
+                    await session.commit()
+        except Exception:
+            logger.exception("Login check sweep failed for workspace %s", tenant_id)
+            continue
         if expired or cut:
             logger.info(
                 "Login checks in workspace %s: expired %d left open past %s, "
