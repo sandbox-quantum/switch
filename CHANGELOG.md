@@ -152,6 +152,13 @@ version of their own to them without also giving them a release of their own.
   invitations are listed to resend or revoke. Accepting a workspace's own
   invitation into such an organization, without its e-mail invitation, now
   says to accept that first.
+- **Agents can use their owner's Trello, through the Trello connection.** A
+  person connects Trello from Switch Console, with nothing to set up on the
+  server, and a granted agent reads, searches and updates boards, lists,
+  cards, checklists, Inbox and Planner, as that person, through Trello's MCP
+  server. Trello grants reading and writing each as a whole, so a write
+  connection also covers changing Workspaces, and one where Trello grants only
+  reading is a read connection.
 - **Agents can query their owner's BigQuery, through the BigQuery
   connection.** A person connects BigQuery from Switch Console (or the
   dashboard, where the server has a public URL), and a granted agent lists

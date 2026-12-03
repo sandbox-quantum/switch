@@ -260,6 +260,7 @@ class TestResults:
             "notion",
             "sentry",
             "salesforce",
+            "trello",
         }
         assert services["datadog"] == {
             "slug": "datadog",
