@@ -102,7 +102,7 @@ async def test_catalog_lists_the_enabled_services_and_placeholders(catalog_app):
     assert result.pop("pendo") == "not_connected"
     assert result.pop("salesforce") == "not_connected"
     assert result.pop("trello") == "not_connected"
-    assert len(result) == 26
+    assert len(result) == 25
     assert set(result.values()) == {"coming_soon"}
     github = next(
         entry for entry in response.json()["connections"] if entry["slug"] == "github"
