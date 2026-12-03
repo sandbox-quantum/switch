@@ -17,6 +17,7 @@ adapters can share one rule rather than each growing their own.
 """
 
 import re
+import unicodedata
 from typing import NoReturn
 
 from switch_core.names import hidden_character_refusal
@@ -27,6 +28,13 @@ from switch_core.names import hidden_character_refusal
 MAX_DISPLAY_NAME_LENGTH = 64
 
 ZERO_WIDTH_SPACE = "\u200b"
+
+# Fixed on every post a collaboration bridge makes for an agent, so a reader on
+# the platform can tell an agent from a person whatever name it chose. Display
+# names may not contain it, so it can be neither forged nor doubled.
+AI_AGENT_LABEL = "(AI agent)"
+_AI_AGENT_SUFFIX = f" {AI_AGENT_LABEL}"
+_WHITESPACE_RUN = re.compile(r"\s+")
 
 
 class InvalidDisplayName(ValueError):
@@ -55,7 +63,8 @@ def validate_display_name(value: str) -> str:
 
     Accepts any printable text — uppercase, spaces and punctuation are the
     point. Rejects a blank value, one longer than `MAX_DISPLAY_NAME_LENGTH`,
-    any control character or line break, and a hidden character (`names`).
+    any control character or line break, a hidden character (`names`), and
+    one containing `AI_AGENT_LABEL` in any case or spacing.
     """
     if not isinstance(value, str):
         _reject("must be a string")
@@ -74,7 +83,35 @@ def validate_display_name(value: str) -> str:
     if hidden is not None:
         raise InvalidDisplayName(hidden)
 
+    if _folded(AI_AGENT_LABEL) in _folded(candidate):
+        _reject(
+            f"must not contain {AI_AGENT_LABEL!r}; Switch adds it to every agent post"
+        )
+
     return candidate
+
+
+def _folded(text: str) -> str:
+    """`text` as a comparison sees it: compatibility forms (fullwidth
+    parentheses, say) folded, case ignored and whitespace runs made one space."""
+    return _WHITESPACE_RUN.sub(" ", unicodedata.normalize("NFKC", text).casefold())
+
+
+def with_ai_agent_label(label: str, max_length: int | None) -> str:
+    """`label` followed by `AI_AGENT_LABEL`, fitted into `max_length`.
+
+    The platform's field limit is met by cutting the name, never the label:
+    the label is the part a reader must not lose. `None` is a field with no
+    limit worth fitting.
+    """
+    if max_length is not None and len(label) + len(_AI_AGENT_SUFFIX) > max_length:
+        keep = max_length - len(_AI_AGENT_SUFFIX) - 1
+        if keep < 1:
+            raise ValueError(
+                f"A field of {max_length} characters cannot hold {AI_AGENT_LABEL!r}"
+            )
+        label = label[:keep].rstrip() + "…"
+    return label + _AI_AGENT_SUFFIX
 
 
 def normalise_display_name(value: str | None) -> str | None:

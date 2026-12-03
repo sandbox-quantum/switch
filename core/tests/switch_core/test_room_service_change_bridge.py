@@ -199,6 +199,9 @@ class _FakeCollaborationCore:
     def end_provisioning(self, external_channel_id: str) -> None:
         self._events.append(("end_provisioning", external_channel_id))
 
+    async def announce_connection(self, channel_id: str) -> None:
+        self._events.append(("announce_connection", channel_id))
+
 
 class _FakeLifecycle:
     def __init__(self, bridges: dict[str, Any]) -> None:
@@ -369,6 +372,10 @@ class TestChangeBridge:
         assert [e for e in events if e[0] == "add_users"] == [
             ("add_users", "chan-new", ["owner-account"])
         ]
+        # The new channel is told it is connected; the old one is not again.
+        assert [e for e in events if e[0] == "announce_connection"] == [
+            ("announce_connection", "chan-new")
+        ]
         # New bridge client joined; old one kicked; old mapping removed.
         assert ("invite", "@bot-new:switch.local") in events
         assert ("kick", "@bot-old:switch.local") in events
@@ -536,6 +543,10 @@ class TestChangeBridge:
         assert events[0] == ("require_bindable", "chan-reused")
         assert room_store.update_bridge_calls[0]["external_channel_id"] == "chan-reused"
         assert ("add_room_mapping", "room-1", "chan-reused") in events
+        # Told once its room is bound to it, not before.
+        assert events.index(("announce_connection", "chan-reused")) > events.index(
+            ("add_room_mapping", "room-1", "chan-reused")
+        )
         assert ("add_agents", "chan-reused", ["agent.one"]) in events
         # Provisioning a channel subscribes to it on the way past; binding one
         # that already exists has nothing to piggy-back on, so capture must be
@@ -1266,6 +1277,7 @@ class TestLinkBridgeToRoom:
             "chan-existing"
         )
         assert ("ensure_capture", [("chan-existing", "channel_private")]) in events
+        assert ("announce_connection", "chan-existing") in events
 
     async def test_capture_follows_the_mapping(self) -> None:
         # Capture must not be established before the room↔channel mapping is

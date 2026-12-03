@@ -1567,6 +1567,9 @@ class RoomService:
             if collaboration_core and external_channel_id:
                 collaboration_core.end_provisioning(external_channel_id)
 
+        if collaboration_core and external_channel_id:
+            await collaboration_core.announce_connection(external_channel_id)
+
         # The room row is durably committed above. Everything from here down —
         # channel capture, invites, adding agents/users on the external
         # platform — is best-effort against another system and can still fail
@@ -2691,6 +2694,7 @@ class RoomService:
         if external_channel_id:
             self._collab_lifecycle.rooms_changed(bridge_id)
         if collaboration_core and external_channel_id:
+            await collaboration_core.announce_connection(external_channel_id)
             await self._ensure_channel_capture(
                 collaboration_core, external_channel_id, channel_type
             )
@@ -3053,6 +3057,7 @@ class RoomService:
             finally:
                 new_bridge.end_provisioning(external_channel_id)
 
+            await new_bridge.announce_connection(external_channel_id)
             await self._ensure_channel_capture(
                 new_bridge, external_channel_id, resolved_channel_type
             )

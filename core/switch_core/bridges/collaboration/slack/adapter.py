@@ -814,6 +814,9 @@ class SlackAdapter(PlatformAdapter):
     channel_mention: ClassVar[str | None] = "<!channel>"
     #: `chat.postEphemeral`: in the channel, to one member alone.
     private_notice_delivery: ClassVar[PrivateNoticeDelivery] = "ephemeral"
+
+    # Slack's own cap on a display name; a longer `username` is cut short.
+    sender_field_limit: ClassVar[int | None] = 80
     #: Cheap on a stream in a way it never was on an edit. An append is rate
     #: limited at 100+/min and redraws nothing, so the clock ticks in the one
     #: message without disturbing what is open in front of a reader.
@@ -1991,6 +1994,7 @@ class SlackAdapter(PlatformAdapter):
         thread_ts = self._thread_ts_of(thread_root_id)
         requester = self._requester_for(thread_root_id)
         assert thread_ts is not None and requester is not None
+        agent = await self.agent_rendering(agent_name)
         try:
             opened = await client.chat_startStream(
                 channel=channel_id,
@@ -1998,10 +2002,8 @@ class SlackAdapter(PlatformAdapter):
                 recipient_user_id=requester,
                 recipient_team_id=self._team_id,
                 task_display_mode="plan",
-                username=agent_name,
-                icon_url=slack_icon_argument(
-                    await self.agent_icon_url(agent_name), agent_name
-                ),
+                username=agent.field_label,
+                icon_url=slack_icon_argument(agent.icon_url, agent_name),
             )
         except SlackApiError as error:
             logger.warning(

@@ -171,8 +171,10 @@ class TestCollaborationCoreResolver:
 class TestAdapterLabelSelection:
     async def test_falls_back_to_the_identifier_with_no_resolver(self) -> None:
         adapter = _BareAdapter()
-        assert (await adapter.agent_rendering("worker")).field_label == "worker"
-        assert await adapter.agent_label_for_body("worker") == "worker"
+        assert (
+            await adapter.agent_rendering("worker")
+        ).field_label == "worker (AI agent)"
+        assert await adapter.agent_label_for_body("worker") == "worker (AI agent)"
 
     async def test_an_end_to_end_override_through_the_bridge_resolver(self) -> None:
         """The two halves wired together, which is the thing that has to work
@@ -181,8 +183,12 @@ class TestAdapterLabelSelection:
         adapter = _BareAdapter()
         adapter.set_agent_presentation_resolver(bridge._agent_presentation)
 
-        assert (await adapter.agent_rendering("worker")).field_label == "Worker Bee"
-        assert (await adapter.agent_rendering("plain")).field_label == "plain"
+        assert (
+            await adapter.agent_rendering("worker")
+        ).field_label == "Worker Bee (AI agent)"
+        assert (
+            await adapter.agent_rendering("plain")
+        ).field_label == "plain (AI agent)"
 
     async def test_the_body_accessor_runs_the_platform_escape(self) -> None:
         class _Escaping(_BareAdapter):
@@ -193,8 +199,10 @@ class TestAdapterLabelSelection:
         bridge = _bridge(_agent("worker", "Worker Bee"))
         adapter.set_agent_presentation_resolver(bridge._agent_presentation)
 
-        assert await adapter.agent_label_for_body("worker") == "<Worker Bee>"
-        assert (await adapter.agent_rendering("worker")).field_label == "Worker Bee"
+        assert await adapter.agent_label_for_body("worker") == "<Worker Bee (AI agent)>"
+        assert (
+            await adapter.agent_rendering("worker")
+        ).field_label == "Worker Bee (AI agent)"
 
     async def test_the_default_escape_leaves_a_label_alone(self) -> None:
         """A platform whose bodies are plain text needs no escape, so the base
@@ -211,8 +219,12 @@ class TestAdapterLabelSelection:
             return AgentPresentation(display_name=next(names), icon_url=None)
 
         adapter.set_agent_presentation_resolver(resolver)
-        assert (await adapter.agent_rendering("worker")).field_label == "First"
-        assert (await adapter.agent_rendering("worker")).field_label == "Second"
+        assert (
+            await adapter.agent_rendering("worker")
+        ).field_label == "First (AI agent)"
+        assert (
+            await adapter.agent_rendering("worker")
+        ).field_label == "Second (AI agent)"
 
     async def test_the_paired_accessor_keeps_the_body_label_separate(self) -> None:
         """The one property the two accessors exist to hold: a caller building
@@ -227,8 +239,8 @@ class TestAdapterLabelSelection:
         adapter.set_agent_presentation_resolver(bridge._agent_presentation)
 
         rendering = await adapter.agent_rendering("worker")
-        assert rendering.field_label == "Worker Bee"
-        assert rendering.body_label == "<Worker Bee>"
+        assert rendering.field_label == "Worker Bee (AI agent)"
+        assert rendering.body_label == "<Worker Bee (AI agent)>"
 
     async def test_the_paired_accessor_resolves_the_icon_too(self) -> None:
         adapter = _BareAdapter()
@@ -246,7 +258,35 @@ class TestAdapterLabelSelection:
 
         rendering = await adapter.agent_rendering("some-slack-bot")
         assert rendering.field_label == "some-slack-bot"
+        assert rendering.body_label == "some-slack-bot"
+        assert rendering.is_agent is False
         assert rendering.icon_url == initials_icon_url("some-slack-bot")
+
+    async def test_an_agent_is_labelled_as_one_in_both_labels(self) -> None:
+        adapter = _BareAdapter()
+        bridge = _bridge(_agent("worker", "Worker Bee"))
+        adapter.set_agent_presentation_resolver(bridge._agent_presentation)
+
+        rendering = await adapter.agent_rendering("worker")
+        assert rendering.is_agent is True
+        assert rendering.field_label == "Worker Bee (AI agent)"
+        assert rendering.body_label == "Worker Bee (AI agent)"
+
+    async def test_a_long_name_is_cut_to_the_platforms_field_and_keeps_the_label(
+        self,
+    ) -> None:
+        class _Narrow(_BareAdapter):
+            sender_field_limit: ClassVar[int | None] = 30
+
+        adapter = _Narrow()
+        bridge = _bridge(_agent("worker", "W" * 64))
+        adapter.set_agent_presentation_resolver(bridge._agent_presentation)
+
+        rendering = await adapter.agent_rendering("worker")
+        assert rendering.field_label == "W" * 18 + "… (AI agent)"
+        assert len(rendering.field_label) == 30
+        # A body has no such limit, so the name is kept whole there.
+        assert rendering.body_label == "W" * 64 + " (AI agent)"
 
 
 def test_the_resolver_is_installed_before_the_adapter_starts() -> None:
@@ -369,7 +409,7 @@ def test_slack_posts_under_the_display_name() -> None:
 
     _run(adapter.send_message(SLACK_CHANNEL, "worker", "hello"))
 
-    assert client.calls[0]["username"] == "Worker Bee"
+    assert client.calls[0]["username"] == "Worker Bee (AI agent)"
 
 
 def test_slack_posts_under_the_identifier_without_a_display_name() -> None:
@@ -378,7 +418,16 @@ def test_slack_posts_under_the_identifier_without_a_display_name() -> None:
 
     _run(adapter.send_message(SLACK_CHANNEL, "worker", "hello"))
 
-    assert client.calls[0]["username"] == "worker"
+    assert client.calls[0]["username"] == "worker (AI agent)"
+
+
+def test_slack_does_not_label_a_sender_who_is_not_an_agent() -> None:
+    bridge = _bridge(_agent("worker", "Worker Bee"))
+    adapter, client = _slack_adapter(bridge)
+
+    _run(adapter.send_message(SLACK_CHANNEL, "alice", "hello"))
+
+    assert client.calls[0]["username"] == "alice"
 
 
 def test_slack_thinking_indicator_uses_the_display_name() -> None:
@@ -387,7 +436,7 @@ def test_slack_thinking_indicator_uses_the_display_name() -> None:
 
     _run(adapter.send_typing(SLACK_CHANNEL, "worker", True))
 
-    assert client.calls[0]["username"] == "Worker Bee"
+    assert client.calls[0]["username"] == "Worker Bee (AI agent)"
     # The indicator is keyed on the identifier, or clearing it would miss.
     assert (SLACK_CHANNEL, "worker") in adapter._thinking_ts
 
@@ -398,7 +447,9 @@ def test_slack_attachment_comment_uses_the_display_name() -> None:
 
     _run(adapter.send_attachment(SLACK_CHANNEL, "worker", "cat.png", "image/png", b"x"))
 
-    assert client.uploads[0]["initial_comment"] == "*Worker Bee* sent `cat.png`"
+    assert (
+        client.uploads[0]["initial_comment"] == "*Worker Bee (AI agent)* sent `cat.png`"
+    )
 
 
 def test_slack_escapes_the_markup_characters_it_reserves() -> None:
@@ -411,7 +462,7 @@ def test_slack_escapes_the_markup_characters_it_reserves() -> None:
 
     comment = client.uploads[0]["initial_comment"]
     assert "<!channel>" not in comment
-    assert comment == "*&lt;\u200b!channel&gt; &amp; co* sent `cat.png`"
+    assert comment == "*&lt;\u200b!channel&gt; &amp; co (AI agent)* sent `cat.png`"
 
 
 def test_slack_leaves_the_username_field_unescaped() -> None:
@@ -422,11 +473,12 @@ def test_slack_leaves_the_username_field_unescaped() -> None:
 
     _run(adapter.send_message(SLACK_CHANNEL, "worker", "hello"))
 
-    assert client.calls[0]["username"] == "Ops & Co"
+    assert client.calls[0]["username"] == "Ops & Co (AI agent)"
 
 
 @pytest.mark.parametrize(
-    "display_name,expected", [("Worker Bee", "Worker Bee"), (None, "worker")]
+    "display_name,expected",
+    [("Worker Bee", "Worker Bee (AI agent)"), (None, "worker (AI agent)")],
 )
 async def test_sdk_slack_status_uses_the_agent_display_name(display_name, expected):
     from switch_core.sessions.contract import TurnUpsert
@@ -713,7 +765,7 @@ def test_discord_guild_webhook_posts_under_the_display_name() -> None:
 
     _run(adapter.send_message(str(CHANNEL_ID), "worker", "hello"))
 
-    assert channel.webhook.sent[0]["username"] == "Worker Bee"
+    assert channel.webhook.sent[0]["username"] == "Worker Bee (AI agent)"
 
 
 def test_discord_guild_webhook_posts_under_the_identifier_without_one() -> None:
@@ -722,7 +774,7 @@ def test_discord_guild_webhook_posts_under_the_identifier_without_one() -> None:
 
     _run(adapter.send_message(str(CHANNEL_ID), "worker", "hello"))
 
-    assert channel.webhook.sent[0]["username"] == "worker"
+    assert channel.webhook.sent[0]["username"] == "worker (AI agent)"
 
 
 def test_discord_dm_prefix_uses_the_display_name() -> None:
@@ -731,7 +783,7 @@ def test_discord_dm_prefix_uses_the_display_name() -> None:
 
     _run(adapter.send_message(str(DM_CHANNEL_ID), "worker", "hello"))
 
-    assert dm.sent[0]["content"] == "**Worker Bee**: hello"
+    assert dm.sent[0]["content"] == "**Worker Bee (AI agent)**: hello"
 
 
 def test_discord_dm_prefix_uses_the_identifier_without_one() -> None:
@@ -740,7 +792,7 @@ def test_discord_dm_prefix_uses_the_identifier_without_one() -> None:
 
     _run(adapter.send_message(str(DM_CHANNEL_ID), "worker", "hello"))
 
-    assert dm.sent[0]["content"] == "**worker**: hello"
+    assert dm.sent[0]["content"] == "**worker (AI agent)**: hello"
 
 
 def test_discord_dm_attachment_prefix_uses_the_display_name() -> None:
@@ -753,7 +805,7 @@ def test_discord_dm_attachment_prefix_uses_the_display_name() -> None:
         )
     )
 
-    assert dm.sent[0]["content"] == "**Worker Bee**"
+    assert dm.sent[0]["content"] == "**Worker Bee (AI agent)**"
 
 
 def test_discord_dm_attachment_does_not_let_a_display_name_ping_the_channel() -> None:
@@ -770,7 +822,7 @@ def test_discord_dm_attachment_does_not_let_a_display_name_ping_the_channel() ->
     )
 
     sent = dm.sent[0]
-    assert sent["content"] == "**@\u200beveryone**"
+    assert sent["content"] == "**@\u200beveryone (AI agent)**"
     assert sent["allowed_mentions"].everyone is False
 
 
@@ -784,7 +836,7 @@ def test_discord_dm_attachment_escapes_markdown_in_a_display_name() -> None:
         )
     )
 
-    assert dm.sent[0]["content"] == r"**Bo\*b**"
+    assert dm.sent[0]["content"] == r"**Bo\*b (AI agent)**"
 
 
 def test_discord_guild_attachment_posts_under_the_display_name() -> None:
@@ -795,7 +847,7 @@ def test_discord_guild_attachment_posts_under_the_display_name() -> None:
         adapter.send_attachment(str(CHANNEL_ID), "worker", "cat.png", "image/png", b"x")
     )
 
-    assert channel.webhook.sent[0]["username"] == "Worker Bee"
+    assert channel.webhook.sent[0]["username"] == "Worker Bee (AI agent)"
 
 
 def test_discord_guild_attachment_posts_under_the_identifier_without_one() -> None:
@@ -806,7 +858,7 @@ def test_discord_guild_attachment_posts_under_the_identifier_without_one() -> No
         adapter.send_attachment(str(CHANNEL_ID), "worker", "cat.png", "image/png", b"x")
     )
 
-    assert channel.webhook.sent[0]["username"] == "worker"
+    assert channel.webhook.sent[0]["username"] == "worker (AI agent)"
 
 
 def test_a_refused_attachment_username_is_retried_with_a_fresh_file() -> None:
@@ -815,7 +867,7 @@ def test_a_refused_attachment_username_is_retried_with_a_fresh_file() -> None:
     would upload an empty file under the right name."""
     bridge = _bridge(_agent("worker", "Worker Bee"))
     adapter, channel, _dm = _discord_adapter(bridge)
-    channel.webhook.reject_usernames = {"Worker Bee"}
+    channel.webhook.reject_usernames = {"Worker Bee (AI agent)"}
 
     _run(
         adapter.send_attachment(
@@ -824,7 +876,10 @@ def test_a_refused_attachment_username_is_retried_with_a_fresh_file() -> None:
     )
 
     attempts = channel.webhook.sent
-    assert [call["username"] for call in attempts] == ["Worker Bee", "worker"]
+    assert [call["username"] for call in attempts] == [
+        "Worker Bee (AI agent)",
+        "worker (AI agent)",
+    ]
     first, second = attempts[0]["file"], attempts[1]["file"]
     assert isinstance(first, discord.File) and isinstance(second, discord.File)
     assert first is not second
@@ -840,7 +895,7 @@ def test_discord_dm_prefix_escapes_markdown_in_a_display_name() -> None:
 
     _run(adapter.send_message(str(DM_CHANNEL_ID), "worker", "hello"))
 
-    assert dm.sent[0]["content"] == r"**Bo\*b \_the\_ \~builder\~**: hello"
+    assert dm.sent[0]["content"] == r"**Bo\*b \_the\_ \~builder\~ (AI agent)**: hello"
 
 
 def test_discord_dm_does_not_let_a_display_name_ping_the_channel() -> None:
@@ -854,7 +909,7 @@ def test_discord_dm_does_not_let_a_display_name_ping_the_channel() -> None:
 
     sent = dm.sent[0]
     assert "@everyone" not in sent["content"]
-    assert sent["content"] == "**@\u200beveryone**: hello"
+    assert sent["content"] == "**@\u200beveryone (AI agent)**: hello"
     assert sent["allowed_mentions"].everyone is False
 
 
@@ -879,7 +934,7 @@ def test_discord_leaves_the_webhook_username_unescaped() -> None:
 
     _run(adapter.send_message(str(CHANNEL_ID), "worker", "hello"))
 
-    assert channel.webhook.sent[0]["username"] == "Bo*b"
+    assert channel.webhook.sent[0]["username"] == "Bo*b (AI agent)"
 
 
 def test_a_username_discord_refuses_falls_back_to_the_identifier() -> None:
@@ -888,13 +943,13 @@ def test_a_username_discord_refuses_falls_back_to_the_identifier() -> None:
     notice — would be refused the same way and the message would be lost."""
     bridge = _bridge(_agent("worker", "Worker Bee"))
     adapter, channel, _dm = _discord_adapter(bridge)
-    channel.webhook.reject_usernames = {"Worker Bee"}
+    channel.webhook.reject_usernames = {"Worker Bee (AI agent)"}
 
     ref = _run(adapter.send_message(str(CHANNEL_ID), "worker", "hello"))
 
     assert [call["username"] for call in channel.webhook.sent] == [
-        "Worker Bee",
-        "worker",
+        "Worker Bee (AI agent)",
+        "worker (AI agent)",
     ]
     assert [call["content"] for call in channel.webhook.sent] == ["hello", "hello"]
     assert ref is not None
@@ -909,16 +964,16 @@ def test_a_refused_username_is_decided_once_for_the_whole_send(
     rest of the send instead."""
     bridge = _bridge(_agent("worker", "Worker Bee"))
     adapter, channel, _dm = _discord_adapter(bridge)
-    channel.webhook.reject_usernames = {"Worker Bee"}
+    channel.webhook.reject_usernames = {"Worker Bee (AI agent)"}
 
     with caplog.at_level("WARNING"):
         _run(adapter.send_message(str(CHANNEL_ID), "worker", "x" * 5000))
 
     assert [call["username"] for call in channel.webhook.sent] == [
-        "Worker Bee",
-        "worker",
-        "worker",
-        "worker",
+        "Worker Bee (AI agent)",
+        "worker (AI agent)",
+        "worker (AI agent)",
+        "worker (AI agent)",
     ]
     refusals = [
         r for r in caplog.records if "refused the display name" in r.getMessage()
@@ -942,12 +997,12 @@ def test_a_400_is_not_retried_when_there_is_no_display_name() -> None:
     something other than the username."""
     bridge = _bridge(_agent("worker", None))
     adapter, channel, _dm = _discord_adapter(bridge)
-    channel.webhook.reject_usernames = {"worker"}
+    channel.webhook.reject_usernames = {"worker (AI agent)"}
 
     _run(adapter.send_message(str(CHANNEL_ID), "worker", "hello"))
 
     attempts = [call for call in channel.webhook.sent if call["content"] == "hello"]
-    assert [call["username"] for call in attempts] == ["worker"]
+    assert [call["username"] for call in attempts] == ["worker (AI agent)"]
 
 
 def test_discord_does_not_reimport_its_own_webhook_post() -> None:
@@ -1135,10 +1190,12 @@ def test_teams_card_names_the_agent_by_its_display_name() -> None:
 
     activity = connector.sends[0]
     card = _teams_card(activity)
-    assert _teams_header(activity) == "Worker Bee"
-    assert card["fallbackText"] == "Worker Bee: hello"
-    assert activity["summary"] == "Worker Bee: hello"
-    assert card["body"][0]["columns"][0]["items"][0]["altText"] == "Worker Bee"
+    assert _teams_header(activity) == "Worker Bee (AI agent)"
+    assert card["fallbackText"] == "Worker Bee (AI agent): hello"
+    assert activity["summary"] == "Worker Bee (AI agent): hello"
+    assert (
+        card["body"][0]["columns"][0]["items"][0]["altText"] == "Worker Bee (AI agent)"
+    )
     assert "worker" not in _teams_header(activity)
     assert "worker" not in card["fallbackText"]
     assert "worker" not in activity["summary"]
@@ -1151,9 +1208,9 @@ def test_teams_card_names_the_agent_by_its_identifier_without_one() -> None:
     _run(adapter.send_message(TEAMS_CHAT, "worker", "hello"))
 
     activity = connector.sends[0]
-    assert _teams_header(activity) == "worker"
-    assert _teams_card(activity)["fallbackText"] == "worker: hello"
-    assert activity["summary"] == "worker: hello"
+    assert _teams_header(activity) == "worker (AI agent)"
+    assert _teams_card(activity)["fallbackText"] == "worker (AI agent): hello"
+    assert activity["summary"] == "worker (AI agent): hello"
 
 
 def test_teams_resolves_an_agent_once_per_send() -> None:
@@ -1234,13 +1291,13 @@ def test_teams_puts_the_defused_label_only_where_markdown_renders() -> None:
     card = _teams_card(activity)
     alt_text = card["body"][0]["columns"][0]["items"][0]["altText"]
 
-    assert _teams_header(activity) == "@\u200balice the Bot"
-    assert card["fallbackText"] == "@\u200balice the Bot: hello"
+    assert _teams_header(activity) == "@\u200balice the Bot (AI agent)"
+    assert card["fallbackText"] == "@\u200balice the Bot (AI agent): hello"
     assert "@alice the Bot" not in _teams_header(activity)
     assert "@alice the Bot" not in card["fallbackText"]
 
-    assert alt_text == "@alice the Bot"
-    assert activity["summary"] == "@alice the Bot: hello"
+    assert alt_text == "@alice the Bot (AI agent)"
+    assert activity["summary"] == "@alice the Bot (AI agent): hello"
     assert "@\u200balice the Bot" not in alt_text
     assert "@\u200balice the Bot" not in activity["summary"]
 
@@ -1324,7 +1381,7 @@ def test_telegram_prefixes_a_message_with_the_display_name() -> None:
     _run(adapter.send_message(TELEGRAM_CHAT, "switchdev", "on it"))
 
     text = bot.messages[0]["text"]
-    assert text.endswith("<b>Switch Dev</b>: on it")
+    assert text.endswith("<b>Switch Dev (AI agent)</b>: on it")
     assert "switchdev" not in text
 
 
@@ -1334,7 +1391,7 @@ def test_telegram_prefixes_a_message_with_the_identifier_without_one() -> None:
 
     _run(adapter.send_message(TELEGRAM_CHAT, "switchdev", "on it"))
 
-    assert bot.messages[0]["text"].endswith("<b>switchdev</b>: on it")
+    assert bot.messages[0]["text"].endswith("<b>switchdev (AI agent)</b>: on it")
 
 
 def test_telegram_attachment_caption_uses_the_display_name() -> None:
@@ -1348,7 +1405,7 @@ def test_telegram_attachment_caption_uses_the_display_name() -> None:
     )
 
     caption = bot.photos[0]["caption"]
-    assert caption.endswith("<b>Switch Dev</b>: the chart")
+    assert caption.endswith("<b>Switch Dev (AI agent)</b>: the chart")
     assert "switchdev" not in caption
 
 
@@ -1363,7 +1420,7 @@ def test_telegram_album_caption_uses_the_display_name() -> None:
     _run(adapter.send_attachments(TELEGRAM_CHAT, "switchdev", files, "two charts"))
 
     caption = bot.albums[0]["media"][0].caption
-    assert caption.endswith("<b>Switch Dev</b>: two charts")
+    assert caption.endswith("<b>Switch Dev (AI agent)</b>: two charts")
     assert "switchdev" not in caption
 
 
@@ -1378,7 +1435,7 @@ def test_telegram_escapes_a_display_name_exactly_once_in_the_prefix() -> None:
     _run(adapter.send_message(TELEGRAM_CHAT, "switchdev", "on it"))
 
     text = bot.messages[0]["text"]
-    assert text.endswith("<b>R&amp;D &lt;\u200bBot&gt;</b>: on it")
+    assert text.endswith("<b>R&amp;D &lt;\u200bBot&gt; (AI agent)</b>: on it")
     assert "&amp;amp;" not in text
 
 
@@ -1394,8 +1451,8 @@ def test_telegram_marks_two_agents_sharing_a_display_name_apart() -> None:
 
     scout, ranger = bot.messages[0]["text"], bot.messages[1]["text"]
     assert _telegram_mark(scout) != _telegram_mark(ranger)
-    assert "<b>Switch Dev</b>" in scout
-    assert "<b>Switch Dev</b>" in ranger
+    assert "<b>Switch Dev (AI agent)</b>" in scout
+    assert "<b>Switch Dev (AI agent)</b>" in ranger
 
 
 def test_a_telegram_agents_mark_does_not_move_when_it_is_renamed() -> None:
@@ -1701,7 +1758,7 @@ def test_mattermost_creates_the_bot_under_the_display_name() -> None:
     assert admin.bodies("post", "/bots") == [
         {
             "username": "switchdev",
-            "display_name": "Switch Dev",
+            "display_name": "Switch Dev (AI agent)",
             "description": "Switch agent: a Switch agent",
         }
     ]
@@ -1755,7 +1812,7 @@ def test_a_mattermost_bot_display_name_is_not_escaped_for_message_text() -> None
 
     body = admin.bodies("post", "/bots")[0]
     assert body is not None
-    assert body["display_name"] == "Switch @ Dev [EMEA]"
+    assert body["display_name"] == "Switch @ Dev [EMEA] (AI agent)"
     assert "​" not in body["display_name"]
 
 
@@ -1767,7 +1824,7 @@ def test_a_mattermost_bot_falls_back_to_the_identifier() -> None:
 
     body = admin.bodies("post", "/bots")[0]
     assert body is not None
-    assert body["display_name"] == "switchdev"
+    assert body["display_name"] == "switchdev (AI agent)"
 
 
 def test_adopting_a_mattermost_bot_repairs_a_stale_display_name() -> None:
@@ -1785,7 +1842,7 @@ def test_adopting_a_mattermost_bot_repairs_a_stale_display_name() -> None:
     _create_mattermost_identity(adapter, "switchdev")
 
     assert admin.bodies("put", "/bots/bot-switchdev") == [
-        {"display_name": "Switch Developer"}
+        {"display_name": "Switch Developer (AI agent)"}
     ]
     assert admin.bodies("post", "/bots") == []
 
@@ -1794,7 +1851,7 @@ def test_adopting_a_mattermost_bot_leaves_a_current_display_name_alone() -> None
     existing = {
         "user_id": "bot-switchdev",
         "username": "switchdev",
-        "display_name": "Switch Dev",
+        "display_name": "Switch Dev (AI agent)",
     }
     bridge = _bridge(_agent("switchdev", "Switch Dev"))
     adapter, admin = _mattermost_identity_adapter(bridge, [existing], "full_name")
@@ -1840,19 +1897,19 @@ def test_mattermost_does_not_warn_when_the_server_renders_display_names(
     assert _name_display_warnings(caplog) == []
 
 
-def test_mattermost_does_not_warn_when_no_agent_has_a_display_name(
+def test_mattermost_warns_even_when_no_agent_has_a_display_name(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """Nothing to render, nothing to warn about — and no reason to ask the
-    server about a setting that changes nothing here."""
+    """An agent without a display name is still labelled as an agent on its
+    bot, and a server showing usernames would hide that label too."""
     bridge = _bridge(_agent("switchdev", None))
     adapter, admin = _mattermost_identity_adapter(bridge, [], "username")
 
     with caplog.at_level("WARNING"):
         _create_mattermost_identity(adapter, "switchdev")
 
-    assert _name_display_warnings(caplog) == []
-    assert [e for _m, e, _o in admin.requests if e == "/config"] == []
+    assert len(_name_display_warnings(caplog)) == 1
+    assert [e for _m, e, _o in admin.requests if e == "/config"] == ["/config"]
 
 
 def test_mattermost_reads_the_name_display_setting_once_per_run(
@@ -1881,7 +1938,7 @@ def test_a_mattermost_bot_is_created_even_when_the_setting_cannot_be_read(
 
     body = admin.bodies("post", "/bots")[0]
     assert body is not None
-    assert body["display_name"] == "Switch Dev"
+    assert body["display_name"] == "Switch Dev (AI agent)"
     assert "switchdev" in adapter._agent_bots
     warnings = [
         r.getMessage()

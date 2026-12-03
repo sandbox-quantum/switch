@@ -986,7 +986,9 @@ def test_typing_false_is_noop() -> None:
 
 
 def _rendering(label: str, icon_url: str) -> AgentRendering:
-    return AgentRendering(field_label=label, body_label=label, icon_url=icon_url)
+    return AgentRendering(
+        field_label=label, body_label=label, icon_url=icon_url, is_agent=True
+    )
 
 
 def test_agent_card_carries_name_and_body() -> None:
@@ -1013,9 +1015,10 @@ async def test_message_activity_carries_notification_summary_and_fallback() -> N
     # link/search previews.
     adapter = _adapter()
     activity = await adapter._message_activity("worker", "hello world", [])
-    assert activity["summary"] == "worker: hello world"
+    assert activity["summary"] == "worker (AI agent): hello world"
     assert (
-        activity["attachments"][0]["content"]["fallbackText"] == "worker: hello world"
+        activity["attachments"][0]["content"]["fallbackText"]
+        == "worker (AI agent): hello world"
     )
 
 

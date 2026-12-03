@@ -731,6 +731,9 @@ class MattermostAdapter(PlatformAdapter):
     #: endpoint needs `create_post_ephemeral`, which a system admin holds.
     private_notice_delivery: ClassVar[PrivateNoticeDelivery] = "ephemeral"
 
+    # Mattermost refuses a bot display name longer than this.
+    sender_field_limit: ClassVar[int | None] = 64
+
     #: The status is the turn's one post, not a line beside it, so the clock
     #: advancing is not on its own worth rewriting what a reader is reading.
     #: Elapsed time goes out with the next real change and with the ending.
@@ -3957,8 +3960,9 @@ class MattermostAdapter(PlatformAdapter):
         self._name_display_warned = True
         logger.warning(
             "Mattermost TeamSettings.TeammateNameDisplay is '%s', so agent "
-            "display names will not appear in the post header on this server — "
-            "set it to 'full_name' or 'nickname_full_name' to render them",
+            "display names, and the '(AI agent)' label every agent carries, will "
+            "not appear in the post header on this server — set it to "
+            "'full_name' or 'nickname_full_name' to render them",
             setting,
         )
 

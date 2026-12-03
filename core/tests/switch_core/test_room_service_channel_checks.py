@@ -110,6 +110,9 @@ class _Core:
     def end_provisioning(self, external_channel_id: str) -> None:
         return None
 
+    async def announce_connection(self, channel_id: str) -> None:
+        return None
+
 
 class _Lifecycle:
     def __init__(self, bridge_id: str, core: _Core) -> None:

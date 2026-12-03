@@ -3206,6 +3206,45 @@ class BridgeMessageMap(TenantScoped, Base):
     )
 
 
+class ChannelConnectionNotice(TenantScoped, Base):
+    """A channel that has been told it is connected to Switch.
+
+    When a room is bound to an external channel, the bridge posts once into
+    the channel that AI agents can read it and Switch stores its messages. A
+    row here is what makes that once: it is written in the same transaction
+    that posts the notice, so a notice that failed to post leaves no row and
+    is tried again, and a channel bound again, or a restart, finds the row and
+    says nothing.
+
+    Keyed on the channel, not the room: a second room bound to the same
+    channel later tells nobody anything new.
+    """
+
+    __tablename__ = "channel_connection_notices"
+    __table_args__ = (
+        PrimaryKeyConstraint("bridge_id", "external_channel_id"),
+        Index("ix_channel_connection_notices_tenant_id", "tenant_id"),
+        ForeignKeyConstraint(
+            ["tenant_id", "bridge_id"],
+            ["collaboration_bridges.tenant_id", "collaboration_bridges.id"],
+            name="fk_channel_connection_notices_bridge",
+            ondelete="CASCADE",
+        ),
+    )
+
+    bridge_id: Mapped[str] = mapped_column(Text, nullable=False)
+    external_channel_id: Mapped[str] = mapped_column(Text, nullable=False)
+    posted_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+    # True for a channel already bound when the notice was introduced, which
+    # was recorded rather than told. Deleting those rows has the bridge tell
+    # them at its next start.
+    predates_notice: Mapped[bool] = mapped_column(
+        Boolean, server_default=text("false"), nullable=False
+    )
+
+
 # ── Telemetry bookkeeping ────────────────────────────────────────────────────
 
 

@@ -103,6 +103,9 @@ from switch_core.db.models import (
 from switch_core.db.session_scope import tenant_session
 from switch_core.db.stores.agent_store import AgentStore
 from switch_core.db.stores.bridge_message_map_store import BridgeMessageMapStore
+from switch_core.db.stores.channel_connection_notice_store import (
+    ChannelConnectionNoticeStore,
+)
 from switch_core.db.stores.client_store import ClientStore
 from switch_core.db.stores.external_user_store import ExternalUserStore
 from switch_core.db.stores.message_store import MessageStore
@@ -394,6 +397,14 @@ _HANDLING_MEMBERSHIP: ContextVar[bool] = ContextVar(
 )
 
 
+# Posted once into a channel when it is bound to a Switch room, as the bridge
+# itself, so nobody in it is read by AI agents without being told.
+CONNECTION_NOTICE = (
+    "This channel is connected to Switch. AI agents in this channel's Switch "
+    "room can read the messages posted here, and Switch stores them."
+)
+
+
 def _no_agents_notice(slash_hint: str | None, replies_and_commands: str | None) -> str:
     """The agentless-room notice, carrying only the invite forms this bridge has.
 
@@ -521,6 +532,7 @@ class CollaborationCore:
         room_store: RoomStore,
         external_user_store: ExternalUserStore,
         bridge_message_map_store: BridgeMessageMapStore,
+        channel_connection_notice_store: ChannelConnectionNoticeStore,
         agent_store: AgentStore,
         client_store: ClientStore,
         room_service: RoomService,
@@ -562,6 +574,7 @@ class CollaborationCore:
         self._external_user_store = external_user_store
         self._user_store = UserStore()
         self._bridge_message_map_store = bridge_message_map_store
+        self._channel_connection_notice_store = channel_connection_notice_store
         self._message_store = MessageStore()
         self._agent_store = agent_store
         self._client_store = client_store
@@ -641,6 +654,7 @@ class CollaborationCore:
         self._identities_stale = False
         self._identities_owed: set[str] = set()
         self._channel_type_refresh_task: asyncio.Task[None] | None = None
+        self._connection_notice_task: asyncio.Task[None] | None = None
         # Lining rooms up with their channels' member lists: one pass over
         # every room at start, and one per channel the app is added to.
         self._member_sync_tasks: set[asyncio.Task[None]] = set()
@@ -949,6 +963,10 @@ class CollaborationCore:
             self._channel_type_refresh_task = asyncio.create_task(
                 self._run_channel_type_refresh()
             )
+            # Channels whose notice failed to post when they were bound.
+            self._connection_notice_task = asyncio.create_task(
+                self._run_connection_notices()
+            )
             # People who joined or left while the bridge was down, or before
             # Switch was in the channel at all, are only found by asking.
             self._sync_members_soon(None)
@@ -1188,6 +1206,9 @@ class CollaborationCore:
             ):
                 self._channel_type_refresh_task.cancel()
             self._channel_type_refresh_task = None
+            if self._connection_notice_task and not self._connection_notice_task.done():
+                self._connection_notice_task.cancel()
+            self._connection_notice_task = None
             for task in list(self._member_sync_tasks):
                 task.cancel()
             self._member_sync_tasks.clear()
@@ -1509,6 +1530,72 @@ class CollaborationCore:
             except Exception:
                 logger.exception(
                     "%s channel type refresh stopped unexpectedly", self._bridge_type
+                )
+
+    async def announce_connection(self, channel_id: str) -> None:
+        """Tell `channel_id` it is connected to Switch, unless it was told.
+
+        Called once a room bound to the channel has committed. Posted as the
+        bridge itself and recorded in the same transaction, so a notice that
+        did not post is not recorded and is tried again: at the next bind of
+        the channel, or when the bridge next starts here. Never raises, since
+        the binding it follows has already happened and stands either way.
+        """
+        # A session of its own, never one lent to the caller: this one is
+        # committed or rolled back on what the platform answers.
+        try:
+            with tenant_scope(self._bridge_tenant_id):
+                async with self._session_factory() as session:
+                    await self._post_connection_notice(session, channel_id)
+        except Exception:
+            logger.warning(
+                "Could not tell %s channel %s that it is connected to Switch. "
+                "Trying again when the channel is next bound or the bridge "
+                "next starts.",
+                self._bridge_type,
+                channel_id,
+                exc_info=True,
+            )
+
+    async def _post_connection_notice(
+        self, session: AsyncSession, channel_id: str
+    ) -> None:
+        if not await self._channel_connection_notice_store.claim(
+            session, self._bridge_id, channel_id
+        ):
+            return
+        posted = await self._adapter.admin_message(channel_id, CONNECTION_NOTICE)
+        if posted is None:
+            await session.rollback()
+            logger.warning(
+                "Could not tell %s channel %s that it is connected to Switch: "
+                "the platform took no post. Trying again when the channel is "
+                "next bound or the bridge next starts.",
+                self._bridge_type,
+                channel_id,
+            )
+            return
+        await session.commit()
+
+    async def _run_connection_notices(self) -> None:
+        """Tell every channel of this bridge still owed the connection
+        notice; see `_run_agent_identities` for why it unbinds the tenant."""
+        with no_tenant():
+            try:
+                async with tenant_session(
+                    self._session_factory, self._bridge_tenant_id
+                ) as session:
+                    owed = await self._channel_connection_notice_store.unannounced_channels(
+                        session, self._bridge_id
+                    )
+                for channel_id in owed:
+                    await self.announce_connection(channel_id)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logger.exception(
+                    "%s could not read which channels are owed the connection notice",
+                    self._bridge_type,
                 )
 
     async def _refresh_channel_types(self) -> None:

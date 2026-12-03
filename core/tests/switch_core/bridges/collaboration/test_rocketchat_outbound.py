@@ -74,11 +74,19 @@ async def test_an_agent_posts_under_its_own_name_and_icon_in_the_thread(
         {
             "roomId": ROOM,
             "text": "hello",
-            "alias": "Coder [bot]",
+            "alias": "Coder [bot] (AI agent)",
             "avatar": "https://icons.example/coder.png",
             "tmid": "root",
         }
     ]
+
+
+async def test_a_sender_who_is_not_an_agent_is_not_labelled_as_one(
+    adapter: RocketChatAdapter, fake: FakeRocketChat
+) -> None:
+    await adapter.send_message(ROOM, "alice", "hello", "root")
+    [post] = _posts(fake)
+    assert post["alias"] == "alice"
 
 
 async def test_a_long_message_is_split_in_order_into_the_same_thread(
@@ -92,7 +100,8 @@ async def test_a_long_message_is_split_in_order_into_the_same_thread(
     assert len(posts) == 3
     assert all(len(post["text"]) <= 4000 for post in posts)
     assert all(
-        post["tmid"] == "root" and post["alias"] == "Coder [bot]" for post in posts
+        post["tmid"] == "root" and post["alias"] == "Coder [bot] (AI agent)"
+        for post in posts
     )
     assert "\n".join(post["text"] for post in posts) == body
 
@@ -122,7 +131,7 @@ async def test_a_refusal_part_way_through_a_long_message_says_so_and_raises(
         "_Only 1 of 3 parts of this message could be delivered; Rocket.Chat "
         "refused the rest._"
     )
-    assert (notice["tmid"], notice["alias"]) == ("root", "Coder [bot]")
+    assert (notice["tmid"], notice["alias"]) == ("root", "Coder [bot] (AI agent)")
 
 
 async def test_a_split_never_tears_a_code_block(
@@ -149,7 +158,7 @@ async def test_without_the_impersonate_permission_the_name_moves_into_the_text(
     assert ref == "plain-1"
     plain = [body for body in _posts(fake) if "alias" not in body]
     # Escaped as any label put in a body is, so a name cannot forge markup.
-    label = adapter.escape_label_for_body("Coder [bot]")
+    label = adapter.escape_label_for_body("Coder [bot] (AI agent)")
     assert plain[0] == {"roomId": ROOM, "text": f"**{label}**: hello", "tmid": "root"}
     assert len(plain) == 2
     warnings = [r for r in caplog.records if "message-impersonate" in r.message]
@@ -179,7 +188,7 @@ async def test_once_names_go_in_the_text_redraws_keep_them_there(
     activity = TurnActivity(items=[], turn=turn)
     await adapter.update_rich(ROOM, "coder", "plain", activity, None)
     [update] = fake.called("chat.update")
-    label = adapter.escape_label_for_body("Coder [bot]")
+    label = adapter.escape_label_for_body("Coder [bot] (AI agent)")
     assert update.body["text"].startswith(f"**{label}**: ")
 
 
@@ -290,7 +299,7 @@ async def test_a_file_is_uploaded_then_posted_with_the_agent_named(
     [upload] = fake.called(f"rooms.media/{ROOM}")
     assert b'filename="r.pdf"' in upload.body and b"%PDF" in upload.body
     [confirm] = fake.called(f"rooms.mediaConfirm/{ROOM}/file-1")
-    label = adapter.escape_label_for_body("Coder [bot]")
+    label = adapter.escape_label_for_body("Coder [bot] (AI agent)")
     assert confirm.body == {"msg": f"**{label}**: the _report_", "tmid": "root"}
 
 
@@ -308,7 +317,7 @@ async def test_a_file_the_server_refuses_is_replaced_by_a_notice(
     )
     assert ref == "posted-1"
     [notice] = _posts(fake)
-    assert notice["alias"] == "Coder [bot]" and notice["tmid"] == "root"
+    assert notice["alias"] == "Coder [bot] (AI agent)" and notice["tmid"] == "root"
     assert notice["text"].startswith("here\n_could not share the file big.zip")
     assert "File size exceeds the allowed limit" in notice["text"]
 

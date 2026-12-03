@@ -561,7 +561,11 @@ async def test_an_agent_message_carries_its_name_and_its_thread(
     adapter, _ = await _started(webex)
     ref = await adapter.send_message(ROOM, "coder", "done", thread_root_id="root-1")
     [post] = webex.posts()
-    assert post == {"roomId": ROOM, "markdown": "**coder**\ndone", "parentId": "root-1"}
+    assert post == {
+        "roomId": ROOM,
+        "markdown": "**coder (AI agent)**\ndone",
+        "parentId": "root-1",
+    }
     assert ref is not None
 
 
@@ -730,7 +734,7 @@ async def test_a_turn_status_is_markdown_that_mentions_who_it_is_for(
     )
     [post] = webex.posts()
     assert "attachments" not in post
-    assert post["markdown"].startswith("**coder**\n")
+    assert post["markdown"].startswith("**coder (AI agent)**\n")
     assert f"<@personId:{ADA}>" in post["markdown"]
 
 

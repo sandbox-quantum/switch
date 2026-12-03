@@ -8,6 +8,7 @@ punctuation — so a rule that quietly narrowed it would defeat the field.
 import pytest
 
 from switch_core.agent_display_name import (
+    AI_AGENT_LABEL,
     MAX_DISPLAY_NAME_LENGTH,
     ZERO_WIDTH_SPACE,
     InvalidDisplayName,
@@ -16,6 +17,7 @@ from switch_core.agent_display_name import (
     defuse_label_markup,
     normalise_display_name,
     validate_display_name,
+    with_ai_agent_label,
 )
 
 
@@ -26,6 +28,8 @@ from switch_core.agent_display_name import (
         "SWITCH",
         "Ana's Reviewer",
         "Switch Dev (staging)",
+        "AI agent helper",
+        "Switch Dev (AI)",
         "Réviseur",
         "研究員",
         "Switch — Dev",
@@ -129,3 +133,44 @@ def test_agent_label_with_identifier_defuses_markup() -> None:
         == f"<{ZERO_WIDTH_SPACE}https://evil.invalid|Click> (`bot`)"
     )
     assert agent_label_with_identifier(None, "bot") == "bot"
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "Switch Dev (AI agent)",
+        "(AI agent)",
+        "Switch Dev (ai AGENT)",
+        "Switch Dev (AI   agent)",
+        # Fullwidth parentheses fold to the ASCII ones.
+        "Switch Dev \uff08AI agent\uff09",
+        "(AI agent) Switch Dev",
+    ],
+)
+def test_rejects_a_name_carrying_the_ai_agent_label(value: str) -> None:
+    """Switch adds the label to every agent post; a name carrying it would
+    double it, or let a name pass the label off as part of itself."""
+    with pytest.raises(InvalidDisplayName, match="AI agent"):
+        validate_display_name(value)
+
+
+def test_the_label_follows_the_name() -> None:
+    assert with_ai_agent_label("Switch Dev", None) == f"Switch Dev {AI_AGENT_LABEL}"
+    assert with_ai_agent_label("Switch Dev", 80) == "Switch Dev (AI agent)"
+
+
+def test_a_long_name_is_cut_and_the_label_kept() -> None:
+    labelled = with_ai_agent_label("S" * 100, 64)
+    assert len(labelled) == 64
+    assert labelled.endswith(f"… {AI_AGENT_LABEL}")
+    assert labelled.startswith("S" * 52)
+
+
+def test_a_name_that_just_fits_is_not_cut() -> None:
+    name = "S" * (64 - len(f" {AI_AGENT_LABEL}"))
+    assert with_ai_agent_label(name, 64) == f"{name} {AI_AGENT_LABEL}"
+
+
+def test_a_field_too_short_for_the_label_is_refused() -> None:
+    with pytest.raises(ValueError):
+        with_ai_agent_label("Switch Dev", 10)
