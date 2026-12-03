@@ -32,6 +32,7 @@ rather than treating storage validation as sufficient.
 import hashlib
 import ipaddress
 import re
+import socket
 from typing import NoReturn
 from urllib.parse import quote, unquote_plus, urlencode, urlsplit
 
@@ -52,6 +53,10 @@ _BLOCKED_HOSTNAMES = frozenset(
 # A host part that clients and `urlsplit` read differently.
 _AMBIGUOUS_HOST = re.compile(r"[\\%]|[^\x00-\x7f]")
 
+# A host made only of what an IPv4 address can be written with, in any of the
+# forms `inet_aton` reads: decimal, octal or hex parts, one to four of them.
+_NUMERIC_HOST = re.compile(r"[0-9a-fx.]+", re.IGNORECASE)
+
 
 class InvalidIconUrl(ValueError):
     """Raised when an icon URL is missing, malformed, or points somewhere unsafe."""
@@ -62,16 +67,38 @@ def _reject(reason: str) -> NoReturn:
 
 
 def _check_host(hostname: str) -> None:
-    if hostname.lower() in _BLOCKED_HOSTNAMES:
+    host = hostname.lower().rstrip(".")
+    if not host:
+        _reject("must include a hostname")
+
+    if host in _BLOCKED_HOSTNAMES or host.endswith(".localhost"):
         _reject("must not point at the local machine")
 
     try:
-        address = ipaddress.ip_address(hostname)
+        address: ipaddress.IPv4Address | ipaddress.IPv6Address = ipaddress.ip_address(
+            host
+        )
     except ValueError:
+        if _NUMERIC_HOST.fullmatch(host):
+            try:
+                address = ipaddress.IPv4Address(socket.inet_aton(host))
+            except OSError:
+                if host.rsplit(".", 1)[-1].isdigit():
+                    _reject(
+                        "must not point at a private, loopback, or link-local address"
+                    )
+                return
+            _reject("must not point at a private, loopback, or link-local address")
+        if host.rsplit(".", 1)[-1].isdigit():
+            _reject("must not point at a private, loopback, or link-local address")
         return
 
+    if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped is not None:
+        address = address.ipv4_mapped
+
     if (
-        address.is_private
+        not address.is_global
+        or address.is_private
         or address.is_loopback
         or address.is_link_local
         or address.is_reserved
