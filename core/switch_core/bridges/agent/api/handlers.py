@@ -26,7 +26,7 @@ from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.responses import Response
 
-from switch_core.body_limit import PartTooLarge, read_part
+from switch_core.body_limit import PartTooLarge, PostTooLarge, read_parts
 from switch_core.box_cluster import box_cluster_on
 from switch_core.bridges.agent.api.schemas import (
     BulkRegisterResult,
@@ -626,20 +626,28 @@ async def upload_media(
             detail=f"{len(uploads)} files in one post, over the limit of "
             f"{max_files} (AGENT_MEDIA_MAX_FILES); send them in several posts",
         )
-    max_bytes = protocol.config.agent_media_max_bytes
     try:
-        payload = [
-            (
-                await read_part(upload, max_bytes),
-                upload.filename or "attachment",
-                upload.content_type or "application/octet-stream",
-            )
-            for upload in uploads
-        ]
+        contents = await read_parts(
+            uploads,
+            part_limit=protocol.config.agent_media_max_bytes,
+            total_limit=protocol.config.media_max_bytes_per_post,
+        )
     except PartTooLarge as e:
         raise HTTPException(
             status_code=400, detail=f"attachment {e} (AGENT_MEDIA_MAX_BYTES)"
         ) from e
+    except PostTooLarge as e:
+        raise HTTPException(
+            status_code=400, detail=f"{e} (MEDIA_MAX_BYTES_PER_POST)"
+        ) from e
+    payload = [
+        (
+            data,
+            upload.filename or "attachment",
+            upload.content_type or "application/octet-stream",
+        )
+        for data, upload in zip(contents, uploads, strict=True)
+    ]
     try:
         result = await protocol.send_media(
             agent.id,

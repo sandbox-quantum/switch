@@ -27,7 +27,7 @@ import logging
 import re
 import time
 from collections import OrderedDict
-from collections.abc import Iterator
+from collections.abc import AsyncIterator
 
 from starlette.types import ASGIApp, Receive, Scope, Send
 
@@ -163,14 +163,18 @@ class TokenLookups:
 
     A token that resolved here is remembered, by its hash, as vouched for, and
     its later lookups (once the token cache has let it go) run without waiting
-    on the bound. Any other lookup takes one of `limit` turns, and is refused
-    at once when none is free: a stream of made-up tokens holds at most that
-    many connections, and a caller with a valid token is not held behind it.
+    on the bound. Any other lookup takes one of `limit` turns, waiting in
+    order for up to `wait_s`, and is refused when none comes: a stream of
+    made-up tokens holds at most that many connections, a caller with a token
+    seen here is not held behind it, and the agents reconnecting after a
+    restart, when no token has been seen yet, are looked up a few at a time
+    rather than refused.
     """
 
-    def __init__(self, *, limit: int) -> None:
+    def __init__(self, *, limit: int, wait_s: float) -> None:
         self.limit = limit
-        self._running = 0
+        self._wait_s = wait_s
+        self._line = _Line(limit)
         self._vouched: OrderedDict[str, None] = OrderedDict()
 
     def vouched(self, token_hash: str) -> bool:
@@ -185,15 +189,14 @@ class TokenLookups:
     def forget(self, token_hash: str) -> None:
         self._vouched.pop(token_hash, None)
 
-    @contextlib.contextmanager
-    def unknown(self) -> Iterator[None]:
+    @contextlib.asynccontextmanager
+    async def unknown(self) -> AsyncIterator[None]:
         """Run one lookup of a token not vouched for, or raise
-        `TokenLookupsBusy` when `limit` are running."""
-        if self._running >= self.limit:
+        `TokenLookupsBusy` when no turn came within the wait."""
+        if not await self._line.take(self._wait_s):
             metrics().increment(AGENT_REQUESTS_TURNED_AWAY, {"reason": "token_lookup"})
             raise TokenLookupsBusy
-        self._running += 1
         try:
             yield
         finally:
-            self._running -= 1
+            self._line.give_back()

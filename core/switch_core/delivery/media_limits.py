@@ -14,7 +14,10 @@ and before any of them is stored (`MediaLimits.admit`):
   database so every process sees the same total. A post that would pass it is
   refused, and nothing stored is deleted: deleting rooms, or a retention
   window, frees space once the retention pass has swept the files nothing
-  refers to any more.
+  refers to any more. The total is read once per `RECOUNT_AFTER`, or
+  `RECOUNT_NEAR_QUOTA` once near the quota, with this process's own posts
+  added on top, so a burst of posts with files is not a burst of sums over
+  the workspace's files.
 
 Each refusal says which limit, and is a `MessageRefused`, so every path that
 tells a sender why a message was refused tells this too. The total a
@@ -51,6 +54,11 @@ logger = logging.getLogger(__name__)
 # Past this share of its quota, a workspace is named in the log and counted
 # in the near-quota gauge.
 NEAR_QUOTA = 0.8
+# How long a workspace's stored total is trusted, with what this process has
+# stored since added on top, before it is read again; and how long once the
+# workspace is past `NEAR_QUOTA`, where other processes' posts matter more.
+RECOUNT_AFTER = 60.0
+RECOUNT_NEAR_QUOTA = 1.0
 _MIB = 1024 * 1024
 
 
@@ -76,6 +84,12 @@ class MediaRateLimited(SendRateLimited):
 
 class WorkspaceMediaFull(MessageRefused, ValueError):
     reason = "media_quota"
+
+
+@dataclass
+class _Stored:
+    bytes: int
+    read_at: float
 
 
 @dataclass
@@ -107,8 +121,9 @@ class MediaLimits:
         self._clock = clock
         self._buckets: dict[str, _Bucket] = {}
         self._media = MediaStore()
-        # What each workspace was found storing at its last post with files.
-        self._stored: dict[str, int] = {}
+        # What each workspace stores, as last read plus what this process
+        # has stored there since.
+        self._stored: dict[str, _Stored] = {}
 
     @classmethod
     def from_config(
@@ -139,6 +154,7 @@ class MediaLimits:
             self.check_post(sizes)
             await self.check_quota(session, sum(sizes))
             self._take(sender, sum(sizes))
+            self._stored[require_tenant_id()].bytes += sum(sizes)
         except MessageRefused as refused:
             metrics().increment(
                 MESSAGES_REFUSED, {"reason": refused.reason, "actor": actor}
@@ -161,8 +177,7 @@ class MediaLimits:
 
     async def check_quota(self, session: AsyncSession, adding: int) -> None:
         tenant_id = require_tenant_id()
-        stored = await self._media.stored_bytes(session)
-        self._note_stored(tenant_id, stored)
+        stored = await self._stored_bytes(session, tenant_id)
         if stored + adding > self.workspace_quota_bytes:
             raise WorkspaceMediaFull(
                 f"This workspace already stores {_size(stored)} of files, and its "
@@ -215,10 +230,17 @@ class MediaLimits:
             if now - bucket.updated < refill
         }
 
-    def _note_stored(self, tenant_id: str, stored: int) -> None:
-        before = self._stored.get(tenant_id, 0)
-        self._stored[tenant_id] = stored
+    async def _stored_bytes(self, session: AsyncSession, tenant_id: str) -> int:
+        now = self._clock()
         near = NEAR_QUOTA * self.workspace_quota_bytes
+        held = self._stored.get(tenant_id)
+        if held is not None:
+            trusted_for = RECOUNT_NEAR_QUOTA if held.bytes >= near else RECOUNT_AFTER
+            if now - held.read_at < trusted_for:
+                return held.bytes
+        before = held.bytes if held is not None else 0
+        stored = await self._media.stored_bytes(session)
+        self._stored[tenant_id] = _Stored(bytes=stored, read_at=now)
         if stored >= near > before:
             logger.warning(
                 "Workspace %s stores %s of files, past %.0f%% of its %s quota",
@@ -227,17 +249,17 @@ class MediaLimits:
                 NEAR_QUOTA * 100,
                 _size(self.workspace_quota_bytes),
             )
+        return stored
 
     def readings(self) -> Iterable[GaugeReading]:
         """The largest total a workspace was found storing, and how many
         workspaces were past `NEAR_QUOTA` of the quota, as of each one's last
         post with files in this process."""
         near = NEAR_QUOTA * self.workspace_quota_bytes
-        yield GaugeReading(
-            MEDIA_STORED_BYTES_LARGEST, max(self._stored.values(), default=0), {}
-        )
+        stored = [held.bytes for held in self._stored.values()]
+        yield GaugeReading(MEDIA_STORED_BYTES_LARGEST, max(stored, default=0), {})
         yield GaugeReading(
             MEDIA_WORKSPACES_NEAR_QUOTA,
-            sum(1 for stored in self._stored.values() if stored >= near),
+            sum(1 for total in stored if total >= near),
             {},
         )

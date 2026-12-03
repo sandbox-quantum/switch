@@ -19,6 +19,11 @@ from switch_core.body_limit import BodyLimit, PartTooLarge, read_part
 from switch_core.bridges.agent.api import handlers
 from switch_core.bridges.agent.app import create_agent_bridge_app, log_http_exceptions
 from switch_core.bridges.agent.protocol.event_buffer import EventBuffer
+from switch_core.config import (
+    UPLOAD_FORM_OVERHEAD_BYTES,
+    SwitchConfig,
+    deprecated_env_names,
+)
 from switch_core.keys import Keyring
 from switch_core.trust.client import NullTrustClient
 from tests.db_buffer import QuietRooms
@@ -112,14 +117,67 @@ async def test_the_upload_route_takes_the_upload_cap() -> None:
     assert elsewhere.status_code == 413
 
 
+async def test_a_body_streamed_to_a_mounted_app_is_cut_off_at_the_cap() -> None:
+    app = FastAPI()
+    gateway = FastAPI()
+
+    @gateway.post("/rooms/import")
+    async def import_rooms(request: Request) -> dict[str, int]:
+        return {"size": len(await request.body())}
+
+    app.mount("/gateway", gateway)
+
+    async def chunks() -> AsyncIterator[bytes]:
+        for _ in range(8):
+            yield b"x" * 512
+
+    async with _client(app) as client:
+        response = await client.post("/gateway/rooms/import", content=chunks())
+    assert response.status_code == 413
+
+
+_BASE_SETTINGS = dict(
+    db_host="db",
+    db_port="5432",
+    db_user="postgres",
+    db_name="switch",
+    id_server_name="switch.local",
+    agent_registration_token="token",
+    secret_keys="test:xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+    gateway_admin_email="admin@example.com",
+    db_password="placeholder",  # gitleaks:allow
+    gateway_admin_password="placeholder",  # gitleaks:allow
+)
+
+
+def test_the_upload_cap_is_the_most_one_post_may_carry() -> None:
+    mib = 1024 * 1024
+    by_post = SwitchConfig(**_BASE_SETTINGS, media_max_bytes_per_post=64 * mib)  # type: ignore[arg-type]
+    by_files = SwitchConfig(  # type: ignore[arg-type]
+        **_BASE_SETTINGS, agent_media_max_files=2, agent_media_max_bytes=10 * mib
+    )
+    assert by_post.upload_max_bytes == 64 * mib + UPLOAD_FORM_OVERHEAD_BYTES
+    assert by_files.upload_max_bytes == 20 * mib + UPLOAD_FORM_OVERHEAD_BYTES
+
+
+def test_the_old_request_cap_name_is_still_read_with_a_warning(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("REQUEST_BODY_MAX_BYTES", "2048")
+    monkeypatch.setenv("ATTACHMENT_UPLOAD_MAX_BYTES", "4096")
+    monkeypatch.delenv("REQUEST_MAX_BYTES", raising=False)
+    assert SwitchConfig(**_BASE_SETTINGS).request_max_bytes == 2048  # type: ignore[arg-type]
+    warnings = " ".join(deprecated_env_names())
+    assert "set REQUEST_MAX_BYTES instead" in warnings
+    assert "ATTACHMENT_UPLOAD_MAX_BYTES is no longer read" in warnings
+
+
 class _Config:
     agent_auth_cache_ttl_seconds = 1
     agent_auth_cache_max_entries = 16
     agent_open_limit = 8
     request_max_bytes = REQUEST_CAP
     upload_max_bytes = UPLOAD_CAP
-    request_body_max_bytes = 32 * 1024 * 1024
-    attachment_upload_max_bytes = 256 * 1024 * 1024
     keyring = Keyring.parse("test:" + "x" * 40, legacy_secret=None)
     oauth_issuer_url = None
     oauth_audience = None
@@ -186,9 +244,13 @@ async def test_the_cap_answers_before_the_breaker_and_the_bearer_check() -> None
 
 
 class _Protocol:
-    def __init__(self, *, max_files: int, max_bytes: int) -> None:
+    def __init__(
+        self, *, max_files: int, max_bytes: int, max_post_bytes: int = 1 << 30
+    ) -> None:
         self.config = SimpleNamespace(
-            agent_media_max_files=max_files, agent_media_max_bytes=max_bytes
+            agent_media_max_files=max_files,
+            agent_media_max_bytes=max_bytes,
+            media_max_bytes_per_post=max_post_bytes,
         )
         self.sent: list[list[tuple[bytes, str, str]]] = []
 
@@ -236,6 +298,14 @@ async def test_one_oversize_file_refuses_the_post() -> None:
     assert response.status_code == 400
     assert "'f1.bin' is over the 1024-byte limit" in response.json()["detail"]
     assert "AGENT_MEDIA_MAX_BYTES" in response.json()["detail"]
+    assert protocol.sent == []
+
+
+async def test_a_post_over_its_total_is_refused_before_the_rest_is_read() -> None:
+    protocol = _Protocol(max_files=3, max_bytes=1024, max_post_bytes=1500)
+    response = await _upload(protocol, [b"x" * 1000, b"x" * 1000, b"x" * 10])
+    assert response.status_code == 400
+    assert "MEDIA_MAX_BYTES_PER_POST" in response.json()["detail"]
     assert protocol.sent == []
 
 

@@ -244,7 +244,7 @@ def _hash(token: str) -> str:
     return hashlib.sha256(token.encode()).hexdigest()
 
 
-def _bearer(limit: int) -> _Lookups:
+def _bearer(limit: int, wait_s: float = 0.05) -> _Lookups:
     async def served(scope: Scope, receive: Receive, send: Send) -> None:
         await send({"type": "http.response.start", "status": 200, "headers": []})
         await send({"type": "http.response.body", "body": b"ok"})
@@ -257,7 +257,7 @@ def _bearer(limit: int) -> _Lookups:
         # cache has let it go.
         api_key_cache=ApiKeyCache(ttl_seconds=0, max_entries=16),
         session_factory=SimpleNamespace(),  # type: ignore[arg-type]
-        token_lookups=TokenLookups(limit=limit),
+        token_lookups=TokenLookups(limit=limit, wait_s=wait_s),
     )
     middleware.release = asyncio.Event()
     middleware.running = 0
@@ -293,8 +293,23 @@ async def test_made_up_tokens_past_the_bound_are_refused_and_a_known_one_is_not(
         assert (await held).status_code == 401
 
 
+async def test_unseen_tokens_past_the_bound_wait_their_turn_rather_than_fail() -> None:
+    """After a restart no token has been seen, and the agents reconnecting all
+    at once are looked up a few at a time."""
+    bearer = _bearer(limit=1, wait_s=5.0)
+    async with _client(bearer, _KNOWN) as first, _client(bearer, _KNOWN) as second:
+        held = asyncio.create_task(first.get("/agents/a1/x"))
+        await _until(lambda: bearer.running == 1)
+        waiting = asyncio.create_task(second.get("/agents/a1/x"))
+        await asyncio.sleep(0.05)
+        assert bearer.running == 1 and not waiting.done()
+        bearer.release.set()
+        assert (await held).status_code == 200
+        assert (await waiting).status_code == 200
+
+
 async def test_a_token_that_stops_resolving_is_no_longer_vouched_for() -> None:
-    lookups = TokenLookups(limit=1)
+    lookups = TokenLookups(limit=1, wait_s=0)
     lookups.vouch("h")
     assert lookups.vouched("h")
     lookups.forget("h")

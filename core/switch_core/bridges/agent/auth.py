@@ -744,7 +744,7 @@ class BearerAuthMiddleware:
         if lookups is None or lookups.vouched(token_hash):
             found = await self._look_up(token_hash)
         else:
-            with lookups.unknown():
+            async with lookups.unknown():
                 found = await self._look_up(token_hash)
         if found is None:
             if lookups is not None:

@@ -22,6 +22,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+from collections.abc import Sequence
 
 from starlette.datastructures import UploadFile
 from starlette.exceptions import HTTPException
@@ -51,6 +52,17 @@ class PartTooLarge(ValueError):
     def __init__(self, filename: str, limit: int) -> None:
         super().__init__(f"'{filename}' is over the {limit}-byte limit")
         self.filename = filename
+        self.limit = limit
+
+
+class PostTooLarge(ValueError):
+    """A post's files together passed its size limit while they were read."""
+
+    def __init__(self, limit: int) -> None:
+        super().__init__(
+            f"this post's files come to more than the {limit}-byte limit for "
+            "one post; send them in several posts"
+        )
         self.limit = limit
 
 
@@ -126,14 +138,32 @@ class BodyLimit:
 async def read_part(upload: UploadFile, limit: int) -> bytes:
     """An uploaded file's bytes, read a chunk at a time. Raises `PartTooLarge`
     as soon as it passes `limit`, so an oversize file is never held whole."""
-    chunks: list[bytes] = []
-    size = 0
-    while chunk := await upload.read(_READ_CHUNK_BYTES):
-        size += len(chunk)
-        if size > limit:
-            raise PartTooLarge(upload.filename or "attachment", limit)
-        chunks.append(chunk)
-    return b"".join(chunks)
+    [data] = await read_parts([upload], part_limit=limit, total_limit=limit)
+    return data
+
+
+async def read_parts(
+    uploads: Sequence[UploadFile], *, part_limit: int, total_limit: int
+) -> list[bytes]:
+    """Each uploaded file's bytes, read a chunk at a time. Raises
+    `PartTooLarge` as soon as one file passes `part_limit`, or `PostTooLarge`
+    as soon as all of them together pass `total_limit`, so an oversize post is
+    never held whole."""
+    parts: list[bytes] = []
+    total = 0
+    for upload in uploads:
+        chunks: list[bytes] = []
+        size = 0
+        while chunk := await upload.read(_READ_CHUNK_BYTES):
+            size += len(chunk)
+            total += len(chunk)
+            if size > part_limit:
+                raise PartTooLarge(upload.filename or "attachment", part_limit)
+            if total > total_limit:
+                raise PostTooLarge(total_limit)
+            chunks.append(chunk)
+        parts.append(b"".join(chunks))
+    return parts
 
 
 def _content_length(scope: Scope) -> str | None:
