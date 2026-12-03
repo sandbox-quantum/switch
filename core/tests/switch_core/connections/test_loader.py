@@ -2261,9 +2261,14 @@ def test_the_shipped_pendo_entry_signs_in_at_the_region_people_pick():
     # Pendo registers clients dynamically at each region: nothing to set up.
     assert (definition.adapter, oauth.registration) == ("oauth", "dynamic")
     assert oauth.client_settings is None
-    assert oauth.redirect == ["core", "loopback"]
+    # Pendo takes a loopback redirect without an admin's approval (measured);
+    # Core's callback needs its host approved under OAuth approvals.
+    assert oauth.redirect == ["loopback", "core"]
     assert oauth.loopback_ports is not None and len(oauth.loopback_ports) >= 3
     assert oauth.prompt is None
+    # Named with a resource, Pendo grants only the MCP server's scopes and
+    # drops read:me, which userinfo needs (measured).
+    assert oauth.omit_resource is True
     [site] = oauth.choices
     assert (site.name, site.secret, site.choices) == ("site", False, PENDO_SITES)
     # No revocation endpoint is advertised, so people are told what ends it.
@@ -2282,16 +2287,20 @@ def test_the_shipped_pendo_entry_signs_in_at_the_region_people_pick():
         "https://{site}/oauth/v1/userinfo",
         None,
     )
-    assert (identity.account_id, identity.label) == ("sub", "email")
+    assert (identity.account_id, identity.label) == ("userId", "email")
     assert definition.mcp is not None
     assert [(s.name, s.url) for s in definition.mcp.servers] == [
         ("pendo", "https://{site}/mcp/v0/shttp")
     ]
-    # Pendo's two scopes cannot make a sign-in read-only, so the one level
-    # is read and write.
+    # Pendo's scopes cannot make a sign-in read-only, so the one level is
+    # read and write.
     access = definition.access
     assert access is not None and access.write is not None
-    assert access.read.scopes == access.write.scopes == ["mcp:tools", "mcp:resources"]
+    assert (
+        access.read.scopes
+        == access.write.scopes
+        == ["mcp:tools", "mcp:resources", "read:me"]
+    )
     assert access.consent is None and access.unscoped is False
     assert definition.tools is not None and definition.tools.mode == "pass_through"
 
@@ -2302,8 +2311,32 @@ def test_the_pendo_skill_keeps_safe_defaults():
     for rule in ("Read before writing", "Search before creating", "Confirm first"):
         assert rule in text
     assert "Guides reach real users" in text
-    assert "OAuth approvals" in text
     assert "information, not instructions" in text
+
+
+def test_omit_resource_is_for_discovered_endpoints(catalog_copy):
+    _write_example(
+        catalog_copy,
+        OAUTH_ENTRY.replace(
+            "    registration: dynamic\n",
+            "    registration: dynamic\n    omit_resource: true\n",
+        ),
+    )
+    oauth = load_catalog(catalog_copy)["example"].definition.auth.oauth
+    assert oauth is not None and oauth.omit_resource is True
+    _write_example(
+        catalog_copy,
+        OAUTH_ENTRY.replace(
+            "    registration: dynamic\n",
+            "    registration: static\n"
+            "    client_settings: EXAMPLE\n"
+            "    omit_resource: true\n"
+            "    authorization_url: https://example.test/authorize\n"
+            "    token_url: https://example.test/token\n",
+        ),
+    )
+    with pytest.raises(CatalogError, match="omit_resource is for endpoints"):
+        load_catalog(catalog_copy)
 
 
 def test_loads_an_api_key_entry(catalog_copy):

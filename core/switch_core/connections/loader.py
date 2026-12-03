@@ -215,6 +215,12 @@ class OAuthClient(BaseModel):
     its type is not supported, means the vendor took the client; `invalid_client`
     means it did not.
 
+    `omit_resource`: authorization and token requests name no `resource`
+    (RFC 8707), for a vendor that narrows a token to the named resource's
+    own scopes and so drops a scope the identity call needs (Pendo drops
+    `read:me`). The token is then bound to no one resource. Only for
+    endpoints discovered from an MCP server; named ones send none anyway.
+
     `unchecked`: what a static client's operator must see to themselves,
     because asking the vendor about the client cannot show it; said with every
     check that passes.
@@ -263,6 +269,7 @@ class OAuthClient(BaseModel):
     remove_access: str | None = Field(default=None, min_length=1, max_length=400)
     revocation_ends_grant: bool = False
     revocation_ends_tokens: bool = False
+    omit_resource: bool = False
     unchecked: str | None = Field(default=None, min_length=1, max_length=400)
     choices: list[ApiKeyField] = Field(default_factory=list, max_length=4)
 
@@ -316,6 +323,11 @@ class OAuthClient(BaseModel):
             )
         if self.revocation_domain is not None and self.revocation_url is None:
             raise ValueError("revocation_domain needs a revocation_url to adjust")
+        if self.omit_resource and self.authorization_url is not None:
+            raise ValueError(
+                "omit_resource is for endpoints discovered from an MCP server; "
+                "named ones are sent no resource"
+            )
         if self.unchecked is not None and self.registration != "static":
             raise ValueError("unchecked is for a static client, which is checked")
         if self.introspection_url is not None:

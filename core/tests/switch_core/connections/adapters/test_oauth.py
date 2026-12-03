@@ -1036,6 +1036,26 @@ class TestAdvertisedResource:
         endpoints = await _advertising_adapter(vendor, _UNSET).endpoints({})
         assert endpoints.resource == MCP_URL
 
+    async def test_names_no_resource_where_the_entry_omits_it(self, vendor) -> None:
+        adapter = OAuthAdapter(
+            _definition(
+                STATIC.replace(
+                    "    redirect: [loopback, core]\n",
+                    "    redirect: [loopback, core]\n    omit_resource: true\n",
+                )
+            ),
+            _adapter(vendor)[0]._client,
+            _advertising(vendor, "https://mcp.example.test"),
+        )
+        assert (await adapter.endpoints({})).resource is None
+        secret = await _sign_in(adapter, vendor)
+        await adapter.refresh(secret)
+        assert "resource" not in vendor.authorizations[-1]
+        assert [request.get("resource") for request in vendor.token_requests] == [
+            None,
+            None,
+        ]
+
 
 class TestThroughTheBroker:
     async def test_agents_renewing_at_once_refresh_a_rotating_sign_in_once(

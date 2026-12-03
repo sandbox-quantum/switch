@@ -11,28 +11,29 @@ links:
 adapter: oauth
 auth:
   type: oauth
-  # Pendo advertises the refresh_token grant but does not document whether a
-  # refresh token rotates, so the entry assumes it does: two refreshes never
-  # race. A refresh does not extend the sign-in: it ends when the OAuth
-  # maximum session length a Pendo subscription admin set runs out, the
-  # shortest across every subscription the person belongs to.
+  # Refresh tokens rotate: the old one then answers invalid_grant, and the
+  # old access token stops working at once too (measured). A refresh does
+  # not extend the sign-in: it ends when the OAuth maximum session length a
+  # Pendo subscription admin set runs out (7 days on a trial, shown on the
+  # consent screen), the shortest across the person's subscriptions.
   refresh: rotating
   oauth:
-    # Pendo's authorization server (app host of each region) offers dynamic
-    # registration (/oauth/v1/register) and PKCE S256, so Core registers its
-    # client once per region and nothing is set up on the server.
+    # Pendo's authorization server (the app host of each region) offers
+    # dynamic registration of a public client (no secret) and PKCE S256, so
+    # Core registers its client once per region and nothing is set up on the
+    # server. Measured at all five regions.
     registration: dynamic
-    # Pendo checks the scheme and host of every redirect against its own
-    # allow list: a Pendo organization admin approves Switch under Settings,
-    # Organization settings, OAuth approvals. Until then a person who signs
-    # in is offered "Request approval" and cannot finish. Core's callback
-    # needs the Switch server's public host approved; Switch Console's
-    # listener needs http://127.0.0.1 approved.
-    redirect: [core, loopback]
+    # Pendo takes a loopback redirect without approval (measured: a sign-in
+    # through Switch Console's listener left OAuth approvals empty). Any other
+    # redirect's scheme and host must be approved by a Pendo organization
+    # admin under Settings, Organization settings, OAuth approvals, so Core's
+    # callback works only once the server's public host is approved there.
+    redirect: [loopback, core]
     loopback_ports: [39231, 39232, 39233, 39234, 39235]
     # Each region is a Pendo of its own: its own subscriptions, MCP server and
     # authorization server. A sign-in reaches every subscription the person
-    # belongs to in the region picked.
+    # belongs to in the region picked, and a token from one region is refused
+    # (401) at the others (measured).
     choices:
       - name: site
         label: Pendo region
@@ -44,18 +45,23 @@ auth:
           - app.eu.pendo.io
           - app.jpn.pendo.io
           - app.au.pendo.io
+    # Named with a resource, Pendo grants only that resource's scopes and
+    # drops read:me before its consent screen, so userinfo answers 403. With
+    # no resource, one token carries mcp:tools, mcp:resources and read:me,
+    # and works at the MCP server and at userinfo, also after a refresh
+    # (measured).
+    omit_resource: true
     # Pendo's authorization server metadata names no revocation endpoint.
     remove_access: Pendo offers Switch no way to end a sign-in. It ends when the OAuth session length your Pendo admin set runs out; ask a Pendo admin to end it sooner.
-  # The authorization server metadata names a userinfo endpoint on the same
-  # host. Whether it answers a token with only the MCP scopes is not yet
-  # measured, and the field names are OpenID Connect's. The MCP server has no
-  # tool that names the caller (listAllApplications names subscriptions).
+  # The MCP server has no tool that names the caller, and Pendo offers no
+  # introspection or id_token. Userinfo answers with userId, email,
+  # firstName and lastName (no sub); userId is the access token's subject.
   identity:
     url: "https://{site}/oauth/v1/userinfo"
-    account_id: sub
+    account_id: userId
     label: email
-# Pendo documents 60-minute access tokens for its service accounts; the
-# lifetime of a sign-in's access token is not yet measured.
+# Pendo's access tokens live 3600 s, the first one and each refreshed one
+# (measured expires_in).
 token: { kind: pass_through, max_lifetime: 3600 }
 mcp:
   servers:
@@ -65,13 +71,14 @@ mcp:
     - { name: pendo, url: "https://{site}/mcp/v0/shttp" }
 access:
   # The resource metadata offers two scopes, mcp:tools and mcp:resources, and
-  # neither limits a sign-in to reading. What it can change is set by the
-  # subscription admin's write-tools switch and the person's own Pendo role.
-  # So every connection is granted the write level, and Console labels it
-  # "Read and write". `read` repeats the write scopes because the loader
-  # requires a read level; it is never used.
+  # neither limits a sign-in to reading; read:me lets userinfo name the
+  # account. What a sign-in can change is set by the subscription admin's
+  # write-tools switch and the person's own Pendo role. So every connection
+  # is granted the write level, and Console labels it "Read and write".
+  # `read` repeats the write scopes because the loader requires a read level;
+  # it is never used.
   read:
-    scopes: ["mcp:tools", "mcp:resources"]
+    scopes: ["mcp:tools", "mcp:resources", "read:me"]
   write:
-    scopes: ["mcp:tools", "mcp:resources"]
+    scopes: ["mcp:tools", "mcp:resources", "read:me"]
 tools: { mode: pass_through }

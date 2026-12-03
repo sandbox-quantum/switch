@@ -25,9 +25,8 @@ Your owner granted this agent their Pendo connection. Its tools are on the
   (read-only users cannot create shared segments; Agent Analytics and Command
   Center tools need admin roles). Do not retry it. Tell the user what you
   could not do.
-- If the sign-in is waiting for approval, a Pendo organization admin must
-  approve Switch under OAuth approvals. If Switch says the grant was removed
-  or the connection must be reconnected, your owner has to do that.
+- If Switch says the grant was removed or the connection must be
+  reconnected, your owner has to do that.
 - Never print, log or store a credential.
 
 ## Finding things
