@@ -123,7 +123,9 @@ class AgentStore:
         return list(result.scalars().all())
 
     async def get_all(self, session: AsyncSession) -> list[Agent]:
-        result = await session.execute(select(Agent))
+        result = await session.execute(
+            select(Agent).where(Agent.tenant_id == require_tenant_id())
+        )
         return list(result.scalars().all())
 
     async def count(self, session: AsyncSession) -> int:

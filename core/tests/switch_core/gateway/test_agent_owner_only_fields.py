@@ -15,6 +15,7 @@ shows a member only their own agents.
 from __future__ import annotations
 
 from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -22,7 +23,8 @@ from switch_core.authz import Principal
 from switch_core.bridges.agent.protocol.agent_connections import AgentConnectionRegistry
 from switch_core.bridges.agent.protocol.agent_core import AgentCore
 from switch_core.bridges.agent.protocol.agent_detail import shown_to
-from switch_core.db.models import Agent, Room, User
+from switch_core.db.models import Agent, Room, Tenant, User
+from switch_core.db.session_scope import tenant_session
 from switch_core.db.stores.agent_session_store import AgentSessionStore
 from switch_core.db.stores.agent_store import AgentStore
 from switch_core.db.stores.collaboration_bridge_store import CollaborationBridgeStore
@@ -32,6 +34,7 @@ from switch_core.db.stores.user_store import UserStore
 from switch_core.gateway.agents import get_agent_detail, list_agents
 from switch_core.gateway.ecosystem import get_ecosystem_graph
 from switch_core.gateway.schemas import AgentDetail, AgentSessionDetail
+from switch_core.tenant_context import tenant_scope
 from tests.switch_core.gateway.agent_route_harness import (
     SERVICES_ON,
     add_agent,
@@ -233,3 +236,89 @@ async def test_the_ecosystem_shows_a_member_only_their_own_agents(
             "theirs": "theirs desc",
         }
         assert mine.connector_type == "external"
+
+
+async def test_the_ecosystem_excludes_other_tenants_agents_for_admins_and_members(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    other_tenant = "tenant-other"
+    async with session_factory() as session:
+        session.add(Tenant(id=other_tenant, slug=other_tenant, name=other_tenant))
+        owner, member, _theirs, _mine = await _world(session)
+
+    async with tenant_session(session_factory, other_tenant) as other_session:
+        other_owner = await add_user(other_session, name="other-owner")
+        await add_agent(other_session, name="foreign-agent", owner_id=other_owner.id)
+        await add_agent(other_session, name="member-foreign-agent", owner_id=member.id)
+        await other_session.commit()
+
+    config = SimpleNamespace(feature_flags={"ecosystem.show_owners": True})
+    async with session_factory() as session:
+        admin_graph = await get_ecosystem_graph(
+            session,
+            AgentStore(),
+            CollaborationBridgeStore(),
+            UserStore(),
+            owner,
+            True,
+            config,  # type: ignore[arg-type]
+        )
+        member_graph = await get_ecosystem_graph(
+            session,
+            AgentStore(),
+            CollaborationBridgeStore(),
+            UserStore(),
+            member,
+            False,
+            config,  # type: ignore[arg-type]
+        )
+
+    admin_labels = {node.label for node in admin_graph.nodes if node.kind == "agent"}
+    member_labels = {node.label for node in member_graph.nodes if node.kind == "agent"}
+    assert admin_labels == {"mine", "theirs"}
+    assert member_labels == {"mine"}
+
+
+async def test_get_ecosystem_graph_filters_out_foreign_tenant_agents() -> None:
+    own_agent = Agent(
+        id="agent-own",
+        tenant_id="tenant-a",
+        name="own-agent",
+        description="own desc",
+        connector_type="claude_code",
+        owner_id="user-other",
+    )
+    foreign_agent = Agent(
+        id="agent-foreign",
+        tenant_id="tenant-b",
+        name="foreign-agent",
+        description="foreign desc",
+        connector_type="claude_code",
+        owner_id="user-admin",
+    )
+    mock_session = AsyncMock()
+    mock_agent_store = MagicMock()
+    mock_agent_store.get_all = AsyncMock(return_value=[own_agent, foreign_agent])
+    mock_bridge_store = MagicMock()
+    mock_bridge_store.get_listed = AsyncMock(return_value=[])
+    mock_user_store = MagicMock()
+    mock_user_store.get = AsyncMock(
+        side_effect=lambda _s, uid: SimpleNamespace(name=f"name-{uid}")
+    )
+    admin_user = User(id="user-admin", name="Admin", email="admin@test", role="user")
+    config = SimpleNamespace(feature_flags={"ecosystem.show_owners": True})
+
+    with tenant_scope("tenant-a"):
+        graph = await get_ecosystem_graph(
+            mock_session,
+            mock_agent_store,
+            mock_bridge_store,
+            mock_user_store,
+            admin_user,
+            True,
+            config,  # type: ignore[arg-type]
+        )
+
+    agent_nodes = [n for n in graph.nodes if n.kind == "agent"]
+    assert [n.label for n in agent_nodes] == ["own-agent"]
+    mock_user_store.get.assert_awaited_once_with(mock_session, "user-other")

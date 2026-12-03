@@ -1,13 +1,25 @@
 from __future__ import annotations
 
 import uuid
+from unittest.mock import AsyncMock, MagicMock
 
+import pytest
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from switch_core.db.models import Agent, ApiKey, Client, Room, Task, Tenant, User
+from switch_core.db.models import (
+    Agent,
+    ApiKey,
+    Client,
+    Room,
+    Task,
+    Tenant,
+    TenantNotBoundError,
+    User,
+)
 from switch_core.db.session_scope import tenant_session
 from switch_core.db.stores.agent_store import AgentStore
+from switch_core.tenant_context import no_tenant, tenant_scope
 
 
 async def _make_agent(session: AsyncSession, name: str, *, unique: str = "") -> Agent:
@@ -196,3 +208,45 @@ class TestGetByNameMultiTenant:
             result = await store.get_by_name_insensitive(verify, "sharedname")
             assert result is not None
             assert result.id == other_id
+
+    async def test_get_all_returns_only_the_bound_tenants_agents(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        store = AgentStore()
+        other_tenant = f"tenant-{uuid.uuid4().hex[:8]}"
+
+        async with session_factory() as session:
+            session.add(Tenant(id=other_tenant, slug=other_tenant, name=other_tenant))
+            await session.flush()
+            own_id = (await _make_agent(session, "own-agent")).id
+            await session.commit()
+
+        async with tenant_session(session_factory, other_tenant) as other_session:
+            other_id = (
+                await _make_agent(other_session, "other-agent", unique="other")
+            ).id
+            await other_session.commit()
+
+        async with session_factory() as verify:
+            assert [a.id for a in await store.get_all(verify)] == [own_id]
+
+        async with tenant_session(session_factory, other_tenant) as verify:
+            assert [a.id for a in await store.get_all(verify)] == [other_id]
+
+    async def test_get_all_scopes_query_to_bound_tenant(self) -> None:
+        store = AgentStore()
+        mock_session = AsyncMock()
+        mock_result = MagicMock()
+        mock_result.scalars.return_value.all.return_value = []
+        mock_session.execute.return_value = mock_result
+
+        with no_tenant():
+            with pytest.raises(TenantNotBoundError):
+                await store.get_all(mock_session)
+
+        with tenant_scope("tenant-abc"):
+            await store.get_all(mock_session)
+            assert mock_session.execute.call_count == 1
+            stmt = mock_session.execute.call_args[0][0]
+            compiled = str(stmt.compile(compile_kwargs={"literal_binds": True}))
+            assert "agents.tenant_id = 'tenant-abc'" in compiled
