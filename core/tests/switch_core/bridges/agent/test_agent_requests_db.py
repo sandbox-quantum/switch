@@ -227,6 +227,46 @@ async def test_deletion_request_shared_across_instances_and_claimed_once(
     assert await pod_a.take_async(room_id, "agent-target-1") is None
 
 
+async def test_a_persons_delete_request_is_confirmed_on_another_instance(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    room_id = await _seed_room(session_factory)
+    pod_a = AgentRequests(session_factory=session_factory)
+    pod_b = AgentRequests(session_factory=session_factory)
+
+    await pod_a.request_person_delete_async(room_id, "@ada:local", "agent-1")
+
+    # Someone else's confirm, or one for another agent, takes nothing.
+    assert not await pod_b.take_person_delete_async(room_id, "@bob:local", "agent-1")
+    assert not await pod_b.take_person_delete_async(room_id, "@ada:local", "agent-2")
+    # Nor does an agent's own deletion request see it.
+    assert await pod_b.take_async(room_id, "agent-1") is None
+    assert await pod_b.take_person_delete_async(room_id, "@ada:local", "agent-1")
+    assert not await pod_a.take_person_delete_async(room_id, "@ada:local", "agent-1")
+
+
+async def test_a_lapsed_persons_delete_request_is_not_confirmed(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    room_id = await _seed_room(session_factory)
+    pod_a = AgentRequests(session_factory=session_factory)
+    pod_b = AgentRequests(session_factory=session_factory)
+
+    await pod_a.request_person_delete_async(room_id, "@ada:local", "agent-1")
+    async with session_factory() as session:
+        await session.execute(
+            update(PendingAgentRequest).values(
+                expires_at=func.now() - timedelta(seconds=1)
+            )
+        )
+        await session.commit()
+
+    assert not await pod_b.take_person_delete_async(room_id, "@ada:local", "agent-1")
+    # Asking again starts a fresh window.
+    await pod_b.request_person_delete_async(room_id, "@ada:local", "agent-1")
+    assert await pod_a.take_person_delete_async(room_id, "@ada:local", "agent-1")
+
+
 async def test_concurrent_holds_only_one_succeeds(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:

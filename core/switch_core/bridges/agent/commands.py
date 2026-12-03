@@ -2445,11 +2445,26 @@ async def _cmd_delete_agent(
         if confirming and meta is not None
         else None
     )
-    person_request = confirming and host.take_delete_request(
-        room.room_id, event.user_id, agent_id
-    )
+    # Kept in Postgres under the Switch room, so the `confirm` can reach any
+    # process; a room Switch has no record of keeps it in this one.
+    if meta is not None:
+        person_request = (
+            confirming
+            and await host._agent_requests.take_person_delete_async(
+                meta.room_id, event.user_id, agent_id
+            )
+        )
+    else:
+        person_request = confirming and host.take_delete_request(
+            room.room_id, event.user_id, agent_id
+        )
     if not (agent_request or person_request):
-        host.request_delete(room.room_id, event.user_id, agent_id)
+        if meta is not None:
+            await host._agent_requests.request_person_delete_async(
+                meta.room_id, event.user_id, agent_id
+            )
+        else:
+            host.request_delete(room.room_id, event.user_id, agent_id)
         await _reply(
             host,
             room,

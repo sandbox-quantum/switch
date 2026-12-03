@@ -49,6 +49,12 @@ CONFIRM_SECONDS = 120.0
 
 _KIND_DELETE = "delete"
 _KIND_CHANGE = "change"
+# A person's own `!delete-agent`, waiting for their `confirm`.
+_KIND_PERSON_DELETE = "person_delete"
+
+
+def _person_delete_key(sender: str, agent_id: str) -> str:
+    return f"{agent_id}\n{sender}"
 
 
 @dataclass(frozen=True)
@@ -142,6 +148,8 @@ class AgentRequests:
         self._pending: dict[tuple[str, str], DeletionRequest] = {}
         # (room id, agent name lowered) -> the change and when it lapses.
         self._changes: dict[tuple[str, str], tuple[ChangeRequest, float]] = {}
+        # (room id, sender, agent id) -> when a person's `!delete-agent` lapses.
+        self._person_deletes: dict[tuple[str, str, str], float] = {}
 
     # ── Sync in-memory helpers (kept for pure-unit tests) ────────────────────
 
@@ -245,6 +253,60 @@ class AgentRequests:
             requested_by=str(payload["requested_by"]),
             expires=expires_at.timestamp(),
         )
+
+    async def request_person_delete_async(
+        self, room_id: str, sender: str, agent_id: str
+    ) -> None:
+        """Note that `sender`, a person, asked to delete `agent_id` in the room
+        `room_id`, for them to confirm there within the window; a second ask
+        restarts it."""
+        if self._session_factory is None:
+            self._person_deletes[(room_id, sender, agent_id)] = (
+                time.monotonic() + CONFIRM_SECONDS
+            )
+            return
+        expires_at = func.now() + timedelta(seconds=CONFIRM_SECONDS)
+        stmt = (
+            pg_insert(PendingAgentRequest)
+            .values(
+                tenant_id=require_tenant_id(),
+                room_id=room_id,
+                kind=_KIND_PERSON_DELETE,
+                target_key=_person_delete_key(sender, agent_id),
+                payload={"sender": sender, "agent_id": agent_id},
+                expires_at=expires_at,
+            )
+            .on_conflict_do_update(
+                index_elements=["tenant_id", "room_id", "kind", "target_key"],
+                set_={"expires_at": expires_at},
+            )
+        )
+        async with self._session_factory() as session:
+            await session.execute(stmt)
+            await session.commit()
+
+    async def take_person_delete_async(
+        self, room_id: str, sender: str, agent_id: str
+    ) -> bool:
+        """Whether `sender` asked to delete `agent_id` here recently enough;
+        the request is used up either way, by whichever process takes it."""
+        if self._session_factory is None:
+            expires = self._person_deletes.pop((room_id, sender, agent_id), None)
+            return expires is not None and expires > time.monotonic()
+        stmt = (
+            delete(PendingAgentRequest)
+            .where(
+                PendingAgentRequest.tenant_id == require_tenant_id(),
+                PendingAgentRequest.room_id == room_id,
+                PendingAgentRequest.kind == _KIND_PERSON_DELETE,
+                PendingAgentRequest.target_key == _person_delete_key(sender, agent_id),
+            )
+            .returning(PendingAgentRequest.expires_at > func.now())
+        )
+        async with self._session_factory() as session:
+            live = (await session.execute(stmt)).scalar_one_or_none()
+            await session.commit()
+        return bool(live)
 
     async def hold_change_async(self, room_id: str, request: ChangeRequest) -> None:
         if self._session_factory is None:

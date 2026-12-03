@@ -92,8 +92,9 @@ class CommandConsumer(Consumer[SystemActor]):
         self._agent_admin = agent_admin
         self._agent_requests = agent_requests
         # (room id, sender, agent id) -> when an unconfirmed `!delete-agent`
-        # lapses. In memory: a restart drops a pending deletion, which errs on
-        # the side of not deleting.
+        # lapses, only in a room Switch has no record of. Everywhere else the
+        # ask is kept in Postgres (`AgentRequests`), so the `confirm` works on
+        # whichever process takes it.
         self._pending_deletes: dict[tuple[str, str, str], float] = {}
         # Whether `!follow-ups` and `!assign-agent` mean anything here: with
         # the feature flag off they say so rather than claim a change.

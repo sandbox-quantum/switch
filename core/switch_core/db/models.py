@@ -4044,9 +4044,10 @@ class PendingAgentRequest(TenantScoped, Base):
     )
 
     room_id: Mapped[str] = mapped_column(Text, nullable=False)
-    # "delete" or "change"
+    # "delete", "change" or "person_delete"
     kind: Mapped[str] = mapped_column(Text, nullable=False)
-    # agent_id for "delete"; agent_name.lower() for "change"
+    # agent_id for "delete"; agent_name.lower() for "change"; agent id and
+    # the asking person, a line apart, for "person_delete"
     target_key: Mapped[str] = mapped_column(Text, nullable=False)
     payload: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)
     expires_at: Mapped[datetime] = mapped_column(
