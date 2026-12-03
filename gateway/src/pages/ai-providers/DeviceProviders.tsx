@@ -6,7 +6,11 @@ import {
   MachineProvidersTable,
 } from "@switch-console/chat-ui/components/machine-providers";
 import type { BrowserSignInHost, MachineLoginInput } from "@switch-console/chat-ui/contracts/machine-logins";
-import { browserSignInOffer, providerLoginKinds } from "@switch-console/chat-ui/model/provider-catalogue";
+import {
+  browserSignInKind,
+  browserSignInOffer,
+  providerLoginKinds,
+} from "@switch-console/chat-ui/model/provider-catalogue";
 import { failureText } from "@switch-console/chat-ui/model/failures";
 import { SHARED_UI_CLASS } from "@switch-console/chat-ui/model/scope";
 import type { ProviderLogin } from "@switch-console/chat-ui/model/seal-login";
@@ -106,9 +110,11 @@ export function providerRows(device: Controller, label: (provider: string) => st
   }));
 }
 
-/** Whether this page can give `provider` a login: by what can be pasted or picked here, and the device takes. */
+/** Whether this page can give `provider` a login: a browser sign-in, or what can be pasted or picked here, that the device takes. */
 export function loginOffered(provider: string, cloud = false): boolean {
-  return providerLoginKinds(provider, false, cloud).length > 0;
+  return (
+    browserSignInKind(provider, cloud) !== null || providerLoginKinds(provider, false, cloud).length > 0
+  );
 }
 
 /** A provider as a device last reported it: ready, or why not, in a few words. */

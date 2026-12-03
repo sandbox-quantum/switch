@@ -248,6 +248,34 @@ describe("AIProvidersPage", () => {
     expect(screen.getByLabelText("API key")).toBeTruthy();
   });
 
+  it("offers a login on Switch Cloud for a provider it signs in only through a browser", async () => {
+    answer({
+      "GET /management/controllers": [
+        200,
+        [
+          device("cloud-1", [report("cursor", { auth: "missing" }), report("antigravity")], {
+            kind: "ec2",
+            public_key: await sealingKey(),
+          }),
+        ],
+      ],
+      "GET /management/providers": [
+        200,
+        {
+          providers: [
+            { id: "cursor", label: "Cursor CLI", advanced_fields: [] },
+            { id: "antigravity", label: "Antigravity", advanced_fields: [] },
+          ],
+        },
+      ],
+      "GET /hosted-machines": [200, { available: true, machines: [] }],
+    });
+    renderPage();
+    await waitFor(() => fireEvent.click(within(providerRow("Cursor CLI")).getByRole("button", { name: /Give login/ })));
+    expect(screen.getByLabelText("Sign in with browser").getAttribute("aria-pressed")).toBe("true");
+    expect(within(providerRow("Antigravity")).getByRole("button", { name: /Give login/ })).toBeTruthy();
+  });
+
   it("offers no login where the device keeps no key to seal one to, or is offline", async () => {
     answer({
       "GET /management/controllers": [
