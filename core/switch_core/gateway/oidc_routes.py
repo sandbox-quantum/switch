@@ -4,6 +4,7 @@ import hmac
 import json
 import logging
 import re
+import secrets
 import time
 from contextlib import AbstractContextManager, nullcontext
 from datetime import UTC, datetime
@@ -561,6 +562,8 @@ async def oidc_login(
             restarted=restart is not None,
         )
     client = _client()
+    oauth_state = secrets.token_urlsafe(24)
+    request.session[_STATE_SESSION_KEY] = oauth_state
     if pending.handoff is not None:
         request.session[_HANDOFF_SESSION_KEY] = pending.handoff
     else:
@@ -570,13 +573,18 @@ async def oidc_login(
     else:
         request.session.pop(_NEXT_SESSION_KEY, None)
     return await client.authorize_redirect(
-        request, _redirect_uri(request, config), **params
+        request, _redirect_uri(request, config), state=oauth_state, **params
     )
 
 
 # ── The generic OIDC client ──────────────────────────────────────────────────
 
 _NEXT_SESSION_KEY = "oidc_next"
+# The OAuth state of the sign-in this browser started last, which its hand-back
+# (`_HANDOFF_SESSION_KEY`) and landing place (`_NEXT_SESSION_KEY`) belong to.
+# The provider can still send back an older one (another tab, the Back
+# button), whose state authlib keeps too.
+_STATE_SESSION_KEY = "oidc_state"
 # Where the link that started a sign-in came from, as a `HEARD_FROM` category
 # the dashboard sent, kept with the browser until the sign-in comes back.
 _REFERRAL_SESSION_KEY = "signup_referral"
@@ -649,6 +657,15 @@ async def _oidc_identity(request: Request, config: SwitchConfig) -> Identity:
 
 
 def _oidc_pending(request: Request) -> Pending:
+    """Where the sign-in coming back was to go, taken out of the browser's
+    session only when it is the one this browser started last (its state
+    matches). Any other callback has nothing kept for it, so it neither
+    hands back to that sign-in's Switch Console nor lands on its page, and
+    the sign-in still in progress keeps them for its own callback."""
+    kept = request.session.get(_STATE_SESSION_KEY)
+    if kept is None or request.query_params.get("state") != kept:
+        return Pending(None, None)
+    del request.session[_STATE_SESSION_KEY]
     handoff = request.session.pop(_HANDOFF_SESSION_KEY, None)
     return Pending(
         handoff if isinstance(handoff, dict) else None,
