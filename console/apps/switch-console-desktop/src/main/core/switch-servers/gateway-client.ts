@@ -4552,7 +4552,38 @@ export async function listCloudMachines(server: SwitchServer): Promise<CloudMach
   return listed.available === false ? null : listed.machines;
 }
 
+/**
+ * How a server from before a slow start could be started over refuses Retry
+ * on a box that is not in error. The refusal carries no code, so its words are
+ * what tell it apart.
+ */
+const RETRY_ONLY_IN_ERROR = 'Only a machine in error can be retried.';
+
+/**
+ * Stop, start or retry a cloud machine. Retry on a box still starting starts
+ * that start over; a server from before that refuses it, and is sent Start
+ * instead, which is what Try again sent to it.
+ */
 export async function cloudMachineLifecycle(
+  server: SwitchServer,
+  machineId: string,
+  action: 'stop' | 'start' | 'retry',
+  revision: number
+) {
+  try {
+    return await postMachineLifecycle(server, machineId, action, revision);
+  } catch (error) {
+    const olderServerRefusedRetry =
+      action === 'retry' &&
+      error instanceof GatewayError &&
+      error.status === 409 &&
+      error.detail === RETRY_ONLY_IN_ERROR;
+    if (!olderServerRefusedRetry) throw error;
+    return postMachineLifecycle(server, machineId, 'start', revision);
+  }
+}
+
+async function postMachineLifecycle(
   server: SwitchServer,
   machineId: string,
   action: 'stop' | 'start' | 'retry',

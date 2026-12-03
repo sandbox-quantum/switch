@@ -2781,6 +2781,63 @@ describe('sign-up support', () => {
     await expect(listCloudMachines(SERVER)).resolves.toBeNull();
   });
 
+  describe('Try again on a box slow to start', () => {
+    const starting = {
+      machine_id: 'm-1',
+      state: 'provisioning',
+      desired_state: 'running',
+      stop_reason: null,
+      stopped_by_admin: false,
+      sleeping: false,
+      revision: 4,
+      instance_type: null,
+      error: null,
+      error_code: null,
+      retain_until: null,
+      heartbeat_at: null,
+      disk: null,
+      memory: null,
+      agents: [],
+      controller_id: null,
+    };
+    const actionsSent = () => fetchMock.mock.calls.map((call) => bodyOf(call).action);
+
+    it('sends Start to a server from before Retry could start a slow start over', async () => {
+      fetchMock.mockResolvedValueOnce(
+        errorResponse(409, JSON.stringify({ detail: 'Only a machine in error can be retried.' }))
+      );
+      fetchMock.mockResolvedValueOnce(jsonResponse({ machine: { ...starting, revision: 5 } }));
+
+      await expect(cloudMachineLifecycle(SERVER, 'm-1', 'retry', 4)).resolves.toMatchObject({
+        revision: 5,
+      });
+      expect(actionsSent()).toEqual(['retry', 'start']);
+      expect(fetchMock.mock.calls.map((call) => bodyOf(call).revision)).toEqual([4, 4]);
+    });
+
+    it('keeps a current server’s refusal of Retry as it came', async () => {
+      const detail = 'Your cloud box started less than 2 minutes ago. Give it a moment longer.';
+      fetchMock.mockResolvedValueOnce(errorResponse(409, JSON.stringify({ detail })));
+
+      await expect(cloudMachineLifecycle(SERVER, 'm-1', 'retry', 4)).rejects.toMatchObject({
+        status: 409,
+        detail,
+      });
+      expect(actionsSent()).toEqual(['retry']);
+    });
+
+    it('does not turn a refused Start into anything else', async () => {
+      fetchMock.mockResolvedValueOnce(
+        errorResponse(409, JSON.stringify({ detail: 'Only a machine in error can be retried.' }))
+      );
+
+      await expect(cloudMachineLifecycle(SERVER, 'm-1', 'start', 4)).rejects.toMatchObject({
+        status: 409,
+      });
+      expect(actionsSent()).toEqual(['start']);
+    });
+  });
+
   it('reads no cloud machines where the server says this workspace cannot claim one', async () => {
     fetchMock.mockResolvedValueOnce(jsonResponse({ available: false, machines: [] }));
     await expect(listCloudMachines(SERVER)).resolves.toBeNull();
