@@ -19,7 +19,7 @@ const navigate = vi.hoisted(() => vi.fn());
 const listHosts = vi.hoisted(() => vi.fn());
 const switchCloud = vi.hoisted(() => vi.fn());
 const connectToSwitchCloud = vi.hoisted(() => vi.fn());
-const servers = vi.hoisted(() => [] as { id: string; name: string }[]);
+const servers = vi.hoisted(() => [] as { id: string; name: string; url?: string }[]);
 
 vi.hoisted(() => {
   window.electronAPI ??= {
@@ -435,15 +435,24 @@ describe('the first-run flow', () => {
 });
 
 describe('the first-run flow with Switch Cloud named', () => {
-  // Switch Cloud is not open to first runs yet: a build that has been told
-  // where it is must still show it as coming soon and never start its path.
+  const CLOUD = {
+    id: 'cloud-1',
+    name: 'Switch Cloud',
+    url: 'https://cloud.example.com',
+    dashboardUrl: null,
+  };
+
   beforeEach(() => {
     switchCloud.mockResolvedValue({ url: 'https://cloud.example.com' });
+    servers.push(CLOUD);
+    connectToSwitchCloud.mockResolvedValue(CLOUD);
   });
 
   async function atHowToRun(): Promise<HTMLDivElement> {
     const el = await renderFlow();
     await act(async () => button(el, 'Get started').click());
+    // The Cloud's configuration arrives after the page first draws.
+    await act(async () => {});
     return el;
   }
 
@@ -455,67 +464,71 @@ describe('the first-run flow with Switch Cloud named', () => {
     return card!;
   }
 
-  it('still lists the Cloud last, as coming soon and disabled, never recommended', async () => {
+  it('lists the Cloud last, recommended, choosable and preselected', async () => {
     const el = await atHowToRun();
-    // Give a Cloud configuration the chance to arrive, as it used to.
-    await act(async () => {});
 
     const options = [...el.querySelectorAll('[role="radio"]')];
     expect(options.at(-1)).toBe(cloudCard(el));
-    expect(cloudCard(el).disabled).toBe(true);
-    expect(el.textContent).toContain('Coming soon');
-    expect(el.textContent).not.toContain('Recommended');
+    expect(cloudCard(el).disabled).toBe(false);
+    expect(cloudCard(el).textContent).toContain('Recommended');
+    expect(el.textContent).not.toContain('Coming soon');
+    expect(cloudCard(el).getAttribute('aria-checked')).toBe('true');
   });
 
-  it('preselects the stack on this computer, not the Cloud', async () => {
+  it('goes straight to signing in to the Cloud', async () => {
     const el = await atHowToRun();
-    await act(async () => {});
-
-    const checked = el.querySelectorAll('[role="radio"][aria-checked="true"]');
-    expect(checked).toHaveLength(1);
-    expect(checked[0].textContent).toContain('On this computer');
 
     await act(async () => button(el, 'Continue').click());
 
-    expect(onboardingStore.page).toBe('local');
-    expect(connectToSwitchCloud).not.toHaveBeenCalled();
+    expect(connectToSwitchCloud).toHaveBeenCalledOnce();
+    expect(onboardingStore.page).toBe('signIn');
+    expect(onboardingStore.server?.id).toBe('cloud-1');
   });
 
-  it('ignores a click on the Cloud card and keeps the choice made', async () => {
+  it('goes back from signing in to the question, not to a connect page it never showed', async () => {
+    const el = await atHowToRun();
+    await act(async () => button(el, 'Continue').click());
+
+    await act(async () => button(el, 'Back').click());
+
+    expect(onboardingStore.page).toBe('howToRun');
+  });
+
+  it('stays on the question and says why when the Cloud cannot be registered', async () => {
+    connectToSwitchCloud.mockRejectedValue(new Error('disk full'));
+    const el = await atHowToRun();
+
+    await act(async () => button(el, 'Continue').click());
+
+    expect(onboardingStore.page).toBe('howToRun');
+    expect(el.querySelector('[role="alert"]')?.textContent).toContain('disk full');
+  });
+
+  it('still lets the person run their own server instead', async () => {
     const el = await atHowToRun();
     await choose(el, 'Join an existing server');
 
-    await act(async () => cloudCard(el).click());
-    cloudCard(el).dispatchEvent(new MouseEvent('click', { bubbles: true }));
-
-    expect(cloudCard(el).getAttribute('aria-checked')).toBe('false');
     await act(async () => button(el, 'Continue').click());
+
     expect(onboardingStore.page).toBe('connect');
     expect(connectToSwitchCloud).not.toHaveBeenCalled();
   });
+});
 
-  it('cannot be reached from the keyboard', async () => {
-    const el = await atHowToRun();
-    const card = cloudCard(el);
+describe('the first-run flow when the Cloud configuration cannot be read', () => {
+  it('shows the Cloud as unavailable, says why, and preselects this computer', async () => {
+    switchCloud.mockRejectedValue(new Error('SWITCH_CLOUD_URL is not a URL: nope'));
+    const el = await renderFlow();
+    await act(async () => button(el, 'Get started').click());
+    await act(async () => {});
 
-    card.focus();
-
-    expect(document.activeElement).not.toBe(card);
-  });
-
-  it('still offers no Cloud after walking back to the question and forward again', async () => {
-    const el = await atHowToRun();
-    await act(async () => button(el, 'Continue').click());
-    expect(onboardingStore.page).toBe('local');
-
-    // Back as the local page's own Back goes, whichever of its two faces is up.
-    await act(async () => onboardingStore.back());
-    expect(onboardingStore.page).toBe('howToRun');
-    expect(cloudCard(el).disabled).toBe(true);
+    const card = [...el.querySelectorAll<HTMLButtonElement>('[role="radio"]')].at(-1)!;
+    expect(card.textContent).toContain('Unavailable');
+    expect(card.textContent).toContain('SWITCH_CLOUD_URL is not a URL: nope');
+    expect(card.disabled).toBe(true);
     expect(el.querySelector('[role="radio"][aria-checked="true"]')?.textContent).toContain(
       'On this computer'
     );
-    expect(connectToSwitchCloud).not.toHaveBeenCalled();
   });
 });
 
