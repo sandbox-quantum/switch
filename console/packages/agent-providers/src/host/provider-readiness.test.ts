@@ -1,6 +1,9 @@
+import { chmod, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { CLAUDE_TOO_OLD, parseClaudeAuthStatus, parseClaudeTestReply } from '../claude/sign-in';
-import { parseCursorAbout } from '../cursor/cursor-adapter';
+import { aboutFailure, parseCursorAbout } from '../cursor/cursor-adapter';
 import { checkProviderReadiness } from './provider-readiness';
 
 describe('a Cursor API key', () => {
@@ -106,3 +109,38 @@ it.each(['Not logged in. Run agent login.', 'Authentication required', 'Not sign
     expect(parseCursorAbout(output).status).toBe('unauthenticated');
   }
 );
+
+describe("Cursor's check when agent about gives no answer", () => {
+  it('says it was ended for taking too long, not that the setup is wrong', () => {
+    expect(aboutFailure(Object.assign(new Error('Command failed'), { killed: true }))).toBe(
+      "Cursor's agent about did not answer within 15 seconds, so its sign-in could not be checked. Check that this machine reaches Cursor's servers, then check again."
+    );
+  });
+
+  it.skipIf(process.platform === 'win32')(
+    'says how it failed, and keeps an answer it printed before failing',
+    async () => {
+      const dir = await mkdtemp(join(tmpdir(), 'cursor-about-'));
+      try {
+        const agent = join(dir, 'agent');
+        const check = (script: string) =>
+          writeFile(agent, `#!/bin/sh\n${script}\n`)
+            .then(() => chmod(agent, 0o755))
+            .then(() =>
+              checkProviderReadiness({ provider: 'cursor', binaryPath: agent, cwd: dir, env: {} })
+            );
+        expect(await check('echo "Failed to get about info: boom" >&2; exit 1')).toEqual({
+          status: 'unknown',
+          message:
+            "Cursor's agent about failed (exit 1), so its sign-in could not be checked: Failed to get about info: boom",
+          models: [],
+        });
+        expect((await check('echo "User Email: Not logged in"; exit 1')).status).toBe(
+          'unauthenticated'
+        );
+      } finally {
+        await rm(dir, { recursive: true, force: true });
+      }
+    }
+  );
+});
