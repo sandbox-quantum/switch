@@ -151,13 +151,13 @@ describe("AIProvidersPage", () => {
     });
     renderPage();
 
-    await waitFor(() => fireEvent.click(within(providerRow("Codex")).getByRole("button", { name: /Give login/ })));
+    await waitFor(() => fireEvent.click(within(providerRow("Codex")).getByRole("button", { name: /^Sign in$/ })));
     const form = screen.getByRole("group", { name: "" });
     fireEvent.click(within(form).getByLabelText("API key", { selector: "button" }));
     fireEvent.change(within(form).getByLabelText("API key", { selector: "input" }), {
       target: { value: "sk-not-real" },
     });
-    fireEvent.click(within(form).getByRole("button", { name: "Give login" }));
+    fireEvent.click(within(form).getByRole("button", { name: "Sign in" }));
 
     expect(await screen.findByText("Codex signs in on laptop.")).toBeTruthy();
     const given = calls.find((call) => call.method === "PUT");
@@ -184,7 +184,7 @@ describe("AIProvidersPage", () => {
     });
     renderPage();
 
-    await waitFor(() => fireEvent.click(within(providerRow("Claude Code")).getByRole("button", { name: /Give login/ })));
+    await waitFor(() => fireEvent.click(within(providerRow("Claude Code")).getByRole("button", { name: /^Sign in$/ })));
     const form = screen.getByRole("group", { name: "" });
     expect(within(form).getByLabelText("Sign in with browser").getAttribute("aria-pressed")).toBe("true");
     fireEvent.click(within(form).getByRole("button", { name: "Start sign-in" }));
@@ -212,12 +212,12 @@ describe("AIProvidersPage", () => {
       "GET /hosted-machines": [200, { available: true, machines: [] }],
     });
     renderPage();
-    await waitFor(() => fireEvent.click(within(providerRow("Claude Code")).getByRole("button", { name: /Give login/ })));
+    await waitFor(() => fireEvent.click(within(providerRow("Claude Code")).getByRole("button", { name: /^Sign in$/ })));
     expect(screen.getByLabelText("Sign in with browser").getAttribute("aria-pressed")).toBe("true");
     cleanup();
 
     renderPage();
-    await waitFor(() => fireEvent.click(within(providerRow("Codex")).getByRole("button", { name: /Give login/ })));
+    await waitFor(() => fireEvent.click(within(providerRow("Codex")).getByRole("button", { name: /^Sign in$/ })));
     expect(screen.getByLabelText("Sign in with browser").getAttribute("aria-pressed")).toBe("true");
     expect(screen.getByLabelText("API key")).toBeTruthy();
   });
@@ -234,7 +234,7 @@ describe("AIProvidersPage", () => {
     renderPage();
 
     await screen.findByRole("heading", { name: "desk" });
-    expect(screen.queryByRole("button", { name: /Give login/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Sign in$/ })).toBeNull();
     expect(screen.queryByRole("button", { name: "Recheck Claude Code on desk" })).toBeNull();
     expect(screen.getByRole("button", { name: "Recheck Codex on laptop" })).toBeTruthy();
   });

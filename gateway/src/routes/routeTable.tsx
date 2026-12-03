@@ -1,4 +1,4 @@
-import { Bot, DoorOpen, FileText, House, Library, type LucideIcon, MessagesSquare, Plug, Settings } from "lucide-react";
+import { Bot, DoorOpen, FileText, House, Library, type LucideIcon, MessageCircle, Plug, Settings } from "lucide-react";
 import { type ReactNode, Suspense, lazy } from "react";
 import { matchPath } from "react-router";
 import {
@@ -463,7 +463,7 @@ export const RAIL: readonly RailItem[] = [
   railItem("Home", "/overview", House, {
     activeFor: ["/overview", "/ecosystem"],
   }),
-  railItem("Chats", "/chats", MessagesSquare, { activeFor: ["/chats", "/rooms"] }),
+  railItem("Chats", "/chats", MessageCircle, { activeFor: ["/chats", "/rooms"] }),
   railItem("Agents", "/agents", Bot),
   railItem("Rooms", "/rooms", DoorOpen),
   railItem("Templates", "/templates", FileText),

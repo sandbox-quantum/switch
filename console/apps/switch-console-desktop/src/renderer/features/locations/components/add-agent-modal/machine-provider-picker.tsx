@@ -56,6 +56,7 @@ export function MachineProviderPicker({
   return (
     <SharedMachineProviderPicker
       machineName={machine.name}
+      cloud={machine.cloud}
       reportedTo="the server"
       reported={machine.providers.length > 0}
       options={options}

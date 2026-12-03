@@ -179,9 +179,7 @@ export function GiveMachineLogin({
     <div className="space-y-3 rounded-lg border bg-background-1 p-3 text-sm" role="group">
       <div className="flex items-center gap-2">
         <KeyRound className="size-4 text-foreground-muted" />
-        <span>
-          Give {machineName} a login for {name}
-        </span>
+        <span>Sign in with {name}</span>
       </div>
       {kinds.length > 1 && (
         <SegmentedControl
@@ -390,7 +388,7 @@ export function GiveMachineLogin({
               giving.mutate();
             }}
           >
-            Give login
+            Sign in
           </Button>
         )}
       </div>

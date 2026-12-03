@@ -128,7 +128,7 @@ function Device({
 }
 
 /**
- * The device's AI providers: the person's own device's with Give login and
+ * The device's AI providers: the person's own device's with Sign in and
  * Recheck, as on AI providers; anyone else's as it reported them, for an
  * admin to read.
  */
@@ -140,7 +140,7 @@ function ProvidersCard({ device, label }: { device: WebDevice; label: (provider:
       </Card>
     );
   return (
-    <Card title="AI providers" subtitle={`Only ${device.owner} can give its providers a login or recheck them.`}>
+    <Card title="AI providers" subtitle={`Only ${device.owner} can sign in to its providers or recheck them.`}>
       <MachineProvidersTable
         machineName={device.detail.name}
         rows={reportedRows(device.detail, label)}

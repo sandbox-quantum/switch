@@ -35,7 +35,6 @@ const DOCS_URL = "https://docs.switchagents.ai/switch-rooms/deploy/messaging-app
 
 const WORDS: MessagingAppWords = {
   thisServer: "Switch",
-  thisSwitchServers: "Switch’s",
   yourServers: "Switch’s",
   currentDefault: "the current default",
   onTheServer: "in Switch’s configuration",

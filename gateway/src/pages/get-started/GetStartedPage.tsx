@@ -687,6 +687,8 @@ function providerCards(
     if (ready && apiKeyOnly && givenThroughSwitch(controller, id))
       return { ...card, tag: "Connected", tone: "ready", disabled: false };
     if (ready) return { ...card, tag: `Signed in on ${deviceName}`, tone: "ready", disabled: false };
+    if (cloud && (problem === "not installed" || problem === "not available"))
+      return { ...card, tag: "Coming soon", tone: "plain", disabled: true };
     if (problem === "not installed")
       return { ...card, tag: `Not installed on ${deviceName}`, tone: "plain", disabled: true };
     if (problem === "not available")
@@ -1359,7 +1361,7 @@ function SettingUpPage({
     if (!up || !controller || providerReady || given || giving.current) return;
     if (login === null) {
       step("login_failed", "login_expired");
-      onRefused(`${name} is no longer signed in on ${deviceName}. Give it a login again.`);
+      onRefused(`${name} is no longer signed in on ${deviceName}. Sign in again.`);
       return;
     }
     giving.current = true;

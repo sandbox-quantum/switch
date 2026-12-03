@@ -77,7 +77,7 @@ function RailItem({ item, active, badge }: { item: RailItemDefinition; active: b
           }),
         }}
       >
-        <item.icon strokeWidth={1.5} style={{ width: ICON, height: ICON }} />
+        <item.icon style={{ width: ICON, height: ICON }} />
         {badge !== undefined && badge > 0 && (
           <Box
             sx={{

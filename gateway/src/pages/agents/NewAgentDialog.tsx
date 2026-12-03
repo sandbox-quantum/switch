@@ -13,7 +13,7 @@ import { Dialog, DialogContent } from "@switch-console/chat-ui/primitives/dialog
 import { QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router";
-import AgentPicture from "../../components/AgentPicture";
+import AgentIconPicker from "../../components/AgentIconPicker";
 import { closeUnlessBusy } from "../../components/closeUnlessBusy";
 import { AGENT_NAME_PATTERN, slugifyAgentName } from "../../data/agentNames";
 import { agentPath } from "../../data/agentPaths";
@@ -101,7 +101,7 @@ function WebConfirmButton(props: { type: "button"; onClick: () => void; disabled
  * person's Switch Cloud machine where the server offers one (made and woken
  * here when needed, as Get started does), otherwise on one of their devices; it is created
  * through the dashboard's own routes, and opens once it exists. An admin can
- * still add an agent that runs elsewhere, from a link under the title.
+ * still add an agent that runs elsewhere, from a link in the footer.
  */
 export function NewAgentDialog({
   open,
@@ -196,7 +196,14 @@ function NewAgent({
     initialPolicy: defaultAgentPolicy,
     thirdPartyAvatarsEnabled: thirdParty,
     iconPicker: (form) => (
-      <AgentPicture name={form.agentName || "?"} iconUrl={form.iconUrl} size={84} thirdParty={thirdParty} />
+      <AgentIconPicker
+        name={form.agentName}
+        iconUrl={form.iconUrl}
+        onChange={form.setIconUrl}
+        size={84}
+        disabled={false}
+        forNewAgent
+      />
     ),
     addressing: (form) => (
       <AddressingChoice
@@ -249,10 +256,9 @@ function NewAgent({
       if (canManageAgents) await updateAgentCanManageAgents(agentId, true);
     },
     openAgent: (agentId) => navigate(agentPath(agentId, capabilities)),
-    otherWays: [
-      { label: "Or start from a template", onClick: () => navigate("/templates") },
-      ...(onAddOutsideAgent ? [{ label: "Or add an agent that runs elsewhere", onClick: onAddOutsideAgent }] : []),
-    ],
+    startFromTemplate: () => navigate("/templates"),
+    addExternalAgent: onAddOutsideAgent,
+    showExternalAgentOption: true,
     addDevice: () => {
       onClose();
       navigate("/settings/devices");
