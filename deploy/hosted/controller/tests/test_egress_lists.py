@@ -1466,7 +1466,10 @@ def test_numeric_prefixed_domain_rules_use_dstdomain() -> None:
     rules = parse_host_rules(rules_json)
     files = host_rule_files(rules)
 
-    assert f'acl switch_rule_1 dstdomain -n "{SQUID_BOXES_DIR}/_rules-1.list"' in files[HOST_RULES_CONF]
+    assert (
+        f'acl switch_rule_1 dstdomain -n "{SQUID_BOXES_DIR}/_rules-1.list"'
+        in files[HOST_RULES_CONF]
+    )
     assert files["_rules-1.list"] == "1337x.to\n.3cx.com\n"
     assert f'acl switch_rule_2 dst "{SQUID_BOXES_DIR}/_rules-2.list"' in files[HOST_RULES_CONF]
     assert files["_rules-2.list"] == "203.0.113.7/32\n"
