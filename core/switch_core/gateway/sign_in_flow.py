@@ -12,7 +12,8 @@ from dataclasses import dataclass, field
 class SignInError(Exception):
     """A sign-in that did not finish, and why, as the dashboard's sign-in page
     names it (`?sign_in_error=`): `cancelled`, `refused`, `expired`,
-    `email_unverified`, `account_conflict`, `signup_refused`,
+    `email_unverified`, `account_conflict`, `email_unconfirmed_link`,
+    `signup_refused`,
     `impersonation`, `unavailable` or `misconfigured`. Logged where raised."""
 
     def __init__(self, code: str) -> None:

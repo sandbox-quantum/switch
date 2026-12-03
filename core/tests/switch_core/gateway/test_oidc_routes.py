@@ -406,7 +406,7 @@ class TestOidcCallback:
                 hosted=None,
                 client_lifecycle=_NO_LIFECYCLE,
             )
-            assert _sign_in_error(exc) == "account_conflict"
+            assert _sign_in_error(exc) == "email_unconfirmed_link"
             assert (
                 await UserStore().get_by_oidc_identity(
                     session,

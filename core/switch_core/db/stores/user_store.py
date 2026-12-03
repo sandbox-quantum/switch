@@ -74,6 +74,13 @@ class OidcIdentityConflictError(Exception):
     """
 
 
+class UnconfirmedAccountLinkError(OidcIdentityConflictError):
+    """A verified sign-in's address belongs to a password account that has
+    never confirmed it, so the sign-in is not linked to it: whoever made that
+    account need not own the address. The person confirms it by signing in
+    with the password, or an operator does (`switch-accounts verify-email`)."""
+
+
 class OidcIdentityRaceError(Exception):
     """Two logins raced to provision or link the same identity or email twice
     in a row.
@@ -431,7 +438,7 @@ class UserStore:
                     existing.password_hash is not None
                     and existing.email_verified_at is None
                 ):
-                    raise OidcIdentityConflictError(
+                    raise UnconfirmedAccountLinkError(
                         f"An account with email {email!r} already exists, has a "
                         "password, and has never confirmed that address, so "
                         "this sign-in is not linked to it. Sign in with its "

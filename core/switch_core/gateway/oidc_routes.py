@@ -30,6 +30,7 @@ from switch_core.db.stores.user_store import (
     OidcIdentityConflictError,
     OidcIdentityRaceError,
     SignupRefusedError,
+    UnconfirmedAccountLinkError,
     UserStore,
 )
 from switch_core.gateway.admission import writes_on_get
@@ -387,6 +388,7 @@ _LOGGED_AS = {
     "misconfigured": "claims_missing",
     "email_unverified": "email_not_verified",
     "account_conflict": "identity_conflict",
+    "email_unconfirmed_link": "identity_conflict",
 }
 
 
@@ -658,6 +660,10 @@ async def _provision(
             )
             emit_safely(current_telemetry(), "signup_refused", {"reason": "country"})
             raise SignInError("signup_refused") from exc
+        except UnconfirmedAccountLinkError as exc:
+            await session.rollback()
+            logger.warning("Sign-in identity conflict: %s", exc)
+            raise SignInError("email_unconfirmed_link") from exc
         except OidcIdentityConflictError as exc:
             await session.rollback()
             logger.warning("Sign-in identity conflict: %s", exc)

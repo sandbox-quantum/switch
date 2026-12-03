@@ -19,7 +19,7 @@ from switch_core.db.models import AuthAttempt, Invitation, TenantMember, User
 from switch_core.db.session_scope import tenant_session
 from switch_core.db.stores.invitation_store import InvitationStore
 from switch_core.db.stores.join_domain_store import JoinDomainStore
-from switch_core.db.stores.user_store import OidcIdentityConflictError, UserStore
+from switch_core.db.stores.user_store import UnconfirmedAccountLinkError, UserStore
 from switch_core.gateway import dependencies as gw_deps
 from switch_core.gateway.email_verification import (
     EMAIL_UNVERIFIED,
@@ -212,7 +212,7 @@ class TestSigningIn:
             session_factory, "eve", password_hash="not-a-real-hash"
         )
         async with session_factory() as session:
-            with pytest.raises(OidcIdentityConflictError, match="never confirmed"):
+            with pytest.raises(UnconfirmedAccountLinkError, match="never confirmed"):
                 await self._sign_in(
                     session, email="eve@example.invalid", sub="real-eve", verified=True
                 )
