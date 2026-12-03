@@ -86,12 +86,16 @@ class _Bridge:
     def __init__(self) -> None:
         self._workspace_consumer_transport_user_id = "@bot:switch.local"
         self.adapter = _Adapter()
+        self.announced: list[str] = []
 
     def begin_provisioning(self, external_channel_id: str) -> None:
         return None
 
     def end_provisioning(self, external_channel_id: str) -> None:
         return None
+
+    async def announce_connection(self, channel_id: str) -> None:
+        self.announced.append(channel_id)
 
     def add_room_mapping(self, *args: Any) -> None:
         return None
@@ -186,6 +190,9 @@ async def test_a_room_created_with_a_new_channel_records_the_channels_real_name(
         "created",
         "payments-team-1a2b",
     )
+    # The channel the room was made with is told it is connected to Switch.
+    bridge = svc._collab_lifecycle.get(bridge_id)  # type: ignore[attr-defined]
+    assert bridge.announced == [result.room.external_channel_id]
 
 
 async def test_an_adopted_room_is_still_named_after_its_channel(

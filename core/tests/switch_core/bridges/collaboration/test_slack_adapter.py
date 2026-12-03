@@ -1739,7 +1739,7 @@ def test_send_attachment_uploads_file_with_sender_and_caption() -> None:
     assert up["filename"] == "plot.png"
     # Sender identity is preserved in the comment (bolded), caption translated
     # to mrkdwn (** → *).
-    assert up["initial_comment"] == "*agent-a*: the *plot*"
+    assert up["initial_comment"] == "*agent-a (AI agent)*: the *plot*"
     assert up["thread_ts"] == "11.0"
     # The share ts from the upload response becomes the message ref.
     assert ref == "C123:42.1"
@@ -1752,7 +1752,7 @@ def test_send_attachment_without_caption_names_sender_and_file() -> None:
 
     ref = _run(adapter.send_attachment("C123", "agent-a", "cat.png", "image/png", b"x"))
 
-    assert fake.uploads[0]["initial_comment"] == "*agent-a* sent `cat.png`"
+    assert fake.uploads[0]["initial_comment"] == "*agent-a (AI agent)* sent `cat.png`"
     assert fake.uploads[0]["thread_ts"] is None
     # No share info in the response → no ref (threading correlation degraded).
     assert ref is None
@@ -1773,7 +1773,7 @@ def test_send_attachment_upload_failure_falls_back_to_disclosed_text() -> None:
     assert len(fake.calls) == 1
     assert "couldn't be relayed" in fake.calls[0]["text"]
     assert "cat.png" in fake.calls[0]["text"]
-    assert fake.calls[0]["username"] == "agent-a"
+    assert fake.calls[0]["username"] == "agent-a (AI agent)"
     assert ref == "C123:999.9"
 
 

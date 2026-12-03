@@ -267,7 +267,7 @@ def test_the_card_is_posted_with_its_fallback_text_as_the_agent() -> None:
     assert posted["text"] == "fallback"
     assert posted["blocks"] == _blocks(FULL)
     assert posted["thread_ts"] == "100.0"
-    assert posted["username"] == "deploybot"
+    assert posted["username"] == "deploybot (AI agent)"
     assert "icon_url" in posted
     assert "reply_broadcast" not in posted
 

@@ -131,7 +131,10 @@ def test_a_body_cannot_mention_people_with_raw_markup() -> None:
 
 def _agent() -> AgentRendering:
     return AgentRendering(
-        field_label="coder", body_label="coder", icon_url="https://example.com/a.png"
+        field_label="coder",
+        body_label="coder",
+        icon_url="https://example.com/a.png",
+        is_agent=True,
     )
 
 

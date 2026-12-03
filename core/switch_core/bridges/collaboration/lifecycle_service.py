@@ -65,6 +65,9 @@ from switch_core.db.models import AuditEvent, CollaborationBridge, MessagingInst
 from switch_core.db.session_scope import tenant_session
 from switch_core.db.stores.agent_store import AgentStore
 from switch_core.db.stores.bridge_message_map_store import BridgeMessageMapStore
+from switch_core.db.stores.channel_connection_notice_store import (
+    ChannelConnectionNoticeStore,
+)
 from switch_core.db.stores.client_store import ClientStore
 from switch_core.db.stores.collaboration_bridge_store import CollaborationBridgeStore
 from switch_core.db.stores.delivery_cursor_store import DeliveryCursorStore
@@ -1408,6 +1411,7 @@ class CollaborationBridgeLifecycleService:
                 room_store=self._room_store,
                 external_user_store=self._external_user_store,
                 bridge_message_map_store=self._bridge_message_map_store,
+                channel_connection_notice_store=ChannelConnectionNoticeStore(),
                 agent_store=self._agent_store,
                 client_store=self._client_store,
                 room_service=self._room_service,

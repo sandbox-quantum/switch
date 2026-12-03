@@ -27,7 +27,10 @@ from sqlalchemy.pool import NullPool
 from switch_core.bridges.agent.protocol.agent_connections import AgentConnectionRegistry
 from switch_core.bridges.collaboration.adapter import PlatformAdapter
 from switch_core.bridges.collaboration.bridge_signals import BridgeSignals
-from switch_core.bridges.collaboration.collaboration_core import CollaborationCore
+from switch_core.bridges.collaboration.collaboration_core import (
+    CONNECTION_NOTICE,
+    CollaborationCore,
+)
 from switch_core.bridges.collaboration.lifecycle_service import (
     CollaborationBridgeLifecycleService,
 )
@@ -101,6 +104,9 @@ class _Platform:
     def __init__(self) -> None:
         self.listening: list[_Chat] = []
         self.posts: list[tuple[str, str, str]] = []
+        # Channels told they are connected to Switch, kept apart from `posts`
+        # because these tests are about what is relayed.
+        self.connection_notices: list[str] = []
         # Everything said in the channel, and when, as a history call reads it.
         self.history: list[tuple[datetime, InboundMessage]] = []
         # Which copy of the bridge read back, and from when, once it was done.
@@ -231,6 +237,9 @@ class _Chat(PlatformAdapter):
         *,
         room_wide_mention: bool = False,
     ) -> str | None:
+        if content == CONNECTION_NOTICE:
+            self.platform.connection_notices.append(channel_id)
+            return f"notice-{len(self.platform.connection_notices)}"
         self.platform.posts.append((channel_id, sender_name, content))
         return f"post-{len(self.platform.posts)}"
 
@@ -726,6 +735,21 @@ class TestOneConnection:
 
 
 class TestHandingOver:
+    async def test_the_channel_is_told_once_that_it_is_connected(
+        self,
+        postgres_url: str,
+        session_factory: async_sessionmaker[AsyncSession],
+        processes: list[_Process],
+        platform: _Platform,
+        bridge: _Bridge,
+    ) -> None:
+        await _boot_two(postgres_url, session_factory, processes)
+        await _eventually(lambda: len(platform.connection_notices) >= 1)
+        # Long enough for the quiet copy to have said it too, had it.
+        await asyncio.sleep(0.3)
+
+        assert platform.connection_notices == [CHANNEL]
+
     async def test_the_next_holder_resumes_with_no_repeat_and_no_gap(
         self,
         postgres_url: str,
@@ -750,6 +774,8 @@ class TestHandingOver:
         assert await _posted(platform, 3) == ["one", "two", "three"]
         assert other.bridges.holds(bridge.bridge_id)
         assert len(platform.listening) == 1
+        # The next holder finds the channel told already.
+        assert platform.connection_notices == [CHANNEL]
 
     async def test_a_bridge_that_fails_to_stop_still_closes_its_connection(
         self,

@@ -605,7 +605,7 @@ async def test_an_agent_answers_in_its_threads_topic_under_its_name(
         "type": "stream",
         "to": str(STREAM_ID),
         "topic": "deploys",
-        "content": "**helper:** Deployed **v2**.",
+        "content": "**helper (AI agent):** Deployed **v2**.",
     }
 
 
@@ -635,7 +635,7 @@ async def test_a_long_post_is_split_at_a_line_and_answers_with_its_first_part(
     ids = iter([40, 41])
     server.on("POST", "/api/v1/messages", lambda r: _ok(id=next(ids)))
     adapter, _ = await _started(server)
-    adapter._message_limit = 50
+    adapter._message_limit = 61
 
     ref = await adapter.send_message(
         str(STREAM_ID), "helper", "a" * 30 + "\n" + "b" * 30
@@ -643,7 +643,7 @@ async def test_a_long_post_is_split_at_a_line_and_answers_with_its_first_part(
 
     assert ref == "40"
     parts = [_form(r)["content"] for r in server.sent("POST", "/api/v1/messages")]
-    assert parts == ["**helper:** " + "a" * 30, "b" * 30]
+    assert parts == ["**helper (AI agent):** " + "a" * 30, "b" * 30]
 
 
 async def test_a_mass_mention_notifies_nobody_unless_the_post_is_room_wide(
@@ -761,7 +761,7 @@ async def test_a_redrawn_card_keeps_the_agents_name_and_defuses_mass_mentions(
     await adapter.update_rich(str(STREAM_ID), "helper", "30", card, None)
 
     edited = _form(server.sent("PATCH", "/api/v1/messages/30")[0])["content"]
-    assert edited.startswith("**helper:** ")
+    assert edited.startswith("**helper (AI agent):** ")
     assert "@**all**" not in edited
 
 
@@ -912,7 +912,7 @@ async def test_a_file_is_uploaded_and_posted_as_a_link(server: Zulip) -> None:
     content = _form(server.sent("POST", "/api/v1/messages")[0])["content"]
     assert (
         content
-        == "**helper:** Here it is.\n[report.pdf](/user_uploads/2/ab/report.pdf)"
+        == "**helper (AI agent):** Here it is.\n[report.pdf](/user_uploads/2/ab/report.pdf)"
     )
 
 

@@ -604,8 +604,8 @@ async def test_send_message_names_the_agent_and_styles_the_text(daemon: Daemon) 
     assert params == {
         "account": ACCOUNT,
         "recipient": [ALICE],
-        "message": "claude: Done: 3 files",
-        "textStyle": ["0:7:BOLD", "14:1:BOLD"],
+        "message": "claude (AI agent): Done: 3 files",
+        "textStyle": ["0:18:BOLD", "25:1:BOLD"],
     }
     assert ref == f"{daemon.next_ts}:{ACCOUNT}"
 
@@ -650,8 +650,8 @@ async def test_a_redraw_keeps_the_agents_name(daemon: Daemon) -> None:
     await adapter.update_rich(ALICE, "helper", f"1700000000123:{ACCOUNT}", card, None)
     [params] = daemon.sent()
     assert params["editTimestamp"] == 1_700_000_000_123
-    assert params["message"].startswith("helper: ")
-    assert params["textStyle"][0] == "0:7:BOLD"
+    assert params["message"].startswith("helper (AI agent): ")
+    assert params["textStyle"][0] == "0:18:BOLD"
 
 
 async def test_a_redraw_signal_refuses_is_reported(daemon: Daemon) -> None:
@@ -732,7 +732,7 @@ async def test_send_attachment_uploads_a_data_uri(daemon: Daemon) -> None:
     )
     [params] = daemon.sent()
     assert params["attachments"] == ["data:text/plain;filename=re_port.txt;base64,YWJj"]
-    assert params["message"] == "claude: here"
+    assert params["message"] == "claude (AI agent): here"
     assert ref is not None
 
 

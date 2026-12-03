@@ -693,7 +693,7 @@ def test_send_message_posts_via_webhook_with_agent_identity() -> None:
     assert len(webhook.sent) == 1
     call = webhook.sent[0]
     assert call["content"] == "**hello**"
-    assert call["username"] == "my-agent"
+    assert call["username"] == "my-agent (AI agent)"
     assert "my-agent" in call["avatar_url"]
     assert call["suppress_embeds"] is True
     assert call["wait"] is True
@@ -935,7 +935,7 @@ def test_long_message_is_split_across_posts_not_dropped() -> None:
     assert all(len(c["content"]) <= 2000 for c in webhook.sent)
     assert "\n".join(c["content"] for c in webhook.sent) == body
     # Every part keeps the agent's identity.
-    assert {c["username"] for c in webhook.sent} == {"my-agent"}
+    assert {c["username"] for c in webhook.sent} == {"my-agent (AI agent)"}
     # The ref is the FIRST part: replies thread under where the message starts.
     assert ref == f"{CHANNEL_ID}:901"
 
@@ -1159,7 +1159,7 @@ def test_send_message_to_dm_falls_back_to_bot_post() -> None:
 
     ref = _run(adapter.send_message(str(dm.id), "my-agent", "hi"))
 
-    assert dm.sent[0]["content"] == "**my-agent**: hi"
+    assert dm.sent[0]["content"] == "**my-agent (AI agent)**: hi"
     assert ref == f"{dm.id}:501"
 
 
@@ -1187,7 +1187,7 @@ def test_send_attachment_posts_via_webhook_with_agent_identity() -> None:
     assert len(webhook.sent) == 1
     call = webhook.sent[0]
     assert call["content"] == "look **here**"
-    assert call["username"] == "my-agent"
+    assert call["username"] == "my-agent (AI agent)"
     assert "my-agent" in call["avatar_url"]
     assert isinstance(call["file"], discord.File)
     assert call["file"].filename == "shot.png"
@@ -1248,7 +1248,7 @@ def test_send_attachment_to_dm_posts_file_as_bot() -> None:
         )
     )
 
-    assert dm.sent[0]["content"] == "**my-agent**: hi"
+    assert dm.sent[0]["content"] == "**my-agent (AI agent)**: hi"
     assert dm.sent[0]["file"].filename == "shot.png"
     assert ref == f"{dm.id}:501"
 

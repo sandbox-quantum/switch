@@ -490,7 +490,7 @@ async def test_a_settled_card_in_a_dm_keeps_the_agents_name_on_its_line() -> Non
     )
 
     assert dm.messages[501].edits[0]["content"] == (
-        f"-# **my-agent**: Approved by <@{PRESSER_ID}> · Allow once · request `R7`"
+        f"-# **my-agent (AI agent)**: Approved by <@{PRESSER_ID}> · Allow once · request `R7`"
     )
 
 
