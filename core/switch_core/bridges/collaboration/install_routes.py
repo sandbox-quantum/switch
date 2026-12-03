@@ -11,17 +11,12 @@ the leg the outside world reaches. `/gateway` is not routed here from the
 public load balancer at all, and it would not help if it were — it is
 cookie-authenticated and this caller has no cookie of ours.
 
-**A valid callback connects the workspace there and then**, and its outcome
-goes back to wherever the install was started. An install started from a
-dashboard page carries that page's URL in its signed state (`return_to`), so
-every outcome — connected, cancelled on the platform's consent screen, or
-failed — is a redirect back to it, with the outcome in its query string for
-the page to show. The URL was checked against the server's own origins when the
-install started, and the signature is what lets it be trusted here, so this is
-not an open redirect. An install with nowhere to return to — Switch Console
-opens the system browser, and a state that does not verify names nowhere
-trusted — gets the outcome rendered here instead, in one plain self-contained
-page on the origin the browser already reached.
+**A valid callback connects the workspace there and then**, and says so in
+one plain self-contained page on the origin the browser already reached. The
+install began in a tab of its own (the dashboard opens one, Switch Console
+hands the link to the system browser), and the place it began watches for the
+new connection, so this page only has to say what happened. On success it
+closes itself where the browser lets it: a tab the dashboard's script opened.
 
 The event routes answer nobody who reads English, so they answer in status
 codes and say the rest in the log.
@@ -34,14 +29,12 @@ import functools
 import html
 import logging
 from typing import Any
-from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from fastapi import APIRouter, BackgroundTasks, Query, Request, Response
 from starlette.responses import (
     HTMLResponse,
     JSONResponse,
     PlainTextResponse,
-    RedirectResponse,
 )
 
 from switch_core.bridges.collaboration.install import (
@@ -121,14 +114,21 @@ _PAGE = """<!doctype html>
  h1 {{ font-size: 1.25rem; }}
  p {{ color: #444; }}
 </style></head>
-<body><h1>{title}</h1><p>{detail}</p></body></html>
+<body><h1>{title}</h1><p>{detail}</p>{script}</body></html>
 """
 
+#: Closes a connected install's tab. Only a tab a script opened can be closed
+#: this way, which is the dashboard's; anywhere else it does nothing and the
+#: page says to close it.
+_CLOSE_SCRIPT = "window.close();"
+
 #: Every page here is the outcome of an install; none may be framed by another
-#: site, cached, or leak the callback's query string as a referrer.
+#: site, cached, or leak the callback's query string as a referrer. The one
+#: script allowed is `_CLOSE_SCRIPT`, by its hash.
 _PAGE_HEADERS = {
     "Content-Security-Policy": (
-        "default-src 'none'; style-src 'unsafe-inline'; form-action 'none'; "
+        "default-src 'none'; style-src 'unsafe-inline'; "
+        "script-src 'sha256-Wn5wULmWNAS84lRO4JMQ9jE/kYWz1ADWjWy4z2jjosA='; form-action 'none'; "
         "frame-ancestors 'none'; base-uri 'none'"
     ),
     "X-Frame-Options": "DENY",
@@ -136,49 +136,22 @@ _PAGE_HEADERS = {
     "Referrer-Policy": "no-referrer",
 }
 
-#: The same for the redirect back to the dashboard: the callback's query
-#: string carries the platform's code and our state.
-_REDIRECT_HEADERS = {
-    "Cache-Control": "no-store",
-    "Referrer-Policy": "no-referrer",
-}
-
-#: The query parameters a return to the dashboard says the outcome in. Any the
-#: return URL already carries are replaced, so a page started from a previous
-#: outcome's URL reports this one.
-_OUTCOME_PARAMS = frozenset(
-    {
-        "messaging_install",
-        "messaging_platform",
-        "messaging_bridge_id",
-        "messaging_error",
-    }
-)
-
 _PLATFORM_NAMES = {
     platform.key: platform.adapter.display_name for platform in PLATFORMS
 }
 
 
-def _page(*, title: str, detail: str, status: int) -> HTMLResponse:
+def _page(
+    *, title: str, detail: str, status: int, closes: bool = False
+) -> HTMLResponse:
     return HTMLResponse(
-        _PAGE.format(title=html.escape(title), detail=html.escape(detail)),
+        _PAGE.format(
+            title=html.escape(title),
+            detail=html.escape(detail),
+            script=f"<script>{_CLOSE_SCRIPT}</script>" if closes else "",
+        ),
         status_code=status,
         headers=_PAGE_HEADERS,
-    )
-
-
-def _back_to_dashboard(return_to: str, outcome: dict[str, str]) -> RedirectResponse:
-    parts = urlsplit(return_to)
-    kept = [
-        (name, value)
-        for name, value in parse_qsl(parts.query, keep_blank_values=True)
-        if name not in _OUTCOME_PARAMS
-    ]
-    return RedirectResponse(
-        urlunsplit(parts._replace(query=urlencode([*kept, *outcome.items()]))),
-        status_code=303,
-        headers=_REDIRECT_HEADERS,
     )
 
 
@@ -201,31 +174,12 @@ def create_messaging_install_router(
         error: str | None = Query(default=None),
         error_description: str | None = Query(default=None),
     ) -> Response:
-        return_to = service.return_to(state) if state else None
         name = _PLATFORM_NAMES.get(platform, platform)
-
-        def failed(*, title: str, detail: str, status: int) -> Response:
-            if return_to is not None:
-                return _back_to_dashboard(
-                    return_to,
-                    {
-                        "messaging_install": "failed",
-                        "messaging_platform": platform,
-                        "messaging_error": detail,
-                    },
-                )
-            return _page(title=title, detail=detail, status=status)
 
         # The platform's own refusal, which is usually the customer deciding
         # not to install after all. Nothing went wrong here and nothing was
-        # written; saying so is the whole handling. The state is only read,
-        # not spent, to learn where to say it.
+        # written; saying so is the whole handling.
         if error:
-            if return_to is not None:
-                return _back_to_dashboard(
-                    return_to,
-                    {"messaging_install": "cancelled", "messaging_platform": platform},
-                )
             try:
                 explained = service.installer(platform).describe_callback_error(
                     error=error, description=error_description
@@ -239,7 +193,7 @@ def create_messaging_install_router(
             )
 
         if not code or not state:
-            return failed(
+            return _page(
                 title="Install could not be completed",
                 detail=(
                     f"{name} did not send back everything this needs. Start "
@@ -257,7 +211,7 @@ def create_messaging_install_router(
             # not already know. The reason goes to the log, at warning: a
             # forged state is worth noticing and is not worth an alert.
             logger.warning("Refused a %s install callback: %s", platform, failure)
-            return failed(
+            return _page(
                 title="Install could not be completed",
                 detail=(
                     "This install link is not one Switch recognises. Start the "
@@ -266,33 +220,29 @@ def create_messaging_install_router(
                 status=400,
             )
         except MessagingInstallStateError as failure:
-            return failed(
+            return _page(
                 title="Install link already used", detail=str(failure), status=400
             )
         except MessagingInstallClaimedError as failure:
-            return failed(
+            return _page(
                 title="Workspace already connected", detail=str(failure), status=409
             )
         except MessagingInstallError as failure:
-            return failed(
+            return _page(
                 title="Install could not be completed",
                 detail=str(failure),
                 status=400,
             )
 
-        if return_to is not None:
-            outcome = {"messaging_install": "connected", "messaging_platform": platform}
-            if install.bridge_id is not None:
-                outcome["messaging_bridge_id"] = install.bridge_id
-            return _back_to_dashboard(return_to, outcome)
         return _page(
             title=f"{name} is connected",
             detail=(
                 f"The {name} workspace {install.external_workspace_id} is "
-                "connected to Switch. Go back to Switch Console to finish "
-                "setting it up; you can close this page."
+                "connected to Switch. Go back to Switch to finish setting it "
+                "up; you can close this tab."
             ),
             status=200,
+            closes=True,
         )
 
     async def _deliver(target: WebhookTarget, event: InboundWebhook) -> None:

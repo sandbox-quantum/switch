@@ -659,7 +659,6 @@ export const NewAgentForm = observer(function NewAgentForm({
                 }
               : null
           }
-          addExternalAgent={null}
           waitingFor={isRemoteRun && hostReadiness.checking ? runLocationLabel : null}
           onBack={onBack}
           onCancel={onClose}

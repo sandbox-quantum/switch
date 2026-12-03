@@ -8,28 +8,11 @@ import { Spinner } from "@switch-console/chat-ui/primitives/spinner";
 import { useState } from "react";
 import { useNavigate } from "react-router";
 import { useAuth } from "../../data/AuthContext";
-import {
-  DIRECTORY_ORGANIZATION_NAME_MAX,
-  createTenant,
-  needsOrganizationSignIn,
-  oidcLoginUrl,
-} from "../../data/api";
+import { createTenant, needsOrganizationSignIn, oidcLoginUrl } from "../../data/api";
+import { normalizedOrgName, orgNameProblem } from "../../data/orgName";
 import { failureReason } from "../../telemetry/failure";
 import { reportDone, reportFailed } from "../../telemetry/onboarding";
 import { PRIMARY_BUTTON } from "../auth/AuthLayout";
-
-/** What makes a name the organization's account can't take, as it would
- * say it; null for one it takes. The same rules the account service checks,
- * so a name is refused here rather than after a minute of setting up. */
-export function organizationNameProblem(name: string): string | null {
-  const trimmed = name.trim();
-  if (trimmed === "") return null;
-  if ([...trimmed].length > DIRECTORY_ORGANIZATION_NAME_MAX) {
-    return `Use ${DIRECTORY_ORGANIZATION_NAME_MAX} characters or fewer.`;
-  }
-  if (/["\\]/.test(trimmed)) return 'Leave out double quotes (") and backslashes (\\).';
-  return null;
-}
 
 /** Setting up the organization where organizations are kept in the account
  * every Switch product shares: its name, under that account's rules.
@@ -45,7 +28,8 @@ export default function OrganizationSetupForm({ landing }: { landing: string }) 
   // The account asked for a fresh sign-in before it creates anything.
   const [signInAgain, setSignInAgain] = useState(false);
   const [submitting, setSubmitting] = useState(false);
-  const problem = organizationNameProblem(name);
+  // Show no problem until the person types a name.
+  const problem = name === "" ? null : orgNameProblem(name);
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -55,7 +39,7 @@ export default function OrganizationSetupForm({ landing }: { landing: string }) 
     try {
       // Read before the server switches the session into the new workspace.
       const inWorkspace = session?.tenant != null;
-      await createTenant(name.trim());
+      await createTenant(normalizedOrgName(name));
       reportDone("workspace_created");
       if (inWorkspace) {
         window.location.assign(landing);
@@ -114,7 +98,7 @@ export default function OrganizationSetupForm({ landing }: { landing: string }) 
       <Button
         type="submit"
         className={PRIMARY_BUTTON}
-        disabled={submitting || name.trim() === "" || problem !== null}
+        disabled={submitting || name === "" || problem !== null}
       >
         {submitting && <Spinner className="size-4" />}
         Create organization

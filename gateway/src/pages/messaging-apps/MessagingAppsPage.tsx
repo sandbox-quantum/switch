@@ -11,6 +11,7 @@ import {
   Tooltip,
   Typography,
 } from "@mui/material";
+import { webPageChannelLinks } from "@switch-console/chat-ui/model/channel-links";
 import { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
 import ConfirmDialog from "../../components/ConfirmDialog";
 import InfoTip from "../../components/InfoTip";
@@ -26,8 +27,9 @@ import {
   type UnconfirmedLink,
   updateBridge,
 } from "../../data/api";
-import { installReturnPath } from "../../data/installReturn";
+import { openChannelLink } from "../../data/channelLinks";
 import { useAuth } from "../../data/AuthContext";
+import { openInstallTab, whenBack } from "../../data/installTab";
 import { useBridges, useInstallablePlatforms } from "../../data/hooks";
 import { formatDate, platformLabel, pluralize, sentenceCase, TABULAR_SX } from "../../theme/format";
 import AddToChatDialog from "../collaborations/AddToChatDialog";
@@ -38,8 +40,6 @@ import InstalledAppsSection from "../collaborations/InstalledAppsSection";
 import RegisterMessagingAppDialog from "../collaborations/RegisterMessagingAppDialog";
 import TeamsPlacementDialog from "../collaborations/TeamsPlacementDialog";
 import { useAppLogos } from "./appLogos";
-import InstallReturnAlert from "./InstallReturnAlert";
-import { useInstallReturn } from "./useInstallReturn";
 import { accountHandle, statusColor } from "./chatAccounts";
 import { useMyAccounts } from "./useMyAccounts";
 import YourAccountsSection from "./YourAccountsSection";
@@ -114,7 +114,6 @@ export default function MessagingAppsPage() {
   // Bumped to reload the chats and installs below after something that
   // changes them: deleting an app disconnects its chats.
   const [installsVersion, setInstallsVersion] = useState(0);
-  const [installReturn, forgetInstallReturn] = useInstallReturn();
 
   const appsFailed = loadError !== null && bridges === null;
   // Both stable, so the table's columns, which depend on this, are not
@@ -143,8 +142,6 @@ export default function MessagingAppsPage() {
           )
         }
       />
-
-      {installReturn && <InstallReturnAlert outcome={installReturn} onClose={forgetInstallReturn} />}
 
       {isAdmin && (
         <ConnectedApps
@@ -269,11 +266,15 @@ function ConnectedApps({
   // Re-approval is the same install flow "Add to…" starts: the same
   // workspace approving again refreshes the existing install.
   const approveAgain = async (app: BridgeDetail) => {
+    const tab = openInstallTab();
     setApprovingId(app.bridge_id);
     try {
-      window.location.href = await beginAppInstall(app.bridge_type, installReturnPath(window.location));
+      tab.open(await beginAppInstall(app.bridge_type));
+      whenBack(onChanged);
     } catch (e) {
+      tab.cancel();
       setNotice({ severity: "error", text: e instanceof Error ? e.message : "Failed to start the install" });
+    } finally {
       setApprovingId(null);
     }
   };
@@ -326,8 +327,16 @@ function ConnectedApps({
         actions.push({
           label: `Open in ${platform}`,
           icon: <ExternalLink size={18} />,
-          onClick: () => window.open(url, "_blank", "noopener,noreferrer"),
+          onClick: () => openChannelLink(url),
         });
+        const inBrowser = webPageChannelLinks(url).browser;
+        if (inBrowser) {
+          actions.push({
+            label: `Open ${platform} in browser`,
+            icon: <ExternalLink size={18} />,
+            onClick: () => window.open(inBrowser, "_blank", "noopener,noreferrer"),
+          });
+        }
       }
       if (row.can_manage && row.receives_webhooks) {
         const url = row.webhook_url;

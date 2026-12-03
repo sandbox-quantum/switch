@@ -701,6 +701,13 @@ class PlatformAdapter(ABC):
     #: implements `remove_publication` and the two marks.
     removes_finished_status: ClassVar[bool] = False
 
+    #: Where `removes_finished_status`, whether a turn that was stopped keeps
+    #: its status, as a failed one does, rather than coming down with a
+    #: "stopped" mark. True where the status saying the turn was interrupted,
+    #: and what it left unfinished, is more use to a reader than a reaction;
+    #: such a turn gets no mark of how it ended, its status saying so.
+    keeps_stopped_status: ClassVar[bool] = False
+
     #: Whether an attention post is taken down once nobody has to act.
     #:
     #: False redraws it into the turn's plain state, which keeps the place it

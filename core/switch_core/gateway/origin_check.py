@@ -236,19 +236,6 @@ def _matcher(allowed: frozenset[str], headers: dict[str, str], scope: Scope):
     return same_host
 
 
-def own_origin(
-    origin: str | None, allowed: frozenset[str], host: str | None
-) -> str | None:
-    """`origin`, normalised, when it is one of the server's own origins — or,
-    with none configured, on the request's own `host` — and None otherwise.
-
-    The same test the check applies, for a route that has to build a URL on
-    the origin the request came from without taking that origin on trust."""
-    normalised = normalise_origin(origin)
-    headers = {"host": host} if host else {}
-    return normalised if _matcher(allowed, headers, {})(normalised) else None
-
-
 class OriginCheckMiddleware:
     """The Origin check, on the gateway app, plus `X-Frame-Options: DENY` on
     every answer it sends."""
