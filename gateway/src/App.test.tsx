@@ -128,6 +128,7 @@ function signedInAs(
       }),
     ],
     "/feature-flags": [200, { flags: flags.map((key) => ({ key, enabled: true })) }],
+    "/auth/me/license": [200, { version: "v1", accepted_version: "v1", accepted_at: null }],
     "/organizations": [
       200,
       [
