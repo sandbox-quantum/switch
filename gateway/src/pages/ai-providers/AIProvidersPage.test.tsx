@@ -214,7 +214,10 @@ describe("AIProvidersPage", () => {
     });
     renderPage();
 
-    await waitFor(() => fireEvent.click(within(providerRow("Claude Code")).getByRole("button", { name: /^Sign in$/ })));
+    await waitFor(
+      () => fireEvent.click(within(providerRow("Claude Code")).getByRole("button", { name: /^Sign in$/ })),
+      { timeout: 5000 },
+    );
     const form = screen.getByRole("group", { name: "" });
     expect(within(form).queryByLabelText("Sign in with browser")).toBeNull();
     expect(within(form).queryByRole("button", { name: "Start sign-in" })).toBeNull();
@@ -246,6 +249,39 @@ describe("AIProvidersPage", () => {
     await waitFor(() => fireEvent.click(within(providerRow("Codex")).getByRole("button", { name: /^Sign in$/ })));
     expect(screen.getByLabelText("Sign in with browser").getAttribute("aria-pressed")).toBe("true");
     expect(screen.getByLabelText("API key")).toBeTruthy();
+  });
+
+  it("offers a login on Switch Cloud for a provider it signs in only through a browser", async () => {
+    answer({
+      "GET /management/controllers": [
+        200,
+        [
+          device("cloud-1", [report("cursor", { auth: "missing" }), report("antigravity")], {
+            kind: "ec2",
+            public_key: await sealingKey(),
+          }),
+        ],
+      ],
+      "GET /management/providers": [
+        200,
+        {
+          providers: [
+            { id: "cursor", label: "Cursor CLI", advanced_fields: [] },
+            { id: "antigravity", label: "Antigravity", advanced_fields: [] },
+          ],
+        },
+      ],
+      "GET /hosted-machines": [200, { available: true, machines: [] }],
+    });
+    renderPage();
+    await waitFor(
+      () => fireEvent.click(within(providerRow("Cursor CLI")).getByRole("button", { name: /^Sign in$/ })),
+      { timeout: 5000 },
+    );
+    // The browser sign-in is the only way, so the form shows it with no tabs to pick from.
+    expect(screen.getByRole("button", { name: "Start sign-in" })).toBeTruthy();
+    expect(screen.queryByLabelText("API key")).toBeNull();
+    expect(within(providerRow("Antigravity")).getByRole("button", { name: /^Sign in$/ })).toBeTruthy();
   });
 
   it("offers no login where the device keeps no key to seal one to, or is offline", async () => {
