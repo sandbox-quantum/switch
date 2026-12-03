@@ -185,6 +185,10 @@ spec:
             - name: GITLAB_CLIENT_CONFIG_PATH
               value: /etc/switch-gitlab/client.json
             {{- end }}
+            {{- if .Values.switchCore.salesforceClientSecret }}
+            - name: SALESFORCE_CLIENT_CONFIG_PATH
+              value: /etc/switch-salesforce/client.json
+            {{- end }}
             {{- if .Values.switchCore.googleWorkspaceClientSecret }}
             - name: GOOGLE_WORKSPACE_CLIENT_CONFIG_PATH
               value: /etc/switch-google-workspace/client.json
@@ -270,6 +274,11 @@ spec:
               mountPath: /etc/switch-gitlab
               readOnly: true
             {{- end }}
+            {{- if .Values.switchCore.salesforceClientSecret }}
+            - name: salesforce-client
+              mountPath: /etc/switch-salesforce
+              readOnly: true
+            {{- end }}
             {{- if .Values.switchCore.googleWorkspaceClientSecret }}
             - name: google-workspace-client
               mountPath: /etc/switch-google-workspace
@@ -327,6 +336,12 @@ spec:
         - name: gitlab-client
           secret:
             secretName: {{ .Values.switchCore.gitlabClientSecret | quote }}
+            defaultMode: 0400
+        {{- end }}
+        {{- if .Values.switchCore.salesforceClientSecret }}
+        - name: salesforce-client
+          secret:
+            secretName: {{ .Values.switchCore.salesforceClientSecret | quote }}
             defaultMode: 0400
         {{- end }}
         {{- if .Values.switchCore.googleWorkspaceClientSecret }}

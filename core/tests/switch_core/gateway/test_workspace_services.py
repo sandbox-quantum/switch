@@ -248,6 +248,7 @@ class TestResults:
         services = _by_slug(listed)
         assert set(services) == {
             "airtable",
+            "amplitude",
             "atlassian",
             "bigquery",
             "datadog",
@@ -257,6 +258,7 @@ class TestResults:
             "linear",
             "notion",
             "sentry",
+            "salesforce",
         }
         assert services["datadog"] == {
             "slug": "datadog",

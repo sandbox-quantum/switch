@@ -468,7 +468,15 @@ class TestOnlyTheOperator:
         body = listed.json()
         assert body["public_url"] == PUBLIC
         apps = {entry["slug"]: entry for entry in body["apps"]}
-        assert set(apps) == {"github", GOOGLE, AIRTABLE, BIGQUERY, "gitlab"}
+        assert set(apps) == {
+            "github",
+            GOOGLE,
+            AIRTABLE,
+            BIGQUERY,
+            "gitlab",
+            "salesforce",
+        }
+        assert apps["salesforce"]["needs_public_url"] is True
         assert apps[GOOGLE]["source"] == "none"
         google = f"{PUBLIC}/gateway/service-connections/{GOOGLE}/flows/callback"
         assert apps[GOOGLE]["redirect_uri"] == google
@@ -508,7 +516,7 @@ class TestOnlyTheOperator:
         ]
         assert apps[BIGQUERY]["needs_public_url"] is True
         # A client Core registers itself is nothing for the operator to set up.
-        assert not {"atlassian", "linear", "notion", "sentry"} & set(apps)
+        assert not {"amplitude", "atlassian", "linear", "notion", "sentry"} & set(apps)
         assert set(body) == {"public_url", "apps"}
 
     async def test_an_unknown_service_is_not_found(

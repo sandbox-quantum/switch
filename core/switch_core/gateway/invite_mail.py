@@ -1,6 +1,7 @@
-"""Sending an invitation to the address it is for, and telling an
+"""Sending an invitation to the address it is for, telling an
 organization's admins when one of them stops being one
-(`organization_admin_notices.py`).
+(`organization_admin_notices.py`), and passing what someone wrote in the
+dashboard's Contact support dialog on to support (`gateway/support.py`).
 
 Plain SMTP through the standard library, run off the event loop: any relay
 an operator already has (SES SMTP, Postmark, a company relay) works, and
@@ -15,6 +16,7 @@ import smtplib
 import ssl
 from dataclasses import dataclass
 from datetime import datetime
+from email.headerregistry import Address
 from email.message import EmailMessage
 from email.utils import make_msgid
 from typing import TYPE_CHECKING, Protocol
@@ -55,6 +57,28 @@ class AdminChangeEmail:
     # None for the person it was made to, while they are no organization
     # admin there, who can't open the log.
     audit_log_link: str | None
+
+
+@dataclass(frozen=True)
+class SupportRequestEmail:
+    """What someone wrote to support from the dashboard (`gateway/support.py`),
+    with who they are and where they were, for the team to reply to."""
+
+    to: str
+    subject: str
+    message: str
+    sender_name: str
+    sender_email: str
+    workspace_name: str
+    workspace_id: str
+    # The dashboard page they were on, as the browser reported it.
+    page: str | None
+    # The dashboard this server serves, when it knows it.
+    server: str | None
+
+
+class SupportMailer(Protocol):
+    async def send_support_request(self, email: SupportRequestEmail) -> None: ...
 
 
 class InviteMailer(Protocol):
@@ -162,6 +186,39 @@ def build_admin_change_message(email: AdminChangeEmail, sender: str) -> EmailMes
     return message
 
 
+def build_support_request_message(
+    email: SupportRequestEmail, sender: str
+) -> EmailMessage:
+    """Plain text only: everything in it but the context lines is what a
+    person typed, and support reads it as typed."""
+    message = EmailMessage()
+    message["Subject"] = f"[Switch support] {_one_line(email.subject)}"
+    message["From"] = sender
+    message["To"] = email.to
+    # Replying answers the person, never the relay's address.
+    message["Reply-To"] = Address(
+        display_name=_one_line(email.sender_name), addr_spec=email.sender_email
+    )
+    message["Message-ID"] = make_msgid(domain=sender.rpartition("@")[2] or None)
+    context = [
+        f"From: {_one_line(email.sender_name)} <{email.sender_email}>",
+        f"Workspace: {_one_line(email.workspace_name)} ({email.workspace_id})",
+    ]
+    if email.page:
+        context.append(f"Page: {_one_line(email.page)}")
+    if email.server:
+        context.append(f"Server: {email.server}")
+    message.set_content(
+        f"{email.message.rstrip()}\n"
+        "\n"
+        "--\n"
+        "Sent from the Switch dashboard's Contact support dialog.\n"
+        + "\n".join(context)
+        + "\n"
+    )
+    return message
+
+
 def build_box_update_message(email: BoxUpdateEmail, sender: str) -> EmailMessage:
     when = email.stop_at.strftime("%Y-%m-%d %H:%M UTC")
     workspace = _one_line(email.workspace_name)
@@ -234,6 +291,9 @@ class SmtpInviteMailer:
 
     async def send_box_update(self, email: BoxUpdateEmail) -> None:
         await self._deliver(build_box_update_message(email, self._sender))
+
+    async def send_support_request(self, email: SupportRequestEmail) -> None:
+        await self._deliver(build_support_request_message(email, self._sender))
 
     async def _deliver(self, message: EmailMessage) -> None:
         try:

@@ -2,6 +2,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import { MemoryRouter, useLocation } from "react-router";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { AppRoutes } from "./App";
+import { freeBetaShownKey } from "./components/FreeBeta";
 import { preferReducedMotion } from "./test/reducedMotion";
 import type { Session, TenantMembership } from "./data/api";
 import { AuthProvider } from "./data/AuthContext";
@@ -1122,6 +1123,20 @@ describe("the layout", () => {
       renderAt("/agents");
       const menu = await openSwitcher();
       expect(within(menu).queryByRole("menuitem", { name: /Invite people/ })).toBeNull();
+    });
+
+    it("opens Contact support from the help button on Switch Cloud", async () => {
+      // The Free Beta opens by itself the first time; it has, here.
+      localStorage.setItem(freeBetaShownKey("u1", "t1"), new Date().toISOString());
+      mockFetch(signedInAs("member", { flags: ["switch_cloud"] }));
+      renderAt("/agents");
+      const help = await screen.findByRole("button", { name: "Contact support" });
+      expect(screen.queryByRole("link", { name: "Help" })).toBeNull();
+      // The docs stay a click away.
+      expect(screen.getByRole("link", { name: "Documentation" })).toBeTruthy();
+      fireEvent.click(help);
+      const dialog = await screen.findByRole("dialog", { name: "Contact support" });
+      expect(within(dialog).getByDisplayValue("Ada <ada@example.com>")).toBeTruthy();
     });
 
     it("links to help and the docs, and claims nothing about the system's health", async () => {
