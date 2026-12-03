@@ -1345,6 +1345,52 @@ To connect: Settings, Connections in Switch Console, then Sentry. Nothing
 needs configuring on the server. To roll back, add `sentry` to
 `DISABLED_SERVICES`, or set the entry's `enabled: false`.
 
+## Pendo
+
+Built from Pendo's public OAuth metadata at its five regions, and tested live
+with a US trial subscription from Switch Console:
+
+- Each region is a Pendo of its own: its own subscriptions, MCP server and
+  authorization server. The person picks theirs before signing in
+  (`app.pendo.io`, `us1.app.pendo.io`, `app.eu.pendo.io`, `app.jpn.pendo.io`,
+  `app.au.pendo.io`). The MCP server is `https://{site}/mcp/v0/shttp`, and one
+  sign-in reaches every subscription the person has in that region. A token
+  from one region gets 401 at the others; at a region where the person has no
+  account, Pendo's sign-in page refuses them.
+- Pendo offers dynamic registration of a public client and PKCE S256, so Core
+  registers its client at each region and nothing is set up on the server.
+- Identity: the MCP server has no tool that names the caller, and Pendo
+  offers no introspection and no id_token. Userinfo,
+  `https://{site}/oauth/v1/userinfo`, needs the `read:me` scope and answers
+  `userId`, `email`, `firstName` and `lastName`. Asked with the RFC 8707
+  `resource` of the MCP server, Pendo grants only that resource's scopes and
+  drops `read:me` before its consent screen. So the entry sets
+  `omit_resource`: Core names no resource, and one token carries
+  `mcp:tools`, `mcp:resources` and `read:me` and works at both. That token
+  is bound to no one resource, which a reviewer must accept for this entry.
+- The scopes cannot make a sign-in read-only, so every connection is granted
+  the write level. A subscription admin turns the MCP server on (Settings,
+  Subscription settings, AI access), read-only tools first and write tools
+  as a separate switch.
+- Pendo takes a loopback redirect without approval. Any other redirect's
+  scheme and host must be approved by a Pendo organization admin (Settings,
+  Organization settings, OAuth approvals), so Core's callback works only
+  once the server's public host is approved.
+- Access tokens live 3600 seconds, first and refreshed. Refresh tokens
+  rotate, and a refresh also ends the previous access token at once, so an
+  agent holding it gets a 401 and asks again.
+- Pendo advertises no revocation endpoint. A sign-in ends when the OAuth
+  maximum session length a subscription admin set runs out (7 days on a
+  trial), and a refresh does not extend it, so a disconnect says so.
+- Tools pass through unchanged. The skill has the agent read before writing,
+  search before creating, confirm before changing segments, feedback or
+  ideas, and touch a guide only when the user named it, since guides reach
+  real users.
+
+To connect: a Pendo admin turns the MCP server on, then Connectors in Switch
+Console, then Pendo. Nothing needs configuring on the server. To roll back,
+add `pendo` to `DISABLED_SERVICES`, or set the entry's `enabled: false`.
+
 ## Salesforce
 
 Built from two community PRs' sign-ins against Developer Edition orgs; the

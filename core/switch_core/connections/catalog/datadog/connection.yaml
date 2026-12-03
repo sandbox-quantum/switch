@@ -42,7 +42,7 @@ auth:
           - ap2.datadoghq.com
           - uk1.datadoghq.com
     # Datadog advertises no revocation endpoint.
-    remove_access: Remove it in Datadog under Personal Settings, Authorized Apps.
+    remove_access: Remove the Switch sign-in in Datadog under Personal Settings, Authorized Apps.
   # The user in the organization signed in to: one person in two organizations
   # is two accounts.
   identity:

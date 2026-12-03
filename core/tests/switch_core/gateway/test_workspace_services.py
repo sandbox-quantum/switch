@@ -258,6 +258,7 @@ class TestResults:
             "google-workspace",
             "linear",
             "notion",
+            "pendo",
             "sentry",
             "salesforce",
             "trello",

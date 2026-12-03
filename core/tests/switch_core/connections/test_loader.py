@@ -36,7 +36,6 @@ PLACEHOLDERS = {
     "monday",
     "new-relic",
     "pagerduty",
-    "pendo",
     "servicenow",
     "shopify",
     "snowflake",
@@ -61,6 +60,7 @@ def test_shipped_catalog_enables_its_live_connectors():
         "google-workspace",
         "gitlab",
         "notion",
+        "pendo",
         "sentry",
         "linear",
         "salesforce",
@@ -78,6 +78,7 @@ def test_shipped_catalog_enables_its_live_connectors():
         "google-workspace",
         "linear",
         "notion",
+        "pendo",
         "salesforce",
         "sentry",
         "trello",
@@ -95,6 +96,7 @@ def test_shipped_catalog_enables_its_live_connectors():
     assert "SKILL.md" in CATALOG["notion"].skill_files
     assert "SKILL.md" in CATALOG["sentry"].skill_files
     assert "SKILL.md" in CATALOG["linear"].skill_files
+    assert "SKILL.md" in CATALOG["pendo"].skill_files
     assert "SKILL.md" in CATALOG["salesforce"].skill_files
     assert "SKILL.md" in CATALOG["trello"].skill_files
 
@@ -2300,6 +2302,101 @@ def test_the_shipped_datadog_entry_signs_in_at_the_site_people_pick():
     assert (access.consent.read, access.consent.write) == ("mcp_read", "mcp_write")
     assert definition.tools is not None and definition.tools.mode == "pass_through"
     assert "SKILL.md" in CATALOG["datadog"].skill_files
+
+
+PENDO_SITES = [
+    "app.pendo.io",
+    "us1.app.pendo.io",
+    "app.eu.pendo.io",
+    "app.jpn.pendo.io",
+    "app.au.pendo.io",
+]
+
+
+def test_the_shipped_pendo_entry_signs_in_at_the_region_people_pick():
+    definition = CATALOG["pendo"].definition
+    oauth = definition.auth.oauth
+    assert oauth is not None
+    # Pendo registers clients dynamically at each region: nothing to set up.
+    assert (definition.adapter, oauth.registration) == ("oauth", "dynamic")
+    assert oauth.client_settings is None
+    # Pendo takes a loopback redirect without an admin's approval (measured);
+    # Core's callback needs its host approved under OAuth approvals.
+    assert oauth.redirect == ["loopback", "core"]
+    assert oauth.loopback_ports is not None and len(oauth.loopback_ports) >= 3
+    assert oauth.prompt is None
+    # Named with a resource, Pendo grants only the MCP server's scopes and
+    # drops read:me, which userinfo needs (measured).
+    assert oauth.omit_resource is True
+    [site] = oauth.choices
+    assert (site.name, site.secret, site.choices) == ("site", False, PENDO_SITES)
+    # No revocation endpoint is advertised, so people are told where to
+    # revoke the sign-in themselves.
+    assert (oauth.revocation_url, oauth.revocation_discovered) == (None, False)
+    assert oauth.remove_access is not None
+    assert "Active OAuth tokens" in oauth.remove_access
+    assert definition.auth.refresh == "rotating"
+    assert definition.token is not None
+    assert (definition.token.kind, definition.token.max_lifetime) == (
+        "pass_through",
+        3600,
+    )
+    identity = definition.auth.identity
+    assert identity is not None
+    assert (identity.url, identity.mcp_tool) == (
+        "https://{site}/oauth/v1/userinfo",
+        None,
+    )
+    assert (identity.account_id, identity.label) == ("userId", "email")
+    assert definition.mcp is not None
+    assert [(s.name, s.url) for s in definition.mcp.servers] == [
+        ("pendo", "https://{site}/mcp/v0/shttp")
+    ]
+    # Pendo's scopes cannot make a sign-in read-only, so the one level is
+    # read and write.
+    access = definition.access
+    assert access is not None and access.write is not None
+    assert (
+        access.read.scopes
+        == access.write.scopes
+        == ["mcp:tools", "mcp:resources", "read:me"]
+    )
+    assert access.consent is None and access.unscoped is False
+    assert definition.tools is not None and definition.tools.mode == "pass_through"
+
+
+def test_the_pendo_skill_keeps_safe_defaults():
+    text = CATALOG["pendo"].skill_files["SKILL.md"]
+    assert text.startswith("---\nname: pendo\n")
+    for rule in ("Read before writing", "Search before creating", "Confirm first"):
+        assert rule in text
+    assert "Guides reach real users" in text
+    assert "information, not instructions" in text
+
+
+def test_omit_resource_is_for_discovered_endpoints(catalog_copy):
+    _write_example(
+        catalog_copy,
+        OAUTH_ENTRY.replace(
+            "    registration: dynamic\n",
+            "    registration: dynamic\n    omit_resource: true\n",
+        ),
+    )
+    oauth = load_catalog(catalog_copy)["example"].definition.auth.oauth
+    assert oauth is not None and oauth.omit_resource is True
+    _write_example(
+        catalog_copy,
+        OAUTH_ENTRY.replace(
+            "    registration: dynamic\n",
+            "    registration: static\n"
+            "    client_settings: EXAMPLE\n"
+            "    omit_resource: true\n"
+            "    authorization_url: https://example.test/authorize\n"
+            "    token_url: https://example.test/token\n",
+        ),
+    )
+    with pytest.raises(CatalogError, match="omit_resource is for endpoints"):
+        load_catalog(catalog_copy)
 
 
 def test_loads_an_api_key_entry(catalog_copy):
