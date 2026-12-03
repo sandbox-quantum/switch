@@ -42,3 +42,7 @@ a0af1e0e4ca7c7e86e887f7cab9569f3b9d919a4:console/packages/agent-controller/src/b
 a0af1e0e4ca7c7e86e887f7cab9569f3b9d919a4:console/packages/agent-controller/src/box/split-runtime.test.ts:generic-api-key:228
 a0af1e0e4ca7c7e86e887f7cab9569f3b9d919a4:console/packages/agent-controller/src/box/split-runtime.test.ts:generic-api-key:263
 e19f3abf01f8b076a0ae2c1f43cb154701b6f00f:core/tests/switch_core/visibility/test_read_views_routes.py:generic-api-key:522
+
+# A keyword argument named after the token lookup bound (`wait_s=WAIT_S`) in
+# #2397, read as a key because the line names token lookups.
+b9b54a7898215704b0042348a2185adc9595a8f1:core/switch_core/bridges/agent/app.py:generic-api-key:196
