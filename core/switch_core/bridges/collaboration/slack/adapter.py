@@ -419,6 +419,22 @@ class SlackConnectionConfig(BridgeConnectionConfig):
 
 # Where Slack serves private files from, commercial and GovSlack.
 _SLACK_FILE_DOMAINS = ("slack.com", "slack-gov.com")
+_SLACK_FILE_DOMAIN_SUFFIXES = tuple(f".{domain}" for domain in _SLACK_FILE_DOMAINS)
+
+
+def _is_slack_file_host(host: str) -> bool:
+    """Whether `host` is Slack's own domain or a dot-separated subdomain of it."""
+    normalized = host.lower().rstrip(".")
+    if (
+        not normalized
+        or not normalized.isascii()
+        or any(c in normalized for c in ("\\", "%", "/"))
+    ):
+        return False
+    return normalized in _SLACK_FILE_DOMAINS or normalized.endswith(
+        _SLACK_FILE_DOMAIN_SUFFIXES
+    )
+
 
 # A turn whose end never arrives — the agent died, the session was dropped —
 # leaves its stream open with nothing to close it. Far more than this many at
@@ -5208,9 +5224,12 @@ class SlackAdapter(PlatformAdapter):
         """
         parts = urlsplit(url)
         host = (parts.hostname or "").lower().rstrip(".")
-        if parts.scheme != "https" or not any(
-            host == domain.lstrip(".") or host.endswith(f".{domain.lstrip('.')}")
-            for domain in _SLACK_FILE_DOMAINS
+        if (
+            parts.scheme != "https"
+            or parts.username is not None
+            or parts.password is not None
+            or "\\" in url
+            or not _is_slack_file_host(host)
         ):
             raise ValueError(f"{url!r} is not a Slack file URL")
         async with httpx.AsyncClient() as client:

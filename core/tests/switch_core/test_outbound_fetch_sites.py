@@ -306,8 +306,12 @@ class TestSlackFileDownloads:
             "https://notslack.com/x",
             "https://attacker-slack.com/steal-token",
             "https://evil-slack-gov.com/file.png",
+            "https://fakesslack-gov.com/file.png",
             "https://attacker-slack.com/file.png",
             "https://slack.com.evil.com/x",
+            "https://attacker.com\\.slack.com/x",
+            "https://attacker.com%40.slack.com/x",
+            "https://user:pass@files.slack.com/x",
         ],
     )
     async def test_only_slack_is_sent_the_bot_token(self, url: str) -> None:
