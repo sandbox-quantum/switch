@@ -31,7 +31,9 @@ Your owner granted this agent their Bitbucket connection. Its tools are on the
 The server lists a few main tools, `discover`, and `executeRead`,
 `executeWrite` and `executeDestructive`. Most Bitbucket operations are not
 listed directly: use `discover` to find the one you need, then run it with the
-`execute` tool that matches what it does.
+`execute` tool that matches what it does. Comments, branches and commits run
+through `executeWrite`; merging and declining a pull request run through
+`executeDestructive`.
 
 - Start with `atlassianUserInfo` to see whose account you are, then list
   workspaces, then repositories.

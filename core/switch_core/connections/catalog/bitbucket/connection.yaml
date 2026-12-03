@@ -11,6 +11,8 @@ links:
 adapter: oauth
 auth:
   type: oauth
+  # Measured: a refresh returns a new refresh token, but the old one and the
+  # old access token still work for a while after it.
   refresh: rotating
   oauth:
     # Bitbucket Cloud has no server of its own: Atlassian's MCP server
@@ -27,6 +29,9 @@ auth:
     # Without it, consenting to a product's scopes alone fails after Accept.
     prompt: consent
     revocation_discovered: true
+    # Measured: revoking the refresh token on disconnect also ends the access
+    # token (401 from api.atlassian.com/me afterwards), agents' copies included.
+    revocation_ends_tokens: true
   identity:
     url: https://api.atlassian.com/me
     account_id: account_id
@@ -48,8 +53,12 @@ access:
   # vendor. executeWrite and executeDestructive are still listed on the server;
   # discover shows no write operation for a token without the write scope.
   # Pipeline step logs are in it: a log can hold what a build printed.
-  # Not measured here: what the consent screen shows for these scopes alone,
-  # and whether a Jira or Confluence tool answers a token that has them.
+  # Measured: the consent screen has a Bitbucket workspace picker and a site
+  # picker for Jira and Confluence that says permissions are blocked for those
+  # sites, then Read and Write boxes, both ticked. A person who unticks Write
+  # gets the read scopes only, which Core records as the read level. discover
+  # then lists only reads, and executeWrite is refused for insufficient scope.
+  # No Jira or Confluence operation answers either level's token.
   read:
     scopes:
       - read:me

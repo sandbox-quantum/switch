@@ -271,6 +271,8 @@ def test_the_shipped_bitbucket_entry_asks_only_for_bitbucket_on_atlassians_serve
     )
     assert oauth.loopback_ports is not None and len(oauth.loopback_ports) >= 3
     assert oauth.prompt == "consent"
+    assert oauth.revocation_discovered is True
+    assert oauth.revocation_ends_tokens is True
     assert definition.auth.refresh == "rotating"
     assert definition.token is not None
     assert (definition.token.kind, definition.token.max_lifetime) == (

@@ -890,9 +890,19 @@ servers with one name.
   tells the agent to confirm first and never to merge or run a pipeline unasked.
 - **Needs** a Bitbucket workspace linked to an Atlassian organization. An
   unlinked workspace cannot be chosen at consent.
-- **Not measured here:** what Atlassian's consent screen lists for these scopes
-  alone, and whether a Jira or Confluence tool answers such a token. Connect
-  once to confirm both.
+- **Measured on a live sign-in** (December 2026). Dynamic registration answers
+  `token_endpoint_auth_method: none` but still returns a client secret, which
+  Core does not use; Bitbucket and Atlassian each register their own client.
+  The consent screen has a Bitbucket workspace picker, a site picker for Jira
+  and Confluence that says permissions are blocked for those sites, and Read
+  and Write boxes, both ticked. Unticking Write gives a read-only token: only
+  read operations in `discover`, and `executeWrite` refused for insufficient
+  scope. No Jira or Confluence operation answers either token. Tokens last
+  28800 s; a refresh rotates the refresh token, but the old one keeps working
+  for a while. Revoking on disconnect ends the access token too.
+- **Reconnecting at a lower level** does not reach a token already passed to a
+  session: it keeps writing until the agent next gets a token. Turning the
+  grant off and on ends it at once.
 
 To connect: Connectors in Switch Console, then Bitbucket. To roll back, add
 `bitbucket` to `DISABLED_SERVICES`, or set the entry's `enabled: false`.
