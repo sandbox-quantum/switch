@@ -11,6 +11,7 @@ import {
   Tooltip,
   Typography,
 } from "@mui/material";
+import { webPageChannelLinks } from "@switch-console/chat-ui/model/channel-links";
 import { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
 import ConfirmDialog from "../../components/ConfirmDialog";
 import InfoTip from "../../components/InfoTip";
@@ -26,6 +27,7 @@ import {
   type UnconfirmedLink,
   updateBridge,
 } from "../../data/api";
+import { openChannelLink } from "../../data/channelLinks";
 import { installReturnPath } from "../../data/installReturn";
 import { useAuth } from "../../data/AuthContext";
 import { useBridges, useInstallablePlatforms } from "../../data/hooks";
@@ -326,8 +328,16 @@ function ConnectedApps({
         actions.push({
           label: `Open in ${platform}`,
           icon: <ExternalLink size={18} />,
-          onClick: () => window.open(url, "_blank", "noopener,noreferrer"),
+          onClick: () => openChannelLink(url),
         });
+        const inBrowser = webPageChannelLinks(url).browser;
+        if (inBrowser) {
+          actions.push({
+            label: `Open ${platform} in browser`,
+            icon: <ExternalLink size={18} />,
+            onClick: () => window.open(inBrowser, "_blank", "noopener,noreferrer"),
+          });
+        }
       }
       if (row.can_manage && row.receives_webhooks) {
         const url = row.webhook_url;

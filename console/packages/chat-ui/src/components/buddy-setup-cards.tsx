@@ -70,6 +70,12 @@ export type BuddySetupServices<B extends RemoteBridge = RemoteBridge> = {
   manageLinkedAccounts: () => void;
   /** Opens the hand-off channel in its chat app, `label` naming the app. */
   openChannel: (url: string, label: string) => void;
+  /**
+   * The web address offered beside Open, for an app that cannot tell whether
+   * the chat app is installed and so opens its desktop app; null where Open
+   * picks the desktop app or the web page itself.
+   */
+  channelInBrowser: (url: string) => string | null;
   /** The tile for staying in this app's own chat, and what choosing it says in the chat. */
   stay: { icon: ReactNode; name: string; message: string };
   /** Whether the person already said they stay here. */
@@ -392,6 +398,7 @@ export function BuddySetupCards<B extends RemoteBridge>({
               told('opened_app');
               services.openChannel(url, label);
             }}
+            onOpenChannelInBrowser={() => told('opened_app')}
             onRetry={retry}
             setGuarded={setWalkGuarded}
             onClose={closeWalk}
@@ -415,16 +422,16 @@ export function BuddySetupCards<B extends RemoteBridge>({
             there.
           </span>
           {doneRoomId && channelUrl && (
-            <Button
+            <OpenChannel
               size="sm"
-              onClick={() => {
+              label={label}
+              browserUrl={services.channelInBrowser(channelUrl)}
+              onOpen={() => {
                 told('opened_app');
                 services.openChannel(channelUrl, label);
               }}
-            >
-              Open {label}
-              <ArrowRight />
-            </Button>
+              onOpenInBrowser={() => told('opened_app')}
+            />
           )}
           <Button
             size="sm"
@@ -737,16 +744,16 @@ export function BuddySetupCards<B extends RemoteBridge>({
               {roomQuery.data?.channelName ?? `Private ${label} channel`} ready
             </span>
             {channelUrl ? (
-              <Button
+              <OpenChannel
                 size="sm"
-                onClick={() => {
+                label={label}
+                browserUrl={services.channelInBrowser(channelUrl)}
+                onOpen={() => {
                   told('opened_app');
                   services.openChannel(channelUrl, label);
                 }}
-              >
-                Open {label}
-                <ArrowRight />
-              </Button>
+                onOpenInBrowser={() => told('opened_app')}
+              />
             ) : (
               <span className="text-foreground-muted">
                 {roomQuery.isPending
@@ -875,6 +882,43 @@ function StatusRow({ className, children }: { className?: string; children: Reac
   );
 }
 
+/** Open, and the web address beside it when Open launches a desktop app that may be missing. */
+function OpenChannel({
+  size,
+  className,
+  label,
+  browserUrl,
+  onOpen,
+  onOpenInBrowser,
+}: {
+  size: 'sm' | 'default';
+  className?: string;
+  label: string;
+  browserUrl: string | null;
+  onOpen: () => void;
+  onOpenInBrowser: () => void;
+}) {
+  return (
+    <span className={cn('flex shrink-0 items-center gap-2', className)}>
+      <Button size={size} onClick={onOpen}>
+        Open {label}
+        <ArrowRight />
+      </Button>
+      {browserUrl && (
+        <a
+          href={browserUrl}
+          target="_blank"
+          rel="noopener noreferrer"
+          onClick={onOpenInBrowser}
+          className="text-xs text-foreground-muted underline underline-offset-2 hover:text-foreground"
+        >
+          or open in browser
+        </a>
+      )}
+    </span>
+  );
+}
+
 function PlatformCard({
   icon,
   title,
@@ -926,6 +970,7 @@ function WalkThroughStep<B extends RemoteBridge>({
   onLinked,
   onCreate,
   onOpenChannel,
+  onOpenChannelInBrowser,
   onRetry,
   setGuarded,
   onClose,
@@ -945,6 +990,7 @@ function WalkThroughStep<B extends RemoteBridge>({
   onLinked: () => void;
   onCreate: (bridge: B) => void;
   onOpenChannel: (url: string) => void;
+  onOpenChannelInBrowser: () => void;
   onRetry: () => void;
   setGuarded: (guarded: boolean) => void;
   onClose: () => void;
@@ -1048,10 +1094,14 @@ function WalkThroughStep<B extends RemoteBridge>({
           onClose={onClose}
         >
           {channel.url ? (
-            <Button className="self-start" onClick={() => onOpenChannel(channel.url as string)}>
-              Open {label}
-              <ArrowRight />
-            </Button>
+            <OpenChannel
+              size="default"
+              className="self-start"
+              label={label}
+              browserUrl={services.channelInBrowser(channel.url)}
+              onOpen={() => onOpenChannel(channel.url as string)}
+              onOpenInBrowser={onOpenChannelInBrowser}
+            />
           ) : (
             <p className="text-sm text-foreground-muted">
               {channel.pending
