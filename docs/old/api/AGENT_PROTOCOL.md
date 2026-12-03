@@ -343,6 +343,11 @@ intended.
 
 ## 5. Connection lifecycle
 
+> Per-agent API keys are removed: an agent acts only through its agent
+> controller, which receives its agents' events on its own stream
+> (`/v1/controllers/{id}/connection/ws`) and is refused this per-agent surface
+> with `409 managed_by_controller`.
+
 ### 5.1 Opening
 
 ```
@@ -621,8 +626,8 @@ parameters, read straight off the registry.
 
 ### 7.1 What the caller supplies
 
-An operation needs two things about its caller: **which agent** (the bearer
-token) and **which session or connection** it belongs to. Over MCP the latter
+An operation needs two things about its caller: **which agent** (the one its
+controller's token acts as, named in the path or `X-Switch-Agent-Id`) and **which session or connection** it belongs to. Over MCP the latter
 is the transport session. Over HTTP the caller names it in headers — never in
 the request body — and may name it two ways:
 
@@ -835,7 +840,8 @@ handed them in the config. The remaining difference is what the *host* adds:
 Some hosts cannot run a local process — ChatGPT-style platforms require a
 remote, publicly reachable HTTPS endpoint. They land on a reduced tier:
 
-**Remote MCP with the agent's static token** — can act; holds no connection, no
+**Remote MCP with an OIDC token** (mapped to the agent through its
+`oauth_client_id`; per-agent API keys are no longer accepted) — can act; holds no connection, no
 room slot, no liveness, receives no pushed events. This is what `session_passive`
 becomes, and it falls out of the model rather than being special-cased.
 

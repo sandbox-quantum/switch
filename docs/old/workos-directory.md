@@ -166,7 +166,7 @@ admin ones, are not changed. Each added membership is recorded in the
 workspace's audit log and the organization's as made by Switch.
 
 Removing someone from a linked organization in Switch also removes them from
-its workspaces, with their personal API keys and service connections there.
+its workspaces, with their service connections there.
 The removal is refused if they own agents in one of the workspaces or are
 the last admin of one. WorkOS is asked before anything is taken away in
 Switch, so if it refuses, nothing changes and the admin is told so. A
@@ -253,10 +253,10 @@ For each person it matches (by the WorkOS user their account signs in as):
 - **Added or made `org_admin` in WorkOS:** added, or made Org Admin, as at
   sign-in.
 - **No longer `org_admin`:** made a Member. What they held in workspaces they
-  stood in only as Org Admin (personal API keys, service connections,
-  sign-ins under way) is removed.
+  stood in only as Org Admin (service connections and sign-ins under way)
+  is removed.
 - **Removed:** removed from the organization and from each of its workspaces,
-  with their personal API keys, service connections and sign-ins under way
+  with their service connections and sign-ins under way
   there. Their organization row stays locked until it is deleted, so a
   sign-in or the daily check cannot add them back to a workspace meanwhile.
 

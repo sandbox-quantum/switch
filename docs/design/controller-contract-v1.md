@@ -425,7 +425,7 @@ Cursors are **per agent**, because each agent keeps its own sequence in Core's b
 - **Existing routes, new principal.** Every existing `/agents/{agent_id}/...` route accepts a controller access token: message, media, typing, history, participants, tasks, moderation, mediation, `events/report`, `runtime-state`, `connection/subscribe`, `connection/placements`.
   - Core checks `binding(agent_id).controller_id == token.controller_id`.
   - If that fails, it returns `403 not_assigned`.
-  - Per-agent API keys keep working for agents with no binding: third-party agents and plugins.
+  - Agents have no credential of their own: per-agent API keys are removed, so every agent acts through its controller.
 - **Not used by controllers:** the per-agent `GET /agents/{agent_id}/events` stream. §6 replaces it.
 - **CLIs never call these routes directly.** The controller serves the Switch tools to its CLIs and makes the calls itself.
 

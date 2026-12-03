@@ -125,7 +125,7 @@ networkPolicy:
 #      POSTGRES_PASSWORD (unless postgresql.existingSecret is set),
 #      DB_OWNER_PASSWORD (only if postgresql.owner.username is set, and unless
 #        postgresql.owner.existingSecret is set),
-#      AGENT_REGISTRATION_TOKEN, SECRET_KEYS, GATEWAY_ADMIN_EMAIL,
+#      SECRET_KEYS, GATEWAY_ADMIN_EMAIL,
 #      GATEWAY_ADMIN_PASSWORD (unless switchCore.oidc.enabled with
 #        passwordLoginEnabled false),
 #      JWT_SECRET_KEY (optional, legacy — see secrets.jwtSecretKey),
@@ -144,7 +144,6 @@ secrets:
   # .runtimeUsername). Optional; see that setting for why to set it. Not
   # usable with existingSecret: use postgresql.managed.runtimeExistingSecret.
   dbRuntimePassword: ""
-  agentRegistrationToken: ""
   # The server's master keys, "<id>:<secret>" comma-separated, current first;
   # each secret at least 32 characters. Every signing and encryption key is
   # derived from these. To rotate, put a new entry first and keep the old one
@@ -858,13 +857,13 @@ switchCore:
   # secrets.telegramAppWebhookSecret.
   telegramApp:
     enabled: false
-  # Bearer-token resolution runs before every authenticated request and agents
-  # beat continuously, so a successful resolution is memoised in process for
-  # this many seconds. Only successes are cached — an unknown or revoked token
-  # always reads the database — and a key rotation or agent deletion drops the
-  # entry at once rather than waiting for it to expire. This is therefore the
-  # window in which an already-issued credential can outlive its revocation;
-  # it must stay under the 6s agent heartbeat TTL, and 0 disables the cache.
+  # A controller access token's reads (its controller row, and the agent row
+  # it acts as) run before every request it authenticates, so a successful
+  # read is memoised in process for this many seconds. Only successes are
+  # cached, and a revocation or binding change drops the entry at once. This
+  # is therefore the window in which an already-issued credential can outlive
+  # its revocation; it must stay under the 6s agent heartbeat TTL, and 0
+  # disables the cache.
   authCache:
     ttlSeconds: 5
   service:

@@ -215,12 +215,12 @@ python3 -I -c 'import os,sys; open(sys.argv[1],"wb").write(os.urandom(48))' "$wo
 core_env() {
   env DB_HOST="$db_host" DB_PORT="$db_port" DB_NAME=e2e_core DB_USER="$db_user" DB_PASSWORD="$pg_password" \
     ID_SERVER_NAME=localhost GATEWAY_ADMIN_EMAIL=admin@example.invalid GATEWAY_PASSWORD_LOGIN_ENABLED=false \
-    AGENT_REGISTRATION_TOKEN="$registration" SECRET_KEYS="k1:$secret_key" CONTROLLER_TOKEN_SECRET="$controller_secret" \
+    SECRET_KEYS="k1:$secret_key" CONTROLLER_TOKEN_SECRET="$controller_secret" \
     FEATURE_FLAGS_ENABLED=hosted_agents HOSTED_LAUNCH_CAPACITY=10 HOSTED_BOX_PROVISIONING=true \
     VISIBILITY_KEYED_ID_KEY_PATH="$work/keyed-id.key" VISIBILITY_OPERATORS_PATH="$work/operators.json" \
     HOSTED_CONTROLLER_CONFIG_PATH="$work/controller.json" PYTHONPATH="$core" "$@"
 }
-registration=$(rand); secret_key=$(rand); controller_secret=$(rand)
+secret_key=$(rand); controller_secret=$(rand)
 python3 -I - "$work/controller.json" "$(rand)" <<'PY'
 import json, sys
 path, token = sys.argv[1:]

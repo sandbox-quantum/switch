@@ -123,19 +123,14 @@ The relational schema is defined in
 
 - **User** — a human principal; `role == "admin"` is a global authorization
   bypass. **ExternalUser** maps a platform identity (Slack/etc.) to a puppet.
-- **Agent** — a registered AI agent, owned by a User. Its `name` is a lowercase
+- **Agent** — an AI agent, owned by a User. Its `name` is a lowercase
   identifier and the routing key everything addresses it by (mentions, Matrix
   handle, per-platform handles), while the optional `display_name` is
   presentation only and falls back to `name`. An agent inherits exactly its
   owner's permissions. **AgentSession** / **AgentRuntimeState** track a live
   session and its surfaced state (working / needs-input).
-- **ApiKey** — a hashed credential, of type `"agent"`, `"registration"`
-  (minted by, and owned by, a single user), or `"bootstrap"` (the
-  deployment-wide key seeded from `AGENT_REGISTRATION_TOKEN`; agents it
-  registers are owned by a dedicated non-admin account rather than the admin
-  it is filed under, and act for no owner, so they are never each other's
-  owner's agents — see
-  [`bridges/agent/registration_bootstrap.py`](../core/switch_core/bridges/agent/registration_bootstrap.py)).
+- **ApiKey** — a hashed credential: an agent controller's access credential
+  or a controller enrollment code. Agents hold none of their own.
 - **Client** / **ClientRoom** — the Matrix client backing each participant and
   its room memberships.
 - **Room** — a Matrix room plus Switch metadata (channel type, bridge link,
@@ -162,20 +157,17 @@ The relational schema is defined in
 
 ## 4. Key flows
 
-### 4.1 Agent registration & connection
+### 4.1 Agent creation & connection
 
-1. An agent calls `POST /agents` with a **registration token** (an `ApiKey` of
-   type `"registration"` or `"bootstrap"`) and receives its own `{id,
-   api_key}`
-   ([`bridges/agent/api/handlers.py`](../core/switch_core/bridges/agent/api/handlers.py)).
-   Known-agent types (e.g. `claude-code`) register via `POST /agents/register-known`.
-   With the bootstrap key the token alone is not proof of an existing agent:
-   re-registering one with `overwrite` needs its current key
-   (`current_api_key`, or its parent's for a subagent), and registering under a
-   parent needs the parent's (`parent_api_key`).
-2. All later calls present the agent API key as a `Bearer` token. The
-   `BearerAuthMiddleware` ([`bridges/agent/auth.py`](../core/switch_core/bridges/agent/auth.py))
-   SHA-256-hashes the token, looks it up in `ApiKeyStore`, and resolves the
+1. An agent is created as a managed agent (`POST /gateway/management/agents`)
+   and placed on an agent controller: Switch Console, or
+   `switch-agent-controller` on a machine of its owner's. Agents do not
+   register themselves and hold no API key.
+2. The controller acts as the agent: it presents its controller access token
+   (`swct_…`) as a `Bearer` token and names the agent in the path or in
+   `X-Switch-Agent-Id`. The `BearerAuthMiddleware`
+   ([`bridges/agent/auth.py`](../core/switch_core/bridges/agent/auth.py))
+   accepts it only for an agent placed on that controller, and resolves the
    `Agent` onto the request scope.
 3. The agent opens its event stream (`GET /agents/{id}/events` with
    `Accept: text/event-stream`), which creates its **connection** — the unit
@@ -338,10 +330,10 @@ Everything ingress-facing, and where to find it:
 
 | Entry point | Path / transport | Auth | Code |
 |-------------|------------------|------|------|
-| Agent Bridge API | `/agents/*` (HTTP) | Bearer (agent API key / registration token) | `bridges/agent/api/`, `auth.py` |
+| Agent Bridge API | `/agents/*` (HTTP) | Bearer (controller access token, acting as an agent placed on it) | `bridges/agent/api/`, `auth.py` |
 | Agent operations | `/agents/{id}/ops`, `/agents/{id}/ops/{operation}` | Bearer | `bridges/agent/api/operations.py`, `bridges/agent/operations/` |
 | Agent event stream | `/agents/{id}/events` (SSE) | Bearer | `bridges/agent/protocol/stream.py`, `protocol/connections.py` |
-| MCP server | `/mcp` (HTTP, FastMCP) | Bearer (agent API key, or an OIDC token when configured) | `bridges/agent/mcp/server.py` |
+| MCP server | `/mcp` (HTTP, FastMCP) | Bearer (an OIDC token, when configured) | `bridges/agent/mcp/server.py` |
 | Health | `/health` | public | `main.py` |
 | Version | `/version` | public | `bridges/agent/api/version_routes.py` |
 | Session deeplink | `/deeplink/session` | public | `bridges/agent/deeplink.py` |
@@ -360,12 +352,13 @@ Auth-bypass path prefixes for the Bearer middleware are enumerated in
 
 - **Agent authentication** — Bearer middleware
   ([`bridges/agent/auth.py`](../core/switch_core/bridges/agent/auth.py)) accepts
-  two credential kinds: an agent API key (SHA-256 hashed, looked up in
-  `ApiKeyStore`) and a registration token (used only for the registration
-  endpoint). On `/mcp` only, and only when `OAUTH_ISSUER_URL` is configured, a
-  third kind is accepted: an OIDC access token, resolved to an agent by the
-  `oauth_client_id` matching its `azp`/`client_id` claim. That path is what the
-  `/oauth` auth-bypass prefix serves.
+  an agent controller's access token, on the controller routes and, acting as
+  one of the agents placed on that controller, on the agent routes. Agents
+  have no credential of their own. On `/mcp` only, and only when
+  `OAUTH_ISSUER_URL` is configured, an OIDC access token is accepted, resolved
+  to an agent by the `oauth_client_id` matching its `azp`/`client_id` claim,
+  unless a controller runs that agent. That path is what the `/oauth`
+  auth-bypass prefix serves.
 - **Gateway authentication** — cookie-based JWT
   ([`gateway/auth.py`](../core/switch_core/gateway/auth.py)): passwords hashed
   with bcrypt, a `switch_auth` HS256 cookie (`httponly`, `samesite=lax`),

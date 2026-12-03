@@ -52,7 +52,8 @@ python scripts/otlp_sink.py
 DB_HOST=localhost DB_PORT=55432 DB_USER=postgres DB_PASSWORD=check DB_NAME=switch \
 DB_REQUIRE_RESTRICTED_ROLE=false \
 ID_SERVER_NAME=switch.local \
-AGENT_REGISTRATION_TOKEN=check SECRET_KEYS=check:check-secret-key-long-enough-for-32 \
+SECRET_KEYS=check:check-secret-key-long-enough-for-32 \
+CONTROLLER_TOKEN_SECRET=check-controller-token-secret-long-enough \
 GATEWAY_ADMIN_EMAIL=admin@switch.local GATEWAY_ADMIN_PASSWORD=check \
 SERVER_PORT=8099 LOG_FORMAT=json ENVIRONMENT=local \
 OTLP_ENDPOINT=http://localhost:4318 \

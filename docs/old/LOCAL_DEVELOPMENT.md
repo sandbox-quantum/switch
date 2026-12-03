@@ -26,7 +26,7 @@ just gateway-install     # install gateway frontend deps (first time only)
 
 `just init-env` copies `.env.example` to `.env` and fills every secret field
 that ships blank — `DB_PASSWORD`, `DB_OWNER_PASSWORD`,
-`AGENT_REGISTRATION_TOKEN`, `GATEWAY_ADMIN_PASSWORD`, and the
+`GATEWAY_ADMIN_PASSWORD`, `CONTROLLER_TOKEN_SECRET`, and the
 `MATTERMOST_ADMIN_PASSWORD` / `MATTERMOST_USER_PASSWORD` the end-to-end harness
 reads (`just e2e-follow-ups`) — with a freshly
 generated `openssl rand -hex 24` value, sets `SECRET_KEYS` to one generated
@@ -192,7 +192,7 @@ dashboard, such as the OIDC login redirect — it should match wherever
 Switch Console (the desktop app) connects to a Switch server by one address:
 switch-core's. In local dev that is **`http://localhost:8000`**. Console
 writes it into each connected agent's own config as the endpoint it
-registers against (the Agent Bridge / MCP surface), calls the gateway
+connects to (the Agent Bridge / MCP surface), calls the gateway
 management API under `/gateway/*` on it (signing in, listing agents and
 rooms, the reachability check), and opens dashboard pages on it — the
 **Open** button under "Full admin interface", and links to rooms and agents.

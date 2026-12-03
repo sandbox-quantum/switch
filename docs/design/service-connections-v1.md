@@ -240,9 +240,8 @@ In order, each with its own error, in the contract envelope
 3. The grant's owner and the agent's owner are the same person, so the
    connection is theirs. Otherwise `403 forbidden`.
 4. A controller token belongs to that person (`scope["controller"].owner_id`);
-   the middleware has already checked the binding (`403 not_assigned`). An
-   agent key belongs to an agent with no binding; the middleware refuses a
-   bound one with `409 managed_by_controller`. Otherwise `403 forbidden`.
+   the middleware has already checked the binding (`403 not_assigned`).
+   Otherwise `403 forbidden`.
 5. The connection exists (else `404 connector_not_connected`) and is `active`
    (else `409 connector_revoked`, with the fix in the message).
 6. The grant's `account_id` matches the connection's. Otherwise
