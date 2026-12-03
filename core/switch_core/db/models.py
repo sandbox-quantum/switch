@@ -2670,9 +2670,12 @@ class MessagingInstallState(TenantScoped, Base):
     is the fact of redemption, kept rather than deleted so an operator asking
     why a link stopped working can see it was used rather than lost.
 
-    `decided_at` is the second single use. Redeeming the state does not claim
-    the workspace: the callback asks whoever approved it to confirm which
-    organisation it joins, and their Connect or Cancel is recorded here, once.
+    `decided_at` is the second single use, for a claim-based install only
+    (Telegram). Redeeming a claim's state does not connect the chat: the chat's
+    admins are asked which organisation it joins, and their Connect or Cancel
+    is recorded here, once. An OAuth install is connected as its callback
+    redeems the state, so its row is never decided and `decided_at` stays
+    null.
     """
 
     __tablename__ = "messaging_install_states"

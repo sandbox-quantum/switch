@@ -394,7 +394,9 @@ async def _link(
 ) -> str:
     """Start a claim as `user_id` in `tenant_id` and return the token it minted."""
     async with tenant_session(factory, tenant_id) as session:
-        url = await fixture.service.begin(session, platform=_PLATFORM, user_id=user_id)
+        url = await fixture.service.begin(
+            session, platform=_PLATFORM, user_id=user_id, return_to=None
+        )
         await session.commit()
     return parse_qs(urlparse(url).query)["startgroup"][0]
 
@@ -777,6 +779,7 @@ class TestWhatAClaimWillNotDo:
                 tenant_id=fixture.tenant_a,
                 state_id=str(uuid.uuid4()),
                 platform="discord",
+                return_to=None,
             ),
             keyring=_KEYRING,
         )

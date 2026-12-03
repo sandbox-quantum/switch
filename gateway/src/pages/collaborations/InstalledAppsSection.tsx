@@ -18,6 +18,7 @@ import {
   beginAppInstall,
   beginChatClaim,
 } from "../../data/api";
+import { installReturnPath } from "../../data/installReturn";
 import { useInstallablePlatforms, useInstalledApps } from "../../data/hooks";
 import {
   MONO_SX,
@@ -122,7 +123,7 @@ export default function InstalledAppsSection({ onConnectionsChanged, memberView 
       // consent screen sets cookies on its own domain and refuses to be
       // framed, and a popup opened after an await is what a browser blocks.
       // `starting` is deliberately left set — the page is on its way out.
-      window.location.href = await beginAppInstall(platform);
+      window.location.href = await beginAppInstall(platform, installReturnPath(window.location));
     } catch (e) {
       setError(e instanceof Error ? e.message : "Failed to start the install");
       setStarting(null);
